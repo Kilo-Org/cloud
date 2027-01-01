@@ -7,6 +7,7 @@ import {
   EncryptionConfigurationError,
   EncryptionFormatError,
   GcpKmsFormatError,
+  mapWithKmsConcurrency,
   timingSafeEqual,
   type EncryptedEnvelope,
 } from '@kilocode/encryption';
@@ -383,6 +384,13 @@ export async function admitNetworkSecretCredentials<
     candidates.push({ index, credential, sandboxId: alias.sandboxId });
   }
   if (candidates.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  type FirstMatchOutcome =
+    | { type: 'final'; result: NetworkSecretResolution | null }
+    | { type: 'pending'; secret: EnvelopeNetworkSecretGrant }
+    | { type: 'error'; error: unknown };
+  type ConfirmMatchOutcome =
+    | { ok: true; result: NetworkSecretResolution | null }
+    | { ok: false; error: unknown };
   const now = deps.now ?? Date.now;
   const matchLive = (
     context: C,
@@ -401,7 +409,13 @@ export async function admitNetworkSecretCredentials<
   };
   const first = await withCredentialAdmission(deps, async (context, currentGrants) => {
     const grants = await currentGrants();
-    return candidates.map(candidate => matchLive(context, grants, candidate));
+    return candidates.map((candidate): FirstMatchOutcome => {
+      try {
+        return matchLive(context, grants, candidate);
+      } catch (error) {
+        return { type: 'error', error };
+      }
+    });
   });
   if (!Array.isArray(first)) {
     for (const candidate of candidates) {
@@ -419,6 +433,8 @@ export async function admitNetworkSecretCredentials<
     const outcome = first[offset];
     if (outcome === undefined) {
       outcomes[candidate.index] = { ok: false, retryable: false };
+    } else if (outcome.type === 'error') {
+      outcomes[candidate.index] = networkSecretBatchFailure(outcome.error);
     } else if (outcome.type === 'final') {
       outcomes[candidate.index] = { ok: true, result: outcome.result };
     } else {
@@ -426,19 +442,17 @@ export async function admitNetworkSecretCredentials<
     }
   }
   if (pending.length === 0) return outcomes as NetworkSecretBatchResolution[];
-  const opened = await Promise.all(
-    pending.map(async entry => {
-      try {
-        return {
-          entry,
-          ok: true as const,
-          value: await openNetworkSecretEnvelope(entry.secret.envelope, keys, now()),
-        };
-      } catch (error) {
-        return { entry, ok: false as const, error };
-      }
-    })
-  );
+  const opened = await mapWithKmsConcurrency(pending, async entry => {
+    try {
+      return {
+        entry,
+        ok: true as const,
+        value: await openNetworkSecretEnvelope(entry.secret.envelope, keys, now()),
+      };
+    } catch (error) {
+      return { entry, ok: false as const, error };
+    }
+  });
   const toConfirm: { entry: (typeof pending)[number]; value: string }[] = [];
   for (const outcome of opened) {
     if (!outcome.ok) {
@@ -450,14 +464,22 @@ export async function admitNetworkSecretCredentials<
   if (toConfirm.length === 0) return outcomes as NetworkSecretBatchResolution[];
   const confirmed = await withCredentialAdmission(deps, async (context, currentGrants) => {
     const grants = await currentGrants();
-    return toConfirm.map(({ entry, value }) => {
-      const live = matchLive(context, grants, entry);
-      if (live.type === 'final') return live.result;
-      return 'envelope' in live.secret &&
-        live.secret.key === entry.secret.key &&
-        JSON.stringify(live.secret.envelope) === JSON.stringify(entry.secret.envelope)
-        ? resolvedFrom(live.secret, value)
-        : null;
+    return toConfirm.map(({ entry, value }): ConfirmMatchOutcome => {
+      try {
+        const live = matchLive(context, grants, entry);
+        if (live.type === 'final') return { ok: true, result: live.result };
+        return {
+          ok: true,
+          result:
+            'envelope' in live.secret &&
+            live.secret.key === entry.secret.key &&
+            JSON.stringify(live.secret.envelope) === JSON.stringify(entry.secret.envelope)
+              ? resolvedFrom(live.secret, value)
+              : null,
+        };
+      } catch (error) {
+        return { ok: false, error };
+      }
     });
   });
   if (!Array.isArray(confirmed)) {
@@ -467,7 +489,14 @@ export async function admitNetworkSecretCredentials<
     return outcomes as NetworkSecretBatchResolution[];
   }
   for (const [offset, { entry }] of toConfirm.entries()) {
-    outcomes[entry.index] = { ok: true, result: confirmed[offset] ?? null };
+    const outcome = confirmed[offset];
+    if (outcome === undefined || !outcome.ok) {
+      outcomes[entry.index] = networkSecretBatchFailure(
+        outcome === undefined ? undefined : outcome.error
+      );
+    } else {
+      outcomes[entry.index] = { ok: true, result: outcome.result ?? null };
+    }
   }
   return outcomes as NetworkSecretBatchResolution[];
 }

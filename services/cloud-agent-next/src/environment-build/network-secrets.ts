@@ -1,4 +1,5 @@
 import { NETWORK_SECRET_LIMITS, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
+import { mapWithKmsConcurrency } from '@kilocode/encryption';
 import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
 import { cloudAgentEnvelopeKeys, openStoredEnvelope } from '../kms-envelope.js';
 import {
@@ -21,6 +22,11 @@ import {
   type NetworkSecretResolution,
 } from '../network-secrets/contract.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import {
+  batchFailureOutcomes,
+  expandNetworkSecretBatchOutcomes,
+  planNetworkSecretBatch,
+} from '../network-secrets/batch.js';
 import type { CheckBuildAuthority } from './build-authority.js';
 import type { BuilderRefusal } from './builder-errors.js';
 import type { EnvironmentScope } from './reference.js';
@@ -307,12 +313,7 @@ export async function resolveBuilderNetworkSecret(input: {
   return result;
 }
 
-/**
- * Resolves every presented builder alias against one live build read and one builder authority
- * check. Matched envelopes open concurrently; each alias keeps its own cache entry, liveness
- * checks and failure outcome so presented-order denial and error precedence is preserved.
- */
-export async function resolveBuilderNetworkSecrets(input: {
+type ResolveBuilderNetworkSecretsInput = {
   env: Env;
   store: Pick<BuildStore, 'environment' | 'activeBuild'>;
   environmentId: string;
@@ -326,7 +327,30 @@ export async function resolveBuilderNetworkSecrets(input: {
   authority: CheckBuildAuthority;
   refuse(buildId: string, reason: BuilderRefusal): Promise<void>;
   now?: () => number;
-}): Promise<NetworkSecretBatchResolution[]> {
+};
+
+/**
+ * Resolves every presented builder alias against one live build read and one builder authority
+ * check. Duplicate aliases share one resolution, matched envelopes open with bounded concurrency,
+ * and each alias keeps its own cache entry, liveness checks and failure outcome so presented-order
+ * denial and error precedence is preserved.
+ */
+export async function resolveBuilderNetworkSecrets(
+  input: ResolveBuilderNetworkSecretsInput
+): Promise<NetworkSecretBatchResolution[]> {
+  const originalCredentials = input.request.credentials;
+  const plan = planNetworkSecretBatch(originalCredentials);
+  if (plan === null) return batchFailureOutcomes(originalCredentials.length);
+  const outcomes = await resolveBuilderNetworkSecretBatch({
+    ...input,
+    request: { ...input.request, credentials: plan.credentials },
+  });
+  return expandNetworkSecretBatchOutcomes(plan.sources, outcomes, originalCredentials.length);
+}
+
+async function resolveBuilderNetworkSecretBatch(
+  input: ResolveBuilderNetworkSecretsInput
+): Promise<NetworkSecretBatchResolution[]> {
   const credentials = input.request.credentials;
   const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
     NetworkSecretBatchResolution | undefined
@@ -513,19 +537,17 @@ export async function resolveBuilderNetworkSecrets(input: {
     for (const miss of misses) outcomes[miss.index] = networkSecretBatchFailure(error);
     return outcomes as NetworkSecretBatchResolution[];
   }
-  const opened = await Promise.all(
-    misses.map(async miss => {
-      try {
-        return {
-          miss,
-          ok: true as const,
-          value: await openStoredEnvelope(miss.secret.envelope, keys),
-        };
-      } catch (error) {
-        return { miss, ok: false as const, error };
-      }
-    })
-  );
+  const opened = await mapWithKmsConcurrency(misses, async miss => {
+    try {
+      return {
+        miss,
+        ok: true as const,
+        value: await openStoredEnvelope(miss.secret.envelope, keys),
+      };
+    } catch (error) {
+      return { miss, ok: false as const, error };
+    }
+  });
   for (const entry of opened) {
     if (!entry.ok) {
       outcomes[entry.miss.index] = networkSecretBatchFailure(entry.error);

@@ -106,6 +106,12 @@ import {
   type NetworkSecretAuthority,
 } from '../../network-secrets/admission.js';
 import {
+  batchFailureOutcomes,
+  expandNetworkSecretBatchOutcomes,
+  planNetworkSecretBatch,
+} from '../../network-secrets/batch.js';
+import { mapWithKmsConcurrency } from '@kilocode/encryption';
+import {
   resolvedNetworkSecretSchema,
   type NetworkSecretBatchResolution,
   type NetworkSecretResolution,
@@ -1887,6 +1893,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
     method: string;
   }): Promise<NetworkSecretBatchResolution[]> {
     await this.initialized;
+    const plan = planNetworkSecretBatch(input.credentials);
+    if (plan === null) return batchFailureOutcomes(input.credentials.length);
+    const outcomes = await this.resolveUniqueNetworkSecrets({
+      ...input,
+      credentials: plan.credentials,
+    });
+    return expandNetworkSecretBatchOutcomes(plan.sources, outcomes, input.credentials.length);
+  }
+
+  private async resolveUniqueNetworkSecrets(input: {
+    credentials: readonly string[];
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  }): Promise<NetworkSecretBatchResolution[]> {
     const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
       NetworkSecretBatchResolution | undefined
     >(input.credentials.length);
@@ -2330,23 +2351,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
     const pending = matches.filter((match): match is PendingMatch => match.kind === 'pending');
     if (pending.length === 0) return results;
-    const opened = await Promise.all(
-      pending.map(async match => {
-        try {
-          return {
-            match,
-            ok: true as const,
-            value: await openNetworkSecretEnvelope(
-              match.pending.secret.envelope,
-              this.envelopeKeys(),
-              Date.now()
-            ),
-          };
-        } catch (error) {
-          return { match, ok: false as const, error };
-        }
-      })
-    );
+    const opened = await mapWithKmsConcurrency(pending, async match => {
+      try {
+        return {
+          match,
+          ok: true as const,
+          value: await openNetworkSecretEnvelope(
+            match.pending.secret.envelope,
+            this.envelopeKeys(),
+            Date.now()
+          ),
+        };
+      } catch (error) {
+        return { match, ok: false as const, error };
+      }
+    });
     const confirmedInputs: { match: PendingMatch; value: string }[] = [];
     for (const entry of opened) {
       if (!entry.ok) {

@@ -630,6 +630,60 @@ describe('resolveBuilderNetworkSecrets', () => {
     expect(authority).toHaveBeenCalledTimes(1);
   });
 
+  it('deduplicates repeated aliases before decrypting', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+
+    const outcomes = await runBatch({
+      store,
+      credentials: [service.alias, service.alias],
+      authority,
+    });
+
+    expect(outcomes).toEqual([
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'SERVICE_TOKEN',
+          value: 'synthetic-value',
+        }),
+      },
+      {
+        ok: true,
+        result: expect.objectContaining({
+          type: 'network',
+          key: 'SERVICE_TOKEN',
+          value: 'synthetic-value',
+        }),
+      },
+    ]);
+    expect(authority).toHaveBeenCalledTimes(1);
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects batches over the distinct alias limit before reading the build or key', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const credentials = Array.from({ length: NETWORK_SECRET_LIMITS.MAX_SECRETS + 1 }, () =>
+      createControlPlaneCredential(SCOPE, 'secret')
+    );
+
+    const outcomes = await runBatch({ store, credentials, authority });
+
+    expect(outcomes).toHaveLength(NETWORK_SECRET_LIMITS.MAX_SECRETS + 1);
+    expect(outcomes.every(outcome => !outcome.ok && !outcome.retryable)).toBe(true);
+    expect(store.environment).not.toHaveBeenCalled();
+    expect(store.activeBuild).not.toHaveBeenCalled();
+    expect(authority).not.toHaveBeenCalled();
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
+  });
+
   it('refuses and invalidates once when authority denies a batched request', async () => {
     const grants = makeGrants([
       { key: 'SERVICE_TOKEN', value: 'service-value', hosts: ['api.example.com'] },

@@ -26,7 +26,7 @@ import {
 import { prepareCredentialGrant } from '../sandbox-control/session-credentials.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
 import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
-import { cloudAgentEnvelopeKeys } from '../kms-envelope.js';
+import { cloudAgentEnvelopeKeys, ENVELOPE_OPEN_CONCURRENCY } from '../kms-envelope.js';
 
 vi.mock('node:crypto', async importOriginal => {
   const actual = await importOriginal<typeof NodeCrypto>();
@@ -537,6 +537,120 @@ describe('network secret admission', () => {
         result: { type: 'network-denied', key: 'SECOND_TOKEN', reason: 'host_mismatch' },
       });
       expect(outcomes[1]).toEqual({ ok: false, retryable: false });
+    });
+
+    it('isolates one alias match failure from the rest of the batch', async () => {
+      const fixture = await networkSecretFixture();
+      const otherSandboxAlias = createControlPlaneCredential('ses-other-sandbox', 'secret');
+      const outcomes = await admitNetworkSecretCredentials(
+        [fixture.alias, otherSandboxAlias],
+        fixture.deps,
+        fixture.keys,
+        [],
+        'not-a-url'
+      );
+
+      expect(outcomes).toEqual([
+        { ok: false, retryable: false },
+        { ok: true, result: null },
+      ]);
+    });
+
+    it('keeps an earlier denial ahead of a later schema failure', async () => {
+      const fixture = await networkSecretFixture();
+      const denied = addSecondGrant(fixture, { allowedHosts: ['other.example.com'] });
+      const first = fixture.grant.networkSecrets?.[0];
+      if (!first || !('envelope' in first)) throw new Error('Missing network secret fixture');
+      const malformedAlias = createControlPlaneCredential(fixture.preparation.sandboxId, 'secret');
+      const publicKeyPem = createPublicKey(fixture.privateKeyPem)
+        .export({ type: 'spki', format: 'pem' })
+        .toString();
+      fixture.grant.networkSecrets?.push({
+        key: 'MALFORMED_TOKEN',
+        alias: malformedAlias,
+        envelope: encryptWithPublicKey('invalid\nvalue', Buffer.from(publicKeyPem)),
+        allowedHosts: first.allowedHosts,
+        locations: first.locations,
+      });
+
+      const outcomes = await admitNetworkSecretCredentials(
+        [denied.alias, malformedAlias],
+        fixture.deps,
+        fixture.keys,
+        [],
+        'https://api.example.com/'
+      );
+
+      expect(outcomes).toEqual([
+        {
+          ok: true,
+          result: { type: 'network-denied', key: 'SECOND_TOKEN', reason: 'host_mismatch' },
+        },
+        { ok: false, retryable: false },
+      ]);
+    });
+
+    it('bounds envelope opening concurrency for a large batch', async () => {
+      const fixture = await networkSecretFixture();
+      const kms = fakeKmsBinding();
+      const grants = fixture.grant.networkSecrets;
+      if (!grants) throw new Error('Missing network secret grants');
+      const secrets = Array.from({ length: 12 }, (_, index) => {
+        const alias =
+          index === 0
+            ? fixture.alias
+            : createControlPlaneCredential(fixture.preparation.sandboxId, 'secret');
+        return { key: `TOKEN_${index}`, alias, aad: `synthetic-aad-${index}` };
+      });
+      for (const [index, secret] of secrets.entries()) {
+        const envelope = {
+          ...(await kms.seal('cloud-agent-env', `value-${index}`, secret.aad)),
+          aad: secret.aad,
+        };
+        if (index === 0) {
+          const existing = grants[0];
+          if (!existing || !('envelope' in existing)) {
+            throw new Error('Missing network secret envelope fixture');
+          }
+          existing.key = secret.key;
+          existing.alias = secret.alias;
+          existing.envelope = envelope;
+        } else {
+          grants.push({
+            key: secret.key,
+            alias: secret.alias,
+            envelope,
+            allowedHosts: ['api.example.com'],
+            locations: ['header'],
+          });
+        }
+      }
+      let inflight = 0;
+      let peak = 0;
+      const fetchKms = kms.binding.fetch;
+      kms.binding.fetch = async (input, init) => {
+        inflight += 1;
+        peak = Math.max(peak, inflight);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        try {
+          return await fetchKms.call(kms.binding, input, init);
+        } finally {
+          inflight -= 1;
+        }
+      };
+      const keys = cloudAgentEnvelopeKeys({ KMS_GCP: kms.binding }, 'cloud-agent-env');
+
+      const outcomes = await admitNetworkSecretCredentials(
+        secrets.map(secret => secret.alias),
+        fixture.deps,
+        keys,
+        [],
+        'https://api.example.com/'
+      );
+
+      expect(outcomes.every(outcome => outcome.ok)).toBe(true);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(ENVELOPE_OPEN_CONCURRENCY);
     });
 
     it('rejects every pending alias when the grant changes between match and confirm', async () => {

@@ -189,6 +189,19 @@ describe('resolveOutboundCredential routing authentication', () => {
     expect(f.resolveCredential).not.toHaveBeenCalled();
   });
 
+  it('treats an older container receiver without outboundCredentialTarget as having no target', async () => {
+    const f = fixture();
+    f.containers.outboundCredentialTarget.mockRejectedValueOnce(
+      new TypeError('The RPC receiver does not implement the method "outboundCredentialTarget"')
+    );
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${SANDBOX_ID}`))
+    ).resolves.toBeNull();
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+  });
+
   it('sanitizes a container record lookup failure with its retryable flag', async () => {
     const f = fixture();
     f.containers.outboundCredentialTarget.mockRejectedValueOnce(
@@ -459,5 +472,86 @@ describe('resolveOutboundCredentials batch routing', () => {
     expect(buildGetByName).toHaveBeenCalledExactlyOnceWith(ENVIRONMENT_ID);
     expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
     expect(f.buildResolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('calls batched RPC methods directly on the stub instead of a detached handle', async () => {
+    const f = fixture();
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(
+      async ({ credentials }: { credentials: readonly string[] }) =>
+        credentials.map(() => ({ ok: true as const, result: null }))
+    );
+    const detachedTrap = new Proxy(resolveNetworkSecrets, {
+      get(target, property, receiver) {
+        if (property === 'call') throw new Error('detached RPC method handle');
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: { getByName: () => ({ resolveNetworkSecrets: detachedTrap }) },
+    } as unknown as Cloudflare.Env;
+
+    await expect(
+      resolveOutboundCredentials(env, {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+        credentialTarget: 'sandbox',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+    expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to resolveCredential when the receiver lacks resolveNetworkSecrets', async () => {
+    const f = fixture();
+    const first = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const second = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const resolveNetworkSecrets = vi.fn(async () => {
+      throw new TypeError('The RPC receiver does not implement the method "resolveNetworkSecrets"');
+    });
+    const resolveCredential = vi.fn(async (input: { credential: string }) => {
+      return { credential: input.credential };
+    });
+    const env = {
+      ...f.env,
+      SANDBOX_CONTROL: {
+        getByName: () => ({ resolveNetworkSecrets, resolveCredential }),
+      },
+    } as unknown as Cloudflare.Env;
+
+    const outcomes = await resolveOutboundCredentials(env, {
+      credentials: [first, second],
+      outboundContainerId: `container:${SANDBOX_ID}`,
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+      credentialTarget: 'sandbox',
+    });
+
+    expect(outcomes).toEqual([
+      { ok: true, result: { credential: first } },
+      { ok: true, result: { credential: second } },
+    ]);
+    expect(resolveNetworkSecrets).toHaveBeenCalledOnce();
+    expect(resolveCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it('treats an older container receiver without outboundCredentialTarget as having no target', async () => {
+    const f = fixture(undefined, 'sandbox');
+    f.containers.outboundCredentialTarget.mockRejectedValueOnce(
+      new TypeError('The RPC receiver does not implement the method "outboundCredentialTarget"')
+    );
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    await expect(
+      resolveOutboundCredentials(f.env, {
+        credentials: [credential],
+        outboundContainerId: `container:${SANDBOX_ID}`,
+        url: 'https://api.example.com/resource',
+        method: 'GET',
+      })
+    ).resolves.toEqual([{ ok: true, result: null }]);
+    expect(f.resolveCredential).not.toHaveBeenCalled();
   });
 });

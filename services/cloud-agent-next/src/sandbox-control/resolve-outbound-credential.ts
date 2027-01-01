@@ -38,11 +38,24 @@ type OutboundCredentialStub = {
   }) => Promise<unknown>;
 };
 
+type ResolveCredentialStub = OutboundCredentialStub & {
+  resolveCredential: NonNullable<OutboundCredentialStub['resolveCredential']>;
+};
+
 function batchFailure(error: unknown): NetworkSecretBatchResolution {
   return {
     ok: false,
     retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
   };
+}
+
+/** A receiver that predates an RPC method appears callable through a Workers RPC stub. */
+function isRpcMethodUnavailable(error: unknown, method: string): boolean {
+  return (
+    error instanceof Error &&
+    error.message.includes('does not implement the method') &&
+    error.message.includes(method)
+  );
 }
 
 function normalizeBatchResponse(
@@ -100,6 +113,7 @@ export async function resolveOutboundCredential(
       const target = await stub.outboundCredentialTarget();
       return target === 'sandbox' || target === 'environment-build' ? target : null;
     } catch (error) {
+      if (isRpcMethodUnavailable(error, 'outboundCredentialTarget')) return null;
       throw sanitize(error);
     }
   };
@@ -193,8 +207,13 @@ export async function resolveOutboundCredentials(
           return null;
         }
         if (typeof stub.outboundCredentialTarget !== 'function') return null;
-        const target = await stub.outboundCredentialTarget();
-        return target === 'sandbox' || target === 'environment-build' ? target : null;
+        try {
+          const target = await stub.outboundCredentialTarget();
+          return target === 'sandbox' || target === 'environment-build' ? target : null;
+        } catch (error) {
+          if (isRpcMethodUnavailable(error, 'outboundCredentialTarget')) return null;
+          throw error;
+        }
       })();
     }
     return recordedTarget;
@@ -377,37 +396,42 @@ export async function resolveOutboundCredentials(
         assign(batchFailure(error));
         return;
       }
-      const resolveNetworkSecrets = stub.resolveNetworkSecrets;
-      if (typeof resolveNetworkSecrets === 'function') {
-        let response: unknown;
+      if (typeof stub.resolveNetworkSecrets === 'function') {
+        let batchResponse: { response: unknown } | null = null;
         try {
-          response = await resolveNetworkSecrets.call(stub, {
-            credentials: group.entries.map(entry => entry.credential),
-            outboundContainerId: input.outboundContainerId,
-            url: input.url,
-            method: input.method,
-          });
+          batchResponse = {
+            response: await stub.resolveNetworkSecrets({
+              credentials: group.entries.map(entry => entry.credential),
+              outboundContainerId: input.outboundContainerId,
+              url: input.url,
+              method: input.method,
+            }),
+          };
         } catch (error) {
-          assign(batchFailure(error));
+          if (!isRpcMethodUnavailable(error, 'resolveNetworkSecrets')) {
+            assign(batchFailure(error));
+            return;
+          }
+        }
+        if (batchResponse !== null) {
+          const normalized = normalizeBatchResponse(batchResponse.response, group.entries.length);
+          for (const [offset, entry] of group.entries.entries()) {
+            outcomes[entry.index] = normalized[offset] ?? { ok: false, retryable: false };
+          }
           return;
         }
-        const normalized = normalizeBatchResponse(response, group.entries.length);
-        for (const [offset, entry] of group.entries.entries()) {
-          outcomes[entry.index] = normalized[offset] ?? { ok: false, retryable: false };
-        }
-        return;
       }
-      const resolveCredential = stub.resolveCredential;
-      if (typeof resolveCredential !== 'function') {
+      if (typeof stub.resolveCredential !== 'function') {
         assign(batchFailure(undefined));
         return;
       }
+      const credentialStub = stub as ResolveCredentialStub;
       await Promise.all(
         group.entries.map(async entry => {
           try {
             outcomes[entry.index] = {
               ok: true,
-              result: await resolveCredential.call(stub, {
+              result: await credentialStub.resolveCredential({
                 credential: entry.credential,
                 outboundContainerId: input.outboundContainerId,
                 url: input.url,

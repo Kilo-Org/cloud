@@ -75,6 +75,11 @@ import { parseControlPlaneCredential } from '../shared/control-plane-credential.
 import { parseQueueTraceContext } from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 import { resolveBuilderNetworkSecret, resolveBuilderNetworkSecrets } from './network-secrets.js';
 import { networkSecretBatchFailure } from '../network-secrets/admission.js';
+import {
+  batchFailureOutcomes,
+  expandNetworkSecretBatchOutcomes,
+  planNetworkSecretBatch,
+} from '../network-secrets/batch.js';
 import type {
   NetworkSecretBatchResolution,
   NetworkSecretResolution,
@@ -559,6 +564,21 @@ export class EnvironmentBuild extends DurableObject<Env> {
     method: string;
   }): Promise<NetworkSecretBatchResolution[]> {
     await this.initialized;
+    const plan = planNetworkSecretBatch(input.credentials);
+    if (plan === null) return batchFailureOutcomes(input.credentials.length);
+    const outcomes = await this.resolveUniqueNetworkSecrets({
+      ...input,
+      credentials: plan.credentials,
+    });
+    return expandNetworkSecretBatchOutcomes(plan.sources, outcomes, input.credentials.length);
+  }
+
+  private async resolveUniqueNetworkSecrets(input: {
+    credentials: readonly string[];
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  }): Promise<NetworkSecretBatchResolution[]> {
     const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
       NetworkSecretBatchResolution | undefined
     >(input.credentials.length);

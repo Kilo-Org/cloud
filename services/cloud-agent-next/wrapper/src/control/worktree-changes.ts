@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import fs, { type Stats } from 'node:fs';
+import { type Stats } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { basename, dirname, join } from 'path';
@@ -166,10 +166,6 @@ export function parseWorktreeDiff(
   return result;
 }
 
-function sameDirectory(before: Stats, after: Stats): boolean {
-  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode;
-}
-
 function currentChildMatches(
   parents: WorktreeFileState['parents'],
   name: string,
@@ -252,17 +248,9 @@ async function readUntracked(
       return { ...file, additions: lineCount(target), countsComplete: true };
     }
     if (!before.isFile()) throw new WorktreeFileCaptureError('unsupported');
-    const state = captured ? await inspectWorktreeFile(directory, path) : undefined;
-    if (state) {
-      const stateParent = state.parents[state.parents.length - 1];
-      if (
-        !sameFile(state.stat, before) ||
-        !stateParent?.stat ||
-        !sameDirectory(stateParent.stat, fs.fstatSync(parentFd))
-      ) {
-        throw new Error(CAPTURE_FAILED);
-      }
-    }
+    const state: WorktreeFileState | undefined = captured
+      ? { path: fullPath, parents: pinned.parents, stat: before, deleted: false }
+      : undefined;
     const opened = openPinnedFileAtResult(parentFd, name);
     if (!opened.ok) {
       if (opened.code === null) throw new WorktreeFileCaptureError('capture_failed');
@@ -299,17 +287,14 @@ async function readUntracked(
         file.additions = lineCount(bytes);
         file.countsComplete = true;
       }
-      if (
-        !sameFile(before, await handle.stat()) ||
-        !currentChildMatches(pinned.parents, name, before)
-      ) {
-        throw new Error(CAPTURE_FAILED);
-      }
+      if (!sameFile(before, await handle.stat())) throw new Error(CAPTURE_FAILED);
       if (state) {
         await verifyWorktreeFile(state);
         if (complete && !file.binary && bytes.length <= MAX_WORKTREE_FILE_BYTES) {
           captured?.set(path, { bytes, state });
         }
+      } else if (!currentChildMatches(pinned.parents, name, before)) {
+        throw new Error(CAPTURE_FAILED);
       }
       checkDeadline();
       return file;

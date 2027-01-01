@@ -93,6 +93,8 @@ const reasoningDetailTypes = new Set([
 ]);
 
 const cacheControlTtlValues = new Set(['5m', '1h']);
+const base64ImageMediaTypes = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+const base64ImageDataPattern = /^[a-zA-Z0-9+/=]+$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -131,15 +133,15 @@ function localModelInput(value: unknown, depth = 0): boolean {
       return false;
   }
   if (value.type === 'image') {
+    const source = value.source;
     if (
-      !isRecord(value.source) ||
-      value.source.type !== 'base64' ||
-      Object.keys(value.source).some(
-        key => key !== 'type' && key !== 'media_type' && key !== 'data'
-      ) ||
-      typeof value.source.media_type !== 'string' ||
-      typeof value.source.data !== 'string' ||
-      !base64Image(`data:${value.source.media_type};base64,${value.source.data}`)
+      !isRecord(source) ||
+      source.type !== 'base64' ||
+      Object.keys(source).some(key => key !== 'type' && key !== 'media_type' && key !== 'data') ||
+      typeof source.media_type !== 'string' ||
+      !base64ImageMediaTypes.has(source.media_type) ||
+      typeof source.data !== 'string' ||
+      !base64ImageDataPattern.test(source.data)
     )
       return false;
   } else if ('source' in value) {

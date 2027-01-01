@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request, type IncomingMessage } from 'node:http';
+import { createHmac } from 'node:crypto';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -162,6 +163,103 @@ void test('acceptance detects collisions between differently named services', ()
   const first = { web: 3200, stripe: 10103 };
   assert.throws(() => assertDisjointPorts(first, { web: 3300, uts: 10103 }), /overlap.*10103/);
   assert.deepEqual(assertDisjointPorts(first, { web: 3300, uts: 9100 }), []);
+});
+
+void test('stripe mock preserves nested payment data, line items and signed completion', async t => {
+  const { origins, stripe } = await mocksFor(t);
+  const form = new URLSearchParams();
+  form.set('mode', 'payment');
+  form.set('customer', 'cus_local_fixture');
+  form.set('metadata[kiloUserId]', 'user_fixture');
+  form.set('payment_intent_data[metadata][serviceFeeAssessmentKey]', 'assessment_fixture');
+  form.set('payment_intent_data[metadata][amountCents]', '2000');
+  form.set('line_items[0][price_data][currency]', 'usd');
+  form.set('line_items[0][price_data][unit_amount]', '2000');
+  form.set('line_items[0][price_data][product_data][name]', 'Kilo credits');
+  form.set(
+    'line_items[0][price_data][product_data][metadata][serviceFeeAssessmentKey]',
+    'assessment_fixture'
+  );
+  form.set('line_items[0][quantity]', '1');
+  const sessionResponse = await fetch(`${origins.stripe}/v1/checkout/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+  });
+  assert.equal(sessionResponse.status, 200);
+  const session = (await sessionResponse.json()) as {
+    id: string;
+    amount_total: number;
+    payment_intent: string;
+    metadata: Record<string, string>;
+  };
+  assert.equal(session.amount_total, 2000);
+  assert.equal(session.metadata.kiloUserId, 'user_fixture');
+
+  const lineItems = (await (
+    await fetch(`${origins.stripe}/v1/checkout/sessions/${session.id}/line_items`)
+  ).json()) as { data: Array<{ price: { metadata: Record<string, string> } }> };
+  assert.equal(lineItems.data.length, 1);
+  assert.equal(lineItems.data[0]?.price.metadata.serviceFeeAssessmentKey, 'assessment_fixture');
+
+  const paymentIntent = (await (
+    await fetch(`${origins.stripe}/v1/payment_intents/${session.payment_intent}`)
+  ).json()) as { metadata: Record<string, string> };
+  assert.equal(paymentIntent.metadata.serviceFeeAssessmentKey, 'assessment_fixture');
+  assert.equal(paymentIntent.metadata.amountCents, '2000');
+
+  const invoicePayments = (await (
+    await fetch(
+      `${origins.stripe}/v1/invoice_payments?payment[type]=payment_intent&payment[payment_intent]=${session.payment_intent}`
+    )
+  ).json()) as { data: unknown[] };
+  assert.deepEqual(invoicePayments.data, []);
+
+  const completed = stripe.completeCheckoutPayment(session.id);
+  const event = JSON.parse(completed.payload) as {
+    type: string;
+    data: { object: { customer: string; payment_intent: string; amount: number } };
+  };
+  assert.equal(event.type, 'charge.succeeded');
+  assert.equal(event.data.object.customer, 'cus_local_fixture');
+  assert.equal(event.data.object.payment_intent, session.payment_intent);
+  assert.equal(event.data.object.amount, 2000);
+  const [timestampPart, signaturePart] = completed.signature.split(',');
+  const timestamp = timestampPart?.replace('t=', '') ?? '';
+  const expectedSignature = createHmac('sha256', mockInput.stripeWebhookSecret)
+    .update(`${timestamp}.${completed.payload}`)
+    .digest('hex');
+  assert.equal(signaturePart, `v1=${expectedSignature}`);
+  const charges = (await (
+    await fetch(`${origins.stripe}/v1/charges/${completed.chargeId}`)
+  ).json()) as { id: string; status: string };
+  assert.equal(charges.id, completed.chargeId);
+  assert.equal(charges.status, 'succeeded');
+});
+
+void test('acceptance teardown hooks run around the first teardown with the second instance usable', async t => {
+  const { first, second, events } = await acceptanceFixture(t);
+  const evidence = await verifyInstanceTeardown(first, second, () => [], {
+    async beforeFirstTeardown() {
+      events.push('hook-before');
+      return { signedIn: true };
+    },
+    async afterFirstTeardown() {
+      events.push('hook-after');
+      return { signedInProfileStatus: 200 };
+    },
+  });
+  assert.deepEqual(events, [
+    'profile',
+    'hook-before',
+    'stop a',
+    'stop a',
+    'hook-after',
+    'stop b',
+    'stop b',
+  ]);
+  assert.deepEqual(evidence.otherInstanceSignedInBeforeFirstTeardown, { signedIn: true });
+  assert.deepEqual(evidence.otherInstanceAfterFirstStop, { signedInProfileStatus: 200 });
 });
 
 async function acceptanceFixture(t: TestContext, afterStatus = 401) {

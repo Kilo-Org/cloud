@@ -31,6 +31,12 @@ export type BoundaryMocks = {
   stripe: {
     sessions: Array<JsonValue & { id: string; metadata: Record<string, string> }>;
     signWebhook(payload: string): string;
+    completeCheckoutPayment(sessionId: string): {
+      payload: string;
+      signature: string;
+      chargeId: string;
+      paymentIntentId: string;
+    };
   };
   close(): Promise<void>;
 };
@@ -87,6 +93,113 @@ function parseParams(body: string, contentType: string): JsonValue {
   return /application\/json/i.test(contentType)
     ? jsonObject.parse(JSON.parse(body))
     : Object.fromEntries(new URLSearchParams(body));
+}
+
+function setFormPath(target: Record<string, unknown>, key: string, value: string): void {
+  const segments: Array<string | number> = [];
+  let cursor = 0;
+  const head = /^[^[]+/.exec(key);
+  if (!head) {
+    target[key] = value;
+    return;
+  }
+  segments.push(head[0]);
+  cursor = head[0].length;
+  while (cursor < key.length) {
+    const match = /^\[([^\]]*)\]/.exec(key.slice(cursor));
+    if (!match) {
+      target[key] = value;
+      return;
+    }
+    const segment = match[1] ?? '';
+    segments.push(/^\d+$/.test(segment) ? Number(segment) : segment);
+    cursor += match[0].length;
+  }
+  let current: Record<string | number, unknown> = target;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment === undefined) return;
+    if (index === segments.length - 1) {
+      current[segment] = value;
+      return;
+    }
+    const next = segments[index + 1];
+    if (next === undefined) return;
+    const existing = current[segment];
+    if (existing === undefined || typeof existing !== 'object' || existing === null) {
+      current[segment] = typeof next === 'number' ? [] : {};
+    }
+    current = current[segment] as Record<string | number, unknown>;
+  }
+}
+
+function parseStripeParams(body: string, contentType: string): JsonValue {
+  if (/application\/json/i.test(contentType)) {
+    return jsonObject.parse(JSON.parse(body));
+  }
+  const parsed: Record<string, unknown> = {};
+  for (const [key, value] of new URLSearchParams(body)) setFormPath(parsed, key, value);
+  return parsed;
+}
+
+function compactObject(value: unknown): Record<string, string> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [
+      key,
+      typeof child === 'string' ? child : String(child),
+    ])
+  );
+}
+
+function stripeLineItems(params: JsonValue): JsonValue[] {
+  const rawItems = params.line_items;
+  if (!Array.isArray(rawItems)) return [];
+  return rawItems.map((item, index) => {
+    const record = typeof item === 'object' && item !== null ? (item as JsonValue) : {};
+    const priceData =
+      typeof record.price_data === 'object' && record.price_data !== null
+        ? (record.price_data as JsonValue)
+        : {};
+    const productData =
+      typeof priceData.product_data === 'object' && priceData.product_data !== null
+        ? (priceData.product_data as JsonValue)
+        : {};
+    const metadata = compactObject(productData.metadata);
+    const quantity = Number(record.quantity ?? 1) || 1;
+    const unitAmount = Number(priceData.unit_amount ?? 0) || 0;
+    const currency = typeof priceData.currency === 'string' ? priceData.currency : 'usd';
+    const productId = `prod_test_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const priceId = `price_test_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    return {
+      id: `li_test_${randomUUID().replace(/-/g, '').slice(0, 20)}`,
+      object: 'line_item',
+      amount_subtotal: unitAmount * quantity,
+      amount_total: unitAmount * quantity,
+      currency,
+      description: typeof productData.name === 'string' ? productData.name : null,
+      metadata,
+      quantity,
+      price: {
+        id: priceId,
+        object: 'price',
+        active: true,
+        currency,
+        metadata,
+        product: {
+          id: productId,
+          object: 'product',
+          active: true,
+          metadata,
+          name: typeof productData.name === 'string' ? productData.name : 'Local product',
+        },
+        type: 'one_time',
+        unit_amount: unitAmount,
+      },
+      type: 'one_time',
+      sequence: index + 1,
+    };
+  });
 }
 
 async function listen(server: Server, port: number, protocol = 'http'): Promise<string> {
@@ -160,6 +273,8 @@ export async function startBoundaryMocks(input: {
   const stripeSessions: Array<JsonValue & { id: string; metadata: Record<string, string> }> = [];
   const stripeCustomers = new Map<string, JsonValue>();
   const stripePaymentIntents = new Map<string, JsonValue>();
+  const stripeLineItemsBySession = new Map<string, JsonValue[]>();
+  const stripeCharges = new Map<string, JsonValue>();
 
   const mailgun = createMockServer((req, res, body, contentType) => {
     if (req.method !== 'POST' || !req.url?.includes('/messages')) {
@@ -239,14 +354,14 @@ export async function startBoundaryMocks(input: {
 
   const stripe = createMockServer((req, res, body, contentType) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    const params = req.method === 'GET' && !body ? {} : parseParams(body, contentType);
+    const params = req.method === 'GET' && !body ? {} : parseStripeParams(body, contentType);
     if (req.method === 'POST' && url.pathname === '/v1/customers') {
       const id = `cus_${randomUUID().slice(0, 12)}`;
       const customer = {
         id,
         object: 'customer',
         email: params.email ?? null,
-        metadata: params.metadata ?? {},
+        metadata: compactObject(params.metadata),
         created: Math.floor(Date.now() / 1000),
         livemode: false,
       };
@@ -261,21 +376,39 @@ export async function startBoundaryMocks(input: {
     }
     if (req.method === 'POST' && url.pathname === '/v1/checkout/sessions') {
       const id = `cs_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-      const metadata: Record<string, string> = {};
-      for (const [key, value] of Object.entries(params)) {
-        if (key.startsWith('metadata[') && key.endsWith(']')) {
-          metadata[key.slice('metadata['.length, -1)] = String(value);
-        }
-      }
+      const metadata = compactObject(params.metadata);
+      const paymentIntentData =
+        typeof params.payment_intent_data === 'object' && params.payment_intent_data !== null
+          ? (params.payment_intent_data as JsonValue)
+          : {};
+      const paymentIntentMetadata = compactObject(paymentIntentData.metadata);
       const paymentIntentId = `pi_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-      const amountTotal = Number(params['line_items[0][price_data][unit_amount]'] ?? 0) || 500;
+      const lineItems = stripeLineItems(params);
+      const amountTotal =
+        lineItems.reduce((total, line) => total + Number(line.amount_total ?? 0), 0) ||
+        Number(params.amount_total ?? 0) ||
+        500;
+      const customer =
+        typeof params.customer === 'string' && params.customer !== ''
+          ? params.customer
+          : (() => {
+              const generatedId = `cus_${randomUUID().slice(0, 12)}`;
+              stripeCustomers.set(generatedId, {
+                id: generatedId,
+                object: 'customer',
+                metadata: {},
+                created: Math.floor(Date.now() / 1000),
+                livemode: false,
+              });
+              return generatedId;
+            })();
       const session = {
         id,
         object: 'checkout.session',
         mode: params.mode ?? 'payment',
         status: 'open',
         payment_status: 'unpaid',
-        customer: params.customer ?? null,
+        customer,
         url: `${origins.stripe}/checkout/${id}`,
         success_url: params.success_url ?? null,
         cancel_url: params.cancel_url ?? null,
@@ -285,23 +418,49 @@ export async function startBoundaryMocks(input: {
         payment_intent: paymentIntentId,
         created: Math.floor(Date.now() / 1000),
         livemode: false,
+        line_items: { object: 'list', data: lineItems, has_more: false },
       } satisfies JsonValue & { id: string; metadata: Record<string, string> };
       stripeSessions.push(session);
+      stripeLineItemsBySession.set(id, lineItems);
       stripePaymentIntents.set(paymentIntentId, {
         id: paymentIntentId,
         object: 'payment_intent',
         amount: amountTotal,
+        amount_received: 0,
         currency: 'usd',
-        status: 'succeeded',
-        customer: params.customer ?? null,
-        metadata,
-        latest_charge: `ch_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+        status: 'requires_confirmation',
+        customer,
+        metadata: { ...metadata, ...paymentIntentMetadata },
+        latest_charge: null,
+        payment_method: null,
       });
       sendJson(res, 200, session);
       return;
     }
-    if (req.method === 'GET' && url.pathname.startsWith('/v1/checkout/sessions/')) {
-      const id = url.pathname.split('/').pop() ?? '';
+    if (req.method === 'GET' && url.pathname === '/v1/checkout/sessions') {
+      const paymentIntent = url.searchParams.get('payment_intent');
+      const data = stripeSessions.filter(
+        session => paymentIntent === null || session.payment_intent === paymentIntent
+      );
+      sendJson(res, 200, { object: 'list', data, has_more: false, url: '/v1/checkout/sessions' });
+      return;
+    }
+    const sessionLineItemsMatch = /^\/v1\/checkout\/sessions\/([^/]+)\/line_items$/.exec(
+      url.pathname
+    );
+    if (req.method === 'GET' && sessionLineItemsMatch) {
+      const sessionId = sessionLineItemsMatch[1] ?? '';
+      sendJson(res, 200, {
+        object: 'list',
+        data: stripeLineItemsBySession.get(sessionId) ?? [],
+        has_more: false,
+        url: `${url.pathname}`,
+      });
+      return;
+    }
+    const sessionMatch = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (req.method === 'GET' && sessionMatch) {
+      const id = sessionMatch[1] ?? '';
       const session = stripeSessions.find(candidate => candidate.id === id);
       sendJson(
         res,
@@ -310,6 +469,16 @@ export async function startBoundaryMocks(input: {
       );
       return;
     }
+    if (req.method === 'POST' && sessionLineItemsMatch === null) {
+      const expireMatch = /^\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname);
+      if (expireMatch) {
+        const id = expireMatch[1] ?? '';
+        const session = stripeSessions.find(candidate => candidate.id === id);
+        if (session) session.status = 'expired';
+        sendJson(res, 200, session ?? { id, object: 'checkout.session', status: 'expired' });
+        return;
+      }
+    }
     if (req.method === 'GET' && url.pathname.startsWith('/v1/payment_intents/')) {
       const id = url.pathname.split('/').pop() ?? '';
       sendJson(
@@ -317,6 +486,25 @@ export async function startBoundaryMocks(input: {
         200,
         stripePaymentIntents.get(id) ?? { id, object: 'payment_intent', metadata: {} }
       );
+      return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/charges/')) {
+      const id = url.pathname.split('/').pop() ?? '';
+      sendJson(res, 200, stripeCharges.get(id) ?? { id, object: 'charge', metadata: {} });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/v1/invoice_payments') {
+      sendJson(res, 200, { object: 'list', data: [], has_more: false, url: url.pathname });
+      return;
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/v1/payment_methods/')) {
+      const id = url.pathname.split('/').pop() ?? '';
+      sendJson(res, 200, {
+        id,
+        object: 'payment_method',
+        type: 'card',
+        card: { brand: 'visa', last4: '4242', fingerprint: `fingerprint-${id}` },
+      });
       return;
     }
     sendJson(res, 404, {
@@ -396,6 +584,64 @@ export async function startBoundaryMocks(input: {
           .update(`${timestamp}.${payload}`)
           .digest('hex');
         return `t=${timestamp},v1=${signature}`;
+      },
+      completeCheckoutPayment(sessionId: string) {
+        const session = stripeSessions.find(candidate => candidate.id === sessionId);
+        if (!session) throw new Error(`Unknown local Stripe checkout session ${sessionId}`);
+        const paymentIntentId = String(session.payment_intent ?? '');
+        const paymentIntent = stripePaymentIntents.get(paymentIntentId);
+        if (!paymentIntent)
+          throw new Error(`Unknown local Stripe payment intent ${paymentIntentId}`);
+        const created = Math.floor(Date.now() / 1000);
+        const chargeId = `ch_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+        session.status = 'complete';
+        session.payment_status = 'paid';
+        paymentIntent.status = 'succeeded';
+        paymentIntent.amount_received = paymentIntent.amount;
+        paymentIntent.latest_charge = chargeId;
+        const charge = {
+          id: chargeId,
+          object: 'charge',
+          amount: session.amount_total,
+          amount_captured: session.amount_total,
+          created,
+          currency: session.currency ?? 'usd',
+          customer: session.customer ?? null,
+          invoice: null,
+          livemode: false,
+          metadata: paymentIntent.metadata ?? {},
+          paid: true,
+          payment_intent: paymentIntentId,
+          payment_method_details: {
+            type: 'card',
+            card: { brand: 'visa', last4: '4242', fingerprint: `fp-${sessionId}` },
+          },
+          refunded: false,
+          status: 'succeeded',
+        };
+        stripeCharges.set(chargeId, charge);
+        const event = {
+          id: `evt_test_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+          object: 'event',
+          api_version: '2026-09-30.endive',
+          created,
+          livemode: false,
+          type: 'charge.succeeded',
+          data: { object: charge },
+          pending_webhooks: 1,
+          request: { id: null, idempotency_key: null },
+        };
+        const payload = JSON.stringify(event);
+        const timestamp = Math.floor(Date.now() / 1000);
+        const signature = `t=${timestamp},v1=${createHmac('sha256', input.stripeWebhookSecret)
+          .update(`${timestamp}.${payload}`)
+          .digest('hex')}`;
+        return {
+          payload,
+          signature,
+          chargeId,
+          paymentIntentId,
+        };
       },
     },
     close,

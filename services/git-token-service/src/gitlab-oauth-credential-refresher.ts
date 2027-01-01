@@ -142,6 +142,11 @@ async function readBoundedJson(response: Response): Promise<unknown> {
     contentLength &&
     (!/^[0-9]+$/.test(contentLength) || Number(contentLength) > MAX_REFRESH_RESPONSE_BYTES)
   ) {
+    try {
+      await stream.cancel();
+    } catch {
+      // Body cancellation is best effort.
+    }
     throw new Error('invalid_response');
   }
   return readBoundedJsonBody(stream, MAX_REFRESH_RESPONSE_BYTES);

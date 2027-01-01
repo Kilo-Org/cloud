@@ -19,7 +19,7 @@ import {
   withoutRemoteMcpServerIf,
 } from './remote-mcp-storage';
 import { normalizeRemoteMcpUrl } from './remote-mcp-url';
-import { setAccountScope } from './account-scope';
+import { remoteMcpServerToolsStoreKey, setAccountScope } from './account-scope';
 import type { RemoteMcpStore } from './remote-mcp';
 import type { RemoteMcpStorageArea } from './remote-mcp-storage';
 
@@ -85,6 +85,9 @@ const savedServerRecord = {
   status: savedServer.status,
   url: savedServer.url,
 };
+
+const toolsKey = (serverId: string): `local:${string}` =>
+  remoteMcpServerToolsStoreKey(null, serverId);
 
 describe('remote MCP URL policy', () => {
   it('normalizes accepted URLs and rejects non-local HTTP URLs', () => {
@@ -241,10 +244,10 @@ describe('remote MCP storage', () => {
     await updateRemoteMcpStore(storage, () => ({ result: undefined, store: { servers: [] } }));
 
     expect(storage.value).toStrictEqual({ servers: [] });
-    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({ tools: {} });
+    expect(storage.values.has(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBe(false);
   });
 
-  it('splits cached tools from server metadata under the account-scoped tools key', async () => {
+  it('splits cached tools from server metadata under the per-server tools key', async () => {
     const storage = createStorage();
     const serverRecord = {
       allowInSafeMode: savedServer.allowInSafeMode,
@@ -265,9 +268,8 @@ describe('remote MCP storage', () => {
     }));
 
     expect(storage.values.get(REMOTE_MCP_STORAGE_KEY)).toStrictEqual({ servers: [serverRecord] });
-    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
-      tools: { [savedServer.id]: savedServer.cachedTools },
-    });
+    expect(storage.values.get(toolsKey(savedServer.id))).toStrictEqual(savedServer.cachedTools);
+    expect(storage.values.has(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBe(false);
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
   });
 
@@ -316,9 +318,7 @@ describe('remote MCP storage', () => {
       readonly servers: readonly Record<string, unknown>[];
     };
     expect(storedServers.servers[0]).not.toHaveProperty('cachedTools');
-    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
-      tools: { [savedServer.id]: savedServer.cachedTools },
-    });
+    expect(storage.values.get(toolsKey(savedServer.id))).toStrictEqual(savedServer.cachedTools);
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
       servers: [{ ...savedServer, enabled: false }],
     });
@@ -341,9 +341,7 @@ describe('remote MCP storage', () => {
     expect(storage.values.get(REMOTE_MCP_STORAGE_KEY)).toMatchObject({
       servers: [{ displayName: 'Renamed Server', status: 'connected' }],
     });
-    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
-      tools: { [savedServer.id]: savedServer.cachedTools },
-    });
+    expect(storage.values.get(toolsKey(savedServer.id))).toStrictEqual(savedServer.cachedTools);
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [replacement] });
   });
 
@@ -381,9 +379,7 @@ describe('remote MCP storage', () => {
       store: { servers: store.servers.map(server => ({ ...server, enabled: false })) },
     }));
 
-    expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
-      tools: { [savedServer.id]: savedServer.cachedTools },
-    });
+    expect(values.get(toolsKey(savedServer.id))).toStrictEqual(savedServer.cachedTools);
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
       servers: [{ ...savedServer, enabled: false }],
     });
@@ -480,14 +476,14 @@ describe('remote MCP storage', () => {
       store: { servers: [] },
     }));
 
-    expect(storage.writes).toStrictEqual([REMOTE_MCP_TOOLS_STORAGE_KEY, REMOTE_MCP_STORAGE_KEY]);
-    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({ tools: {} });
+    expect(storage.writes).toStrictEqual([REMOTE_MCP_STORAGE_KEY, toolsKey(savedServer.id)]);
+    expect(storage.values.get(toolsKey(savedServer.id))).toBeNull();
   });
 
   it('restores cached tools when the server write fails after the tools write', async () => {
     const values = new Map<string, unknown>([
       [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
-      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      [toolsKey(savedServer.id), savedServer.cachedTools],
     ]);
     const storage: RemoteMcpStorageArea = {
       getItem: key => values.get(key),
@@ -510,16 +506,14 @@ describe('remote MCP storage', () => {
         },
       }))
     ).rejects.toThrow('server write failed');
-    expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
-      tools: { [savedServer.id]: savedServer.cachedTools },
-    });
+    expect(values.get(toolsKey(savedServer.id))).toStrictEqual(savedServer.cachedTools);
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
   });
 
   it('restores cached tools when switching auth to OAuth fails to save the server', async () => {
     const values = new Map<string, unknown>([
       [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord] }],
-      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      [toolsKey(savedServer.id), savedServer.cachedTools],
     ]);
     const storage: RemoteMcpStorageArea = {
       getItem: key => values.get(key),
@@ -536,10 +530,271 @@ describe('remote MCP storage', () => {
         tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
       })
     ).rejects.toThrow('server write failed');
-    expect(values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
-      tools: { [savedServer.id]: savedServer.cachedTools },
-    });
+    expect(values.get(toolsKey(savedServer.id))).toStrictEqual(savedServer.cachedTools);
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({ servers: [savedServer] });
+  });
+
+  it('writes only the changed server tools key and metadata on a single-server update', async () => {
+    const sibling = {
+      ...savedServer,
+      cachedTools: [{ inputSchema: { type: 'object' }, name: 'sibling-tool' }],
+      id: 'server-2',
+      slug: 'sibling',
+      url: 'https://sibling.example/mcp',
+    };
+    const storage = createStorage();
+    await updateRemoteMcpStore(storage, () => ({
+      result: undefined,
+      store: { servers: [savedServer, sibling] },
+    }));
+    storage.writes.length = 0;
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server =>
+          server.id === savedServer.id
+            ? {
+                ...server,
+                cachedTools: [{ inputSchema: { type: 'object' }, name: 'replacement' }],
+              }
+            : server
+        ),
+      },
+    }));
+
+    expect(storage.writes).toStrictEqual([toolsKey(savedServer.id), REMOTE_MCP_STORAGE_KEY]);
+    expect(storage.values.get(toolsKey(savedServer.id))).toStrictEqual([
+      { inputSchema: { type: 'object' }, name: 'replacement' },
+    ]);
+    expect(storage.values.get(toolsKey(sibling.id))).toStrictEqual(sibling.cachedTools);
+  });
+
+  it('lazily migrates the legacy monolithic tools blob and stops reading it once migrated', async () => {
+    const sibling = {
+      ...savedServer,
+      id: 'server-2',
+      slug: 'sibling',
+      url: 'https://sibling.example/mcp',
+    };
+    const siblingTools = [{ inputSchema: { type: 'object' }, name: 'sibling-tool' }];
+    const values = new Map<string, unknown>([
+      [
+        REMOTE_MCP_STORAGE_KEY,
+        { servers: [savedServerRecord, { ...savedServerRecord, ...sibling }] },
+      ],
+      [
+        REMOTE_MCP_TOOLS_STORAGE_KEY,
+        { tools: { [savedServer.id]: savedServer.cachedTools, [sibling.id]: siblingTools } },
+      ],
+    ]);
+    const accesses: string[] = [];
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => {
+        accesses.push(`get:${key}`);
+        return values.get(key);
+      },
+      setItem: (key, value) => {
+        accesses.push(`set:${key}`);
+        values.set(key, value);
+      },
+      removeItem: key => {
+        accesses.push(`remove:${key}`);
+        values.delete(key);
+      },
+    };
+
+    const loaded = await loadRemoteMcpStore(storage);
+    expect(loaded.servers.map(server => server.cachedTools)).toStrictEqual([
+      savedServer.cachedTools,
+      siblingTools,
+    ]);
+    expect(accesses).toContain(`get:${REMOTE_MCP_TOOLS_STORAGE_KEY}`);
+
+    accesses.length = 0;
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server => ({ ...server, enabled: false })),
+      },
+    }));
+    expect(accesses).toContain(`set:${toolsKey(savedServer.id)}`);
+    expect(accesses).toContain(`set:${toolsKey(sibling.id)}`);
+    expect(accesses).toContain(`remove:${REMOTE_MCP_TOOLS_STORAGE_KEY}`);
+    expect(values.has(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBe(false);
+
+    accesses.length = 0;
+    await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
+      servers: loaded.servers.map(server => ({ ...server, enabled: false })),
+    });
+    expect(accesses).not.toContain(`get:${REMOTE_MCP_TOOLS_STORAGE_KEY}`);
+  });
+
+  it('keeps metadata-only and already-OAuth updates away from every tool key', async () => {
+    const oauthServer = { ...savedServer, auth: { type: 'oauth' } as const };
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [oauthServer] }],
+      [toolsKey(savedServer.id), savedServer.cachedTools],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+    ]);
+    const accesses: string[] = [];
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => {
+        accesses.push(`get:${key}`);
+        return values.get(key);
+      },
+      setItem: (key, value) => {
+        accesses.push(`set:${key}`);
+        values.set(key, value);
+      },
+      removeItem: key => {
+        accesses.push(`remove:${key}`);
+        values.delete(key);
+      },
+    };
+
+    await updateRemoteMcpServerStatus(storage, savedServer.id, { status: 'needs_auth' });
+    await updateRemoteMcpOAuthState(storage, savedServer.id, {
+      tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
+    });
+
+    expect(accesses).toStrictEqual([
+      `get:${REMOTE_MCP_STORAGE_KEY}`,
+      `set:${REMOTE_MCP_STORAGE_KEY}`,
+      `get:${REMOTE_MCP_STORAGE_KEY}`,
+      `set:${REMOTE_MCP_STORAGE_KEY}`,
+    ]);
+  });
+
+  it('switches a server from non-OAuth to OAuth by touching only its own tools key', async () => {
+    const siblingRecord = {
+      ...savedServerRecord,
+      id: 'server-2',
+      slug: 'sibling',
+      url: 'https://sibling.example/mcp',
+    };
+    const siblingTools = [{ inputSchema: { type: 'object' }, name: 'sibling-tool' }];
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord, siblingRecord] }],
+      [toolsKey(savedServer.id), savedServer.cachedTools],
+      [toolsKey(siblingRecord.id), siblingTools],
+      [REMOTE_MCP_TOOLS_STORAGE_KEY, { tools: { [siblingRecord.id]: siblingTools } }],
+    ]);
+    const accesses: string[] = [];
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => {
+        accesses.push(`get:${key}`);
+        return values.get(key);
+      },
+      setItem: (key, value) => {
+        accesses.push(`set:${key}`);
+        values.set(key, value);
+      },
+      removeItem: key => {
+        accesses.push(`remove:${key}`);
+        values.delete(key);
+      },
+    };
+
+    await updateRemoteMcpOAuthState(storage, savedServer.id, {
+      tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
+    });
+
+    expect(accesses).toStrictEqual([
+      `get:${REMOTE_MCP_STORAGE_KEY}`,
+      `get:${toolsKey(savedServer.id)}`,
+      `remove:${toolsKey(savedServer.id)}`,
+      `set:${REMOTE_MCP_STORAGE_KEY}`,
+    ]);
+    expect(values.has(toolsKey(savedServer.id))).toBe(false);
+    expect(values.get(toolsKey(siblingRecord.id))).toStrictEqual(siblingTools);
+  });
+
+  it('does not delete a removed server tools key when the server write fails', async () => {
+    const siblingRecord = {
+      ...savedServerRecord,
+      id: 'server-2',
+      slug: 'sibling',
+      url: 'https://sibling.example/mcp',
+    };
+    const siblingTools = [{ inputSchema: { type: 'object' }, name: 'sibling-tool' }];
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [savedServerRecord, siblingRecord] }],
+      [toolsKey(savedServer.id), savedServer.cachedTools],
+      [toolsKey(siblingRecord.id), siblingTools],
+    ]);
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => values.get(key),
+      setItem: (key, value) => {
+        if (key === REMOTE_MCP_STORAGE_KEY) {
+          throw new Error('server write failed');
+        }
+        values.set(key, value);
+      },
+      removeItem: key => {
+        values.delete(key);
+      },
+    };
+
+    await expect(
+      updateRemoteMcpStore(storage, () => ({
+        result: undefined,
+        store: {
+          servers: [
+            {
+              ...savedServer,
+              cachedTools: siblingTools,
+              id: 'server-2',
+              slug: 'sibling',
+              url: siblingRecord.url,
+            },
+          ],
+        },
+      }))
+    ).rejects.toThrow('server write failed');
+    expect(values.get(toolsKey(savedServer.id))).toStrictEqual(savedServer.cachedTools);
+    expect(values.get(toolsKey(siblingRecord.id))).toStrictEqual(siblingTools);
+  });
+
+  it('enforces caps across per-server cached tools loads', async () => {
+    const makeTools = () =>
+      Array.from({ length: 32 }, (_unused, index) => ({
+        description: 'tool',
+        inputSchema: { pad: 'x'.repeat(8 * 1024), type: 'object' },
+        name: `tool-${index}`,
+      }));
+    const servers = Array.from({ length: 6 }, (_unused, index) => ({
+      ...savedServerRecord,
+      id: `server-${index}`,
+      slug: `remote-${index}`,
+      url: `https://remote${index}.example/mcp`,
+    }));
+    const values = new Map<string, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers }],
+      ...servers.map(server => [toolsKey(server.id), makeTools()] as const),
+    ]);
+    const storage: RemoteMcpStorageArea = {
+      getItem: key => values.get(key),
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    };
+
+    const store = await loadRemoteMcpStore(storage);
+    let totalBytes = 0;
+    for (const server of store.servers) {
+      const bytes = server.cachedTools.reduce(
+        (sum, tool) =>
+          sum +
+          JSON.stringify(tool.inputSchema).length +
+          (tool.description ?? '').length +
+          tool.name.length,
+        0
+      );
+      expect(bytes).toBeLessThanOrEqual(MAX_CACHED_TOOLS_BYTES_PER_SERVER);
+      totalBytes += bytes;
+    }
+    expect(totalBytes).toBeLessThanOrEqual(MAX_CACHED_TOOLS_TOTAL_BYTES);
   });
 
   it('keeps OAuth reads and writes isolated from the cached tools key', async () => {
@@ -1001,7 +1256,7 @@ describe('serialized store updates', () => {
       readonly key: string;
       readonly value: unknown;
     })[] = [];
-    const storedValues = new Map<string, unknown>([[REMOTE_MCP_STORAGE_KEY, { servers: [] }]]);
+    const storedValues = new Map<string, unknown>();
 
     const storage: RemoteMcpStorageArea = {
       getItem: key => {
@@ -1038,19 +1293,13 @@ describe('serialized store updates', () => {
     });
 
     /* The previous test queued on the chain, so these updates start on the next microtask. */
-    await drainUntil(() => loads.length === 2);
-    expect(loads.map(entry => entry.key)).toStrictEqual([
-      REMOTE_MCP_STORAGE_KEY,
-      REMOTE_MCP_TOOLS_STORAGE_KEY,
-    ]);
+    await drainUntil(() => loads.length === 1);
+    expect(loads[0]?.key).toBe(REMOTE_MCP_STORAGE_KEY);
 
     loads[0]?.load.resolve({ servers: [] });
-    loads[1]?.load.resolve(undefined);
     await drainUntil(() => saves.length === 1);
-    expect(saves[0]?.key).toBe(REMOTE_MCP_TOOLS_STORAGE_KEY);
-    expect(
-      (saves[0]!.value as { readonly tools: Record<string, unknown> }).tools['server-a']
-    ).toStrictEqual(savedServer.cachedTools);
+    expect(saves[0]?.key).toBe(toolsKey('server-a'));
+    expect(saves[0]?.value).toStrictEqual(savedServer.cachedTools);
 
     saves[0]?.resolve();
     await drainUntil(() => saves.length === 2);
@@ -1060,16 +1309,17 @@ describe('serialized store updates', () => {
     ]);
 
     saves[1]?.resolve();
-    await drainUntil(() => loads.length === 4);
+    await drainUntil(() => loads.length === 2);
+    expect(loads[1]?.key).toBe(REMOTE_MCP_STORAGE_KEY);
 
-    /* The second update loads the split store the first one just saved. */
-    loads[2]?.load.resolve(storedValues.get(REMOTE_MCP_STORAGE_KEY));
-    loads[3]?.load.resolve(storedValues.get(REMOTE_MCP_TOOLS_STORAGE_KEY));
+    /* The second update loads the server record, then the per-server key the first one saved. */
+    loads[1]?.load.resolve(storedValues.get(REMOTE_MCP_STORAGE_KEY));
+    await drainUntil(() => loads.length === 3);
+    expect(loads[2]?.key).toBe(toolsKey('server-a'));
+    loads[2]?.load.resolve(storedValues.get(toolsKey('server-a')));
     await drainUntil(() => saves.length === 3);
-    expect(saves[2]?.key).toBe(REMOTE_MCP_TOOLS_STORAGE_KEY);
-    expect(
-      Object.keys((saves[2]!.value as { readonly tools: Record<string, unknown> }).tools).toSorted()
-    ).toStrictEqual(['server-a', 'server-b']);
+    expect(saves[2]?.key).toBe(toolsKey('server-b'));
+    expect(saves[2]?.value).toStrictEqual(savedServer.cachedTools);
 
     saves[2]?.resolve();
     await drainUntil(() => saves.length === 4);
@@ -1082,20 +1332,14 @@ describe('serialized store updates', () => {
     saves[3]?.resolve();
     const outcomes = await Promise.all([first, second]);
     expect(outcomes.map(outcome => outcome.status)).toStrictEqual(['applied', 'applied']);
-
-    expect(
-      normalizeRemoteMcpStore(storedValues.get(REMOTE_MCP_STORAGE_KEY)).servers.map(
-        server => server.id
-      )
-    ).toStrictEqual(['server-a', 'server-b']);
   });
 
   it('restores cached tools when an account switch supersedes a tools write', async () => {
     const serverKey = `${REMOTE_MCP_STORAGE_KEY}:account-a`;
-    const toolsKey = `${REMOTE_MCP_TOOLS_STORAGE_KEY}:account-a`;
+    const perServerToolsKey = remoteMcpServerToolsStoreKey('account-a', savedServer.id);
     const values = new Map<string, unknown>([
       [serverKey, { servers: [savedServerRecord] }],
-      [toolsKey, { tools: { [savedServer.id]: savedServer.cachedTools } }],
+      [perServerToolsKey, savedServer.cachedTools],
     ]);
     const toolsSave = Promise.withResolvers<void>();
     let toolsSaveStarted = false;
@@ -1103,7 +1347,7 @@ describe('serialized store updates', () => {
       getItem: key => values.get(key),
       setItem: async (key, value) => {
         values.set(key, value);
-        if (key === toolsKey && !toolsSaveStarted) {
+        if (key === perServerToolsKey && !toolsSaveStarted) {
           toolsSaveStarted = true;
           await toolsSave.promise;
         }
@@ -1122,9 +1366,7 @@ describe('serialized store updates', () => {
       setAccountScope('account-b');
       toolsSave.resolve();
       await expect(pending).resolves.toStrictEqual({ status: 'superseded' });
-      expect(values.get(toolsKey)).toStrictEqual({
-        tools: { [savedServer.id]: savedServer.cachedTools },
-      });
+      expect(values.get(perServerToolsKey)).toStrictEqual(savedServer.cachedTools);
     } finally {
       setAccountScope(null);
     }

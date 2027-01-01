@@ -3,6 +3,7 @@ import {
   ACCOUNT_SCOPED_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
+  REMOTE_MCP_TOOLS_STORE_KEY,
   scopedKeyAccount,
 } from './account-scope';
 import { LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './local-agents/endpoints';
@@ -95,30 +96,30 @@ export const migrateAccountStorage = async (
       return [[base as LocalStorageKey, `${base}:${subject}` as LocalStorageKey, snapshot[name]]];
     }
   );
-  const itemMoves = [AGENT_CONVERSATION_ITEM_STORE_KEY, AGENT_WORKFLOW_ITEM_STORE_KEY].flatMap(
-    base => {
-      const itemPrefix = `${base.slice('local:'.length)}::`;
-      const itemNamePrefix = `${base.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
-      return Object.keys(snapshot).flatMap(
-        (name): [LocalStorageKey, LocalStorageKey, unknown][] => {
-          if (!name.startsWith(itemPrefix)) {
-            return [];
-          }
-          const suffix = name.slice(itemPrefix.length);
-          if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
-            return [];
-          }
-          return [
-            [
-              `local:${name}` as LocalStorageKey,
-              `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
-              snapshot[name],
-            ],
-          ];
-        }
-      );
-    }
-  );
+  const itemMoves = [
+    AGENT_CONVERSATION_ITEM_STORE_KEY,
+    AGENT_WORKFLOW_ITEM_STORE_KEY,
+    REMOTE_MCP_TOOLS_STORE_KEY,
+  ].flatMap(base => {
+    const itemPrefix = `${base.slice('local:'.length)}::`;
+    const itemNamePrefix = `${base.slice('local:'.length)}:${encodeURIComponent(subject)}::`;
+    return Object.keys(snapshot).flatMap((name): [LocalStorageKey, LocalStorageKey, unknown][] => {
+      if (!name.startsWith(itemPrefix)) {
+        return [];
+      }
+      const suffix = name.slice(itemPrefix.length);
+      if (Object.hasOwn(snapshot, `${itemNamePrefix}${suffix}`)) {
+        return [];
+      }
+      return [
+        [
+          `local:${name}` as LocalStorageKey,
+          `local:${itemNamePrefix}${suffix}` as LocalStorageKey,
+          snapshot[name],
+        ],
+      ];
+    });
+  });
   const allMoves = [...moves, ...itemMoves];
   await Promise.all(
     allMoves.map(async ([, target, value]) => {

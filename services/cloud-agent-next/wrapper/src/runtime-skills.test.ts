@@ -939,18 +939,26 @@ describe('skills.sh container installation', () => {
     const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-cache-'));
     const dlxDir = path.join(cacheDir, 'pnpm-cache', 'dlx');
     const entryRoots: string[] = [];
+    const nestedPaths: string[] = [];
     for (let index = 0; index < 40; index++) {
       const entryRoot = path.join(dlxDir, `entry-${index}`);
-      const packageDir = path.join(entryRoot, 'node_modules', '.pnpm', 'pkg');
+      let packageDir = path.join(entryRoot, 'node_modules', '.pnpm', 'pkg');
       await fs.mkdir(packageDir, { recursive: true });
       await fs.writeFile(path.join(packageDir, 'SKILL.md'), 'skill');
       entryRoots.push(entryRoot);
+      nestedPaths.push(packageDir, path.join(packageDir, 'SKILL.md'));
+      for (let depth = 0; depth < 8; depth++) {
+        packageDir = path.join(packageDir, `nested-${depth}`);
+        await fs.mkdir(packageDir, { recursive: true });
+        nestedPaths.push(packageDir);
+      }
     }
     const run = async (_command: string, args: string[], options?: ProcessOptions) => {
       await installNamedFixture(options, args[5]);
       return success;
     };
     const lstatCounts = new Map<string, number>();
+    const lstatOrder: string[] = [];
     let active = 0;
     let maxActive = 0;
     const originalLstat = fs.lstat.bind(fs);
@@ -962,6 +970,7 @@ describe('skills.sh container installation', () => {
     ) => {
       const resolved = path.resolve(String(target));
       lstatCounts.set(resolved, (lstatCounts.get(resolved) ?? 0) + 1);
+      lstatOrder.push(resolved);
       active++;
       maxActive = Math.max(maxActive, active);
       try {
@@ -993,8 +1002,18 @@ describe('skills.sh container installation', () => {
       await waitForRuntimeSkillsPnpmCacheMaintenance(cacheDir);
       expect(maxActive).toBeLessThanOrEqual(MAX_PNPM_CACHE_WALK_CONCURRENCY);
       expect(maxActive).toBeGreaterThan(1);
+      const entryRootSet = new Set(entryRoots.map(entryRoot => path.resolve(entryRoot)));
+      const firstChildIndex = lstatOrder.findIndex(target => !entryRootSet.has(target));
+      expect(firstChildIndex).toBeGreaterThanOrEqual(0);
+      const rootsBeforeFirstChild = lstatOrder
+        .slice(0, firstChildIndex)
+        .filter(target => entryRootSet.has(target)).length;
+      expect(rootsBeforeFirstChild).toBeLessThanOrEqual(MAX_PNPM_CACHE_WALK_CONCURRENCY);
       for (const entryRoot of entryRoots) {
         expect(lstatCounts.get(path.resolve(entryRoot))).toBe(1);
+      }
+      for (const nestedPath of nestedPaths) {
+        expect(lstatCounts.get(path.resolve(nestedPath))).toBe(1);
       }
     } finally {
       lstatSpy.mockRestore();

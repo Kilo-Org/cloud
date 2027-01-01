@@ -139,125 +139,91 @@ async function acquirePnpmCache(root: string, signal?: AbortSignal): Promise<voi
   }
 }
 
-type CacheWalkTask = () => void | Promise<void>;
-
-type CacheWalk = {
-  enqueue(task: CacheWalkTask): void;
-  run(): Promise<void>;
+type CacheMeasureFrame = {
+  path: string;
+  directoryMtimeMs: number;
+  children: string[];
+  nextChild: number;
+  size: number;
+  mtimeMs: number;
+  hasChildren: boolean;
 };
 
-function createCacheWalk(concurrency: number): CacheWalk {
-  const queue: CacheWalkTask[] = [];
-  let running = 0;
-  let settled = false;
-  let resolveDone: (() => void) | undefined;
-  let rejectDone: ((error: unknown) => void) | undefined;
-  const done = new Promise<void>((resolve, reject) => {
-    resolveDone = resolve;
-    rejectDone = reject;
-  });
-  const pump = (): void => {
-    if (settled) return;
-    if (queue.length === 0 && running === 0) {
-      settled = true;
-      resolveDone?.();
-      return;
-    }
-    while (running < concurrency && queue.length > 0) {
-      const task = queue.shift();
-      if (task === undefined) break;
-      running++;
-      Promise.resolve()
-        .then(task)
-        .then(
-          () => {
-            running--;
-            pump();
-          },
-          error => {
-            running--;
-            if (settled) return;
-            settled = true;
-            rejectDone?.(error);
-          }
-        );
-    }
-  };
-  return {
-    enqueue(task) {
-      if (settled) return;
-      queue.push(task);
-      pump();
-    },
-    run() {
-      pump();
-      return done;
-    },
-  };
+function applyChildMeasurement(frame: CacheMeasureFrame, entry: CacheEntry | undefined): void {
+  if (entry === undefined) return;
+  frame.hasChildren = true;
+  frame.size += entry.size;
+  if (entry.mtimeMs > frame.mtimeMs) frame.mtimeMs = entry.mtimeMs;
 }
 
-function enqueueCacheEntryMeasurement(
-  walk: CacheWalk,
-  entryPath: string,
-  onDone: (entry: CacheEntry | undefined) => void
-): void {
-  const node = {
-    path: entryPath,
-    size: 0,
-    mtimeMs: 0,
-    directoryMtimeMs: 0,
-    hasChildren: false,
-    pendingChildren: 0,
-    completed: false,
-  };
-  const complete = (entry: CacheEntry | undefined): void => {
-    if (node.completed) return;
-    node.completed = true;
-    onDone(entry);
-  };
-  const finalize = (): void => {
-    if (node.completed || node.pendingChildren > 0) return;
-    complete({
-      path: node.path,
-      size: node.size,
-      mtimeMs: node.hasChildren ? node.mtimeMs : node.directoryMtimeMs,
-    });
-  };
-  walk.enqueue(async () => {
-    const info = await fs.lstat(entryPath).catch(() => undefined);
-    if (node.completed) return;
-    if (info === undefined) {
-      complete(undefined);
-      return;
+// Iterative depth-first measurement keeps the pending work bounded by the tree
+// depth for each active entry instead of retaining one queued task per file.
+async function measureCacheEntry(entryPath: string): Promise<CacheEntry | undefined> {
+  const info = await fs.lstat(entryPath).catch(() => undefined);
+  if (info === undefined) return undefined;
+  if (!info.isDirectory()) {
+    return { path: entryPath, size: info.size, mtimeMs: info.mtimeMs };
+  }
+  const children = await fs.readdir(entryPath).catch(() => undefined);
+  if (children === undefined) {
+    return { path: entryPath, size: 0, mtimeMs: info.mtimeMs };
+  }
+  const stack: CacheMeasureFrame[] = [
+    {
+      path: entryPath,
+      directoryMtimeMs: info.mtimeMs,
+      children,
+      nextChild: 0,
+      size: 0,
+      mtimeMs: 0,
+      hasChildren: false,
+    },
+  ];
+  while (stack.length > 0) {
+    const frame = stack.at(-1);
+    if (frame === undefined) break;
+    if (frame.nextChild >= frame.children.length) {
+      stack.pop();
+      const entry = {
+        path: frame.path,
+        size: frame.size,
+        mtimeMs: frame.hasChildren ? frame.mtimeMs : frame.directoryMtimeMs,
+      };
+      const parent = stack[stack.length - 1];
+      if (parent === undefined) return entry;
+      applyChildMeasurement(parent, entry);
+      continue;
     }
-    if (!info.isDirectory()) {
-      complete({ path: entryPath, size: info.size, mtimeMs: info.mtimeMs });
-      return;
+    const childName = frame.children[frame.nextChild];
+    frame.nextChild++;
+    if (childName === undefined) continue;
+    const childPath = path.join(frame.path, childName);
+    const childInfo = await fs.lstat(childPath).catch(() => undefined);
+    if (childInfo === undefined) continue;
+    if (!childInfo.isDirectory()) {
+      applyChildMeasurement(frame, {
+        path: childPath,
+        size: childInfo.size,
+        mtimeMs: childInfo.mtimeMs,
+      });
+      continue;
     }
-    node.directoryMtimeMs = info.mtimeMs;
-    walk.enqueue(async () => {
-      const children = await fs.readdir(entryPath, { withFileTypes: true }).catch(() => undefined);
-      if (node.completed) return;
-      if (children === undefined) {
-        complete({ path: node.path, size: 0, mtimeMs: node.directoryMtimeMs });
-        return;
-      }
-      for (const child of children) {
-        node.pendingChildren++;
-        enqueueCacheEntryMeasurement(walk, path.join(entryPath, child.name), entry => {
-          if (node.completed) return;
-          node.pendingChildren--;
-          if (entry !== undefined) {
-            node.hasChildren = true;
-            node.size += entry.size;
-            if (entry.mtimeMs > node.mtimeMs) node.mtimeMs = entry.mtimeMs;
-          }
-          finalize();
-        });
-      }
-      finalize();
+    const grandchildren = await fs.readdir(childPath).catch(() => undefined);
+    if (grandchildren === undefined) {
+      applyChildMeasurement(frame, { path: childPath, size: 0, mtimeMs: childInfo.mtimeMs });
+      continue;
+    }
+    stack.push({
+      path: childPath,
+      directoryMtimeMs: childInfo.mtimeMs,
+      children: grandchildren,
+      nextChild: 0,
+      size: 0,
+      mtimeMs: 0,
+      hasChildren: false,
     });
-  });
+  }
+  return undefined;
 }
 
 // Only container directories are traversed; every other child (a whole dlx
@@ -268,27 +234,40 @@ function isCacheContainer(root: string, candidate: string): boolean {
   return relative === 'pnpm-cache' || relative === path.join('pnpm-cache', 'dlx');
 }
 
+async function collectCacheEntryPaths(
+  root: string,
+  directory: string = root,
+  paths: string[] = []
+): Promise<string[]> {
+  const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
+  if (children === undefined) return paths;
+  for (const child of children) {
+    const fullPath = path.join(directory, child.name);
+    if (child.isDirectory() && isCacheContainer(root, fullPath)) {
+      await collectCacheEntryPaths(root, fullPath, paths);
+      continue;
+    }
+    paths.push(fullPath);
+  }
+  return paths;
+}
+
 async function collectCacheEntries(root: string): Promise<CacheEntry[]> {
+  const entryPaths = await collectCacheEntryPaths(root);
+  if (entryPaths.length === 0) return [];
   const entries: CacheEntry[] = [];
-  const walk = createCacheWalk(MAX_PNPM_CACHE_WALK_CONCURRENCY);
-  const collectDirectory = (directory: string): void => {
-    walk.enqueue(async () => {
-      const children = await fs.readdir(directory, { withFileTypes: true }).catch(() => undefined);
-      if (children === undefined) return;
-      for (const child of children) {
-        const fullPath = path.join(directory, child.name);
-        if (child.isDirectory() && isCacheContainer(root, fullPath)) {
-          collectDirectory(fullPath);
-          continue;
-        }
-        enqueueCacheEntryMeasurement(walk, fullPath, entry => {
-          if (entry !== undefined) entries.push(entry);
-        });
-      }
-    });
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (nextIndex < entryPaths.length) {
+      const entryPath = entryPaths[nextIndex];
+      nextIndex++;
+      if (entryPath === undefined) continue;
+      const entry = await measureCacheEntry(entryPath);
+      if (entry !== undefined) entries.push(entry);
+    }
   };
-  collectDirectory(root);
-  await walk.run();
+  const workerCount = Math.min(MAX_PNPM_CACHE_WALK_CONCURRENCY, entryPaths.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
   return entries;
 }
 

@@ -346,13 +346,13 @@ describe('buildBrowserAriaSnapshot', () => {
     value.replaceAll(/\s+/gu, ' ').trim().slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
 
   const normalizedSnapshotName = (name: string): string => {
-    const snapshot = buildBrowserAriaSnapshot([axNode({ nodeId: '1', role: 'generic', name })]);
+    const snapshot = buildBrowserAriaSnapshot([axNode({ name, nodeId: '1', role: 'generic' })]);
 
     return snapshot.lines[0]?.name ?? '';
   };
 
   it('normalizes long mixed-whitespace aria names to the reference result', () => {
-    const name = ' \t\nword\u00a0 \t'.repeat(4000);
+    const name = ' \t\nword\u00A0 \t'.repeat(4000);
 
     expect(normalizedSnapshotName(name)).toBe(referenceNormalizeAriaName(name));
     expect(normalizedSnapshotName(name)).toBe(
@@ -366,12 +366,12 @@ describe('buildBrowserAriaSnapshot', () => {
   it('collapses every JavaScript whitespace code unit in aria names', () => {
     const unicodeWhitespace = [
       '\u0009',
-      '\u000a',
-      '\u000b',
-      '\u000c',
-      '\u000d',
+      '\u000A',
+      '\u000B',
+      '\u000C',
+      '\u000D',
       '\u0020',
-      '\u00a0',
+      '\u00A0',
       '\u1680',
       '\u2000',
       '\u2001',
@@ -383,13 +383,13 @@ describe('buildBrowserAriaSnapshot', () => {
       '\u2007',
       '\u2008',
       '\u2009',
-      '\u200a',
+      '\u200A',
       '\u2028',
       '\u2029',
-      '\u202f',
-      '\u205f',
+      '\u202F',
+      '\u205F',
       '\u3000',
-      '\ufeff',
+      '\uFEFF',
     ].join('');
     const name = `${unicodeWhitespace}alpha${unicodeWhitespace}beta${unicodeWhitespace}`;
 
@@ -399,7 +399,7 @@ describe('buildBrowserAriaSnapshot', () => {
 
   it('preserves a collapsed space at the 300-character boundary and drops trailing whitespace', () => {
     const boundarySpace = `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)} ${'b'.repeat(5000)}`;
-    const trailingWhitespace = `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)}${' \t\u00a0'.repeat(2000)}`;
+    const trailingWhitespace = `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)}${' \t\u00A0'.repeat(2000)}`;
 
     expect(normalizedSnapshotName(boundarySpace)).toBe(
       `${'a'.repeat(MAX_BROWSER_TOOL_NAME_LENGTH - 1)} `
@@ -412,45 +412,23 @@ describe('buildBrowserAriaSnapshot', () => {
     );
   });
 
-  it('bounds aria name normalization work to the emitted prefix', () => {
-    const hugeName = `${'word\u00a0 \t'.repeat(20_000)}tail`;
+  it('bounds aria name normalization scans to the emitted prefix', () => {
+    const hugeName = `${'word\u00A0 \t'.repeat(20_000)}tail`;
     const expected = referenceNormalizeAriaName(hugeName);
-    let longestTransformedString = 0;
-    const originalReplaceAll = String.prototype.replaceAll;
-    const originalTrim = String.prototype.trim;
-    const replaceAllSpy = vi
-      .spyOn(String.prototype, 'replaceAll')
-      .mockImplementation(function replaceAll(
-        this: string,
-        searchValue: string | RegExp,
-        replaceValue: string | ((substring: string, ...args: unknown[]) => string)
-      ): string {
-        longestTransformedString = Math.max(longestTransformedString, this.length);
-
-        return (
-          originalReplaceAll as (
-            this: string,
-            search: string | RegExp,
-            replacement: typeof replaceValue
-          ) => string
-        ).call(this, searchValue, replaceValue);
-      } as typeof String.prototype.replaceAll);
-    const trimSpy = vi.spyOn(String.prototype, 'trim').mockImplementation(function trim(
-      this: string
-    ): string {
-      longestTransformedString = Math.max(longestTransformedString, this.length);
-
-      return (originalTrim as (this: string) => string).call(this);
-    });
+    const codePointAtSpy = vi.spyOn(String.prototype, 'codePointAt');
+    let actual = '';
+    let scannedCodePoints = 0;
 
     try {
-      expect(normalizedSnapshotName(hugeName)).toBe(expected);
+      actual = normalizedSnapshotName(hugeName);
+      scannedCodePoints = codePointAtSpy.mock.calls.length;
     } finally {
-      replaceAllSpy.mockRestore();
-      trimSpy.mockRestore();
+      codePointAtSpy.mockRestore();
     }
 
-    expect(longestTransformedString).toBeLessThan(hugeName.length);
+    expect(actual).toBe(expected);
+    expect(scannedCodePoints).toBeGreaterThan(0);
+    expect(scannedCodePoints).toBeLessThan(MAX_BROWSER_TOOL_NAME_LENGTH * 4);
   });
 });
 

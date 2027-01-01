@@ -302,40 +302,48 @@ const TEXT_ROLES: ReadonlySet<string> = new Set([
 
 const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
-/** Matches the JavaScript `\s`/trim whitespace set without compiling a regex per character. */
-const isRegexWhitespace = (codeUnit: number): boolean =>
-  (codeUnit >= 0x09 && codeUnit <= 0x0d) ||
-  codeUnit === 0x20 ||
-  codeUnit === 0xa0 ||
-  codeUnit === 0x1680 ||
-  (codeUnit >= 0x2000 && codeUnit <= 0x200a) ||
-  codeUnit === 0x2028 ||
-  codeUnit === 0x2029 ||
-  codeUnit === 0x202f ||
-  codeUnit === 0x205f ||
-  codeUnit === 0x3000 ||
-  codeUnit === 0xfeff;
+/**
+ * Matches the JavaScript `\s`/trim whitespace set (U+0009-U+000D, U+0020,
+ * U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000,
+ * U+FEFF) without compiling a regex per character.
+ */
+const isRegexWhitespace = (codePoint: number | undefined): boolean =>
+  codePoint !== undefined &&
+  ((codePoint >= 9 && codePoint <= 13) ||
+    codePoint === 32 ||
+    codePoint === 160 ||
+    codePoint === 5760 ||
+    (codePoint >= 8192 && codePoint <= 8202) ||
+    codePoint === 8232 ||
+    codePoint === 8233 ||
+    codePoint === 8239 ||
+    codePoint === 8287 ||
+    codePoint === 12_288 ||
+    codePoint === 65_279);
 
 /**
  * Equivalent to `collapseWhitespace(value).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH)`
- * but scans only the prefix needed to fill the output limit, so a pathological
- * accessible name does not allocate and regex-scan the discarded suffix.
+ * but stops as soon as the output reaches the limit, bounding allocation and
+ * output instead of regex-scanning the discarded suffix. A whitespace run
+ * encountered before the limit is still scanned to its end to tell an internal
+ * separator from trailing whitespace that `trim()` would drop, so time remains
+ * O(n) for whitespace-heavy names.
  */
 const normalizeAriaName = (value: string): string => {
   const limit = MAX_BROWSER_TOOL_NAME_LENGTH;
-  const length = value.length;
+  const { length } = value;
   let result = '';
   let index = 0;
 
-  while (index < length && isRegexWhitespace(value.charCodeAt(index))) {
+  while (index < length && isRegexWhitespace(value.codePointAt(index))) {
     index += 1;
   }
 
   while (index < length && result.length < limit) {
-    if (isRegexWhitespace(value.charCodeAt(index))) {
+    if (isRegexWhitespace(value.codePointAt(index))) {
       let next = index + 1;
 
-      while (next < length && isRegexWhitespace(value.charCodeAt(next))) {
+      while (next < length && isRegexWhitespace(value.codePointAt(next))) {
         next += 1;
       }
 
@@ -350,7 +358,7 @@ const normalizeAriaName = (value: string): string => {
       const start = index;
       const maxEnd = Math.min(length, start + (limit - result.length));
 
-      while (index < maxEnd && !isRegexWhitespace(value.charCodeAt(index))) {
+      while (index < maxEnd && !isRegexWhitespace(value.codePointAt(index))) {
         index += 1;
       }
 

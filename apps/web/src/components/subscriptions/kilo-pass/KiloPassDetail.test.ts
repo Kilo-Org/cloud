@@ -403,6 +403,54 @@ describe('KiloPassDetail', () => {
     expect(markup).toContain('$0.95');
   });
 
+  it('restores focus to the enabled Change Plan opener when the modal closes', () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      mockStateQuery = {
+        data: {
+          subscription: mockDetailFocusSubscription(),
+          isEligibleForFirstMonthPromo: false,
+        },
+        isLoading: false,
+      };
+
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(createElement(KiloPassDetail));
+      });
+
+      const opener = [...dom.container.querySelectorAll<HTMLButtonElement>('button')].find(
+        button => button.textContent === 'Change Plan'
+      );
+      if (!opener) {
+        throw new Error('Expected Change Plan button to be rendered');
+      }
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => opener,
+      });
+      act(() => {
+        opener.click();
+      });
+      expect(dom.container.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(mockDialogCloseAutoFocus).toBeDefined();
+
+      const openerFocusSpy = jest.spyOn(opener, 'focus');
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).toHaveBeenCalled();
+      expect(opener.disabled).toBe(false);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
   it('moves focus to the detail container when the modal opener becomes disabled on close', () => {
     const dom = installDom();
     let root: Root | undefined;
@@ -433,6 +481,7 @@ describe('KiloPassDetail', () => {
       act(() => {
         opener.click();
       });
+      expect(dom.container.querySelector('[role="dialog"]')).not.toBeNull();
       expect(mockDialogCloseAutoFocus).toBeDefined();
 
       const fallback = dom.container.querySelector<HTMLDivElement>('div[tabindex="-1"]');

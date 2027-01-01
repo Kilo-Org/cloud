@@ -239,6 +239,52 @@ describe('KiloPassActiveSubscriptionCard', () => {
     expect(html).toContain('DATE(2026-02-01T00:00:00.000Z)');
   });
 
+  test('restores focus to the enabled manage opener when the modal closes', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const { KiloPassActiveSubscriptionCard } =
+        (await import('./KiloPassActiveSubscriptionCard')) as {
+          KiloPassActiveSubscriptionCard: typeof KiloPassActiveSubscriptionCardComponent;
+        };
+      root = createRoot(dom.container);
+      act(() => {
+        root?.render(
+          createElement(KiloPassActiveSubscriptionCard, { subscription: buildSubscription() })
+        );
+      });
+
+      const manageButton = dom.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Manage Kilo Pass subscription"]'
+      );
+      if (!manageButton) {
+        throw new Error('Expected manage button to be rendered');
+      }
+      Object.defineProperty(dom.document, 'activeElement', {
+        configurable: true,
+        get: () => manageButton,
+      });
+      act(() => {
+        manageButton.click();
+      });
+      expect(dom.container.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(mockDialogCloseAutoFocus).toBeDefined();
+
+      const openerFocusSpy = jest.spyOn(manageButton, 'focus');
+      const preventDefault = jest.fn();
+      act(() => {
+        mockDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(openerFocusSpy).toHaveBeenCalled();
+      expect(manageButton.disabled).toBe(false);
+    } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
   test('moves focus to the header container when the manage opener becomes unavailable on modal close', async () => {
     const dom = installDom();
     let root: Root | undefined;
@@ -280,6 +326,7 @@ describe('KiloPassActiveSubscriptionCard', () => {
       act(() => {
         manageButton.click();
       });
+      expect(dom.container.querySelector('[role="dialog"]')).not.toBeNull();
       expect(mockDialogCloseAutoFocus).toBeDefined();
 
       manageButton.disabled = true;

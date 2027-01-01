@@ -6,6 +6,8 @@ import { useAuth } from '@/lib/auth/auth-context';
 
 import { importSshConfig, type SshConfigPlan } from './config-import';
 import { normalizeAccountId } from './database';
+import { listForwardsForHost } from './forwards';
+import { stopForwardEverywhere } from './forwards-runtime';
 import { createHost, deleteHost, getHost, listHosts, type SshHostInput, updateHost } from './hosts';
 import { createKey, listKeyMetadata, type SshKeyInput } from './keys';
 import { listKnownHosts, removeKnownHost } from './known-hosts';
@@ -132,7 +134,14 @@ export function useSshHostMutations() {
   });
   const remove = useMutation({
     mutationFn: async (id: string) => {
-      deleteHost(await sshDatabase(accountId), id);
+      const db = await sshDatabase(accountId);
+      const forwards = listForwardsForHost(db, id);
+      deleteHost(db, id);
+      // Status is published synchronously and native teardown stays tracked
+      // for account teardown, so removal must not wait on native teardown.
+      for (const forward of forwards) {
+        void stopForwardEverywhere(forward.id);
+      }
     },
     onSuccess: () => void removeInvalidate(),
   });

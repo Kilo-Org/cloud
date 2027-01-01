@@ -90,16 +90,11 @@ function useBriefingNotificationSwitch() {
     pending: update.isPending,
     unavailable: offline || !preferences.data || update.isPending,
     setEnabled: (notificationsEnabled: boolean) => {
-      const current = preferences.data;
-      if (!current || offline || update.isPending) {
+      if (!preferences.data || offline || update.isPending) {
         return;
       }
       update.mutate({
         notificationsEnabled,
-        timezone: current.timezone,
-        nightStart: current.nightStart,
-        morningStart: current.morningStart,
-        morningEnd: current.morningEnd,
         language: locale,
       });
     },

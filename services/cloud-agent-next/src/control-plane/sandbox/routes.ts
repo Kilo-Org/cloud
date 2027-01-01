@@ -177,6 +177,12 @@ function parseFailureSubtype(
   return parsed.success ? parsed.data : undefined;
 }
 
+function parseStoredRouteSpec(raw: unknown): ControlPlaneRouteSpec {
+  const parsed = controlPlaneRouteSpecSchema.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  return controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(raw));
+}
+
 export function routeFromRow(
   db: RouteDatabase,
   row: RouteRow,
@@ -185,7 +191,7 @@ export function routeFromRow(
   const failureSubtype = parseFailureSubtype(row.failure_subtype);
   return {
     sessionId: row.session_id,
-    spec: controlPlaneRouteSpecSchema.parse(projectStoredRouteSpec(JSON.parse(row.spec))),
+    spec: parseStoredRouteSpec(JSON.parse(row.spec)),
     grant:
       row.grant === null
         ? null

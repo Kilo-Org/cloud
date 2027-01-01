@@ -4,7 +4,7 @@
  * behavior is covered by `environment-service.test.ts`.
  */
 import { generateKeyPairSync } from 'node:crypto';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { cloud_agent_environments, organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { isUniqueViolation } from '@/lib/db-errors';
@@ -52,6 +52,66 @@ const bitbucket = (repoFullName: string): EnvironmentRepositoryEntry => ({
 
 function userOwner(id: string): EnvironmentOwner {
   return { type: 'user', id };
+}
+
+type PlanNode = {
+  'Node Type'?: string;
+  'Subplan Name'?: string;
+  'Actual Loops'?: number;
+  Plans?: PlanNode[];
+};
+
+function collectPlanNodes(node: PlanNode): PlanNode[] {
+  return [node, ...(node.Plans ?? []).flatMap(collectPlanNodes)];
+}
+
+function parsePlan(rows: { 'QUERY PLAN': unknown }[]): PlanNode {
+  const raw = rows[0]?.['QUERY PLAN'];
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const plan = (parsed as [{ Plan: PlanNode }] | undefined)?.[0]?.Plan;
+  if (!plan) throw new Error('Missing EXPLAIN plan');
+  return plan;
+}
+
+/** Capture compiled SQL for executed selects while still running them against Postgres. */
+function withCapturedSelects<T extends object>(database: T) {
+  const queries: { sql: string; params: unknown[] }[] = [];
+  const wrap = (target: object): object =>
+    new Proxy(target, {
+      get(t, property, receiver) {
+        if (property === 'then') {
+          return (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
+            const compiled = (t as { toSQL: () => { sql: string; params: unknown[] } }).toSQL();
+            queries.push({ sql: compiled.sql, params: compiled.params });
+            const then = Reflect.get(t, property, receiver) as (
+              onfulfilled: (value: unknown) => unknown,
+              onrejected: (reason: unknown) => unknown
+            ) => Promise<unknown>;
+            return then.call(t, resolve, reject);
+          };
+        }
+        const value = Reflect.get(t, property, receiver) as unknown;
+        if (typeof value === 'function') {
+          return (...args: unknown[]) => {
+            const result = (value as (...methodArgs: unknown[]) => unknown).apply(t, args);
+            if (result === t) return receiver;
+            return result !== null && typeof result === 'object' ? wrap(result) : result;
+          };
+        }
+        return value;
+      },
+    });
+  const proxied = new Proxy(database, {
+    get(target, property, receiver) {
+      if (property === 'select') {
+        const select = Reflect.get(target, property, target) as (...args: unknown[]) => object;
+        return (...args: unknown[]) => wrap(Reflect.apply(select, target, args));
+      }
+      const value = Reflect.get(target, property, receiver) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { db: proxied, queries };
 }
 
 async function createV2(
@@ -450,6 +510,46 @@ describe('multi-repository (V2) environments', () => {
         repository: { platform: 'github', repoFullName: 'acme/widgets' },
       });
       expect(resolution).toMatchObject({ status: 'conflict' });
+    });
+
+    test('reports a conflict without aggregating variables across matching environments', async () => {
+      const user = await insertTestUser();
+      const ownerId = owner(user.id);
+      await createEnv({
+        owner: ownerId,
+        createdByUserId: user.id,
+        name: 'one',
+        repositories: [github('acme/widgets'), github('acme/api')],
+        plainVars: { ONE: 'value-one' },
+        secrets: { SECRET_ONE: 'synthetic-secret-one' },
+      });
+      await createEnv({
+        owner: ownerId,
+        createdByUserId: user.id,
+        name: 'two',
+        repositories: [github('acme/widgets'), github('acme/web')],
+        plainVars: { TWO: 'value-two' },
+        secrets: { SECRET_TWO: 'synthetic-secret-two' },
+      });
+
+      const capture = withCapturedSelects(db);
+      const resolution = await loadEnvironmentForSession(capture.db, {
+        owner: ownerId,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      });
+      expect(resolution).toMatchObject({ status: 'conflict' });
+
+      const captured = capture.queries.find(query => query.sql.includes('json_agg'));
+      if (!captured) throw new Error('Expected the implicit session query');
+      expect(captured.sql.toLowerCase()).toContain('count(*) over');
+      const { rows } = await pool.query<{ 'QUERY PLAN': unknown }>(
+        `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${captured.sql}`,
+        captured.params
+      );
+      const subplanLoops = collectPlanNodes(parsePlan(rows))
+        .filter(node => node['Node Type'] === 'SubPlan' || node['Subplan Name'] !== undefined)
+        .reduce((total, node) => total + (node['Actual Loops'] ?? 0), 0);
+      expect(subplanLoops).toBe(0);
     });
 
     test('reports none for a repository no environment contains, another owner, and a deleted organization', async () => {

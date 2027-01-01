@@ -8,7 +8,7 @@ import {
   type CloudAgentEnvironment,
 } from '@kilocode/db/schema';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import type { SQL } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import {
   createEnvironment,
   createEnvironmentWithLockedOwner,
@@ -19,6 +19,8 @@ import {
   loadEnvironmentForSession,
   loadEnvironmentForSandbox,
   loadHostedEnvironmentForSession,
+  listEnvironments,
+  listEnvironmentsForOwner,
   listHostedEnvironmentSummaries,
   lockActiveOrganization,
   updateEnvironment,
@@ -99,6 +101,9 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
     leftJoin() {
       return this;
     }
+    leftJoinLateral() {
+      return this;
+    }
     where(clause: unknown) {
       this.whereClause = clause;
       return this;
@@ -115,6 +120,13 @@ function createFakeDatabase(config: FakeDbConfig = {}) {
     }
     groupBy() {
       return this;
+    }
+    as(name = 'subquery') {
+      return {
+        environmentId: sql.raw(`"${name}"."environment_id"`),
+        plainVarCount: sql.raw(`"${name}"."plain_var_count"`),
+        secretCount: sql.raw(`"${name}"."secret_count"`),
+      };
     }
     for(strength: string) {
       this.forStrength = strength;
@@ -444,6 +456,105 @@ describe('environment service statement work', () => {
         statement => statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
       )
     ).toEqual([]);
+  });
+
+  test('environment listings fetch summaries and variable counts in one SELECT', async () => {
+    const summaryRow = {
+      environment: environmentRow(),
+      plainVarCount: 2,
+      secretCount: 1,
+    };
+    const select: FakeDbConfig['select'] = ({ table, selection }) => {
+      if (table !== cloud_agent_environments) return [];
+      if (
+        selection &&
+        typeof selection === 'object' &&
+        'plainVarCount' in selection &&
+        'secretCount' in selection
+      ) {
+        return [summaryRow];
+      }
+      return [];
+    };
+
+    const repositoryFake = createFakeDatabase({ select });
+    const byRepository = await listEnvironments(repositoryFake.db, USER_OWNER, {
+      platform: 'github',
+      repoFullName: 'acme/widgets',
+    });
+    expect(byRepository).toEqual([
+      expect.objectContaining({ id: ENV_ID, plainVarCount: 2, secretCount: 1 }),
+    ]);
+    expect(repositoryFake.state.statements).toHaveLength(1);
+    expect(repositoryFake.state.statements[0]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+
+    const ownerFake = createFakeDatabase({ select });
+    const byOwner = await listEnvironmentsForOwner(ownerFake.db, USER_OWNER);
+    expect(byOwner).toEqual([
+      expect.objectContaining({ id: ENV_ID, plainVarCount: 2, secretCount: 1 }),
+    ]);
+    expect(ownerFake.state.statements).toHaveLength(1);
+    expect(ownerFake.state.statements[0]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+  });
+
+  test('updateEnvironment validates variable changes without a post-write count SELECT', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table, selection }) => {
+        if (table === cloud_agent_environments) return [environmentRow()];
+        if (table === cloud_agent_environment_vars) {
+          if (selection && typeof selection === 'object' && 'count' in selection) {
+            return [{ count: 1 }];
+          }
+          return [
+            {
+              key: 'PLAIN',
+              plainValue: 'before',
+              isSecret: false,
+              delivery: 'env',
+              networkValue: null,
+            },
+          ];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      plainVars: { PLAIN: 'after' },
+    });
+
+    expect(result).toEqual({ configurationRevision: 2 });
+    const variableSelects = fake.state.statements.filter(
+      statement => statement.kind === 'select' && statement.table === cloud_agent_environment_vars
+    );
+    expect(variableSelects).toHaveLength(1);
+    expect((variableSelects[0] as { selection: object }).selection).not.toHaveProperty('count');
+  });
+
+  test('implicit session lookup guards variable aggregation for conflicts', async () => {
+    const fake = createFakeDatabase();
+    const resolution = await loadEnvironmentForSession(fake.db, {
+      owner: USER_OWNER,
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+    });
+
+    expect(resolution).toEqual({ status: 'none' });
+    expect(fake.state.statements).toHaveLength(1);
+    const statement = fake.state.statements[0];
+    if (!statement || statement.kind !== 'select') throw new Error('Expected environment select');
+    const selection = statement.selection as { vars?: unknown };
+    const rendered = new PgDialect().sqlToQuery(selection.vars as SQL).sql;
+    expect(rendered.toLowerCase()).toContain('count(*) over ()');
   });
 
   test('session, sandbox and build loaders each execute one SELECT without a transaction', async () => {

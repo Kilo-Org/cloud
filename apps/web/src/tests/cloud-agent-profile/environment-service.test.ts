@@ -45,6 +45,48 @@ const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toStri
 
 const SECRET_PLAINTEXT = 'swordfish-secret-value';
 
+/** Count executed `select` statements while still running the query against Postgres. */
+function withExecutedSelectCounter<T extends { select: (...args: never[]) => unknown }>(
+  database: T
+) {
+  let executed = 0;
+  const select = database.select.bind(database) as (...args: unknown[]) => object;
+  const wrap = (target: object): object =>
+    new Proxy(target, {
+      get(t, property, receiver) {
+        if (property === 'then') {
+          return (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) => {
+            executed++;
+            const then = Reflect.get(t, property, receiver) as (
+              onfulfilled: (value: unknown) => unknown,
+              onrejected: (reason: unknown) => unknown
+            ) => Promise<unknown>;
+            return then.call(t, resolve, reject);
+          };
+        }
+        const value = Reflect.get(t, property, receiver) as unknown;
+        if (typeof value === 'function') {
+          return (...args: unknown[]) => {
+            const result = (value as (...methodArgs: unknown[]) => unknown).apply(t, args);
+            if (result === t) return receiver;
+            return result !== null && typeof result === 'object' ? wrap(result) : result;
+          };
+        }
+        return value;
+      },
+    });
+  const proxied = new Proxy(database, {
+    get(target, property, receiver) {
+      if (property === 'select') {
+        return (...args: unknown[]) => wrap(select(...args));
+      }
+      const value = Reflect.get(target, property, receiver) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { db: proxied, count: () => executed };
+}
+
 /** Wrap a transaction so a test can see which statements the service built. */
 function recordStatements<T extends object>(tx: T, statements: string[]): T {
   return new Proxy(tx, {
@@ -494,6 +536,36 @@ describe('repository environment service', () => {
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     });
+
+    test('writes variable changes without a post-write count query (performance)', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'CI',
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+        plainVars: { PLAIN: 'before' },
+      });
+
+      const statements: string[] = [];
+      const revision = await db.transaction(tx =>
+        updateEnvironment(recordStatements(tx, statements), publicKeyBase64, {
+          owner,
+          environmentId: id,
+          plainVars: { PLAIN: 'after' },
+          secrets: [{ key: 'ADDED', value: 'synthetic-secret' }],
+        })
+      );
+      expect(revision).toEqual({ configurationRevision: 2 });
+      expect(statements.filter(statement => statement === 'select')).toHaveLength(2);
+      const environment = await getEnvironment(db, id, owner);
+      expect(environment.plainVars).toEqual([
+        expect.objectContaining({ key: 'PLAIN', value: 'after' }),
+      ]);
+      expect(environment.secretKeys).toEqual(['ADDED']);
+    });
   });
 
   describe('list', () => {
@@ -618,6 +690,91 @@ describe('repository environment service', () => {
 
       expect(personal.map(summary => summary.name)).toEqual(['personal']);
       expect(shared.map(summary => summary.name)).toEqual(['shared']);
+    });
+
+    test('lists summaries and variable counts in one statement (performance)', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'counted',
+        platform: 'github',
+        repoFullName: 'acme/counted',
+        plainVars: { PLAIN: 'plain-value' },
+        secrets: { SECRET: 'secret-value' },
+        networkSecrets: [
+          {
+            key: 'NETWORK',
+            value: 'network-secret-value',
+            allowedHosts: ['api.example.com'],
+            locations: ['header'],
+          },
+        ],
+      });
+
+      const listedCounter = withExecutedSelectCounter(db);
+      const listed = await listEnvironments(listedCounter.db, owner, {
+        platform: 'github',
+        repoFullName: 'acme/counted',
+      });
+      expect(listedCounter.count()).toBe(1);
+      expect(listed).toEqual([
+        expect.objectContaining({ name: 'counted', plainVarCount: 1, secretCount: 2 }),
+      ]);
+
+      const ownerCounter = withExecutedSelectCounter(db);
+      const owned = await listEnvironmentsForOwner(ownerCounter.db, owner);
+      expect(ownerCounter.count()).toBe(1);
+      expect(owned).toEqual([
+        expect.objectContaining({ name: 'counted', plainVarCount: 1, secretCount: 2 }),
+      ]);
+    });
+
+    test('preserves repository and owner listing filters including deleted organizations', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization('Listing filter org', user.id, 0);
+      const orgOwner: EnvironmentOwner = { type: 'organization', id: organization.id };
+      await createEnv({
+        owner: userOwner(user.id),
+        createdByUserId: user.id,
+        name: 'personal',
+        platform: 'github',
+        repoFullName: 'acme/shared',
+      });
+      await createEnv({
+        owner: orgOwner,
+        createdByUserId: user.id,
+        name: 'organization',
+        platform: 'github',
+        repoFullName: 'acme/shared',
+      });
+
+      expect(
+        (
+          await listEnvironments(db, userOwner(user.id), {
+            platform: 'github',
+            repoFullName: 'acme/shared',
+          })
+        ).map(summary => summary.name)
+      ).toEqual(['personal']);
+      expect(
+        (await listEnvironmentsForOwner(db, userOwner(user.id))).map(summary => summary.name)
+      ).toEqual(['personal']);
+
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, organization.id));
+      expect(
+        await listEnvironments(db, orgOwner, {
+          platform: 'github',
+          repoFullName: 'acme/shared',
+        })
+      ).toEqual([]);
+      expect((await listEnvironmentsForOwner(db, orgOwner)).map(summary => summary.name)).toEqual([
+        'organization',
+      ]);
     });
 
     test('lists every repository for an owner', async () => {

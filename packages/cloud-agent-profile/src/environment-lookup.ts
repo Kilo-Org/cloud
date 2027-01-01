@@ -1,6 +1,7 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
   cloud_agent_environment_setup_runs,
+  cloud_agent_environment_vars,
   cloud_agent_environments,
   organizations,
   type CloudAgentEnvironment,
@@ -135,6 +136,42 @@ export function environmentContainsRepository(repository: EnvironmentRepositoryI
 }
 
 /**
+ * Drafts are excluded unless the caller names the one draft it may see.
+ */
+function draftVisibilityCondition(options?: { includeDraftId?: string }) {
+  return options?.includeDraftId === undefined
+    ? eq(cloud_agent_environments.is_draft, false)
+    : or(
+        eq(cloud_agent_environments.is_draft, false),
+        eq(cloud_agent_environments.id, options.includeDraftId)
+      );
+}
+
+/**
+ * Per-environment plaintext and secret row counts in one lateral subquery. Every
+ * variable row is counted by `is_secret`, including network-delivery rows.
+ */
+export function environmentVariableCountsLateral(db: Pick<WorkerDb, 'select'>) {
+  const isSecret = cloud_agent_environment_vars.is_secret;
+  return db
+    .select({
+      environmentId: cloud_agent_environment_vars.environment_id,
+      plainVarCount: sql<number>`count(*) filter (where not ${isSecret})`.as('plain_var_count'),
+      secretCount: sql<number>`count(*) filter (where ${isSecret})`.as('secret_count'),
+    })
+    .from(cloud_agent_environment_vars)
+    .where(eq(cloud_agent_environment_vars.environment_id, cloud_agent_environments.id))
+    .groupBy(cloud_agent_environment_vars.environment_id)
+    .as('environment_variable_counts');
+}
+
+export type EnvironmentSummaryQueryRow = {
+  environment: CloudAgentEnvironment;
+  plainVarCount: unknown;
+  secretCount: unknown;
+};
+
+/**
  * The environments that match a condition, ordered by name and id, whose owning
  * organization is active. A personal environment has no organization row, so the
  * left join keeps it. Drafts are excluded unless the caller names the one draft
@@ -145,13 +182,6 @@ export async function selectActiveEnvironments(
   condition: SQL | undefined,
   options?: { includeDraftId?: string }
 ): Promise<CloudAgentEnvironment[]> {
-  const draftVisibility =
-    options?.includeDraftId === undefined
-      ? eq(cloud_agent_environments.is_draft, false)
-      : or(
-          eq(cloud_agent_environments.is_draft, false),
-          eq(cloud_agent_environments.id, options.includeDraftId)
-        );
   const rows = await db
     .select({ environment: cloud_agent_environments })
     .from(cloud_agent_environments)
@@ -159,9 +189,36 @@ export async function selectActiveEnvironments(
       organizations,
       eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
     )
-    .where(and(condition, draftVisibility, isNull(organizations.deleted_at)))
+    .where(and(condition, draftVisibilityCondition(options), isNull(organizations.deleted_at)))
     .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id));
   return rows.map(row => row.environment);
+}
+
+/**
+ * Active environments with their variable counts from one statement and one
+ * snapshot. A personal environment has no organization row, so the left join
+ * keeps it; drafts are excluded unless the caller names the one draft it may see.
+ */
+export async function selectActiveEnvironmentSummaries(
+  db: Pick<WorkerDb, 'select'>,
+  condition: SQL | undefined,
+  options?: { includeDraftId?: string }
+): Promise<EnvironmentSummaryQueryRow[]> {
+  const counts = environmentVariableCountsLateral(db);
+  return db
+    .select({
+      environment: cloud_agent_environments,
+      plainVarCount: sql<unknown>`coalesce(${counts.plainVarCount}, 0)`,
+      secretCount: sql<unknown>`coalesce(${counts.secretCount}, 0)`,
+    })
+    .from(cloud_agent_environments)
+    .leftJoin(
+      organizations,
+      eq(cloud_agent_environments.owned_by_organization_id, organizations.id)
+    )
+    .leftJoinLateral(counts, sql`true`)
+    .where(and(condition, draftVisibilityCondition(options), isNull(organizations.deleted_at)))
+    .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id));
 }
 
 /** Every active environment of an owner that contains a repository. */

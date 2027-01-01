@@ -6,7 +6,7 @@ import {
   organizations,
   type CloudAgentEnvironment,
 } from '@kilocode/db/schema';
-import { and, asc, count, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   anyEncryptedEnvelopeSchema,
@@ -59,9 +59,11 @@ import {
   allowedDraftRunCondition,
   buildEnvironmentOwnershipCondition,
   environmentContainsRepository,
+  environmentVariableCountsLateral,
+  selectActiveEnvironmentSummaries,
   selectActiveEnvironments,
-  selectEnvironmentsContainingRepository,
   type EnvironmentSelection,
+  type EnvironmentSummaryQueryRow,
 } from './environment-lookup';
 import {
   identityResponseOf,
@@ -384,37 +386,6 @@ async function applySecretChanges(
   }
 
   return changed;
-}
-
-async function countsFor(
-  db: WorkerDb,
-  environmentIds: string[]
-): Promise<{
-  plainVarCount: Map<string, number>;
-  secretCount: Map<string, number>;
-}> {
-  if (environmentIds.length === 0) {
-    return { plainVarCount: new Map(), secretCount: new Map() };
-  }
-
-  const varCounts = await db
-    .select({
-      environmentId: cloud_agent_environment_vars.environment_id,
-      isSecret: cloud_agent_environment_vars.is_secret,
-      count: count(),
-    })
-    .from(cloud_agent_environment_vars)
-    .where(inArray(cloud_agent_environment_vars.environment_id, environmentIds))
-    .groupBy(cloud_agent_environment_vars.environment_id, cloud_agent_environment_vars.is_secret);
-
-  const plainVarCount = new Map<string, number>();
-  const secretCount = new Map<string, number>();
-  for (const row of varCounts) {
-    const target = row.isSecret ? secretCount : plainVarCount;
-    target.set(row.environmentId, Number(row.count));
-  }
-
-  return { plainVarCount, secretCount };
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -1019,16 +990,6 @@ async function updateEnvironmentInternal(
     await replacePlainVars(tx, input.environmentId, plainVars);
   }
 
-  // The cap is enforced above from the resulting set; this keeps the stored
-  // rows as the last word for a set that predates the limit.
-  if (changesVariables) {
-    const [row] = await tx
-      .select({ count: count() })
-      .from(cloud_agent_environment_vars)
-      .where(eq(cloud_agent_environment_vars.environment_id, input.environmentId));
-    validateEnvironmentVarCount(Number(row?.count ?? 0));
-  }
-
   // Name, allocation and network policy are not build inputs; they never advance the revision.
   // All column changes go into one UPDATE (none for a no-op edit).
   const updateValues = {
@@ -1410,24 +1371,14 @@ export async function getEnvironmentNames(
   return new Map(environments.map(environment => [environment.id, environment.name]));
 }
 
-async function summarizeEnvironments(
-  db: WorkerDb,
-  environments: CloudAgentEnvironment[]
-): Promise<EnvironmentSummary[]> {
-  if (environments.length === 0) return [];
-
-  const { plainVarCount, secretCount } = await countsFor(
-    db,
-    environments.map(environment => environment.id)
-  );
-
-  return environments.map(environment => ({
-    ...toBaseResponseColumns(environment),
-    ...identityResponseOf(environment),
-    plainVarCount: plainVarCount.get(environment.id) ?? 0,
-    secretCount: secretCount.get(environment.id) ?? 0,
-    commandCount: environment.commands.length,
-  }));
+function environmentSummaryOf(row: EnvironmentSummaryQueryRow): EnvironmentSummary {
+  return {
+    ...toBaseResponseColumns(row.environment),
+    ...identityResponseOf(row.environment),
+    plainVarCount: Number(row.plainVarCount ?? 0),
+    secretCount: Number(row.secretCount ?? 0),
+    commandCount: row.environment.commands.length,
+  };
 }
 
 export async function listEnvironments(
@@ -1435,8 +1386,11 @@ export async function listEnvironments(
   owner: EnvironmentOwner,
   repository: EnvironmentRepositoryIdentity
 ): Promise<EnvironmentSummary[]> {
-  const environments = await selectEnvironmentsContainingRepository(db, owner, repository);
-  return summarizeEnvironments(db, environments);
+  const rows = await selectActiveEnvironmentSummaries(
+    db,
+    and(buildEnvironmentOwnershipCondition(owner), environmentContainsRepository(repository))
+  );
+  return rows.map(environmentSummaryOf);
 }
 
 /** List every environment an owner has, across all repositories. */
@@ -1444,15 +1398,21 @@ export async function listEnvironmentsForOwner(
   db: WorkerDb,
   owner: EnvironmentOwner
 ): Promise<EnvironmentSummary[]> {
-  const environments = await db
-    .select()
+  const counts = environmentVariableCountsLateral(db);
+  const rows = await db
+    .select({
+      environment: cloud_agent_environments,
+      plainVarCount: sql<unknown>`coalesce(${counts.plainVarCount}, 0)`,
+      secretCount: sql<unknown>`coalesce(${counts.secretCount}, 0)`,
+    })
     .from(cloud_agent_environments)
+    .leftJoinLateral(counts, sql`true`)
     .where(
       and(buildEnvironmentOwnershipCondition(owner), eq(cloud_agent_environments.is_draft, false))
     )
-    .orderBy(cloud_agent_environments.name, cloud_agent_environments.id);
+    .orderBy(asc(cloud_agent_environments.name), asc(cloud_agent_environments.id));
 
-  return summarizeEnvironments(db, environments);
+  return rows.map(environmentSummaryOf);
 }
 
 export type HostedEnvironmentRepositorySummary = {
@@ -1586,6 +1546,7 @@ type StoredEnvironmentVariableRow = {
  */
 function environmentVariablesSql(options?: {
   skipDraft?: boolean;
+  onlyWhenSingleMatch?: boolean;
 }): SQL<StoredEnvironmentVariableRow[]> {
   const aggregated = sql<StoredEnvironmentVariableRow[]>`coalesce((
     select json_agg(json_build_object(
@@ -1599,6 +1560,11 @@ function environmentVariablesSql(options?: {
     from ${cloud_agent_environment_vars}
     where ${cloud_agent_environment_vars.environment_id} = ${cloud_agent_environments.id}
   ), '[]'::json)`;
+  if (options?.onlyWhenSingleMatch) {
+    return sql<
+      StoredEnvironmentVariableRow[]
+    >`case when count(*) over () = 1 then ${aggregated} else '[]'::json end`;
+  }
   return options?.skipDraft
     ? sql<
         StoredEnvironmentVariableRow[]
@@ -1712,7 +1678,7 @@ export async function loadEnvironmentForSession(
   const rows = await db
     .select({
       environment: cloud_agent_environments,
-      vars: environmentVariablesSql(),
+      vars: environmentVariablesSql({ onlyWhenSingleMatch: true }),
     })
     .from(cloud_agent_environments)
     .leftJoin(

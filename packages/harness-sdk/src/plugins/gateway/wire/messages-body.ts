@@ -51,6 +51,40 @@ class JsonParseError extends Error {
   }
 }
 
+/** Deeper arguments can exhaust the stack in either the parser or the clone walk. */
+const maxJsonDepth = 256;
+
+const nestedTooDeep = (text: string): boolean => {
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text.charAt(index);
+    if (quoted) {
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === '"') {
+        quoted = false;
+      }
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === '[' || char === '{') {
+      depth += 1;
+      if (depth > maxJsonDepth) {
+        return true;
+      }
+    } else if (char === ']' || char === '}') {
+      depth -= 1;
+    }
+  }
+  return false;
+};
+
+const isStackOverflow = (error: unknown): boolean =>
+  error instanceof RangeError && /stack/i.test(error.message);
+
 /**
  * The arguments as this shape wants them: an object, not the text the model
  * wrote. Malformed JSON throws here so the cache does not retain a failed
@@ -59,10 +93,15 @@ class JsonParseError extends Error {
  * session unusable forever over one bad call. Unexpected errors still surface.
  */
 const parseJson = (text: string): unknown => {
+  if (nestedTooDeep(text)) {
+    throw new JsonParseError('arguments nested too deeply');
+  }
   try {
     return JSON.parse(text);
   } catch (error) {
-    throw error instanceof SyntaxError ? new JsonParseError(error) : error;
+    throw error instanceof SyntaxError || isStackOverflow(error)
+      ? new JsonParseError(error)
+      : error;
   }
 };
 

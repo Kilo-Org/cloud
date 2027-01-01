@@ -167,7 +167,7 @@ function profileCountCte(
   scopeProfileId?: string
 ) {
   const ownership = buildOwnershipCondition(owner);
-  return db.$with(name).as(
+  const cte = db.$with(name).as(
     db
       .select({
         profile_id: sql`${profileId}`.as('profile_id'),
@@ -182,6 +182,11 @@ function profileCountCte(
       )
       .groupBy(profileId)
   );
+  return {
+    cte,
+    profileId: sql`${sql.identifier(name)}.${sql.identifier('profile_id')}`,
+    count: sql<number>`${sql.identifier(name)}.${sql.identifier('count')}`,
+  };
 }
 
 const lastUsedAtForProfile = sql<
@@ -386,15 +391,15 @@ export async function listProfileSelectorSummaries(
   );
 
   const profiles = await db
-    .with(varCounts, commandCounts)
+    .with(varCounts.cte, commandCounts.cte)
     .select({
       ...profileMetadataSelection,
       varCount: sql<number>`coalesce(${varCounts.count}, 0)`,
       commandCount: sql<number>`coalesce(${commandCounts.count}, 0)`,
     })
     .from(agent_environment_profiles)
-    .leftJoin(varCounts, eq(varCounts.profile_id, agent_environment_profiles.id))
-    .leftJoin(commandCounts, eq(commandCounts.profile_id, agent_environment_profiles.id))
+    .leftJoin(varCounts.cte, sql`${varCounts.profileId} = ${agent_environment_profiles.id}`)
+    .leftJoin(commandCounts.cte, sql`${commandCounts.profileId} = ${agent_environment_profiles.id}`)
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
 
@@ -408,37 +413,46 @@ export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<P
   const counts = createProfileSummaryCounts(db, owner);
   const profiles = await db
     .with(
-      counts.varCounts,
-      counts.commandCounts,
-      counts.mcpServerCounts,
-      counts.skillCounts,
-      counts.agentCounts,
-      counts.kiloCommandCounts,
-      counts.instructionCounts
+      counts.varCounts.cte,
+      counts.commandCounts.cte,
+      counts.mcpServerCounts.cte,
+      counts.skillCounts.cte,
+      counts.agentCounts.cte,
+      counts.kiloCommandCounts.cte,
+      counts.instructionCounts.cte
     )
     .select({
       ...profileMetadataSelection,
       ...profileSummaryCountSelection(counts),
     })
     .from(agent_environment_profiles)
-    .leftJoin(counts.varCounts, eq(counts.varCounts.profile_id, agent_environment_profiles.id))
     .leftJoin(
-      counts.commandCounts,
-      eq(counts.commandCounts.profile_id, agent_environment_profiles.id)
+      counts.varCounts.cte,
+      sql`${counts.varCounts.profileId} = ${agent_environment_profiles.id}`
     )
     .leftJoin(
-      counts.mcpServerCounts,
-      eq(counts.mcpServerCounts.profile_id, agent_environment_profiles.id)
-    )
-    .leftJoin(counts.skillCounts, eq(counts.skillCounts.profile_id, agent_environment_profiles.id))
-    .leftJoin(counts.agentCounts, eq(counts.agentCounts.profile_id, agent_environment_profiles.id))
-    .leftJoin(
-      counts.kiloCommandCounts,
-      eq(counts.kiloCommandCounts.profile_id, agent_environment_profiles.id)
+      counts.commandCounts.cte,
+      sql`${counts.commandCounts.profileId} = ${agent_environment_profiles.id}`
     )
     .leftJoin(
-      counts.instructionCounts,
-      eq(counts.instructionCounts.profile_id, agent_environment_profiles.id)
+      counts.mcpServerCounts.cte,
+      sql`${counts.mcpServerCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.skillCounts.cte,
+      sql`${counts.skillCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.agentCounts.cte,
+      sql`${counts.agentCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.kiloCommandCounts.cte,
+      sql`${counts.kiloCommandCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.instructionCounts.cte,
+      sql`${counts.instructionCounts.profileId} = ${agent_environment_profiles.id}`
     )
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
@@ -463,13 +477,13 @@ export async function getProfileOverview(
   const counts = createProfileSummaryCounts(db, owner, profileId);
   const [profile] = await db
     .with(
-      counts.varCounts,
-      counts.commandCounts,
-      counts.mcpServerCounts,
-      counts.skillCounts,
-      counts.agentCounts,
-      counts.kiloCommandCounts,
-      counts.instructionCounts
+      counts.varCounts.cte,
+      counts.commandCounts.cte,
+      counts.mcpServerCounts.cte,
+      counts.skillCounts.cte,
+      counts.agentCounts.cte,
+      counts.kiloCommandCounts.cte,
+      counts.instructionCounts.cte
     )
     .select({
       ...profileMetadataSelection,
@@ -477,24 +491,33 @@ export async function getProfileOverview(
       lastUsedAt: lastUsedAtForProfile,
     })
     .from(agent_environment_profiles)
-    .leftJoin(counts.varCounts, eq(counts.varCounts.profile_id, agent_environment_profiles.id))
     .leftJoin(
-      counts.commandCounts,
-      eq(counts.commandCounts.profile_id, agent_environment_profiles.id)
+      counts.varCounts.cte,
+      sql`${counts.varCounts.profileId} = ${agent_environment_profiles.id}`
     )
     .leftJoin(
-      counts.mcpServerCounts,
-      eq(counts.mcpServerCounts.profile_id, agent_environment_profiles.id)
-    )
-    .leftJoin(counts.skillCounts, eq(counts.skillCounts.profile_id, agent_environment_profiles.id))
-    .leftJoin(counts.agentCounts, eq(counts.agentCounts.profile_id, agent_environment_profiles.id))
-    .leftJoin(
-      counts.kiloCommandCounts,
-      eq(counts.kiloCommandCounts.profile_id, agent_environment_profiles.id)
+      counts.commandCounts.cte,
+      sql`${counts.commandCounts.profileId} = ${agent_environment_profiles.id}`
     )
     .leftJoin(
-      counts.instructionCounts,
-      eq(counts.instructionCounts.profile_id, agent_environment_profiles.id)
+      counts.mcpServerCounts.cte,
+      sql`${counts.mcpServerCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.skillCounts.cte,
+      sql`${counts.skillCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.agentCounts.cte,
+      sql`${counts.agentCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.kiloCommandCounts.cte,
+      sql`${counts.kiloCommandCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.instructionCounts.cte,
+      sql`${counts.instructionCounts.profileId} = ${agent_environment_profiles.id}`
     )
     .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
     .limit(1);

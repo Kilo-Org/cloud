@@ -56,8 +56,6 @@ type RecordedCte = {
 
 type CteColumns = {
   __name: string;
-  profile_id: SQL;
-  count: SQL;
 };
 
 function createSelectTestDb(rows: unknown[]) {
@@ -65,11 +63,7 @@ function createSelectTestDb(rows: unknown[]) {
   const ctes: RecordedCte[] = [];
 
   function cteColumns(name: string): CteColumns {
-    return {
-      __name: name,
-      profile_id: sql`${sql.identifier(name)}.${sql.identifier('profile_id')}`,
-      count: sql`${sql.identifier(name)}.${sql.identifier('count')}`,
-    };
+    return { __name: name };
   }
 
   function createQueryBuilder(selection: Record<string, unknown>, selectedCtes: CteColumns[] = []) {

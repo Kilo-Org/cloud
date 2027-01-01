@@ -9,6 +9,7 @@ import type {
   PreparingStep,
 } from '../shared/protocol.js';
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
+import type { UpsertEventParams } from './queries/events.js';
 import type { StoredEvent } from '../websocket/types.js';
 import { logger } from '../logger.js';
 const UTF8_ENCODER = new TextEncoder();
@@ -22,6 +23,12 @@ export const PREPARATION_OUTPUT_CACHE_MAX_ENTRIES = 64;
 
 /** How long a warm output step stays eligible for reuse without a new chunk. */
 export const PREPARATION_OUTPUT_CACHE_TTL_MS = 60_000;
+
+/** Bound on snapshot summary rows read for the preparation attempts list. */
+export const MAX_PREPARATION_SUMMARY_ROWS = 1024;
+
+const PREPARATION_ATTEMPT_PREFIX = 'preparation/attempt/';
+const PREPARATION_OUTPUT_PREFIX = 'preparation/output/';
 
 // attemptId is the value embedded in the `entity_id` key and, via
 // findByEntityPrefix, in a query prefix; triggerMessageId is persisted in the
@@ -44,9 +51,23 @@ function isValidPreparationId(value: string): boolean {
   return value.length <= MAX_PREPARATION_ID_LENGTH && isAscii(value);
 }
 
+type PreparationOutputSnapshot = {
+  stepId: string;
+  step: PreparingStep;
+  outputTail: string;
+  outputTruncated: boolean;
+  revision: number;
+  timestamp: number;
+};
+
 type PreparationSnapshot =
-  | { action: 'attempt_snapshot'; attempt: Omit<PreparationAttempt, 'steps'> }
-  | { action: 'step_snapshot'; stepSnapshot: PreparationStepSnapshot };
+  | {
+      action: 'attempt_snapshot';
+      attempt: Omit<PreparationAttempt, 'steps'>;
+      stepOutputRevisions?: Record<string, number>;
+    }
+  | { action: 'step_snapshot'; stepSnapshot: PreparationStepSnapshot }
+  | { action: 'step_output_snapshot'; outputSnapshot: PreparationOutputSnapshot };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -79,11 +100,20 @@ function parseSnapshotEntry(payload: string): ParsedSnapshot | null {
     if (!isRecord(data)) return null;
     const attemptId = typeof data.attemptId === 'string' ? data.attemptId : null;
     if (data.action === 'attempt_snapshot' && isRecord(data.attempt)) {
+      const stepOutputRevisions: Record<string, number> = {};
+      if (isRecord(data.stepOutputRevisions)) {
+        for (const [stepId, revision] of Object.entries(data.stepOutputRevisions)) {
+          if (typeof revision === 'number' && Number.isFinite(revision)) {
+            stepOutputRevisions[stepId] = revision;
+          }
+        }
+      }
       return {
         attemptId,
         snapshot: {
           action: data.action,
           attempt: data.attempt as Omit<PreparationAttempt, 'steps'>,
+          ...(Object.keys(stepOutputRevisions).length === 0 ? {} : { stepOutputRevisions }),
         },
       };
     }
@@ -93,6 +123,15 @@ function parseSnapshotEntry(payload: string): ParsedSnapshot | null {
         snapshot: {
           action: data.action,
           stepSnapshot: data.stepSnapshot as PreparationStepSnapshot,
+        },
+      };
+    }
+    if (data.action === 'step_output_snapshot' && isRecord(data.outputSnapshot)) {
+      return {
+        attemptId,
+        snapshot: {
+          action: data.action,
+          outputSnapshot: data.outputSnapshot as unknown as PreparationOutputSnapshot,
         },
       };
     }
@@ -132,11 +171,103 @@ function isTerminal(status: PreparationStepSnapshot['status']): boolean {
 }
 
 function attemptEntityId(attemptId: string): string {
-  return `preparation/attempt/${attemptId}`;
+  return `${PREPARATION_ATTEMPT_PREFIX}${attemptId}`;
 }
 
 function stepEntityId(attemptId: string, stepId: string): string {
   return `${attemptEntityId(attemptId)}/step/${stepId}`;
+}
+
+function outputEntityId(attemptId: string, stepId: string): string {
+  return `${PREPARATION_OUTPUT_PREFIX}${attemptId}/step/${stepId}`;
+}
+
+function mergeStepOutput(
+  step: PreparationStepSnapshot,
+  output: PreparationOutputSnapshot | undefined
+): PreparationStepSnapshot {
+  if (output === undefined) return step;
+  return {
+    ...step,
+    outputTail: output.outputTail,
+    outputTruncated: output.outputTruncated,
+    revision: Math.max(step.revision, output.revision),
+  };
+}
+
+function snapshotUpsert(
+  event: Pick<StoredEvent, 'execution_id' | 'session_id' | 'timestamp'>,
+  entityId: string,
+  attempt: Omit<PreparationAttempt, 'steps'>,
+  snapshot: PreparationSnapshot
+): UpsertEventParams {
+  const step =
+    snapshot.action === 'step_snapshot'
+      ? snapshot.stepSnapshot.key
+      : snapshot.action === 'step_output_snapshot'
+        ? snapshot.outputSnapshot.step
+        : 'workspace_setup';
+  const revision =
+    snapshot.action === 'step_snapshot'
+      ? snapshot.stepSnapshot.revision
+      : snapshot.action === 'step_output_snapshot'
+        ? snapshot.outputSnapshot.revision
+        : snapshot.attempt.revision;
+  const stepId =
+    snapshot.action === 'step_snapshot'
+      ? snapshot.stepSnapshot.id
+      : snapshot.action === 'step_output_snapshot'
+        ? snapshot.outputSnapshot.stepId
+        : undefined;
+  return {
+    executionId: event.execution_id,
+    sessionId: event.session_id,
+    streamEventType: 'preparing',
+    payload: JSON.stringify({
+      version: 2,
+      attemptId: attempt.id,
+      triggerMessageId: attempt.triggerMessageId,
+      revision,
+      timestamp: event.timestamp,
+      step,
+      message: 'Preparation snapshot',
+      ...(stepId === undefined ? {} : { stepId }),
+      ...snapshot,
+    }),
+    timestamp: event.timestamp,
+    entityId,
+  };
+}
+
+function buildAttemptSnapshot(
+  attempt: Omit<PreparationAttempt, 'steps'>,
+  stepOutputRevisions: Record<string, number> | undefined,
+  update?: { stepId: string; revision: number }
+): PreparationSnapshot {
+  let revisions = stepOutputRevisions;
+  if (update !== undefined) {
+    revisions = { ...stepOutputRevisions, [update.stepId]: update.revision };
+  }
+  return {
+    action: 'attempt_snapshot',
+    attempt,
+    ...(revisions !== undefined && Object.keys(revisions).length > 0
+      ? { stepOutputRevisions: revisions }
+      : {}),
+  };
+}
+
+function stepOutputRevisionsOf(
+  snapshot: PreparationSnapshot | null | undefined
+): Record<string, number> | undefined {
+  return snapshot?.action === 'attempt_snapshot' ? snapshot.stepOutputRevisions : undefined;
+}
+
+function writeSnapshots(
+  eventQueries: SessionEventQueries,
+  snapshots: readonly UpsertEventParams[]
+): void {
+  eventQueries.upsertMany(snapshots);
 }
 
 function writeSnapshot(
@@ -146,28 +277,7 @@ function writeSnapshot(
   attempt: Omit<PreparationAttempt, 'steps'>,
   snapshot: PreparationSnapshot
 ): void {
-  const step = snapshot.action === 'step_snapshot' ? snapshot.stepSnapshot.key : 'workspace_setup';
-  eventQueries.upsert({
-    executionId: event.execution_id,
-    sessionId: event.session_id,
-    streamEventType: 'preparing',
-    payload: JSON.stringify({
-      version: 2,
-      attemptId: attempt.id,
-      triggerMessageId: attempt.triggerMessageId,
-      revision:
-        snapshot.action === 'step_snapshot'
-          ? snapshot.stepSnapshot.revision
-          : snapshot.attempt.revision,
-      timestamp: event.timestamp,
-      step,
-      message: 'Preparation snapshot',
-      ...(snapshot.action === 'step_snapshot' ? { stepId: snapshot.stepSnapshot.id } : {}),
-      ...snapshot,
-    }),
-    timestamp: event.timestamp,
-    entityId,
-  });
+  writeSnapshots(eventQueries, [snapshotUpsert(event, entityId, attempt, snapshot)]);
 }
 
 type BufferedOutputEntry = {
@@ -288,19 +398,31 @@ export function createPreparationOutputBuffer(options: {
       const stepRow = eventQueries.findByEntityId(stepEntityId(entry.attemptId, entry.stepId));
       const stepSnapshot = stepRow ? parseSnapshot(stepRow.payload) : null;
       if (stepRow === null || stepSnapshot?.action !== 'step_snapshot') return;
+      const outputRow = eventQueries.findByEntityId(outputEntityId(entry.attemptId, entry.stepId));
+      const outputSnapshot = outputRow ? parseSnapshot(outputRow.payload) : null;
+      const existingOutput =
+        outputSnapshot?.action === 'step_output_snapshot'
+          ? outputSnapshot.outputSnapshot
+          : undefined;
       const attempt = attemptSnapshot.attempt;
       const step = stepSnapshot.stepSnapshot;
-      if (entry.lastRevision > step.revision) {
+      const baseRevision = Math.max(step.revision, existingOutput?.revision ?? 0);
+      if (entry.lastRevision > baseRevision) {
         const tail = utf8Tail(
-          `${step.outputTail ?? ''}${entry.pendingTail}`,
+          `${existingOutput?.outputTail ?? step.outputTail ?? ''}${entry.pendingTail}`,
           PREPARATION_OUTPUT_TAIL_MAX_BYTES
         );
-        const updatedStep: PreparationStepSnapshot = {
-          ...step,
+        const output: PreparationOutputSnapshot = {
+          stepId: step.id,
+          step: step.key,
           outputTail: tail.text,
           outputTruncated:
-            step.outputTruncated === true || entry.pendingTruncated || tail.truncated,
+            existingOutput?.outputTruncated === true ||
+            step.outputTruncated === true ||
+            entry.pendingTruncated ||
+            tail.truncated,
           revision: entry.lastRevision,
+          timestamp: entry.timestamp,
         };
         const updatedAttempt = {
           ...attempt,
@@ -311,17 +433,21 @@ export function createPreparationOutputBuffer(options: {
           session_id: attemptRow.session_id,
           timestamp: entry.timestamp,
         };
-        writeSnapshot(
-          eventQueries,
-          event,
-          stepEntityId(entry.attemptId, entry.stepId),
-          updatedAttempt,
-          { action: 'step_snapshot', stepSnapshot: updatedStep }
-        );
-        writeSnapshot(eventQueries, event, attemptEntityId(entry.attemptId), updatedAttempt, {
-          action: 'attempt_snapshot',
-          attempt: updatedAttempt,
-        });
+        writeSnapshots(eventQueries, [
+          snapshotUpsert(event, outputEntityId(entry.attemptId, entry.stepId), updatedAttempt, {
+            action: 'step_output_snapshot',
+            outputSnapshot: output,
+          }),
+          snapshotUpsert(
+            event,
+            attemptEntityId(entry.attemptId),
+            updatedAttempt,
+            buildAttemptSnapshot(updatedAttempt, attemptSnapshot.stepOutputRevisions, {
+              stepId: entry.stepId,
+              revision: entry.lastRevision,
+            })
+          ),
+        ]);
       }
     } catch (error) {
       logger
@@ -376,9 +502,16 @@ export function createPreparationOutputBuffer(options: {
       const stepSnapshot = stepRow ? parseSnapshot(stepRow.payload) : null;
       if (stepSnapshot?.action !== 'step_snapshot') return null;
       if (stepSnapshot.stepSnapshot.status !== 'running') return null;
+      const outputRow = eventQueries.findByEntityId(outputEntityId(input.attemptId, input.stepId));
+      const outputSnapshot = outputRow ? parseSnapshot(outputRow.payload) : null;
+      const outputRevision =
+        outputSnapshot?.action === 'step_output_snapshot'
+          ? outputSnapshot.outputSnapshot.revision
+          : 0;
       let baseRevision = Math.max(
         attemptSnapshot.attempt.revision,
-        stepSnapshot.stepSnapshot.revision
+        stepSnapshot.stepSnapshot.revision,
+        outputRevision
       );
       for (const candidate of entries.values()) {
         if (candidate.attemptId === input.attemptId) {
@@ -543,6 +676,7 @@ export function materializePreparationEvent(
   const attemptIdKey = attemptEntityId(attemptId);
   const existingAttempt = eventQueries.findByEntityId(attemptIdKey);
   const existingAttemptSnapshot = existingAttempt ? parseSnapshot(existingAttempt.payload) : null;
+  const existingStepOutputRevisions = stepOutputRevisionsOf(existingAttemptSnapshot);
   let attempt =
     existingAttemptSnapshot?.action === 'attempt_snapshot'
       ? existingAttemptSnapshot.attempt
@@ -560,10 +694,13 @@ export function materializePreparationEvent(
       startedAt: handoff && attempt ? attempt.startedAt : data.timestamp,
       revision: data.revision,
     };
-    writeSnapshot(eventQueries, event, attemptIdKey, attempt, {
-      action: 'attempt_snapshot',
+    writeSnapshot(
+      eventQueries,
+      event,
+      attemptIdKey,
       attempt,
-    });
+      buildAttemptSnapshot(attempt, existingStepOutputRevisions)
+    );
     // A re-announce means a new emitter (the wrapper) took over; the previous
     // emitter's active step has no one left to complete it.
     if (handoff) {
@@ -583,10 +720,13 @@ export function materializePreparationEvent(
       ...(data.action === 'attempt_failed' ? { safeError: data.safeError } : {}),
       revision: data.revision,
     };
-    writeSnapshot(eventQueries, event, attemptIdKey, attempt, {
-      action: 'attempt_snapshot',
+    writeSnapshot(
+      eventQueries,
+      event,
+      attemptIdKey,
       attempt,
-    });
+      buildAttemptSnapshot(attempt, existingStepOutputRevisions)
+    );
     settleRunningSteps(
       eventQueries,
       event,
@@ -607,9 +747,24 @@ export function materializePreparationEvent(
     existingStepSnapshot?.action === 'step_snapshot'
       ? existingStepSnapshot.stepSnapshot
       : undefined;
+  let existingOutput: PreparationOutputSnapshot | undefined;
+  if (data.action === 'step_output') {
+    const existingOutputRow = eventQueries.findByEntityId(outputEntityId(attemptId, data.stepId));
+    const existingOutputSnapshot = existingOutputRow
+      ? parseSnapshot(existingOutputRow.payload)
+      : null;
+    existingOutput =
+      existingOutputSnapshot?.action === 'step_output_snapshot'
+        ? existingOutputSnapshot.outputSnapshot
+        : undefined;
+  }
+  const stepRevision = Math.max(
+    step?.revision ?? 0,
+    existingOutput?.revision ?? existingStepOutputRevisions?.[data.stepId] ?? 0
+  );
 
   if (data.action === 'step_started') {
-    if (step && step.revision >= data.revision) return false;
+    if (step && stepRevision >= data.revision) return false;
     step = {
       id: data.stepId,
       key: data.step,
@@ -625,7 +780,41 @@ export function materializePreparationEvent(
       ...(data.parentStepId === undefined ? {} : { parentStepId: data.parentStepId }),
     };
   } else {
-    if (!step || data.revision <= step.revision || isTerminal(step.status)) return false;
+    if (!step || data.revision <= stepRevision || isTerminal(step.status)) return false;
+    if (data.action === 'step_output') {
+      const tail = utf8Tail(
+        `${existingOutput?.outputTail ?? step.outputTail ?? ''}${data.output}`,
+        PREPARATION_OUTPUT_TAIL_MAX_BYTES
+      );
+      const outputSnapshot: PreparationOutputSnapshot = {
+        stepId: data.stepId,
+        step: step.key,
+        outputTail: tail.text,
+        outputTruncated:
+          existingOutput?.outputTruncated === true ||
+          step.outputTruncated === true ||
+          tail.truncated,
+        revision: data.revision,
+        timestamp: data.timestamp,
+      };
+      const updatedAttempt = { ...attempt, revision: data.revision };
+      writeSnapshots(eventQueries, [
+        snapshotUpsert(event, outputEntityId(attemptId, data.stepId), updatedAttempt, {
+          action: 'step_output_snapshot',
+          outputSnapshot,
+        }),
+        snapshotUpsert(
+          event,
+          attemptIdKey,
+          updatedAttempt,
+          buildAttemptSnapshot(updatedAttempt, existingStepOutputRevisions, {
+            stepId: data.stepId,
+            revision: data.revision,
+          })
+        ),
+      ]);
+      return true;
+    }
     if (data.action === 'step_progress') {
       step = {
         ...step,
@@ -633,17 +822,6 @@ export function materializePreparationEvent(
         ...(data.snapshotCapturedAt === undefined
           ? {}
           : { snapshotCapturedAt: data.snapshotCapturedAt }),
-        revision: data.revision,
-      };
-    } else if (data.action === 'step_output') {
-      const tail = utf8Tail(
-        `${step.outputTail ?? ''}${data.output}`,
-        PREPARATION_OUTPUT_TAIL_MAX_BYTES
-      );
-      step = {
-        ...step,
-        outputTail: tail.text,
-        outputTruncated: step.outputTruncated === true || tail.truncated,
         revision: data.revision,
       };
     } else if (data.action === 'step_completed') {
@@ -669,14 +847,18 @@ export function materializePreparationEvent(
   }
 
   const updatedAttempt = { ...attempt, revision: data.revision };
-  writeSnapshot(eventQueries, event, entityId, updatedAttempt, {
-    action: 'step_snapshot',
-    stepSnapshot: step,
-  });
-  writeSnapshot(eventQueries, event, attemptIdKey, updatedAttempt, {
-    action: 'attempt_snapshot',
-    attempt: updatedAttempt,
-  });
+  writeSnapshots(eventQueries, [
+    snapshotUpsert(event, entityId, updatedAttempt, {
+      action: 'step_snapshot',
+      stepSnapshot: step,
+    }),
+    snapshotUpsert(
+      event,
+      attemptIdKey,
+      updatedAttempt,
+      buildAttemptSnapshot(updatedAttempt, existingStepOutputRevisions)
+    ),
+  ]);
   return true;
 }
 
@@ -708,10 +890,21 @@ export function readPreparationSteps(
   attemptId: string
 ): PreparationStepSnapshot[] {
   flushOutputBuffers(eventQueries);
+  const outputs = new Map<string, PreparationOutputSnapshot>();
+  for (const row of eventQueries.findByEntityPrefix(
+    `${PREPARATION_OUTPUT_PREFIX}${attemptId}/step/`
+  )) {
+    const snapshot = parseSnapshot(row.payload);
+    if (snapshot?.action === 'step_output_snapshot') {
+      outputs.set(snapshot.outputSnapshot.stepId, snapshot.outputSnapshot);
+    }
+  }
   const steps: PreparationStepSnapshot[] = [];
   for (const row of eventQueries.findByEntityPrefix(`${attemptEntityId(attemptId)}/step/`)) {
     const snapshot = parseSnapshot(row.payload);
-    if (snapshot?.action === 'step_snapshot') steps.push(snapshot.stepSnapshot);
+    if (snapshot?.action === 'step_snapshot') {
+      steps.push(mergeStepOutput(snapshot.stepSnapshot, outputs.get(snapshot.stepSnapshot.id)));
+    }
   }
   return steps.sort(comparePreparationSteps);
 }
@@ -739,23 +932,37 @@ export function listPreparationAttempts(eventQueries: SessionEventQueries): Prep
   flushOutputBuffers(eventQueries);
   const attempts: PreparationAttempt[] = [];
   const stepsByAttempt = new Map<string, PreparationStepSnapshot[]>();
-  for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
+  const outputRevisionsByAttempt = new Map<string, Record<string, number>>();
+  const rows = eventQueries.findPreparationSnapshotSummaries(
+    PREPARATION_ATTEMPT_PREFIX,
+    MAX_PREPARATION_SUMMARY_ROWS
+  );
+  for (const row of rows) {
     const entry = parseSnapshotEntry(row.payload);
     if (!entry) continue;
     const { snapshot } = entry;
     if (snapshot.action === 'attempt_snapshot') {
       attempts.push({ ...snapshot.attempt, steps: [] });
+      if (entry.attemptId !== null && snapshot.stepOutputRevisions !== undefined) {
+        outputRevisionsByAttempt.set(entry.attemptId, snapshot.stepOutputRevisions);
+      }
       continue;
     }
-    if (entry.attemptId === null) continue;
+    if (snapshot.action !== 'step_snapshot' || entry.attemptId === null) continue;
     const steps = stepsByAttempt.get(entry.attemptId);
     if (steps) steps.push(snapshot.stepSnapshot);
     else stepsByAttempt.set(entry.attemptId, [snapshot.stepSnapshot]);
   }
   for (const attempt of attempts) {
+    const outputRevisions = outputRevisionsByAttempt.get(attempt.id);
     attempt.steps = (stepsByAttempt.get(attempt.id) ?? [])
       .sort(comparePreparationSteps)
-      .map(({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => step);
+      .map(({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => {
+        const outputRevision = outputRevisions?.[step.id];
+        return outputRevision === undefined
+          ? step
+          : { ...step, revision: Math.max(step.revision, outputRevision) };
+      });
   }
   return attempts.sort((a, b) => a.startedAt - b.startedAt);
 }
@@ -850,13 +1057,54 @@ export function finalizePreparationAttempt(
 
 export function getPreparationSnapshots(eventQueries: SessionEventQueries): StoredEvent[] {
   flushOutputBuffers(eventQueries);
-  const rows = eventQueries.findByEntityPrefix('preparation/attempt/');
+  const outputs = new Map<string, { snapshot: PreparationOutputSnapshot; timestamp: number }>();
+  for (const row of eventQueries.findByEntityPrefix(PREPARATION_OUTPUT_PREFIX)) {
+    const entry = parseSnapshotEntry(row.payload);
+    if (
+      entry === null ||
+      entry.attemptId === null ||
+      entry.snapshot.action !== 'step_output_snapshot'
+    ) {
+      continue;
+    }
+    outputs.set(`${entry.attemptId}\u0000${entry.snapshot.outputSnapshot.stepId}`, {
+      snapshot: entry.snapshot.outputSnapshot,
+      timestamp: row.timestamp,
+    });
+  }
+  const rows = eventQueries.findByEntityPrefix(PREPARATION_ATTEMPT_PREFIX);
   const attempts: StoredEvent[] = [];
   const steps: StoredEvent[] = [];
   for (const row of rows) {
-    const snapshot = parseSnapshot(row.payload);
-    if (snapshot?.action === 'attempt_snapshot') attempts.push(row);
-    if (snapshot?.action === 'step_snapshot') steps.push(row);
+    const entry = parseSnapshotEntry(row.payload);
+    if (entry === null) continue;
+    const { snapshot } = entry;
+    if (snapshot.action === 'attempt_snapshot') {
+      attempts.push(row);
+      continue;
+    }
+    if (snapshot.action !== 'step_snapshot') continue;
+    const output =
+      entry.attemptId === null
+        ? undefined
+        : outputs.get(`${entry.attemptId}\u0000${snapshot.stepSnapshot.id}`);
+    if (output === undefined) {
+      steps.push(row);
+      continue;
+    }
+    const mergedStep = mergeStepOutput(snapshot.stepSnapshot, output.snapshot);
+    const timestamp = Math.max(row.timestamp, output.timestamp);
+    const payload = JSON.parse(row.payload) as Record<string, unknown>;
+    steps.push({
+      ...row,
+      timestamp,
+      payload: JSON.stringify({
+        ...payload,
+        revision: mergedStep.revision,
+        timestamp,
+        stepSnapshot: mergedStep,
+      }),
+    });
   }
   return [
     ...attempts.sort((a, b) => a.timestamp - b.timestamp),

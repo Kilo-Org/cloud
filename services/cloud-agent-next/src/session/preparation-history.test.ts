@@ -1,17 +1,23 @@
-import { describe, expect, it } from 'vitest';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import {
   PREPARATION_OUTPUT_TAIL_MAX_BYTES,
   PREPARATION_SNAPSHOT_TIMESTAMP_MAX,
 } from '@kilocode/cloud-agent-sdk/limits';
+import migrations from '../control-plane/session/drizzle/migrations.js';
+import { createSessionEventQueries } from '../control-plane/session/event-queries.js';
 import {
   createPreparationOutputBuffer,
   finalizePreparationAttempt,
   getPreparationSnapshots,
   listPreparationAttempts,
+  MAX_PREPARATION_SUMMARY_ROWS,
   materializePreparationEvent,
   readPreparationAttempt,
+  readPreparationSteps,
 } from './preparation-history.js';
-import { readPreparationSteps } from './preparation-history.js';
 import {
   createMemoryEventQueries,
   readAttempt,
@@ -405,12 +411,19 @@ describe('preparation output buffering', () => {
   it('coalesces chunk persistence while broadcasting every chunk with monotonic revisions', () => {
     const base = createMemoryEventQueries();
     const { attemptId } = seedRunningAttempt(base);
-    let upserts = 0;
+    let upsertCalls = 0;
+    let upsertManyCalls = 0;
+    const batchSizes: number[] = [];
     const eventQueries = {
       ...base,
       upsert: (params: Parameters<typeof base.upsert>[0]) => {
-        upserts++;
+        upsertCalls++;
         return base.upsert(params);
+      },
+      upsertMany: (paramsList: Parameters<typeof base.upsertMany>[0]) => {
+        upsertManyCalls++;
+        batchSizes.push(paramsList.length);
+        return base.upsertMany(paramsList);
       },
     } as typeof base;
     const broadcasts: unknown[] = [];
@@ -445,17 +458,171 @@ describe('preparation output buffering', () => {
       ['step_output', 5, 'third'],
     ]);
     // Coalesced: nothing persisted until flush.
-    expect(upserts).toBe(0);
+    expect(upsertCalls).toBe(0);
+    expect(upsertManyCalls).toBe(0);
     expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBeUndefined();
 
     buffer.flush();
 
-    expect(upserts).toBe(2);
+    expect(upsertCalls).toBe(0);
+    expect(upsertManyCalls).toBe(1);
+    expect(batchSizes).toEqual([2]);
     const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
     expect(step.outputTail).toBe(chunks.join(''));
     expect(step.outputTruncated).toBe(false);
     expect(step.revision).toBe(5);
     expect(readAttempt(eventQueries, attemptId).revision).toBe(5);
+  });
+
+  it('batches paired step and attempt snapshot writes through upsertMany', () => {
+    const base = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(base);
+    const upsertCalls: unknown[] = [];
+    const batchSizes: number[] = [];
+    const eventQueries = {
+      ...base,
+      upsert: (params: Parameters<typeof base.upsert>[0]) => {
+        upsertCalls.push(params);
+        return base.upsert(params);
+      },
+      upsertMany: (paramsList: Parameters<typeof base.upsertMany>[0]) => {
+        batchSizes.push(paramsList.length);
+        return base.upsertMany(paramsList);
+      },
+    } as typeof base;
+
+    materializePreparationEvent(eventQueries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'workspace_setup',
+      message: 'Preparing environment',
+      action: 'step_progress',
+      stepId: 'phase:kilo_server',
+      detail: 'Working',
+    });
+
+    expect(upsertCalls).toEqual([]);
+    expect(batchSizes).toEqual([2]);
+  });
+
+  it('stores output tails separately and leaves step metadata rows untouched on flush', () => {
+    const base = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(base);
+    const stepEntityId = `preparation/attempt/${attemptId}/step/phase:kilo_server`;
+    const attemptEntityId = `preparation/attempt/${attemptId}`;
+    const stepBefore = base.findByEntityId(stepEntityId);
+    const upsertCalls: unknown[] = [];
+    const batchSizes: number[] = [];
+    const eventQueries = {
+      ...base,
+      upsert: (params: Parameters<typeof base.upsert>[0]) => {
+        upsertCalls.push(params);
+        return base.upsert(params);
+      },
+      upsertMany: (paramsList: Parameters<typeof base.upsertMany>[0]) => {
+        batchSizes.push(paramsList.length);
+        return base.upsertMany(paramsList);
+      },
+    } as typeof base;
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'hello',
+      timestamp: 7000,
+    });
+
+    buffer.flush();
+
+    expect(upsertCalls).toEqual([]);
+    expect(batchSizes).toEqual([2]);
+    expect(base.findByEntityId(stepEntityId)).toEqual(stepBefore);
+    const stepPayload = JSON.parse(base.findByEntityId(stepEntityId)?.payload ?? '{}') as {
+      stepSnapshot: Record<string, unknown>;
+    };
+    expect(stepPayload.stepSnapshot).not.toHaveProperty('outputTail');
+    expect(stepPayload.stepSnapshot).not.toHaveProperty('outputTruncated');
+    const outputPayload = JSON.parse(
+      base.findByEntityId(`preparation/output/${attemptId}/step/phase:kilo_server`)?.payload ?? '{}'
+    ) as {
+      action?: string;
+      outputSnapshot?: Record<string, unknown>;
+    };
+    expect(outputPayload).toMatchObject({
+      action: 'step_output_snapshot',
+      outputSnapshot: {
+        outputTail: 'hello',
+        outputTruncated: false,
+        revision: 3,
+        timestamp: 7000,
+      },
+    });
+    expect(readStep(base, attemptId, 'phase:kilo_server')).toMatchObject({
+      outputTail: 'hello',
+      outputTruncated: false,
+      revision: 3,
+    });
+    const attemptPayload = JSON.parse(base.findByEntityId(attemptEntityId)?.payload ?? '{}') as {
+      attempt?: { revision: number };
+    };
+    expect(attemptPayload.attempt?.revision).toBe(3);
+  });
+
+  it('stores step_output events separately and merges output revisions on read', () => {
+    const base = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(base);
+    const stepEntityId = `preparation/attempt/${attemptId}/step/phase:kilo_server`;
+    const stepBefore = base.findByEntityId(stepEntityId);
+    let upsertCalls = 0;
+    const batchSizes: number[] = [];
+    const eventQueries = {
+      ...base,
+      upsert: (params: Parameters<typeof base.upsert>[0]) => {
+        upsertCalls++;
+        return base.upsert(params);
+      },
+      upsertMany: (paramsList: Parameters<typeof base.upsertMany>[0]) => {
+        batchSizes.push(paramsList.length);
+        return base.upsertMany(paramsList);
+      },
+    } as typeof base;
+
+    materializePreparationEvent(eventQueries, storedEvent(7000), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision: 3,
+      timestamp: 7000,
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      action: 'step_output',
+      stepId: 'phase:kilo_server',
+      output: 'listening',
+    });
+
+    expect(upsertCalls).toBe(0);
+    expect(batchSizes).toEqual([2]);
+    expect(base.findByEntityId(stepEntityId)).toEqual(stepBefore);
+    expect(readPreparationSteps(base, attemptId)[0]).toMatchObject({
+      outputTail: 'listening',
+      outputTruncated: false,
+      revision: 3,
+    });
+    const snapshots = getPreparationSnapshots(base);
+    const stepSnapshot = snapshots.find(row => row.payload.includes('step_snapshot'));
+    expect(stepSnapshot?.payload).toContain('listening');
+    expect(stepSnapshot?.payload).not.toContain('step_output_snapshot');
   });
 
   it('matches sequential utf8Tail output and preserves truncation across compaction', () => {
@@ -740,7 +907,7 @@ describe('listPreparationAttempts', () => {
     expect(attempts[1]?.steps.map(step => step.status)).toEqual(['completed']);
   });
 
-  it('scans snapshots once and keeps each step with its owning attempt', () => {
+  it('uses one bounded summary scan and keeps each step with its owning attempt', () => {
     const base = createMemoryEventQueries();
     seedRunningAttempt(base, { attemptId: 'attempt-a', startedAt: 1000 });
     seedRunningAttempt(base, { attemptId: 'attempt-b', startedAt: 2000 });
@@ -768,23 +935,213 @@ describe('listPreparationAttempts', () => {
       stepId: 'phase:kilo_server',
       detail: 'b-detail',
     });
+    const stepEntityId = 'preparation/attempt/attempt-a/step/phase:kilo_server';
+    const legacyStep = base.findByEntityId(stepEntityId);
+    if (legacyStep === null) throw new Error('Expected step snapshot row');
+    const legacyPayload = JSON.parse(legacyStep.payload) as {
+      stepSnapshot: Record<string, unknown>;
+    };
+    legacyPayload.stepSnapshot.outputTail = 'legacy output';
+    legacyPayload.stepSnapshot.outputTruncated = true;
+    base.upsert({
+      executionId: legacyStep.execution_id,
+      sessionId: legacyStep.session_id,
+      streamEventType: legacyStep.stream_event_type,
+      payload: JSON.stringify(legacyPayload),
+      timestamp: legacyStep.timestamp,
+      entityId: stepEntityId,
+    });
 
-    let scans = 0;
+    let prefixScans = 0;
+    let summaryScans = 0;
+    let summaryLimit: number | undefined;
     const eventQueries = {
       ...base,
       findByEntityPrefix: (prefix: string) => {
-        scans++;
+        prefixScans++;
         return base.findByEntityPrefix(prefix);
+      },
+      findPreparationSnapshotSummaries: (prefix: string, limit: number) => {
+        summaryScans++;
+        summaryLimit = limit;
+        return base.findPreparationSnapshotSummaries(prefix, limit);
       },
     } as typeof base;
 
     const attempts = listPreparationAttempts(eventQueries);
 
-    expect(scans).toBe(1);
+    expect(prefixScans).toBe(0);
+    expect(summaryScans).toBe(1);
+    expect(summaryLimit).toBe(MAX_PREPARATION_SUMMARY_ROWS);
+    expect(MAX_PREPARATION_SUMMARY_ROWS).toBe(1024);
     expect(attempts.map(attempt => attempt.id)).toEqual(['attempt-a', 'attempt-b']);
     expect(attempts.map(attempt => attempt.steps.map(step => step.latestDetail))).toEqual([
       ['a-detail'],
       ['b-detail'],
     ]);
+    const step = attempts[0]?.steps.find(item => item.id === 'phase:kilo_server');
+    expect(step).not.toHaveProperty('outputTail');
+    expect(step).not.toHaveProperty('outputTruncated');
+  });
+});
+
+async function sqliteFixture() {
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  let transactions = 0;
+  const storage = {
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      transactions++;
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as DurableObjectStorage;
+  const db = drizzle(storage);
+  await migrate(db, migrations);
+  const queries = createSessionEventQueries(db, storage);
+  statements.length = 0;
+  transactions = 0;
+  return { queries, sqlite, statements, transactions: () => transactions };
+}
+
+describe('preparation snapshot SQL queries', () => {
+  it('writes batched preparation upserts in one transaction with ordered mutation cursors', async () => {
+    const { queries, transactions } = await sqliteFixture();
+    const base = { executionId: '', sessionId: 'sess-1', streamEventType: 'preparing' };
+
+    queries.upsertMany([
+      {
+        ...base,
+        entityId: 'preparation/attempt/attempt-1',
+        payload: '{"first":true}',
+        timestamp: 1,
+      },
+      {
+        ...base,
+        entityId: 'preparation/attempt/attempt-1/step/step-1',
+        payload: '{"second":true}',
+        timestamp: 2,
+      },
+    ]);
+
+    expect(transactions()).toBe(1);
+    const attempt = queries.findByEntityId('preparation/attempt/attempt-1');
+    const step = queries.findByEntityId('preparation/attempt/attempt-1/step/step-1');
+    expect(attempt?.mutation_cursor).toBe(1);
+    expect(step?.mutation_cursor).toBe(2);
+    expect(queries.getUpdateCursor()).toBe(2);
+
+    queries.upsertMany([
+      {
+        ...base,
+        entityId: 'preparation/attempt/attempt-1',
+        payload: '{"first":false}',
+        timestamp: 3,
+      },
+      {
+        ...base,
+        entityId: 'preparation/attempt/attempt-1',
+        payload: '{"first":"again"}',
+        timestamp: 4,
+      },
+    ]);
+    expect(transactions()).toBe(2);
+    expect(queries.findByEntityId('preparation/attempt/attempt-1')?.payload).toBe(
+      '{"first":"again"}'
+    );
+    expect(queries.getUpdateCursor()).toBe(4);
+  });
+
+  it('bounds and projects preparation summaries from the entity_id index with inline output stripped', async () => {
+    const { queries, sqlite, statements } = await sqliteFixture();
+    const base = { executionId: '', sessionId: 'sess-1', streamEventType: 'preparing' };
+    queries.upsert({
+      ...base,
+      entityId: 'preparation/attempt/attempt-1',
+      payload: JSON.stringify({
+        action: 'attempt_snapshot',
+        attemptId: 'attempt-1',
+        attempt: {
+          id: 'attempt-1',
+          triggerMessageId: 'msg-1',
+          status: 'running',
+          startedAt: 1,
+          revision: 1,
+        },
+      }),
+      timestamp: 1,
+    });
+    queries.upsert({
+      ...base,
+      entityId: 'preparation/attempt/attempt-1/step/step-1',
+      payload: JSON.stringify({
+        action: 'step_snapshot',
+        attemptId: 'attempt-1',
+        stepId: 'step-1',
+        stepSnapshot: {
+          id: 'step-1',
+          key: 'kilo_server',
+          kind: 'phase',
+          label: 'kilo server',
+          status: 'running',
+          startedAt: 1,
+          startedRevision: 2,
+          revision: 2,
+          outputTail: 'legacy output',
+          outputTruncated: true,
+        },
+      }),
+      timestamp: 2,
+    });
+    queries.upsert({
+      ...base,
+      entityId: 'preparation/output/attempt-1/step/step-1',
+      payload: JSON.stringify({ action: 'step_output_snapshot', attemptId: 'attempt-1' }),
+      timestamp: 3,
+    });
+    statements.length = 0;
+
+    const rows = queries.findPreparationSnapshotSummaries('preparation/attempt/', 1024);
+
+    expect(rows).toHaveLength(2);
+    expect(rows.some(row => row.payload.includes('preparation/output'))).toBe(false);
+    const stepRow = rows.find(row => row.payload.includes('"step_snapshot"'));
+    expect(stepRow).toBeDefined();
+    const stepPayload = JSON.parse(stepRow?.payload ?? '{}') as {
+      stepSnapshot: Record<string, unknown>;
+    };
+    expect(stepPayload.stepSnapshot).not.toHaveProperty('outputTail');
+    expect(stepPayload.stepSnapshot).not.toHaveProperty('outputTruncated');
+    expect(queries.findPreparationSnapshotSummaries('preparation/attempt/', 1)).toHaveLength(1);
+    const summaryStatement = statements.find(statement => /json_remove/i.test(statement.sql));
+    expect(summaryStatement).toBeDefined();
+    expect(summaryStatement?.sql).toMatch(/\blimit\b/i);
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${summaryStatement?.sql ?? ''}`)
+      .all(...(summaryStatement?.params ?? []))
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(plan.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+    expect(plan.some(detail => detail === 'SCAN events')).toBe(false);
   });
 });

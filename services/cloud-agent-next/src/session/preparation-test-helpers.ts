@@ -4,36 +4,69 @@ import type { SessionEventQueries } from '../control-plane/session/event-queries
 import type { StoredEvent } from '../websocket/types.js';
 
 /** Entity-keyed in-memory stand-in for the preparation slice of SessionEventQueries. */
+function stripInlineStepOutput(payload: string): string {
+  try {
+    const data = JSON.parse(payload) as {
+      action?: unknown;
+      stepSnapshot?: Record<string, unknown>;
+    };
+    if (
+      data.action === 'step_snapshot' &&
+      typeof data.stepSnapshot === 'object' &&
+      data.stepSnapshot !== null
+    ) {
+      delete data.stepSnapshot.outputTail;
+      delete data.stepSnapshot.outputTruncated;
+      return JSON.stringify(data);
+    }
+  } catch {
+    // Keep malformed payloads verbatim; stored snapshot payloads are valid JSON.
+  }
+  return payload;
+}
+
 export function createMemoryEventQueries(): SessionEventQueries {
   const rows = new Map<string, StoredEvent>();
   let nextId = 1;
+  const upsert = (params: {
+    executionId: string;
+    sessionId: string;
+    streamEventType: string;
+    payload: string;
+    timestamp: number;
+    entityId: string;
+  }) => {
+    const existing = rows.get(params.entityId);
+    const id = existing?.id ?? nextId++;
+    rows.set(params.entityId, {
+      id,
+      execution_id: params.executionId,
+      session_id: params.sessionId,
+      stream_event_type: params.streamEventType,
+      payload: params.payload,
+      timestamp: params.timestamp,
+    });
+    return id;
+  };
   return {
-    upsert: (params: {
-      executionId: string;
-      sessionId: string;
-      streamEventType: string;
-      payload: string;
-      timestamp: number;
-      entityId: string;
-    }) => {
-      const existing = rows.get(params.entityId);
-      const id = existing?.id ?? nextId++;
-      rows.set(params.entityId, {
-        id,
-        execution_id: params.executionId,
-        session_id: params.sessionId,
-        stream_event_type: params.streamEventType,
-        payload: params.payload,
-        timestamp: params.timestamp,
-      });
-      return id;
-    },
+    upsert,
+    upsertMany: (paramsList: Parameters<typeof upsert>[0][]) => paramsList.map(upsert),
     findByEntityId: (entityId: string) => rows.get(entityId) ?? null,
     findByEntityPrefix: (prefix: string) =>
       [...rows.entries()]
         .filter(([entityId]) => entityId.startsWith(prefix))
         .map(([, row]) => row)
         .sort((a, b) => a.timestamp - b.timestamp || a.id - b.id),
+    findPreparationSnapshotSummaries: (prefix: string, limit: number) =>
+      [...rows.entries()]
+        .filter(
+          ([entityId, row]) => entityId.startsWith(prefix) && row.stream_event_type === 'preparing'
+        )
+        .sort(([aEntity, a], [bEntity, b]) =>
+          aEntity < bEntity ? -1 : aEntity > bEntity ? 1 : a.id - b.id
+        )
+        .slice(0, Math.max(0, limit))
+        .map(([, row]) => ({ payload: stripInlineStepOutput(row.payload) })),
   } as unknown as SessionEventQueries;
 }
 
@@ -93,5 +126,22 @@ export function readStep(
 ): PreparationStepSnapshot {
   const row = eventQueries.findByEntityId(`preparation/attempt/${attemptId}/step/${stepId}`);
   if (!row) throw new Error('Expected step snapshot row');
-  return (JSON.parse(row.payload) as { stepSnapshot: PreparationStepSnapshot }).stepSnapshot;
+  const step = (JSON.parse(row.payload) as { stepSnapshot: PreparationStepSnapshot }).stepSnapshot;
+  const outputRow = eventQueries.findByEntityId(`preparation/output/${attemptId}/step/${stepId}`);
+  if (!outputRow) return step;
+  const output = JSON.parse(outputRow.payload) as {
+    action?: string;
+    outputSnapshot?: {
+      outputTail?: string;
+      outputTruncated?: boolean;
+      revision?: number;
+    };
+  };
+  if (output.action !== 'step_output_snapshot' || output.outputSnapshot === undefined) return step;
+  return {
+    ...step,
+    outputTail: output.outputSnapshot.outputTail,
+    outputTruncated: output.outputSnapshot.outputTruncated,
+    revision: Math.max(step.revision, output.outputSnapshot.revision ?? 0),
+  };
 }

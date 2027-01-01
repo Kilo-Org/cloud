@@ -88,6 +88,9 @@ const prunablePredicate = new SQLiteSyncDialect().sqlToQuery(prunableEventPredic
 const PRUNABLE_EVENT_PREDICATE_SQL = prunablePredicate.sql;
 const PRUNABLE_EVENT_PREDICATE_PARAMS = prunablePredicate.params as SqlStorageValue[];
 
+/** Stay under SQLite's 100 bound-parameter cap for batched existence checks. */
+const UPSERT_MANY_EXISTS_CHUNK = 90;
+
 /** Whether a row written under this entity id may ever be pruned. */
 export function isPrunableEntityId(entityId?: string | null): boolean {
   return (
@@ -376,6 +379,86 @@ export function createSessionEventQueries(
     return requireWritten(write(params, false, !existed), 'Event upsert failed');
   };
 
+  /**
+   * Upsert a batch of entity-keyed rows in one DO SQLite transaction with one
+   * cursor bump and strictly increasing mutation cursors. Existence is checked
+   * with chunked `IN` queries only when tracking is active or an entity is
+   * prunable; duplicates inside the batch are counted as inserted once.
+   */
+  const upsertMany = (paramsList: readonly UpsertEventParams[]): number[] => {
+    if (paramsList.length === 0) return [];
+    let overflow = false;
+    const ids = storage.transactionSync(() => {
+      const tracked = readPrunableCountState() !== null;
+      const toCheck = new Set<string>();
+      for (const params of paramsList) {
+        if (tracked || isPrunableEntityId(params.entityId)) toCheck.add(params.entityId);
+      }
+      const existing = new Set<string>();
+      const values = [...toCheck];
+      for (let offset = 0; offset < values.length; offset += UPSERT_MANY_EXISTS_CHUNK) {
+        const chunk = values.slice(offset, offset + UPSERT_MANY_EXISTS_CHUNK);
+        for (const row of db
+          .select({ entityId: events.entity_id })
+          .from(events)
+          .where(inArray(events.entity_id, chunk))
+          .all()) {
+          if (row.entityId !== null) existing.add(row.entityId);
+        }
+      }
+      const lastCursor = advanceCursor(paramsList.length);
+      const firstCursor = lastCursor - paramsList.length + 1;
+      const seenInBatch = new Set<string>();
+      return paramsList.map((params, index) => {
+        const existed = existing.has(params.entityId) || seenInBatch.has(params.entityId);
+        seenInBatch.add(params.entityId);
+        const cursor = firstCursor + index;
+        const costEntityId = params.entityId.startsWith(MESSAGE_ITEM_ID_PREFIX)
+          ? params.entityId
+          : null;
+        const before = costEntityId === null ? null : costTotals.readRow(costEntityId);
+        const insertedId = db
+          .insert(events)
+          .values({
+            execution_id: params.executionId,
+            session_id: params.sessionId,
+            stream_event_type: params.streamEventType,
+            payload: params.payload,
+            timestamp: params.timestamp,
+            entity_id: params.entityId,
+            mutation_cursor: cursor,
+          })
+          .onConflictDoUpdate({
+            target: events.entity_id,
+            set: { payload: params.payload, timestamp: params.timestamp, mutation_cursor: cursor },
+          })
+          .returning({ id: events.id })
+          .get().id;
+        if (costEntityId !== null) {
+          const after =
+            before === null
+              ? {
+                  session_id: params.sessionId,
+                  stream_event_type: params.streamEventType,
+                  entity_id: params.entityId,
+                  payload: params.payload,
+                }
+              : {
+                  session_id: before.session_id,
+                  stream_event_type: before.stream_event_type,
+                  entity_id: before.entity_id,
+                  payload: params.payload,
+                };
+          costTotals.recordWrite(insertedId, before, after);
+        }
+        if (!existed && noteInsertedRow(insertedId, params.entityId)) overflow = true;
+        return insertedId;
+      });
+    });
+    if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
+    return ids;
+  };
+
   return {
     ...createEventQueries(db, storage.sql),
     /** A new revision with no row write, for a live change whose row is written later. */
@@ -385,6 +468,7 @@ export function createSessionEventQueries(
       return insertWithCursor(params).id;
     },
     upsertWithCursor,
+    upsertMany,
     upsert(params: UpsertEventParams): number {
       return upsertWithCursor(params).id;
     },
@@ -442,6 +526,32 @@ export function createSessionEventQueries(
           )
         )
         .orderBy(asc(events.entity_id), asc(events.id))
+        .all();
+    },
+    /**
+     * Payload-only preparation snapshot summaries for a prefix: one bounded
+     * entity_id index range scan with legacy inline step output stripped in
+     * SQLite so callers never transfer or parse it.
+     */
+    findPreparationSnapshotSummaries(prefix: string, limit: number): Array<{ payload: string }> {
+      if (!Number.isSafeInteger(limit) || limit < 0) {
+        throw new RangeError('Preparation summary limit must be non-negative');
+      }
+      const upper = prefixUpperBound(prefix);
+      return db
+        .select({
+          payload: sql<string>`json_remove(${events.payload}, '$.stepSnapshot.outputTail', '$.stepSnapshot.outputTruncated')`,
+        })
+        .from(events)
+        .where(
+          and(
+            gte(events.entity_id, prefix),
+            upper === null ? undefined : lt(events.entity_id, upper),
+            sql`+${events.stream_event_type} = 'preparing'`
+          )
+        )
+        .orderBy(asc(events.entity_id), asc(events.id))
+        .limit(limit)
         .all();
     },
     findByFilters(filters: EventQueryFilters): StoredEvent[] {

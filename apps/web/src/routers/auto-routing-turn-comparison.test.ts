@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { organization_memberships } from '@kilocode/db/schema';
 import { TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { sql } from 'drizzle-orm';
 import { v7 } from 'uuid';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
@@ -28,6 +29,16 @@ jest.doMock('@/lib/auto-routing-analytics/turn-row-source', () => {
 let billingToken: string;
 let outsiderToken: string;
 let outsiderId: string;
+
+beforeAll(async () => {
+  for (const parent of ['manual_request_labels', 'manual_request_label_attempts']) {
+    await db.execute(
+      sql.raw(
+        `CREATE TABLE IF NOT EXISTS "public"."${parent}_2026_12" PARTITION OF "public"."${parent}" FOR VALUES FROM ('2026-12-01T00:00:00.000Z') TO ('2027-01-01T00:00:00.000Z')`
+      )
+    );
+  }
+});
 
 beforeEach(async () => {
   const billingReader = await insertTestUser();

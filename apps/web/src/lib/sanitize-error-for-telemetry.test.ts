@@ -1,7 +1,11 @@
 import { describe, expect, it } from '@jest/globals';
 import { DrizzleQueryError } from 'drizzle-orm';
 
-import { sanitizeErrorForTelemetry } from './sanitize-error-for-telemetry';
+import {
+  sanitizeErrorForTelemetry,
+  sanitizedErrorCode,
+  sanitizedErrorName,
+} from './sanitize-error-for-telemetry';
 
 const PURCHASE_TOKEN = 'play-purchase-token-abc123';
 
@@ -122,5 +126,53 @@ describe('sanitizeErrorForTelemetry', () => {
       'failed on [redacted]'
     );
     expect(sanitizeErrorForTelemetry(undefined).message).toBe('Unknown error');
+  });
+});
+
+describe('sanitizedErrorName', () => {
+  it('returns NonError for non-Error values', () => {
+    expect(sanitizedErrorName('plain')).toBe('NonError');
+    expect(sanitizedErrorName(null)).toBe('NonError');
+  });
+
+  it('keeps a valid error name', () => {
+    const error = new TypeError('boom');
+    expect(sanitizedErrorName(error)).toBe('TypeError');
+    expect(sanitizedErrorName(Object.assign(new Error('boom'), { name: 'sync_error.v2' }))).toBe(
+      'sync_error.v2'
+    );
+  });
+
+  it('collapses unsafe, overlong, or non-string names to Error', () => {
+    const unsafe = Object.assign(new Error('boom'), { name: 'bad name\nwith logs' });
+    const overlong = Object.assign(new Error('boom'), { name: `A${'b'.repeat(64)}` });
+    const nonString = Object.assign(new Error('boom'), { name: 123 });
+    expect(sanitizedErrorName(unsafe)).toBe('Error');
+    expect(sanitizedErrorName(overlong)).toBe('Error');
+    expect(sanitizedErrorName(nonString)).toBe('Error');
+  });
+});
+
+describe('sanitizedErrorCode', () => {
+  it('returns undefined when no code exists', () => {
+    expect(sanitizedErrorCode(new Error('boom'))).toBeUndefined();
+    expect(sanitizedErrorCode({ code: undefined })).toBeUndefined();
+    expect(sanitizedErrorCode({ code: null })).toBeUndefined();
+    expect(sanitizedErrorCode(undefined)).toBeUndefined();
+  });
+
+  it('keeps a valid direct code or falls back to the cause code', () => {
+    expect(sanitizedErrorCode({ code: '23505' })).toBe('23505');
+    expect(sanitizedErrorCode({ cause: { code: 'ERR_SOCKET' } })).toBe('ERR_SOCKET');
+  });
+
+  it('does not use the cause when the direct code is defined', () => {
+    expect(sanitizedErrorCode({ code: 'direct', cause: { code: 'cause' } })).toBe('direct');
+  });
+
+  it('collapses unsafe or non-string codes to Unknown', () => {
+    expect(sanitizedErrorCode({ code: 'bad code' })).toBe('Unknown');
+    expect(sanitizedErrorCode({ code: 42 })).toBe('Unknown');
+    expect(sanitizedErrorCode({ cause: { code: 'x'.repeat(65) } })).toBe('Unknown');
   });
 });

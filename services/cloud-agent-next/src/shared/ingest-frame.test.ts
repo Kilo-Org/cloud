@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   boundIngestEvent,
+  boundIngestEventWithBytes,
   isWithinIngestEventLimit,
   MAX_INGEST_EVENT_BYTES,
   slimPersistedKilocodeEvent,
@@ -467,6 +468,81 @@ describe('boundIngestEvent', () => {
             text: huge,
           },
         },
+      })
+    ).toBeNull();
+  });
+});
+
+describe('boundIngestEventWithBytes', () => {
+  const encodeBytes = (value: unknown) =>
+    new TextEncoder().encode(JSON.stringify(value)).byteLength;
+
+  it('returns the exact queued JSON bytes in one payload walk', () => {
+    const tricky = 'é😀\ud800\udfff"\\\b\t\n\f\r\u0000\u001f\u2028中';
+    let reads = 0;
+    const event = {
+      type: 'kilo.chunk',
+      properties: {
+        text: tricky,
+        get nested() {
+          reads++;
+          return {
+            values: [1, -0, 1.5, 1e21, NaN, Infinity, true, false, null, undefined, tricky],
+            empty: {},
+          };
+        },
+      },
+      timestamp: '2027-01-01T00:00:00.000Z',
+    };
+    const expectedBytes = encodeBytes({
+      type: 'kilo.chunk',
+      properties: {
+        text: tricky,
+        nested: {
+          values: [1, -0, 1.5, 1e21, NaN, Infinity, true, false, null, undefined, tricky],
+          empty: {},
+        },
+      },
+      timestamp: '2027-01-01T00:00:00.000Z',
+    });
+
+    const bounded = boundIngestEventWithBytes(event);
+    expect(bounded?.event).toBe(event);
+    expect(bounded?.bytes).toBe(expectedBytes);
+    expect(reads).toBe(1);
+  });
+
+  it('reports the exact bytes of a bounded projection', () => {
+    const huge = 'x'.repeat(MAX_INGEST_EVENT_BYTES);
+    const bounded = boundIngestEventWithBytes({
+      type: 'session.error',
+      properties: {
+        error: { name: 'APIError', data: { message: 'provider failed', responseBody: huge } },
+      },
+    });
+    expect(bounded).not.toBeNull();
+    expect(typeof bounded!.event.properties.error).toBe('string');
+    expect(bounded!.bytes).toBe(encodeBytes(bounded!.event));
+  });
+
+  it('enforces the persisted envelope cap at the exact byte boundary', () => {
+    const emptyEnvelopeBytes = encodeBytes({
+      type: 'kilo.chunk',
+      event: 'kilo.chunk',
+      properties: { text: '' },
+    });
+    const text = 'x'.repeat(MAX_INGEST_EVENT_BYTES - emptyEnvelopeBytes);
+    const fitting = boundIngestEventWithBytes({
+      type: 'kilo.chunk',
+      properties: { text },
+    });
+    expect(fitting?.event).toEqual({ type: 'kilo.chunk', properties: { text } });
+    expect(fitting?.bytes).toBe(encodeBytes(fitting!.event));
+
+    expect(
+      boundIngestEventWithBytes({
+        type: 'kilo.chunk',
+        properties: { text: `${text}x` },
       })
     ).toBeNull();
   });

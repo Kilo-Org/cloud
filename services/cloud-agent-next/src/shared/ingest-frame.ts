@@ -16,6 +16,7 @@ import {
   type SandboxControlSessionEventInput,
 } from '../sandbox-session/sandbox-control-event.js';
 import { projectSafeAssistantError } from './assistant-failure.js';
+import { jsonStringBytes, jsonValueBytesIn } from './json-bytes.js';
 
 /**
  * Maximum safe persisted ingest payload size. Kept well below Cloudflare's
@@ -23,6 +24,10 @@ import { projectSafeAssistantError } from './assistant-failure.js';
  * replay the payload, and SQLite row/string/blob limits are closer to ~2 MB.
  */
 export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
+
+const JSON_KEY_TYPE = jsonStringBytes('type');
+const JSON_KEY_EVENT = jsonStringBytes('event');
+const JSON_KEY_PROPERTIES = jsonStringBytes('properties');
 
 function utf8ByteLength(value: string): number {
   let bytes = 0;
@@ -217,12 +222,99 @@ function normalizedConversationEvent(
   return null;
 }
 
-function withinIngestEventLimit(event: SandboxControlSessionEventInput): boolean {
-  return isWithinIngestEventLimit({
-    type: event.type,
-    event: event.type,
-    properties: event.properties,
+function measureIngestEvent(
+  event: SandboxControlSessionEventInput
+): { eventBytes: number; envelopeBytes: number } | null {
+  const ancestors = new Set<object>();
+  try {
+    ancestors.add(event);
+    let eventBytes = 2;
+    let eventProperties = 0;
+    let sawType = false;
+    let sawProperties = false;
+    let typeBytes: number | undefined;
+    let propertiesBytes: number | undefined;
+    for (const key in event) {
+      if (!Object.prototype.hasOwnProperty.call(event, key)) continue;
+      const item = (event as unknown as Record<string, unknown>)[key];
+      const bytes = jsonValueBytesIn(item, ancestors);
+      if (key === 'type') {
+        sawType = true;
+        typeBytes = bytes;
+      } else if (key === 'properties') {
+        sawProperties = true;
+        propertiesBytes = bytes;
+      }
+      if (bytes === undefined) continue;
+      if (eventProperties > 0) eventBytes += 1;
+      eventBytes += jsonStringBytes(key) + 1 + bytes;
+      eventProperties++;
+    }
+    if (!sawType) typeBytes = jsonValueBytesIn(event.type, ancestors);
+    if (!sawProperties) propertiesBytes = jsonValueBytesIn(event.properties, ancestors);
+    let envelopeBytes = 2;
+    let envelopeProperties = 0;
+    if (typeBytes !== undefined) {
+      envelopeBytes += JSON_KEY_TYPE + 1 + typeBytes;
+      envelopeProperties++;
+    }
+    if (typeBytes !== undefined) {
+      if (envelopeProperties > 0) envelopeBytes += 1;
+      envelopeBytes += JSON_KEY_EVENT + 1 + typeBytes;
+      envelopeProperties++;
+    }
+    if (propertiesBytes !== undefined) {
+      if (envelopeProperties > 0) envelopeBytes += 1;
+      envelopeBytes += JSON_KEY_PROPERTIES + 1 + propertiesBytes;
+      envelopeProperties++;
+    }
+    return { eventBytes, envelopeBytes };
+  } catch {
+    return null;
+  } finally {
+    ancestors.delete(event);
+  }
+}
+
+function measureWithinIngestEventLimit(event: SandboxControlSessionEventInput): number | null {
+  const measured = measureIngestEvent(event);
+  if (measured === null || measured.envelopeBytes > MAX_INGEST_EVENT_BYTES) return null;
+  return measured.eventBytes;
+}
+
+/**
+ * The event to forward within the ingest cap, together with its exact queued
+ * JSON UTF-8 byte length. An event that fits stays as it is; an oversized one
+ * is reduced to the public-projected, schema-normalized, or slimmed form the
+ * Session DO would store and broadcast, so a valid event is not dropped and an
+ * oversized raw event never reaches the notification queue. Null when no
+ * bounded form fits.
+ */
+export function boundIngestEventWithBytes(
+  event: SandboxControlSessionEventInput
+): { event: SandboxControlSessionEventInput; bytes: number } | null {
+  const originalBytes = measureWithinIngestEventLimit(event);
+  if (originalBytes !== null) return { event, bytes: originalBytes };
+  const projected = publicIngestEvent(event);
+  if (event.type.startsWith('conversation.')) {
+    const normalized = normalizedConversationEvent(projected);
+    if (normalized === null) return null;
+    const bytes = measureWithinIngestEventLimit(normalized);
+    return bytes === null ? null : { event: normalized, bytes };
+  }
+  const projectedBytes = measureWithinIngestEventLimit(projected);
+  if (projectedBytes !== null) return { event: projected, bytes: projectedBytes };
+  const slimmed = slimPersistedKilocodeEvent({
+    type: projected.type,
+    event: projected.type,
+    properties: projected.properties,
   });
+  if (!isRecord(slimmed)) return null;
+  const slimmedProperties = slimmed.properties;
+  if (!isRecord(slimmedProperties)) return null;
+  const bounded = withIngestProperties(projected, slimmedProperties);
+  const boundedBytes = measureWithinIngestEventLimit(bounded);
+  return boundedBytes === null ? null : { event: bounded, bytes: boundedBytes };
 }
 
 /**
@@ -235,21 +327,5 @@ function withinIngestEventLimit(event: SandboxControlSessionEventInput): boolean
 export function boundIngestEvent(
   event: SandboxControlSessionEventInput
 ): SandboxControlSessionEventInput | null {
-  if (withinIngestEventLimit(event)) return event;
-  const projected = publicIngestEvent(event);
-  if (event.type.startsWith('conversation.')) {
-    const normalized = normalizedConversationEvent(projected);
-    return normalized !== null && withinIngestEventLimit(normalized) ? normalized : null;
-  }
-  if (withinIngestEventLimit(projected)) return projected;
-  const slimmed = slimPersistedKilocodeEvent({
-    type: projected.type,
-    event: projected.type,
-    properties: projected.properties,
-  });
-  if (!isRecord(slimmed)) return null;
-  const slimmedProperties = slimmed.properties;
-  if (!isRecord(slimmedProperties)) return null;
-  const bounded = withIngestProperties(projected, slimmedProperties);
-  return withinIngestEventLimit(bounded) ? bounded : null;
+  return boundIngestEventWithBytes(event)?.event ?? null;
 }

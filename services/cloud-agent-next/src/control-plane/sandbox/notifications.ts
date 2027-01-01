@@ -5,6 +5,7 @@ import {
   type ControlPlaneWrapperOutcome,
   type ControlPlaneWorkspaceStoppedPayload,
 } from '../../shared/control-plane-protocol.js';
+import { jsonNumberBytes, jsonStringBytes, jsonValueBytes } from '../../shared/json-bytes.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
 
 export const SANDBOX_NOTIFICATION_LIMITS = {
@@ -123,83 +124,6 @@ const JSON_KEY_EVENTS = jsonStringBytes('events');
 const JSON_KEY_DELIVERY = jsonStringBytes('delivery');
 const JSON_KEY_ID = jsonStringBytes('id');
 const JSON_KEY_EXPIRES_AT = jsonStringBytes('expiresAt');
-
-function jsonStringBytes(value: string): number {
-  let bytes = 2;
-  const length = value.length;
-  for (let index = 0; index < length; index++) {
-    const code = value.charCodeAt(index);
-    if (code === 0x22 || code === 0x5c) {
-      bytes += 2;
-    } else if (code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d) {
-      bytes += 2;
-    } else if (code < 0x20) {
-      bytes += 6;
-    } else if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff) {
-      if (index + 1 < length) {
-        const next = value.charCodeAt(index + 1);
-        if (next >= 0xdc00 && next <= 0xdfff) {
-          bytes += 4;
-          index++;
-          continue;
-        }
-      }
-      bytes += 6;
-    } else if (code >= 0xdc00 && code <= 0xdfff) {
-      bytes += 6;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
-function jsonNumberBytes(value: number): number {
-  if (!Number.isFinite(value)) return 4;
-  return String(value).length;
-}
-
-function isArrayValue(value: unknown): value is readonly unknown[] {
-  return Array.isArray(value);
-}
-
-function jsonValueBytes(value: unknown): number {
-  if (value === null) return 4;
-  if (typeof value === 'string') return jsonStringBytes(value);
-  if (typeof value === 'number') return jsonNumberBytes(value);
-  if (typeof value === 'boolean') return value ? 4 : 5;
-  if (typeof value === 'bigint') throw new TypeError('Do not know how to serialize a BigInt');
-  if (typeof value !== 'object') return 4;
-  if (isArrayValue(value)) {
-    let bytes = 2;
-    const length = value.length;
-    for (let index = 0; index < length; index++) {
-      if (index > 0) bytes += 1;
-      bytes += jsonValueBytes(value[index]);
-    }
-    return bytes;
-  }
-  return jsonObjectBytes(value as Record<string, unknown>);
-}
-
-function jsonObjectBytes(value: Record<string, unknown>): number {
-  let bytes = 2;
-  let properties = 0;
-  for (const key in value) {
-    if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
-    const item = value[key];
-    const type = typeof item;
-    if (item === undefined || type === 'function' || type === 'symbol') continue;
-    if (properties > 0) bytes += 1;
-    bytes += jsonStringBytes(key) + 1 + jsonValueBytes(item);
-    properties++;
-  }
-  return bytes;
-}
 
 function queuedNotificationBytes(sessionId: string, notification: SandboxNotification): number {
   const record = notification as unknown as Record<string, unknown>;
@@ -875,7 +799,11 @@ export function createSandboxNotificationDispatcher(options: {
   }
 
   return {
-    enqueue(sessionId: string, notification: SandboxNotification) {
+    enqueue(
+      sessionId: string,
+      notification: SandboxNotification,
+      precomputed?: { eventsContentBytes?: number }
+    ) {
       expire();
       if (isCritical(notification)) {
         yieldToCritical(sessionId);
@@ -891,7 +819,7 @@ export function createSandboxNotificationDispatcher(options: {
         const delivery = { id: crypto.randomUUID(), expiresAt: deadlineAt };
         queued = { kind: 'events', payload: { events, delivery } };
         emptyBytes = eventsEnvelopeBytes(sessionId, delivery);
-        entryBytes = emptyBytes + eventsContentBytes(events);
+        entryBytes = emptyBytes + (precomputed?.eventsContentBytes ?? eventsContentBytes(events));
       } else {
         queued = notification;
         entryBytes = queuedNotificationBytes(sessionId, queued);

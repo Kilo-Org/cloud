@@ -884,6 +884,61 @@ describe('Sandbox notification buffering', () => {
     await pump();
   });
 
+  it('uses supplied event content bytes without traversing the payload', async () => {
+    const text = 'é😀\ud800';
+    const plain = event(text);
+    const contentBytes = new TextEncoder().encode(
+      JSON.stringify({ type: 'text', properties: { text } })
+    ).byteLength;
+    const reference = harness(false);
+    reference.dispatcher.enqueue(SESSION, plain);
+    const firstBytes = reference.dispatcher.snapshot().bytes;
+
+    let reads = 0;
+    const counted = {
+      type: 'text',
+      properties: {
+        get text() {
+          reads++;
+          return text;
+        },
+      },
+    };
+    const throwing = {
+      type: 'text',
+      get properties(): Record<string, unknown> {
+        throw new Error('event payload traversed');
+      },
+    };
+    const { dispatcher, calls } = harness(false);
+    dispatcher.enqueue(
+      SESSION,
+      { kind: 'events', payload: { events: [counted] } } as SandboxNotification,
+      { eventsContentBytes: contentBytes }
+    );
+    expect(reads).toBe(0);
+    expect(dispatcher.snapshot().bytes).toBe(firstBytes);
+
+    dispatcher.enqueue(
+      SESSION,
+      { kind: 'events', payload: { events: [throwing] } } as SandboxNotification,
+      { eventsContentBytes: contentBytes }
+    );
+    expect(dispatcher.snapshot().bytes).toBe(firstBytes + contentBytes + 1);
+    await pump();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.notification.kind).toBe('events');
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const fallback = harness(false);
+    expect(() =>
+      fallback.dispatcher.enqueue(SESSION, {
+        kind: 'events',
+        payload: { events: [throwing] },
+      } as SandboxNotification)
+    ).toThrow('event payload traversed');
+  });
+
   it('sizes enqueue and coalescing without JSON.stringify or TextEncoder allocations', () => {
     const { dispatcher } = harness();
     const stringify = vi.spyOn(JSON, 'stringify');

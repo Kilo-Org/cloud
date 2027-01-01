@@ -36,7 +36,7 @@ import {
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
-import { boundIngestEvent } from '../../shared/ingest-frame.js';
+import { boundIngestEventWithBytes } from '../../shared/ingest-frame.js';
 import type { Env } from '../../types.js';
 import { sandboxSessionPeerNamespace } from '../peer-bindings.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
@@ -357,21 +357,28 @@ export function createSessionPeers(
           .warn('Review publication recovery warning');
       }
     }
-    const events = frame.events
+    const bounded = frame.events
       .filter(event => {
         if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
         logReviewPublicationResult(frame.sessionId, event.properties);
         return false;
       })
       .flatMap(event => {
-        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event));
-        return bounded === null ? [] : [bounded];
+        const item = boundIngestEventWithBytes(withoutSummaryWriteTelemetry(event));
+        return item === null ? [] : [item];
       });
-    if (events.length === 0) return;
-    notifications.enqueue(frame.sessionId, {
-      kind: 'events',
-      payload: { events },
+    if (bounded.length === 0) return;
+    let eventsContentBytes = 0;
+    const events = bounded.map((item, index) => {
+      if (index > 0) eventsContentBytes += 1;
+      eventsContentBytes += item.bytes;
+      return item.event;
     });
+    notifications.enqueue(
+      frame.sessionId,
+      { kind: 'events', payload: { events } },
+      { eventsContentBytes }
+    );
   }
 
   /**

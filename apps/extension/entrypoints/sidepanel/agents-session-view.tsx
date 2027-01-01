@@ -566,8 +566,8 @@ export const AgentsSessionView = ({
               </p>
             ) : null}
           </div>
-          {/* The donut sits in the header here, so its popover opens downward. Agent
-              sessions never compact, so no compaction handler is passed. */}
+          {/* The donut sits in the header here, so its popover opens downward. No
+              compaction handler is passed in this view. */}
           {showContextMetrics ? (
             <ContextDonut
               contextLength={contextWindow}

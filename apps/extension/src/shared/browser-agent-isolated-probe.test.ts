@@ -188,17 +188,22 @@ describe('what a page can hide from the isolated probe', () => {
 
   it('treats every opaque security-origin spelling alike for a child frame', async () => {
     const shop = 'https://shop.example.com';
+    const results = await Promise.all(
+      ['', '://', 'null'].map(spelling =>
+        readIsolatedFrames(
+          fakeProbe({
+            0: { frame: { origin: shop, owners: [4], parentFrameId: null, url: `${shop}/` } },
+            4: { frame: { origin: spelling, owners: [], parentFrameId: 0, url: `${shop}/ad` } },
+          })
+        )
+      )
+    );
 
-    for (const spelling of ['', '://', 'null']) {
-      const { frames } = await readIsolatedFrames(
-        fakeProbe({
-          0: { frame: { origin: shop, owners: [4], parentFrameId: null, url: `${shop}/` } },
-          4: { frame: { origin: spelling, owners: [], parentFrameId: 0, url: `${shop}/ad` } },
-        })
-      );
-
-      expect(frames.map(frame => frame.origin)).toStrictEqual([shop, 'opaque:null']);
-    }
+    expect(results.map(({ frames }) => frames.map(frame => frame.origin))).toStrictEqual([
+      [shop, 'opaque:null'],
+      [shop, 'opaque:null'],
+      [shop, 'opaque:null'],
+    ]);
   });
 
   it.each([

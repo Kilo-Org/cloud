@@ -53,19 +53,23 @@ describe('origin normalisation', () => {
     expect(toBrowserOrigin(absentUrl)).toBeUndefined();
   });
 
-  it('derives a frame document origin from shared opaque spellings and url precedence', () => {
+  it('treats every opaque security-origin spelling as opaque for child frames', () => {
     for (const securityOrigin of ['', '://', 'null']) {
       expect(isOpaqueSecurityOrigin(securityOrigin)).toBe(true);
       expect(
         documentOriginOf({ childFrame: true, securityOrigin, url: 'https://shop.example.com/ad' })
       ).toBe(OPAQUE_ORIGIN);
     }
+  });
 
-    expect(isOpaqueSecurityOrigin(undefined)).toBe(false);
+  it('derives a frame document origin from its url or declared origin', () => {
+    const absentOrigin: string | undefined = undefined;
+
+    expect(isOpaqueSecurityOrigin(absentOrigin)).toBe(false);
     expect(
       documentOriginOf({
         childFrame: true,
-        securityOrigin: undefined,
+        securityOrigin: absentOrigin,
         url: 'https://shop.example.com/ad',
       })
     ).toBe('https://shop.example.com');
@@ -79,6 +83,9 @@ describe('origin normalisation', () => {
     expect(documentOriginOf({ childFrame: true, securityOrigin: 'null', url: 'about:blank' })).toBe(
       OPAQUE_ORIGIN
     );
+  });
+
+  it('normalizes a CDP document origin while keeping non-web origins', () => {
     expect(normalizeDocumentOrigin('null')).toBe('null');
     expect(normalizeDocumentOrigin('https://Example.com/')).toBe('https://example.com');
   });

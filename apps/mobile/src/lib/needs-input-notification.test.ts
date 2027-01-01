@@ -1267,6 +1267,20 @@ describe('applyNeedsInputNotifications', () => {
     expect(request.content).not.toHaveProperty('categoryIdentifier');
   });
 
+  it('omits the raise and actionable category from a stored row with a blank raise id', async () => {
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ raiseId: '   ', prUrl: 'https://github.com/org/repo/pull/7' })],
+      dismiss: [],
+      updates: [],
+    });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown>; categoryIdentifier?: string } },
+    ];
+    expect(request.content.data).not.toHaveProperty('raiseId');
+    expect(request.content).not.toHaveProperty('categoryIdentifier');
+  });
+
   it('normalizes a blank statusUpdatedAt to no raise', () => {
     for (const statusUpdatedAt of ['', '   ']) {
       const plan = planNeedsInputNotifications({

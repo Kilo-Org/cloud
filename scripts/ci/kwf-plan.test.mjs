@@ -2131,15 +2131,15 @@ test('kwf-plan runs from a sparse policy checkout without apps/ and keeps pure w
       task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
     );
     assert.equal(fullShardTasks.length, FULL_WEB_SHARDS.length);
-    const expectedProfiles = computeWebShardProfiles(repoRoot, {
+    const expected = computeWebShardProfiles(repoRoot, {
       shardCount: FULL_WEB_SHARDS.length,
     });
-    assert.ok(expectedProfiles !== undefined, 'expected partition profiles for live repo');
+    assert.ok(expected !== undefined, 'expected partition profiles for live repo');
     const actualByShard = new Map(fullShardTasks.map(task => [task.input.shard, task.profile]));
     for (let shard = 1; shard <= FULL_WEB_SHARDS.length; shard += 1) {
       assert.equal(
         actualByShard.get(shard),
-        expectedProfiles.get(shard),
+        expected.profiles[shard - 1],
         `sparse policy checkout profile mismatch for shard ${shard}`
       );
     }

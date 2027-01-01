@@ -257,13 +257,18 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
       // position, and the summary stays the review body. An item without an
       // anchor keeps the text-anchored body fallback.
       const provider = buildProviderSubmitInput(body, fresh);
+      const providerEvent = selectProviderReviewEvent(event);
+      const includeHeadFence =
+        prRef?.platform === 'gitlab'
+          ? headSha.length > 0
+          : prRef?.platform === 'bitbucket' && providerEvent === 'approve' && headSha.length >= 6;
       await submitReview.mutateAsync(
         prRef
           ? {
-              event: selectProviderReviewEvent(event),
+              event: providerEvent,
               ...(provider.body.length > 0 ? { body: provider.body } : {}),
               ...(provider.comments.length > 0 ? { comments: provider.comments } : {}),
-              ...(headSha.length > 0 ? { expectedHeadSha: headSha } : {}),
+              ...(includeHeadFence ? { expectedHeadSha: headSha } : {}),
             }
           : buildSubmitReviewInput({
               owner,

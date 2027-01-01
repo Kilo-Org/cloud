@@ -833,6 +833,33 @@ function installPlanFor(kind, input) {
   }
 }
 
+const TRANSFORM_CACHE_FAMILY_KINDS = Object.freeze({
+  workers: 'cloud-agent-row',
+  web: 'web-test-shard',
+  mobile: 'mobile-test-shard',
+});
+export const TRANSFORM_CACHE_FAMILIES = Object.freeze(Object.keys(TRANSFORM_CACHE_FAMILY_KINDS));
+
+export function transformCacheInstallPlan(family) {
+  const kind =
+    typeof family === 'string' && Object.hasOwn(TRANSFORM_CACHE_FAMILY_KINDS, family)
+      ? TRANSFORM_CACHE_FAMILY_KINDS[family]
+      : null;
+  if (kind === null) fail(`unknown transform cache family ${String(family)}`);
+  return installPlanFor(kind, {});
+}
+
+export function transformCacheInstallArgs(family, options = {}) {
+  const plan = transformCacheInstallPlan(family);
+  const seed = seedStatus(options);
+  const args = ['install', '--frozen-lockfile'];
+  if (plan.ignoreScripts) args.push('--ignore-scripts');
+  for (const filter of plan.filters) args.push('--filter', filter);
+  if (seed.available) args.push(`--config.store-dir=${seed.storeDir}`);
+  args.push('--offline', '--prefer-offline');
+  return args;
+}
+
 function installStepFor(kind, input, options = {}) {
   const plan = installPlanFor(kind, input);
   const seed = seedStatus(options);

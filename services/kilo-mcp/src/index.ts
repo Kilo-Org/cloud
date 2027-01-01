@@ -193,6 +193,7 @@ import {
   type SearchResult,
   type SemanticCandidates,
 } from './types';
+import { exceedsDeclaredContentLength, readBoundedReaderBytes } from './bounded-body';
 import OAuthProvider, {
   getOAuthApi,
   type OAuthProviderOptions,
@@ -319,13 +320,9 @@ async function readBoundedJsonRequest(
   request: Request,
   maxBytes = MAX_MCP_REQUEST_BODY_BYTES
 ): Promise<BoundedJsonRequestRead> {
-  const declared = request.headers.get('content-length');
-  if (declared !== null) {
-    const declaredBytes = Number(declared);
-    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-      await request.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'too_large' };
-    }
+  if (exceedsDeclaredContentLength(request.headers, maxBytes)) {
+    await request.body?.cancel().catch(() => {});
+    return { ok: false, reason: 'too_large' };
   }
   const reader = request.body?.getReader() as ReadableStreamDefaultReader<Uint8Array> | undefined;
   let text: string;
@@ -339,30 +336,14 @@ async function readBoundedJsonRequest(
       return { ok: false, reason: 'too_large' };
     }
   } else {
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
-          return { ok: false, reason: 'too_large' };
-        }
-        chunks.push(value);
-      }
-    } catch {
-      await reader.cancel().catch(() => {});
-      return { ok: false, reason: 'invalid_json' };
+    const read = await readBoundedReaderBytes(reader, maxBytes);
+    if (!read.ok) {
+      return {
+        ok: false,
+        reason: read.reason === 'too_large' ? 'too_large' : 'invalid_json',
+      };
     }
-    const combined = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      combined.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    text = REQUEST_UTF8_DECODER.decode(combined);
+    text = REQUEST_UTF8_DECODER.decode(read.bytes);
   }
   try {
     return { ok: true, value: JSON.parse(text) };

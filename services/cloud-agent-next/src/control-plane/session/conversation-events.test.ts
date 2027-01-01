@@ -32,6 +32,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  let transactions = 0;
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
@@ -47,6 +48,7 @@ async function fixture() {
       },
     },
     transactionSync<T>(action: () => T): T {
+      transactions++;
       sqlite.exec('BEGIN');
       try {
         const result = action();
@@ -73,6 +75,10 @@ async function fixture() {
     sqlite,
     statements,
     partText,
+    transactionCount: () => transactions,
+    resetTransactionCount: () => {
+      transactions = 0;
+    },
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
@@ -422,6 +428,43 @@ it('returns the persisted mutation cursor without reading event_mutation_cursor 
     statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
   ).toHaveLength(0);
   expect(done?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('writes a batch of entity upserts in one transaction with consecutive cursors', async () => {
+  const { queries, statements, transactionCount, resetTransactionCount } = await fixture();
+  statements.length = 0;
+  resetTransactionCount();
+
+  const written = queries.upsertManyWithCursor([
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test/step/one',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+  ]);
+
+  expect(transactionCount()).toBe(1);
+  expect(written.map(row => row.cursor)).toEqual([written[0]!.cursor, written[0]!.cursor + 1]);
+  expect(
+    statements.filter(statement => /\bevent_mutation_cursor\b/i.test(statement.sql))
+  ).toHaveLength(1);
+  expect(queries.findByEntityId('preparation/attempt/batch-test/step/one')?.mutation_cursor).toBe(
+    written[0]!.cursor
+  );
+  expect(queries.findByEntityId('preparation/attempt/batch-test')?.mutation_cursor).toBe(
+    written[1]!.cursor
+  );
 });
 
 it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {

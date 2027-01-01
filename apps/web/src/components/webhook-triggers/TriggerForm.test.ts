@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { EnvironmentSummary } from '@kilocode/cloud-agent-profile';
@@ -10,9 +9,8 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type * as EnvironmentHooks from '@/hooks/useCloudAgentEnvironments';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type { TriggerForm as TriggerFormComponent, TriggerFormProps } from './TriggerForm';
-
-(globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 const environmentsRefetch = jest.fn();
 const mockUseCloudAgentEnvironments = jest.fn<typeof EnvironmentHooks.useCloudAgentEnvironments>();
@@ -353,50 +351,6 @@ beforeEach(() => {
   } as unknown as ReturnType<typeof EnvironmentHooks.useCloudAgentEnvironments>);
 });
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const parsed = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  for (const name of [
-    'React',
-    'window',
-    'document',
-    'HTMLElement',
-    'Element',
-    'Node',
-    'Event',
-    'IS_REACT_ACT_ENVIRONMENT',
-  ]) {
-    previous.set(name, globals[name]);
-  }
-  Object.assign(globals, {
-    React,
-    window: parsed.window,
-    document: parsed.document,
-    HTMLElement: (parsed.window as { HTMLElement: typeof HTMLElement }).HTMLElement,
-    Element: (parsed.window as { Element: typeof Element }).Element,
-    Node: (parsed.window as { Node: typeof Node }).Node,
-    Event: (parsed.window as { Event: typeof Event }).Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = parsed.document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
-}
-
 const models = [
   { id: 'alpha', name: 'Alpha', variants: ['high', 'none'] },
   { id: 'beta', name: 'Beta', variants: ['high'] },
@@ -596,7 +550,7 @@ describe('TriggerForm variants', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -1110,7 +1064,7 @@ describe('TriggerForm sandbox allocation', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -1490,7 +1444,7 @@ describe('TriggerForm environments', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -1726,7 +1680,7 @@ describe('TriggerForm save and invoke', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>().mockResolvedValue(undefined);
@@ -1898,6 +1852,38 @@ describe('TriggerForm save and invoke', () => {
     expect(mounted.onSubmit).not.toHaveBeenCalled();
     expect(toast.error).toHaveBeenCalledWith('Please fix form errors before submitting');
   });
+
+  it('omits isActive when editing another field without toggling activation', () => {
+    const { container, onSubmit } = render({ initialData: initialData('high') });
+    const prompt = container.querySelector<HTMLTextAreaElement>('#promptTemplate');
+    if (!prompt) throw new Error('prompt template missing');
+    changeValue(prompt, 'Edited prompt');
+
+    submit(container);
+
+    const [submission] = onSubmit.mock.calls.at(-1) ?? [];
+    if (!submission) throw new Error('form submission missing');
+    expect(submission.isActive).toBeUndefined();
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])(
+    'submits isActive when the toggle changes from %s to %s',
+    (initialIsActive, toggledIsActive) => {
+      const { container, onSubmit } = render({
+        initialData: { ...initialData('high'), isActive: initialIsActive },
+      });
+      const toggle = container.querySelector<HTMLInputElement>('#isActive');
+      if (!toggle) throw new Error('activation toggle missing');
+      setCheckbox(toggle, toggledIsActive);
+
+      submit(container);
+
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ isActive: toggledIsActive }));
+    }
+  );
 });
 
 describe('TriggerForm webhook authentication', () => {
@@ -1912,7 +1898,7 @@ describe('TriggerForm webhook authentication', () => {
   });
 
   function render(props: Partial<TriggerFormProps>) {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -2116,7 +2102,7 @@ describe('TriggerForm webhook authentication', () => {
   });
 
   it('omits authentication when a refetch enables configured auth before the form state commits', async () => {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -2223,7 +2209,7 @@ describe('TriggerForm webhook URL copy accessibility', () => {
   }
 
   function render() {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     cleanup = dom.cleanup;
     root = createRoot(dom.container);
     const onSubmit = jest.fn<TriggerFormProps['onSubmit']>();
@@ -2270,8 +2256,8 @@ describe('TriggerForm webhook URL copy accessibility', () => {
 
   it('announces a successful copy and resets after 2000ms', async () => {
     const writeText = jest.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined);
-    installClipboard(writeText);
     const { container } = render();
+    installClipboard(writeText);
     const button = getCopyButton(container);
 
     await act(async () => {
@@ -2299,9 +2285,9 @@ describe('TriggerForm webhook URL copy accessibility', () => {
     const writeText = jest
       .fn<(url: string) => Promise<void>>()
       .mockRejectedValue(new Error('clipboard unavailable'));
-    installClipboard(writeText);
-    jest.mocked(toast.error).mockClear();
     const { container } = render();
+    jest.mocked(toast.error).mockClear();
+    installClipboard(writeText);
     const button = getCopyButton(container);
 
     await act(async () => {
@@ -2322,8 +2308,8 @@ describe('TriggerForm webhook URL copy accessibility', () => {
       .fn<(url: string) => Promise<void>>()
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('clipboard unavailable'));
-    installClipboard(writeText);
     const { container } = render();
+    installClipboard(writeText);
     const button = getCopyButton(container);
 
     await act(async () => {
@@ -2375,8 +2361,8 @@ describe('TriggerForm webhook URL copy accessibility', () => {
       .mockReturnValueOnce(second)
       .mockReturnValueOnce(third)
       .mockReturnValueOnce(fourth);
-    installClipboard(writeText);
     const { container } = render();
+    installClipboard(writeText);
     const button = getCopyButton(container);
 
     await act(async () => {

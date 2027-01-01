@@ -6,7 +6,7 @@ import { NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { ERROR_NAME_PATTERN, sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { sanitizeErrorForTelemetry, sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
 import type { TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
 import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import * as turnstile from '@/lib/auth/turnstile-verification';
@@ -19,17 +19,6 @@ import * as z from 'zod';
 const ROUTE = '/api/auth/verify-turnstile';
 
 type SiteverifyErrorOperation = 'siteverify_fetch' | 'siteverify_parse_json';
-
-function sanitizedErrorName(error: unknown): string {
-  // DOMException can come from another realm (for example AbortSignal.timeout in tests).
-  const isDomException =
-    typeof error === 'object' &&
-    error !== null &&
-    Object.prototype.toString.call(error) === '[object DOMException]';
-  if (!(error instanceof Error) && !isDomException) return 'NonError';
-  const name = (error as { name: unknown }).name;
-  return typeof name === 'string' && ERROR_NAME_PATTERN.test(name) ? name : 'Error';
-}
 
 /** One structured line per failed Siteverify HTTP response: bounded route, operation and status. */
 function reportSiteverifyHttpError(status: number): void {
@@ -58,7 +47,7 @@ function reportSiteverifyError(
       event: 'turnstile.siteverify.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName: sanitizedErrorName(error, { allowDomException: true }),
     })
   );
   captureException(sanitizeErrorForTelemetry(error, secrets), {

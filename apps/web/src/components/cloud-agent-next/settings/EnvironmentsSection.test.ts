@@ -123,8 +123,6 @@ let mockOpenSetupRunsData: OpenSetupRunSummary[] = [];
 const mockUseOpenEnvironmentSetupRuns = jest.fn(
   (_options?: { organizationId?: string; enabled?: boolean }) => ({ data: mockOpenSetupRunsData })
 );
-const mockUseEnvironmentSetupRunsForEnvironment = jest.fn(() => ({ data: [] }));
-
 jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useOpenEnvironmentSetupRuns: (options?: { organizationId?: string; enabled?: boolean }) =>
     mockUseOpenEnvironmentSetupRuns(options),
@@ -138,7 +136,6 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
     }
     return ids;
   },
-  useEnvironmentSetupRunsForEnvironment: () => mockUseEnvironmentSetupRunsForEnvironment(),
   isOpenEnvironmentSetupRun: () => false,
   useEnvironmentSetupEnabled: () => ({
     data: { enabled: true, canStart: mockSetupCanStart },
@@ -439,7 +436,6 @@ beforeEach(() => {
   mockSetupCanStart = false;
   mockOpenSetupRunsData = [];
   mockUseOpenEnvironmentSetupRuns.mockClear();
-  mockUseEnvironmentSetupRunsForEnvironment.mockClear();
   mockStartSetup.mockClear();
   mockRouterPush.mockClear();
   mockDetailErrorId = null;
@@ -1181,7 +1177,6 @@ describe('EnvironmentsSection setup-in-progress badges', () => {
       expect(
         mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === true)
       ).toBe(true);
-      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
       const buttons = Array.from(
         mounted.container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')
       );
@@ -1203,7 +1198,6 @@ describe('EnvironmentsSection setup-in-progress badges', () => {
       expect(
         mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === false)
       ).toBe(true);
-      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
     } finally {
       inactive.cleanup();
     }
@@ -1216,7 +1210,6 @@ describe('EnvironmentsSection setup-in-progress badges', () => {
       expect(
         mockUseOpenEnvironmentSetupRuns.mock.calls.every(([options]) => options?.enabled === false)
       ).toBe(true);
-      expect(mockUseEnvironmentSetupRunsForEnvironment).not.toHaveBeenCalled();
     } finally {
       empty.cleanup();
     }

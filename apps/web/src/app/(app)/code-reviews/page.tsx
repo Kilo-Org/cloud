@@ -22,7 +22,7 @@ type ReviewAgentPageProps = {
 };
 
 export default async function PersonalReviewAgentPage({ searchParams }: ReviewAgentPageProps) {
-  const [search, { auth, user }] = await Promise.all([
+  const [search, { auth }] = await Promise.all([
     searchParams,
     getServerComponentUserOrRedirect('/users/sign_in?callbackPath=/code-reviews'),
   ]);
@@ -87,8 +87,6 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
   return (
     <HydrationBoundary state={dehydrate(queryClient)}>
       <ReviewAgentPageClient
-        userId={user.id}
-        userName={user.google_user_name}
         successMessage={search.success}
         errorMessage={search.error}
         localCodeReviewDevelopmentEnabled={localCodeReviewDevelopmentEnabled}

@@ -225,6 +225,27 @@ export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecor
   return row === undefined ? null : toRecord(row);
 }
 
+export type LaunchWorkspaceSpecRead =
+  | { kind: 'absent' }
+  | { kind: 'deleted' }
+  | { kind: 'present'; record: () => WorkspaceSpecRecord };
+
+/**
+ * Reads the single workspace row once for a queued launch phase, leaving spec decoding until the
+ * phase reaches the point where it previously validated the record. Deleted rows short-circuit
+ * without decoding their payload.
+ */
+export function readWorkspaceSpecForLaunch(db: WorkspaceSpecDatabase): LaunchWorkspaceSpecRead {
+  const row = db
+    .select()
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return { kind: 'absent' };
+  if (row.desired_state === 'deleted') return { kind: 'deleted' };
+  return { kind: 'present', record: () => toRecord(row) };
+}
+
 /** How long the narrow workspace policy projection stays cached per DO client. */
 export const WORKSPACE_SPEC_CACHE_TTL_MS = 60_000;
 

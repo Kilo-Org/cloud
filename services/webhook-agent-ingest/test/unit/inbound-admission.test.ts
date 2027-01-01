@@ -27,14 +27,13 @@ function harness({
   captureResult?: CaptureRequestResult;
 } = {}) {
   const idFromName = vi.fn((name: string) => name);
-  const getAuthConfig = vi.fn(async () => null);
   const captureRequest = vi.fn(async () => captureResult);
   const env = {
     INBOUND_SENDER_RATE_LIMITER: limiter(sender),
     INBOUND_TRIGGER_RATE_LIMITER: limiter(trigger),
     TRIGGER_DO: {
       idFromName,
-      get: () => ({ getAuthConfig, captureRequest }),
+      get: () => ({ captureRequest }),
     },
   } as unknown as Env;
   const app = new Hono<HonoContext>();
@@ -48,7 +47,7 @@ function harness({
       }),
       env
     );
-  return { idFromName, getAuthConfig, captureRequest, post };
+  return { idFromName, captureRequest, post };
 }
 
 describe('inbound webhook admission', () => {
@@ -64,11 +63,10 @@ describe('inbound webhook admission', () => {
     expect(idFromName).not.toHaveBeenCalled();
   });
 
-  it('performs no preflight auth RPC and captures in a single Durable Object call', async () => {
-    const { getAuthConfig, captureRequest, post } = harness();
+  it('captures in a single Durable Object call', async () => {
+    const { captureRequest, post } = harness();
 
     expect((await post('user/user-1/trigger-1')).status).toBe(200);
-    expect(getAuthConfig).not.toHaveBeenCalled();
     expect(captureRequest).toHaveBeenCalledTimes(1);
   });
 

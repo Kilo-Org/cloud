@@ -29,16 +29,17 @@ export function createMemoryEventQueries(): SessionEventQueries {
   const rows = new Map<string, StoredEvent>();
   let nextId = 1;
   let nextCursor = 1;
-  const upsert = (params: {
+  const upsertRow = (params: {
     executionId: string;
     sessionId: string;
     streamEventType: string;
     payload: string;
     timestamp: number;
     entityId: string;
-  }) => {
+  }): { id: number; cursor: number } => {
     const existing = rows.get(params.entityId);
     const id = existing?.id ?? nextId++;
+    const cursor = nextCursor++;
     rows.set(params.entityId, {
       id,
       execution_id: params.executionId,
@@ -46,13 +47,16 @@ export function createMemoryEventQueries(): SessionEventQueries {
       stream_event_type: params.streamEventType,
       payload: params.payload,
       timestamp: params.timestamp,
-      mutation_cursor: nextCursor++,
+      mutation_cursor: cursor,
     });
-    return id;
+    return { id, cursor };
   };
   return {
-    upsert,
-    upsertMany: (paramsList: Parameters<typeof upsert>[0][]) => paramsList.map(upsert),
+    upsert: (params: Parameters<SessionEventQueries['upsert']>[0]) => upsertRow(params).id,
+    upsertMany: (paramsList: Parameters<SessionEventQueries['upsertMany']>[0]) =>
+      paramsList.map(params => upsertRow(params).id),
+    upsertManyWithCursor: (batch: Parameters<SessionEventQueries['upsertManyWithCursor']>[0]) =>
+      batch.map(params => upsertRow(params)),
     findByEntityId: (entityId: string) => rows.get(entityId) ?? null,
     findByEntityPrefix: (prefix: string) =>
       [...rows.entries()]

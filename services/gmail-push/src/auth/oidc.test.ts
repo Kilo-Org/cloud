@@ -28,6 +28,7 @@ function mockVerifyResult(
 describe('verifyOidcToken', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockJwtVerify.mockReset();
     _resetJwks();
   });
 
@@ -38,12 +39,14 @@ describe('verifyOidcToken', () => {
 
   it('rejects non-Bearer scheme', async () => {
     const result = await verifyOidcToken('Basic abc123', TEST_AUDIENCE);
-    expect(result.valid).toBe(false);
+    expect(result).toEqual({ valid: false, error: 'Invalid authorization scheme' });
+    expect(mockJwtVerify).not.toHaveBeenCalled();
   });
 
   it('rejects empty token', async () => {
     const result = await verifyOidcToken('Bearer ', TEST_AUDIENCE);
-    expect(result.valid).toBe(false);
+    expect(result).toEqual({ valid: false, error: 'Empty token' });
+    expect(mockJwtVerify).not.toHaveBeenCalled();
   });
 
   it('accepts valid token with correct email', async () => {

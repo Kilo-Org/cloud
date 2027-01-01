@@ -25,10 +25,6 @@ export function setupRunFullFetchKeyPart(input: {
   return `live:${input.compactToken ?? 'absent'}:${input.live.transitionKey}`;
 }
 
-export function setupRunListFetchKeyPart(compactToken: string | null): string {
-  return compactToken ?? 'absent';
-}
-
 /**
  * Maps the live chat stream to the setup card's agent-state semantics. Only a
  * connected cloud-agent stream whose preparation and execution state are

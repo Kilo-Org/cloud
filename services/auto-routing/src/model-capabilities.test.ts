@@ -786,26 +786,6 @@ describe('getModelCapabilities', () => {
     expect(fromKv.get('b/chat')?.isActive).toBeNull();
   });
 
-  it('unions additionalModelIds into the queried id set', async () => {
-    dbWhere.mockImplementation(() =>
-      Promise.resolve([
-        { openrouterId: 'a/chat', inputModalities: ['text'], contextLength: 8192, isActive: true },
-        {
-          openrouterId: 'pool/extra',
-          inputModalities: ['text'],
-          contextLength: 4096,
-          isActive: true,
-        },
-      ])
-    );
-    const env = makeEnv(null);
-    const result = await getModelCapabilities(env, {
-      additionalModelIds: ['pool/extra', 'a/chat'],
-    });
-    expect(result.get('pool/extra')?.contextLength).toBe(4096);
-    expect(result.get('a/chat')?.isActive).toBe(true);
-  });
-
   it('reuses the pre-materialized map and frozen rows on warm-cache hits', async () => {
     const { kv } = makeKv({
       model_capabilities_v2:

@@ -12,10 +12,8 @@ import {
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { captureException } from '@sentry/nextjs';
-import { getPostgresErrorCode } from '@/lib/db-errors';
 import { isUtsBrowserStartRateLimited } from '@/lib/auth/uts-browser-start-rate-limit';
-import { sanitizedErrorName } from '@/lib/sanitize-error-for-telemetry';
+import { reportAuthRouteError } from '@/lib/auth/report-auth-route-error';
 
 const ROUTE = '/api/auth/uts/binding';
 
@@ -23,26 +21,14 @@ type BindingOperation = 'read_authority' | 'recover_authority' | 'rate_limit' | 
 
 /** One structured line per unexpected binding exception: bounded operation and error metadata only. */
 function reportBindingError(operation: BindingOperation, error: unknown): void {
-  const errorCode = getPostgresErrorCode(error);
-  const errorName = sanitizedErrorName(error);
-  console.error(
-    JSON.stringify({
-      event: 'uts.binding.error',
-      route: ROUTE,
-      operation,
-      errorName,
-      ...(errorCode === null ? {} : { errorCode }),
-    })
-  );
-  const reportedError = new Error('UTS browser binding request failed');
-  reportedError.name = errorName;
-  captureException(reportedError, {
-    tags: {
-      route: ROUTE,
-      operation,
-      errorName,
-      ...(errorCode === null ? {} : { errorCode }),
-    },
+  reportAuthRouteError({
+    event: 'uts.binding.error',
+    route: ROUTE,
+    operation,
+    error,
+    includeErrorCode: true,
+    includeErrorNameTag: true,
+    message: 'UTS browser binding request failed',
   });
 }
 

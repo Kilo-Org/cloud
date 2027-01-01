@@ -80,6 +80,8 @@ export function parseKFactoryViewerQuery(
   for (const key of QUERY_KEYS) {
     const meta = VIEWER_QUERY_PARAM_METADATA[key];
     const raw = searchParams[key];
+    // messagesView=all is the default and is omitted from the parsed query, so
+    // skip it before validation rather than treating it as a valid or invalid value.
     if (
       raw === undefined ||
       (key === 'messagesView' && raw === KFACTORY_VIEWER_MESSAGES_VIEWS.all)
@@ -91,6 +93,8 @@ export function parseKFactoryViewerQuery(
     else invalid.add(key);
   }
 
+  // Any execution-scoped parameter, even one that failed validation, forces the
+  // Execution tab so deep links with malformed execution params still land there.
   if (
     QUERY_KEYS.some(key => {
       const meta = VIEWER_QUERY_PARAM_METADATA[key];

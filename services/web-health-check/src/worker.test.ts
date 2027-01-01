@@ -261,4 +261,34 @@ describe('the web health probe', () => {
       expect(String(line[0])).not.toContain(fetchError.message);
     }
   });
+
+  it('clears the probe timeout timer when a fetch fails or an unused body is cancelled', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    try {
+      const fetch = vi.fn(async (url: URL) => {
+        if (url.pathname === '/api/up') throw new TypeError('network sentinel detail');
+        return new Response('unused body', {
+          status: 200,
+          headers: { [WEB_HEALTH_OUTCOME_HEADER]: 'healthy' },
+        });
+      });
+      vi.stubGlobal('fetch', fetch);
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+      await expect(
+        worker.scheduled({} as ScheduledController, env(CANONICAL_ORIGIN), lifetime())
+      ).rejects.toThrow('Web health probe: uptime');
+
+      const scheduled = setTimeoutSpy.mock.results.map(result => result.value);
+      expect(scheduled.length).toBeGreaterThanOrEqual(PROBES.length);
+      const cleared = clearTimeoutSpy.mock.calls.map(([handle]) => handle);
+      for (const handle of scheduled) {
+        expect(cleared).toContain(handle);
+      }
+    } finally {
+      setTimeoutSpy.mockRestore();
+      clearTimeoutSpy.mockRestore();
+    }
+  });
 });

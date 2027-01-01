@@ -963,6 +963,7 @@ describe('paid billing outbox', () => {
       const seen: Headers[] = [];
       const readBundle = vi.fn();
       const minted: unknown[] = [];
+      const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
       const summary = await drainPaidBillingOutbox(
         {
           ...env(),
@@ -985,7 +986,7 @@ describe('paid billing outbox', () => {
             },
           },
         },
-        { limit: 5, fetchImpl: recordingFetch(seen) }
+        { limit: 5, fetchImpl: recordingFetch(seen), ctx: { waitUntil } }
       );
       expect(summary.pinned).toBe(1);
       expect(seen).toHaveLength(1);
@@ -995,19 +996,26 @@ describe('paid billing outbox', () => {
       expect(minted).toEqual([
         { tokens: [{ audience: 'web', scope: 'web:auto-routing.pool-pins.write' }] },
       ]);
+      expect(waitUntil).toHaveBeenCalledOnce();
+      await Promise.all(waitUntil.mock.calls.map(([promise]) => promise));
     });
 
     it('keeps the intent pending without a request when production has no STS binding', async () => {
-      vi.spyOn(console, 'warn').mockImplementation(() => {});
-      seedPinIntent();
-      const seen: Headers[] = [];
-      const summary = await drainPaidBillingOutbox(
-        { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
-        { limit: 5, fetchImpl: recordingFetch(seen), now: 1_000 }
-      );
-      expect(summary.retried).toBe(1);
-      expect(seen).toHaveLength(0);
-      expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        seedPinIntent();
+        const seen: Headers[] = [];
+        const summary = await drainPaidBillingOutbox(
+          { ...env(), STS_ENVIRONMENT: 'production', STS: undefined },
+          { limit: 5, fetchImpl: recordingFetch(seen), now: 1_000 }
+        );
+        expect(summary.retried).toBe(1);
+        expect(seen).toHaveLength(0);
+        expect(outboxStatus(`pins:${REQUEST_ID}`)).toBe('pending');
+      } finally {
+        warnSpy.mockRestore();
+      }
+      expect(vi.isMockFunction(console.warn)).toBe(false);
     });
   });
 

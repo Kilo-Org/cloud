@@ -3,42 +3,11 @@
 import { Loader2, CheckCircle2, XCircle } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import { cn } from '@/lib/utils';
-import { toSafeHttpUrl } from '@/lib/safe-http-url';
 import { ToolExecutionCard } from './ToolExecutionCard';
 import { isToolAskSubtype } from '@/lib/cloud-agent/message-utils';
 import type { ToolExecution } from './types';
 import remarkGfm from 'remark-gfm';
-import { createContext, useContext } from 'react';
-import type { ComponentProps, ReactNode } from 'react';
-
-/** True inside a markdown link, so a nested image stays plain text. */
-const InsideLinkContext = createContext(false);
-
-function LinkRenderer({ href, children }: { href?: string; children?: ReactNode }) {
-  const safeHref = toSafeHttpUrl(href);
-  if (!safeHref) {
-    return <>{children}</>;
-  }
-  return (
-    <InsideLinkContext value={true}>
-      <a href={safeHref} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    </InsideLinkContext>
-  );
-}
-
-/** An image source renders as a link, or as its label when a surrounding link already wraps it. */
-function MarkdownImageRenderer({ src, alt }: ComponentProps<'img'>) {
-  const insideLink = useContext(InsideLinkContext);
-  const label = alt || 'Image';
-  if (insideLink) {
-    return <>{label}</>;
-  }
-  return <LinkRenderer href={typeof src === 'string' ? src : undefined}>{label}</LinkRenderer>;
-}
-
-const markdownComponents = { a: LinkRenderer, img: MarkdownImageRenderer };
+import { markdownComponents, safeMarkdownUrlTransform } from '@/components/shared/SafeMarkdown';
 
 export interface MessageContentProps {
   content: string;
@@ -163,7 +132,7 @@ function CompletionResultMessage({
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           components={markdownComponents}
-          urlTransform={toSafeHttpUrl}
+          urlTransform={safeMarkdownUrlTransform}
         >
           {content}
         </ReactMarkdown>
@@ -186,7 +155,7 @@ function TextMessage({ content, isStreaming }: { content: string; isStreaming?: 
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           components={markdownComponents}
-          urlTransform={toSafeHttpUrl}
+          urlTransform={safeMarkdownUrlTransform}
         >
           {content}
         </ReactMarkdown>

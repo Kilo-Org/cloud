@@ -5,7 +5,6 @@ import type { AuthenticationResponseJSON } from '@simplewebauthn/browser';
 const mockStartAuthentication =
   jest.fn<(options: unknown) => Promise<AuthenticationResponseJSON>>();
 const mockBrowserSupportsWebAuthn = jest.fn<() => boolean>(() => true);
-const mockSignIn = jest.fn<(...args: unknown[]) => Promise<void>>(async () => {});
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@simplewebauthn/browser', () => ({
@@ -48,10 +47,8 @@ beforeEach(() => {
   (globalThis as { fetch: unknown }).fetch = mockFetch;
   mockFetch.mockReset();
   mockStartAuthentication.mockReset();
-  mockSignIn.mockReset();
   mockBrowserSupportsWebAuthn.mockReset();
   mockBrowserSupportsWebAuthn.mockReturnValue(true);
-  mockSignIn.mockResolvedValue(undefined);
 });
 
 describe('runPasskeySignIn', () => {
@@ -67,7 +64,6 @@ describe('runPasskeySignIn', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1);
       expect(mockFetch.mock.calls[0][0]).toBe('/api/auth/passkey/authenticate');
       expect(mockStartAuthentication).not.toHaveBeenCalled();
-      expect(mockSignIn).not.toHaveBeenCalled();
     }
   );
 
@@ -104,7 +100,6 @@ describe('runPasskeySignIn', () => {
       mockStartAuthentication.mockResolvedValue(ASSERTION);
 
       await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({ failure });
-      expect(mockSignIn).not.toHaveBeenCalled();
       expect(mockFetch.mock.calls[1][1]).toMatchObject(
         optedIn
           ? {
@@ -127,7 +122,6 @@ describe('runPasskeySignIn', () => {
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
     await expect(runPasskeySignIn('/next', true)).resolves.toEqual({ receipt });
-    expect(mockSignIn).not.toHaveBeenCalled();
   });
 
   it('settles a ready Web sign-in before navigating, without calling NextAuth', async () => {
@@ -151,7 +145,6 @@ describe('runPasskeySignIn', () => {
         callbackUrl: 'https://foreign.example.test',
       });
       expect(assign).toHaveBeenCalledWith('/users/after-sign-in');
-      expect(mockSignIn).not.toHaveBeenCalled();
     } finally {
       Reflect.deleteProperty(globalThis, 'window');
     }
@@ -174,7 +167,6 @@ describe('runPasskeySignIn', () => {
       await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({
         failure: 'expired',
       });
-      expect(mockSignIn).not.toHaveBeenCalled();
     }
   );
 
@@ -195,7 +187,6 @@ describe('runPasskeySignIn', () => {
 
     await expect(runPasskeySignIn('/next')).rejects.toMatchObject({ failure: 'cancelled' });
     expect(mockStartAuthentication).not.toHaveBeenCalled();
-    expect(mockSignIn).not.toHaveBeenCalled();
   });
 
   it('reports a retryable refusal when the options request cannot be sent', async () => {
@@ -234,7 +225,6 @@ describe('runPasskeySignIn', () => {
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
     await expect(runPasskeySignIn('/next')).rejects.toMatchObject({ failure: 'no_passkey' });
-    expect(mockSignIn).not.toHaveBeenCalled();
   });
 
   it('reports a non-retryable refusal when the server refuses the assertion', async () => {
@@ -257,7 +247,6 @@ describe('runPasskeySignIn', () => {
       mockStartAuthentication.mockResolvedValue(ASSERTION);
 
       await expect(runPasskeySignIn('/next')).rejects.toMatchObject({ failure: 'expired' });
-      expect(mockSignIn).not.toHaveBeenCalled();
     }
   );
 

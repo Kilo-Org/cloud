@@ -260,6 +260,50 @@ export function dbFailureFields(
   return { operation, ...describeDbFailure(error) };
 }
 
+/**
+ * Sentinel returned by `retryDbOperation`'s `failureOf` to rethrow the thrown
+ * attempt error untouched, without classification, logging, or retry. A unique
+ * symbol keeps thrown values such as `null` distinguishable from the sentinel.
+ */
+export const RETHROW_UNTOUCHED = Symbol('rethrow untouched');
+
+/**
+ * Runs one bounded retry loop around an idempotent database operation. Every
+ * retryable transport failure before the attempt bound logs the redacted
+ * `db_operation_retry` warning; the final failure is handed to the caller's
+ * `onFinalFailure` so each call site keeps its own terminal logging, fallback,
+ * or rethrow. `failureOf` maps a thrown attempt error to the failure to classify
+ * and report, or returns `RETHROW_UNTOUCHED` to rethrow the thrown error
+ * untouched.
+ */
+export async function retryDbOperation<T>(
+  operation: DbOperation,
+  options: {
+    attempts: number;
+    run: () => Promise<T>;
+    failureOf?: (error: unknown) => unknown;
+    onFinalFailure: (failure: unknown, attempt: number) => T;
+  }
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await options.run();
+    } catch (error) {
+      const failure = options.failureOf ? options.failureOf(error) : error;
+      if (failure === RETHROW_UNTOUCHED) throw error;
+      if (attempt < options.attempts && isRetryableTransportFailure(failure)) {
+        console.warn({
+          event: 'db_operation_retry',
+          attempt,
+          ...dbFailureFields(operation, failure),
+        });
+        continue;
+      }
+      return options.onFinalFailure(failure, attempt);
+    }
+  }
+}
+
 const reportedFailures = new WeakSet<object>();
 
 /** Whether a caller already logged this failure, so a boundary does not repeat it. */

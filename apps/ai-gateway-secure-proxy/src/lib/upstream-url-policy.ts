@@ -18,18 +18,25 @@ import { isIP, type LookupFunction, type Socket } from 'node:net';
 import { Readable, type Transform } from 'node:stream';
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib';
 import {
+  familyOfIp,
   isPublicIp,
   normalizeUpstreamHostname,
   pickSystemResolverError,
+  requestedAddressFamily,
   resolveUpstreamHostWithRetry,
+  selectPinnedUpstreamAddresses,
+  untilAborted,
   UPSTREAM_DNS_QUERY_TIMEOUT_MS,
   UPSTREAM_DNS_QUERY_TRIES,
+  UpstreamAddressUnverifiedError,
+  validatePinnedUpstreamAddresses,
   validateUpstreamUrlHost,
   type ResolveHostAddresses,
   type UpstreamUrlViolation,
 } from '@kilocode/ai-gateway-secure-proxy-contracts';
 
 export type { ResolveHostAddresses, UpstreamUrlViolation };
+export { UpstreamAddressUnverifiedError };
 
 export type UpstreamUrlDecision =
   | { allowed: true; url: URL; hostname: string; addresses: readonly string[] }
@@ -59,29 +66,6 @@ const UPSTREAM_AGENT_POOL_MAX_ENTRIES = 64;
 const UPSTREAM_AGENT_TTL_MS = 5 * 60 * 1000;
 const UPSTREAM_AGENT_MAX_FREE_SOCKETS = 4;
 const UPSTREAM_AGENT_IDLE_TIMEOUT_MS = 60_000;
-
-export class UpstreamAddressUnverifiedError extends Error {
-  readonly code = 'ERR_UPSTREAM_ADDRESS_UNVERIFIED';
-
-  constructor(hostname: string, detail: string) {
-    super(`The upstream host ${hostname} was not verified: ${detail}.`);
-    this.name = 'UpstreamAddressUnverifiedError';
-  }
-}
-
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    void promise.catch(() => {});
-    return Promise.reject(signal.reason);
-  }
-  const settled = Promise.withResolvers<T>();
-  const onAbort = () => settled.reject(signal.reason);
-  signal.addEventListener('abort', onAbort, { once: true });
-  promise
-    .then(settled.resolve, settled.reject)
-    .finally(() => signal.removeEventListener('abort', onAbort));
-  return settled.promise;
-}
 
 const idleResolvers: Resolver[] = [];
 
@@ -323,16 +307,6 @@ export async function validateAndResolveUpstreamUrl(
   return { allowed: true, url, hostname, addresses: [...addresses] };
 }
 
-function familyOf(address: string): 4 | 6 {
-  return address.includes(':') ? 6 : 4;
-}
-
-function requestedFamily(family: number | string | undefined): 4 | 6 | null {
-  if (family === 4 || family === 'IPv4') return 4;
-  if (family === 6 || family === 'IPv6') return 6;
-  return null;
-}
-
 /**
  * Returns a `net.LookupFunction` pinned strictly to `addresses` for
  * `expectedHostname`. It never performs a second DNS lookup and refuses any
@@ -344,16 +318,7 @@ export function createPinnedLookup(
 ): LookupFunction {
   const normalizedExpected = normalizeUpstreamHostname(expectedHostname);
   const pinned = [...addresses];
-  if (pinned.length === 0) {
-    throw new UpstreamAddressUnverifiedError(expectedHostname, 'no verified addresses');
-  }
-  const initialNonPublic = pinned.find(address => !isPublicIp(address));
-  if (initialNonPublic !== undefined) {
-    throw new UpstreamAddressUnverifiedError(
-      expectedHostname,
-      `${initialNonPublic} is not a public address`
-    );
-  }
+  validatePinnedUpstreamAddresses(expectedHostname, pinned);
 
   return (hostname, options, callback) => {
     if (normalizeUpstreamHostname(hostname) !== normalizedExpected) {
@@ -363,32 +328,26 @@ export function createPinnedLookup(
       );
       return;
     }
-    const nonPublic = pinned.find(address => !isPublicIp(address));
-    if (nonPublic !== undefined) {
-      callback(
-        new UpstreamAddressUnverifiedError(hostname, `${nonPublic} is not a public address`),
-        ''
-      );
-      return;
+    const family = requestedAddressFamily(options.family);
+    try {
+      validatePinnedUpstreamAddresses(hostname, pinned);
+      const usable = selectPinnedUpstreamAddresses(hostname, pinned, family);
+      if (options.all === true) {
+        callback(
+          null,
+          usable.map(address => ({ address, family: familyOfIp(address) }))
+        );
+        return;
+      }
+      const [address] = usable;
+      callback(null, address, familyOfIp(address));
+    } catch (error) {
+      if (error instanceof UpstreamAddressUnverifiedError) {
+        callback(error, '');
+        return;
+      }
+      throw error;
     }
-    const family = requestedFamily(options.family);
-    const usable = family ? pinned.filter(address => familyOf(address) === family) : pinned;
-    if (usable.length === 0) {
-      callback(
-        new UpstreamAddressUnverifiedError(hostname, `no verified IPv${family} address`),
-        ''
-      );
-      return;
-    }
-    if (options.all === true) {
-      callback(
-        null,
-        usable.map(address => ({ address, family: familyOf(address) }))
-      );
-      return;
-    }
-    const [address] = usable;
-    callback(null, address, familyOf(address));
   };
 }
 

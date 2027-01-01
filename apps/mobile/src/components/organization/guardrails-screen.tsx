@@ -145,6 +145,13 @@ export function OrganizationGuardrailsScreen() {
           organizationId={organizationId}
           canManageBilling={isMoneyRole(role)}
           data={query.data}
+          onReload={async () => {
+            const result = await query.refetch();
+            if (result.isError || result.data == null) {
+              return undefined;
+            }
+            return result.data;
+          }}
         />
       </TabScreenScrollView>
     </View>

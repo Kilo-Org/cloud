@@ -121,7 +121,7 @@ import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
-import { createRequire } from 'node:module';
+import { installDom } from '../profile-test-helpers';
 
 import {
   KiloPassCadence,
@@ -133,50 +133,7 @@ import type { KiloPassActiveSubscriptionCard as KiloPassActiveSubscriptionCardCo
 import type { KiloPassSubscription } from './kiloPassSubscription';
 import type * as KiloPassSubscriptionInfoViewModule from './kiloPassSubscriptionInfoView';
 
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
-};
-
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const parsed = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  for (const name of [
-    'window',
-    'document',
-    'HTMLElement',
-    'Element',
-    'Node',
-    'Event',
-    'IS_REACT_ACT_ENVIRONMENT',
-  ]) {
-    previous.set(name, globals[name]);
-  }
-  Object.assign(globals, {
-    window: parsed.window,
-    document: parsed.document,
-    HTMLElement: (parsed.window as { HTMLElement: typeof HTMLElement }).HTMLElement,
-    Element: (parsed.window as { Element: typeof Element }).Element,
-    Node: (parsed.window as { Node: typeof Node }).Node,
-    Event: (parsed.window as { Event: typeof Event }).Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = parsed.document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    document: parsed.document,
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
-}
 
 afterEach(() => {
   mockDialogCloseAutoFocus = undefined;

@@ -685,7 +685,7 @@ export function TriggerForm({
         autoCommit,
         condenseOnComplete,
         skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
-        isActive: isEditMode ? isActive : undefined,
+        isActive: isEditMode && isActive !== (initialData?.isActive ?? true) ? isActive : undefined,
         ...(webhookAuthData !== undefined ? { webhookAuth: webhookAuthData } : {}),
       };
     },
@@ -712,6 +712,7 @@ export function TriggerForm({
       variant,
       initialData?.variant,
       initialData?.profileId,
+      initialData?.isActive,
       sandboxAllocation,
       initialSandboxAllocation,
       promptTemplate,

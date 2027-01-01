@@ -19,6 +19,7 @@ import {
 } from '@kilocode/worker-utils/ai-attribution-contracts';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { and, eq, isNull } from 'drizzle-orm';
+import type { PgSelectBase, SelectedFields } from 'drizzle-orm/pg-core';
 
 export type { AttributionOrganizationRole };
 
@@ -84,20 +85,18 @@ type AttributionIdentityWithSsoRow = AttributionIdentityRow & {
   parentWorkosOrganizationId: string | null;
 };
 
-async function loadIdentityRow(
+function identityQuery<TProjection extends SelectedFields>(
   db: IdentityDb,
-  claims: AttributionIdentityClaims
-): Promise<AttributionIdentityRow | undefined> {
-  const [row] = await db
-    .select({
-      blockedAt: kilocode_users.blocked_at,
-      blockedReason: kilocode_users.blocked_reason,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      organizationRole: organization_memberships.role,
-      inheritedOrganizationRole: parentOrganizationMembershipsTable.role,
-      organizationDeletedAt: organizations.deleted_at,
-    })
-    .from(kilocode_users)
+  claims: AttributionIdentityClaims,
+  projection: TProjection
+) {
+  return (
+    db.select(projection).from(kilocode_users) as unknown as PgSelectBase<
+      'kilocode_users',
+      TProjection,
+      'partial'
+    >
+  )
     .leftJoin(organizations, eq(organizations.id, claims.organizationId))
     .leftJoin(
       organization_memberships,
@@ -119,6 +118,20 @@ async function loadIdentityRow(
     )
     .where(eq(kilocode_users.id, claims.kiloUserId))
     .limit(1);
+}
+
+async function loadIdentityRow(
+  db: IdentityDb,
+  claims: AttributionIdentityClaims
+): Promise<AttributionIdentityRow | undefined> {
+  const [row] = await identityQuery(db, claims, {
+    blockedAt: kilocode_users.blocked_at,
+    blockedReason: kilocode_users.blocked_reason,
+    apiTokenPepper: kilocode_users.api_token_pepper,
+    organizationRole: organization_memberships.role,
+    inheritedOrganizationRole: parentOrganizationMembershipsTable.role,
+    organizationDeletedAt: organizations.deleted_at,
+  });
   return row;
 }
 
@@ -126,46 +139,23 @@ async function loadIdentityWithSsoRow(
   db: IdentityDb,
   claims: AttributionIdentityClaims
 ): Promise<AttributionIdentityWithSsoRow | undefined> {
-  const [row] = await db
-    .select({
-      blockedAt: kilocode_users.blocked_at,
-      blockedReason: kilocode_users.blocked_reason,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      organizationRole: organization_memberships.role,
-      inheritedOrganizationRole: parentOrganizationMembershipsTable.role,
-      organizationDeletedAt: organizations.deleted_at,
-      id: organizations.id,
-      domains: organizationSsoDomainsSql(organizations.id),
-      parentOrganizationId: organizations.parent_organization_id,
-      parentId: parentOrganizationsTable.id,
-      parentDeletedAt: parentOrganizationsTable.deleted_at,
-      parentDomains: organizationSsoDomainsSql(parentOrganizationsTable.id),
-      parentParentOrganizationId: parentOrganizationsTable.parent_organization_id,
-      workosOrganizationId: organizations.external_org_id,
-      parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,
-    })
-    .from(kilocode_users)
-    .leftJoin(organizations, eq(organizations.id, claims.organizationId))
-    .leftJoin(
-      organization_memberships,
-      organizationMembershipJoinCondition({
-        kiloUserId: kilocode_users.id,
-        organizationIdColumn: organizations.id,
-      })
-    )
-    .leftJoin(
-      parentOrganizationsTable,
-      eq(organizations.parent_organization_id, parentOrganizationsTable.id)
-    )
-    .leftJoin(
-      parentOrganizationMembershipsTable,
-      and(
-        parentOrganizationMembershipJoinCondition(kilocode_users.id),
-        isNull(parentOrganizationsTable.deleted_at)
-      )
-    )
-    .where(eq(kilocode_users.id, claims.kiloUserId))
-    .limit(1);
+  const [row] = await identityQuery(db, claims, {
+    blockedAt: kilocode_users.blocked_at,
+    blockedReason: kilocode_users.blocked_reason,
+    apiTokenPepper: kilocode_users.api_token_pepper,
+    organizationRole: organization_memberships.role,
+    inheritedOrganizationRole: parentOrganizationMembershipsTable.role,
+    organizationDeletedAt: organizations.deleted_at,
+    id: organizations.id,
+    domains: organizationSsoDomainsSql(organizations.id),
+    parentOrganizationId: organizations.parent_organization_id,
+    parentId: parentOrganizationsTable.id,
+    parentDeletedAt: parentOrganizationsTable.deleted_at,
+    parentDomains: organizationSsoDomainsSql(parentOrganizationsTable.id),
+    parentParentOrganizationId: parentOrganizationsTable.parent_organization_id,
+    workosOrganizationId: organizations.external_org_id,
+    parentWorkosOrganizationId: parentOrganizationsTable.external_org_id,
+  });
   return row;
 }
 

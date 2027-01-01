@@ -170,6 +170,7 @@ import {
 } from '@/lib/integrations/core/constants';
 import {
   createTerminalTicket,
+  readPassiveSessionInventory,
   sortAndPaginateRepositoryListing,
   withHostedWorkspaceClient,
 } from './cloud-agent-next-router-shared';
@@ -185,6 +186,7 @@ import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-
 import {
   agentBoardSchema,
   backgroundActivityInventorySchema,
+  storedCloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { buildCloudAgentNextEligibility } from './cloud-agent-next-eligibility';
 import {
@@ -215,7 +217,6 @@ import {
 import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   CLOUD_AGENT_READ_ERRORS,
-  passiveSessionReadTrpcError,
   sessionItemNotFoundError,
   sessionReadNotRegisteredError,
   sessionReadPreconditionTrpcError,
@@ -1677,71 +1678,31 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getBackgroundActivity: personalProcedure
-    .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
+    .input(z.object({ cloudAgentSessionId: storedCloudAgentSessionIdSchema }).strict())
     .output(backgroundActivityInventorySchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
       const client = await authorizeSessionWithPersonalReadClient(ctx, input.cloudAgentSessionId);
-      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: CLOUD_AGENT_READ_ERRORS.sessionState,
-          read: () =>
-            client.getBackgroundActivity(input.cloudAgentSessionId, {
-              signal,
-              ...(readBudgetMs === null
-                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-                : { deadlineAt: Date.now() + readBudgetMs }),
-            }),
-        });
-      } catch (error) {
-        const messages = {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
-        };
-        throw (
-          passiveSessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ?? error
-        );
-      }
+      return readPassiveSessionInventory({
+        ctx,
+        ingressAt,
+        signal,
+        read: options => client.getBackgroundActivity(input.cloudAgentSessionId, options),
+      });
     }),
 
   getAgentBoard: personalProcedure
-    .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
+    .input(z.object({ cloudAgentSessionId: storedCloudAgentSessionIdSchema }).strict())
     .output(agentBoardSchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
       const client = await authorizeSessionWithPersonalReadClient(ctx, input.cloudAgentSessionId);
-      const readBudgetMs = controlPlaneReadBudgetMs(ctx);
-      const readStartedAt = performance.now();
-      try {
-        return await withControlPlaneReadBudget({
-          clock: ctx,
-          message: CLOUD_AGENT_READ_ERRORS.sessionState,
-          read: () =>
-            client.getAgentBoard(input.cloudAgentSessionId, {
-              signal,
-              ...(readBudgetMs === null
-                ? { replayDeadlineAt: ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
-                : { deadlineAt: Date.now() + readBudgetMs }),
-            }),
-        });
-      } catch (error) {
-        const messages = {
-          notFound: SESSION_NOT_FOUND_MESSAGE,
-          unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
-        };
-        throw (
-          passiveSessionReadTrpcError(error, messages, {
-            path: ctx.trpcPath,
-            startedAt: readStartedAt,
-          }) ?? error
-        );
-      }
+      return readPassiveSessionInventory({
+        ctx,
+        ingressAt,
+        signal,
+        read: options => client.getAgentBoard(input.cloudAgentSessionId, options),
+      });
     }),
 
   /** Complete stored details for an expanded tool preview; authorized on every read. */

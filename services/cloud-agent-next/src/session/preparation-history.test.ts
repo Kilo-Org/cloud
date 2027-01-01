@@ -7,6 +7,7 @@ import {
   PREPARATION_SNAPSHOT_TIMESTAMP_MAX,
 } from '@kilocode/cloud-agent-sdk/limits';
 import migrations from '../control-plane/session/drizzle/migrations.js';
+import { EVENT_PRUNABLE_COUNT_KEY } from '../control-plane/session/event-pruning.js';
 import { createSessionEventQueries } from '../control-plane/session/event-queries.js';
 import {
   createPreparationOutputBuffer,
@@ -25,6 +26,74 @@ import {
   seedRunningAttempt,
   storedEvent,
 } from './preparation-test-helpers.js';
+
+async function createSqliteEventQueries() {
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  const kvStore = new Map<string, unknown>();
+  let kvPuts: { key: string; value: unknown }[] = [];
+  let transactions = 0;
+  const storage = {
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        statements.push({ sql: query, params });
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    kv: {
+      get: (key: string) => kvStore.get(key),
+      put: (key: string, value: unknown) => {
+        kvPuts.push({ key, value });
+        kvStore.set(key, value);
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      transactions++;
+      const kvBefore = new Map(kvStore);
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        kvStore.clear();
+        for (const [key, value] of kvBefore) kvStore.set(key, value);
+        throw error;
+      }
+    },
+  } as unknown as DurableObjectStorage;
+  const db = drizzle(storage);
+  await migrate(db, migrations);
+  const queries = createSessionEventQueries(db, storage);
+  const reset = () => {
+    statements.length = 0;
+    kvPuts = [];
+    transactions = 0;
+  };
+  reset();
+  return {
+    sqlite,
+    queries,
+    statements,
+    kvStore,
+    reset,
+    transactionCount: () => transactions,
+    kvPutCount: () => kvPuts.length,
+  };
+}
+
+function snapshotCursorAllocations(statements: { sql: string }[]): number {
+  return statements.filter(statement => /\bevent_mutation_cursor\b/i.test(statement.sql)).length;
+}
 
 describe('workspace reset notice', () => {
   it('keeps the reset step and its copy after the attempt completes', () => {
@@ -370,6 +439,200 @@ describe('materializePreparationEvent', () => {
       status: 'running',
       label: 'Install dependencies',
     });
+  });
+});
+
+describe('preparation snapshot persistence', () => {
+  it('persists paired step and attempt snapshots in one transaction with ordered cursors', async () => {
+    const { queries, statements, reset, transactionCount } = await createSqliteEventQueries();
+    const { attemptId, lastEventAt } = seedRunningAttempt(queries, { attemptId: 'attempt-1' });
+    const beforeCursor = queries.getUpdateCursor();
+    reset();
+
+    const timestamp = lastEventAt + 1000;
+    expect(
+      materializePreparationEvent(queries, storedEvent(timestamp), {
+        version: 2,
+        attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 3,
+        timestamp,
+        step: 'kilo_server',
+        message: 'Starting Kilo',
+        action: 'step_progress',
+        stepId: 'phase:kilo_server',
+        detail: 'still running',
+      })
+    ).toBe(true);
+
+    expect(transactionCount()).toBe(1);
+    expect(snapshotCursorAllocations(statements)).toBe(1);
+    const stepRow = queries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    const attemptRow = queries.findByEntityId(`preparation/attempt/${attemptId}`);
+    expect(stepRow?.mutation_cursor).toBe(beforeCursor + 1);
+    expect(attemptRow?.mutation_cursor).toBe(beforeCursor + 2);
+    expect(readStep(queries, attemptId, 'phase:kilo_server').latestDetail).toBe('still running');
+    expect(readAttempt(queries, attemptId).revision).toBe(3);
+  });
+
+  it('tracks insertion bookkeeping for a new snapshot row but not an updated sibling', async () => {
+    const { queries, reset, kvStore, kvPutCount, transactionCount } =
+      await createSqliteEventQueries();
+    const { attemptId, lastEventAt } = seedRunningAttempt(queries, { attemptId: 'attempt-1' });
+    expect(queries.countPrunable()).toBe(0);
+    const previousLatestEventId = queries.getLatestEventId();
+    reset();
+
+    const timestamp = lastEventAt + 1000;
+    expect(
+      materializePreparationEvent(queries, storedEvent(timestamp), {
+        version: 2,
+        attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 3,
+        timestamp,
+        step: 'setup_commands',
+        message: 'Installing dependencies',
+        action: 'step_started',
+        stepId: 'command:install',
+        kind: 'setup_command',
+        label: 'Install dependencies',
+      })
+    ).toBe(true);
+
+    expect(transactionCount()).toBe(1);
+    expect(kvPutCount()).toBe(1);
+    const latestEventId = queries.getLatestEventId();
+    expect(latestEventId).toBeGreaterThan(previousLatestEventId ?? 0);
+    expect(kvStore.get(EVENT_PRUNABLE_COUNT_KEY)).toEqual({
+      count: 0,
+      latestEventId,
+    });
+
+    reset();
+    expect(
+      materializePreparationEvent(queries, storedEvent(timestamp + 1), {
+        version: 2,
+        attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 4,
+        timestamp: timestamp + 1,
+        step: 'setup_commands',
+        message: 'Installing dependencies',
+        action: 'step_progress',
+        stepId: 'command:install',
+        detail: 'resolving packages',
+      })
+    ).toBe(true);
+    expect(transactionCount()).toBe(1);
+    expect(kvPutCount()).toBe(0);
+    expect(kvStore.get(EVENT_PRUNABLE_COUNT_KEY)).toEqual({
+      count: 0,
+      latestEventId,
+    });
+  });
+
+  it('rolls back both snapshots, cursor allocation and insertion tracking when the second write fails', async () => {
+    const { sqlite, queries, reset, kvStore } = await createSqliteEventQueries();
+    const { attemptId, lastEventAt } = seedRunningAttempt(queries, { attemptId: 'attempt-1' });
+    expect(queries.countPrunable()).toBe(0);
+    const beforeAttempt = readAttempt(queries, attemptId);
+    const beforeStep = readStep(queries, attemptId, 'phase:kilo_server');
+    const beforeCursor = queries.getUpdateCursor();
+    const beforeLatestEventId = queries.getLatestEventId();
+    const beforeCountState = kvStore.get(EVENT_PRUNABLE_COUNT_KEY);
+    reset();
+
+    sqlite.exec(`
+      CREATE TRIGGER reject_attempt_insert BEFORE INSERT ON events
+      WHEN NEW.entity_id = 'preparation/attempt/${attemptId}'
+      BEGIN SELECT RAISE(ABORT, 'attempt write failed'); END;
+      CREATE TRIGGER reject_attempt_update BEFORE UPDATE ON events
+      WHEN NEW.entity_id = 'preparation/attempt/${attemptId}'
+      BEGIN SELECT RAISE(ABORT, 'attempt write failed'); END;
+    `);
+    const timestamp = lastEventAt + 1000;
+    expect(() =>
+      materializePreparationEvent(queries, storedEvent(timestamp), {
+        version: 2,
+        attemptId,
+        triggerMessageId: 'msg-1',
+        revision: 3,
+        timestamp,
+        step: 'setup_commands',
+        message: 'Installing dependencies',
+        action: 'step_started',
+        stepId: 'command:install',
+        kind: 'setup_command',
+        label: 'Install dependencies',
+      })
+    ).toThrow('attempt write failed');
+
+    expect(
+      queries.findByEntityId(`preparation/attempt/${attemptId}/step/command:install`)
+    ).toBeNull();
+    expect(readStep(queries, attemptId, 'phase:kilo_server')).toEqual(beforeStep);
+    expect(readAttempt(queries, attemptId)).toEqual(beforeAttempt);
+    expect(queries.getUpdateCursor()).toBe(beforeCursor);
+    expect(queries.getLatestEventId()).toBe(beforeLatestEventId);
+    expect(kvStore.get(EVENT_PRUNABLE_COUNT_KEY)).toEqual(beforeCountState);
+  });
+
+  it('flushes buffered output with one transaction and consecutive output-then-attempt cursors', async () => {
+    const { queries, statements, reset, transactionCount } = await createSqliteEventQueries();
+    const { attemptId } = seedRunningAttempt(queries, { attemptId: 'attempt-1' });
+    const beforeCursor = queries.getUpdateCursor();
+    const stepRowBefore = queries.findByEntityId(
+      `preparation/attempt/${attemptId}/step/phase:kilo_server`
+    );
+    reset();
+    const buffer = createPreparationOutputBuffer({
+      eventQueries: queries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'first',
+      timestamp: 6000,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: ' second',
+      timestamp: 6001,
+    });
+    expect(transactionCount()).toBe(0);
+
+    buffer.flush();
+
+    expect(transactionCount()).toBe(1);
+    expect(snapshotCursorAllocations(statements)).toBe(1);
+    const outputRow = queries.findByEntityId(
+      `preparation/output/${attemptId}/step/phase:kilo_server`
+    );
+    const attemptRow = queries.findByEntityId(`preparation/attempt/${attemptId}`);
+    expect(outputRow?.mutation_cursor).toBe(beforeCursor + 1);
+    expect(attemptRow?.mutation_cursor).toBe(beforeCursor + 2);
+    expect(
+      queries.findByEntityId(`preparation/attempt/${attemptId}/step/phase:kilo_server`)
+    ).toEqual(stepRowBefore);
+    expect(readStep(queries, attemptId, 'phase:kilo_server')).toMatchObject({
+      outputTail: 'first second',
+      revision: 4,
+    });
+    expect(readAttempt(queries, attemptId).revision).toBe(4);
+    buffer.cancel();
   });
 });
 

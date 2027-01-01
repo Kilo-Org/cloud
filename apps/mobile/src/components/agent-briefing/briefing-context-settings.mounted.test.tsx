@@ -662,6 +662,51 @@ it('declines a confirm press after the account changed', async () => {
   });
 });
 
+it('announces the invalid-safeguards refusal to screen readers while keeping the error toast', () => {
+  const mounted = mount(true);
+  const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
+  if (!durationField) {
+    throw new Error('missing duration field');
+  }
+  act(() => {
+    (durationField.props.onChangeText as (value: string) => void)('not a duration');
+  });
+  const switchNode = mounted.root.find(node => (node.type as string) === 'Switch');
+  const { onValueChange } = switchNode.props as { onValueChange: (next: boolean) => void };
+  act(() => {
+    onValueChange(true);
+  });
+
+  expect(toast.error).toHaveBeenCalledWith('Invalid limits', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Invalid limits');
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('renders the unavailable estimate reason through the status component', () => {
+  paid.estimate.value = {
+    canGenerate: false,
+    unavailableReason: 'spend_limit_too_low',
+    estimatedCostMicrodollars: 0,
+    maximumCostMicrodollars: 0,
+    maxDurationSeconds: 600,
+    estimateToken: 'unavailable-estimate',
+  };
+  const mounted = mount(true);
+  const statuses = mounted.root.findAll(node => (node.type as string) === 'AccessibleStatus');
+  expect(statuses).toHaveLength(1);
+  expect(statuses[0]?.props).toMatchObject({
+    message: 'agentBriefing.estimateSpendLimitTooLow',
+    tone: 'status',
+    className: 'text-xs',
+  });
+
+  act(() => {
+    mounted.unmount();
+  });
+});
+
 const settledQuote = {
   canGenerate: true,
   estimatedCostMicrodollars: 1000,
@@ -845,7 +890,8 @@ describe('briefing estimate debounce', () => {
 
     expect(paid.alert).not.toHaveBeenCalled();
     expect(paid.mutate).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
+    expect(toast.error).toHaveBeenCalledWith('agentBriefing.estimateUnavailable', undefined);
+    expect(paid.announceForAccessibility).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
     const switchNode = mounted.root.find(node => (node.type as string) === 'Switch');
     const state = switchNode.props as { accessibilityState?: { busy?: boolean } };
     expect(state.accessibilityState?.busy).toBe(false);

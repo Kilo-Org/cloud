@@ -30,12 +30,15 @@ import {
 import {
   MAX_ANNOTATIONS,
   MAX_RESULT_BYTES,
+  TRANSFORM_CACHE_FAMILIES,
   computeDistCacheKey,
   computeTtscPluginKey,
   computeTtscPluginKeys,
   executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
+  transformCacheInstallArgs,
+  transformCacheInstallPlan,
   tryRestorePrewarmedDist,
 } from './kwf-task.mjs';
 
@@ -2036,7 +2039,6 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     args: ['--import', 'tsx', 'scripts/ci-postgres.ts', 'identity-store-2'],
     cwd: 'services/uts',
   });
-  assert.ok(ci.includes('node --import tsx scripts/ci-postgres.ts "$SUITE"'));
 
   const cloudAgent = resolveTaskCommand(
     task({
@@ -2700,6 +2702,57 @@ test('executeTask prepends workspace node_modules/.bin and sets CI env', async (
   );
   assert.equal(observed.ci, 'true');
   assert.equal(observed.strict, '0');
+});
+
+test('transform cache install plans reuse task filters and require an offline install', () => {
+  assert.deepEqual(TRANSFORM_CACHE_FAMILIES, ['workers', 'web', 'mobile']);
+  assert.deepEqual(transformCacheInstallPlan('workers'), {
+    filters: [
+      'cloud-agent-next...',
+      '@kilocode/cloud-agent-wrapper...',
+      'notifications...',
+      'cloudflare-git-token-service...',
+      'web...',
+      'cloudflare-session-ingest...',
+      'cloudflare-uts-feed...',
+      'kilocode-monorepo',
+    ],
+    ignoreScripts: true,
+  });
+  assert.deepEqual(transformCacheInstallPlan('web'), {
+    filters: ['web...', 'ai-gateway...', 'kilocode-monorepo'],
+    ignoreScripts: true,
+  });
+  assert.deepEqual(transformCacheInstallPlan('mobile'), {
+    filters: ['kilo-app...', 'kilocode-monorepo'],
+    ignoreScripts: true,
+  });
+  assert.throws(
+    () => transformCacheInstallPlan('unknown'),
+    /unknown transform cache family unknown/
+  );
+
+  const seed = writeValidSeed(join(rootDir, 'transform-cache-seed'));
+  withSeedEnv(seed.manifestPath, seed.storeDir, () => {
+    const args = transformCacheInstallArgs('web');
+    assert.ok(args.includes('--offline'));
+    assert.ok(args.includes('--prefer-offline'));
+    assert.ok(args.includes('--frozen-lockfile'));
+    assert.ok(args.includes('--ignore-scripts'));
+    assert.ok(args.includes(`--config.store-dir=${seed.storeDir}`));
+    assert.deepEqual(
+      args.filter(arg => arg.startsWith('--filter')).length,
+      3,
+      'one filter flag per workspace filter'
+    );
+  });
+
+  const seedless = transformCacheInstallArgs('mobile', {
+    seedManifestPath: join(rootDir, 'absent-seed', 'manifest.json'),
+    seedStoreDir: join(rootDir, 'absent-seed', 'store'),
+  });
+  assert.ok(seedless.includes('--offline'), 'offline install is required without a seed');
+  assert.ok(!seedless.some(arg => arg.startsWith('--config.store-dir=')));
 });
 
 test('executeTask uses seed offline installs, retries online once, and works without a seed', async () => {

@@ -407,10 +407,12 @@ export function createSessionEventQueries(
    * with chunked `IN` queries only when tracking is active or an entity is
    * prunable; duplicates inside the batch are counted as inserted once.
    */
-  const upsertMany = (paramsList: readonly UpsertEventParams[]): number[] => {
+  const upsertManyWithCursor = (
+    paramsList: readonly UpsertEventParams[]
+  ): { id: number; cursor: number }[] => {
     if (paramsList.length === 0) return [];
     let overflow = false;
-    const ids = storage.transactionSync(() => {
+    const written = storage.transactionSync(() => {
       const tracked = readPrunableCountState() !== null;
       const toCheck = new Set<string>();
       for (const params of paramsList) {
@@ -434,14 +436,18 @@ export function createSessionEventQueries(
       return paramsList.map((params, index) => {
         const existed = existing.has(params.entityId) || seenInBatch.has(params.entityId);
         seenInBatch.add(params.entityId);
-        const insertedId = writeRow(params, firstCursor + index, 'Event batch upsert failed');
-        if (!existed && noteInsertedRow(insertedId, params.entityId)) overflow = true;
-        return insertedId;
+        const cursor = firstCursor + index;
+        const id = writeRow(params, cursor, 'Event batch upsert failed');
+        if (!existed && noteInsertedRow(id, params.entityId)) overflow = true;
+        return { id, cursor };
       });
     });
     if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
-    return ids;
+    return written;
   };
+
+  const upsertMany = (paramsList: readonly UpsertEventParams[]): number[] =>
+    upsertManyWithCursor(paramsList).map(row => row.id);
 
   return {
     ...createEventQueries(db, storage.sql),
@@ -453,6 +459,7 @@ export function createSessionEventQueries(
     },
     upsertWithCursor,
     upsertMany,
+    upsertManyWithCursor,
     upsert(params: UpsertEventParams): number {
       return upsertWithCursor(params).id;
     },

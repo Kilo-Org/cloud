@@ -54,6 +54,7 @@ function defaultTriggerData() {
     profileId: 'profile-1',
     environmentId: savedEnvironmentId,
     isActive: true,
+    updatedAt: '2026-01-01T00:00:00.000000Z',
     targetType,
     canEdit: true,
     canEditReason: null,
@@ -394,9 +395,41 @@ describe('EditWebhookTriggerContent save and invoke', () => {
     });
 
     expect(updateMutation).toHaveBeenCalledWith(
-      expect.objectContaining({ environmentId: savedEnvironmentId })
+      expect.objectContaining({
+        environmentId: savedEnvironmentId,
+        expectedUpdatedAt: '2026-01-01T00:00:00.000000Z',
+        expectedIsActive: true,
+      })
     );
     expect(invokeTrigger).toHaveBeenCalledWith('daily-report');
+  });
+
+  it('forwards concurrency preconditions and refetches when the save conflicts', async () => {
+    refetchTrigger.mockClear();
+    updateMutation.mockResolvedValue(undefined);
+    await render();
+    const onSubmit = formProps?.onSubmit;
+    if (!onSubmit) throw new Error('submit callback missing');
+
+    await act(async () => {
+      await onSubmit(data);
+    });
+    expect(updateMutation).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        expectedUpdatedAt: '2026-01-01T00:00:00.000000Z',
+        expectedIsActive: true,
+      })
+    );
+
+    const conflict = Object.assign(new Error('Trigger changed since it was loaded.'), {
+      data: { code: 'CONFLICT' },
+    });
+    refetchTrigger.mockClear();
+    updateMutation.mockRejectedValueOnce(conflict);
+    await act(async () => {
+      await expect(onSubmit(data)).rejects.toBe(conflict);
+    });
+    expect(refetchTrigger).toHaveBeenCalledTimes(1);
   });
 
   it('omits webhookAuth when an unauthenticated trigger keeps authentication disabled', async () => {

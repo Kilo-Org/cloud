@@ -1,7 +1,10 @@
 import 'server-only';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  readCloudAgentErrorFields,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import {
   createCloudAgentNextClient,
   rethrowCloudAgentError,
@@ -15,7 +18,16 @@ import {
   sortRepositoriesByUsage,
 } from '@/lib/cloud-agent/order-repositories';
 import { mintTerminalTicket, type EntryTicketAuth } from '@/lib/cloud-agent/uts-entry-ticket';
-import { CLOUD_AGENT_READ_ERRORS } from '@/lib/session-trpc-errors';
+import { CLOUD_AGENT_READ_ERRORS, passiveSessionReadTrpcError } from '@/lib/session-trpc-errors';
+import {
+  withControlPlaneReadBudget,
+  controlPlaneReadBudgetMs,
+  type ControlPlaneReadClock,
+} from '@/lib/control-plane-read-budget';
+import {
+  WORKER_CALL_REPLAY_DEADLINE_MS,
+  type WorkerCallBudget,
+} from '@/lib/cloud-agent-next/worker-call-scope';
 
 type RepositoryListingInput = { search?: string; limit?: number; offset?: number };
 type RepositoryWithFullName = { fullName: string };
@@ -78,6 +90,48 @@ export function rethrowHostedWorkspaceError(error: unknown): never {
     }
   }
   rethrowCloudAgentError(error);
+}
+
+/**
+ * Reads one passive session inventory from the Worker under the caller's
+ * control-plane budget, forwarding the procedure's abort signal and mapping
+ * failure through the shared session read errors.
+ */
+export async function readPassiveSessionInventory<TResult>(params: {
+  ctx: ControlPlaneReadClock;
+  ingressAt: number;
+  signal?: AbortSignal;
+  read: (options: WorkerCallBudget) => Promise<TResult>;
+  mapError?: (error: unknown) => TRPCError | undefined;
+}): Promise<TResult> {
+  const readBudgetMs = controlPlaneReadBudgetMs(params.ctx);
+  const readStartedAt = performance.now();
+  try {
+    return await withControlPlaneReadBudget({
+      clock: params.ctx,
+      message: CLOUD_AGENT_READ_ERRORS.sessionState,
+      read: () =>
+        params.read({
+          ...(params.signal === undefined ? {} : { signal: params.signal }),
+          ...(readBudgetMs === null
+            ? { replayDeadlineAt: params.ingressAt + WORKER_CALL_REPLAY_DEADLINE_MS }
+            : { deadlineAt: Date.now() + readBudgetMs }),
+        }),
+    });
+  } catch (error) {
+    const messages = {
+      notFound: WORKER_SESSION_NOT_FOUND_MESSAGE,
+      unavailable: CLOUD_AGENT_READ_ERRORS.sessionState,
+    };
+    throw (
+      params.mapError?.(error) ??
+      passiveSessionReadTrpcError(error, messages, {
+        path: params.ctx.trpcPath,
+        startedAt: readStartedAt,
+      }) ??
+      error
+    );
+  }
 }
 
 export async function withHostedWorkspaceClient<T>(

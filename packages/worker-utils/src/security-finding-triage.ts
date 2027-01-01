@@ -106,7 +106,7 @@ export type TriageFindingInput = {
   raw_data?: unknown;
 };
 
-function escapeUntrustedJson(value: unknown): string {
+export function escapeUntrustedJson(value: unknown): string {
   return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
 }
 

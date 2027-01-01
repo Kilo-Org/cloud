@@ -1,13 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createDrizzleClient, getWorkerDb, type WorkerDb } from '@kilocode/db/client';
-import { eq } from 'drizzle-orm';
-import {
-  cli_sessions_v2,
-  cloud_agent_session_runs,
-  cloud_agent_sessions,
-  kilocode_users,
-} from '@kilocode/db/schema';
+import type { WorkerDb } from '@kilocode/db/client';
+import { cloud_agent_session_runs } from '@kilocode/db/schema';
 import { logger } from '../../src/logger.js';
 import { AGENT_OPEN_METRIC, COLLECTION_METRIC } from '../../src/telemetry/outcome-aggregate.js';
 import {
@@ -17,6 +11,12 @@ import {
   type OpenStockCell,
   type OpenStockQueryRow,
 } from '../../src/telemetry/open-stock.js';
+import {
+  createTelemetryFixture,
+  uniqueMessageId,
+  uniqueSessionId,
+  type TelemetryFixture,
+} from './telemetry-fixture.js';
 
 const { getPgDbMock } = vi.hoisted(() => ({ getPgDbMock: vi.fn() }));
 
@@ -34,53 +34,10 @@ const FIXTURE_RETENTION_CUTOFF = '2095-01-01T00:00:00.000Z';
 const FIXTURE_CREATED_AT = '2096-02-01T00:00:00.000Z';
 const OBSERVED_AT = '2096-02-01T00:10:00.000Z';
 
-let connectionString: string;
-let reader: WorkerDb;
-let writer: ReturnType<typeof createDrizzleClient>;
-let originUserId: string;
-const trackedSessionIds: string[] = [];
-
-function requirePostgresUrl(): string {
-  const url = process.env.POSTGRES_URL;
-  if (!url) throw new Error('Set POSTGRES_URL to a migrated test database');
-  return url;
-}
-
-const uniqueSessionId = (plane: 'agent' | 'workspace') => `${plane}_${randomUUID()}`;
-const uniqueMessageId = () => `msg_${randomUUID().replace(/-/g, '')}`;
-
-async function insertOrigin(
-  cloudAgentSessionId: string,
-  kiloSessionId: string,
-  createdOnPlatform: string
-): Promise<void> {
-  await writer.db.insert(cli_sessions_v2).values({
-    session_id: kiloSessionId,
-    kilo_user_id: originUserId,
-    cloud_agent_session_id: cloudAgentSessionId,
-    created_on_platform: createdOnPlatform,
-  });
-}
-
-async function insertSession(
-  sessionId: string,
-  createdAt: string,
-  createdOnPlatform?: string
-): Promise<string> {
-  trackedSessionIds.push(sessionId);
-  const initialMessageId = uniqueMessageId();
-  const kiloSessionId = `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`;
-  await writer.db.insert(cloud_agent_sessions).values({
-    cloud_agent_session_id: sessionId,
-    kilo_session_id: kiloSessionId,
-    initial_message_id: initialMessageId,
-    created_at: createdAt,
-  });
-  if (createdOnPlatform !== undefined) {
-    await insertOrigin(sessionId, kiloSessionId, createdOnPlatform);
-  }
-  return initialMessageId;
-}
+const fixture = createTelemetryFixture();
+let reader: TelemetryFixture['reader'];
+let writer: TelemetryFixture['writer'];
+const insertSession = fixture.insertSession;
 
 async function insertRun(values: {
   cloudAgentSessionId: string;
@@ -143,36 +100,17 @@ function failAtSelect(
 }
 
 beforeAll(async () => {
-  connectionString = requirePostgresUrl();
-  reader = getWorkerDb(connectionString);
-  writer = createDrizzleClient({ connectionString, ssl: false });
-  originUserId = `oauth/test-origin-${randomUUID()}`;
-  await writer.db.insert(kilocode_users).values({
-    id: originUserId,
-    google_user_email: `origin-${randomUUID()}@example.test`,
-    google_user_name: 'Origin fixture',
-    google_user_image_url: '',
-    stripe_customer_id: '',
-    api_token_pepper: null,
-  });
+  await fixture.setup();
+  reader = fixture.reader;
+  writer = fixture.writer;
 });
 
 afterEach(async () => {
-  const ids = trackedSessionIds.splice(0);
-  if (ids.length === 0) return;
-  for (const id of ids) {
-    await writer.db
-      .delete(cloud_agent_sessions)
-      .where(eq(cloud_agent_sessions.cloud_agent_session_id, id));
-  }
+  await fixture.cleanupTrackedSessions();
 });
 
 afterAll(async () => {
-  await writer.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, originUserId));
-  await writer.db.delete(kilocode_users).where(eq(kilocode_users.id, originUserId));
-  await writer.pool.end();
-  const readerPool = (reader as unknown as { $client?: { end: () => Promise<void> } }).$client;
-  await readerPool?.end();
+  await fixture.teardown();
 });
 
 describe('cloud agent open stock against PostgreSQL', () => {

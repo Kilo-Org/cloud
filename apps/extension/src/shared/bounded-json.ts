@@ -1,6 +1,20 @@
 /* eslint-disable max-lines -- Exact JSON.stringify prefix equivalence needs explicit escape and traversal branches. */
+/**
+ * Result of serializing a value to JSON within a character budget.
+ */
 export interface BoundedJsonResult {
+  /**
+   * An exact prefix of `JSON.stringify(value)` limited to the requested number
+   * of UTF-16 code units, or `undefined` when the top-level value is omitted by
+   * JSON serialization (`undefined`, functions, symbols, or `toJSON` results
+   * yielding them).
+   */
   readonly text: string | undefined;
+  /**
+   * `true` only when the complete serialization exceeds the requested budget
+   * and `text` was truncated; `false` when the full output fits or the value is
+   * omitted.
+   */
   readonly truncated: boolean;
 }
 
@@ -358,6 +372,25 @@ function writeResolved(value: unknown, writer: BoundedJsonWriter, stack: Set<obj
   }
 }
 
+/**
+ * Serializes a value to a JSON prefix bounded by `maxChars` UTF-16 code units.
+ *
+ * The returned `text` is an exact prefix of `JSON.stringify(value)`: it is the
+ * complete serialization when that fits within the budget, otherwise it is
+ * truncated to exactly `maxChars` code units and `truncated` is `true`. The
+ * budget is clamped with `Math.max(0, Math.floor(maxChars))`, so fractional
+ * values are floored and negative values become `0`.
+ *
+ * Top-level values omitted by JSON serialization (`undefined`, functions,
+ * symbols, and `toJSON` results yielding them) return
+ * `{ text: undefined, truncated: false }`.
+ *
+ * Values that `JSON.stringify` rejects, such as `BigInt` values and circular
+ * structures, throw `TypeError`. Errors thrown by `toJSON` conversions,
+ * getters, or other value conversions propagate unchanged. Once the budget is
+ * exceeded, traversal stops without reading remaining array elements or object
+ * properties.
+ */
 export const serializeJsonBounded = (value: unknown, maxChars: number): BoundedJsonResult => {
   const writer = new BoundedJsonWriter(Math.max(0, Math.floor(maxChars)));
 
@@ -379,5 +412,18 @@ export const serializeJsonBounded = (value: unknown, maxChars: number): BoundedJ
   }
 };
 
+/**
+ * Serializes a value to a JSON prefix bounded by `maxChars` UTF-16 code units,
+ * returning only {@link BoundedJsonResult.text}.
+ *
+ * Behaves like `serializeJsonBounded(value, maxChars).text`: the result is an
+ * exact prefix of `JSON.stringify(value)` truncated to
+ * `Math.max(0, Math.floor(maxChars))` UTF-16 code units, or `undefined` when
+ * the top-level value is omitted by JSON serialization. `TypeError` is thrown
+ * for values `JSON.stringify` rejects (`BigInt` values and circular
+ * structures), and other conversion errors propagate unchanged. Traversal stops
+ * once the budget is exceeded without reading remaining array elements or
+ * object properties.
+ */
 export const stringifyJsonBounded = (value: unknown, maxChars: number): string | undefined =>
   serializeJsonBounded(value, maxChars).text;

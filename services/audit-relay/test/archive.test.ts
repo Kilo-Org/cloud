@@ -6,6 +6,7 @@ import {
   gzipJson,
   putImmutable,
   readArchivedObjectBounded,
+  readAtMost,
 } from '../src/relay/archive';
 import { auditBatch, env } from './helpers';
 
@@ -102,6 +103,62 @@ describe('readArchivedObjectBounded', () => {
       kind: 'corrupt',
       detail: 'inflated_size',
     });
+  });
+});
+
+describe('readAtMost', () => {
+  it('returns exact bytes and rejects chunks that are not bytes', async () => {
+    const stream = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3]));
+        controller.close();
+      },
+    });
+    expect(await readAtMost(stream, 3)).toEqual(new Uint8Array([1, 2, 3]));
+
+    const invalid = new ReadableStream<unknown>({
+      start(controller) {
+        controller.enqueue('not-bytes');
+        controller.close();
+      },
+    });
+    await expect(readAtMost(invalid, 3)).rejects.toThrow(TypeError);
+  });
+
+  it('cancels and returns null once the stream exceeds the limit', async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2]));
+        controller.enqueue(new Uint8Array([3]));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    expect(await readAtMost(stream, 2)).toBeNull();
+    expect(cancelled).toBe(true);
+    expect(stream.locked).toBe(false);
+  });
+
+  it('propagates stream failures and honors aborts', async () => {
+    const failure = new Error('stream failed');
+    const failed = new ReadableStream<unknown>({
+      start(controller) {
+        controller.error(failure);
+      },
+    });
+    await expect(readAtMost(failed, 3)).rejects.toBe(failure);
+
+    const abort = new AbortController();
+    abort.abort(new Error('stop reading'));
+    const pending = new ReadableStream<unknown>({
+      pull() {
+        return new Promise(() => {});
+      },
+    });
+    await expect(readAtMost(pending, 3, abort.signal)).rejects.toThrow('stop reading');
   });
 });
 

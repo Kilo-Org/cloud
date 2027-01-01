@@ -157,8 +157,6 @@ async function fixture() {
 
     cloudAgentOrgIds: new Set([f.orgId]),
     cloudAgentExemptOrgIds: new Set(),
-    cloudAgentShadowUserIds: new Set(),
-    cloudAgentShadowOrgIds: new Set(),
     cloudAgentConfigValid: true,
     warnRemainingMicrodollars: 10_000_000,
   };

@@ -95,8 +95,9 @@ it('places a listed session while another workspace has a malformed manifest', a
 
   const legacyUserId = `oauth/legacy-roots-${randomUUID()}`;
   const prefix = randomUUID().replace(/-/g, '').slice(0, 24);
-  const laterSessionId = `ses_${prefix}02`;
-  const earlierSessionId = `ses_${prefix}01`;
+  const highestSessionId = `ses_${prefix}03`;
+  const middleSessionId = `ses_${prefix}02`;
+  const lowestSessionId = `ses_${prefix}01`;
   await client.db.insert(kilocode_users).values({
     id: legacyUserId,
     google_user_email: `${randomUUID()}@example.test`,
@@ -106,18 +107,25 @@ it('places a listed session while another workspace has a malformed manifest', a
   });
   await client.db.insert(cli_sessions_v2).values([
     {
-      session_id: laterSessionId,
+      session_id: middleSessionId,
       kilo_user_id: legacyUserId,
       cloud_agent_session_id: `workspace_${randomUUID()}`,
       created_on_platform: 'cloud-agent-web',
       updated_at: '2030-01-01T00:00:00.100002+00',
     },
     {
-      session_id: earlierSessionId,
+      session_id: lowestSessionId,
       kilo_user_id: legacyUserId,
       cloud_agent_session_id: `workspace_${randomUUID()}`,
       created_on_platform: 'cloud-agent-web',
       updated_at: '2030-01-01T00:00:00.100001+00',
+    },
+    {
+      session_id: highestSessionId,
+      kilo_user_id: legacyUserId,
+      cloud_agent_session_id: `workspace_${randomUUID()}`,
+      created_on_platform: 'cloud-agent-web',
+      updated_at: '2030-01-01T00:00:00.100000+00',
     },
   ]);
   try {
@@ -126,7 +134,7 @@ it('places a listed session while another workspace has a malformed manifest', a
       organizationId: null,
       limit: 1,
     });
-    expect(first?.items.map(item => item.kiloSessionId)).toEqual([laterSessionId]);
+    expect(first?.items.map(item => item.kiloSessionId)).toEqual([highestSessionId]);
     expect(first?.nextCursor).not.toBeNull();
 
     const second = await listHostedRootSessions(env, undefined, {
@@ -135,7 +143,16 @@ it('places a listed session while another workspace has a malformed manifest', a
       limit: 1,
       cursor: first?.nextCursor ?? undefined,
     });
-    expect(second?.items[0]?.kiloSessionId).toBe(earlierSessionId);
+    expect(second?.items.map(item => item.kiloSessionId)).toEqual([middleSessionId]);
+    expect(second?.nextCursor).not.toBeNull();
+
+    const third = await listHostedRootSessions(env, undefined, {
+      userId: legacyUserId,
+      organizationId: null,
+      limit: 1,
+      cursor: second?.nextCursor ?? undefined,
+    });
+    expect(third?.items.map(item => item.kiloSessionId)).toEqual([lowestSessionId]);
   } finally {
     await client.db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, legacyUserId));
     await client.db.delete(kilocode_users).where(eq(kilocode_users.id, legacyUserId));

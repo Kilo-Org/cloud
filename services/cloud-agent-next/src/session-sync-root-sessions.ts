@@ -15,6 +15,7 @@ import {
   type CloudAgentRootSessionSummary,
 } from '@kilocode/session-ingest-contracts';
 import {
+  cliSessionUpdatedAtMillisecond,
   cli_sessions_v2,
   cloud_agent_worktrees,
   organization_memberships,
@@ -327,7 +328,8 @@ async function readLegacyRootSessions(
   const limit = params.limit ?? 100;
   // Compare and order at the cursor's millisecond precision: `updated_at` stores microseconds,
   // while the JS merge sorts millisecond-truncated timestamps and breaks ties by session id.
-  const updatedAtMillisecond = sql`date_trunc('milliseconds', ${cli_sessions_v2.updated_at})`;
+  // The immutable UTC expression matches `IDX_cli_sessions_v2_user_root_updated_ms_session`.
+  const updatedAtMillisecond = cliSessionUpdatedAtMillisecond(cli_sessions_v2);
   const cursorUpdatedAt =
     cursor === undefined ? undefined : new Date(cursor.updatedAt).toISOString();
   const rows = await getPgDb(env)
@@ -374,10 +376,12 @@ async function readLegacyRootSessions(
           : gte(cli_sessions_v2.updated_at, new Date(params.start).toISOString()),
         cursor === undefined || cursorUpdatedAt === undefined
           ? undefined
-          : or(
-              sql`${updatedAtMillisecond} < ${cursorUpdatedAt}`,
-              and(
-                sql`${updatedAtMillisecond} = ${cursorUpdatedAt}`,
+          : and(
+              // The lone range conjunct lets the matching expression index seek to the cursor
+              // and walk in `ORDER BY` order; the second keeps the same-millisecond tie check.
+              sql`${updatedAtMillisecond} <= ${cursorUpdatedAt}`,
+              or(
+                sql`${updatedAtMillisecond} < ${cursorUpdatedAt}`,
                 lt(cli_sessions_v2.session_id, cursor.sessionId)
               )
             ),

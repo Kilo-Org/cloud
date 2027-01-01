@@ -500,9 +500,10 @@ const redactBodyText = (text: string): RedactedBody | undefined => {
 /**
  * Returns the body text with the values of sensitive fields and PEM
  * private-key blocks replaced across JSON, form, multipart, and unstructured
- * text. A parsed JSON container is returned reserialized even when nothing
- * matched; `undefined` is returned only when the text is not a parsed JSON
- * container and nothing matched.
+ * text. A parsed JSON container is returned reserialized when serialization
+ * succeeds, even when nothing matched. `undefined` is returned when the text
+ * is not a parsed JSON container and nothing matched, and also for a parsed
+ * JSON container that cannot be reserialized when nothing matched.
  */
 export const redactSensitiveBody = (text: string): string | undefined => redactBodyText(text)?.text;
 

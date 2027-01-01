@@ -1280,6 +1280,29 @@ describe('stream retry', () => {
     expect(appended.some(event => event.type === 'error')).toBe(true);
   });
 
+  it.each([
+    ['thinking', 300_000],
+    ['high', 300_000],
+    ['xhigh', 300_000],
+    ['max', 300_000],
+    ['low', 120_000],
+    ['instant', 120_000],
+    ['none', 120_000],
+  ])('maps %s effort to a %i ms completion timeout', async (thinkingEffort, timeout) => {
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+    kiloApiClientMocks.fetchKiloGatewayChatCompletionStream.mockClear();
+
+    await runLlmTurn({ ...baseOptions(fetch, () => {}), thinkingEffort });
+
+    expect(kiloApiClientMocks.fetchKiloGatewayChatCompletionStream).toHaveBeenCalledWith(
+      expect.objectContaining({ completionTimeoutMs: timeout })
+    );
+  });
+
   it('pins production stream retry delays at [1000, 4000] ms and uses the first delay by default', async () => {
     expect(STREAM_RETRY_DELAYS_MS).toStrictEqual([1000, 4000]);
 

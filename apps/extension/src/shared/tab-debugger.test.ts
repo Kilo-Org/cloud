@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 /* eslint-disable max-lines */
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
   BROWSER_TOOL_MESSAGE,
@@ -324,8 +325,14 @@ describe('tab debugger helpers', () => {
     const expression = evaluateCall?.params?.['expression'];
 
     expect(expression).toBeTypeOf('string');
-    expect(expression).toContain('location.origin');
-    expect(expression).toContain('return await (async () => { return 7; })();');
+    const generatedExpression = expression as string;
+
+    await expect(
+      runInNewContext(generatedExpression, { location: { origin: 'https://example.com' } })
+    ).resolves.toBe(7);
+    await expect(
+      runInNewContext(generatedExpression, { location: { origin: 'https://other.example' } })
+    ).rejects.toThrow('Origin mismatch: expected https://example.com, got https://other.example');
   });
 
   it('fails closed when the top-level frame cannot be resolved', async () => {

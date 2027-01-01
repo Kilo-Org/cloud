@@ -19,12 +19,14 @@ type DebouncedReaderOptions = {
  * Creates a debounced poller used to reload incrementally updated board state.
  *
  * Scheduling and error-handling invariants:
- * - At most one read runs at a time. Invalidations received while a read is in
- *   flight or a timer is pending set `dirty` and coalesce into a single follow-up
- *   read scheduled with `dirtyDelay` once the current read settles.
- * - `invalidate()` resets the retry budget on every call. A successful
- *   `handleValue` returning `true` also resets it; throwing takes the failure
- *   path instead.
+ * - At most one read runs at a time. Invalidations set `dirty`; invalidations
+ *   during a read schedule a single follow-up read with `dirtyDelay` once it
+ *   settles, while invalidations during a pending timer coalesce into that
+ *   timer.
+ * - `invalidate()` resets the retry budget on every call while the reader is
+ *   active (between `start()` and `stop()`); calls before `start()` or after
+ *   `stop()` return early without resetting it. A successful `handleValue`
+ *   returning `true` also resets it; throwing takes the failure path instead.
  * - Failed reads retry with bounded exponential backoff (`500ms * 2^(retries - 1)`)
  *   only while the retry count is below `maxRetries`. `onError` is invoked only
  *   for non-dirty failures, so invalidations that arrive mid-failure are not
@@ -80,7 +82,7 @@ export function createDebouncedReader(options: DebouncedReaderOptions) {
   }
   function invalidate(delay = options.dirtyDelay) {
     if (!active) return;
-    // Every invalidation grants a fresh retry budget.
+    // Active invalidations grant a fresh retry budget.
     retries = 0;
     dirty = true;
     options.onInvalidate?.();

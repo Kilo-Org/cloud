@@ -14,7 +14,10 @@ import { isWithinIngestEventLimit } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import type { BufferedMessageText, PartTextBuffer } from './part-text-buffer.js';
-import { storedConversationMessagePayloadSchema } from './stored-event-payload.js';
+import {
+  storedConversationMessagePayloadSchema,
+  storedEventSessionId,
+} from './stored-event-payload.js';
 
 const textEventSchema = z.object({
   assistantMessageID: z.string().max(KILO2_IDENTIFIER_MAX_LENGTH),
@@ -61,19 +64,28 @@ export function persistConversationEvent(input: {
     const parsed = kilo2ConversationMessageSchema.safeParse(properties);
     if (!parsed.success) return null;
     entityId = getMessageItemIdentity(parsed.data.message.id);
+    const buffered = input.partText.get(entityId, 'message');
+    if (buffered && conflictsWithOwner(buffered.properties.sessionID, parsed.data.sessionID)) {
+      return null;
+    }
+    const previous = queries.findByEntityId(entityId);
+    if (
+      previous !== null &&
+      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
+    ) {
+      return null;
+    }
     properties = parsed.data;
     liveProperties = publicEventProperties({ ...event, properties: parsed.data });
     if (!parsed.data.parentID) {
-      const prior = readStoredMessage(queries, entityId);
+      const priorProperties = previous === null ? undefined : parseStoredMessage(previous.payload);
       const parentID =
-        prior?.properties.sessionID === parsed.data.sessionID
-          ? prior.properties.parentID
-          : undefined;
+        priorProperties?.sessionID === parsed.data.sessionID ? priorProperties.parentID : undefined;
       properties = { ...parsed.data, parentID: parentID || undefined };
       if (
         parentID &&
         parsed.data.message.type === 'assistant' &&
-        prior?.properties.message.type === 'assistant'
+        priorProperties?.message.type === 'assistant'
       ) {
         liveProperties = { ...liveProperties, parentID };
       }
@@ -172,16 +184,24 @@ function payload(name: string, data: Record<string, unknown>) {
   return JSON.stringify({ type: name, event: name, properties: data });
 }
 
-function readStoredMessage(queries: SessionEventQueries, entityId: string) {
-  const previous = queries.findByEntityId(entityId);
-  if (previous === null) return undefined;
-  try {
-    const parsed = storedConversationMessagePayloadSchema.safeParse(JSON.parse(previous.payload));
+function conflictsWithOwner(owner: unknown, sessionId: string): boolean {
+  return typeof owner === 'string' && owner.length > 0 && owner !== sessionId;
+}
 
-    return parsed.success ? { id: previous.id, properties: parsed.data.properties } : undefined;
+function parseStoredMessage(payload: string) {
+  try {
+    const parsed = storedConversationMessagePayloadSchema.safeParse(JSON.parse(payload));
+    return parsed.success ? parsed.data.properties : undefined;
   } catch {
     return undefined;
   }
+}
+
+function readStoredMessage(queries: SessionEventQueries, entityId: string) {
+  const previous = queries.findByEntityId(entityId);
+  if (previous === null) return undefined;
+  const properties = parseStoredMessage(previous.payload);
+  return properties ? { id: previous.id, properties } : undefined;
 }
 
 /**

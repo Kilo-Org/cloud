@@ -14,6 +14,7 @@ import {
   setRowVersion,
   messageVersionKey,
   rowVersionKey,
+  type StorageVersions,
 } from './storage/versions';
 import type { UserMessage, TextPart, Part } from '@kilocode/app-shared/opencode';
 
@@ -35,6 +36,59 @@ type ChatProcessor = {
   }): void;
 };
 
+function nonEmptySessionId(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function eventIdentity(event: ChatEvent): { sessionId: string; messageId: string } {
+  switch (event.type) {
+    case 'message.updated':
+      return { sessionId: event.info.sessionID, messageId: event.info.id };
+    case 'message.part.updated':
+      return { sessionId: event.part.sessionID, messageId: event.part.messageID };
+    default:
+      return { sessionId: event.sessionId, messageId: event.messageId };
+  }
+}
+
+function hasConflictingStoredPart(
+  sessionStorage: SessionStorage,
+  messageId: string,
+  sessionId: string | undefined
+): boolean {
+  for (const partId of sessionStorage.getPartIds(messageId)) {
+    const part = sessionStorage.getPart(messageId, partId);
+    const owner = nonEmptySessionId(part?.sessionID);
+    if (owner !== undefined && owner !== sessionId) return true;
+  }
+  return false;
+}
+
+function conflictsWithSessionOwner(
+  sessionStorage: SessionStorage,
+  event: ChatEvent,
+  versions: StorageVersions | undefined
+): boolean {
+  const { sessionId, messageId } = eventIdentity(event);
+  const incoming = nonEmptySessionId(sessionId);
+  const owners = versions?.sessionsByMessageId.get(messageId);
+  if (owners) {
+    for (const owner of owners) {
+      const normalized = nonEmptySessionId(owner);
+      if (normalized !== undefined && normalized !== incoming) return true;
+    }
+  }
+  const info = sessionStorage.getMessageInfo(messageId);
+  if (info) {
+    const owner = nonEmptySessionId(info.sessionID);
+    return owner !== undefined && owner !== incoming;
+  }
+  // A same-session tracked version already proves ownership; skip scanning
+  // parts so versioned streaming stays snapshot-free.
+  if (incoming !== undefined && owners?.has(incoming)) return false;
+  return hasConflictingStoredPart(sessionStorage, messageId, incoming);
+}
+
 function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolean {
   const info = event.type === 'message.updated' ? event.info : undefined;
   const part = event.type === 'message.part.updated' ? event.part : undefined;
@@ -45,6 +99,7 @@ function acceptVersion(sessionStorage: SessionStorage, event: ChatEvent): boolea
   const messageKey = messageVersionKey(sessionId, messageId);
   const key = rowVersionKey(messageKey, partId);
   let versions = storageVersions.get(sessionStorage);
+  if (conflictsWithSessionOwner(sessionStorage, event, versions)) return false;
   if (!versions && !event.version) return true;
   if (!versions) {
     versions = createStorageVersions();
@@ -320,6 +375,15 @@ function createChatProcessor(
       // Empty or missing content can't form a renderable user message; wait for
       // the authoritative `message.updated` payload from the wrapper instead.
       if (!content) return;
+      const versions = storageVersions.get(sessionStorage);
+      const owners = versions?.sessionsByMessageId.get(messageId);
+      if (owners) {
+        for (const owner of owners) {
+          const normalized = nonEmptySessionId(owner);
+          if (normalized !== undefined && normalized !== sessionId) return;
+        }
+      }
+      if (hasConflictingStoredPart(sessionStorage, messageId, sessionId)) return;
 
       // Same unconfirmed marker as the optimistic send-time row: the
       // authoritative `message.updated` for this id replaces the info (role and

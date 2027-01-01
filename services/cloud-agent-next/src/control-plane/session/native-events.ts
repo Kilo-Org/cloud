@@ -19,6 +19,7 @@ import { persistConversationEvent } from './conversation-events.js';
 import type { PartTextBuffer } from './part-text-buffer.js';
 import {
   storedEventEnvelopeSchema,
+  storedEventSessionId,
   storedMessageInfoWriteSchema as infoSchema,
   storedPartWriteSchema as partSchema,
   storedRemovalWriteSchema as removalSchema,
@@ -44,6 +45,14 @@ const persistedNames = new Set([
   'permission.asked',
   'permission.replied',
 ]);
+
+function conflictsWithOwner(owner: unknown, sessionId: string): boolean {
+  return typeof owner === 'string' && owner.length > 0 && owner !== sessionId;
+}
+
+function partSessionId(part: Record<string, unknown>): unknown {
+  return part.sessionID;
+}
 
 export const nativeEventPayloadSchema = storedEventEnvelopeSchema;
 
@@ -118,8 +127,10 @@ export function persistSessionEvent(input: {
     return slimCache;
   };
   if (!liveFits && !slimPayload().fits) return null;
-  // Every other event sees, and is ordered after, the text streamed before it.
-  if (input.event.type !== 'message.part.delta') input.partText.flush();
+  const flushIfNotDelta = () => {
+    // Every other event sees, and is ordered after, the text streamed before it.
+    if (input.event.type !== 'message.part.delta') input.partText.flush();
+  };
   const livePayload = (): string | null => {
     if (liveSource !== liveProperties) {
       liveSerialized = serializeLive();
@@ -147,14 +158,30 @@ export function persistSessionEvent(input: {
     };
   };
   // A payload this store cannot key is still a valid live event; deliver it unpersisted.
-  const liveOnly = () => stored(0, 0);
+  const liveOnly = () => {
+    flushIfNotDelta();
+    return stored(0, 0);
+  };
 
   if (type === 'message.updated') {
     const parsed = infoSchema.safeParse(properties.info);
     if (!parsed.success) return liveOnly();
     entityId = getMessageItemIdentity(parsed.data.id);
+    const previous = queries.findByEntityId(entityId);
+    if (
+      previous !== null &&
+      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
+    ) {
+      return null;
+    }
+    const bufferedMessage = input.partText.get(entityId, 'message');
+    if (
+      bufferedMessage !== undefined &&
+      conflictsWithOwner(bufferedMessage.properties.sessionID, parsed.data.sessionID)
+    ) {
+      return null;
+    }
     const created = createdSchema.safeParse(parsed.data);
-    const previous = created.success ? null : queries.findByEntityId(entityId);
     if (!created.success && previous !== null) {
       const prior = createdSchema.safeParse(
         readNativeEventPayload(previous.payload)?.properties.info
@@ -173,21 +200,52 @@ export function persistSessionEvent(input: {
     const parsed = partSchema.safeParse(properties.part);
     if (!parsed.success) return liveOnly();
     entityId = `part/${parsed.data.messageID}/${parsed.data.id}`;
+    const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
+    const bufferedParent = input.partText.get(parentEntityId, 'message');
+    if (
+      bufferedParent !== undefined &&
+      conflictsWithOwner(bufferedParent.properties.sessionID, parsed.data.sessionID)
+    ) {
+      return null;
+    }
+    const parent = queries.findByEntityId(parentEntityId);
+    if (
+      parent !== null &&
+      conflictsWithOwner(storedEventSessionId(parent.payload), parsed.data.sessionID)
+    ) {
+      return null;
+    }
+    const bufferedPart = input.partText.get(entityId, 'part');
+    if (
+      bufferedPart !== undefined &&
+      conflictsWithOwner(partSessionId(bufferedPart.part), parsed.data.sessionID)
+    ) {
+      return null;
+    }
+    const previous = queries.findByEntityId(entityId);
+    if (
+      previous !== null &&
+      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
+    ) {
+      return null;
+    }
     if (
       (parsed.data.type === 'text' || parsed.data.type === 'reasoning') &&
       parsed.data.text === undefined
     ) {
-      const previous = queries.findByEntityId(entityId);
-      const prior =
-        previous === null
-          ? undefined
-          : partSchema.safeParse(readNativeEventPayload(previous.payload)?.properties.part);
-      if (
-        prior?.success &&
-        prior.data.sessionID === parsed.data.sessionID &&
-        typeof prior.data.text === 'string'
-      ) {
-        properties = { ...properties, part: { ...parsed.data, text: prior.data.text } };
+      if (bufferedPart !== undefined && typeof bufferedPart.text === 'string') {
+        properties = { ...properties, part: { ...parsed.data, text: bufferedPart.text } };
+      } else if (previous !== null) {
+        const prior = partSchema.safeParse(
+          readNativeEventPayload(previous.payload)?.properties.part
+        );
+        if (
+          prior.success &&
+          prior.data.sessionID === parsed.data.sessionID &&
+          typeof prior.data.text === 'string'
+        ) {
+          properties = { ...properties, part: { ...parsed.data, text: prior.data.text } };
+        }
       }
     }
   } else if (type === 'message.part.delta') {
@@ -196,7 +254,28 @@ export function persistSessionEvent(input: {
     entityId = `part/${parsed.data.messageID}/${parsed.data.partID}`;
     let buffered = input.partText.get(entityId, 'part');
     if (buffered === undefined) {
+      const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
+      const bufferedParent = input.partText.get(parentEntityId, 'message');
+      if (
+        bufferedParent !== undefined &&
+        conflictsWithOwner(bufferedParent.properties.sessionID, parsed.data.sessionID)
+      ) {
+        return null;
+      }
+      const parent = queries.findByEntityId(parentEntityId);
+      if (
+        parent !== null &&
+        conflictsWithOwner(storedEventSessionId(parent.payload), parsed.data.sessionID)
+      ) {
+        return null;
+      }
       const previous = queries.findByEntityId(entityId);
+      if (
+        previous !== null &&
+        conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
+      ) {
+        return null;
+      }
       const priorPayload = previous === null ? undefined : readNativeEventPayload(previous.payload);
       if (priorPayload?.type === 'message.part.removed') return null;
       const prior = partSchema.safeParse(priorPayload?.properties.part);
@@ -251,6 +330,45 @@ export function persistSessionEvent(input: {
       type === 'message.removed'
         ? getMessageItemIdentity(parsed.data.messageID)
         : `part/${parsed.data.messageID}/${parsed.data.partID}`;
+    const previous = queries.findByEntityId(entityId);
+    if (
+      previous !== null &&
+      conflictsWithOwner(storedEventSessionId(previous.payload), parsed.data.sessionID)
+    ) {
+      return null;
+    }
+    if (type === 'message.part.removed') {
+      const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
+      const bufferedParent = input.partText.get(parentEntityId, 'message');
+      if (
+        bufferedParent !== undefined &&
+        conflictsWithOwner(bufferedParent.properties.sessionID, parsed.data.sessionID)
+      ) {
+        return null;
+      }
+      const parent = queries.findByEntityId(parentEntityId);
+      if (
+        parent !== null &&
+        conflictsWithOwner(storedEventSessionId(parent.payload), parsed.data.sessionID)
+      ) {
+        return null;
+      }
+      const bufferedPart = input.partText.get(entityId, 'part');
+      if (
+        bufferedPart !== undefined &&
+        conflictsWithOwner(partSessionId(bufferedPart.part), parsed.data.sessionID)
+      ) {
+        return null;
+      }
+    } else {
+      const bufferedMessage = input.partText.get(entityId, 'message');
+      if (
+        bufferedMessage !== undefined &&
+        conflictsWithOwner(bufferedMessage.properties.sessionID, parsed.data.sessionID)
+      ) {
+        return null;
+      }
+    }
   } else if (type === 'session.created' || type === 'session.updated') {
     const parsed = sessionSchema.safeParse(properties.info);
     if (!parsed.success) return liveOnly();
@@ -293,6 +411,7 @@ export function persistSessionEvent(input: {
     }
   }
 
+  flushIfNotDelta();
   if (entityId === undefined && !persistedNames.has(type)) return stored(0, 0);
   const persisted = slimPayload();
   if (!persisted.fits) return null;

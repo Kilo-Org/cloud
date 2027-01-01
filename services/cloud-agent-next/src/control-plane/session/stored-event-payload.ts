@@ -146,3 +146,44 @@ export const storedRemovalWriteSchema = z.object({
   sessionID: storedPartRemovedFields.sessionID.min(1),
   partID: storedPartRemovedFields.partID.optional(),
 });
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function propertySessionId(properties: Record<string, unknown>, key: string): string | undefined {
+  const value = properties[key];
+  if (typeof value !== 'object' || value === null) return undefined;
+  return nonEmptyString((value as Record<string, unknown>).sessionID);
+}
+
+/**
+ * Extracts the non-empty owning Kilo sessionID from stored conversation
+ * message, part, or removal event data. Malformed and unowned legacy rows yield
+ * undefined so callers treat them as not owned by another session.
+ */
+export function storedEventSessionId(payload: string): string | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(payload);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== 'object' || value === null) return undefined;
+  const envelope = value as Record<string, unknown>;
+  const event = typeof envelope.event === 'string' ? envelope.event : envelope.type;
+  if (typeof envelope.properties !== 'object' || envelope.properties === null) return undefined;
+  const properties = envelope.properties as Record<string, unknown>;
+  switch (event) {
+    case 'conversation.message.updated':
+    case 'message.removed':
+    case 'message.part.removed':
+      return nonEmptyString(properties.sessionID);
+    case 'message.updated':
+      return propertySessionId(properties, 'info');
+    case 'message.part.updated':
+      return propertySessionId(properties, 'part');
+    default:
+      return undefined;
+  }
+}

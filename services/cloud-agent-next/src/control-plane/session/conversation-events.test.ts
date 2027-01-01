@@ -589,7 +589,7 @@ it('restores the buffered message when a .done upsert throws inside the transact
   ]);
 });
 
-it('skips the stored-message lookup when message.updated already has a finite created time', async () => {
+it('checks existing row ownership when message.updated already has a finite created time', async () => {
   const { statements, publish } = await fixture();
   statements.length = 0;
   const stored = publish({
@@ -608,7 +608,7 @@ it('skips the stored-message lookup when message.updated already has a finite cr
   const entityLookups = statements.filter(
     statement => selectFrom(statement.sql, 'events') && statement.sql.includes('"mutation_cursor"')
   );
-  expect(entityLookups).toHaveLength(0);
+  expect(entityLookups).toHaveLength(1);
 });
 
 it('does not re-read a written message row to update session cost totals', async () => {
@@ -1397,7 +1397,7 @@ it('reads legacy partial v1 turn answers when info.sessionID is omitted or non-s
   ).toEqual({ finalAnswer: third, recentAnswers: [first, second, third] });
 });
 
-it('does not inherit a callback parent from another Kilo session', async () => {
+it('rejects an overwrite from another Kilo session and preserves the owning row', async () => {
   const { queries, publish } = await fixture();
   const entityId = 'message/msg_assistant_2';
   publish(assistantUpdate('msg_assistant_2', 'Other answer', userMessageId, 'ses_other'));
@@ -1405,13 +1405,296 @@ it('does not inherit a callback parent from another Kilo session', async () => {
     properties: { sessionID: 'ses_other', parentID: userMessageId },
   });
 
-  publish(assistantUpdate('msg_assistant_2', 'Unattributed answer'));
+  expect(publish(assistantUpdate('msg_assistant_2', 'Unattributed answer'))).toBeNull();
   const stored = JSON.parse(queries.findByEntityId(entityId)?.payload ?? 'null');
-  expect(stored).toMatchObject({ properties: { sessionID: kiloSessionId } });
-  expect(stored.properties).not.toHaveProperty('parentID');
+  expect(stored).toMatchObject({
+    properties: {
+      sessionID: 'ses_other',
+      parentID: userMessageId,
+      message: { content: [{ type: 'text', text: 'Other answer' }] },
+    },
+  });
   expect(
     queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)
   ).toBeNull();
+
+  publish(assistantUpdate('msg_assistant_2', 'Owner update', userMessageId, 'ses_other'));
+  const updated = JSON.parse(queries.findByEntityId(entityId)?.payload ?? 'null');
+  expect(updated).toMatchObject({
+    properties: {
+      sessionID: 'ses_other',
+      parentID: userMessageId,
+      message: { content: [{ type: 'text', text: 'Owner update' }] },
+    },
+  });
+});
+
+it('rejects native message updates from another Kilo session and accepts the owner', async () => {
+  const { queries, publish } = await fixture();
+  const update = (sessionID: string, created: number) => ({
+    type: 'message.updated' as const,
+    properties: {
+      info: {
+        id: 'msg_native_owner',
+        sessionID,
+        role: 'assistant',
+        time: { created },
+      },
+    },
+  });
+  expect(publish(update(kiloSessionId, 1))).not.toBeNull();
+  expect(publish(update('ses_other', 2))).toBeNull();
+  const row = queries.findByEntityId('message/msg_native_owner');
+  expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
+    properties: { info: { sessionID: kiloSessionId } },
+  });
+  expect(publish(update(kiloSessionId, 3))).not.toBeNull();
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_native_owner')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { info: { sessionID: kiloSessionId, time: { created: 3 } } },
+  });
+});
+
+it('rejects conversation message updates that collide with another Kilo session', async () => {
+  const { queries, publish } = await fixture();
+  publish(assistantUpdate('msg_shared_native', 'Native answer'));
+  expect(
+    publish(assistantUpdate('msg_shared_native', 'Foreign', undefined, 'ses_other'))
+  ).toBeNull();
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_shared_native')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: {
+      sessionID: kiloSessionId,
+      message: { content: [{ type: 'text', text: 'Native answer' }] },
+    },
+  });
+
+  publish({
+    type: 'message.updated',
+    properties: {
+      info: {
+        id: 'msg_shared_v1',
+        sessionID: kiloSessionId,
+        role: 'assistant',
+        time: { created: 1 },
+      },
+    },
+  });
+  expect(publish(assistantUpdate('msg_shared_v1', 'Foreign', undefined, 'ses_other'))).toBeNull();
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_shared_v1')?.payload ?? 'null')
+  ).toMatchObject({
+    type: 'message.updated',
+    properties: { info: { sessionID: kiloSessionId } },
+  });
+
+  publish(assistantUpdate('msg_shared_native', 'Owner update'));
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_shared_native')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Owner update' }] } },
+  });
+});
+
+it('rejects native part mutations from another Kilo session and accepts the owner', async () => {
+  const { queries, partText, publish } = await fixture();
+  publish({
+    type: 'message.updated',
+    properties: {
+      info: {
+        id: 'msg_part_owner',
+        sessionID: kiloSessionId,
+        role: 'assistant',
+        time: { created: 1 },
+      },
+    },
+  });
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_part_owner',
+        messageID: 'msg_part_owner',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_part_owner',
+          messageID: 'msg_part_owner',
+          sessionID: 'ses_other',
+          type: 'text',
+          text: 'Foreign',
+        },
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_part_foreign_new',
+          messageID: 'msg_part_owner',
+          sessionID: 'ses_other',
+          type: 'text',
+          text: 'Foreign new part',
+        },
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_part_owner',
+        sessionID: 'ses_other',
+        partID: 'prt_part_owner',
+        field: 'text',
+        delta: ' foreign',
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.removed',
+      properties: {
+        messageID: 'msg_part_owner',
+        sessionID: 'ses_other',
+        partID: 'prt_part_owner',
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.removed',
+      properties: {
+        messageID: 'msg_part_owner',
+        sessionID: 'ses_other',
+        partID: 'prt_missing',
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.removed',
+      properties: { messageID: 'msg_part_owner', sessionID: 'ses_other' },
+    })
+  ).toBeNull();
+
+  expect(queries.findByEntityId('part/msg_part_owner/prt_part_foreign_new')).toBeNull();
+  expect(
+    JSON.parse(queries.findByEntityId('part/msg_part_owner/prt_part_owner')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { part: { sessionID: kiloSessionId, text: 'Hello' } },
+  });
+  expect(queries.findByEntityId('message/msg_part_owner')).not.toBeNull();
+
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_part_owner',
+          messageID: 'msg_part_owner',
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: 'Hello world',
+        },
+      },
+    })
+  ).not.toBeNull();
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_part_owner',
+        sessionID: kiloSessionId,
+        partID: 'prt_part_owner',
+        field: 'text',
+        delta: ' again',
+      },
+    })
+  ).not.toBeNull();
+  expect(partText.get('part/msg_part_owner/prt_part_owner', 'part')?.text).toBe(
+    'Hello world again'
+  );
+});
+
+it('rejects native part mutations when the owning message is only buffered', async () => {
+  const { queries, partText, publish } = await fixture();
+  const parentId = 'msg_buffered_owner';
+  const ownerSessionId = 'ses_other';
+  partText.set(`message/${parentId}`, {
+    kind: 'message',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    properties: {
+      sessionID: ownerSessionId,
+      source: {
+        ...source,
+        version: 'v2' as const,
+        session: { ...source.session, id: ownerSessionId },
+      },
+      message: {
+        id: parentId,
+        type: 'assistant',
+        time: { created: 2, completed: 3 },
+        content: [{ type: 'text', text: 'Owner draft' }],
+      },
+    },
+  });
+
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: 'prt_buffered_foreign',
+          messageID: parentId,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: 'Foreign part',
+        },
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: parentId,
+        sessionID: kiloSessionId,
+        partID: 'prt_buffered_foreign',
+        field: 'text',
+        delta: ' more',
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.part.removed',
+      properties: {
+        messageID: parentId,
+        sessionID: kiloSessionId,
+        partID: 'prt_buffered_foreign',
+      },
+    })
+  ).toBeNull();
+
+  expect(queries.findByEntityId(`part/${parentId}/prt_buffered_foreign`)).toBeNull();
+  expect(queries.findByEntityId(`message/${parentId}`)).toBeNull();
+  expect(partText.get(`message/${parentId}`, 'message')?.properties.sessionID).toBe(ownerSessionId);
 });
 
 it.each([

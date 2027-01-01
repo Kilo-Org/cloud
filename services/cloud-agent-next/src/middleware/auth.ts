@@ -357,10 +357,30 @@ function beginLookup<T>(start: () => T | Promise<T>): () => Promise<T> {
 }
 
 /**
- * The live organization SSO decision for an interactive user credential: 403 when the policy
- * refuses it, 503 when the policy cannot be read. Returns null when the credential is not an
- * interactive user token acting for an organization, or the policy admits it. A workload or
- * delegated grant carries its own admission and is never sent here.
+ * The live organization SSO decision for one credential: 403 refused, 503 unavailable, null
+ * admitted.
+ */
+async function checkOrganizationSsoAdmission(
+  c: Context<HonoContext>,
+  params: Parameters<typeof admitsInteractiveOrganizationCredential>[1],
+  procedure: string | undefined
+): Promise<Response | null> {
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(
+      interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
+      params
+    );
+  } catch {
+    return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
+  }
+  return admitted ? null : ssoRefusal(403, 'Session access denied', procedure);
+}
+
+/**
+ * The live organization SSO decision for an interactive user credential. Returns null when the
+ * credential is not an interactive user token acting for an organization, or the policy admits
+ * it. A workload or delegated grant carries its own admission and is never sent here.
  *
  * `tokenOrganizationId` is the payer the credential binds, when it binds one, and
  * `ssoOrganizationId` the WorkOS organization it signed through, when its token names one: a
@@ -373,19 +393,14 @@ async function organizationSsoRefusal(
   procedure: string | undefined
 ): Promise<Response | null> {
   if (organizationId === null || !isInteractiveUserUtsGrant(claims)) return null;
-  let admitted: boolean;
-  try {
-    admitted = await admitsInteractiveOrganizationCredential(
-      interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
-      {
-        organizationId,
-        ...interactiveOrganizationSsoProof(claims),
-      }
-    );
-  } catch {
-    return ssoRefusal(503, 'Authentication is temporarily unavailable', procedure);
-  }
-  return admitted ? null : ssoRefusal(403, 'Session access denied', procedure);
+  return checkOrganizationSsoAdmission(
+    c,
+    {
+      organizationId,
+      ...interactiveOrganizationSsoProof(claims),
+    },
+    procedure
+  );
 }
 
 /**
@@ -1113,26 +1128,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
         ? { amr: ['sso'] as const, ssoOrganizationId: result.ssoOrganizationId }
         : { amr: undefined };
     if (interactiveLegacyCredential && result.organizationId !== undefined) {
-      let admitted: boolean;
-      try {
-        admitted = await admitsInteractiveOrganizationCredential(
-          interactiveOrganizationSsoDb(c.env.HYPERDRIVE.connectionString),
-          {
-            organizationId: result.organizationId,
-            ...legacySsoProof,
-            tokenOrganizationId: result.organizationId,
-          }
-        );
-      } catch {
-        return ssoRefusal(
-          503,
-          'Authentication is temporarily unavailable',
-          procedureName ?? undefined
-        );
-      }
-      if (!admitted) {
-        return ssoRefusal(403, 'Session access denied', procedureName ?? undefined);
-      }
+      const refused = await checkOrganizationSsoAdmission(
+        c,
+        {
+          organizationId: result.organizationId,
+          ...legacySsoProof,
+          tokenOrganizationId: result.organizationId,
+        },
+        procedureName ?? undefined
+      );
+      if (refused !== null) return refused;
     }
 
     if (result.tokenPurpose !== 'internal-service' && result.internalApiUse !== true) {

@@ -635,15 +635,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
         return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
       }
       if (tenant !== undefined && !sessionScoped && authority === undefined) {
-        const requestedOrganizationId = scope.orgId ?? null;
-        const boundOrganizationId =
-          tenant.organizationId === null ? null : tenant.organizationId.toLowerCase();
-        const matches =
-          requestedOrganizationId === null
-            ? boundOrganizationId === null
-            : boundOrganizationId !== null &&
-              requestedOrganizationId.toLowerCase() === boundOrganizationId;
-        if (!matches) {
+        if (!sameOrganizationId(scope.orgId, tenant.organizationId)) {
           return buildTrpcErrorResponse(
             403,
             'Credential is bound to another organization',

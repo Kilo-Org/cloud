@@ -359,7 +359,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       observeUserAuth('cloud-agent-next', 'hosted_cli', 'uts');
       return { userId, token: control.token, tenant, bindStream: undefined };
     }
-    const liveAccess = throttledLiveAccess(async () => {
+    const liveAccess = throttledCheck(async () => {
       try {
         const [liveAccount, orgAccess] = await Promise.all([
           findKiloUserPepper(connectionString, userId),
@@ -371,7 +371,7 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
       } catch {
         return false;
       }
-    });
+    }, STREAM_REVALIDATION_MS);
     // The stream outlives this admission: recheck the verified token against the revocation feed,
     // which must stay fresh within 60 s, without verifying the bearer again.
     const { kid } = decodeProtectedHeader(token);
@@ -402,14 +402,14 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
   }
 }
 
-function throttledLiveAccess(check: () => Promise<boolean>): () => Promise<boolean> {
+function throttledCheck(check: () => Promise<boolean>, intervalMs: number): () => Promise<boolean> {
   let inFlight: Promise<boolean> | undefined;
   let lastStartedAt = Date.now();
   let failed = false;
   return () => {
     if (failed) return Promise.resolve(false);
     if (inFlight !== undefined) return inFlight;
-    if (Date.now() - lastStartedAt < STREAM_REVALIDATION_MS) return Promise.resolve(true);
+    if (Date.now() - lastStartedAt < intervalMs) return Promise.resolve(true);
     lastStartedAt = Date.now();
     inFlight = check()
       .catch(() => false)
@@ -436,9 +436,7 @@ export function bindStream(
   let stopped = false;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let recheck: ReturnType<typeof setTimeout> | undefined;
-  let recheckInFlight: Promise<boolean> | undefined;
-  let lastRecheckAt = Date.now();
-  let recheckFailed = false;
+  const throttledActive = throttledCheck(active, recheckIntervalMs);
   function stop() {
     if (stopped) return false;
     stopped = true;
@@ -446,22 +444,6 @@ export function bindStream(
     clearTimeout(recheck);
     void reader.cancel().catch(() => undefined);
     return true;
-  }
-  function throttledActive(): Promise<boolean> {
-    if (recheckFailed) return Promise.resolve(false);
-    if (recheckInFlight !== undefined) return recheckInFlight;
-    if (Date.now() - lastRecheckAt < recheckIntervalMs) return Promise.resolve(true);
-    lastRecheckAt = Date.now();
-    recheckInFlight = active()
-      .catch(() => false)
-      .then(ok => {
-        if (!ok) recheckFailed = true;
-        return ok;
-      })
-      .finally(() => {
-        recheckInFlight = undefined;
-      });
-    return recheckInFlight;
   }
   return new Response(
     new ReadableStream<Uint8Array>(

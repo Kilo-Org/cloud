@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { publishEnkryptModelStats } from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
+import { publishedActiveModelStats } from '@/lib/model-stats/public-model-stats';
 import {
   getModelStatsSnapshot,
   MODEL_STATS_CACHE_TTL_MS,
@@ -31,9 +31,7 @@ function parseTimestamp(value: unknown): number {
 
 function buildResponse(snapshot: ModelStatsSnapshot, now: number): CachedResponse {
   const activeEntries = snapshot.entries.filter(({ stat }) => stat.isActive === true);
-  const published = activeEntries.map(({ stat, verification }) =>
-    publishEnkryptModelStats(stat, snapshot, verification)
-  );
+  const published = publishedActiveModelStats(snapshot);
   const body = encoder.encode(JSON.stringify(published));
 
   let validUntil = now + MODEL_STATS_CACHE_TTL_MS;

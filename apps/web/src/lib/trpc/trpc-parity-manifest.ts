@@ -215,9 +215,9 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Bearer-secret uptime probe for code reviews.',
   },
   '/api/defaults': {
-    status: 'pending',
-    resourceGroup: 'models-stats-and-defaults',
-    note: 'Expose global default model IDs via models tRPC router sharing auto-model constants.',
+    status: 'covered',
+    procedures: ['models.defaults'],
+    note: 'Shared public model defaults projection backs both REST and tRPC.',
   },
   '/api/device-auth/codes': {
     status: 'excluded',
@@ -628,14 +628,14 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Simple liveness probe returning { live: true }.',
   },
   '/api/models/stats': {
-    status: 'pending',
-    resourceGroup: 'models-stats-and-defaults',
-    note: 'Expose model statistics list via models tRPC router sharing model-stats-cache.',
+    status: 'covered',
+    procedures: ['models.stats'],
+    note: 'Shared public model stats projection backs both REST and tRPC.',
   },
   '/api/models/stats/[slug]': {
-    status: 'pending',
-    resourceGroup: 'models-stats-and-defaults',
-    note: 'Expose per-model statistics read via models tRPC router sharing model-stats-cache.',
+    status: 'covered',
+    procedures: ['models.statsBySlug'],
+    note: 'Shared public model stats projection backs both REST and tRPC.',
   },
   '/api/models/up': {
     status: 'excluded',

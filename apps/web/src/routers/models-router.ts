@@ -1,5 +1,6 @@
 import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
@@ -22,6 +23,12 @@ import {
   resolveOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ModelProviderDetailsOutput, modelProviderDetails } from '@/routers/model-provider-details';
+import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import {
+  getPublicDefaultModels,
+  publishedActiveModelStats,
+  publishedModelStatsBySlug,
+} from '@/lib/model-stats/public-model-stats';
 
 async function loadSelectorList(
   input: {
@@ -56,6 +63,29 @@ async function loadSelectorList(
 
 export const modelsRouter = createTRPCRouter({
   preferred: baseProcedure.query(() => getPreferredModels()),
+
+  defaults: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .query(() => getPublicDefaultModels()),
+
+  stats: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .query(async () => publishedActiveModelStats(await getModelStatsSnapshot())),
+
+  statsBySlug: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .input(z.object({ slug: z.string() }))
+    .query(async ({ input }) => {
+      const snapshot = await getModelStatsSnapshot();
+      const stat = publishedModelStatsBySlug(snapshot, input.slug);
+      if (!stat) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: `Model with slug "${input.slug}" not found`,
+        });
+      }
+      return stat;
+    }),
 
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })

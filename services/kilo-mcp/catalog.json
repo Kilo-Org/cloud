@@ -25749,6 +25749,17 @@
     ],
     "searchBlob": "modelPreferences.setLastSelected Save the model and variant a user selected most recently, so the app can preselect it next time. modelpreferences setlastselected model variant model variant"
   },
+  "models.defaults": {
+    "path": "models.defaults",
+    "kind": "query",
+    "summary": "Return the default paid model ID and default free model ID used for new chats. Use to determine which model IDs clients select by default.",
+    "inputSchema": {},
+    "tags": [
+      "models",
+      "defaults"
+    ],
+    "searchBlob": "models.defaults Return the default paid model ID and default free model ID used for new chats. Use to determine which model IDs clients select by default. models defaults"
+  },
   "models.list": {
     "path": "models.list",
     "kind": "query",
@@ -25846,6 +25857,40 @@
       "cloudagentselectedmodel"
     ],
     "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience cloudagentselectedmodel organizationId audience cloudAgentSelectedModel"
+  },
+  "models.stats": {
+    "path": "models.stats",
+    "kind": "query",
+    "summary": "List all active models with their coding index, published benchmarks, and freshness details. Use to compare model performance across the catalog.",
+    "inputSchema": {},
+    "tags": [
+      "models",
+      "stats"
+    ],
+    "searchBlob": "models.stats List all active models with their coding index, published benchmarks, and freshness details. Use to compare model performance across the catalog. models stats"
+  },
+  "models.statsBySlug": {
+    "path": "models.statsBySlug",
+    "kind": "query",
+    "summary": "Return benchmark and statistics details for one model by its exact slug, including its coding index and freshness. Use to inspect a specific model's performance.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "slug"
+      ]
+    },
+    "tags": [
+      "models",
+      "statsbyslug",
+      "slug"
+    ],
+    "searchBlob": "models.statsBySlug Return benchmark and statistics details for one model by its exact slug, including its coding index and freshness. Use to inspect a specific model's performance. models statsbyslug slug slug"
   },
   "moderation.acceptTerms": {
     "path": "moderation.acceptTerms",

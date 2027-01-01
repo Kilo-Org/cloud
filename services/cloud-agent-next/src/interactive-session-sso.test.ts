@@ -27,6 +27,8 @@ const {
 const ORG_A = '00000000-0000-4000-8000-000000000001';
 const ORG_B = '00000000-0000-4000-8000-000000000002';
 const ORG_C = '00000000-0000-4000-8000-000000000003';
+const PARENT_A = '00000000-0000-4000-8000-000000000004';
+const PARENT_B = '00000000-0000-4000-8000-000000000005';
 
 function createEnv(): Pick<Env, 'HYPERDRIVE'> {
   return {
@@ -288,12 +290,19 @@ describe('interactive session SSO request scope', () => {
 
   it('falls back to one batched live authority read for edge-normalized domains', async () => {
     const env = createEnv();
+    const edgeDomain = 'münchen.de';
+    const normalizedDomain = 'xn--mnchen-3ya.de';
     const fake = fakeDb([
       [
         organizationRow({ id: ORG_A }),
-        organizationRow({ id: ORG_B, domains: ['Example.Test'], domainAuthorities: [] }),
+        organizationRow({ id: ORG_B, domains: [edgeDomain], domainAuthorities: [] }),
       ],
-      [ssoAuthority(ORG_B, 'example.test')],
+      [
+        {
+          ...ssoAuthority(ORG_B, edgeDomain),
+          matchedDomain: normalizedDomain,
+        },
+      ],
     ]);
     mocks.getWorkerDb.mockReturnValue(fake.db);
     const items = [
@@ -309,6 +318,97 @@ describe('interactive session SSO request scope', () => {
     expect(filtered.map(item => item.id)).toEqual(['open', 'edge']);
     expect(mocks.getWorkerDb).toHaveBeenCalledTimes(1);
     expect(fake.select).toHaveBeenCalledTimes(2);
+  });
+
+  it('enforces the WorkOS binding of batched organization policies', async () => {
+    const env = createEnv();
+    const fake = fakeDb([
+      [
+        organizationRow({
+          id: ORG_A,
+          domains: ['acme.test'],
+          workosOrganizationId: 'org_workos_a',
+          domainAuthorities: [
+            { ...ssoAuthority(ORG_A, 'acme.test'), workosOrganizationId: 'org_workos_a' },
+          ],
+        }),
+        organizationRow({
+          id: ORG_B,
+          domains: ['beta.test'],
+          workosOrganizationId: 'org_workos_b',
+          domainAuthorities: [
+            { ...ssoAuthority(ORG_B, 'beta.test'), workosOrganizationId: 'org_workos_b' },
+          ],
+        }),
+      ],
+    ]);
+    mocks.getWorkerDb.mockReturnValue(fake.db);
+    const items = [
+      { id: 'matching', organizationId: ORG_A },
+      { id: 'mismatching', organizationId: ORG_B },
+    ];
+
+    const filtered = await withInteractiveSessionSso(
+      { amr: ['sso'], ssoOrganizationId: 'org_workos_a' },
+      () => filterInteractiveSessionSso(env, items, item => item.organizationId)
+    );
+
+    expect(filtered.map(item => item.id)).toEqual(['matching']);
+    expect(mocks.admitsOrganizationCredentialMock).not.toHaveBeenCalled();
+    expect(fake.select).toHaveBeenCalledTimes(1);
+  });
+
+  it('evaluates batched policies inherited from a direct parent', async () => {
+    const env = createEnv();
+    const parentAuthority = (
+      organizationId: string,
+      domain: string,
+      workosOrganizationId: string
+    ) => ({
+      id: organizationId,
+      domain,
+      matchedDomain: domain,
+      parentOrganizationId: null,
+      workosOrganizationId,
+    });
+    const fake = fakeDb([
+      [
+        organizationRow({
+          id: ORG_A,
+          parentOrganizationId: PARENT_A,
+          parentId: PARENT_A,
+          parentDomains: ['parent-a.test'],
+          parentWorkosOrganizationId: 'org_workos_parent_a',
+          domainAuthorities: [parentAuthority(PARENT_A, 'parent-a.test', 'org_workos_parent_a')],
+        }),
+        organizationRow({
+          id: ORG_B,
+          parentOrganizationId: PARENT_B,
+          parentId: PARENT_B,
+          parentDomains: ['parent-b.test'],
+          parentWorkosOrganizationId: 'org_workos_parent_b',
+          domainAuthorities: [parentAuthority(PARENT_B, 'parent-b.test', 'org_workos_parent_b')],
+        }),
+      ],
+    ]);
+    mocks.getWorkerDb.mockReturnValue(fake.db);
+    const items = [
+      { id: 'inherited-matching', organizationId: ORG_A },
+      { id: 'inherited-mismatching', organizationId: ORG_B },
+    ];
+
+    const filtered = await withInteractiveSessionSso(
+      {
+        amr: ['sso'],
+        tokenOrganizationId: PARENT_A,
+        ssoOrganizationId: 'org_workos_parent_a',
+      },
+      () => filterInteractiveSessionSso(env, items, item => item.organizationId)
+    );
+
+    expect(filtered.map(item => item.id)).toEqual(['inherited-matching']);
+    expect(mocks.admitsOrganizationCredentialMock).not.toHaveBeenCalled();
+    expect(fake.select).toHaveBeenCalledTimes(1);
   });
 
   it('refuses missing and soft-deleted organizations in a batch as FORBIDDEN', async () => {
@@ -360,6 +460,43 @@ describe('interactive session SSO request scope', () => {
     });
 
     expect(mocks.getWorkerDb).toHaveBeenCalledTimes(2);
+  });
+
+  it('deregisters a settled batched check while another check is still pending', async () => {
+    const env = createEnv();
+    const refusedRow = organizationRow({
+      id: ORG_B,
+      domains: ['refused.test'],
+      domainAuthorities: [ssoAuthority(ORG_B, 'refused.test')],
+    });
+    const fake = fakeDb([[refusedRow, organizationRow({ id: ORG_C })]]);
+    mocks.getWorkerDb.mockReturnValue(fake.db);
+
+    await withInteractiveSessionSso({ amr: undefined }, async () => {
+      let resolveA: (admitted: boolean) => void = () => {};
+      mocks.admitsOrganizationCredentialMock.mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveA = resolve;
+          })
+      );
+      const aCheck = requireInteractiveSessionSso(env, ORG_A);
+      const items = [
+        { id: 'a', organizationId: ORG_A },
+        { id: 'b', organizationId: ORG_B },
+        { id: 'c', organizationId: ORG_C },
+      ];
+      const filtered = filterInteractiveSessionSso(env, items, item => item.organizationId);
+
+      await new Promise(resolve => setTimeout(resolve, 0));
+      mocks.admitsOrganizationCredentialMock.mockResolvedValue(true);
+      await expect(requireInteractiveSessionSso(env, ORG_B)).resolves.toBeUndefined();
+      expect(mocks.admitsOrganizationCredentialMock).toHaveBeenCalledTimes(2);
+
+      resolveA(true);
+      await expect(aCheck).resolves.toBeUndefined();
+      await expect(filtered).resolves.toEqual([items[0], items[2]]);
+    });
   });
 
   it('does not cache a batched refusal and cleans up its in-flight entry', async () => {

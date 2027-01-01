@@ -2002,6 +2002,7 @@ describe('useStoredAgentConversations persistence', () => {
     expect(
       hook?.[0].conversations.find(conversation => conversation.id === 'b')?.events
     ).toStrictEqual([{ id: 'b-1', role: 'user', text: 'Legacy prompt', type: 'message' }]);
+    expect(mockGetItems.mock.calls).toStrictEqual([[[itemKey('a'), itemKey('b')]]]);
     view.unmount();
   });
 

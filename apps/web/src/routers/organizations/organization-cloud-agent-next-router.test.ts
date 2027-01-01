@@ -5296,3 +5296,30 @@ describe('organizationCloudAgentNextRouter hosted workspace procedures', () => {
     );
   });
 });
+
+describe('organizationCloudAgentNextRouter board and activity input validation', () => {
+  const user = { id: 'oauth/org-board-validation-owner', is_admin: false } as User;
+
+  it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
+    '%s rejects a malformed workspace session id before ownership or Worker lookup',
+    async procedure => {
+      mockEnsureOrganizationAccess.mockReset().mockResolvedValue('member');
+      mockVerifyOrgOwnsSessionV2ByCloudAgentId.mockReset();
+      mockGetBackgroundActivity.mockReset();
+      mockGetAgentBoard.mockReset();
+      mockCreateCloudAgentNextClient.mockReset();
+
+      await expect(
+        createCaller({ user })[procedure]({
+          organizationId: ORGANIZATION_ID,
+          cloudAgentSessionId: 'workspace_not-a-uuid',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(mockVerifyOrgOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+      expect(mockGetBackgroundActivity).not.toHaveBeenCalled();
+      expect(mockGetAgentBoard).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+});

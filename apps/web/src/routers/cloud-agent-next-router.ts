@@ -183,6 +183,7 @@ import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-
 import {
   agentBoardSchema,
   backgroundActivityInventorySchema,
+  cloudAgentSessionIdInputSchema,
 } from '@kilocode/session-ingest-contracts';
 import { buildCloudAgentNextEligibility } from './cloud-agent-next-eligibility';
 import {
@@ -1747,7 +1748,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getBackgroundActivity: personalProcedure
-    .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
+    .input(z.object({ cloudAgentSessionId: cloudAgentSessionIdInputSchema }).strict())
     .output(backgroundActivityInventorySchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();
@@ -1781,7 +1782,7 @@ export const cloudAgentNextRouter = createTRPCRouter({
     }),
 
   getAgentBoard: personalProcedure
-    .input(z.object({ cloudAgentSessionId: z.string().regex(/^workspace_[\w-]+$/) }).strict())
+    .input(z.object({ cloudAgentSessionId: cloudAgentSessionIdInputSchema }).strict())
     .output(agentBoardSchema.nullable())
     .query(async ({ ctx, input, signal }) => {
       const ingressAt = Date.now();

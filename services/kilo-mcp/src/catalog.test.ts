@@ -221,3 +221,51 @@ describe('autoRoutingAnalytics.getSavings catalog', () => {
     }
   });
 });
+
+describe('cloud agent session id catalog schemas', () => {
+  it.each([
+    'cliSessions.create',
+    'cliSessions.createV2',
+    'cliSessions.getByCloudAgentSessionId',
+    'cliSessions.linkCloudAgent',
+    'cliSessionsV2.getByCloudAgentSessionId',
+  ])('limits %s cloud_agent_session_id to the stored 256-character contract', path => {
+    const schema = catalog[path].inputSchema;
+    const properties = schema.properties as Record<string, unknown>;
+    expect(properties.cloud_agent_session_id).toEqual({
+      type: 'string',
+      minLength: 1,
+      maxLength: 256,
+    });
+
+    const validator = new Validator(schema as Schema, '2020-12');
+    const base =
+      path === 'cliSessions.linkCloudAgent'
+        ? { kilo_session_id: organizationId }
+        : path === 'cliSessions.create' || path === 'cliSessions.createV2'
+          ? { created_on_platform: 'vscode' }
+          : {};
+    expect(validator.validate({ ...base, cloud_agent_session_id: 'a'.repeat(256) }).valid).toBe(
+      true
+    );
+    expect(validator.validate({ ...base, cloud_agent_session_id: 'a'.repeat(257) }).valid).toBe(
+      false
+    );
+    expect(validator.validate({ ...base, cloud_agent_session_id: '' }).valid).toBe(false);
+  });
+
+  it.each([
+    'cloudAgentNext.getBackgroundActivity',
+    'cloudAgentNext.getAgentBoard',
+    'organizations.cloudAgentNext.getBackgroundActivity',
+    'organizations.cloudAgentNext.getAgentBoard',
+  ])('publishes the canonical workspace UUID pattern on %s', path => {
+    const validator = new Validator(catalog[path].inputSchema as Schema, '2020-12');
+    const base = path.startsWith('organizations.') ? { organizationId } : {};
+
+    expect(validator.validate({ ...base, cloudAgentSessionId }).valid).toBe(true);
+    expect(validator.validate({ ...base, cloudAgentSessionId: 'workspace_not-a-uuid' }).valid).toBe(
+      false
+    );
+  });
+});

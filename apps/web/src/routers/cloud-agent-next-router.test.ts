@@ -4268,3 +4268,26 @@ describe('cloudAgentNextRouter hosted workspace procedures', () => {
     expect(mod.cloudAgentNextRouter._def.procedures).toHaveProperty('getHostedTurnResult');
   });
 });
+
+describe('cloudAgentNextRouter board and activity input validation', () => {
+  const user = { id: 'oauth/board-validation-owner', is_admin: false } as User;
+
+  it.each(['getBackgroundActivity', 'getAgentBoard'] as const)(
+    '%s rejects a malformed workspace session id before ownership or Worker lookup',
+    async procedure => {
+      mockVerifyUserOwnsSessionV2ByCloudAgentId.mockReset();
+      mockGetBackgroundActivity.mockReset();
+      mockGetAgentBoard.mockReset();
+      mockCreateCloudAgentNextClient.mockReset();
+
+      await expect(
+        createCaller({ user })[procedure]({ cloudAgentSessionId: 'workspace_not-a-uuid' })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+      expect(mockGetBackgroundActivity).not.toHaveBeenCalled();
+      expect(mockGetAgentBoard).not.toHaveBeenCalled();
+      expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+    }
+  );
+});

@@ -7,6 +7,7 @@ import { TRPCError } from '@trpc/server';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import {
   DEFAULT_SESSION_SORT,
+  storedCloudAgentSessionIdSchema,
   timestampSessionSortBySchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -117,8 +118,6 @@ const organizationIdField = z.uuid().nullable().optional();
 
 const sessionIdField = z.uuid();
 
-const cloudAgentSessionIdField = z.string().min(1).max(255);
-
 type ParsedListCursor =
   | { kind: 'timestamp'; timestamp: string }
   | { kind: 'composite'; timestamp: string; sessionId: string };
@@ -171,7 +170,7 @@ const CreateSessionInputSchema = z.object({
   last_model: lastModelField,
   organization_id: organizationIdField,
   parent_session_id: z.uuid().nullable().optional(),
-  cloud_agent_session_id: cloudAgentSessionIdField.optional(),
+  cloud_agent_session_id: storedCloudAgentSessionIdSchema.optional(),
 });
 
 const GetSessionInputSchema = z.object({
@@ -849,7 +848,7 @@ export const cliSessionsRouter = createTRPCRouter({
     .input(
       z.object({
         kilo_session_id: sessionIdField,
-        cloud_agent_session_id: cloudAgentSessionIdField,
+        cloud_agent_session_id: storedCloudAgentSessionIdSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -902,7 +901,7 @@ export const cliSessionsRouter = createTRPCRouter({
   getByCloudAgentSessionId: baseProcedure
     .input(
       z.object({
-        cloud_agent_session_id: cloudAgentSessionIdField,
+        cloud_agent_session_id: storedCloudAgentSessionIdSchema,
       })
     )
     .query(async ({ input, ctx }) => {

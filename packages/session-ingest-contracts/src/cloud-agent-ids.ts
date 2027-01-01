@@ -55,6 +55,16 @@ export const CLOUD_AGENT_SESSION_ID_PATTERN = `${WORKSPACE_SESSION_ID_PREFIX_PAT
 export const cloudAgentSessionIdSchema = workspaceAnchorSessionIdSchema;
 export type CloudAgentSessionId = z.infer<typeof cloudAgentSessionIdSchema>;
 
+/**
+ * Input-facing alias of `cloudAgentSessionIdSchema` that keeps the TypeScript
+ * input type as plain `string` for existing RPC callers while preserving the
+ * canonical `workspace_<uuid>` validation and JSON Schema pattern at runtime.
+ */
+export const cloudAgentSessionIdInputSchema = cloudAgentSessionIdSchema as unknown as z.ZodType<
+  CloudAgentSessionId,
+  string
+>;
+
 export type CloudAgentWorktreeId = z.infer<typeof cloudAgentWorktreeIdSchema>;
 
 /**

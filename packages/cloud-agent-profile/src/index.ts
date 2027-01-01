@@ -317,6 +317,7 @@ export {
   removeRepoBinding,
   getBindingForRepo,
   listBindings,
+  type RepoBinding,
 } from './repo-binding-service';
 
 // Combined repository settings (profile binding + allocation override)

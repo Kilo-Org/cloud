@@ -2158,6 +2158,9 @@ describe('paired CLI state', () => {
       expect(
         status.flatMap(endpoint => (endpoint.transport === 'loopback' ? [endpoint.hubId] : []))
       ).toStrictEqual([NEXT_HUB_ID]);
+      expect(status.find(endpoint => endpoint.transport === 'loopback')).toMatchObject({
+        lastConnectedAt: LOCAL_AGENT_ENDPOINT_STALE_MS + 5000,
+      });
     });
     expect(live.closed).toBe(0);
     host.stop();

@@ -73,7 +73,7 @@ const writeEndpoints = async (
 
 export const loadLocalAgentEndpoints = (
   storage: LocalAgentStorageArea
-): Promise<LocalAgentReadEndpoint[]> => readEndpoints(storage);
+): Promise<LocalAgentReadEndpoint[]> => endpointWrites.enqueue(() => readEndpoints(storage));
 
 /**
  * Stores (or replaces by hubId) one endpoint that just paired; unusable

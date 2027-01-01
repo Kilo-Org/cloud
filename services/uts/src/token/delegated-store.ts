@@ -33,7 +33,7 @@ import {
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
-import { subjectRevocationFenceSql } from '../subjects/predicates';
+import { preparedHoldAccountMaskSql, subjectRevocationFenceSql } from '../subjects/predicates';
 import {
   authorityAnswerVersion,
   authorityForBoundRow,
@@ -51,8 +51,14 @@ const account = accounts;
 const grantRow = alias(refreshGrants, 'grant_row');
 const familyRow = alias(thirdPartyGrantFamilies, 'family');
 
+function accountLiveSql(authorityFenceChecked: boolean) {
+  return authorityFenceChecked
+    ? sql<boolean>`${account.status} = 'active'`
+    : sql<boolean>`(${account.status} = 'active' OR ${preparedHoldAccountMaskSql(account.status, account.id)})`;
+}
+
 function authorityHeldSql(input: DelegatedExchangeInput) {
-  if (input.orgId === null) return sql<boolean>`false`;
+  if (input.orgId === null) return preparedHoldAccountMaskSql(account.status, account.id);
   return preparedHoldSql(input.accountId);
 }
 
@@ -96,7 +102,7 @@ async function firstParty(
     .select({
       live: sql<boolean>`${grantRow.status} = 'active' AND ${grantRow.expiresAt} > now()
       AND ${grantRow.idleExpiresAt} > now() AND ${deviceSessions.status} = 'active'
-      AND ${account.status} = 'active'`,
+      AND ${accountLiveSql(authorityFenceChecked)}`,
       held: sql<boolean>`${grantRow.allowedScopes} @> ARRAY[${input.subjectScope}]::text[]`,
       consented: sql<boolean>`true`,
       scopes: grantRow.allowedScopes,
@@ -136,7 +142,7 @@ async function thirdParty(
   const [state] = await tx
     .select({
       live: sql<boolean>`${familyRow.status} = 'active' AND ${familyRow.expiresAt} > now()
-      AND ${client.status} = 'active' AND ${account.status} = 'active'
+      AND ${client.status} = 'active' AND ${accountLiveSql(authorityFenceChecked)}
       AND ${familyRow.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
       held: sql<boolean>`${familyRow.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
       consented: sql<boolean>`${consent.status} = 'active' AND ${consent.scopes} @> ARRAY[${input.subjectScope}]::text[]`,
@@ -246,37 +252,43 @@ export async function exchangeDelegated(
       : await (clientKind === 'third_party'
           ? thirdParty(tx, input, authority, authorityFenceChecked)
           : firstParty(tx, input, authority, authorityFenceChecked));
-    if (input.orgId !== null && grantState?.live) {
-      // Every organization-bound exchange re-checks the organization's live authority: a membership
-      // refuses the exchange for every client, not only the extension. A pre-read that found no
-      // organization proves nothing here, and a prepared subject hold fences the mint.
-      authorityForBoundRow(input.orgId, authority);
-      if (grantState.authorityHeld || grantState.versionFenced) orgAuthorityUnavailable();
-      const current =
-        'amr' in grantState
-          ? await familyOrgAuthorityIsCurrent(
-              tx,
-              {
-                accountId,
-                orgId: input.orgId,
-                amr: grantState.amr ?? [],
-                browserSessionId: grantState.browserSessionId ?? null,
-                connection: grantState.connection,
-                organization: grantState.organization,
-              },
-              authority,
-              lockedMcpGrant
-                ? {
-                    versionFenceChecked: true,
-                    lockedBrowserProof: lockedMcpGrant.browserProof,
-                  }
-                : { versionFenceChecked: true }
-            )
-          : selectedOrgCurrent(authority, input, grantState, personal) &&
-            (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes) ||
-              cliOrgAuthorityIsCurrent(authority, grantState));
-      if (!current || !roleAllowsScopes([scope], orgAuthorityRole(authority)))
-        refusal = 'invalid_grant';
+    if (grantState?.live) {
+      if (input.orgId === null) {
+        // A personal exchange still treats a prepared hold masking an active account as
+        // temporary so a concurrent credential removal is retried rather than made terminal.
+        if (grantState.authorityHeld) orgAuthorityUnavailable();
+      } else {
+        // Every organization-bound exchange re-checks the organization's live authority: a membership
+        // refuses the exchange for every client, not only the extension. A pre-read that found no
+        // organization proves nothing here, and a prepared subject hold fences the mint.
+        authorityForBoundRow(input.orgId, authority);
+        if (grantState.authorityHeld || grantState.versionFenced) orgAuthorityUnavailable();
+        const current =
+          'amr' in grantState
+            ? await familyOrgAuthorityIsCurrent(
+                tx,
+                {
+                  accountId,
+                  orgId: input.orgId,
+                  amr: grantState.amr ?? [],
+                  browserSessionId: grantState.browserSessionId ?? null,
+                  connection: grantState.connection,
+                  organization: grantState.organization,
+                },
+                authority,
+                lockedMcpGrant
+                  ? {
+                      versionFenceChecked: true,
+                      lockedBrowserProof: lockedMcpGrant.browserProof,
+                    }
+                  : { versionFenceChecked: true }
+              )
+            : selectedOrgCurrent(authority, input, grantState, personal) &&
+              (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes) ||
+                cliOrgAuthorityIsCurrent(authority, grantState));
+        if (!current || !roleAllowsScopes([scope], orgAuthorityRole(authority)))
+          refusal = 'invalid_grant';
+      }
     }
     if (refusal === undefined) {
       if (!grantState?.live) {

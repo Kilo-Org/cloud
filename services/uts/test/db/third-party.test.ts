@@ -2553,6 +2553,229 @@ describe('the broker exchange statement', () => {
     authorityFixture.replaceConnection(orgId, `conn_${randomUUID()}`);
     await expect(grants.exchangeDelegated(input)).resolves.toEqual({ outcome: 'invalid_grant' });
   });
+
+  it('treats a prepared hold masking an active account as retryable across personal and organization-bound exchanges', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const workosConnectionId = `conn_${randomUUID()}`;
+    const workosOrganizationId = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.domain(orgId, `${orgId}.example`);
+    const seeded = authorityFixture.connection(orgId, {
+      workosConnectionId,
+      workosOrganizationId,
+    });
+
+    const personalGrantId = await cliGrant(accountId);
+    const personalFirstParty = exchangeInput({
+      accountId,
+      clientId: 'kilo-cli',
+      clientKind: 'first_party',
+      grantId: personalGrantId,
+      subjectIssuedAt: new Date(Date.now() - 60_000),
+      subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
+    });
+
+    const deviceSessionId = await insertDeviceSession(owner, accountId, 'mobile');
+    const orgGrantId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, org_id, idle_expires_at, expires_at,
+         selected_sso_connection, selected_sso_organization, selected_sso_activation
+       ) VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5,
+         ARRAY['kilo-api:cloud-agent.sessions.write']::text[], $6,
+         now() + interval '30 days', now() + interval '90 days', $7, $8, $9)`,
+      [
+        orgGrantId,
+        accountId,
+        deviceSessionId,
+        randomBytes(32),
+        randomBytes(32),
+        orgId,
+        workosConnectionId,
+        workosOrganizationId,
+        seeded.selectedSsoActivation,
+      ]
+    );
+    const orgFirstParty = exchangeInput({
+      accountId,
+      clientId: 'kilo-mobile',
+      clientKind: 'first_party',
+      grantId: orgGrantId,
+      orgId,
+      subjectScope: 'kilo-api:cloud-agent.sessions.write',
+      scope: KILO_GATEWAY_INFERENCE_SCOPE,
+      actor: UTS_RUNTIME_DELEGATION_ACTOR,
+      subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
+    });
+
+    const personalClientId = await client();
+    const personalSession = await browserSession(accountId);
+    const personalConsent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash: personalSession,
+      clientId: personalClientId,
+      orgId: null,
+      scopes: [SCOPE],
+    });
+    if (personalConsent.outcome !== 'granted') throw new Error('expected a consent');
+    const personalFamilyId = await consentFamily(
+      accountId,
+      personalClientId,
+      personalConsent.consentId
+    );
+    const personalThirdParty = exchangeInput({
+      accountId,
+      clientId: personalClientId,
+      grantId: personalFamilyId,
+      subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
+    });
+
+    const orgClientId = await client();
+    const orgBrowserSessionId = randomUUID();
+    const orgSessionTokenHash = sha256(token());
+    const authTime = new Date();
+    await owner.query(
+      `INSERT INTO uts.browser_sessions
+       (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
+         sso_connection_id, sso_organization_id, selected_sso_activation)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days',
+         $5, $6, $7)`,
+      [
+        orgBrowserSessionId,
+        accountId,
+        orgSessionTokenHash,
+        authTime,
+        workosConnectionId,
+        workosOrganizationId,
+        seeded.selectedSsoActivation,
+      ]
+    );
+    const orgConsent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash: orgSessionTokenHash,
+      clientId: orgClientId,
+      orgId,
+      scopes: [SCOPE],
+    });
+    if (orgConsent.outcome !== 'granted') throw new Error('expected a required-SSO consent');
+    const orgCodeHash = sha256(token());
+    const orgCodeChallenge = sha256(token()).toString('base64url');
+    const redirectUri = 'https://client.example.com/callback';
+    await expect(
+      grants.issueCode({
+        environment,
+        codeHash: orgCodeHash,
+        client: { kind: 'third_party', clientId: orgClientId, consentId: orgConsent.consentId },
+        accountId,
+        browserSessionId: orgBrowserSessionId,
+        redirectUri,
+        audiences: ['kilo-mcp'],
+        scopes: [SCOPE],
+        orgId,
+        codeChallenge: orgCodeChallenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).resolves.toEqual({ outcome: 'issued', orgRole: 'member' });
+    const orgFamilyId = randomUUID();
+    await expect(
+      grants.exchangeCode({
+        environment,
+        codeHash: orgCodeHash,
+        clientId: orgClientId,
+        redirectUri,
+        codeChallenge: orgCodeChallenge,
+        binding: { kind: 'third_party' },
+        grantId: orgFamilyId,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toMatchObject({ outcome: 'issued', orgId });
+    const orgThirdParty = exchangeInput({
+      accountId,
+      clientId: orgClientId,
+      grantId: orgFamilyId,
+      orgId,
+      subjectKid: `uts-token-04-${randomBytes(32).toString('base64url')}`,
+    });
+
+    const exchanges = [personalFirstParty, orgFirstParty, personalThirdParty, orgThirdParty];
+    const deniedAudits = async () =>
+      (await auditRows(accountId)).filter(row => row.type === 'ai.kilo.uts.token.exchange_refused')
+        .length;
+
+    const seedHold = async (savedStatus: 'active' | 'blocked') => {
+      const intentId = randomUUID();
+      await owner.query(
+        `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+        [accountId]
+      );
+      await owner.query(
+        `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+           batch_digest, state, saved_status)
+         VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', $3)`,
+        [intentId, accountId, savedStatus]
+      );
+      return intentId;
+    };
+    const abortHold = async (intentId: string) => {
+      await owner.query(
+        `UPDATE uts.authority_holds
+         SET state = 'aborted', resolved_at = now(), saved_status = NULL, saved_blocked_at = NULL
+         WHERE intent_id = $1`,
+        [intentId]
+      );
+      await owner.query(
+        `UPDATE uts.accounts SET status = 'active', blocked_at = NULL WHERE id = $1`,
+        [accountId]
+      );
+    };
+
+    const heldIntent = await seedHold('active');
+    const deniedBefore = await deniedAudits();
+    for (const input of exchanges) {
+      await expect(grants.exchangeDelegated(input)).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '40001',
+      });
+    }
+    expect(await deniedAudits()).toBe(deniedBefore);
+
+    await abortHold(heldIntent);
+    for (const input of exchanges) {
+      await expect(
+        grants.exchangeDelegated({ ...input, subjectTokenId: randomUUID() })
+      ).resolves.toMatchObject({ outcome: 'issued' });
+    }
+
+    const blockedIntent = await seedHold('blocked');
+    for (const input of exchanges) {
+      await expect(grants.exchangeDelegated(input)).resolves.toEqual({ outcome: 'invalid_grant' });
+    }
+    await abortHold(blockedIntent);
+
+    const liveIntent = await seedHold('active');
+    await owner.query(
+      `UPDATE uts.refresh_grants
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = ANY ($1::uuid[])`,
+      [[personalGrantId, orgGrantId]]
+    );
+    await owner.query(
+      `UPDATE uts.third_party_grant_families
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = ANY ($1::uuid[])`,
+      [[personalFamilyId, orgFamilyId]]
+    );
+    for (const input of exchanges) {
+      await expect(grants.exchangeDelegated(input)).resolves.toEqual({ outcome: 'invalid_grant' });
+    }
+    await abortHold(liveIntent);
+  });
 });
 
 describe('selected organization MCP delegation', () => {

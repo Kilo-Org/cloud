@@ -1216,6 +1216,25 @@ test('non-trimming appends report only the appended entry and duplicate appends 
   const duplicate = projectNativeEvent(first.messages, duplicateEvent);
   expect(duplicate.changed).toBeUndefined();
   expect(duplicate.messages).toBe(first.messages);
+
+  const colliding = projectNativeEvent(
+    [
+      {
+        seq: 9,
+        message: {
+          id: 'msg_9',
+          type: 'assistant',
+          time: { created: 1 },
+          retry: { attempt: 1, at: 2, error: { type: 'a', message: 'b' } },
+        },
+      },
+    ],
+    frame('session.execution.succeeded', {}, 9)
+  );
+  expect(colliding.changed).toBeUndefined();
+  expect(colliding.messages.map(item => item.message.id)).toEqual(['msg_9', 'msg_9']);
+  expect(colliding.messages[0]?.message.retry).toBeUndefined();
+  expect(colliding.messages[1]?.message.type).toBe('idle');
 });
 
 test('a delta for an id the transcript does not hold returns the input array unchanged', () => {

@@ -1275,7 +1275,12 @@ test('recovery replay falls back to full indexing for duplicate message ids', as
     ],
   });
   await flush();
-  expect(firstReads).toBeGreaterThan(0);
+  // Duplicate ids force the recovery replay to rescan the whole transcript instead of
+  // updating its index incrementally: the initial index (2), the fallback asset scan (4),
+  // the rebuilt index (2), the published index (2), and both gap checks (2) all read the
+  // first duplicate. Incremental recovery would read it only once, inside the fallback
+  // scan's changed-entry comparison.
+  expect(firstReads).toBe(12);
   expect(state?.messages).toHaveLength(2);
   expect(state?.messages[1]?.message.content).toEqual([{ type: 'text', text: 'replayed' }]);
   expect(state?.assetURLs?.[key]).toBe('data:image/png;base64,YQ==');

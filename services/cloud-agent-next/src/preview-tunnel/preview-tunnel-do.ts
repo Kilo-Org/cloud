@@ -58,6 +58,7 @@ import {
   readBrowserAttachment,
   readTunnelSeq,
   streamTag,
+  writeBrowserAttachment,
   writeTunnelSeq,
   type BrowserSocketAttachment,
 } from './browser-sockets.js';
@@ -112,12 +113,7 @@ type OpenStreamPipeline<S> = {
   detach(): void;
   abort(): void;
 };
-type BrowserSocketEntry = {
-  stream: number;
-  tunnelSeq: number;
-  expiresAtMs: number | undefined;
-  uts: UtsSocketLivenessState;
-};
+type BrowserSocketEntry = BrowserSocketAttachment & { stream: number };
 
 function tunnelRequestHeaders(headers: Headers): [string, string][] {
   const kept: [string, string][] = [];
@@ -380,11 +376,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     patch: Pick<UtsSocketLivenessState, 'utsRevocationCheckedAt'>
   ): void {
     entry.uts = { ...entry.uts, ...patch };
-    socket.serializeAttachment({
-      tunnelSeq: entry.tunnelSeq,
-      expiresAtMs: entry.expiresAtMs,
-      ...entry.uts,
-    });
+    writeBrowserAttachment(socket, entry);
   }
 
   private async browserMayRelay(socket: WebSocket, forceUtsRecheck = false): Promise<boolean> {
@@ -455,12 +447,7 @@ export class PreviewTunnel extends DurableObject<Env> {
     stream: number,
     attachment: BrowserSocketAttachment
   ): void {
-    this.browserMeta.set(socket, {
-      stream,
-      tunnelSeq: attachment.tunnelSeq,
-      expiresAtMs: attachment.expiresAtMs,
-      uts: attachment.uts,
-    });
+    this.browserMeta.set(socket, { stream, ...attachment });
     this.browsersByStream.set(stream, socket);
   }
 

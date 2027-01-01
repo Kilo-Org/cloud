@@ -1715,6 +1715,26 @@ describe('named policy v2 member snapshot', () => {
     });
   });
 
+  it('fails closed instead of neutral when an applicable link kind differs from its policy row', async () => {
+    const { organizationId } = await createOrganization();
+    await enableFor(organizationId);
+    const [policy] = await seedPolicies(organizationId, {
+      kind: 'client_configuration',
+      name: 'Mismatched link kind',
+      document: { disable_auto_approve: true },
+    });
+    await db.transaction(async tx => {
+      await tx.execute(sql`SET LOCAL session_replication_role = replica`);
+      await tx.insert(organization_default_policy_links).values({
+        ...policyLink(policy),
+        kind: 'agent_permissions',
+      });
+    });
+    await expect(
+      getNamedPolicyV2MemberSnapshot({ organizationId, kiloUserId: member })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+  });
+
   it('returns neutral for inherited members without applicable child assignments', async () => {
     const { organizationId: childId } = await createOrganization();
     const [parent] = await db

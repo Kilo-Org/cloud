@@ -6,7 +6,11 @@ import {
 import { and, eq, count, asc, inArray, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileKiloCommandResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildProfileCollectionCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_PROFILE_KILO_COMMANDS,
   MAX_KILO_COMMAND_NAME_LENGTH,
@@ -98,12 +102,19 @@ async function assertCommandExists(
 
 export async function listKiloCommandsForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileKiloCommandResponse[]> {
   const rows = await db
     .select()
     .from(agent_environment_profile_kilo_commands)
-    .where(eq(agent_environment_profile_kilo_commands.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(
+        agent_environment_profile_kilo_commands.profile_id,
+        profileId,
+        owner
+      )
+    )
     .orderBy(
       asc(agent_environment_profile_kilo_commands.sort_order),
       asc(agent_environment_profile_kilo_commands.name)

@@ -5463,7 +5463,22 @@
     "providerMetadataError": "មិនអាចផ្ទុកព័ត៌មានលម្អិតរបស់អ្នកផ្តល់សេវាបានទេ។",
     "providerMetadataErrorDescription": "ព្យាយាមម្តងទៀត ដើម្បីមើលស្លាកគោលនយោបាយ និងតម្រងទីស្នាក់ការកណ្តាល។",
     "providerBadgeSafetyOnly": "សុវត្ថិភាពតែប៉ុណ្ណោះ",
-    "providerBadgeByokRequired": "ទាមទារ BYOK"
+    "providerBadgeByokRequired": "ទាមទារ BYOK",
+    "providerDetails": "ព័ត៌មានលម្អិតអ្នកផ្តល់សេវា",
+    "providerDetailsA11y": "បើកព័ត៌មានលម្អិតរបស់ {{provider}}",
+    "providerDetailsEmpty": "គ្មានម៉ូដែលសម្រាប់អ្នកផ្តល់សេវានេះទេ",
+    "providerDetailsEmptyDescription": "អ្នកផ្តល់សេវានេះមិនមានម៉ូដែលនៅក្នុងកាតាឡុកច្រកផ្លូវទេ។",
+    "providerEnabled": "បានបើកសម្រាប់អង្គការ",
+    "providerToggleA11y": "អនុញ្ញាត {{provider}} ក្នុងអង្គការនេះ",
+    "providerModelsDescription": "ការបើក ឬបិទម៉ូដែលនៅទីនេះ អនុវត្តចំពោះគ្រប់អ្នកផ្តល់សេវាដែលផ្តល់វា។ បិទសន្លឹកនេះ ហើយជ្រើសរើស រក្សាទុក ដើម្បីអនុវត្ត។",
+    "badgeZdr": "ZDR (គ្មានការរក្សាទុកទិន្នន័យ)",
+    "byokOnly": "BYOK តែប៉ុណ្ណោះ",
+    "byokOnlyDescription": "ត្រូវការសោ API ផ្ទាល់ខ្លួនរបស់អង្គការអ្នកសម្រាប់អ្នកផ្តល់សេវា។ កិច្ចព្រមព្រៀងរបស់អ្នកជាមួយអ្នកផ្តល់សេវាកំណត់ពីរបៀបដែលវាគ្រប់គ្រងទិន្នន័យរបស់អ្នក។",
+    "inferenceRegions": "តំបន់អនុមាន",
+    "selectAll": "ជ្រើសរើសទាំងអស់",
+    "deselectAll": "ឈប់ជ្រើសរើសទាំងអស់",
+    "modelToggleA11y": "អនុញ្ញាត {{model}}",
+    "pendingAutoEnable": "នឹងបើកដោយស្វ័យប្រវត្តិ"
   },
   "settingsSearch": {
     "placeholder": "ស្វែងរកចំណូលចិត្ត",
@@ -5877,5 +5892,20 @@
     "jetbrainsSubtitle": "ដំឡើងកម្មវិធីបន្ថែម Kilo Code សម្រាប់ JetBrains IDEs។",
     "cliSubtitle": "ដំឡើង Kilo CLI។",
     "allOptions": "មើលជម្រើសដំឡើងទាំងអស់"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ។",
+    "entrySubtitle": "សំណើច្រកផ្លូវផ្ទាល់ខ្លួនរបស់អ្នក",
+    "loadErrorTitle": "មិនអាចផ្ទុកកំណត់ហេតុសំណើបានទេ",
+    "permissionDenied": "អ្នកមិនមានសិទ្ធិអានកំណត់ហេតុសំណើរបស់អ្នកទេ។",
+    "detailTitle": "ព័ត៌មានលម្អិតសំណើ",
+    "detail": {
+      "cacheHitTokens": "ថូខឹនអានឃ្លាំងសម្ងាត់",
+      "latency": "ភាពយឺត",
+      "generationTime": "ពេលវេលាបង្កើត",
+      "userAgent": "ភ្នាក់ងារអ្នកប្រើ",
+      "timestamp": "ត្រាពេលវេលា",
+      "requestId": "លេខសម្គាល់សំណើ"
+    }
   }
 }

@@ -110,6 +110,31 @@ describe('resolveUsageDimensions', () => {
     expect(selectCalls).toHaveLength(1);
   });
 
+  it('re-queries only the still-missing key after a partial conflict-safe insert and caches all resolved keys', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [
+        [{ kind: 'usage_model', key: 'a-existing' }],
+        [{ kind: 'usage_model', key: 'c-concurrent' }],
+      ],
+      insertResults: [['b-inserted']],
+    });
+    await resolve(executor, { usage_model: ['c-concurrent', 'b-inserted', 'a-existing'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(selectCalls[0].params).toContainEqual(['a-existing', 'b-inserted', 'c-concurrent']);
+    expect(insertCalls).toHaveLength(1);
+    expect(insertCalls[0].values).toEqual([
+      { usage_model: 'b-inserted' },
+      { usage_model: 'c-concurrent' },
+    ]);
+    expect(selectCalls[1].params).toContainEqual(['c-concurrent']);
+    expect(selectCalls[1].params).not.toContainEqual(['b-inserted']);
+    expect(selectCalls[1].params).not.toContainEqual(['a-existing']);
+
+    await resolve(executor, { usage_model: ['c-concurrent', 'b-inserted', 'a-existing'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(1);
+  });
+
   it('does not insert dimensions for an already-recorded usage id', async () => {
     const { executor, selectCalls, insertCalls } = fakeExecutor({
       selectResults: [[{ kind: 'usage_exists', key: '1' }]],

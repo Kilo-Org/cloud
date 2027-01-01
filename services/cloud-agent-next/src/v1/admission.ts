@@ -337,7 +337,11 @@ export async function resolvePlacement(
     );
   }
   if (provider === 'kilo-managed') {
-    if (!(await managedComputeAdmission(env, principal, allocation)).admitted) {
+    const admission =
+      'managedAdmission' in selection && selection.managedAdmission !== undefined
+        ? selection.managedAdmission
+        : await managedComputeAdmission(env, principal, allocation);
+    if (!admission.admitted) {
       logRefusal('cloud_agent_sandbox_v1_admission_refused', {
         reason: 'managed_compute_not_paid',
         hasOrganization: principal.orgId !== null,
@@ -372,7 +376,7 @@ export async function resolvePlacement(
 }
 
 type DefaultPlacement =
-  | { provider: V1Provider }
+  | { provider: V1Provider; managedAdmission?: ManagedComputeAdmission }
   | { refusal: 'unsupported_size' | 'no_entitled_provider' };
 
 /**
@@ -390,9 +394,12 @@ async function defaultPlacement(
   let unknown = false;
   let entitled = false;
   for (const provider of PUBLIC_SANDBOX_PROVIDERS) {
+    const allocation = resolveAllocation(provider, size);
     let isEntitled: boolean;
+    let managedAdmission: ManagedComputeAdmission | undefined;
     if (provider === 'kilo-managed') {
-      isEntitled = (await managedComputeAdmission(env, principal)).admitted;
+      managedAdmission = await managedComputeAdmission(env, principal, allocation ?? undefined);
+      isEntitled = managedAdmission.admitted;
     } else {
       try {
         isEntitled = (await byocEntitlement(env, principal)) !== null;
@@ -400,13 +407,15 @@ async function defaultPlacement(
         if (!(error instanceof V1Failure)) throw error;
         // Only a provider that could serve the size makes the answer retryable; an unknown
         // lookup of an incompatible provider cannot change the outcome, so it stays definitive.
-        if (resolveAllocation(provider, size) !== null) unknown = true;
+        if (allocation !== null) unknown = true;
         continue;
       }
     }
     if (!isEntitled) continue;
     entitled = true;
-    if (resolveAllocation(provider, size) !== null) return { provider };
+    if (allocation !== null) {
+      return provider === 'kilo-managed' ? { provider, managedAdmission } : { provider };
+    }
   }
   if (unknown) throw byocUnknownFailure();
   return { refusal: entitled ? 'unsupported_size' : 'no_entitled_provider' };

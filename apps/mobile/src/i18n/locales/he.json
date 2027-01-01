@@ -5654,7 +5654,22 @@
     "providerMetadataError": "לא ניתן היה לטעון את פרטי הספק.",
     "providerMetadataErrorDescription": "נסה שוב כדי לראות תגי מדיניות ומסנני מטה.",
     "providerBadgeSafetyOnly": "בטיחות בלבד",
-    "providerBadgeByokRequired": "נדרש BYOK"
+    "providerBadgeByokRequired": "נדרש BYOK",
+    "providerDetails": "פרטי הספק",
+    "providerDetailsA11y": "פתח פרטים של {{provider}}",
+    "providerDetailsEmpty": "אין מודלים עבור הספק הזה",
+    "providerDetailsEmptyDescription": "לספק הזה אין מודלים בקטלוג השערים.",
+    "providerEnabled": "מופעל עבור הארגון",
+    "providerToggleA11y": "אפשר את {{provider}} בארגון הזה",
+    "providerModelsDescription": "הפעלה או השבתה של מודל כאן חלה על כל ספק שמציע אותו. סגור את הגיליון ובחר שמור כדי להחיל.",
+    "badgeZdr": "ZDR (שמירת נתונים אפסית)",
+    "byokOnly": "BYOK בלבד",
+    "byokOnlyDescription": "נדרש מפתח API של הארגון עצמו עבור הספק. ההסכם שלך עם הספק קובע כיצד הוא מטפל בנתונים שלך.",
+    "inferenceRegions": "אזורי הסקה",
+    "selectAll": "בחר הכול",
+    "deselectAll": "בטל בחירת הכול",
+    "modelToggleA11y": "אפשר את {{model}}",
+    "pendingAutoEnable": "יופעל אוטומטית"
   },
   "settingsSearch": {
     "placeholder": "חיפוש העדפות",
@@ -6068,5 +6083,20 @@
     "jetbrainsSubtitle": "התקינו את התוסף Kilo Code עבור סביבות פיתוח JetBrains.",
     "cliSubtitle": "התקינו את Kilo CLI.",
     "allOptions": "הצגת כל אפשרויות ההתקנה"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "לא ניתן היה לטעון את יומני הבקשות.",
+    "entrySubtitle": "בקשות השער האישיות שלך",
+    "loadErrorTitle": "לא ניתן לטעון יומני בקשות",
+    "permissionDenied": "אין לך הרשאה לקרוא את יומני הבקשות שלך.",
+    "detailTitle": "פרטי הבקשה",
+    "detail": {
+      "cacheHitTokens": "אסימוני קריאה מהמטמון",
+      "latency": "השהיה",
+      "generationTime": "זמן יצירה",
+      "userAgent": "סוכן משתמש",
+      "timestamp": "חותמת זמן",
+      "requestId": "מזהה בקשה"
+    }
   }
 }

@@ -471,6 +471,41 @@ describe('concurrent worktree change capture scheduling', () => {
     }
   });
 
+  it('returns bundled states with the trailing refresh snapshot', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture } = controlledFixture();
+    const first = manager.refresh();
+    await waitForFirstCapture();
+    const second = manager.refresh({ includeChangeStates: true });
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(secondResult.snapshot?.revision).toBe(2);
+    expect(secondResult.snapshot?.files[0]?.revision).toBe(2);
+    expect(secondResult.states).toEqual([
+      expect.objectContaining({
+        path: 'same.txt',
+        scope: 'uncommitted',
+        revision: 2,
+      }),
+    ]);
+    expect(firstResult.snapshot?.revision).toBe(2);
+    expect(firstResult).not.toHaveProperty('states');
+  });
+
+  it('omits bundled states when a trailing capture did not request them', async () => {
+    const { manager, waitForFirstCapture, releaseFirstCapture } = controlledFixture();
+    const first = manager.refresh({ includeChangeStates: true });
+    await waitForFirstCapture();
+    const second = manager.refresh();
+    releaseFirstCapture();
+
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    expect(firstResult.status).toBe('refreshed');
+    expect(firstResult.snapshot?.revision).toBe(2);
+    expect(firstResult).not.toHaveProperty('states');
+    expect(secondResult).toEqual(firstResult);
+  });
+
   it('clears stale pending triggers when invalidated', async () => {
     const { manager, waitForFirstCapture, releaseFirstCapture, calls } = controlledFixture();
     const first = manager.refresh();
@@ -549,6 +584,47 @@ describe('worktree change event triggers', () => {
 });
 
 describe('saved workspace change states', () => {
+  it('bundles states matching the refreshed snapshot when requested', async () => {
+    const { manager, update } = fixture();
+    update([file(undefined, 'first.txt')], ['first']);
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('refreshed');
+    expect(result.states).toEqual([
+      {
+        path: 'first.txt',
+        revision: 1,
+        diff: { status: 'available' },
+        content: { status: 'available', source: 'current' },
+      },
+    ]);
+    expect(manager.savedStates()).toEqual({
+      snapshot: result.snapshot,
+      states: result.states,
+    });
+  });
+
+  it('does not read or return states for an ordinary refresh', async () => {
+    const { manager, kvLists } = fixture();
+    const before = kvLists();
+
+    const result = await manager.refresh();
+
+    expect(result).not.toHaveProperty('states');
+    expect(kvLists() - before).toBe(1);
+  });
+
+  it('bundles an empty states array for an empty capture', async () => {
+    const { manager, update } = fixture();
+    update([], []);
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.snapshot?.files).toEqual([]);
+    expect(result.states).toEqual([]);
+  });
+
   it('projects diff and content availability without returning payloads', async () => {
     const { manager } = fixture();
     await manager.refresh();

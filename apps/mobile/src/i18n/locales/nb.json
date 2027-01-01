@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Leverandørdetaljene kunne ikke lastes inn.",
     "providerMetadataErrorDescription": "Prøv på nytt for å se retningslinjemerker og hovedkontorfiltre.",
     "providerBadgeSafetyOnly": "Kun sikkerhet",
-    "providerBadgeByokRequired": "BYOK kreves"
+    "providerBadgeByokRequired": "BYOK kreves",
+    "providerDetails": "Leverandørdetaljer",
+    "providerDetailsA11y": "Åpne detaljer for {{provider}}",
+    "providerDetailsEmpty": "Ingen modeller for denne leverandøren",
+    "providerDetailsEmptyDescription": "Denne leverandøren har ingen modeller i inngangsportalkatalogen.",
+    "providerEnabled": "Slått på for organisasjonen",
+    "providerToggleA11y": "Tillat {{provider}} i denne organisasjonen",
+    "providerModelsDescription": "Å slå på eller av en modell her gjelder for alle leverandører som tilbyr den. Lukk dette panelet og velg Lagre for å bruke endringene.",
+    "badgeZdr": "ZDR (null datalagring)",
+    "byokOnly": "Kun BYOK",
+    "byokOnlyDescription": "Trenger organisasjonens egen API-nøkkel for leverandøren. Avtalen din med leverandøren avgjør hvordan den håndterer dataene dine.",
+    "inferenceRegions": "Inferensregioner",
+    "selectAll": "Velg alle",
+    "deselectAll": "Fjern alle valg",
+    "modelToggleA11y": "Tillat {{model}}",
+    "pendingAutoEnable": "Slås på automatisk"
   },
   "settingsSearch": {
     "placeholder": "Søk etter innstillinger…",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "Installer Kilo Code-tillegget for JetBrains IDE-er.",
     "cliSubtitle": "Installer Kilo CLI.",
     "allOptions": "Se alle installasjonsalternativer"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Forespørselsloggene kunne ikke lastes inn.",
+    "entrySubtitle": "Dine personlige gatewayforespørsler",
+    "loadErrorTitle": "Kunne ikke laste inn forespørselslogger",
+    "permissionDenied": "Du har ikke tillatelse til å lese forespørselsloggene dine.",
+    "detailTitle": "Forespørselsdetaljer",
+    "detail": {
+      "cacheHitTokens": "Cache-lesetokens",
+      "latency": "Latens",
+      "generationTime": "Genereringstid",
+      "userAgent": "Brukeragent",
+      "timestamp": "Tidsstempel",
+      "requestId": "Forespørsels-ID"
+    }
   }
 }

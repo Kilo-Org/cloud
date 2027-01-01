@@ -8,11 +8,11 @@ import {
   type WorktreeChangesSnapshot,
   type WorktreeFileRecord,
   type WorktreeRecovery,
-  type RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeChanges,
   createWorktreeSnapshotCache,
+  projectWorktreeChangesRefreshResult,
   readWorktreeChangeStatesProjection,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
@@ -20,6 +20,8 @@ import {
   WORKTREE_STATES_KEY,
   worktreeChangeStatesFromRecords,
   type WorktreeChangesContext,
+  type WorktreeChangesRefreshRequest,
+  type WorktreeChangesRefreshResult,
   type WorktreeChangeStatesProjection,
   type WorktreeSnapshotCacheOptions,
 } from '../../sandbox-session/worktree-changes.js';
@@ -53,8 +55,8 @@ export function createSharedWorktreeChanges(deps: {
   const captures = new Map<
     string,
     {
-      promise: Promise<RefreshWorktreeChangesOutput>;
-      pending?: SharedWorktreeChangesInput;
+      promise: Promise<WorktreeChangesRefreshResult>;
+      pending?: { input: SharedWorktreeChangesInput; request?: WorktreeChangesRefreshRequest };
     }
   >();
 
@@ -257,26 +259,31 @@ export function createSharedWorktreeChanges(deps: {
         };
       });
     },
-    async refresh(input: SharedWorktreeChangesInput) {
+    async refresh(input: SharedWorktreeChangesInput, request?: WorktreeChangesRefreshRequest) {
       const key = input.context.worktreeId;
       if (!key) throw new Error('Shared worktree changes require a worktree');
       const existing = captures.get(key);
       if (existing) {
-        existing.pending = input;
-        return existing.promise;
+        existing.pending = { input, request };
+        return existing.promise.then(result =>
+          projectWorktreeChangesRefreshResult(result, request)
+        );
       }
       const initial = manager(input);
       const entry: {
-        promise: Promise<RefreshWorktreeChangesOutput>;
-        pending?: SharedWorktreeChangesInput;
+        promise: Promise<WorktreeChangesRefreshResult>;
+        pending?: { input: SharedWorktreeChangesInput; request?: WorktreeChangesRefreshRequest };
       } = {
         promise: Promise.resolve().then(async () => {
           try {
             let next = initial;
+            let nextRequest = request;
             while (true) {
-              const result = await next.refresh();
-              if (!entry.pending) return result;
-              next = manager(entry.pending);
+              const result = await next.refresh(nextRequest);
+              const pending = entry.pending;
+              if (!pending) return result;
+              next = manager(pending.input);
+              nextRequest = pending.request;
               entry.pending = undefined;
             }
           } finally {
@@ -285,7 +292,7 @@ export function createSharedWorktreeChanges(deps: {
         }),
       };
       captures.set(key, entry);
-      return entry.promise;
+      return entry.promise.then(result => projectWorktreeChangesRefreshResult(result, request));
     },
     purge(worktreeId: string) {
       const prefix = savedPrefix(worktreeId);

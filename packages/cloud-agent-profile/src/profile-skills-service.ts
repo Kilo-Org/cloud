@@ -6,7 +6,11 @@ import {
 import { and, eq, count } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileSkillResponse } from './types';
-import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
+import {
+  buildProfileCollectionCondition,
+  lockProfileOwnership,
+  verifyProfileOwnership,
+} from './profile-utils';
 import {
   MAX_PROFILE_SKILLS,
   MAX_SKILL_NAME_LENGTH,
@@ -119,16 +123,20 @@ async function fetchSkill(
 
 /**
  * List all skills for a profile in name order.
- * Internal: no ownership check; used by `profile-service.getProfile`.
+ * Internal: pass `owner` to constrain the read to that owner; callers that
+ * omit it authorize separately.
  */
 export async function listSkillsForProfile(
   db: WorkerDb,
-  profileId: string
+  profileId: string,
+  owner?: ProfileOwner
 ): Promise<ProfileSkillResponse[]> {
   const skills = await db
     .select()
     .from(agent_environment_profile_skills)
-    .where(eq(agent_environment_profile_skills.profile_id, profileId))
+    .where(
+      buildProfileCollectionCondition(agent_environment_profile_skills.profile_id, profileId, owner)
+    )
     .orderBy(agent_environment_profile_skills.name);
   return skills.map(toResponse);
 }

@@ -5,6 +5,7 @@ import {
   previewSocketGate,
   RELAY_MAX_QUEUED_BYTES,
   relaySockets,
+  utsSocketGate,
 } from './websocket-bridge.js';
 import {
   UTS_SOCKET_MAX_UNCHECKED_MS,
@@ -69,6 +70,39 @@ describe('bridgeSockets', () => {
     expect(browser.sent).toHaveLength(2);
     expect(new Uint8Array(browser.sent[0] as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]));
     expect(browser.sent[1]).toBe('after');
+  });
+
+  it('forwards immediately available text and binary frames before the handler returns', () => {
+    const { browser, container } = bridge();
+    const encode = vi.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const binary = new Uint8Array([1, 2, 3]).buffer;
+      container.emit('message', { data: 'now' });
+      container.emit('message', { data: binary });
+      expect(browser.sent).toEqual(['now', binary]);
+      expect(encode).not.toHaveBeenCalled();
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('forwards immediately when a fresh UTS gate allows without rechecking', () => {
+    const browser = new FakeSocket();
+    const container = new FakeSocket();
+    const check = vi.fn(async () => 'live' as const);
+    const record = {
+      sub: 'user-1',
+      sid: 'abcdefab-0000-4000-8000-000000000001',
+      issuedAt: Math.floor(Date.now() / 1000),
+    };
+    bridgeSockets(browser as unknown as WebSocket, container as unknown as WebSocket, undefined, {
+      record,
+      check,
+    });
+    container.emit('message', { data: 'sync' });
+    expect(browser.sent).toEqual(['sync']);
+    expect(check).not.toHaveBeenCalled();
+    browser.emit('close', { code: 1000, reason: '' });
   });
 
   it('does not throw when the close echoes back to a side that already closed', () => {
@@ -191,6 +225,41 @@ describe('bridgeSockets', () => {
 });
 
 describe('previewSocketGate', () => {
+  it('returns immediate allow and close decisions when no check is needed', () => {
+    vi.useFakeTimers();
+    try {
+      const check = vi.fn(async () => 'live' as const);
+      const now = Date.now();
+      const gate = previewSocketGate({ check, expiresAtMs: now + 1_000 });
+      const fresh = gate.check();
+      expect(fresh).toEqual({ action: 'allow' });
+      expect(fresh).not.toBeInstanceOf(Promise);
+
+      vi.setSystemTime(now + 1_000);
+      const expired = gate.check();
+      expect(expired).toEqual({
+        action: 'close',
+        closeCode: 1008,
+        reason: 'Preview session expired',
+      });
+      expect(expired).not.toBeInstanceOf(Promise);
+
+      vi.setSystemTime(now);
+      const uncheckedGate = previewSocketGate({ check });
+      vi.setSystemTime(now + UTS_SOCKET_MAX_UNCHECKED_MS + 1);
+      const unchecked = uncheckedGate.check();
+      expect(unchecked).toEqual({
+        action: 'close',
+        closeCode: 1013,
+        reason: 'Session revalidation required',
+      });
+      expect(unchecked).not.toBeInstanceOf(Promise);
+      expect(check).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('coalesces concurrent revalidation checks from both directions', async () => {
     vi.useFakeTimers();
     try {
@@ -311,7 +380,84 @@ describe('previewSocketGate', () => {
   });
 });
 
+describe('utsSocketGate', () => {
+  it('allows immediately before recheck and delegates due and expired checks', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const record = {
+        sub: 'user-1',
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        issuedAt: Math.floor(now / 1000),
+      };
+      const check = vi.fn(async () => 'live' as const);
+      const gate = utsSocketGate({ record, check });
+      const immediate = gate.check();
+      expect(immediate).toEqual({ action: 'allow' });
+      expect(immediate).not.toBeInstanceOf(Promise);
+      expect(check).not.toHaveBeenCalled();
+
+      vi.setSystemTime(now + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      const due = gate.check();
+      expect(due).toBeInstanceOf(Promise);
+      await expect(due).resolves.toEqual({ action: 'allow' });
+      expect(check).toHaveBeenCalledTimes(1);
+
+      const afterCheck = gate.check();
+      expect(afterCheck).toEqual({ action: 'allow' });
+      expect(afterCheck).not.toBeInstanceOf(Promise);
+
+      vi.setSystemTime(now);
+      const expiring = utsSocketGate({
+        record: { ...record, expiresAt: Math.floor((now + 1_000) / 1000) },
+        check,
+      });
+      expect(expiring.check()).toEqual({ action: 'allow' });
+      vi.setSystemTime(now + 2_000);
+      await expect(expiring.check()).resolves.toEqual({
+        action: 'close',
+        closeCode: 1008,
+        reason: 'Session expired',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('gateResponseBody', () => {
+  it('accepts immediate and asynchronous gate decisions', async () => {
+    const allowed = vi.fn(() => ({ action: 'allow' as const }));
+    const allowedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('chunk'));
+        controller.close();
+      },
+    });
+    const allowedReader = gateResponseBody(allowedBody, {
+      gate: { intervalMs: 60_000, check: allowed },
+    }).getReader();
+    await expect(allowedReader.read()).resolves.toMatchObject({ done: false });
+    await expect(allowedReader.read()).resolves.toMatchObject({ done: true });
+    expect(allowed).toHaveBeenCalledTimes(1);
+
+    const closed = vi.fn(() => ({
+      action: 'close' as const,
+      closeCode: 1008,
+      reason: 'Preview session revoked',
+    }));
+    const closedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('chunk'));
+      },
+    });
+    const closedReader = gateResponseBody(closedBody, {
+      gate: { intervalMs: 60_000, check: closed },
+    }).getReader();
+    await expect(closedReader.read()).rejects.toThrow('Preview session revoked');
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
   it('errors and cancels an idle stream when the session expires', async () => {
     vi.useFakeTimers();
     try {
@@ -539,6 +685,124 @@ describe('gateResponseBody', () => {
 });
 
 describe('relaySockets', () => {
+  it('forwards immediately allowed text frames synchronously through the real preview gate', () => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    const check = vi.fn(async () => 'live' as const);
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      gate: previewSocketGate({ check }),
+    });
+    upstream.emit('message', { data: 'sync' });
+    expect(client.sent).toEqual(['sync']);
+    expect(check).not.toHaveBeenCalled();
+    client.emit('close', { code: 1000, reason: '' });
+  });
+
+  it('waits for a pending gate result before starting the next frame check', async () => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    const first = Promise.withResolvers<{ action: 'allow' }>();
+    let calls = 0;
+    const check = vi.fn(() => {
+      calls += 1;
+      return calls === 1 ? first.promise : { action: 'allow' as const };
+    });
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      gate: { intervalMs: 60_000, check },
+    });
+    upstream.emit('message', { data: 'one' });
+    upstream.emit('message', { data: 'two' });
+    expect(client.sent).toEqual([]);
+    expect(check).toHaveBeenCalledTimes(1);
+
+    first.resolve({ action: 'allow' });
+    await settle();
+    expect(client.sent).toEqual(['one', 'two']);
+    expect(check).toHaveBeenCalledTimes(2);
+    client.emit('close', { code: 1000, reason: '' });
+  });
+
+  it('keeps order when a gate reentrantly emits another frame before allowing', async () => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    let reentered = false;
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      gate: {
+        intervalMs: 60_000,
+        check() {
+          if (!reentered) {
+            reentered = true;
+            upstream.emit('message', { data: 'second' });
+          }
+          return { action: 'allow' };
+        },
+      },
+    });
+    upstream.emit('message', { data: 'first' });
+    expect(client.sent).toEqual(['first']);
+    await settle();
+    expect(client.sent).toEqual(['first', 'second']);
+    client.emit('close', { code: 1000, reason: '' });
+  });
+
+  it.each([
+    ['ascii', 'hello', 5],
+    ['two-byte', 'café', 5],
+    ['three-byte', '€€', 6],
+    ['surrogate pair', '😀', 4],
+    ['unpaired high surrogate', '\ud83d', 3],
+    ['unpaired low surrogate', '\ude00', 3],
+    ['mixed', 'aé€😀\ud800', 13],
+  ] as const)('measures %s text frames as %i UTF-8 bytes', (_, text, bytes) => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      maxFrameBytes: { bytes, reason: 'Terminal frame too large' },
+    });
+    upstream.emit('message', { data: text });
+    expect(client.sent).toEqual([text]);
+    expect(client.closes).toEqual([]);
+
+    const oversizedClient = new FakeSocket();
+    const oversizedUpstream = new FakeSocket();
+    relaySockets(
+      oversizedClient as unknown as WebSocket,
+      oversizedUpstream as unknown as WebSocket,
+      { maxFrameBytes: { bytes: bytes - 1, reason: 'Terminal frame too large' } }
+    );
+    oversizedUpstream.emit('message', { data: text });
+    expect(oversizedClient.closes).toEqual([{ code: 1009, reason: 'Terminal frame too large' }]);
+    expect(oversizedUpstream.sent).toEqual([]);
+  });
+
+  it('counts unpaired surrogates at three UTF-8 bytes each toward the queue bound', () => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      gate: { check: () => new Promise(() => undefined), intervalMs: 60_000 },
+    });
+    const frame = '\ud800'.repeat(4 * 1024 * 1024);
+    upstream.emit('message', { data: frame });
+    expect(client.closes).toEqual([]);
+    upstream.emit('message', { data: frame });
+    const closed = [{ code: 1013, reason: 'Connection is too slow' }];
+    expect(client.closes).toEqual(closed);
+    expect(upstream.closes).toEqual(closed);
+    expect(client.sent).toEqual([]);
+  });
+
+  it('applies the frame limit to a Blob after conversion', async () => {
+    const client = new FakeSocket();
+    const upstream = new FakeSocket();
+    relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+      maxFrameBytes: { bytes: 2, reason: 'Terminal frame too large' },
+    });
+    upstream.emit('message', { data: new Blob([new Uint8Array([1, 2, 3])]) });
+    await settle();
+    expect(client.closes).toEqual([{ code: 1009, reason: 'Terminal frame too large' }]);
+    expect(upstream.sent).toEqual([]);
+  });
+
   it('keeps a relay open when its deadline is beyond the longest timer', async () => {
     vi.useFakeTimers();
     try {
@@ -599,6 +863,49 @@ describe('relaySockets', () => {
     await settle();
     expect(client.sent).toEqual([frame]);
     expect(client.closes).toEqual([]);
+  });
+
+  it('fails closed when the recheck gate throws synchronously', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+        gate: {
+          intervalMs: 60_000,
+          check() {
+            throw new Error('gate failed');
+          },
+        },
+      });
+      expect(client.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const closed = [{ code: 1013, reason: 'Session check unavailable' }];
+      expect(client.closes).toEqual(closed);
+      expect(upstream.closes).toEqual(closed);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails closed when the recheck gate rejects', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+        gate: {
+          intervalMs: 60_000,
+          check: () => Promise.reject(new Error('gate failed')),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const closed = [{ code: 1013, reason: 'Session check unavailable' }];
+      expect(client.closes).toEqual(closed);
+      expect(upstream.closes).toEqual(closed);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('bounds a deferred upstream close when a queued frame gate never settles', async () => {

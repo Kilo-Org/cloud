@@ -1,5 +1,6 @@
 import { Effect, Result, Schedule, Stream } from 'effect';
 import { expect, it, vi } from 'vitest';
+import type { HttpResponse } from '../../core/fetch.js';
 import { type FetchLike, ModelError, type ModelEvent } from '../../index.js';
 import { webFetch } from '../fetch/web.js';
 import { fakeFetch, sampleRequest, sse } from '../gateway/fake.js';
@@ -13,6 +14,43 @@ const configFor = (fetch: FetchLike): RemoteModelConfig => ({
   headers: () =>
     Effect.succeed({ authorization: 'Bearer private-key', 'Content-Type': 'text/plain' }),
 });
+
+const resultFor = (config: RemoteModelConfig, policy = retry) =>
+  Effect.runPromise(
+    Stream.runDrain(remoteModelClient(config, policy).stream(sampleRequest())).pipe(Effect.result)
+  );
+
+const statusResponse = (
+  overrides: Partial<HttpResponse> & { readonly body?: unknown } = {}
+): HttpResponse & { readonly body?: unknown } => ({
+  ok: false,
+  status: 503,
+  text: () => Promise.resolve('private-key'),
+  ...overrides,
+});
+
+const streamBody = (chunks: readonly Uint8Array[], onCancel: () => unknown) => ({
+  async *[Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
+    yield* chunks;
+  },
+  cancel: () => Promise.resolve(onCancel()),
+});
+
+const okChunk = new TextEncoder().encode(
+  sse({ choices: [{ delta: { content: 'OK' }, finish_reason: 'stop' }] })[0] ?? ''
+);
+
+const withStubbedFetch = async (
+  runtimeFetch: ReturnType<typeof vi.fn>,
+  run: () => Promise<void>
+): Promise<void> => {
+  vi.stubGlobal('fetch', runtimeFetch);
+  try {
+    await run();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+};
 
 type FailureSource = 'status' | 'transport' | 'headers' | 'defect' | 'body' | 'stream' | 'redirect';
 const reasonByFailure: Readonly<Record<FailureSource, ModelError['reason']>> = {
@@ -169,11 +207,7 @@ it('rejects credential-bearing roots and Kilo-specific headers without sending a
         headers: () => Effect.succeed({ 'X-KILOCODE-FEATURE': 'private-key' }),
       },
     ].map(async config => {
-      const result = await Effect.runPromise(
-        Stream.runDrain(remoteModelClient(config, retry).stream(sampleRequest())).pipe(
-          Effect.result
-        )
-      );
+      const result = await resultFor(config);
       expect(Result.isFailure(result)).toBe(true);
       expect(JSON.stringify(result)).not.toContain('private-key');
       expect(JSON.stringify(result)).not.toContain('test-password');
@@ -186,13 +220,8 @@ it('forwards fail-closed redirect policy and omits ambient cookies in the shippe
   const runtimeFetch = vi.fn(() =>
     Promise.reject(new Error('Cross-origin redirect carrying private-key'))
   );
-  vi.stubGlobal('fetch', runtimeFetch);
-  try {
-    const result = await Effect.runPromise(
-      Stream.runDrain(remoteModelClient(configFor(webFetch), retry).stream(sampleRequest())).pipe(
-        Effect.result
-      )
-    );
+  await withStubbedFetch(runtimeFetch, async () => {
+    const result = await resultFor(configFor(webFetch));
     expect(result).toMatchObject({ failure: { reason: 'transport' } });
     expect(JSON.stringify(result)).not.toContain('private-key');
     expect(runtimeFetch).toHaveBeenCalledExactlyOnceWith(
@@ -203,9 +232,7 @@ it('forwards fail-closed redirect policy and omits ambient cookies in the shippe
         headers: { authorization: 'Bearer private-key', 'content-type': 'application/json' },
       })
     );
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  });
 });
 
 it.each([
@@ -227,6 +254,33 @@ it.each([
   }
 );
 
+it('cancels non-2xx response bodies before retrying and leaves successful bodies alone', async () => {
+  const events: string[] = [];
+  let calls = 0;
+  const runtimeFetch = vi.fn(() => {
+    events.push(`fetch:${++calls}`);
+    return Promise.resolve(
+      statusResponse({
+        ok: calls !== 1,
+        status: calls === 1 ? 503 : 200,
+        body:
+          calls === 1
+            ? streamBody([], async () => {
+                events.push('cancel:start');
+                await Promise.resolve();
+                events.push('cancel:end');
+              })
+            : streamBody([okChunk], () => events.push('cancel:ok')),
+      })
+    );
+  });
+  await withStubbedFetch(runtimeFetch, async () => {
+    const result = await resultFor(configFor(webFetch), { schedule: Schedule.recurs(1) });
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(events).toEqual(['fetch:1', 'cancel:start', 'cancel:end', 'fetch:2']);
+  });
+});
+
 it('redacts synchronous stream reader defects as well as asynchronous transport errors', async () => {
   const privateMessage = 'private-key';
   const fetch: FetchLike = () =>
@@ -238,11 +292,7 @@ it('redacts synchronous stream reader defects as well as asynchronous transport 
         throw new Error(privateMessage);
       },
     });
-  const result = await Effect.runPromise(
-    Stream.runDrain(remoteModelClient(configFor(fetch), retry).stream(sampleRequest())).pipe(
-      Effect.result
-    )
-  );
+  const result = await resultFor(configFor(fetch));
   expect(result).toMatchObject({ failure: { reason: 'transport' } });
   expect(JSON.stringify(result)).not.toContain('private-key');
 });

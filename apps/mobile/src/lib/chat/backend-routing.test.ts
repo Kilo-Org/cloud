@@ -1,5 +1,10 @@
 /* eslint-disable max-lines -- the routing cases share one fake Kilo client, backend fixture, and image conversation */
-import { type FetchLike, type ModelClientService, type ModelRequest } from '@kilocode/harness-sdk';
+import {
+  type FactsOutcome,
+  type FetchLike,
+  type ModelClientService,
+  type ModelRequest,
+} from '@kilocode/harness-sdk';
 import { Effect, Result, Schedule, Stream } from 'effect';
 import { beforeEach, expect, it, vi } from 'vitest';
 
@@ -105,6 +110,15 @@ const question = (model: string): ModelRequest => ({
     system: [{ text: 'System', cache: false }],
     messages: [{ role: 'user', cache: false, parts: [{ kind: 'text', text: 'Question' }] }],
   },
+});
+
+it('forwards the catalog facts resolved for the question to the Kilo gateway', async () => {
+  const { client, kilo } = localRouter();
+  const facts: FactsOutcome = { ok: true, facts: { apiKinds: ['chat_completions'] } };
+  await Effect.runPromise(Stream.runCollect(client.stream(question('vendor/vision'), facts)));
+
+  expect(kilo).toHaveBeenCalledOnce();
+  expect(kilo.mock.calls[0]?.[1]).toBe(facts);
 });
 
 it('routes an on-device target to its native model without Kilo, with the tools it runs', async () => {

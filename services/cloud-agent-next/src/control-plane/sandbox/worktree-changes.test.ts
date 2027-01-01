@@ -597,4 +597,127 @@ describe('shared worktree changes', () => {
     expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
     expect(f.changes.getSavedSnapshot(other)?.revision).toBe(2);
   });
+
+  it('returns bundled states with the shared refresh when requested', async () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+      },
+    });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output).toEqual({
+      status: 'failed',
+      snapshot: snapshot(3),
+      states: [
+        {
+          path: 'src/example.ts',
+          revision: 3,
+          diff: { status: 'available' },
+          content: { status: 'available', source: 'current' },
+        },
+      ],
+    });
+    expect(await f.changes.refresh({ context })).toEqual({
+      status: 'failed',
+      snapshot: snapshot(3),
+    });
+  });
+
+  it('returns bundled inconsistent states when a saved file record is missing', async () => {
+    const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3) } });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output.states).toEqual([
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'omitted', reason: 'inconsistent' },
+        content: { status: 'unavailable', reason: 'inconsistent' },
+      },
+    ]);
+  });
+
+  it('returns bundled empty states for an empty saved snapshot', async () => {
+    const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3, undefined, []) } });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output.states).toEqual([]);
+  });
+
+  it('never pairs an earlier requested state bundle with a trailing capture snapshot', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let captureCalls = 0;
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listedFile('src/example.ts', 4))}`;
+    const f = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3) },
+      capture: async () => {
+        captureCalls += 1;
+        if (captureCalls === 1) await gate;
+        return {
+          ok: false,
+          error: { code: 'failed', message: 'capture failed', retryable: true },
+        };
+      },
+    });
+    const initialized = f.changes.refresh({ context }, { includeChangeStates: true });
+    await vi.waitFor(() => expect(f.capture).toHaveBeenCalledTimes(1));
+    const trailing = f.changes.refresh({ context });
+    f.values.set(CHANGES_KEY, snapshot(4));
+    f.values.set(fileKey, record('src/example.ts', 4));
+    release();
+
+    const [first, second] = await Promise.all([initialized, trailing]);
+    expect(second.snapshot?.revision).toBe(4);
+    expect(second).not.toHaveProperty('states');
+    expect(first).toEqual(second);
+  });
+
+  it('returns trailing bundled states only for the trailing capture snapshot', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    let captureCalls = 0;
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listedFile('src/example.ts', 4))}`;
+    const f = fixture({
+      seed: { [CHANGES_KEY]: snapshot(3) },
+      capture: async () => {
+        captureCalls += 1;
+        if (captureCalls === 1) await gate;
+        return {
+          ok: false,
+          error: { code: 'failed', message: 'capture failed', retryable: true },
+        };
+      },
+    });
+    const first = f.changes.refresh({ context });
+    await vi.waitFor(() => expect(f.capture).toHaveBeenCalledTimes(1));
+    const trailing = f.changes.refresh({ context }, { includeChangeStates: true });
+    f.values.set(CHANGES_KEY, snapshot(4));
+    f.values.set(fileKey, record('src/example.ts', 4));
+    release();
+
+    const [firstResult, secondResult] = await Promise.all([first, trailing]);
+    expect(secondResult.snapshot?.revision).toBe(4);
+    expect(secondResult.states).toEqual([
+      {
+        path: 'src/example.ts',
+        revision: 4,
+        diff: { status: 'available' },
+        content: { status: 'available', source: 'current' },
+      },
+    ]);
+    expect(firstResult.snapshot?.revision).toBe(4);
+    expect(firstResult).not.toHaveProperty('states');
+  });
 });

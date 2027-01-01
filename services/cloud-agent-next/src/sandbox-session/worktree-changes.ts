@@ -200,6 +200,24 @@ export type WorktreeCaptureOutcome =
   | { ok: true; result: unknown }
   | { ok: false; code: string; message: string; retryable: boolean };
 
+export type WorktreeChangesRefreshRequest = {
+  includeChangeStates?: boolean;
+};
+
+export type WorktreeChangesRefreshResult = RefreshWorktreeChangesOutput & {
+  states?: HostedWorkspaceChangeState[];
+};
+
+/** Keeps bundled change states only on results for callers that requested them. */
+export function projectWorktreeChangesRefreshResult(
+  result: WorktreeChangesRefreshResult,
+  request?: WorktreeChangesRefreshRequest
+): WorktreeChangesRefreshResult {
+  if (request?.includeChangeStates || result.states === undefined) return result;
+  const { states: _states, ...withoutStates } = result;
+  return withoutStates;
+}
+
 export type WorktreeChangesContext = {
   session: { sessionId: string; kiloSessionId: string; directory: string };
   ownerId: string;
@@ -213,7 +231,11 @@ export type WorktreeChangesContext = {
   roots?: RouteRepository[];
 };
 
-type CaptureTrigger = { generation: number; context?: WorktreeChangesContext };
+type CaptureTrigger = {
+  generation: number;
+  context?: WorktreeChangesContext;
+  request?: WorktreeChangesRefreshRequest;
+};
 
 type WorktreeChangesDependencies = {
   storage: {
@@ -236,8 +258,9 @@ type WorktreeChangesDependencies = {
   snapshotCacheKey?: string;
   saveSnapshotEvent?(snapshot: WorktreeChangesSnapshot): (() => void) | undefined;
   refreshSnapshot?(
-    context: WorktreeChangesContext
-  ): Promise<RefreshWorktreeChangesOutput | undefined>;
+    context: WorktreeChangesContext,
+    request?: WorktreeChangesRefreshRequest
+  ): Promise<WorktreeChangesRefreshResult | undefined>;
   readContext(): Promise<WorktreeChangesContext | null>;
   requestCapture(
     context: WorktreeChangesContext,
@@ -438,22 +461,36 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     );
   }
 
-  async function capture(trigger: CaptureTrigger): Promise<RefreshWorktreeChangesOutput> {
+  async function capture(trigger: CaptureTrigger): Promise<WorktreeChangesRefreshResult> {
     let snapshot: WorktreeChangesSnapshot | null = null;
+    function local(result: RefreshWorktreeChangesOutput): WorktreeChangesRefreshResult {
+      if (!trigger.request?.includeChangeStates) return result;
+      return {
+        ...result,
+        states: result.snapshot === null ? [] : readStates(result.snapshot),
+      };
+    }
     try {
+      // Each capture attempt must observe the latest stored snapshot, even when
+      // the shared cache was populated by an earlier read or failed capture.
+      snapshotCache.invalidate(snapshotCacheKey);
       snapshot = readSnapshot();
-      if (trigger.generation !== generation) return { status: 'failed', snapshot };
-      if (suppressed || preparing) return { status: 'offline', snapshot };
+      if (trigger.generation !== generation) return local({ status: 'failed', snapshot });
+      if (suppressed || preparing) return local({ status: 'offline', snapshot });
       const context = await deps.readContext();
-      if (trigger.generation !== generation) return { status: 'failed', snapshot };
-      if (!context) return { status: 'offline', snapshot };
+      if (trigger.generation !== generation) return local({ status: 'failed', snapshot });
+      if (!context) return local({ status: 'offline', snapshot });
       if (trigger.context && !sameContext(trigger.context, context)) {
-        return { status: 'failed', snapshot };
+        return local({ status: 'failed', snapshot });
       }
-      const shared = await deps.refreshSnapshot?.(context);
+      const shared = await deps.refreshSnapshot?.(context, trigger.request);
       if (shared !== undefined) {
         if (trigger.generation !== generation || suppressed || preparing) {
-          return { status: 'failed', snapshot: shared.snapshot };
+          return {
+            status: 'failed',
+            snapshot: shared.snapshot,
+            ...(shared.states === undefined ? {} : { states: shared.states }),
+          };
         }
         if (shared.status === 'refreshed' && shared.snapshot) {
           deps.saveSnapshotEvent?.(shared.snapshot)?.();
@@ -461,27 +498,30 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
         return shared;
       }
       revision = Math.max(revision, snapshot?.revision ?? 0) + 1;
-      if (!Number.isSafeInteger(revision)) return { status: 'failed', snapshot };
+      if (!Number.isSafeInteger(revision)) return local({ status: 'failed', snapshot });
       const requestedRevision = revision;
       const payload = {
         revision: requestedRevision,
         ...(context.baseRef ? { baseRef: context.baseRef } : {}),
       };
       let outcome = await deps.requestCapture(context, payload, 'snapshot');
-      if (trigger.generation !== generation) return { status: 'failed', snapshot };
+      if (trigger.generation !== generation) return local({ status: 'failed', snapshot });
       const legacy = !outcome.ok && outcome.code === 'unknown_operation';
       if (legacy) {
         outcome = await deps.requestCapture(context, payload, 'summary');
-        if (trigger.generation !== generation) return { status: 'failed', snapshot };
+        if (trigger.generation !== generation) return local({ status: 'failed', snapshot });
       }
       if (!outcome.ok) {
-        return { status: outcome.code === 'not_ready' ? 'offline' : 'failed', snapshot };
+        return local({
+          status: outcome.code === 'not_ready' ? 'offline' : 'failed',
+          snapshot,
+        });
       }
       let captured: WorktreeSnapshotCapture;
       let repositories: WorktreeChangesSnapshot['repositories'];
       if (legacy) {
         const parsed = worktreeChangesCaptureSchema.safeParse(outcome.result);
-        if (!parsed.success) return { status: 'failed', snapshot };
+        if (!parsed.success) return local({ status: 'failed', snapshot });
         captured = { summary: parsed.data, files: [] };
       } else {
         const reported = parseReportedSnapshot(
@@ -489,7 +529,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
           context.session.directory,
           context.roots
         );
-        if (reported === null) return { status: 'failed', snapshot };
+        if (reported === null) return local({ status: 'failed', snapshot });
         captured = reported.capture;
         repositories = reported.repositories;
       }
@@ -505,7 +545,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
           captured.summary.files.length ||
         !comparisonBaseMatches
       ) {
-        return { status: 'failed', snapshot };
+        return local({ status: 'failed', snapshot });
       }
       const current = await deps.readContext();
       if (
@@ -515,7 +555,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
         captured.summary.revision !== revision ||
         !sameContext(context, current)
       ) {
-        return { status: 'failed', snapshot };
+        return local({ status: 'failed', snapshot });
       }
       const capturedRecords = new Map(
         captured.files.map(file => [worktreeFileIdentity(file), file])
@@ -596,18 +636,18 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
           snapshotCache.invalidate(snapshotCacheKey);
         }
       })();
-      if (!persisted) return { status: 'failed', snapshot };
+      if (!persisted) return local({ status: 'failed', snapshot });
       persisted.broadcast?.();
-      return { status: 'refreshed', snapshot: persisted.saved };
+      return local({ status: 'refreshed', snapshot: persisted.saved });
     } catch {
-      return { status: 'failed', snapshot };
+      return local({ status: 'failed', snapshot });
     }
   }
 
-  function start(trigger: CaptureTrigger): Promise<RefreshWorktreeChangesOutput> {
+  function start(trigger: CaptureTrigger): Promise<WorktreeChangesRefreshResult> {
     if (inFlight) {
       pending = trigger;
-      return inFlight;
+      return inFlight.then(result => projectWorktreeChangesRefreshResult(result, trigger.request));
     }
     inFlight = Promise.resolve().then(async () => {
       try {
@@ -623,7 +663,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
         inFlight = undefined;
       }
     });
-    return inFlight;
+    return inFlight.then(result => projectWorktreeChangesRefreshResult(result, trigger.request));
   }
 
   function schedule(context: WorktreeChangesContext): void {
@@ -716,8 +756,8 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       });
     },
 
-    refresh(): Promise<RefreshWorktreeChangesOutput> {
-      return start({ generation });
+    refresh(request?: WorktreeChangesRefreshRequest): Promise<WorktreeChangesRefreshResult> {
+      return start({ generation, request });
     },
 
     beginPreparation(): number {

@@ -411,12 +411,31 @@ export function redirectSystemPath({
       /(?:^|\/)dev\/usage-breakdown-fixture\/(happy|org|empty|loading|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdown) return `/(auth)/usage-breakdown-fixture?state=${usageBreakdown[1]}`;
+    // Dev-only personal request log states
+    // (`kiloapp:///dev/request-logs-fixture/<state>`): each link opens one fixed
+    // state of the personal Request logs screen without a backend.
+    const requestLogsFixture =
+      /(?:^|\/)dev\/request-logs-fixture\/(happy|detail|empty|loading|error|terminal-error|permission)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (requestLogsFixture) return `/(auth)/request-logs-fixture?state=${requestLogsFixture[1]}`;
     // Dev-only usage breakdown section states (`kiloapp:///dev/usage-breakdowns-fixture/<state>`):
     // each link opens one fixed ranked-breakdown state without a backend.
     const usageBreakdowns =
       /(?:^|\/)dev\/usage-breakdowns-fixture\/(happy|loading|empty|error)\/?$/.exec(path);
     // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
     if (usageBreakdowns) return `/(auth)/usage-breakdowns-fixture?state=${usageBreakdowns[1]}`;
+    // Dev-only provider details sheet states
+    // (`kiloapp:///dev/org-provider-details-fixture/<state>`).
+    const orgProviderDetailsFixture =
+      /(?:^|\/)dev\/org-provider-details-fixture\/(happy|byok-only|loading|empty|error)\/?$/.exec(
+        path
+      );
+    // eslint-disable-next-line curly -- keep the dev redirect dense within the file's line budget
+    if (orgProviderDetailsFixture) {
+      return `/(auth)/org-provider-details-fixture?state=${orgProviderDetailsFixture[1]}`;
+    }
     // Dev-only Code Reviewer auto-resolve preference states
     // (`kiloapp:///dev/code-reviewer-auto-resolve-fixture/<state>`).
     const codeReviewerAutoResolveFixture =

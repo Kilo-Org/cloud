@@ -49,6 +49,10 @@ export type NetworkSecretRouting =
  */
 export type NetworkSecretAliasKind = 'runtime' | 'build';
 
+export type NetworkSecretBatchResolution =
+  | { ok: true; result: unknown }
+  | { ok: false; retryable: boolean };
+
 export type NetworkSecretSubstitution = {
   classify(alias: string): NetworkSecretAliasKind | null;
   /**
@@ -56,6 +60,12 @@ export type NetworkSecretSubstitution = {
    * A throw means the resolver could not decide; a `retryable` property says whether to retry.
    */
   resolve(alias: string): Promise<unknown>;
+  /**
+   * Resolves every presented alias in one operation. Outcomes are aligned with the input
+   * aliases; an `ok: false` entry reports a resolver failure for that alias without masking
+   * earlier denials or unknowns in presented order.
+   */
+  resolveBatch?(aliases: readonly string[]): Promise<readonly NetworkSecretBatchResolution[]>;
 };
 
 const secretFamily = /kcp\d+\.[A-Za-z0-9_-]*\.secret\.[A-Za-z0-9._-]*/g;
@@ -163,31 +173,64 @@ export async function substituteNetworkSecrets(
     aliasKinds.set(alias, kind);
   }
   if (presented.some(alias => !tokens.has(alias))) return deny('location_denied');
-  const resolutionOutcomes = await Promise.all(
-    presented.map(async alias => {
-      try {
-        return { alias, ok: true as const, result: await deps.resolve(alias) };
-      } catch (error) {
-        return { alias, ok: false as const, error };
-      }
-    })
-  );
-  const resolved = new Map<string, ResolvedNetworkSecret>();
-  const unavailable = (error: unknown): NetworkSecretRouting => ({
+  const unavailableWith = (retryable: boolean): NetworkSecretRouting => ({
     type: 'denied',
     response: Response.json(
-      {
-        error: 'network_secret_unavailable',
-        retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
-        host: safeHost,
-      },
+      { error: 'network_secret_unavailable', retryable, host: safeHost },
       { status: 503 }
     ),
     audit: [{ credentialDecision: 'unavailable' }],
   });
+  const unavailable = (error: unknown): NetworkSecretRouting =>
+    unavailableWith(error instanceof Error && Reflect.get(error, 'retryable') === true);
+  type ResolutionOutcome =
+    | { alias: string; ok: true; result: unknown }
+    | { alias: string; ok: false; retryable: boolean };
+  let resolutionOutcomes: ResolutionOutcome[];
+  if (presented.length > 1 && deps.resolveBatch) {
+    let batch: readonly NetworkSecretBatchResolution[];
+    try {
+      batch = await deps.resolveBatch(presented);
+    } catch (error) {
+      return unavailable(error);
+    }
+    if (!Array.isArray(batch) || batch.length !== presented.length) return unavailableWith(false);
+    resolutionOutcomes = [];
+    for (const [index, alias] of presented.entries()) {
+      const entry: unknown = batch[index];
+      if (typeof entry !== 'object' || entry === null) return unavailableWith(false);
+      const outcome = entry as { ok?: unknown; result?: unknown; retryable?: unknown };
+      if (
+        typeof outcome.ok !== 'boolean' ||
+        (outcome.ok === true ? !('result' in outcome) : typeof outcome.retryable !== 'boolean')
+      ) {
+        return unavailableWith(false);
+      }
+      resolutionOutcomes.push(
+        outcome.ok
+          ? { alias, ok: true, result: outcome.result }
+          : { alias, ok: false, retryable: outcome.retryable === true }
+      );
+    }
+  } else {
+    resolutionOutcomes = await Promise.all(
+      presented.map(async alias => {
+        try {
+          return { alias, ok: true as const, result: await deps.resolve(alias) };
+        } catch (error) {
+          return {
+            alias,
+            ok: false as const,
+            retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
+          };
+        }
+      })
+    );
+  }
+  const resolved = new Map<string, ResolvedNetworkSecret>();
   for (const outcome of resolutionOutcomes) {
     const { alias } = outcome;
-    if (!outcome.ok) return unavailable(outcome.error);
+    if (!outcome.ok) return unavailableWith(outcome.retryable);
     const result = outcome.result;
     const parsed = networkSecretResolutionSchema.safeParse(result);
     if (!parsed.success) {

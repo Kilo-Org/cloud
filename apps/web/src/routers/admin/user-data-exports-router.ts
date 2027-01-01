@@ -325,35 +325,32 @@ function serialize(row: ExportRow, asOf: string) {
 
 const healthSql = buildExportHealthSql(sql`now()`);
 
-type ExportHealthSql = ReturnType<typeof buildExportHealthSql>;
-
-function activeNeedsAttentionSql(health: ExportHealthSql): SQL {
-  return sql`(${sql.join(
-    [
-      health.staleLease,
-      health.processingWithoutLease,
-      health.activeOutboxMissing,
-      health.activeOutboxRetry,
-      health.legacyGeneratorState,
-      health.finalizingWithoutLease,
-      health.queuedWithHeldLease,
-    ],
-    sql` OR `
-  )})`;
+function needsAttentionPartitionSql(parts: SQL[]): SQL {
+  return sql`(${sql.join(parts, sql` OR `)})`;
 }
 
-function inactiveNeedsAttentionSql(health: ExportHealthSql): SQL {
-  return sql`(${sql.join(
-    [
-      health.failed,
-      health.failedMultipartCleanupDue,
-      health.legacyGeneratorState,
-      health.expiryCleanupDue,
-      health.emailUnhealthy,
-      health.terminalWithWorkerLease,
-    ],
-    sql` OR `
-  )})`;
+function otherUsableExportExistsSql(subject: {
+  id: SQL;
+  subjectType: SQL;
+  kiloUserId: SQL;
+  organizationId: SQL;
+}): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM user_data_exports other
+    WHERE other.id <> ${subject.id}
+      AND other.subject_type = ${subject.subjectType}
+      AND (
+        (${subject.subjectType} = 'user' AND other.kilo_user_id = ${subject.kiloUserId})
+        OR (
+          ${subject.subjectType} = 'organization'
+          AND other.organization_id = ${subject.organizationId}
+        )
+      )
+      AND (
+        other.status IN (${activeStatusesSql})
+        OR (other.status = 'ready' AND other.expires_at > now())
+      )
+  )`;
 }
 
 const legacyPartExportsCte = sql`
@@ -404,7 +401,7 @@ export function buildExportSummarySql(): SQL {
     active_summary AS (
       SELECT
         count(*) FILTER (WHERE ${activeSubjectScopeSql})::text AS active,
-        count(*) FILTER (WHERE ${activeNeedsAttentionSql(queryHealth)})::text AS needs_attention,
+        count(*) FILTER (WHERE ${needsAttentionPartitionSql(queryHealth.activeNeedsAttention)})::text AS needs_attention,
         count(*) FILTER (WHERE ${queryHealth.staleLease})::text AS stale_leases,
         count(*) FILTER (WHERE ${queryHealth.pendingDispatch})::text AS pending_dispatches,
         min(o.available_at) FILTER (WHERE ${queryHealth.pendingDispatch}) AS oldest_pending_at
@@ -417,7 +414,7 @@ export function buildExportSummarySql(): SQL {
       SELECT
         count(*) FILTER (WHERE e.status = 'ready')::text AS ready,
         count(*) FILTER (WHERE e.status = 'expired')::text AS expired,
-        count(*) FILTER (WHERE ${inactiveNeedsAttentionSql(queryHealth)})::text AS needs_attention,
+        count(*) FILTER (WHERE ${needsAttentionPartitionSql(queryHealth.inactiveNeedsAttention)})::text AS needs_attention,
         count(*) FILTER (WHERE ${queryHealth.failed})::text AS failed,
         count(*) FILTER (WHERE ${queryHealth.cleanupDue})::text AS cleanup_due,
         count(*) FILTER (WHERE ${queryHealth.emailUnhealthy})::text AS email_unhealthy
@@ -527,7 +524,7 @@ export function buildNeedsAttentionListSql(input: z.infer<typeof ListInputSchema
       ${outboxJoinSql}
       LEFT JOIN legacy_part_exports lp ON lp.export_id = e.id
       WHERE ${activeSubjectScopeSql}${statusFilter}${emailFilter}
-        AND ${activeNeedsAttentionSql(queryHealth)}
+        AND ${needsAttentionPartitionSql(queryHealth.activeNeedsAttention)}
     `);
   }
   if (includeInactive) {
@@ -537,7 +534,7 @@ export function buildNeedsAttentionListSql(input: z.infer<typeof ListInputSchema
       CROSS JOIN clock
       LEFT JOIN legacy_part_exports lp ON lp.export_id = e.id
       WHERE e.status NOT IN (${activeStatusesSql})${statusFilter}${emailFilter}
-        AND ${inactiveNeedsAttentionSql(queryHealth)}
+        AND ${needsAttentionPartitionSql(queryHealth.inactiveNeedsAttention)}
     `);
   }
 
@@ -568,7 +565,7 @@ export function listConditions(input: z.infer<typeof ListInputSchema>) {
   if (input.health === 'needs_attention') {
     conditions.push(
       input.status && !isActiveUserDataExportStatus(input.status)
-        ? inactiveNeedsAttentionSql(healthSql)
+        ? needsAttentionPartitionSql(healthSql.inactiveNeedsAttention)
         : healthSql.needsAttention
     );
   }
@@ -751,22 +748,12 @@ export const adminUserDataExportsRouter = createTRPCRouter({
         SELECT base.*,
           now() AS as_of,
           COALESCE(ps.part_count, '0')::bigint > 0 AS has_persisted_parts,
-          EXISTS (
-            SELECT 1 FROM user_data_exports other
-            WHERE other.id <> base.id
-              AND other.subject_type = base.subject_type
-              AND (
-                (base.subject_type = 'user' AND other.kilo_user_id = base.kilo_user_id)
-                OR (
-                  base.subject_type = 'organization'
-                  AND other.organization_id = base.organization_id
-                )
-              )
-              AND (
-                other.status IN (${activeStatusesSql})
-                OR (other.status = 'ready' AND other.expires_at > now())
-              )
-          ) AS has_other_usable_export,
+          ${otherUsableExportExistsSql({
+            id: sql`base.id`,
+            subjectType: sql`base.subject_type`,
+            kiloUserId: sql`base.kilo_user_id`,
+            organizationId: sql`base.organization_id`,
+          })} AS has_other_usable_export,
           COALESCE(ps.part_count, '0') AS part_count,
           COALESCE(ps.checkpoint_size_bytes, '0') AS checkpoint_size_bytes,
           ps.first_part_number, ps.last_part_number,
@@ -995,24 +982,15 @@ export const adminUserDataExportsRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       const result = await db.transaction(async tx => {
         const target = await lockRecoveryTarget(tx, input);
-        const blocker = await tx.execute<{ id: string }>(sql`
-        SELECT id FROM user_data_exports
-        WHERE id <> ${target.id}
-          AND subject_type = ${target.subject_type}
-          AND (
-            (subject_type = 'user' AND kilo_user_id = ${target.kilo_user_id})
-            OR (
-              subject_type = 'organization'
-              AND organization_id = ${target.organization_id}::uuid
-            )
-          )
-          AND (
-            status IN (${activeStatusesSql})
-            OR (status = 'ready' AND expires_at > now())
-          )
-        LIMIT 1
+        const blocker = await tx.execute<{ exists: boolean }>(sql`
+        SELECT ${otherUsableExportExistsSql({
+          id: sql`${target.id}::uuid`,
+          subjectType: sql`${target.subject_type}::text`,
+          kiloUserId: sql`${target.kilo_user_id}::text`,
+          organizationId: sql`${target.organization_id}::uuid`,
+        })} AS exists
       `);
-        if (blocker.rows[0]) {
+        if (blocker.rows[0]?.exists) {
           conflict(
             `This ${target.subject_type === 'organization' ? 'organization' : 'user'} already has another active or downloadable export`
           );

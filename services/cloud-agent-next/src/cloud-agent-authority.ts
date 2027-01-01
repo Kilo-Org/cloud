@@ -181,6 +181,13 @@ export type WorkspaceChildEntry = {
   worktreeId?: string;
 };
 
+/**
+ * A child registry entry returned by the workspace. `lineageVerified` is only
+ * present when the persisted lineage was verified against the workspace's
+ * stored authority, never for an unverified discovery hint.
+ */
+export type WorkspaceListedChildEntry = WorkspaceChildEntry & { lineageVerified?: true };
+
 /** What the creating chat hands its workspace once: authorization and legacy child hints. */
 export type WorkspaceAuthoritySeed = {
   metadata: SessionMetadata;

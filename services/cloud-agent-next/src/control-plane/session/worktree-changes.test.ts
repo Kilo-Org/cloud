@@ -336,6 +336,41 @@ describe('control-plane worktree changes', () => {
     expect(savedPayloads).toHaveLength(1);
   });
 
+  it('reads a legacy session capture passively without seeding the shared worktree', async () => {
+    const { changes, values, savedPayloads, peer, getWorktreeChanges } = fixture();
+    seedLegacy(values);
+    const keys = legacyKeys();
+
+    const result = await changes.changeStates({ seedLegacy: false });
+
+    expect(result.snapshot).toEqual(legacySnapshot);
+    expect(savedPayloads).toHaveLength(0);
+    expect(getWorktreeChanges).not.toHaveBeenCalled();
+    expect(peer.getWorktreeChangeStates).not.toHaveBeenCalled();
+    for (const key of [keys.snapshot, keys.recovery, keys.file]) {
+      expect(values.has(key)).toBe(true);
+    }
+  });
+
+  it('promotes the selected session capture when seeding is requested', async () => {
+    const { changes, values, savedPayloads, peer } = fixture();
+    seedLegacy(values);
+    const keys = legacyKeys();
+    vi.mocked(peer.getWorktreeChangeStates).mockResolvedValue({
+      snapshot: legacySnapshot,
+      states: [],
+    });
+
+    const result = await changes.changeStates();
+
+    expect(result.snapshot).toEqual(legacySnapshot);
+    expect(savedPayloads).toHaveLength(1);
+    expect(peer.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    for (const key of [keys.snapshot, keys.recovery, keys.file]) {
+      expect(values.has(key)).toBe(false);
+    }
+  });
+
   it('does not re-send migrated legacy snapshots after a Session DO wake', async () => {
     const first = fixture();
     seedLegacy(first.values);
@@ -413,6 +448,104 @@ describe('control-plane worktree changes', () => {
       snapshot: sharedSnapshot,
     });
     expect(getWorktreeChanges).toHaveBeenCalledTimes(1);
+  });
+
+  it('forwards the bundled states request to the shared refresh peer', async () => {
+    const { changes, refresh } = fixture();
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    refresh.mockResolvedValue({
+      status: 'offline',
+      snapshot: legacySnapshot,
+      states,
+    });
+
+    await expect(changes.refresh({ includeChangeStates: true })).resolves.toEqual({
+      status: 'offline',
+      snapshot: legacySnapshot,
+      states,
+    });
+    expect(refresh.mock.calls[0]?.[1]).toEqual({ includeChangeStates: true });
+  });
+
+  it('does not request bundled states for an ordinary refresh', async () => {
+    const { changes, refresh } = fixture();
+
+    await changes.refresh();
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(refresh.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  it('does not return bundled states to a refresh that did not request them', async () => {
+    const { changes, refresh } = fixture();
+    const gate = deferred<void>();
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    let calls = 0;
+    refresh.mockImplementation(async (_input, request) => {
+      calls += 1;
+      if (calls === 1) {
+        await gate.promise;
+        return { status: 'offline', snapshot: legacySnapshot };
+      }
+      expect(request).toEqual({ includeChangeStates: true });
+      return { status: 'offline', snapshot: legacySnapshot, states };
+    });
+
+    const plain = changes.refresh();
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
+    const withStates = changes.refresh({ includeChangeStates: true });
+    gate.resolve(undefined);
+
+    const [plainResult, statesResult] = await Promise.all([plain, withStates]);
+    expect(plainResult).toEqual({ status: 'offline', snapshot: legacySnapshot });
+    expect(plainResult).not.toHaveProperty('states');
+    expect(statesResult).toEqual({ status: 'offline', snapshot: legacySnapshot, states });
+  });
+
+  it('reads bundled snapshot and states together when a requested refresh returns early', async () => {
+    const { changes, values, peer, getWorktreeChanges } = fixture();
+    seedLegacy(values);
+    await changes.get();
+    getWorktreeChanges.mockClear();
+    const sharedSnapshot: WorktreeChangesSnapshot = { ...legacySnapshot, revision: 5 };
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 5,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    const getWorktreeChangeStates = vi.fn(async () => ({
+      snapshot: sharedSnapshot,
+      states,
+    }));
+    (
+      peer as unknown as { getWorktreeChangeStates: typeof getWorktreeChangeStates }
+    ).getWorktreeChangeStates = getWorktreeChangeStates;
+    changes.beginPreparation();
+
+    await expect(changes.refresh({ includeChangeStates: true })).resolves.toEqual({
+      status: 'offline',
+      snapshot: sharedSnapshot,
+      states,
+    });
+    expect(getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    expect(getWorktreeChanges).not.toHaveBeenCalled();
   });
 
   it('leaves standalone sessions without a worktree on local storage', async () => {

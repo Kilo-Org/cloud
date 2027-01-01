@@ -11,6 +11,7 @@
  */
 
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import { organizationMembershipListSchema } from '@kilocode/app-shared/organizations';
 import {
   PERSONAL_SECURITY_SCOPE,
   SECURITY_FINDING_QUERY_NARROWING_KEYS,
@@ -156,16 +157,6 @@ const findingsPageSchema = z.object({ findings: z.array(z.unknown()) });
 
 const queryKeyMetaSchema = z.object({ input: z.unknown().optional() });
 const organizationScopeInputSchema = z.object({ organizationId: z.string() });
-// The membership answer itself: one row per organization the account joined,
-// and the organizations an owner or billing manager also reaches through each
-// one.
-const organizationsListDataSchema = z.array(
-  z.object({
-    organizationId: z.string().min(1),
-    inheritedChildren: z.array(z.object({ organizationId: z.string().min(1) })).nullish(),
-  })
-);
-
 /** A minimal decoder, so a row schema can be passed without its generics. */
 type RowDecoder<TRow> = {
   safeParse: (value: unknown) => { success: true; data: TRow } | { success: false };
@@ -977,7 +968,7 @@ function organizationScope(queryKey: readonly unknown[]): string | null {
  * observes nothing and so authorises no removal.
  */
 function organizationIdsOfList(data: unknown): string[] | null {
-  const parsed = organizationsListDataSchema.safeParse(data);
+  const parsed = organizationMembershipListSchema.safeParse(data);
   if (!parsed.success) {
     return null;
   }

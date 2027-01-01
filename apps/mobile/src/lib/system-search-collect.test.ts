@@ -336,6 +336,15 @@ describe('collectSystemSearchDocuments', () => {
     expect(accessibleOrganizations).toBeNull();
   });
 
+  it('names no organization when a membership entry has an empty id', async () => {
+    const client = new QueryClient();
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: '' }]);
+
+    const { accessibleOrganizations } = await collectSystemSearchDocuments(client);
+
+    expect(accessibleOrganizations).toBeNull();
+  });
+
   it('observes the recents scopes only when the stored list was read', async () => {
     // An unreadable store is `undefined`, not an empty list: the collector
     // must not read it as evidence that the recents are gone.

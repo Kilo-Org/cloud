@@ -12,6 +12,17 @@ import { hasVisibleText } from '@kilocode/app-shared/text';
 import type { Result } from '@kilocode/web-shared/lib/maybe-result';
 import { CompanyDomainSchema } from './company-domain';
 
+export {
+  organizationMembershipChildSchema,
+  organizationMembershipEntrySchema,
+  organizationMembershipListSchema,
+} from '@kilocode/app-shared/organizations';
+export type {
+  OrganizationMembershipChild,
+  OrganizationMembershipEntry,
+  OrganizationMembershipList,
+} from '@kilocode/app-shared/organizations';
+
 // Re-export base types that don't depend on schema.ts
 export type {
   OrganizationRole,

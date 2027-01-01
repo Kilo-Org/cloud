@@ -18,11 +18,19 @@ import type {
   BrowserToolChildFrame,
   BrowserToolRefEntry,
 } from './browser-tool-session';
-import type { BrowserToolPageSession } from './browser-tool-snapshot';
+import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import {
-  MAX_BROWSER_TOOL_NAME_LENGTH,
+  axValueText,
+  collapseWhitespace,
+  decodeFullAxTreeNodes,
+  formatAxAttributes,
+  INTERACTIVE_ROLES,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  normalizeAriaName,
+  renderBrowserAriaSnapshotLine,
+  TEXT_ROLES,
+  toAriaRef,
 } from './browser-tool-snapshot';
 
 /**
@@ -375,7 +383,7 @@ export const withheldFrameLine = (
   depth: number,
   ref?: string
 ): AgentSnapshotLine => ({
-  attributes: `[origin withheld: ${origin}]`,
+  attributes: ` [origin withheld: ${origin}]`,
   depth,
   name: '',
   ...(ref === undefined ? {} : { ref }),
@@ -385,52 +393,6 @@ export const withheldFrameLine = (
 /* ------------------------------------------------------------------ */
 /* Accessibility tree splicing                                         */
 /* ------------------------------------------------------------------ */
-
-const axValueSchema = z.object({
-  type: z.string().optional(),
-  value: z.union([z.boolean(), z.number(), z.string()]).optional(),
-});
-const axNodeSchema = z.object({
-  backendDOMNodeId: z.number().optional(),
-  childIds: z.array(z.string()).optional(),
-  ignored: z.boolean().optional(),
-  name: axValueSchema.optional(),
-  nodeId: z.string(),
-  properties: z.array(z.object({ name: z.string(), value: axValueSchema.optional() })).optional(),
-  role: axValueSchema.optional(),
-});
-const axTreePayloadSchema = z.object({ nodes: z.array(axNodeSchema).optional() });
-type AxNode = z.infer<typeof axNodeSchema>;
-
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
-  'button',
-  'checkbox',
-  'combobox',
-  'link',
-  'listbox',
-  'menuitem',
-  'option',
-  'radio',
-  'searchbox',
-  'slider',
-  'spinbutton',
-  'switch',
-  'tab',
-  'textbox',
-  'treeitem',
-]);
-
-const TEXT_ROLES: ReadonlySet<string> = new Set([
-  'InlineTextBox',
-  'LineBreak',
-  'StaticText',
-  'text',
-]);
-
-const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
-
-const axText = (value: z.infer<typeof axValueSchema> | undefined): string =>
-  value?.value === undefined ? '' : String(value.value);
 
 const REF_PATTERN = /^e(\d+)$/u;
 
@@ -443,7 +405,7 @@ export const backendNodeIdOfRef = (ref: string): number | undefined => {
 
 export interface ScopedSnapshotInput {
   /** The main frame's own accessibility tree. */
-  readonly topNodes: readonly AxNode[];
+  readonly topNodes: readonly BrowserAriaNode[];
   /** Owner iframe backend node id → frame id, for every child frame. */
   readonly ownerFrameByBackendNodeId: ReadonlyMap<number, string>;
   /**
@@ -453,7 +415,7 @@ export interface ScopedSnapshotInput {
    */
   readonly ownerFramesByFrameId?: ReadonlyMap<string, ReadonlyMap<number, string>>;
   /** Accessibility trees of the frames the agent may read, keyed by frame id. */
-  readonly readableTrees: ReadonlyMap<string, readonly AxNode[]>;
+  readonly readableTrees: ReadonlyMap<string, readonly BrowserAriaNode[]>;
   /** Withheld frame id → origin. */
   readonly withheld: ReadonlyMap<string, string>;
   /**
@@ -480,7 +442,7 @@ const EMPTY_OWNERS: ReadonlyMap<number, string> = new Map();
 
 /** One tree the walk renders, with the owner map that describes its own node ids. */
 interface WalkTree {
-  readonly nodes: readonly AxNode[];
+  readonly nodes: readonly BrowserAriaNode[];
   readonly owners: ReadonlyMap<number, string>;
 }
 
@@ -499,7 +461,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
   const walk = (tree: WalkTree, depthBudget: number | undefined, depth: number): void => {
     const { nodes, owners } = tree;
-    const byId = new Map<string, AxNode>();
+    const byId = new Map<string, BrowserAriaNode>();
 
     for (const node of nodes) {
       byId.set(node.nodeId, node);
@@ -513,15 +475,15 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       }
     }
 
-    const visit = (node: AxNode, atDepth: number): void => {
+    const visit = (node: BrowserAriaNode, atDepth: number): void => {
       if (lines.length >= (input.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)) {
         truncated = true;
 
         return;
       }
 
-      const role = collapseWhitespace(axText(node.role));
-      const name = collapseWhitespace(axText(node.name)).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
+      const role = collapseWhitespace(axValueText(node.role));
+      const name = normalizeAriaName(axValueText(node.name));
       const backendNodeId = node.backendDOMNodeId;
       const ownerFrameId = backendNodeId === undefined ? undefined : owners.get(backendNodeId);
       const withheldOrigin =
@@ -538,13 +500,15 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
           }
         } else if (role !== '' && (name !== '' || interactive)) {
           const emittedRef =
-            interactive && backendNodeId !== undefined ? `e${String(backendNodeId)}` : undefined;
+            interactive && backendNodeId !== undefined ? toAriaRef(backendNodeId) : undefined;
+          const attributes = formatAxAttributes(node);
 
           if (emittedRef !== undefined && backendNodeId !== undefined) {
             refs.push({ backendNodeId, ref: emittedRef });
           }
 
           lines.push({
+            ...(attributes === '' ? {} : { attributes }),
             depth: atDepth,
             name,
             role,
@@ -561,7 +525,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
       if (withheldOrigin !== undefined) {
         // A withheld frame's owner element is all the agent may see of it: one line carrying a ref (so the frame can be targeted for `read:<origin>`) and the withheld origin, with no child node and no document content. Rendered like the Playwright backend's `- iframe [ref=eN] [origin withheld: <origin>]`.
-        const emittedRef = backendNodeId === undefined ? undefined : `e${String(backendNodeId)}`;
+        const emittedRef = backendNodeId === undefined ? undefined : toAriaRef(backendNodeId);
 
         if (emittedRef !== undefined && backendNodeId !== undefined) {
           refs.push({ backendNodeId, ref: emittedRef });
@@ -726,16 +690,14 @@ const frameChannel = (input: {
 const readFrameAxTree = async (
   channel: FrameChannel,
   frameId?: string
-): Promise<readonly AxNode[] | undefined> => {
+): Promise<readonly BrowserAriaNode[] | undefined> => {
   try {
-    const parsed = axTreePayloadSchema.safeParse(
+    return decodeFullAxTreeNodes(
       await channel.send(
         'Accessibility.getFullAXTree',
         frameId === undefined || channel.childRoot ? {} : { frameId }
       )
     );
-
-    return parsed.success ? (parsed.data.nodes ?? []) : undefined;
   } catch {
     // A frame that navigated, detached, or never had a readable session.
     return undefined;
@@ -911,26 +873,13 @@ export interface AgentReadScope {
   readonly readableOrigins: readonly string[];
 }
 
-const renderLine = (line: AgentSnapshotLine): string => {
-  const indent = '  '.repeat(line.depth);
-
-  if (line.textLeaf === true) {
-    return `${indent}- text: ${line.name}`;
-  }
-
-  const name = line.name === '' ? '' : ` "${line.name.replaceAll('"', '')}"`;
-  const ref = line.ref === undefined ? '' : ` [ref=${line.ref}]`;
-  const attributes = line.attributes === undefined ? '' : ` ${line.attributes}`;
-
-  return `${indent}- ${line.role}${name}${ref}${attributes}`;
-};
-
 /** The line renderer shared with the plain snapshot path; exported so the agent format stays one format. */
-export const renderAgentSnapshotLine = renderLine;
+export const renderAgentSnapshotLine = (line: AgentSnapshotLine): string =>
+  renderBrowserAriaSnapshotLine(line);
 
 const markFrameSubtreeUnreadable = (input: {
   readonly frames: readonly BrowserAgentFrame[];
-  readonly readableTrees: Map<string, readonly AxNode[]>;
+  readonly readableTrees: Map<string, readonly BrowserAriaNode[]>;
   readonly sessionRoot: string;
   readonly unreadableFrameIds: Set<string>;
   readonly withheldByFrameId: Map<string, string>;
@@ -987,7 +936,7 @@ const withholdUnanchoredSubtrees = (input: {
   readonly frames: readonly BrowserAgentFrame[];
   readonly ownerAnchors: ReadonlyMap<string, FrameOwnerAnchor>;
   readonly parents: ReadonlyMap<string, string | undefined>;
-  readonly readableTrees: Map<string, readonly AxNode[]>;
+  readonly readableTrees: Map<string, readonly BrowserAriaNode[]>;
   readonly rootId: string;
   readonly unreadableFrameIds: Set<string>;
   readonly withheldByFrameId: Map<string, string>;
@@ -1100,7 +1049,7 @@ export const captureAgentAriaSnapshot = async (
       lines: unframed.lines,
       readableFrameIds: [],
       refs: unframed.refs,
-      text: unframed.lines.map(renderLine).join('\n'),
+      text: unframed.lines.map(renderBrowserAriaSnapshotLine).join('\n'),
       truncated: unframed.truncated,
       withheldFrames: [],
     };
@@ -1151,7 +1100,7 @@ export const captureAgentAriaSnapshot = async (
     };
   }
 
-  const readableTrees = new Map<string, readonly AxNode[]>();
+  const readableTrees = new Map<string, readonly BrowserAriaNode[]>();
   const unreadableFrameIds = new Set<string>();
   const descendantIds = new Set(descendants.map(frame => frame.id));
   const [treeReads, ownerAnchors] = await Promise.all([
@@ -1306,7 +1255,7 @@ export const captureAgentAriaSnapshot = async (
   const body =
     lines.length === 0
       ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
+      : lines.map(line => renderBrowserAriaSnapshotLine(line)).join('\n');
   const text = snapshot.truncated
     ? `${body}\n... (snapshot truncated at ${String(options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
     : body;
@@ -1996,7 +1945,7 @@ export const captureAgentSnapshotView = async (
   const body =
     lines.length === 0
       ? '(no accessibility nodes)'
-      : lines.map(line => renderLine(line)).join('\n');
+      : lines.map(line => renderBrowserAriaSnapshotLine(line)).join('\n');
   const unchecked = frameProbes.some(probe => probe.hiddenTextUnchecked === true);
   const checked = unchecked ? `${body}\n${UNCHECKED_TEXT_NOTE}` : body;
   const text = capture.truncated

@@ -184,7 +184,7 @@ const isFullAxTreeResult = (
   );
 };
 
-const decodeFullAxTreeNodes = (value: unknown): readonly BrowserAriaNode[] | undefined => {
+export const decodeFullAxTreeNodes = (value: unknown): readonly BrowserAriaNode[] | undefined => {
   if (!isFullAxTreeResult(value)) {
     return undefined;
   }
@@ -275,7 +275,7 @@ export interface BrowserAriaSnapshotCapture {
  * Interactive roles carry `[ref=eN]`, matching the scripting backend's
  * `__buildAria` so both backends present one snapshot format.
  */
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
+export const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
   'button',
   'checkbox',
   'combobox',
@@ -293,22 +293,22 @@ const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
   'treeitem',
 ]);
 
-const TEXT_ROLES: ReadonlySet<string> = new Set([
+export const TEXT_ROLES: ReadonlySet<string> = new Set([
   'InlineTextBox',
   'LineBreak',
   'StaticText',
   'text',
 ]);
 
-const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
+export const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
-const normalizeAriaName = (value: string): string =>
+export const normalizeAriaName = (value: string): string =>
   collapseWhitespace(value).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
 
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
 export const toAriaRef = (backendNodeId: number): string => `e${String(backendNodeId)}`;
 
-const axValueText = (value: BrowserAriaAxValue | undefined): string =>
+export const axValueText = (value: BrowserAriaAxValue | undefined): string =>
   value?.value === undefined ? '' : String(value.value);
 
 type AxScalarValue = string | number | boolean | undefined;
@@ -321,7 +321,7 @@ const isAxTruthy = (value: AxScalarValue): boolean =>
   value === true || value === 'mixed' || value === 'true';
 
 /** CDP accessibility properties rendered the way the scripting backend renders its `[level=..]`/`[disabled]` set. */
-const formatAxAttributes = (node: BrowserAriaNode): string => {
+export const formatAxAttributes = (node: BrowserAriaNode): string => {
   let level: AxScalarValue = undefined;
   let disabled: AxScalarValue = undefined;
   let checked: AxScalarValue = undefined;

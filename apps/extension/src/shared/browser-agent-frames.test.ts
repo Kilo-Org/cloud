@@ -14,6 +14,7 @@ import {
   readAgentScreenshotGeometry,
   readSensitiveFieldBoxes,
   readWithheldFrameBoxes,
+  renderAgentSnapshotLine,
   screenshotScale,
   withheldFramesOf,
   withheldFrameLine,
@@ -738,6 +739,46 @@ describe('scoped snapshot', () => {
       { depth: 2, name: 'Pay', ref: 'e31', role: 'button' },
       withheldFrameLine('https://ads.example.com', 1, 'e20'),
     ]);
+  });
+
+  it('renders CDP accessibility attributes on scoped lines and omits them when absent', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        {
+          childIds: ['2', '3'],
+          name: { value: 'Page' },
+          nodeId: '1',
+          role: { value: 'RootWebArea' },
+        },
+        {
+          backendDOMNodeId: 2,
+          name: { value: 'Title' },
+          nodeId: '2',
+          properties: [{ name: 'level', value: { value: 2 } }],
+          role: { value: 'heading' },
+        },
+        {
+          backendDOMNodeId: 3,
+          name: { value: 'Save' },
+          nodeId: '3',
+          properties: [
+            { name: 'checked', value: { value: true } },
+            { name: 'disabled', value: { value: true } },
+          ],
+          role: { value: 'button' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines.map(renderAgentSnapshotLine)).toStrictEqual([
+      '- RootWebArea "Page"',
+      '  - heading "Title"[level=2]',
+      '  - button "Save" [ref=e3][disabled][checked]',
+    ]);
+    expect(snapshot.lines[0]).not.toHaveProperty('attributes');
   });
 
   it('counts only printed levels against depth', () => {

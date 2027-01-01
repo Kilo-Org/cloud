@@ -407,10 +407,12 @@ describe('utsSocketGate', () => {
       expect(afterCheck).toEqual({ action: 'allow' });
       expect(afterCheck).not.toBeInstanceOf(Promise);
 
+      vi.setSystemTime(now);
       const expiring = utsSocketGate({
         record: { ...record, expiresAt: Math.floor((now + 1_000) / 1000) },
         check,
       });
+      expect(expiring.check()).toEqual({ action: 'allow' });
       vi.setSystemTime(now + 2_000);
       await expect(expiring.check()).resolves.toEqual({
         action: 'close',
@@ -861,6 +863,49 @@ describe('relaySockets', () => {
     await settle();
     expect(client.sent).toEqual([frame]);
     expect(client.closes).toEqual([]);
+  });
+
+  it('fails closed when the recheck gate throws synchronously', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+        gate: {
+          intervalMs: 60_000,
+          check() {
+            throw new Error('gate failed');
+          },
+        },
+      });
+      expect(client.closes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const closed = [{ code: 1013, reason: 'Session check unavailable' }];
+      expect(client.closes).toEqual(closed);
+      expect(upstream.closes).toEqual(closed);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails closed when the recheck gate rejects', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      relaySockets(client as unknown as WebSocket, upstream as unknown as WebSocket, {
+        gate: {
+          intervalMs: 60_000,
+          check: () => Promise.reject(new Error('gate failed')),
+        },
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const closed = [{ code: 1013, reason: 'Session check unavailable' }];
+      expect(client.closes).toEqual(closed);
+      expect(upstream.closes).toEqual(closed);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('bounds a deferred upstream close when a queued frame gate never settles', async () => {

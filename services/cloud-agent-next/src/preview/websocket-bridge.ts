@@ -1,4 +1,5 @@
 import { closeWebSocketQuietly as closeQuietly } from '../shared/websocket-close.js';
+import { utf8ByteLength } from '../shared/worktree-changes-wire.js';
 import {
   gateUtsSocketFrame,
   utsSocketAuthorizationExpired,
@@ -16,30 +17,6 @@ export type PreviewSocketAuthorization = {
   record: UtsSocketRecord;
   check: UtsSocketRevocationChecker;
 };
-
-/** UTF-8 byte length without allocating an encoded copy, matching TextEncoder. */
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const code = text.charCodeAt(index);
-    if (code < 0x80) {
-      bytes += 1;
-    } else if (code < 0x800) {
-      bytes += 2;
-    } else if (code >= 0xd800 && code <= 0xdbff) {
-      const next = text.charCodeAt(index + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        index += 1;
-      } else {
-        bytes += 3;
-      }
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
 
 /** The most one direction may hold while a frame waits for the gate or a Blob conversion. */
 export const RELAY_MAX_QUEUED_BYTES = 16 * 1024 * 1024;
@@ -249,9 +226,18 @@ export function relaySockets(
   let mayForward: (() => boolean | Promise<boolean>) | undefined;
   const gate = options.gate;
   if (gate !== undefined) {
+    const closeUnavailable = (): false => {
+      closeBoth(1013, 'Session check unavailable');
+      return false;
+    };
     mayForward = () => {
       if (closed) return false;
-      const result = gate.check(abort.signal);
+      let result: SocketRelayDecision | Promise<SocketRelayDecision>;
+      try {
+        result = gate.check(abort.signal);
+      } catch {
+        return closeUnavailable();
+      }
       const apply = (decision: SocketRelayDecision): boolean => {
         if (closed) return false;
         if (decision.action === 'close') {
@@ -261,7 +247,7 @@ export function relaySockets(
         return true;
       };
       if ('action' in result) return apply(result);
-      return result.then(apply);
+      return result.then(apply, closeUnavailable);
     };
     const recheck = mayForward;
     recheckTimer = setInterval(() => {

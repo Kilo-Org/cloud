@@ -10,12 +10,20 @@ import {
   label,
   orgId,
   otherOrgId,
-  PERIOD,
   usage,
 } from '@/lib/auto-routing-analytics/turn-row-source.test-helpers';
 import type * as TurnRowSource from '@/lib/auto-routing-analytics/turn-row-source';
 
 const path = 'autoRoutingAnalytics.getTurnComparison';
+const fixtureNow = new Date();
+const fixtureStart = new Date(
+  Date.UTC(fixtureNow.getUTCFullYear(), fixtureNow.getUTCMonth(), fixtureNow.getUTCDate())
+);
+const PERIOD = {
+  start: fixtureStart.toISOString(),
+  end: new Date(fixtureStart.getTime() + 86_400_000).toISOString(),
+};
+const CREATED_AT = new Date(fixtureStart.getTime() + 9 * 3_600_000).toISOString();
 const mockRead = jest.fn<typeof TurnRowSource.readTurnRows>();
 jest.doMock('@/lib/auto-routing-analytics/turn-row-source', () => {
   const actual = jest.requireActual<typeof TurnRowSource>(
@@ -75,8 +83,8 @@ async function addTurn(
 ) {
   const { auto, organizationId, attemptUserId } = options;
   const turnMessageId = `turn-${sessionId}`;
-  const createdAt = '2026-12-07T09:00:00.000Z';
-  await closeTurn({ sessionId, turnMessageId, auto, organizationId });
+  const createdAt = CREATED_AT;
+  await closeTurn({ sessionId, turnMessageId, auto, organizationId, closedAt: createdAt });
   const usageId = await usage({
     id: v7({ msecs: Date.parse(createdAt) }),
     sessionId,
@@ -130,13 +138,14 @@ describe('organization turn comparison over tRPC', () => {
 
   test('accepts exactly seven days and rejects a longer window before reading', async () => {
     setRollout('true');
+    const sevenDays = Date.parse(PERIOD.start) + 7 * 86_400_000;
     const response = await getComparison(billingToken, {
       organizationId: orgId,
-      period: { ...PERIOD, end: '2026-12-14T00:00:00.001Z' },
+      period: { ...PERIOD, end: new Date(sevenDays + 1).toISOString() },
     });
     expect(response.status).toBe(400);
     expect(mockRead).not.toHaveBeenCalled();
-    const period = { ...PERIOD, end: '2026-12-14T00:00:00.000Z' };
+    const period = { ...PERIOD, end: new Date(sevenDays).toISOString() };
     const accepted = await getComparison(billingToken, { organizationId: orgId, period });
     expect(accepted.status).toBe(200);
     expect(mockRead).toHaveBeenCalledWith({ organizationId: orgId, period }, path);

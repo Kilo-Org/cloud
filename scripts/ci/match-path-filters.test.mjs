@@ -231,24 +231,18 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
   const select = changedFiles =>
     evaluateFilters({ changedFiles, baseValid: true, eventName: 'merge_group' });
 
-  // A single non-heavy test file is the only one-shard related fast path.
-  const singleTest = select([componentTests(1)[0]]);
-  assert.equal(singleTest.web_test_mode, 'related');
-  assert.equal(singleTest.web_test_shards, '[1]');
-  assert.equal(singleTest.web_test_shard_count, '1');
-
-  // A single heavy test file misses the one-shard path and uses the estimate.
-  const singleHeavyTest = select(['apps/web/src/routers/user-router.test.ts']);
-  assert.equal(singleHeavyTest.web_test_mode, 'related-sharded');
-  assert.equal(singleHeavyTest.web_test_shard_count, '6');
-
-  // 2-3 non-heavy test files split the 21 guards across two shards.
-  for (const count of [2, 3]) {
+  // 1-3 non-heavy test files split the 21 guards across two shards (no 1/1 bypass).
+  for (const count of [1, 2, 3]) {
     const out = select(componentTests(count));
     assert.equal(out.web_test_mode, 'related-sharded');
     assert.equal(out.web_test_shards, '[1,2]');
     assert.equal(out.web_test_shard_count, '2');
   }
+
+  // A single heavy test file misses the two-shard fast path and uses the estimate.
+  const singleHeavyTest = select(['apps/web/src/routers/user-router.test.ts']);
+  assert.equal(singleHeavyTest.web_test_mode, 'related-sharded');
+  assert.equal(singleHeavyTest.web_test_shard_count, '6');
 
   // A single low-risk component leaf also runs across two shards.
   const singleLeaf = select(['apps/web/src/components/C0.tsx']);

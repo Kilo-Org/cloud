@@ -1208,7 +1208,7 @@ test('related web test-only batches honor the filter shard count', () => {
   }
 });
 
-test('related web non-heavy test file stays a single web-test task', () => {
+test('related web single non-heavy test file shards across two web-test tasks', () => {
   const { dir, base, git } = fixture;
   const rel = 'apps/web/src/components/non-heavy.test.tsx';
   try {
@@ -1233,29 +1233,26 @@ test('related web non-heavy test file stays a single web-test task', () => {
       { cwd: dir, policyRoot: repoRoot }
     );
     assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
-    const obligation = 'web-test/related-shard-1/1';
-    const relatedTasks = plan.tasks.filter(task =>
-      task.key.startsWith('ci/web-test/related-shard-')
-    );
-    assert.equal(relatedTasks.length, 1, 'pure test-file change stays a single task');
-    const [task] = relatedTasks;
-    assert.deepEqual(task.obligations, [obligation]);
+    const relatedTasks = plan.tasks
+      .filter(task => task.key.startsWith('ci/web-test/related-shard-'))
+      .sort((a, b) => a.input.shard - b.input.shard);
+    assert.equal(relatedTasks.length, 2, 'single non-heavy test file splits 21 guards across 2 tasks');
     const ciSuite = plan.suites.find(suite => suite.name === 'ci');
-    assert.equal(task.key, 'ci/web-test/related-shard-1/1');
-    assert.equal(task.suite, 'ci');
-    assert.equal(task.profile, 'postgres');
-    assert.equal(task.input.kind, 'web-test-shard');
-    assert.equal(task.input.mode, 'related');
-    assert.ok(task.input.files.includes(rel));
-    assert.equal(task.input.shard, 1);
-    assert.equal(task.input.shardTotal, 1);
-    assert.ok(ciSuite.obligations.includes(obligation));
+    for (const [index, task] of relatedTasks.entries()) {
+      const shard = index + 1;
+      const obligation = `web-test/related-shard-${shard}/2`;
+      assert.deepEqual(task.obligations, [obligation]);
+      assert.equal(task.key, `ci/web-test/related-shard-${shard}/2`);
+      assert.equal(task.suite, 'ci');
+      assert.equal(task.profile, 'postgres');
+      assert.equal(task.input.kind, 'web-test-shard');
+      assert.equal(task.input.mode, 'related-sharded');
+      assert.ok(task.input.files.includes(rel));
+      assert.equal(task.input.shard, shard);
+      assert.equal(task.input.shardTotal, 2);
+      assert.ok(ciSuite.obligations.includes(obligation));
+    }
     assert.ok(!ciSuite.obligations.includes(`web-test/file:${rel}`));
-    assert.ok(
-      !plan.tasks.some(task =>
-        task.obligations.some(taskObligation => taskObligation.startsWith(`${obligation}/shard-`))
-      )
-    );
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

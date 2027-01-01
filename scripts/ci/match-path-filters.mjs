@@ -125,9 +125,8 @@ const relatedWebShardCount = webSourceFiles => {
   ).length;
   if (sourceFiles.length === 0) {
     const heavyTests = testFiles.filter(file => RELATED_WEB_HEAVY_TEST_RE.test(file)).length;
-    if (testFiles.length === 1 && heavyTests === 0) return 1;
     if (
-      testFiles.length >= 2 &&
+      testFiles.length >= 1 &&
       testFiles.length <= RELATED_WEB_SMALL_TEST_BATCH_MAX &&
       heavyTests === 0
     ) {

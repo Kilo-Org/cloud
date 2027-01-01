@@ -244,6 +244,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     const rejected = await mint(STS_NOW + 3_720_001);
     expect(rejected.status).toBe(502);
     expect(rejected.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('upstream_invalid_response');
+    expect(rejected.headers.get('cache-control')).toBe('no-store');
   });
 
   it('relays production STS installation lookup, mint and revoke end to end over HTTP without logging secrets', async () => {
@@ -872,6 +873,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       );
       expect(response.status).toBe(403);
       expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('path_not_allowed');
+      expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER)).toBeNull();
       expect(upstream).toEqual([]);
     }
@@ -970,6 +972,8 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     expect(response.status).toBe(405);
     expect(response.headers.get('allow')).toBe(allow);
+    expect(response.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('method_not_allowed');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(upstream).toEqual([]);
   });
 
@@ -1484,6 +1488,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     expect(second.status).toBe(503);
     expect(second.headers.get('retry-after')).toBe('1');
     expect(second.headers.get(GITHUB_RELAY_ERROR_HEADER)).toBe('busy');
+    expect(second.headers.get('cache-control')).toBe('no-store');
     gate.resolve();
     expect((await first).status).toBe(200);
   });

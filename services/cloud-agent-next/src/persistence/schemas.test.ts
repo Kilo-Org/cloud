@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import * as z from 'zod';
 import {
   AttachmentsSchema,
   EncryptedSecretEnvelopeSchema,
@@ -1386,5 +1387,106 @@ describe('prepareSession config caps', () => {
         })
       ).success
     ).toBe(false);
+  });
+
+  it('keeps a __proto__ environment or header entry in the materialized budget frame', () => {
+    const schema = mcpServersRecordSchema(z.any());
+    const perValue = 'x'.repeat(4096);
+    for (const field of ['environment', 'headers'] as const) {
+      const serverType =
+        field === 'environment'
+          ? { type: 'local', command: ['node'] }
+          : { type: 'remote', url: 'https://example.com/mcp' };
+      const keys = ['__proto__', ...Array.from({ length: 18 }, (_, index) => `KEY_${index}`)];
+      const frameBytes = new TextEncoder().encode(
+        JSON.stringify({
+          local: {
+            ...serverType,
+            [field]: Object.fromEntries(keys.map(key => [key, ''])),
+          },
+        })
+      ).byteLength;
+      const boundary = MAX_MCP_PLAINTEXT_BYTES - frameBytes - 18 * perValue.length;
+      expect(boundary).toBeLessThanOrEqual(8192);
+      const recordWith = (protoValueLength: number) =>
+        Object.fromEntries(
+          keys.map(key => [key, key === '__proto__' ? 'x'.repeat(protoValueLength) : perValue])
+        );
+
+      expect(
+        schema.safeParse({
+          local: { ...serverType, [field]: recordWith(boundary) },
+        }).success
+      ).toBe(true);
+      expect(
+        schema.safeParse({
+          local: { ...serverType, [field]: recordWith(boundary + 1) },
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it('enumerates each environment and header record once while measuring the budget', () => {
+    const environment = { KEY_A: 'a', KEY_B: 'b' };
+    const headers = { Authorization: 'secret' };
+    let environmentEnumerations = 0;
+    let headerEnumerations = 0;
+    const countingOwnKeys = (onEnumerate: () => void): ProxyHandler<object> => ({
+      ownKeys: target => {
+        onEnumerate();
+        return Reflect.ownKeys(target);
+      },
+    });
+    const schema = mcpServersRecordSchema(z.any());
+
+    expect(
+      schema.safeParse({
+        local: {
+          type: 'local',
+          command: ['node'],
+          environment: new Proxy(
+            environment,
+            countingOwnKeys(() => (environmentEnumerations += 1))
+          ),
+        },
+        remote: {
+          type: 'remote',
+          url: 'https://example.com/mcp',
+          headers: new Proxy(
+            headers,
+            countingOwnKeys(() => (headerEnumerations += 1))
+          ),
+        },
+      }).success
+    ).toBe(true);
+    expect(environmentEnumerations).toBe(1);
+    expect(headerEnumerations).toBe(1);
+  });
+
+  it('budgets secrets under servers named environment or headers like any other server', () => {
+    const metadataWith = (mcpServers: Record<string, MCPServerConfig>) => ({
+      version: 1,
+      sessionId: 'session123',
+      orgId: 'org456',
+      userId: 'user789',
+      timestamp: Date.now(),
+      mcpServers,
+    });
+    const perValue = 'x'.repeat(4096);
+    const entries = (count: number) =>
+      Object.fromEntries(Array.from({ length: count }, (_, index) => [`KEY_${index}`, perValue]));
+    const localUnder = (name: string, count: number) =>
+      metadataWith({
+        [name]: { type: 'local', command: ['node'], environment: entries(count) },
+      });
+    const remoteUnder = (name: string, count: number) =>
+      metadataWith({
+        [name]: { type: 'remote', url: 'https://example.com/mcp', headers: entries(count) },
+      });
+
+    expect(MetadataSchema.safeParse(localUnder('environment', 19)).success).toBe(true);
+    expect(MetadataSchema.safeParse(localUnder('environment', 21)).success).toBe(false);
+    expect(MetadataSchema.safeParse(remoteUnder('headers', 19)).success).toBe(true);
+    expect(MetadataSchema.safeParse(remoteUnder('headers', 21)).success).toBe(false);
   });
 });

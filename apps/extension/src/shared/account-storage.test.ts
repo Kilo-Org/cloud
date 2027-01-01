@@ -14,15 +14,34 @@ import {
 } from './account-storage';
 import type { AccountStorageArea } from './account-storage';
 
-/* Mirrors WXT storage: `snapshot('local')` returns unprefixed keys, `removeItems` takes `local:` keys. */
+/*
+ * Mirrors WXT storage: `getKeys('local')` and `snapshot('local')` return unprefixed keys,
+ * `removeItems` takes `local:` keys. Cleanup must enumerate keys without reading values, so
+ * `snapshot` throws unless a migration or quarantine test opts in.
+ */
 const createLocalStorage = (
-  initial: Record<string, unknown>
-): { readonly local: Map<string, unknown>; readonly storage: AccountStorageArea } => {
+  initial: Record<string, unknown>,
+  options: { readonly allowSnapshot?: boolean } = {}
+): {
+  readonly local: Map<string, unknown>;
+  readonly storage: AccountStorageArea;
+  readonly snapshotCalls: () => number;
+  readonly getKeysCalls: () => number;
+} => {
   const local = new Map(Object.entries(initial));
+  let snapshotCalls = 0;
+  let getKeysCalls = 0;
 
   return {
+    getKeysCalls: () => getKeysCalls,
     local,
+    snapshotCalls: () => snapshotCalls,
     storage: {
+      getKeys: base => {
+        expect(base).toBe('local');
+        getKeysCalls += 1;
+        return [...local.keys()];
+      },
       removeItems: keys => {
         for (const key of keys) {
           local.delete(key.slice('local:'.length));
@@ -32,6 +51,10 @@ const createLocalStorage = (
         local.set(key.slice('local:'.length), value);
       },
       snapshot: base => {
+        snapshotCalls += 1;
+        if (options.allowSnapshot !== true) {
+          throw new Error('cleanup must enumerate keys without reading stored values');
+        }
         expect(base).toBe('local');
         return Object.fromEntries(local);
       },
@@ -40,6 +63,24 @@ const createLocalStorage = (
 };
 
 describe('account storage on sign-out', () => {
+  it('enumerates cleanup keys without reading stored values', async () => {
+    const { local, storage, snapshotCalls, getKeysCalls } = createLocalStorage({
+      kiloAgentConversations: { conversations: [] },
+      'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      kiloAgentDrafts: { half: 'typed' },
+      kiloLocalAgentSettings: { enabled: true },
+    });
+
+    await clearAccountStorage(storage, null);
+
+    expect(snapshotCalls()).toBe(0);
+    expect(getKeysCalls()).toBe(1);
+    expect(Object.fromEntries(local)).toStrictEqual({
+      'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      kiloLocalAgentSettings: { enabled: true },
+    });
+  });
+
   it('keeps quarantined legacy stores through a later cleanup', async () => {
     const { local, storage } = createLocalStorage({
       kiloAgentConversations: { conversations: [] },
@@ -216,10 +257,13 @@ describe('account storage on sign-out', () => {
   });
 
   it('migrates unkeyed conversation items under the encoded subject key', async () => {
-    const { local, storage } = createLocalStorage({
-      'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
-      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
-    });
+    const { local, storage } = createLocalStorage(
+      {
+        'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
+        'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
+      },
+      { allowSnapshot: true }
+    );
 
     await migrateAccountStorage(storage, 'team::alice');
 
@@ -234,24 +278,27 @@ describe('account storage on sign-out', () => {
   });
 
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {
-    const { local, storage } = createLocalStorage({
-      kiloAgentConversation: { events: [] },
-      'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
-      kiloAgentConversations: { conversations: ['legacy'] },
-      kiloAgentDrafts: { 'conversation-1': 'half typed' },
-      kiloAgentMemories: [{ id: 'mem-legacy' }],
-      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
-      kiloAgentWorkflows: [{ id: 'wf-legacy' }],
-      kiloAgentWorkflowsIndex: { revision: 'legacy' },
-      kiloAgentWorkflowsIndexRevision: 'legacy',
-      kiloMemorySettings: { autoApproveMemorySaves: true },
-      kiloPendingAgentMemoryDraft: { text: 'legacy memory draft' },
-      kiloPendingWorkflowSave: { name: 'legacy draft' },
-      kiloRemoteMcpServers: { servers: [] },
-      kiloRemoteMcpTools: { tools: { 'server-1': [] } },
-      kiloWebMcpSettings: { allowWebMcpInSafeMode: true },
-      kiloWorkflowSettings: { autoApproveWorkflowRuns: true },
-    });
+    const { local, storage } = createLocalStorage(
+      {
+        kiloAgentConversation: { events: [] },
+        'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
+        kiloAgentConversations: { conversations: ['legacy'] },
+        kiloAgentDrafts: { 'conversation-1': 'half typed' },
+        kiloAgentMemories: [{ id: 'mem-legacy' }],
+        'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
+        kiloAgentWorkflows: [{ id: 'wf-legacy' }],
+        kiloAgentWorkflowsIndex: { revision: 'legacy' },
+        kiloAgentWorkflowsIndexRevision: 'legacy',
+        kiloMemorySettings: { autoApproveMemorySaves: true },
+        kiloPendingAgentMemoryDraft: { text: 'legacy memory draft' },
+        kiloPendingWorkflowSave: { name: 'legacy draft' },
+        kiloRemoteMcpServers: { servers: [] },
+        kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+        kiloWebMcpSettings: { allowWebMcpInSafeMode: true },
+        kiloWorkflowSettings: { autoApproveWorkflowRuns: true },
+      },
+      { allowSnapshot: true }
+    );
 
     await migrateAccountStorage(storage, 'user-1');
 
@@ -298,15 +345,18 @@ describe('account storage on sign-out', () => {
 
 describe('legacy store quarantine', () => {
   it('moves unowned account data aside and keeps device settings', async () => {
-    const { local, storage } = createLocalStorage({
-      kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
-      'kiloAgentConversationItem::conv-1': { events: ['old'] },
-      kiloAgentConversations: { conversations: [{ title: 'old' }] },
-      kiloAgentDrafts: { draft: true },
-      'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
-      kiloLocalAgentSettings: { enabled: true },
-      kiloRemoteMcpTools: { tools: { 'server-1': [] } },
-    });
+    const { local, storage } = createLocalStorage(
+      {
+        kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
+        'kiloAgentConversationItem::conv-1': { events: ['old'] },
+        kiloAgentConversations: { conversations: [{ title: 'old' }] },
+        kiloAgentDrafts: { draft: true },
+        'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
+        kiloLocalAgentSettings: { enabled: true },
+        kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      },
+      { allowSnapshot: true }
+    );
 
     await quarantineAccountStorage(storage, 'user-1');
 

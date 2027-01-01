@@ -848,6 +848,19 @@ describe('applyArtifactSnapshot precomputed index', () => {
     expect(applyArtifactSnapshot(snapshot, { forceRepair: true })).toBe(false);
     expect(fakeFs.stats.textSyncCalls).toBe(1);
   });
+
+  it('rewrites a missing index even when supplied bytes match the pre-read snapshot', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    const canonical = serializeArtifactMirrorManifest(snapshot);
+    applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: null });
+    fakeFs.remove(MANIFEST_URI);
+
+    fakeFs.stats.textSyncCalls = 0;
+    applyArtifactSnapshot(snapshot, { bytes: canonical, currentBytes: canonical });
+
+    expect(fakeFs.readFile(MANIFEST_URI)).toBe(canonical);
+    expect(fakeFs.stats.textSyncCalls).toBe(0);
+  });
 });
 
 describe('readArtifactMirror', () => {

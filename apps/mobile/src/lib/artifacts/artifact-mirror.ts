@@ -370,7 +370,7 @@ function writeManifest(root: Directory, bytes: string, currentBytes?: string | n
   const unchanged =
     currentBytes === undefined
       ? target.exists && target.textSync() === bytes
-      : currentBytes === bytes;
+      : currentBytes === bytes && target.exists;
   if (unchanged) {
     return;
   }

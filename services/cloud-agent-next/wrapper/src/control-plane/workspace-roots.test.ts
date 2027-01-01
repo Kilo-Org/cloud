@@ -141,7 +141,6 @@ describe('reconcileRoots', () => {
         adoptActive -= 1;
         adoptCompleted += 1;
       },
-      hasGit: async () => false,
       clone: async root => {
         if (adoptCompleted < 2) cloneBeforeAdopt = true;
         cloned.push(root.directory);
@@ -180,7 +179,6 @@ describe('reconcileRoots', () => {
     const pending = reconcileRoots(cloneRoots, {
       inspect: async () => 'empty',
       adopt: async () => undefined,
-      hasGit: async () => false,
       clone: async root => {
         started.push(root.directory);
         active += 1;
@@ -211,40 +209,19 @@ describe('reconcileRoots', () => {
     expect(result).toMatchObject({ kind: 'prepared', adopted: false, cloning: true });
   });
 
-  it('does not clone a root whose hasGit probe resolves after a sibling fails', async () => {
-    const probeGate = Promise.withResolvers<void>();
-    const siblingFailed = Promise.withResolvers<void>();
-    let delayedCloneCalls = 0;
-    const pending = reconcileRoots(roots.slice(0, 2), {
-      inspect: async () => 'empty',
+  it('checks out an unstamped root without reporting a clone', async () => {
+    const checkedOut: string[] = [];
+    const result = await reconcileRoots(roots.slice(0, 1), {
+      inspect: async () => 'unstamped',
       adopt: async () => undefined,
-      hasGit: async directory => {
-        if (directory === '/workspace/b') await probeGate.promise;
-        return false;
-      },
       clone: async root => {
-        if (root.directory === '/workspace/b') {
-          delayedCloneCalls += 1;
-          return;
-        }
-        siblingFailed.resolve();
-        throw new Error('clone failed');
+        checkedOut.push(root.directory);
       },
       log: () => undefined,
-    }).then(
-      () => undefined,
-      (error: unknown) => error
-    );
+    });
 
-    await siblingFailed.promise;
-    // Let the failure propagate through mapWithConcurrency and abort the batch.
-    await new Promise<void>(resolve => setTimeout(resolve, 5));
-    probeGate.resolve();
-    const failure = await pending;
-
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe('acme/a: clone failed');
-    expect(delayedCloneCalls).toBe(0);
+    expect(checkedOut).toEqual(['/workspace/a']);
+    expect(result).toMatchObject({ kind: 'prepared', adopted: false, cloning: false });
   });
 
   it('returns inspections in order and short-circuits when all roots match', async () => {
@@ -255,7 +232,6 @@ describe('reconcileRoots', () => {
         return 'same';
       },
       adopt: async () => undefined,
-      hasGit: async () => true,
       clone: async () => undefined,
       log: () => undefined,
     });
@@ -297,7 +273,6 @@ describe('reconcileRoots', () => {
         return 'empty';
       },
       adopt: async () => undefined,
-      hasGit: async () => false,
       clone: async () => undefined,
       log: () => undefined,
     }).then(

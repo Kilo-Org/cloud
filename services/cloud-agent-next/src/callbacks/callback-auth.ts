@@ -24,14 +24,31 @@ import {
   SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
   SECURITY_CALLBACK_TOKEN_HEADER_LOWER,
 } from '@kilocode/worker-utils/security-callback-binding';
+import { isLocalSandboxHostname } from '../kilo/kilo-targets.js';
 import type { CallbackJob, CallbackTarget } from './types.js';
 
 export type CallbackSenderAuthEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
   KILOCODE_BACKEND_BASE_URL?: string;
+  WORKER_URL?: string;
   STS?: MintBinding;
   SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
 };
+
+const E2E_CALLBACK_PATH_PATTERN =
+  /^\/__e2e\/callbacks\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+function parseCallbackUrl(url: string): URL | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.username !== '' || parsed.password !== '') return null;
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  return parsed;
+}
 
 /**
  * A Kilo service route that receives this Worker's execution callbacks. `legacyHeaders` name the
@@ -93,13 +110,8 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
  * can supply a local review origin for the code-review callback route.
  */
 export function callbackRouteOf(url: string, developmentWebOrigin?: string): CallbackRoute | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.username !== '' || parsed.password !== '') return null;
+  const parsed = parseCallbackUrl(url);
+  if (parsed === null) return null;
   return (
     CALLBACK_ROUTES.find(
       route =>
@@ -117,29 +129,57 @@ export function callbackRouteOf(url: string, developmentWebOrigin?: string): Cal
  * while the Review Worker still builds its callback targets from the loopback one.
  */
 function developmentWebOriginOf(env: CallbackSenderAuthEnv, url: string): string | undefined {
-  if (env.ENVIRONMENT !== 'development' || !URL.canParse(url)) return undefined;
-  const { origin } = new URL(url);
+  if (env.ENVIRONMENT !== 'development') return undefined;
+  const parsed = parseCallbackUrl(url);
+  if (parsed === null) return undefined;
+  if (isLocalWebOrigin(parsed.href)) return parsed.origin;
   const configured = env.KILOCODE_BACKEND_BASE_URL;
-  const isWebApp =
-    isLocalWebOrigin(url) ||
-    (configured !== undefined && URL.canParse(configured) && new URL(configured).origin === origin);
-  return isWebApp ? origin : undefined;
+  if (configured === undefined) return undefined;
+  const configuredUrl = parseCallbackUrl(configured);
+  if (configuredUrl === null) return undefined;
+  const allowedConfiguredOrigin =
+    configuredUrl.protocol === 'https:' ||
+    (configuredUrl.protocol === 'http:' && isLocalSandboxHostname(configuredUrl.hostname));
+  return allowedConfiguredOrigin && configuredUrl.origin === parsed.origin
+    ? parsed.origin
+    : undefined;
 }
 
-function isLegacySecurityCallback(url: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
+function isLegacySecurityCallback(parsed: URL): boolean {
   return (
     parsed.origin === 'https://security-auto-analysis.kilosessions.ai' &&
-    !parsed.username &&
-    !parsed.password &&
     (SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN.test(parsed.pathname) ||
       SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN.test(parsed.pathname))
   );
+}
+
+function isE2eCallbackTarget(env: CallbackSenderAuthEnv, parsed: URL): boolean {
+  if (env.ENVIRONMENT !== 'e2e' || env.WORKER_URL === undefined) return false;
+  const worker = parseCallbackUrl(env.WORKER_URL);
+  if (worker === null || worker.protocol !== 'https:') return false;
+  return (
+    parsed.protocol === 'https:' &&
+    parsed.origin === worker.origin &&
+    parsed.search === '' &&
+    parsed.hash === '' &&
+    E2E_CALLBACK_PATH_PATTERN.test(parsed.pathname)
+  );
+}
+
+/**
+ * The normalized URL a delivery may send to, or null when the target is not allowed for this
+ * environment. Every outbound HTTP callback is checked here immediately before fetch.
+ */
+export function resolveCallbackDeliveryUrl(env: CallbackSenderAuthEnv, url: string): URL | null {
+  const parsed = parseCallbackUrl(url);
+  if (parsed === null) return null;
+  const development = env.ENVIRONMENT === 'development';
+  const developmentWebOrigin = developmentWebOriginOf(env, url);
+  if (callbackRouteOf(url, developmentWebOrigin) !== null) return parsed;
+  if (isLegacySecurityCallback(parsed)) return parsed;
+  if (isE2eCallbackTarget(env, parsed)) return parsed;
+  if (development && developmentWebOrigin !== undefined) return parsed;
+  return null;
 }
 
 export type CallbackAuthUnavailableReason =
@@ -160,7 +200,7 @@ export type CallbackAuth =
     };
 
 export function webhookCallbackSenderAuth(env: CallbackSenderAuthEnv): 'sts' | undefined {
-  return env.ENVIRONMENT === 'production' ? 'sts' : undefined;
+  return env.ENVIRONMENT === 'development' ? undefined : 'sts';
 }
 
 export function selectWebhookCallbackAuth(
@@ -204,27 +244,35 @@ export async function callbackAuth(
   pinnedWebhookAuth?: CallbackJob['webhookAuth']
 ): Promise<CallbackAuth> {
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
+  const parsed = parseCallbackUrl(target.url);
+  if (parsed === null) {
+    return { kind: 'unavailable', reason: 'unlisted_callback_route', terminal: true };
+  }
+  const development = env.ENVIRONMENT === 'development';
   const developmentWebOrigin = developmentWebOriginOf(env, target.url);
   const route = callbackRouteOf(target.url, developmentWebOrigin);
-  const production = env.ENVIRONMENT === 'production';
   if (route === null) {
-    if (production && !isLegacySecurityCallback(target.url)) {
-      return { kind: 'unavailable', reason: 'unlisted_callback_route', terminal: true };
+    if (
+      isLegacySecurityCallback(parsed) ||
+      isE2eCallbackTarget(env, parsed) ||
+      (development && developmentWebOrigin !== undefined)
+    ) {
+      return { kind: 'headers', headers: stored };
     }
-    return { kind: 'headers', headers: stored };
+    return { kind: 'unavailable', reason: 'unlisted_callback_route', terminal: true };
   }
   const isDevelopmentReviewCallback =
     developmentWebOrigin !== undefined && route.scope === STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope;
   const isWebhook = route.webhook;
-  // Production cannot deliver a webhook job without an STS pin. Local jobs can still drain
-  // a stored legacy pin using their original HMAC.
+  // Non-development environments cannot deliver a webhook job without an STS pin. Local jobs can
+  // still drain a stored legacy pin using their original HMAC.
   const webhookAuth = isWebhook ? pinnedWebhookAuth : undefined;
   if (isWebhook) {
     for (const name in stored) {
       if (name.toLowerCase() === CALLBACK_CAPABILITY_EXPIRY_HEADER) delete stored[name];
     }
   }
-  if (isWebhook && production && webhookAuth !== 'sts') {
+  if (isWebhook && !development && webhookAuth !== 'sts') {
     return {
       kind: 'unavailable',
       reason: 'webhook_callback_capability_unavailable',
@@ -246,7 +294,7 @@ export async function callbackAuth(
           terminal: true,
         };
   }
-  if (!production && webhookAuth === undefined && !isDevelopmentReviewCallback) {
+  if (development && webhookAuth === undefined && !isDevelopmentReviewCallback) {
     return { kind: 'headers', headers: stored };
   }
   if (route.webProofHeader !== undefined && !hasWebProof(stored, route.webProofHeader)) {

@@ -23,7 +23,11 @@ vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: getMetadata }))
 vi.mock('../session-access.js', () => ({ requireCurrentSessionAccess: assertAccess }));
 vi.mock('../session/queue-message.js', () => ({ preflightAndQueuePromptMessage: queuePrompt }));
 
-const env = { HYPERDRIVE: { connectionString: 'postgres://callback-test' } } as unknown as Env;
+const env = {
+  HYPERDRIVE: { connectionString: 'postgres://callback-test' },
+  ENVIRONMENT: 'development',
+  KILOCODE_BACKEND_BASE_URL: 'https://example.com',
+} as unknown as Env;
 const userId = 'oauth/owner';
 const childId = 'workspace_child';
 const parentId = 'workspace_parent';

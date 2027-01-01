@@ -59,7 +59,12 @@ function captureLogs(): Record<string, unknown>[] {
 
 const ctx = {} as Parameters<typeof createCallbackQueueConsumer>[1];
 
-function consumer(env: Env = {} as Env) {
+const devEnv = {
+  ENVIRONMENT: 'development',
+  KILOCODE_BACKEND_BASE_URL: 'https://callback.test',
+} as unknown as Env;
+
+function consumer(env: Env = devEnv) {
   return createCallbackQueueConsumer(env, ctx);
 }
 
@@ -200,7 +205,10 @@ describe('callback queue trace propagation', () => {
     const fetch = vi.fn(async () => new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', fetch);
     captureLogs();
-    const keyed = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) } as Env;
+    const keyed = {
+      ...devEnv,
+      CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32),
+    } as Env;
     const job = { ...makeJob('signed'), trace_context: { traceparent: TRACEPARENT } };
     const provenance = signQueueMessage(keyed, CALLBACK_PROVENANCE_QUEUE, job);
     expect(provenance).toBeDefined();

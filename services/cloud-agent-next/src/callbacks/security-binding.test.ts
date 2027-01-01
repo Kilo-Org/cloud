@@ -219,23 +219,24 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
 it.each([
   `https://other.test/internal/security-analysis-callback/${ID}`,
   'https://security-auto-analysis.kilosessions.ai/other-callback',
-])('uses the original HTTP credentials for an unlisted target (%s)', async url => {
+])('refuses an unlisted target without sending (%s)', async url => {
   const headers = { 'X-Callback-Token': 'legacy-fixture' };
   const fetch = vi.fn(async () => new Response(null, { status: 202 }));
   vi.stubGlobal('fetch', fetch);
   const bindingFetch = vi.fn();
-  await expect(
-    deliverCallbackJob({ url, headers }, payload, 1, {
-      env: {
-        SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
-      },
-    })
-  ).resolves.toEqual({ type: 'success' });
-  expect(fetch).toHaveBeenCalledWith(
-    url,
-    expect.objectContaining({
-      headers: expect.objectContaining({ 'Content-Type': 'application/json', ...headers }),
-    })
-  );
+  for (const environment of [undefined, 'development']) {
+    await expect(
+      deliverCallbackJob({ url, headers }, payload, 1, {
+        env: {
+          ...(environment === undefined ? {} : { ENVIRONMENT: environment }),
+          SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
+        },
+      })
+    ).resolves.toEqual({
+      type: 'failed',
+      error: 'callback credential unavailable: unlisted_callback_route',
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
   expect(bindingFetch).not.toHaveBeenCalled();
 });

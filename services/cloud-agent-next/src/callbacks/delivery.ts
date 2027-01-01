@@ -18,7 +18,11 @@ import type {
   ExecutionCallbackPayload,
 } from './types.js';
 import { logger } from '../logger.js';
-import { callbackAuth, type CallbackSenderAuthEnv } from './callback-auth.js';
+import {
+  callbackAuth,
+  resolveCallbackDeliveryUrl,
+  type CallbackSenderAuthEnv,
+} from './callback-auth.js';
 import {
   traceHeaders,
   type TraceContext,
@@ -146,7 +150,8 @@ async function deliverToTarget(
   payload: ExecutionCallbackPayload,
   headers: Record<string, string>,
   attempts: number,
-  trace: TraceContext | undefined
+  trace: TraceContext | undefined,
+  env: CallbackSenderAuthEnv
 ): Promise<TargetResult> {
   try {
     const requestInit: RequestInit = {
@@ -170,8 +175,12 @@ async function deliverToTarget(
       // is registered.
       redirect: 'manual',
     };
-    const response = await fetch(target.url, requestInit);
-    const movedTo = redirectOrigin(response, target.url);
+    const deliveryUrl = resolveCallbackDeliveryUrl(env, target.url);
+    if (deliveryUrl === null) {
+      return { ok: false, status: 400, error: 'Invalid callback target' };
+    }
+    const response = await fetch(deliveryUrl.href, requestInit);
+    const movedTo = redirectOrigin(response, deliveryUrl.href);
     // A challenge refuses this Worker's credential (an expired token, a grant or receiver switch
     // not live yet), not the callback itself: redeliver it like a 5xx.
     const challenged =
@@ -320,7 +329,14 @@ export async function deliverCallbackJob(
   if (auth.kind === 'headers' && auth.legacyWebhook) {
     console.log('webhook_execution_callback_legacy_send');
   }
-  const result = await deliverToTarget(target, payload, auth.headers, attempts, sender.trace);
+  const result = await deliverToTarget(
+    target,
+    payload,
+    auth.headers,
+    attempts,
+    sender.trace,
+    sender.env
+  );
   const delivery = classifyCallbackDelivery(result, payload, attempts);
   logDeliverySpan(sender.trace, 'callback.http', delivery, result);
   return delivery;

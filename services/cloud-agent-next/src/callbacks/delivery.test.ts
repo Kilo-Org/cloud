@@ -16,8 +16,10 @@ const mockPayload: ExecutionCallbackPayload = {
   status: 'completed',
 };
 
-/** These targets are no listed callback route, so every switch keeps their stored headers. */
-const SENDER = { env: {} };
+/** A development sender configured for the fixture backend origin. */
+const SENDER = {
+  env: { ENVIRONMENT: 'development', KILOCODE_BACKEND_BASE_URL: 'https://example.com' },
+};
 
 describe('classifyCallbackError', () => {
   it('fails a parent authority denial without retrying', () => {
@@ -233,7 +235,7 @@ describe('deliverCallbackJob', () => {
       const callbackFetch = vi.fn().mockResolvedValue(new Response('', { status: 202 }));
       globalThis.fetch = callbackFetch;
       const target: CallbackTarget = {
-        url: 'https://security-analysis.test/internal/security-analysis-callback/finding-123',
+        url: 'https://example.com/internal/security-analysis-callback/finding-123',
         headers: { 'X-Internal-Secret': 'secret' },
       };
 
@@ -241,7 +243,7 @@ describe('deliverCallbackJob', () => {
 
       expect(result.type).toBe('success');
       expect(callbackFetch).toHaveBeenCalledWith(
-        'https://security-analysis.test/internal/security-analysis-callback/finding-123',
+        'https://example.com/internal/security-analysis-callback/finding-123',
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify(mockPayload),
@@ -402,6 +404,86 @@ describe('deliverCallbackJob', () => {
         type: 'failed',
       });
       expect(cancel).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('callback URL validation', () => {
+    it.each([
+      ['unset', {}],
+      ['staging', { ENVIRONMENT: 'staging' }],
+      ['preview', { ENVIRONMENT: 'preview' }],
+      ['e2e', { ENVIRONMENT: 'e2e' }],
+      ['test', { ENVIRONMENT: 'test' }],
+    ])('refuses an unlisted target when ENVIRONMENT is %s without sending', async (_label, env) => {
+      const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await deliverCallbackJob(
+        { url: 'https://example.com/callback', headers: { 'X-Callback': 'value' } },
+        mockPayload,
+        1,
+        { env }
+      );
+
+      expect(result).toMatchObject({ type: 'failed' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it.each(['ftp://example.com/callback', 'http://example.com/callback'])(
+      'refuses the disallowed target %s in development without sending',
+      async url => {
+        const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        const result = await deliverCallbackJob({ url }, mockPayload, 1, {
+          env: { ENVIRONMENT: 'development' },
+        });
+
+        expect(result).toMatchObject({ type: 'failed' });
+        expect(fetchMock).not.toHaveBeenCalled();
+      }
+    );
+
+    it('refuses targets carrying userinfo in development without sending', async () => {
+      const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+      const url = new URL('https://example.com/callback');
+      url.username = 'u';
+      url.password = 'p';
+
+      const result = await deliverCallbackJob({ url: url.href }, mockPayload, 1, {
+        env: { ENVIRONMENT: 'development' },
+      });
+
+      expect(result).toMatchObject({ type: 'failed' });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('delivers an e2e self-callback URL in e2e only', async () => {
+      const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+      vi.stubGlobal('fetch', fetchMock);
+      const url =
+        'https://worker.example.test/__e2e/callbacks/00000000-0000-4000-8000-000000000001';
+
+      await expect(
+        deliverCallbackJob({ url }, mockPayload, 1, {
+          env: { ENVIRONMENT: 'e2e', WORKER_URL: 'https://worker.example.test' },
+        })
+      ).resolves.toEqual({ type: 'success' });
+      expect(fetchMock).toHaveBeenCalledWith(url, expect.anything());
+
+      fetchMock.mockClear();
+      await expect(
+        deliverCallbackJob({ url: `${url}?extra=1` }, mockPayload, 1, {
+          env: { ENVIRONMENT: 'e2e', WORKER_URL: 'https://worker.example.test' },
+        })
+      ).resolves.toMatchObject({ type: 'failed' });
+      await expect(
+        deliverCallbackJob({ url }, mockPayload, 1, {
+          env: { ENVIRONMENT: 'staging', WORKER_URL: 'https://worker.example.test' },
+        })
+      ).resolves.toMatchObject({ type: 'failed' });
+      expect(fetchMock).not.toHaveBeenCalled();
     });
   });
 

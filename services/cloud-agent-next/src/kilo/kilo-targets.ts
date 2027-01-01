@@ -23,6 +23,10 @@ export type DerivedKiloSandboxTargets =
     }
   | { success: false; reason: 'invalid_target' };
 
+export function isLocalSandboxHostname(hostname: string): boolean {
+  return hostname === LOCAL_SANDBOX_HOSTNAME;
+}
+
 export function providerBaseUrlEncodedInToken(token: string | undefined): string | undefined {
   if (!token) return undefined;
   const match = token.match(TOKEN_PROVIDER_URL);

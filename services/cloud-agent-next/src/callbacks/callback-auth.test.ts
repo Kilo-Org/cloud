@@ -4,6 +4,7 @@ import {
   CALLBACK_ROUTES,
   callbackAuth,
   callbackRouteOf,
+  resolveCallbackDeliveryUrl,
   selectWebhookCallbackAuth,
   webhookCallbackSenderAuth,
 } from './callback-auth.js';
@@ -135,10 +136,100 @@ describe('callbackAuth', () => {
     });
     expect(fetch).not.toHaveBeenCalled();
     expect(await callbackAuth({ STS }, { url, headers })).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', ...headers },
+      kind: 'unavailable',
+      reason: 'unlisted_callback_route',
+      terminal: true,
     });
     expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unset', undefined],
+    ['staging', 'staging'],
+    ['preview', 'preview'],
+    ['e2e', 'e2e'],
+    ['test', 'test'],
+  ])('refuses an unlisted target when ENVIRONMENT is %s', async (_label, environment) => {
+    const STS = mintBinding();
+    const env = {
+      STS,
+      ...(environment === undefined ? {} : { ENVIRONMENT: environment }),
+    };
+    const target = { url: 'https://example.com/callback', headers: { 'X-Callback': 'value' } };
+
+    expect(await callbackAuth(env, target)).toEqual({
+      kind: 'unavailable',
+      reason: 'unlisted_callback_route',
+      terminal: true,
+    });
+    expect(webhookCallbackSenderAuth(env)).toBe('sts');
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('keeps development backend and e2e self-callback targets working', async () => {
+    const STS = mintBinding();
+    const local = { url: 'https://example.com/callback', headers: { 'X-Callback': 'local' } };
+    expect(
+      await callbackAuth(
+        {
+          STS,
+          ENVIRONMENT: 'development',
+          KILOCODE_BACKEND_BASE_URL: 'https://example.com',
+        },
+        local
+      )
+    ).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json', ...local.headers },
+    });
+
+    const callbackUrl =
+      'https://worker.example.test/__e2e/callbacks/00000000-0000-4000-8000-000000000001';
+    const e2eEnv = {
+      STS,
+      ENVIRONMENT: 'e2e',
+      WORKER_URL: 'https://worker.example.test',
+    };
+    expect(await callbackAuth(e2eEnv, { url: callbackUrl })).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    expect(resolveCallbackDeliveryUrl(e2eEnv, callbackUrl)?.href).toBe(callbackUrl);
+    expect(resolveCallbackDeliveryUrl(e2eEnv, `${callbackUrl}?extra=1`)).toBeNull();
+    expect(resolveCallbackDeliveryUrl(e2eEnv, `${callbackUrl}#fragment`)).toBeNull();
+    expect(
+      resolveCallbackDeliveryUrl({ ...e2eEnv, ENVIRONMENT: 'staging' }, callbackUrl)
+    ).toBeNull();
+    expect(
+      resolveCallbackDeliveryUrl(
+        { ...e2eEnv, WORKER_URL: 'http://worker.example.test' },
+        callbackUrl
+      )
+    ).toBeNull();
+  });
+
+  it.each(['ftp://example.com/callback', 'http://example.com/callback'])(
+    'rejects the disallowed callback URL %s in every environment',
+    url => {
+      const localEnv = {
+        ENVIRONMENT: 'development',
+        KILOCODE_BACKEND_BASE_URL: 'https://example.com',
+      };
+      expect(resolveCallbackDeliveryUrl(localEnv, url)).toBeNull();
+      expect(resolveCallbackDeliveryUrl({ ENVIRONMENT: 'production' }, url)).toBeNull();
+    }
+  );
+
+  it('rejects callback URLs carrying userinfo in every environment', () => {
+    const url = new URL('https://example.com/callback');
+    url.username = 'u';
+    url.password = 'p';
+    const localEnv = {
+      ENVIRONMENT: 'development',
+      KILOCODE_BACKEND_BASE_URL: 'https://example.com',
+    };
+    expect(resolveCallbackDeliveryUrl(localEnv, url.href)).toBeNull();
+    expect(resolveCallbackDeliveryUrl({ ENVIRONMENT: 'production' }, url.href)).toBeNull();
   });
 
   it.each([SAA_URL, SAA_REMEDIATION_URL])(
@@ -163,7 +254,7 @@ describe('callbackAuth', () => {
     const STS = mintBinding();
     const target = { url: BOT_URL, headers: { 'X-Bot-Callback-Token': 'derived' } };
 
-    expect(await callbackAuth({ STS }, target)).toEqual({
+    expect(await callbackAuth({ STS, ENVIRONMENT: 'development' }, target)).toEqual({
       kind: 'headers',
       headers: { 'Content-Type': 'application/json', 'X-Bot-Callback-Token': 'derived' },
     });
@@ -220,7 +311,7 @@ describe('callbackAuth', () => {
 
     expect(
       await deliverCallbackJob(target, payload, 1, {
-        env: { STS },
+        env: { STS, ENVIRONMENT: 'development' },
       })
     ).toEqual({ type: 'success' });
     expect(STS.mintTokens).not.toHaveBeenCalled();
@@ -355,7 +446,10 @@ describe('callbackAuth', () => {
     expect(fetch).not.toHaveBeenCalled();
 
     await expect(
-      deliverCallbackJob(target, payload, 1, { env: { STS }, webhookAuth: 'legacy' })
+      deliverCallbackJob(target, payload, 1, {
+        env: { STS, ENVIRONMENT: 'development' },
+        webhookAuth: 'legacy',
+      })
     ).resolves.toEqual({ type: 'success' });
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.calls[0]?.[1].headers).toEqual({
@@ -450,7 +544,7 @@ describe('callbackAuth', () => {
     const STS = mintBinding();
     const headers = { 'X-Callback-Token': 'legacy', 'X-Code-Review-Attempt-Proof': 'proof' };
     const target = { url: REVIEW_URL, headers };
-    expect(await callbackAuth({ STS }, target)).toEqual({
+    expect(await callbackAuth({ STS, ENVIRONMENT: 'development' }, target)).toEqual({
       kind: 'headers',
       headers: { 'Content-Type': 'application/json', ...headers },
     });
@@ -521,8 +615,9 @@ describe('callbackAuth', () => {
         target
       )
     ).toEqual({
-      kind: 'headers',
-      headers: { 'Content-Type': 'application/json', ...target.headers },
+      kind: 'unavailable',
+      reason: 'unlisted_callback_route',
+      terminal: true,
     });
     expect(STS.mintTokens).not.toHaveBeenCalled();
   });
@@ -678,7 +773,7 @@ describe('deliverCallbackJob under sts', () => {
 });
 
 describe('deliverCallbackJob responses', () => {
-  const sender = { env: {} };
+  const sender = { env: { ENVIRONMENT: 'development' } };
 
   it('never follows a redirect and fails the delivery on a 3xx', async () => {
     const fetchMock = vi.fn(

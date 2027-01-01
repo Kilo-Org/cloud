@@ -1,6 +1,14 @@
 /* eslint-disable max-lines */
-import { z } from 'zod';
+import type { z } from 'zod';
 import { ACCOUNT_STORE_KEYS, accountScopeGeneration, scopedStoreKey } from './account-scope';
+import {
+  remoteMcpAuthSchema as authSchema,
+  remoteMcpCachedToolSchema as cachedToolSchema,
+  remoteMcpLegacyServerSchema as legacyServerSchema,
+  remoteMcpRawStoreSchema as storeSchema,
+  remoteMcpServerRecordSchema as serverRecordSchema,
+  remoteMcpToolsStoreSchema as toolsStoreSchema,
+} from './remote-mcp';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
@@ -56,77 +64,6 @@ type OAuthServerRecord = RemoteMcpServerRecord & { readonly cachedTools?: unknow
 interface NormalizedOAuthStore {
   readonly servers: readonly OAuthServerRecord[];
 }
-
-const nonEmptyStringSchema = z.string().min(1);
-// SDK OAuthClientInformation: client_id is required; other fields are optional.
-const oauthClientInformationSchema = z
-  .object({
-    client_id: nonEmptyStringSchema,
-    client_id_issued_at: z.number().optional(),
-    client_secret: nonEmptyStringSchema.optional(),
-    client_secret_expires_at: z.number().optional(),
-  })
-  .loose();
-// SDK OAuthTokens: access_token and token_type are required.
-const oauthTokensSchema = z
-  .object({
-    access_token: nonEmptyStringSchema,
-    expires_in: z.number().optional(),
-    id_token: nonEmptyStringSchema.optional(),
-    refresh_token: nonEmptyStringSchema.optional(),
-    scope: nonEmptyStringSchema.optional(),
-    token_type: nonEmptyStringSchema,
-  })
-  .loose();
-const oauthStateSchema = z
-  .object({
-    clientInformation: oauthClientInformationSchema.optional(),
-    codeVerifier: nonEmptyStringSchema.optional(),
-    tokens: oauthTokensSchema.optional(),
-  })
-  .strip();
-const authSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('none') }).strip(),
-  z.object({ token: nonEmptyStringSchema.optional(), type: z.literal('bearer') }).strip(),
-  z
-    .object({
-      headerName: nonEmptyStringSchema,
-      headerValue: nonEmptyStringSchema.optional(),
-      type: z.literal('header'),
-    })
-    .strip(),
-  z.object({ oauth: z.unknown().optional(), type: z.literal('oauth') }).strip(),
-]);
-const cachedToolSchema = z
-  .object({
-    description: z.string().optional(),
-    inputSchema: z.record(z.string(), z.unknown()),
-    name: nonEmptyStringSchema,
-  })
-  .strip();
-const statusSchema = z.enum(['connected', 'needs_auth', 'unavailable', 'untested']);
-const serverBaseShape = {
-  allowInSafeMode: z.boolean(),
-  auth: authSchema,
-  displayName: nonEmptyStringSchema,
-  enabled: z.boolean(),
-  id: nonEmptyStringSchema,
-  lastConnectedAt: nonEmptyStringSchema.optional(),
-  lastError: nonEmptyStringSchema.optional(),
-  slug: nonEmptyStringSchema,
-  status: statusSchema,
-  url: nonEmptyStringSchema,
-};
-const serverRecordSchema = z.object(serverBaseShape).strip();
-/*
- * Legacy blobs and OAuth-only updates preserve inline cached tools without validating
- * them, so a sign-in write can never drop tools before the next full-store migration.
- */
-const legacyServerSchema = z
-  .object({ ...serverBaseShape, cachedTools: z.unknown().optional() })
-  .strip();
-const storeSchema = z.object({ servers: z.array(z.unknown()) }).strip();
-const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown()) }).strip();
 
 const storeUpdateChain = createSerialAsyncChain();
 let storeMutationVersion = 0;
@@ -269,10 +206,7 @@ const toRemoteMcpAuth = (auth: z.infer<typeof authSchema>): RemoteMcpAuth => {
        * Malformed persisted OAuth state degrades to "no oauth state" rather than
        * dropping the whole server, matching the normalize-drops-bad-entries behavior.
        */
-      const parsedOauth = oauthStateSchema.safeParse(auth.oauth);
-      return parsedOauth.success && auth.oauth !== undefined
-        ? { oauth: parsedOauth.data, type: 'oauth' }
-        : { type: 'oauth' };
+      return auth.oauth === undefined ? { type: 'oauth' } : { oauth: auth.oauth, type: 'oauth' };
     }
     case 'none': {
       return auth;

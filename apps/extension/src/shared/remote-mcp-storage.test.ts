@@ -20,6 +20,7 @@ import {
 } from './remote-mcp-storage';
 import { normalizeRemoteMcpUrl } from './remote-mcp-url';
 import { setAccountScope } from './account-scope';
+import { remoteMcpAuthSchema, remoteMcpServerSchema, remoteMcpStoreSchema } from './remote-mcp';
 import type { RemoteMcpStore } from './remote-mcp';
 import type { RemoteMcpStorageArea } from './remote-mcp-storage';
 
@@ -232,6 +233,79 @@ describe('remote MCP storage', () => {
     });
 
     expect(result.servers).toStrictEqual([{ ...savedServer, auth: { type: 'oauth' } }]);
+  });
+
+  it('parses every canonical server field, auth variant, and status variant while stripping unknown fields', () => {
+    const oauth = {
+      clientInformation: {
+        client_id: 'client-1',
+        client_secret: 'secret-1',
+        futureClientField: true,
+      },
+      codeVerifier: 'verifier-1',
+      futureOAuthField: true,
+      tokens: { access_token: 'token-1', futureTokenField: true, token_type: 'Bearer' },
+    };
+    const expectedOAuth = {
+      clientInformation: {
+        client_id: 'client-1',
+        client_secret: 'secret-1',
+        futureClientField: true,
+      },
+      codeVerifier: 'verifier-1',
+      tokens: { access_token: 'token-1', futureTokenField: true, token_type: 'Bearer' },
+    };
+    const authVariants = [
+      [{ futureAuthField: true, type: 'none' }, { type: 'none' }],
+      [
+        { futureAuthField: true, token: 'token-1', type: 'bearer' },
+        { token: 'token-1', type: 'bearer' },
+      ],
+      [
+        {
+          futureAuthField: true,
+          headerName: 'X-Token',
+          headerValue: 'secret',
+          type: 'header',
+        },
+        { headerName: 'X-Token', headerValue: 'secret', type: 'header' },
+      ],
+      [
+        { futureAuthField: true, oauth, type: 'oauth' },
+        { oauth: expectedOAuth, type: 'oauth' },
+      ],
+    ] as const;
+    for (const [inputAuth, expectedAuth] of authVariants) {
+      expect(remoteMcpAuthSchema.parse(inputAuth)).toStrictEqual(expectedAuth);
+    }
+    for (const status of ['connected', 'needs_auth', 'unavailable', 'untested'] as const) {
+      expect(
+        remoteMcpServerSchema.parse({
+          ...savedServer,
+          auth: { futureAuthField: true, oauth, type: 'oauth' },
+          cachedTools: [
+            {
+              description: 'Tool',
+              futureToolField: true,
+              inputSchema: { type: 'object' },
+              name: 'tool',
+            },
+          ],
+          futureServerField: true,
+          status,
+        })
+      ).toStrictEqual({
+        ...savedServer,
+        auth: { oauth: expectedOAuth, type: 'oauth' },
+        status,
+      });
+    }
+    expect(
+      remoteMcpStoreSchema.parse({
+        futureStoreField: true,
+        servers: [{ ...savedServer, futureServerField: true }],
+      })
+    ).toStrictEqual({ servers: [savedServer] });
   });
 
   it('loads and saves through the sign-out-covered local storage key', async () => {

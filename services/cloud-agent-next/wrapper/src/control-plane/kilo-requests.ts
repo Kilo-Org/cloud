@@ -12,12 +12,13 @@ import type { ControlDiagnosticReporter } from '../../../src/shared/control-diag
 import { rootPathPrefix } from '../../../src/shared/environment-workspace.js';
 import {
   type SessionGitSummaryPayload,
+  type ValidatedWorktreeSnapshotCapture,
   type WorktreeSnapshotCapture,
 } from '../../../src/shared/worktree-changes-wire.js';
-import { collectWorktreeSnapshot } from '../control/worktree-changes.js';
+import { collectWorktreeSnapshotValidated } from '../control/worktree-changes.js';
 import { WorktreeFileCaptureError } from '../control/worktree-file-capture.js';
 import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
-import { captureRootSnapshots, snapshotFileDiffs } from './root-changes.js';
+import { captureRootSnapshotsDetailed, snapshotFileDiffs } from './root-changes.js';
 import type { WorkloadIdentity } from './workload-identity.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
 
@@ -68,10 +69,14 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
   handle(frame: ControlPlaneKiloRequestFrame): Promise<void>;
 } {
   const timeoutMs = deps.timeoutMs ?? KILO_REQUEST_TIMEOUT_MS;
-  const captureSnapshot =
+  const captureSnapshot: (
+    directory: string,
+    payload: SessionGitSummaryPayload,
+    signal: AbortSignal
+  ) => Promise<WorktreeSnapshotCapture | ValidatedWorktreeSnapshotCapture> =
     deps.captureSnapshot ??
     ((directory, payload, signal) =>
-      collectWorktreeSnapshot(
+      collectWorktreeSnapshotValidated(
         directory,
         payload,
         undefined,
@@ -126,19 +131,21 @@ export function createControlPlaneKiloRequests(deps: ControlPlaneKiloRequestsDep
         return runDirectoryOperation(directory, async () => {
           if (roots !== undefined && hasEnvironmentRoots(roots)) {
             // A V2 route compares each repository with its own base; the base of the request is the launch repository's.
-            const { repositories } = await captureRootSnapshots({
+            const { snapshot } = await captureRootSnapshotsDetailed({
               roots,
               revision: 1,
               capture: (rootDirectory, payload) => captureSnapshot(rootDirectory, payload, signal),
             });
-            return repositories.flatMap(({ directory: rootDirectory, capture }) =>
-              snapshotFileDiffs(capture, rootPathPrefix(directory, rootDirectory))
+            return snapshot.repositories.flatMap(({ directory: rootDirectory, capture }) =>
+              snapshotFileDiffs(capture, rootPathPrefix(directory, rootDirectory), true)
             );
           }
-          return snapshotFileDiffs(
-            await captureSnapshot(directory, { revision: 1, baseRef: operation.baseRef }, signal),
-            ''
+          const capture = await captureSnapshot(
+            directory,
+            { revision: 1, baseRef: operation.baseRef },
+            signal
           );
+          return snapshotFileDiffs(capture, '');
         });
       }
       case 'question.list': {

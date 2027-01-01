@@ -38,6 +38,8 @@ import {
   worktreeSnapshotCaptureSchema,
   worktreeRecoverySchema,
   utf8ByteLength,
+  validateWorktreeSnapshotCapture,
+  withWorktreeSnapshotCaptureSummary,
   type SessionGitSummaryResult,
   type WorktreeChangesFile,
   type WorktreeFileRecord,
@@ -648,5 +650,56 @@ describe('standalone worktree wire/public schema parity', () => {
       stringify.mockRestore();
       encode.mockRestore();
     }
+  });
+
+  it('validates a snapshot capture once and reuses its encoded sizes with an enriched summary', () => {
+    const snapshot = { summary: capture, files: [savedFile] };
+    const validated = validateWorktreeSnapshotCapture(snapshot);
+    expect(validated).not.toBeNull();
+    if (validated === null) return;
+    expect(validated.bytes.summary).toBe(jsonUtf8ByteLength(capture));
+    expect(validated.bytes.files).toEqual([jsonUtf8ByteLength(savedFile)]);
+    expect(validated.bytes.total).toBe(
+      new TextEncoder().encode(JSON.stringify(snapshot)).byteLength
+    );
+    expect(validated.capture).toEqual(snapshot);
+    expect(
+      validateWorktreeSnapshotCapture({
+        ...snapshot,
+        files: [{ ...savedFile, extra: true }],
+      })
+    ).toBeNull();
+    expect(
+      validateWorktreeSnapshotCapture({
+        ...snapshot,
+        files: [
+          {
+            ...savedFile,
+            diff: { status: 'available', patch: 'x'.repeat(MAX_WORKTREE_FILE_BYTES) },
+          },
+        ],
+      })
+    ).toBeNull();
+
+    const enrichedSummary = {
+      ...validated.capture.summary,
+      comparison: {
+        ...validated.capture.summary.comparison,
+        baseRefFallback: {
+          requested: 'refs/remotes/origin/gone',
+          used: validated.capture.summary.comparison.baseRef,
+        },
+      },
+    };
+    const enriched = withWorktreeSnapshotCaptureSummary(validated, enrichedSummary);
+    expect(enriched).not.toBeNull();
+    if (enriched === null) return;
+    expect(enriched.capture.summary).toEqual(enrichedSummary);
+    expect(enriched.capture.files).toEqual(validated.capture.files);
+    expect(enriched.bytes.files).toEqual(validated.bytes.files);
+    expect(enriched.bytes.summary).toBe(jsonUtf8ByteLength(enrichedSummary));
+    expect(enriched.bytes.total).toBe(
+      new TextEncoder().encode(JSON.stringify(enriched.capture)).byteLength
+    );
   });
 });

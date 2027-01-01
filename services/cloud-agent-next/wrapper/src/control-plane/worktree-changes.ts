@@ -3,16 +3,19 @@ import type {
   ControlPlaneWorktreeRequestFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import {
+  MAX_WORKTREE_SNAPSHOT_BYTES,
+  isValidatedWorktreeSnapshotCapture,
   sessionGitSummaryResultSchema,
-  worktreeSnapshotCaptureSchema,
+  validateWorktreeSnapshotCapture,
+  withWorktreeSnapshotCaptureSummary,
   type SessionGitSummaryPayload,
   type SessionGitSummaryResult,
+  type ValidatedWorktreeSnapshotCapture,
   type WorktreeSnapshotCapture,
 } from '../../../src/shared/worktree-changes-wire.js';
-import { groupedWorktreeSnapshotSchema } from '../../../src/shared/worktree-groups.js';
 import {
   collectWorktreeChanges,
-  collectWorktreeSnapshot,
+  collectWorktreeSnapshotValidated,
   type WorktreeCaptureGitEnvironment,
 } from '../control/worktree-changes.js';
 import {
@@ -21,7 +24,10 @@ import {
   WorktreeGitError,
 } from '../control/worktree-git-operations.js';
 import { runDirectoryOperation, WorktreeDeletingError } from '../control/worktree-operations.js';
-import { captureRootSnapshots } from './root-changes.js';
+import {
+  captureRootSnapshotsDetailed,
+  WorktreeSnapshotCaptureValidationError,
+} from './root-changes.js';
 import { managedGitHubPreparationGitArgs } from './repository-preparation.js';
 import type { WorkloadIdentity } from './workload-identity.js';
 import { hasEnvironmentRoots, type RouteRoot } from './workspace-roots.js';
@@ -85,10 +91,14 @@ function environmentFor(
 export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChangesDeps): {
   handle(frame: ControlPlaneWorktreeRequestFrame): Promise<void>;
 } {
-  const captureSnapshot =
+  const captureSnapshot: (
+    directory: string,
+    payload: SessionGitSummaryPayload,
+    environment?: WorktreeCaptureGitEnvironment
+  ) => Promise<WorktreeSnapshotCapture | ValidatedWorktreeSnapshotCapture> =
     deps.captureSnapshot ??
     ((directory, payload, environment) =>
-      collectWorktreeSnapshot(directory, payload, undefined, undefined, environment));
+      collectWorktreeSnapshotValidated(directory, payload, undefined, undefined, environment));
   const captureChanges =
     deps.captureChanges ??
     ((directory, payload, environment) =>
@@ -138,30 +148,35 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
           }
           baseRefFallback = refreshed.baseRefFallback;
         }
-        const captured =
-          frame.type === 'worktree.snapshot'
-            ? await captureSnapshot(session.directory, effectivePayload, environment)
-            : await captureChanges(session.directory, effectivePayload, environment);
         if (frame.type === 'worktree.snapshot') {
-          const snapshot = captured as WorktreeSnapshotCapture;
-          const enriched: WorktreeSnapshotCapture = {
-            ...snapshot,
-            summary: {
-              ...snapshot.summary,
-              comparison: {
-                ...snapshot.summary.comparison,
-                ...(baseRefFallback === undefined ? {} : { baseRefFallback }),
-              },
-            },
-          };
-          const parsed = worktreeSnapshotCaptureSchema.safeParse(enriched);
-          if (!parsed.success || !resultMatches(parsed.data.summary, effectivePayload)) {
+          const raw = await captureSnapshot(session.directory, effectivePayload, environment);
+          const validated = isValidatedWorktreeSnapshotCapture(raw)
+            ? raw
+            : validateWorktreeSnapshotCapture(raw);
+          if (validated === null) {
             deps.emit(fail(requestId, 'protocol_error', 'Invalid worktree result', false));
             return;
           }
-          deps.emit({ type: 'worktree.result', requestId, ok: true, result: parsed.data });
+          const enrichedSummary = {
+            ...validated.capture.summary,
+            comparison: {
+              ...validated.capture.summary.comparison,
+              ...(baseRefFallback === undefined ? {} : { baseRefFallback }),
+            },
+          };
+          const parsedSummary = sessionGitSummaryResultSchema.safeParse(enrichedSummary);
+          if (!parsedSummary.success || !resultMatches(parsedSummary.data, effectivePayload)) {
+            deps.emit(fail(requestId, 'protocol_error', 'Invalid worktree result', false));
+            return;
+          }
+          const enriched = withWorktreeSnapshotCaptureSummary(validated, parsedSummary.data);
+          if (enriched === null) {
+            deps.emit(fail(requestId, 'protocol_error', 'Invalid worktree result', false));
+            return;
+          }
+          deps.emit({ type: 'worktree.result', requestId, ok: true, result: enriched.capture });
         } else {
-          const summary = captured as SessionGitSummaryResult;
+          const summary = await captureChanges(session.directory, effectivePayload, environment);
           const enriched: SessionGitSummaryResult = {
             ...summary,
             comparison: {
@@ -208,23 +223,33 @@ export function createControlPlaneWorktreeChanges(deps: ControlPlaneWorktreeChan
     }
     const context = deps.gitContext?.(frame.session.sessionId) ?? null;
     const environment = environmentFor(context, deps.workload);
-    const grouped = await captureRootSnapshots({
-      roots,
-      revision: payload.revision,
-      capture:
-        environment === undefined
-          ? captureSnapshot
-          : (directory, rootPayload) => captureSnapshot(directory, rootPayload, environment),
-    });
-    const parsed = groupedWorktreeSnapshotSchema.safeParse(grouped);
+    let captured: Awaited<ReturnType<typeof captureRootSnapshotsDetailed>>;
+    try {
+      captured = await captureRootSnapshotsDetailed({
+        roots,
+        revision: payload.revision,
+        capture:
+          environment === undefined
+            ? captureSnapshot
+            : (directory, rootPayload) => captureSnapshot(directory, rootPayload, environment),
+      });
+    } catch (error) {
+      if (error instanceof WorktreeSnapshotCaptureValidationError) {
+        deps.emit(fail(requestId, 'protocol_error', 'Invalid worktree result', false));
+        return;
+      }
+      throw error;
+    }
     if (
-      !parsed.success ||
-      parsed.data.repositories.some(group => group.capture.summary.revision !== payload.revision)
+      captured.totalBytes > MAX_WORKTREE_SNAPSHOT_BYTES ||
+      captured.snapshot.repositories.some(
+        group => group.capture.summary.revision !== payload.revision
+      )
     ) {
       deps.emit(fail(requestId, 'protocol_error', 'Invalid worktree result', false));
       return;
     }
-    deps.emit({ type: 'worktree.result', requestId, ok: true, result: parsed.data });
+    deps.emit({ type: 'worktree.result', requestId, ok: true, result: captured.snapshot });
   }
 
   function resultMatches(

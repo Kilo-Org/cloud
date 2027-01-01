@@ -335,4 +335,30 @@ describe('control-plane wrapper worktree changes', () => {
     ]);
     expect(seenEnvironments).toEqual([{ env: { HOME: '/home/x' }, workload }]);
   });
+
+  it('rejects a malformed injected capture as a protocol error before enriching it', async () => {
+    const { adapter, frames } = harness({
+      captureSnapshot: async () =>
+        ({
+          ...SNAPSHOT,
+          files: [{ invalid: true }],
+        }) as unknown as WorktreeSnapshotCapture,
+    });
+
+    await adapter.handle({
+      type: 'worktree.snapshot',
+      requestId: 'req-malformed',
+      session,
+      payload: { revision: 1 },
+    });
+
+    expect(frames).toEqual([
+      {
+        type: 'worktree.result',
+        requestId: 'req-malformed',
+        ok: false,
+        error: { code: 'protocol_error', message: 'Invalid worktree result', retryable: false },
+      },
+    ]);
+  });
 });

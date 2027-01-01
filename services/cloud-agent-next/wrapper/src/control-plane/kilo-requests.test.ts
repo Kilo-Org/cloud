@@ -536,4 +536,98 @@ describe('control-plane native reads', () => {
       result: [{ info: { id: 'm3' } }, { info: { id: 'm4' } }],
     });
   });
+
+  it('validates a grouped snapshot capture once and reuses it for the diff fallback', async () => {
+    const patch = 'x'.repeat(100_000);
+    const capture: WorktreeSnapshotCapture = {
+      summary: {
+        revision: 1,
+        comparison: {
+          baseRef: 'refs/remotes/origin/main',
+          mergeBase: 'a'.repeat(40),
+          head: 'b'.repeat(40),
+        },
+        files: [
+          {
+            path: 'big.ts',
+            status: 'modified',
+            additions: 1,
+            deletions: 1,
+            tracked: true,
+            binary: false,
+            countsComplete: true,
+          },
+        ],
+        truncated: false,
+      },
+      files: [
+        {
+          schemaVersion: 1,
+          revision: 1,
+          path: 'big.ts',
+          diff: { status: 'available', patch },
+          content: { status: 'unavailable', reason: 'too_large' },
+        },
+      ],
+    };
+    const rootDirectory = `${DIRECTORY}/repo`;
+    const { emitted, handler } = harness(client(), true, DIRECTORY, {
+      preparedRoute: () => ({
+        runtimeKey: 'runtime_1',
+        directory: DIRECTORY,
+        roots: [
+          { directory: rootDirectory, repoFullName: 'acme/repo', requestedBranch: undefined },
+        ],
+      }),
+      captureSnapshot: async () => capture,
+    });
+    const originalCharCodeAt = String.prototype.charCodeAt;
+    let scans = 0;
+    Object.defineProperty(String.prototype, 'charCodeAt', {
+      configurable: true,
+      writable: true,
+      value: function (this: string, index: number) {
+        scans += 1;
+        return originalCharCodeAt.call(this, index);
+      },
+    });
+    try {
+      await handler.handle(frame({ name: 'session.diff' }));
+    } finally {
+      Object.defineProperty(String.prototype, 'charCodeAt', {
+        configurable: true,
+        writable: true,
+        value: originalCharCodeAt,
+      });
+    }
+    expect(emitted[0]).toMatchObject({
+      ok: true,
+      result: [{ file: 'repo/big.ts', status: 'modified', patch }],
+    });
+    expect(scans).toBeGreaterThanOrEqual(patch.length);
+    expect(scans).toBeLessThan(patch.length * 1.5);
+  });
+
+  it('reports a malformed grouped capture through the capture fallback error path', async () => {
+    const rootDirectory = `${DIRECTORY}/repo`;
+    const { emitted, handler } = harness(client(), true, DIRECTORY, {
+      preparedRoute: () => ({
+        runtimeKey: 'runtime_1',
+        directory: DIRECTORY,
+        roots: [
+          { directory: rootDirectory, repoFullName: 'acme/repo', requestedBranch: undefined },
+        ],
+      }),
+      captureSnapshot: async () =>
+        ({
+          ...snapshot(),
+          files: [{ ...snapshot().files[0], extra: true }],
+        }) as unknown as WorktreeSnapshotCapture,
+    });
+    await handler.handle(frame({ name: 'session.diff' }));
+    expect(emitted[0]).toMatchObject({
+      ok: false,
+      error: { code: 'native_failed', retryable: true },
+    });
+  });
 });

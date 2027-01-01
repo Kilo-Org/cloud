@@ -329,6 +329,120 @@ export const worktreeFileRecordSchema = worktreeFileRecordBaseSchema.refine(
   'Worktree file record exceeds the size limit'
 ) satisfies z.ZodType<PublicWorktreeFileRecord>;
 
+export type WorktreeSnapshotCaptureBytes = {
+  summary: number;
+  files: number[];
+  recovery?: number;
+  total: number;
+};
+
+/**
+ * Internal validation metadata. The wrapper keeps its wire result free of
+ * metadata while letting the capture boundary reuse the exact encoded sizes
+ * it already measured.
+ */
+export type ValidatedWorktreeSnapshotCapture = {
+  capture: WorktreeSnapshotCapture;
+  bytes: WorktreeSnapshotCaptureBytes;
+};
+
+const VALIDATED_SNAPSHOT_CAPTURE = Symbol('validatedWorktreeSnapshotCapture');
+
+function checkedWorktreeSnapshotCaptureBytes(
+  summaryBytes: number,
+  filesBytes: readonly number[],
+  recoveryBytes: number | undefined
+): WorktreeSnapshotCaptureBytes | null {
+  if (summaryBytes > MAX_WORKTREE_CHANGES_BYTES) return null;
+  let totalFilesBytes = 0;
+  for (const fileBytes of filesBytes) {
+    if (fileBytes > MAX_WORKTREE_FILE_BYTES) return null;
+    totalFilesBytes += fileBytes;
+  }
+  if (recoveryBytes !== undefined && recoveryBytes > MAX_WORKTREE_CHANGES_BYTES) return null;
+  const separatorBytes = filesBytes.length > 0 ? filesBytes.length - 1 : 0;
+  const total =
+    23 +
+    summaryBytes +
+    totalFilesBytes +
+    separatorBytes +
+    (recoveryBytes === undefined ? 0 : 12 + recoveryBytes);
+  if (total > MAX_WORKTREE_SNAPSHOT_BYTES) return null;
+  return {
+    summary: summaryBytes,
+    files: [...filesBytes],
+    ...(recoveryBytes === undefined ? {} : { recovery: recoveryBytes }),
+    total,
+  };
+}
+
+function validatedWorktreeSnapshotCapture(
+  capture: WorktreeSnapshotCapture,
+  bytes: WorktreeSnapshotCaptureBytes
+): ValidatedWorktreeSnapshotCapture {
+  const validated: ValidatedWorktreeSnapshotCapture = { capture, bytes };
+  Object.defineProperty(validated, VALIDATED_SNAPSHOT_CAPTURE, { value: true });
+  return validated;
+}
+
+/** Whether a value is a validation result produced by this module. */
+export function isValidatedWorktreeSnapshotCapture(
+  value: unknown
+): value is ValidatedWorktreeSnapshotCapture {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    (value as Record<PropertyKey, unknown>)[VALIDATED_SNAPSHOT_CAPTURE] === true
+  );
+}
+
+/** Measures an already-parsed snapshot capture, reusing any sizes it provides. */
+export function measureWorktreeSnapshotCapture(
+  capture: WorktreeSnapshotCapture,
+  known?: { summary?: number; files?: readonly number[]; recovery?: number }
+): ValidatedWorktreeSnapshotCapture | null {
+  const summaryBytes = known?.summary ?? jsonUtf8ByteLength(capture.summary);
+  const fileBytes = new Array<number>(capture.files.length);
+  for (let index = 0; index < capture.files.length; index += 1) {
+    fileBytes[index] = known?.files?.[index] ?? jsonUtf8ByteLength(capture.files[index]);
+  }
+  const recoveryBytes =
+    capture.recovery === undefined
+      ? undefined
+      : (known?.recovery ?? jsonUtf8ByteLength(capture.recovery));
+  const bytes = checkedWorktreeSnapshotCaptureBytes(summaryBytes, fileBytes, recoveryBytes);
+  return bytes === null ? null : validatedWorktreeSnapshotCapture(capture, bytes);
+}
+
+/** Validates an untrusted snapshot capture once and returns its encoded sizes. */
+export function validateWorktreeSnapshotCapture(
+  value: unknown
+): ValidatedWorktreeSnapshotCapture | null {
+  const parsed = worktreeSnapshotCaptureBaseSchema.safeParse(value);
+  if (!parsed.success) return null;
+  return measureWorktreeSnapshotCapture(parsed.data);
+}
+
+/**
+ * Revalidates an enriched summary while reusing the unchanged record and
+ * recovery sizes from a prior validation.
+ */
+export function withWorktreeSnapshotCaptureSummary(
+  validated: ValidatedWorktreeSnapshotCapture,
+  summary: WorktreeSnapshotCapture['summary']
+): ValidatedWorktreeSnapshotCapture | null {
+  if (!isValidatedWorktreeSnapshotCapture(validated)) return null;
+  if (summary.files.length !== validated.capture.files.length) return null;
+  const summaryBytes = jsonUtf8ByteLength(summary);
+  const bytes = checkedWorktreeSnapshotCaptureBytes(
+    summaryBytes,
+    validated.bytes.files,
+    validated.bytes.recovery
+  );
+  if (bytes === null) return null;
+  return validatedWorktreeSnapshotCapture({ ...validated.capture, summary }, bytes);
+}
+
 export function worktreeSnapshotCaptureByteLength(
   capture: PublicWorktreeSnapshotCapture
 ): number | null {

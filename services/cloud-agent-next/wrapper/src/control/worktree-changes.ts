@@ -22,6 +22,7 @@ import {
   sessionGitSnapshotResultSchema,
   sessionGitSummaryPayloadSchema,
   sessionGitSummaryResultSchema,
+  validateWorktreeSnapshotCapture,
   worktreeChangesFileSchema,
   worktreeFileIdentity,
   worktreeRecoverySchema,
@@ -29,6 +30,7 @@ import {
   type SessionGitSnapshotResult,
   type SessionGitSummaryPayload,
   type SessionGitSummaryResult,
+  type ValidatedWorktreeSnapshotCapture,
   type WorktreeChangesFile,
   type WorktreeFileRecord,
   type WorktreeRecovery,
@@ -328,6 +330,18 @@ export async function collectWorktreeChanges(
   return (await collectWorktree(directory, request, runGit, false, signal, gitEnvironment)).summary;
 }
 
+export async function collectWorktreeSnapshotValidated(
+  directory: string,
+  request: SessionGitSnapshotPayload,
+  runGit: typeof git = git,
+  signal?: AbortSignal,
+  gitEnvironment?: WorktreeCaptureGitEnvironment
+): Promise<ValidatedWorktreeSnapshotCapture> {
+  const collected = await collectWorktree(directory, request, runGit, true, signal, gitEnvironment);
+  if (collected.snapshot === undefined) throw new Error(CAPTURE_FAILED);
+  return collected.snapshot;
+}
+
 export async function collectWorktreeSnapshot(
   directory: string,
   request: SessionGitSnapshotPayload,
@@ -335,7 +349,14 @@ export async function collectWorktreeSnapshot(
   signal?: AbortSignal,
   gitEnvironment?: WorktreeCaptureGitEnvironment
 ): Promise<SessionGitSnapshotResult> {
-  return collectWorktree(directory, request, runGit, true, signal, gitEnvironment);
+  const validated = await collectWorktreeSnapshotValidated(
+    directory,
+    request,
+    runGit,
+    signal,
+    gitEnvironment
+  );
+  return validated.capture;
 }
 
 async function collectWorktree(
@@ -345,7 +366,10 @@ async function collectWorktree(
   includeFiles: boolean,
   signal?: AbortSignal,
   gitEnvironment?: WorktreeCaptureGitEnvironment
-): Promise<SessionGitSnapshotResult> {
+): Promise<{
+  summary: SessionGitSummaryResult;
+  snapshot?: ValidatedWorktreeSnapshotCapture;
+}> {
   const controller = new AbortController();
   const captureSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const deadline = Date.now() + CAPTURE_TIMEOUT_MS;
@@ -365,7 +389,10 @@ async function collectWorktree(
     return remaining;
   }
 
-  async function capture(): Promise<SessionGitSnapshotResult> {
+  async function capture(): Promise<{
+    summary: SessionGitSummaryResult;
+    snapshot?: ValidatedWorktreeSnapshotCapture;
+  }> {
     remainingTime();
     const payload = sessionGitSummaryPayloadSchema.parse(request);
     const root = await realpath(directory);
@@ -797,8 +824,14 @@ async function collectWorktree(
       throw new Error(CAPTURE_FAILED);
     }
     remainingTime();
-    const snapshot = { summary, files, ...(recovery === undefined ? {} : { recovery }) };
-    return includeFiles ? sessionGitSnapshotResultSchema.parse(snapshot) : snapshot;
+    if (!includeFiles) return { summary };
+    const raw = { summary, files, ...(recovery === undefined ? {} : { recovery }) };
+    const validated = validateWorktreeSnapshotCapture(raw);
+    if (validated === null) {
+      sessionGitSnapshotResultSchema.parse(raw);
+      throw new Error(CAPTURE_FAILED);
+    }
+    return { summary, snapshot: validated };
   }
 
   try {

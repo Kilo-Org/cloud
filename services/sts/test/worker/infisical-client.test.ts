@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MINTING_FOLDER_PATH } from '@kilocode/sts-contracts';
 import { MINTING_FOLDER } from '../../src/constants';
 import type { ManagerConfig } from '../../src/env';
+import { readBoundedJson } from '../../src/http-json';
 import { InfisicalClient, type CrudEntry } from '../../src/infisical/client';
 import { valueReferencesSecret } from '../../src/secret-crud/gates';
 import { stubOfflineNetwork } from './manager';
@@ -54,6 +55,18 @@ function standInStep(
 function redirectTo(location: string): Response {
   return new Response(null, { status: 307, headers: { location } });
 }
+
+describe('readBoundedJson', () => {
+  it('reports every failure reason without returning a value', async () => {
+    const r = (body: BodyInit | null, headers?: HeadersInit) =>
+      readBoundedJson(new Response(body, { headers }), 8);
+    const broken = new ReadableStream({ pull: () => Promise.reject(new Error('broken')) });
+    expect(await r('{}', { 'content-length': '99' })).toEqual({ ok: false, reason: 'too_large' });
+    expect(await r(null)).toEqual({ ok: false, reason: 'missing_body' });
+    expect(await r('nope')).toEqual({ ok: false, reason: 'invalid_json' });
+    expect(await r(broken)).toEqual({ ok: false, reason: 'read_failed' });
+  });
+});
 
 describe('InfisicalClient redirects', () => {
   it('refuses an oversized login body instead of parsing it', async () => {

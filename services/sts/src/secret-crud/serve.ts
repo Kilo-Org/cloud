@@ -1297,9 +1297,8 @@ async function serveSecretCrudRoutes(
             now() + 5_000,
             now
           );
-          if (released?.reason === 'not_staff' || released?.reason === 'not_configured') {
-            return refused(released.reason);
-          }
+          const refusal = ledgerRefusal(released?.reason);
+          if (refusal !== null) return refusal;
         } catch (error) {
           console.warn('sts: secret-crud claim timeout cleanup failed', {
             requestId: parsed.data.requestId,
@@ -1331,13 +1330,8 @@ async function serveSecretCrudRoutes(
             attemptId,
             now: now(),
           });
-          if (
-            !settled.ok &&
-            (settled.reason === 'not_staff' || settled.reason === 'not_configured')
-          ) {
-            return refused(settled.reason);
-          }
-          return result;
+          const refusal = ledgerRefusal(settled.ok ? undefined : settled.reason);
+          return refusal ?? result;
         };
         const refs = checkZeroPolicyRefs(deps.policies, target.folder, target.key);
         if (!refs.ok) return await release(refused(refs.reason));
@@ -1684,6 +1678,46 @@ async function serveSecretCrudRoutes(
   }
 }
 
+/** Translates the ledger refusals that must reach the caller instead of being absorbed. */
+function ledgerRefusal(reason: SecretCrudRefusalReason | undefined): SecretCrudResult | null {
+  return reason === 'not_staff' || reason === 'not_configured' ? refused(reason) : null;
+}
+
+/** Runs a cleanup operation with at most two fresh-ledger attempts, returning UNAVAILABLE when exhausted. */
+async function retryWithFreshLedger(
+  deps: SecretCrudDeps,
+  auditCtx: ServeAuditContext,
+  requestId: string,
+  mode: 'settle' | 'release',
+  mutationOutcome: 'not_applied' | 'unknown' | undefined,
+  run: () => Promise<SecretCrudResult>
+): Promise<SecretCrudResult> {
+  const settle = mode === 'settle';
+  const refresh = `sts: secret-crud ${settle ? 'cleanup' : 'release'} stub refresh failed`;
+  const retry = `sts: secret-crud ${settle ? 'failed settlement' : 'release'} retry failed`;
+  const exhausted = `sts: secret-crud ${settle ? 'failed settlement' : 'release cleanup'} exhausted`;
+  const refreshStage = `${mode}_failed_fresh`;
+  const retryStage = settle ? 'mark_failed' : 'release_execution';
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    try {
+      auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
+    } catch (e) {
+      console.warn(refresh, { requestId, stage: refreshStage, attempt, reason: errorName(e) });
+    }
+    try {
+      return await run();
+    } catch (e) {
+      console.warn(retry, { requestId, stage: retryStage, attempt, reason: errorName(e) });
+    }
+  }
+  console.error(exhausted, {
+    requestId,
+    outcome: 'cleanup_exhausted',
+    ...(mutationOutcome === undefined ? {} : { mutationOutcome }),
+  });
+  return UNAVAILABLE;
+}
+
 /**
  * Settles a claimed execution as failed after an unexpected post-claim error. The cached ledger
  * stub may be the one that failed, so every attempt refreshes it and a cleanup transport error
@@ -1702,41 +1736,9 @@ async function settleFailedFresh(
   failureCode?: string,
   mutationOutcome: 'not_applied' | 'unknown' = 'not_applied'
 ): Promise<SecretCrudResult> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
-    } catch (error) {
-      console.warn('sts: secret-crud cleanup stub refresh failed', {
-        requestId: settlement.requestId,
-        stage: 'settle_failed_fresh',
-        attempt: attempt + 1,
-        reason: errorName(error),
-      });
-      // Stub refresh failed: still try cleanup through the current stub.
-    }
-    try {
-      return await settleFailed(
-        { ...settlement, ledger: auditCtx.ledger },
-        result,
-        failureCode,
-        mutationOutcome
-      );
-    } catch (error) {
-      console.warn('sts: secret-crud failed settlement retry failed', {
-        requestId: settlement.requestId,
-        stage: 'mark_failed',
-        attempt: attempt + 1,
-        reason: errorName(error),
-      });
-      // Retry once on another fresh stub; cleanup must not throw out of the route.
-    }
-  }
-  console.error('sts: secret-crud failed settlement exhausted', {
-    requestId: settlement.requestId,
-    outcome: 'cleanup_exhausted',
-    mutationOutcome,
-  });
-  return UNAVAILABLE;
+  return retryWithFreshLedger(deps, auditCtx, settlement.requestId, 'settle', mutationOutcome, () =>
+    settleFailed({ ...settlement, ledger: auditCtx.ledger }, result, failureCode, mutationOutcome)
+  );
 }
 
 /**
@@ -1755,44 +1757,22 @@ async function releaseFailedFresh(
   },
   result: SecretCrudResult
 ): Promise<SecretCrudResult> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
-    } catch (error) {
-      console.warn('sts: secret-crud release stub refresh failed', {
-        requestId: settlement.requestId,
-        stage: 'release_failed_fresh',
-        attempt: attempt + 1,
-        reason: errorName(error),
-      });
-      // Stub refresh failed: still try the release through the current stub.
-    }
-    try {
+  return retryWithFreshLedger(
+    deps,
+    auditCtx,
+    settlement.requestId,
+    'release',
+    undefined,
+    async () => {
       const settled = await auditCtx.ledger.releaseExecution({
         requestId: settlement.requestId,
         requesterSub: settlement.requesterSub,
         attemptId: settlement.attemptId,
         now: settlement.now(),
       });
-      if (!settled.ok && (settled.reason === 'not_staff' || settled.reason === 'not_configured')) {
-        return refused(settled.reason);
-      }
-      return result;
-    } catch (error) {
-      console.warn('sts: secret-crud release retry failed', {
-        requestId: settlement.requestId,
-        stage: 'release_execution',
-        attempt: attempt + 1,
-        reason: errorName(error),
-      });
-      // Retry once on another fresh stub; cleanup must not throw out of the route.
+      return ledgerRefusal(settled.ok ? undefined : settled.reason) ?? result;
     }
-  }
-  console.error('sts: secret-crud release cleanup exhausted', {
-    requestId: settlement.requestId,
-    outcome: 'cleanup_exhausted',
-  });
-  return UNAVAILABLE;
+  );
 }
 
 async function settleFailed(
@@ -1820,11 +1800,8 @@ async function settleFailed(
     failureCode: mutationOutcome === 'unknown' ? 'mutation_outcome_unknown' : failureCode,
     now: now(),
   });
-  return mutationOutcome === 'not_applied' &&
-    !settled.ok &&
-    (settled.reason === 'not_staff' || settled.reason === 'not_configured')
-    ? refused(settled.reason)
-    : result;
+  const reason = mutationOutcome === 'not_applied' && !settled.ok ? settled.reason : undefined;
+  return ledgerRefusal(reason) ?? result;
 }
 
 function sortMetadata<T extends { folder: string; key: string }>(secrets: T[]): T[] {

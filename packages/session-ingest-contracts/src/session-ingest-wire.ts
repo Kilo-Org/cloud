@@ -10,15 +10,21 @@ export const CONNECTION_TICKET_MAX_LENGTH = 256;
 
 /**
  * Capabilities advertised by a connected CLI instance. Every field is optional:
- * legacy CLIs and builds that predate a capability omit it, which reads as
- * incapable.
+ * legacy CLIs and builds that predate a capability omit it, and consumers
+ * interpret an absent field optimistically for `attachments` and
+ * `sessionClone` (only an explicit `false` refuses). `sessionCloneAtMessage`
+ * fails closed: absent means the CLI cannot clone up to a message, so fork
+ * cuts require an explicit `true`.
  */
 export const connectionCapabilitiesSchema = z.object({
+  // Absent is treated optimistically as capable; only an explicit false
+  // refuses attachments.
   attachments: z.boolean().optional(),
-  // Old form is absent sessionClone; treat missing as incapable until every
-  // shipped CLI advertises it.
+  // Absent is treated optimistically as capable; only an explicit false
+  // refuses session clone (full-session clone).
   sessionClone: z.boolean().optional(),
-  // Absent means the CLI cannot clone up to a message (fork from here).
+  // Absent means the CLI cannot clone up to a message (fork from here); a fork
+  // cut requires an explicit true.
   sessionCloneAtMessage: z.boolean().optional(),
 });
 

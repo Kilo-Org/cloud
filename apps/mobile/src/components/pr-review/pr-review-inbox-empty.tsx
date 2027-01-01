@@ -18,7 +18,10 @@ import { View } from 'react-native';
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { PrReviewReconnectNotice } from '@/components/pr-review/pr-review-reconnect-notice';
-import { type PrInboxView } from '@/components/pr-review/pr-review-inbox-view';
+import {
+  isOrganizationAccessView,
+  type PrInboxView,
+} from '@/components/pr-review/pr-review-inbox-view';
 import { DirectionalArrowRight } from '@/components/ui/directional-icons';
 import { GitPullRequest } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -104,7 +107,7 @@ function InboxBody({
     return <QueryError variant="not-found" placement="top" inset="gutter" />;
   }
 
-  if (view.kind === 'access-denied' || view.kind === 'organization-unavailable') {
+  if (isOrganizationAccessView(view)) {
     const unavailable = view.kind === 'organization-unavailable';
     return (
       <QueryError

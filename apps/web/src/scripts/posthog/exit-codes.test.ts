@@ -4,7 +4,9 @@ import { join, resolve } from 'path';
 
 const mockGetEnvVariable = jest.fn<(name: string) => string | undefined>();
 const mockReadFileSync = jest.fn<(...args: unknown[]) => string>();
+const mockReaddirSync = jest.fn<() => { name: string; isDirectory: () => boolean }[]>();
 const mockWriteFile = jest.fn<(...args: unknown[]) => Promise<void>>();
+const mockCloseAllDrizzleConnections = jest.fn<() => Promise<void>>();
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<Response>>();
 const mockPostHogCapture = jest.fn<(...args: unknown[]) => void>();
 const mockPostHogFlush = jest.fn<() => Promise<void>>();
@@ -26,6 +28,13 @@ jest.mock('@/lib/web-config.server', () => ({
 }));
 jest.mock('fs', () => ({
   readFileSync: (...args: unknown[]) => mockReadFileSync(...args),
+  readdirSync: () => mockReaddirSync(),
+}));
+jest.mock('@kilocode/db', () => ({
+  MissingDatabaseConfigError: class MissingDatabaseConfigError extends Error {},
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  closeAllDrizzleConnections: () => mockCloseAllDrizzleConnections(),
 }));
 jest.mock('fs/promises', () => ({
   writeFile: (...args: unknown[]) => mockWriteFile(...args),
@@ -87,7 +96,9 @@ beforeEach(() => {
   jest.resetModules();
   mockGetEnvVariable.mockReset();
   mockReadFileSync.mockReset();
+  mockReaddirSync.mockReset().mockReturnValue([{ name: 'posthog', isDirectory: () => true }]);
   mockWriteFile.mockReset().mockResolvedValue(undefined);
+  mockCloseAllDrizzleConnections.mockReset().mockResolvedValue(undefined);
   mockFetch.mockReset();
   mockPostHogCapture.mockReset();
   mockPostHogFlush.mockReset().mockResolvedValue(undefined);
@@ -195,13 +206,14 @@ describe('audit-microdollar-usage exit code', () => {
     });
 
     const { run } = await import('@/scripts/posthog/audit-microdollar-usage');
-    await run();
+    const outcome = await run();
 
+    expect(outcome).toEqual({ exitCode: 1 });
     expect(mockWriteFile).toHaveBeenCalledWith(
       'posthog-patch-errors.json',
       expect.stringContaining('Usage view')
     );
-    expect(process.exitCode).toBe(1);
+    expect(process.exitCode).toBeUndefined();
   });
 
   test('leaves the exit code unset when all patches succeed', async () => {
@@ -227,8 +239,9 @@ describe('audit-microdollar-usage exit code', () => {
     });
 
     const { run } = await import('@/scripts/posthog/audit-microdollar-usage');
-    await run();
+    const outcome = await run();
 
+    expect(outcome).toBeUndefined();
     expect(mockWriteFile).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();
   });
@@ -244,10 +257,48 @@ describe('audit-microdollar-usage exit code', () => {
     });
 
     const { run } = await import('@/scripts/posthog/audit-microdollar-usage');
-    await run();
+    const outcome = await run();
 
+    expect(outcome).toBeUndefined();
     expect(mockWriteFile).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();
+  });
+
+  test('script runner exits 1 when a patch fails', async () => {
+    process.argv = ['node', 'index.ts', 'posthog', 'audit-microdollar-usage'];
+    mockGetEnvVariable.mockReturnValue('test-key');
+    const view = {
+      id: 'view-1',
+      name: 'Usage view',
+      query: { kind: 'HogQLQuery', query: 'select * from microdollar_usage' },
+      latest_history_id: 'history-1',
+    };
+    mockFetch.mockImplementation(async (input: unknown, init?: unknown) => {
+      const url = String(input);
+      if ((init as RequestInit | undefined)?.method === 'PATCH') {
+        return errorResponse(500, 'patch failed');
+      }
+      if (url.includes('/warehouse_saved_queries/')) {
+        return jsonResponse({ count: 1, next: null, previous: null, results: [view] });
+      }
+      if (url.includes('/insights/')) {
+        return jsonResponse({ count: 0, next: null, previous: null, results: [] });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    await import('@/scripts/index');
+    for (let i = 0; i < 100 && mockCloseAllDrizzleConnections.mock.calls.length === 0; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await settle();
+
+    expect(mockWriteFile).toHaveBeenCalledWith(
+      'posthog-patch-errors.json',
+      expect.stringContaining('Usage view')
+    );
+    expect(mockCloseAllDrizzleConnections).toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
   });
 
   test('logs the fatal error and exits 1 when run rejects as the entry module', () => {

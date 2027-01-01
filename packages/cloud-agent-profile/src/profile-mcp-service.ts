@@ -33,6 +33,7 @@ import {
   MAX_MCP_ENV_OR_HEADERS,
   MAX_MCP_SERVER_NAME_LENGTH,
   MAX_PROFILE_MCP_SERVERS,
+  isReservedEnvironmentKey,
   mcpLocalConfigInputSchema,
   mcpLocalServerInputSchema,
   mcpRemoteConfigInputSchema,
@@ -113,6 +114,112 @@ type DestinationRule = {
   kind: 'Environment' | 'Header';
 };
 
+/**
+ * Environment variables that can steer execution, interpreter loading,
+ * package tooling, VCS/TLS trust, or proxy routing for a local MCP command.
+ * Used to prevent reusing stored environment secrets across changes to these
+ * keys without knowing the secret values.
+ */
+const EXECUTION_OR_PROXY_ENV_KEYS: ReadonlySet<string> = new Set([
+  'NODE_PATH',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'NODE_USE_ENV_PROXY',
+  'PYTHONPATH',
+  'PYTHONHOME',
+  'PYTHONUSERBASE',
+  'PYTHONHTTPSVERIFY',
+  'PERL5LIB',
+  'PERLLIB',
+  'RUBYLIB',
+  'GEM_HOME',
+  'GEM_PATH',
+  'JAVA_TOOL_OPTIONS',
+  '_JAVA_OPTIONS',
+  'JDK_JAVA_OPTIONS',
+  'GLIBC_TUNABLES',
+  'PNPM_HOME',
+  'GIT_SSH',
+  'GIT_SSH_COMMAND',
+  'GIT_EXEC_PATH',
+  'GIT_TEMPLATE_DIR',
+  'GIT_ASKPASS',
+  'GIT_PROXY_COMMAND',
+  'GIT_SSL_CAINFO',
+  'GIT_SSL_CAPATH',
+  'GIT_SSL_NO_VERIFY',
+  'SSH_ASKPASS',
+  'SHELL',
+  'PAGER',
+  'EDITOR',
+  'VISUAL',
+  'BROWSER',
+  'TMPDIR',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'ALL_PROXY',
+  'NO_PROXY',
+  'FTP_PROXY',
+  'SOCKS_PROXY',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
+]);
+
+const EXECUTION_OR_PROXY_ENV_PREFIXES = [
+  'LD_',
+  'DYLD_',
+  'BASH_FUNC_',
+  'XDG_',
+  'NPM_CONFIG_',
+  'PNPM_CONFIG_',
+  'BUN_CONFIG_',
+  'GIT_CONFIG_',
+  'GIT_SSH_',
+  'GIT_SSL_',
+  'DOTNET_',
+  'CORECLR_',
+  'PIP_',
+  'UV_',
+] as const;
+
+function isExecutionOrProxyEnvironmentKey(key: string): boolean {
+  const normalized = key.toUpperCase();
+  return (
+    isReservedEnvironmentKey(key) ||
+    isReservedEnvironmentKey(normalized) ||
+    isReservedEnvironmentKey(key.toLowerCase()) ||
+    EXECUTION_OR_PROXY_ENV_KEYS.has(normalized) ||
+    EXECUTION_OR_PROXY_ENV_PREFIXES.some(prefix => normalized.startsWith(prefix))
+  );
+}
+
+function assertSafeEnvironmentChange(
+  values: Record<string, string>,
+  stored: Record<string, StoredMcpSecretValue> | undefined
+): void {
+  const reusesMaskedSecret = Object.values(values).some(value => value === MASKED_SECRET_VALUE);
+  if (!reusesMaskedSecret) return;
+
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== MASKED_SECRET_VALUE && isExecutionOrProxyEnvironmentKey(key)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Re-enter environment secrets before changing "${key}"`,
+      });
+    }
+  }
+
+  for (const key of Object.keys(stored ?? {})) {
+    if (isExecutionOrProxyEnvironmentKey(key) && !Object.hasOwn(values, key)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Re-enter environment secrets before removing "${key}"`,
+      });
+    }
+  }
+}
+
 async function updateValueRecord(
   target: McpLeafTarget,
   values: Record<string, string> | undefined,
@@ -120,6 +227,9 @@ async function updateValueRecord(
   destination: DestinationRule
 ): Promise<Record<string, StoredMcpSecretValue> | undefined> {
   if (!values) return undefined;
+  if (target.section === 'environment') {
+    assertSafeEnvironmentChange(values, stored);
+  }
   // Insertion order is kept; new values are sealed once every masked value is accepted.
   const out: Record<string, StoredMcpSecretValue> = {};
   const fresh: Array<readonly [string, string]> = [];

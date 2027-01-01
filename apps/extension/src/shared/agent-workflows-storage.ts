@@ -16,9 +16,11 @@ import {
   ACCOUNT_STORE_KEYS,
   accountScope,
   accountScopeGeneration,
+  accountStoreKey,
   scopedStoreKey,
   workflowItemStoreKey,
 } from './account-scope';
+import type { AccountScopedStoreKey } from './account-scope';
 import type {
   AgentWorkflow,
   AgentWorkflowInput,
@@ -266,14 +268,16 @@ const hasPerRecordWorkflowValues = async (
   });
 };
 
-const loadWorkflowList = async (
+export const loadWorkflowList = async (
   storageArea: AgentWorkflowsStorageArea,
-  accountGeneration: number
+  accountGeneration: number = accountScopeGeneration(),
+  account: string | null = accountScope()
 ): Promise<AgentWorkflow[] | undefined> => {
-  const account = accountScope();
-  const indexKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
-  const revisionKey = scopedStoreKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
-  const legacyKey = scopedStoreKey(AGENT_WORKFLOWS_STORAGE_KEY);
+  const storeKey = (key: AccountScopedStoreKey): `local:${string}` =>
+    account === null ? key : accountStoreKey(key, account);
+  const indexKey = storeKey(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+  const revisionKey = storeKey(AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
+  const legacyKey = storeKey(AGENT_WORKFLOWS_STORAGE_KEY);
   const indexRaw = await storageArea.getItem(indexKey);
   if (accountScopeGeneration() !== accountGeneration) {
     return undefined;

@@ -134,7 +134,10 @@ describe('benchmark conversation storage', () => {
   it('resolves and caches the scoped conversation storage key per attempt', async () => {
     const scoped = { activeConversationId: 'conv-1', conversations: [] };
     const storage = {
-      kiloAccountOwner: JSON.stringify({ subject: 'user-1' }),
+      kiloAccountOwner: JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'user-1',
+      }),
       'kiloAgentConversations:user-1': scoped,
     };
     const calls: string[] = [];
@@ -152,7 +155,13 @@ describe('benchmark conversation storage', () => {
 
   it('falls back to the unscoped conversation store when no scoped store exists', async () => {
     const fallback = { activeConversationId: 'conv-2', conversations: [] };
-    const storage = { kiloAccountOwner: { subject: 'user-2' }, kiloAgentConversations: fallback };
+    const storage = {
+      kiloAccountOwner: JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000002',
+        subject: 'user-2',
+      }),
+      kiloAgentConversations: fallback,
+    };
     const calls: string[] = [];
     const reader = createConversationStoreReader(storagePage(storage, calls));
 
@@ -170,7 +179,13 @@ describe('benchmark conversation storage', () => {
   it('hydrates the active conversation events from its per-conversation item', async () => {
     const events = [
       { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
-      { id: 'call-1', type: 'tool-call', name: 'save_workflow', arguments: { name: 'Workflow' } },
+      {
+        id: 'call-1',
+        type: 'tool-call',
+        name: 'save_workflow',
+        arguments: { name: 'Workflow' },
+        tabId: 1,
+      },
     ];
     const metadata = {
       id: 'conv-1',
@@ -184,7 +199,10 @@ describe('benchmark conversation storage', () => {
       version: 2,
     };
     const storage = {
-      kiloAccountOwner: { subject: 'user-1' },
+      kiloAccountOwner: JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'user-1',
+      }),
       'kiloAgentConversationItem:user-1::conv-1': { events },
       'kiloAgentConversations:user-1': index,
     };
@@ -223,7 +241,10 @@ describe('benchmark conversation storage', () => {
     const first = createConversationStoreReader(
       storagePage(
         {
-          kiloAccountOwner: { subject: 'user-a' },
+          kiloAccountOwner: JSON.stringify({
+            grantId: '00000000-0000-4000-8000-000000000003',
+            subject: 'user-a',
+          }),
           'kiloAgentConversations:user-a': { activeConversationId: 'a' },
         },
         firstCalls
@@ -232,7 +253,10 @@ describe('benchmark conversation storage', () => {
     const second = createConversationStoreReader(
       storagePage(
         {
-          kiloAccountOwner: { subject: 'user-b' },
+          kiloAccountOwner: JSON.stringify({
+            grantId: '00000000-0000-4000-8000-000000000004',
+            subject: 'user-b',
+          }),
           'kiloAgentConversations:user-b': { activeConversationId: 'b' },
         },
         secondCalls
@@ -260,6 +284,7 @@ describe('benchmark conversation storage', () => {
               type: 'tool-call',
               name: 'save_workflow',
               arguments: { name: 'Workflow' },
+              tabId: 1,
               extra: 'drop-me',
             },
           ],
@@ -299,6 +324,89 @@ describe('benchmark conversation storage', () => {
     );
 
     expect(failure).toBeInstanceOf(StorageParseError);
+  });
+
+  it('ignores valid error and compaction-summary events without throwing StorageParseError', async () => {
+    const store = {
+      activeConversationId: 'conv-1',
+      conversations: [
+        {
+          id: 'conv-1',
+          events: [
+            { id: 'err-1', type: 'error', title: 'Something went wrong' },
+            { id: 'sum-1', type: 'compaction-summary', text: 'Earlier context' },
+            { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
+          ],
+        },
+      ],
+    };
+
+    const snapshot = await snapshotTurn(snapshotPanel(), () => Promise.resolve(store));
+
+    expect(snapshot.eventCount).toBe(1);
+    expect(snapshot.events).toStrictEqual([
+      { id: 'msg-1', type: 'message', role: 'assistant', text: 'hello' },
+    ]);
+  });
+
+  it('normalizes legacy page tool calls when hydrating a v2 partitioned store', async () => {
+    const index = {
+      activeConversationId: 'conv-1',
+      conversations: [{ id: 'conv-1', title: 'Legacy conversation' }],
+      openConversationIds: ['conv-1'],
+      version: 2,
+    };
+    const storage = {
+      kiloAccountOwner: JSON.stringify({
+        grantId: '00000000-0000-4000-8000-000000000001',
+        subject: 'user-1',
+      }),
+      'kiloAgentConversationItem:user-1::conv-1': {
+        events: [
+          { id: 'legacy-1', type: 'tool-call', name: 'find_in_page', query: 'needle', tabId: 3 },
+        ],
+      },
+      'kiloAgentConversations:user-1': index,
+    };
+    const reader = createConversationStoreReader(storagePage(storage, []));
+
+    const store = await reader();
+    expect(store).toStrictEqual({
+      ...index,
+      conversations: [
+        {
+          id: 'conv-1',
+          title: 'Legacy conversation',
+          events: [
+            {
+              arguments: { text: 'needle' },
+              id: 'legacy-1',
+              name: 'kilo_browser_find',
+              tabId: 3,
+              type: 'tool-call',
+            },
+          ],
+        },
+      ],
+    });
+    await expect(snapshotTurn(snapshotPanel(), reader)).resolves.toMatchObject({
+      events: [
+        {
+          arguments: { text: 'needle' },
+          id: 'legacy-1',
+          name: 'kilo_browser_find',
+          type: 'tool-call',
+        },
+      ],
+    });
+  });
+
+  it('rejects a malformed account owner marker', async () => {
+    const reader = createConversationStoreReader(
+      storagePage({ kiloAccountOwner: '{"subject":"user-1"}' }, [])
+    );
+
+    await expect(reader()).rejects.toThrow('The account owner marker is not a grant.');
   });
 });
 

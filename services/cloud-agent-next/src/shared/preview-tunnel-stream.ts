@@ -122,12 +122,14 @@ export class InboundBody {
     if (this.queuedBytes + length > PREVIEW_TUNNEL_WINDOW_BYTES) return false;
     if (length === 0) return true;
     if (this.queuedBytes === 0 && length <= PREVIEW_TUNNEL_DATA_MAX_BYTES) {
-      // Decoded frames are freshly owned views whose backing ArrayBuffer adds
-      // only the frame header. Take ownership of those directly; copy views
-      // into significantly oversized buffers so they never pin one.
-      const backingBytes = chunk.buffer.byteLength;
-      this.single =
-        backingBytes - length <= PREVIEW_TUNNEL_FRAME_HEADER_BYTES ? chunk : new Uint8Array(chunk);
+      // Decoded frames are freshly owned views whose backing ArrayBuffer is
+      // exactly the frame header plus payload. Take ownership of those
+      // directly; copy every other chunk so caller mutations and oversized
+      // backing buffers are never retained.
+      const isDecodedFrame =
+        chunk.byteOffset === PREVIEW_TUNNEL_FRAME_HEADER_BYTES &&
+        chunk.buffer.byteLength === length + PREVIEW_TUNNEL_FRAME_HEADER_BYTES;
+      this.single = isDecodedFrame ? chunk : new Uint8Array(chunk);
       this.queuedBytes = length;
       this.wake();
       return true;

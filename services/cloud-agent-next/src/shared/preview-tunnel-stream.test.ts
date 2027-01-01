@@ -105,6 +105,17 @@ describe('InboundBody', () => {
     expect(internals(body).single).toBeNull();
   });
 
+  it('copies an exact-sized standalone chunk so caller mutations are not retained', async () => {
+    const body = new InboundBody({ onConsumed: () => {}, onCancel: () => {} });
+    const input = new Uint8Array(64).fill(5);
+    expect(body.push(input)).toBe(true);
+    input[0] = 1;
+    const single = internals(body).single;
+    expect(single).not.toBe(input);
+    const next = await body.stream.getReader().read();
+    expect(next.value![0]).toBe(5);
+  });
+
   it('takes ownership of a decoded frame view without copying its backing buffer', async () => {
     const template = encodePreviewTunnelFrame({
       type: 'data',

@@ -245,6 +245,12 @@ type NativeEventOf<T extends NativeEventType> = NativeEventEnvelope & {
 type NativeEventPayload = {
   [T in NativeEventType]: NativeEventOf<T>;
 }[NativeEventType];
+type NativeTextReasoningEvent = {
+  [T in NativeTextReasoningEventType]: NativeEventOf<T>;
+}[NativeTextReasoningEventType];
+function isNativeTextReasoningEvent(event: NativeEventPayload): event is NativeTextReasoningEvent {
+  return isNativeTextReasoningEventType(event.type);
+}
 function isNativeEventType(type: string): type is NativeEventType {
   return Object.hasOwn(nativeDataSchemas, type);
 }
@@ -483,18 +489,7 @@ function boundRecord(
   value: Record<string, unknown>,
   budget: number
 ): { value: Record<string, unknown>; length: number } {
-  if (budget <= 0) return { value: {}, length: 0 };
-  const held = valueLength(value);
-  if (held <= budget) return { value, length: held };
-  const entries: [string, unknown][] = [];
-  let used = 0;
-  for (const [key, item] of Object.entries(value)) {
-    if (used + key.length > budget) break;
-    const bounded = boundJson(item, budget - used - key.length);
-    entries.push([key, bounded.value]);
-    used += key.length + bounded.length;
-  }
-  return { value: Object.fromEntries(entries), length: used };
+  return boundJson(value, budget) as { value: Record<string, unknown>; length: number };
 }
 
 type ToolContent = z.infer<typeof toolContentSchema>[number];
@@ -1064,14 +1059,7 @@ export function projectNativeEvent(
     } else {
       const content = [...(message.content ?? [])];
       const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
-      if (
-        event.type === 'session.text.started' ||
-        event.type === 'session.text.delta' ||
-        event.type === 'session.text.ended' ||
-        event.type === 'session.reasoning.started' ||
-        event.type === 'session.reasoning.delta' ||
-        event.type === 'session.reasoning.ended'
-      ) {
+      if (isNativeTextReasoningEvent(event)) {
         const ordinal = event.data.ordinal;
         let index: number | undefined;
         let seen = 0;

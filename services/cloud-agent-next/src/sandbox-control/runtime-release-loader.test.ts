@@ -838,6 +838,42 @@ describe('bounded runtime release preflight resilience', () => {
     }
   });
 
+  it('cancels a resolved descriptor body when the last waiter aborts before the stream read starts', async () => {
+    const f = await fixture();
+    let resolveGet!: (value: { size: number; body: ReadableStream<Uint8Array> }) => void;
+    const gate = new Promise<{ size: number; body: ReadableStream<Uint8Array> }>(resolve => {
+      resolveGet = resolve;
+    });
+    let cancels = 0;
+    const reader: RuntimeArtifactReader = {
+      get: () => gate,
+      head: key => f.reader.head(key),
+    };
+    const abort = new AbortController();
+    const pending = loadRuntimeRelease(f.hash, reader, { signal: abort.signal });
+    const failed = expect(pending).rejects.toHaveProperty('name', 'AbortError');
+    resolveGet({
+      size: f.bytes.byteLength,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(f.bytes);
+        },
+        cancel() {
+          cancels += 1;
+        },
+      }),
+    });
+    // Abort synchronously after resolution so the shared entry is abandoned in the
+    // microtasks between the get result and the descriptor stream read.
+    abort.abort();
+    await failed;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(cancels).toBe(1);
+
+    await expect(loadRuntimeRelease(f.hash, f.reader)).resolves.toEqual(f.packaged.descriptor);
+  });
+
   it('keeps a replacement in-flight load after a late rejection of an abandoned load', async () => {
     const f = await fixture();
     vi.useFakeTimers();

@@ -334,6 +334,13 @@ async function readDescriptor(
     cancelStreamBody(object.body);
     throw new ProviderCreationError('invalid_configuration');
   }
+  if (control.controller.signal.aborted) {
+    cancelStreamBody(object.body);
+    throw new RuntimeReleaseStorageError(
+      'runtime_release_read',
+      abortReason(control.controller.signal)
+    );
+  }
   let bytes: Uint8Array;
   try {
     bytes = await storageStep('runtime_release_read', control, () =>

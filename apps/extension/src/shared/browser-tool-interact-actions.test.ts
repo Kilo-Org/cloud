@@ -1480,12 +1480,13 @@ describe('browser_fill_form', () => {
     let releaseIssued = false;
     const session: BrowserToolInteractSession = {
       ...baseSession,
-      send: (method, params) => {
+      send: async (method, params) => {
         if (method === 'Runtime.releaseObject') {
           releaseIssued = true;
           commands.push({ method, params });
+          await releaseGate.promise;
 
-          return releaseGate.promise.then(() => ({}));
+          return {};
         }
 
         return baseSession.send(method, params);

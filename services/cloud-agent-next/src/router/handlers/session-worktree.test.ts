@@ -2331,7 +2331,7 @@ describe('loadWorkspaceSource read planning', () => {
     return { db, next };
   }
 
-  it('rejects an unavailable workspace before starting the roots read', async () => {
+  it('starts the workspace and root reads before awaiting either result', async () => {
     const { context } = fixture();
     const workspaceRead = deferred<unknown>();
     const rootsRead = deferred<unknown>();
@@ -2343,14 +2343,30 @@ describe('loadWorkspaceSource read planning', () => {
       WORKTREE_ID as WorktreeSource['worktreeId'],
       undefined
     );
-    expect(next).toHaveBeenCalledTimes(1);
+    expect(next).toHaveBeenCalledTimes(2);
+    workspaceRead.resolve([{ organizationId: null, deletionStartedAt: null }]);
+    rootsRead.resolve([ownershipRow({ profileId: null })]);
+    await expect(result).resolves.toMatchObject({ worktreeId: WORKTREE_ID });
+  });
+
+  it('keeps workspace refusal ahead of a simultaneous root read failure', async () => {
+    const { context } = fixture();
+    const workspaceRead = deferred<unknown>();
+    const rootsRead = deferred<unknown>();
+    const { db } = controlledDb(workspaceRead.promise, rootsRead.promise);
+
+    const result = loadWorkspaceSource(
+      db,
+      context,
+      WORKTREE_ID as WorktreeSource['worktreeId'],
+      undefined
+    );
     workspaceRead.resolve([]);
+    rootsRead.reject(new Error('synthetic roots failure'));
     await expect(result).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'workspace_unavailable',
     });
-    expect(next).toHaveBeenCalledTimes(1);
-    rootsRead.resolve([ownershipRow({ profileId: null })]);
   });
 
   it('does not prefetch another root after the current candidate succeeds', async () => {

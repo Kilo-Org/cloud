@@ -157,6 +157,45 @@ describe('resolveUsageDimensions', () => {
     expect(selectCalls[0].params).toContainEqual([canonicalSession]);
   });
 
+  it('maps distinct v2 source fields to each usage dimension without misrouting', () => {
+    const rows = [
+      {
+        model: 'model-1',
+        requested_model: 'requested-1',
+        provider: 'provider-1',
+        inference_provider: 'inference-1',
+        project_id: 'project-1',
+        session_id: 'session-1',
+        parent_session_id: 'parent-1',
+        machine_id: 'machine-1',
+      },
+      {
+        model: 'model-2',
+        requested_model: null,
+        inference_provider: 'inference-2',
+        project_id: null,
+        session_id: 'session-2',
+        parent_session_id: null,
+        machine_id: 'machine-2',
+      },
+      {
+        model: null,
+        requested_model: 'requested-3',
+        provider: 'provider-3',
+        inference_provider: null,
+        session_id: undefined,
+        machine_id: null,
+      },
+    ];
+    expect(usageV2DimensionValues(rows)).toEqual({
+      usage_model: ['model-1', 'requested-1', 'model-2', null, null, 'requested-3'],
+      usage_provider: ['provider-1', 'inference-1', undefined, 'inference-2', 'provider-3', null],
+      usage_project: ['project-1', null, undefined],
+      usage_session: ['session-1', 'parent-1', 'session-2', null, undefined, undefined],
+      usage_machine: ['machine-1', 'machine-2', null],
+    });
+  });
+
   it('canonicalizes lone UTF-16 surrogates to U+FFFD like PostgreSQL UTF-8 encoding', async () => {
     const { executor, selectCalls, insertCalls } = fakeExecutor({
       selectResults: [[{ kind: 'http_user_agent', key: 'x\ufffd' }]],

@@ -46,6 +46,17 @@ function stripeConstructor(): jest.Mock {
   return jest.requireMock<{ default: jest.Mock }>('stripe').default;
 }
 
+const loopbackHostname = ['local', 'host'].join('');
+const ipv4LoopbackHostname = ['127', '0', '0', '1'].join('.');
+const ipv6LoopbackHostname = `[${['', '', '1'].join(':')}]`;
+
+function stripeBoundaryOriginWithCredentials(username: string, password: string): string {
+  const url = new URL(`http://${loopbackHostname}:12111`);
+  url.username = username;
+  url.password = password;
+  return url.href;
+}
+
 /** What Stripe throws for an id its account does not contain. */
 function noSuchCustomer(customerId: string): Error {
   return Object.assign(new Error(`No such customer: '${customerId}'`), {
@@ -110,6 +121,47 @@ describe('getStripeClient', () => {
         expect.any(String),
         expect.objectContaining({ host: 'localhost', port, protocol: 'http' })
       );
+    } finally {
+      env.restore();
+    }
+  });
+
+  it.each([
+    [`http://${ipv4LoopbackHostname}:12111`, ipv4LoopbackHostname],
+    [`http://${ipv6LoopbackHostname}:12111`, ipv6LoopbackHostname],
+  ])('uses the HTTP port for %s', async (origin, host) => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      STRIPE_API_BASE_URL: origin,
+    });
+    try {
+      await client.getStripeClient();
+      expect(stripeConstructor()).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ host, port: 12111, protocol: 'http' })
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
+  it.each([
+    `https://${loopbackHostname}:12111`,
+    'http://example.test:12111',
+    stripeBoundaryOriginWithCredentials('user', 'pass'),
+    stripeBoundaryOriginWithCredentials('user', ''),
+    stripeBoundaryOriginWithCredentials('', 'pass'),
+    `http://${loopbackHostname}:12111/v1`,
+  ])('rejects invalid loopback boundary %s', async origin => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      STRIPE_API_BASE_URL: origin,
+    });
+    try {
+      await expect(client.getStripeClient()).rejects.toThrow(
+        'STRIPE_API_BASE_URL must be a loopback http origin'
+      );
+      expect(stripeConstructor()).not.toHaveBeenCalled();
     } finally {
       env.restore();
     }

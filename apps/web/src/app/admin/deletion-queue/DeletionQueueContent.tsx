@@ -715,7 +715,9 @@ function SubstackCredentialDialog({
   const [material, setMaterial] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
   const testVersionRef = useRef(0);
+  const formVersionRef = useRef(0);
   const retireVersionRef = useRef(0);
+  const wasOpenRef = useRef(open);
   const metaQuery = useQuery({
     ...trpc.admin.userDeletionQueue.substackCredential.queryOptions(),
     enabled: open,
@@ -748,6 +750,7 @@ function SubstackCredentialDialog({
   };
 
   const resetForm = () => {
+    formVersionRef.current += 1;
     invalidateTest();
     storeMutation.reset();
     deleteMutation.reset();
@@ -772,6 +775,18 @@ function SubstackCredentialDialog({
     }
     onOpenChange(false);
   });
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const credentialFilter = trpc.admin.userDeletionQueue.substackCredential.queryFilter();
+    void queryClient.cancelQueries(credentialFilter);
+    queryClient.removeQueries(credentialFilter);
+  }, [open, queryClient, trpc]);
 
   const onMaterialChange = (value: string) => {
     invalidateTest();
@@ -913,15 +928,18 @@ function SubstackCredentialDialog({
               variant="outline"
               disabled={busy}
               onClick={async () => {
+                const version = formVersionRef.current;
                 const retireVersion = retireVersionRef.current;
+                const isStale = () =>
+                  version !== formVersionRef.current || retireVersion !== retireVersionRef.current;
                 try {
                   await deleteMutation.mutateAsync();
-                  if (retireVersion !== retireVersionRef.current) return;
+                  if (isStale()) return;
                   toast.success('Substack credential removed');
                   resetForm();
                   await invalidate();
                 } catch (error) {
-                  if (retireVersion !== retireVersionRef.current) return;
+                  if (isStale()) return;
                   toast.error(error instanceof Error ? error.message : 'Disconnect failed');
                 }
               }}
@@ -932,18 +950,21 @@ function SubstackCredentialDialog({
           <Button
             disabled={!material.trim() || busy}
             onClick={async () => {
+              const version = formVersionRef.current;
               const retireVersion = retireVersionRef.current;
+              const isStale = () =>
+                version !== formVersionRef.current || retireVersion !== retireVersionRef.current;
               try {
                 await storeMutation.mutateAsync({
                   material: material.trim(),
                   totpSecret: totpSecret.trim(),
                 });
-                if (retireVersion !== retireVersionRef.current) return;
+                if (isStale()) return;
                 toast.success('Substack credential stored');
                 resetForm();
                 await invalidate();
               } catch (error) {
-                if (retireVersion !== retireVersionRef.current) return;
+                if (isStale()) return;
                 toast.error(error instanceof Error ? error.message : 'Could not store credential');
               }
             }}

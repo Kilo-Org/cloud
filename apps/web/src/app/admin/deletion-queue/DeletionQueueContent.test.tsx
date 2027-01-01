@@ -265,8 +265,30 @@ jest.mock('@/components/ui/button', () => ({
 }));
 
 jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ children, open }: { children?: React.ReactNode; open?: boolean }) =>
-    open ? createElement('div', null, children) : null,
+  Dialog: ({
+    children,
+    open,
+    onOpenChange,
+  }: {
+    children?: React.ReactNode;
+    open?: boolean;
+    onOpenChange?: (open: boolean) => void;
+  }) =>
+    open
+      ? createElement(
+          'div',
+          null,
+          createElement(
+            'button',
+            {
+              type: 'button',
+              onClick: () => onOpenChange?.(false),
+            },
+            'Close dialog'
+          ),
+          children
+        )
+      : null,
   DialogContent: ({ children }: { children?: React.ReactNode }) =>
     createElement('div', null, children),
   DialogDescription: ({ children }: { children?: React.ReactNode }) =>
@@ -675,6 +697,17 @@ describe('DeletionQueueContent email filter', () => {
     });
   }
 
+  async function closeDialog() {
+    const button = [...dom.container.querySelectorAll('button')].find(
+      candidate => candidate.textContent === 'Close dialog'
+    );
+    if (!button) throw new Error('Dialog close button missing');
+    await act(async () => {
+      button.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+  }
+
   async function clickDialogButton(label: string) {
     const button = [...dom.container.querySelectorAll('button')].find(
       candidate => candidate.textContent?.trim() === label
@@ -765,6 +798,50 @@ describe('DeletionQueueContent email filter', () => {
     expect(dom.container.querySelector('#substack-material')).toBeNull();
   });
 
+  it('removes cached metadata when the credential dialog closes normally', async () => {
+    await renderWithSearchParams();
+    await openCredentialDialog();
+    mockQueryClient.cancelQueries.mockClear();
+    mockQueryClient.removeQueries.mockClear();
+
+    await closeDialog();
+
+    expect(mockQueryClient.cancelQueries).toHaveBeenCalledWith({
+      queryKey: ['substackCredential'],
+    });
+    expect(mockQueryClient.removeQueries).toHaveBeenCalledWith({
+      queryKey: ['substackCredential'],
+    });
+    expect(lastQueryOptions('substackCredential')?.enabled).toBe(false);
+  });
+
+  it('ignores late store completion after the dialog closes and reopens', async () => {
+    await renderWithSearchParams();
+    await openCredentialDialog();
+    await typeMaterial('connect.sid=first-cookie');
+
+    const deferred = createDeferred<void>();
+    const control = mockMutationControls.get('replaceSubstackCredential');
+    if (!control) throw new Error('Store mutation missing');
+    control.mutateAsync.mockImplementationOnce(() => deferred.promise);
+
+    await clickDialogButton('Store credential');
+    await closeDialog();
+    await openCredentialDialog();
+    await typeMaterial('connect.sid=second-cookie');
+    await act(async () => {
+      deferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>('#substack-material');
+    expect(textarea?.value).toBe('connect.sid=second-cookie');
+    const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
   it('ignores late store credential completion after retirement', async () => {
     await renderWithSearchParams();
     await openCredentialDialog();
@@ -783,6 +860,40 @@ describe('DeletionQueueContent email filter', () => {
       await Promise.resolve();
     });
 
+    const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();
+  });
+
+  it('ignores late disconnect completion after the dialog closes and reopens', async () => {
+    mockSubstackQueryData = {
+      configured: true,
+      savedAt: undefined,
+      savedByEmail: undefined,
+      savedByName: 'operator',
+      updatedAt: undefined,
+      totpConfigured: false,
+    };
+    await renderWithSearchParams();
+    await openCredentialDialog();
+
+    const deferred = createDeferred<void>();
+    const control = mockMutationControls.get('deleteSubstackCredential');
+    if (!control) throw new Error('Delete mutation missing');
+    control.mutateAsync.mockImplementationOnce(() => deferred.promise);
+
+    await clickDialogButton('Disconnect');
+    await closeDialog();
+    await openCredentialDialog();
+    await typeMaterial('connect.sid=fresh-cookie');
+    await act(async () => {
+      deferred.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const textarea = dom.container.querySelector<HTMLTextAreaElement>('#substack-material');
+    expect(textarea?.value).toBe('connect.sid=fresh-cookie');
     const { toast } = jest.requireMock('sonner') as { toast: { success: jest.Mock } };
     expect(toast.success).not.toHaveBeenCalled();
     expect(mockQueryClient.invalidateQueries).not.toHaveBeenCalled();

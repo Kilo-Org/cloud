@@ -131,4 +131,8 @@ describe('SandboxControlV2.resolveNetworkSecrets workspace batch path', () => {
     expect(envelopeKeys).not.toHaveBeenCalled();
     expect(workspaceNetworkSecretAuthority).not.toHaveBeenCalled();
   });
+
+  it('keeps the deduplicated resolver off the DO RPC surface', () => {
+    expect('resolveUniqueNetworkSecrets' in SandboxControlV2.prototype).toBe(false);
+  });
 });

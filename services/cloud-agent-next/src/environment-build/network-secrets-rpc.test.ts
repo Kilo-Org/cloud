@@ -134,4 +134,8 @@ describe('EnvironmentBuild.resolveNetworkSecrets', () => {
     expect(store.activeBuild).not.toHaveBeenCalled();
     expect(readKey).not.toHaveBeenCalled();
   });
+
+  it('keeps the deduplicated resolver off the DO RPC surface', () => {
+    expect('resolveUniqueNetworkSecrets' in EnvironmentBuild.prototype).toBe(false);
+  });
 });

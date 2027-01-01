@@ -1895,31 +1895,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const plan = planNetworkSecretBatch(input.credentials);
     if (plan === null) return batchFailureOutcomes(input.credentials.length);
-    const outcomes = await this.resolveUniqueNetworkSecrets({
-      ...input,
-      credentials: plan.credentials,
-    });
-    return expandNetworkSecretBatchOutcomes(plan.sources, outcomes, input.credentials.length);
-  }
-
-  private async resolveUniqueNetworkSecrets(input: {
-    credentials: readonly string[];
-    outboundContainerId: string;
-    url: string;
-    method: string;
-  }): Promise<NetworkSecretBatchResolution[]> {
+    const credentials = plan.credentials;
     const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
       NetworkSecretBatchResolution | undefined
-    >(input.credentials.length);
+    >(credentials.length);
     const candidates: { index: number; credential: string }[] = [];
-    for (const [index, credential] of input.credentials.entries()) {
+    for (const [index, credential] of credentials.entries()) {
       if (parseControlPlaneCredential(credential)?.purpose !== 'secret') {
         outcomes[index] = { ok: true, result: null };
         continue;
       }
       candidates.push({ index, credential });
     }
-    if (candidates.length === 0) return outcomes as NetworkSecretBatchResolution[];
+    if (candidates.length === 0) {
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
     let workspaceOutcomes: WorkspaceNetworkSecretBatchOutcome[];
     try {
       workspaceOutcomes = await this.resolveWorkspaceNetworkSecrets({
@@ -1930,7 +1924,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } catch (error) {
       const failure = networkSecretBatchFailure(error);
       for (const candidate of candidates) outcomes[candidate.index] = failure;
-      return outcomes as NetworkSecretBatchResolution[];
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
     }
     const fallback: { index: number; credential: string }[] = [];
     for (const [offset, candidate] of candidates.entries()) {
@@ -1938,7 +1936,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (outcome === undefined || 'fallback' in outcome) fallback.push(candidate);
       else outcomes[candidate.index] = outcome;
     }
-    if (fallback.length === 0) return outcomes as NetworkSecretBatchResolution[];
+    if (fallback.length === 0) {
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
     try {
       const sessionOutcomes = await admitNetworkSecretCredentials(
         fallback.map(candidate => candidate.credential),
@@ -1972,7 +1976,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const failure = networkSecretBatchFailure(error);
       for (const candidate of fallback) outcomes[candidate.index] = failure;
     }
-    return outcomes as NetworkSecretBatchResolution[];
+    return expandNetworkSecretBatchOutcomes(
+      plan.sources,
+      outcomes as NetworkSecretBatchResolution[],
+      input.credentials.length
+    );
   }
 
   private readonly awsEgressAdmission = createAwsSandboxEgress({

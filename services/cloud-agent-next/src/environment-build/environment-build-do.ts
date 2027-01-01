@@ -566,25 +566,13 @@ export class EnvironmentBuild extends DurableObject<Env> {
     await this.initialized;
     const plan = planNetworkSecretBatch(input.credentials);
     if (plan === null) return batchFailureOutcomes(input.credentials.length);
-    const outcomes = await this.resolveUniqueNetworkSecrets({
-      ...input,
-      credentials: plan.credentials,
-    });
-    return expandNetworkSecretBatchOutcomes(plan.sources, outcomes, input.credentials.length);
-  }
-
-  private async resolveUniqueNetworkSecrets(input: {
-    credentials: readonly string[];
-    outboundContainerId: string;
-    url: string;
-    method: string;
-  }): Promise<NetworkSecretBatchResolution[]> {
+    const credentials = plan.credentials;
     const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
       NetworkSecretBatchResolution | undefined
-    >(input.credentials.length);
+    >(credentials.length);
     const storeEnvironmentId = this.store.environment()?.environmentId ?? null;
     const candidates: { index: number; credential: string; environmentId: string }[] = [];
-    for (const [index, credential] of input.credentials.entries()) {
+    for (const [index, credential] of credentials.entries()) {
       const alias = parseControlPlaneCredential(credential);
       const environmentId = alias ? builderCredentialEnvironmentId(alias.sandboxId) : null;
       if (
@@ -599,7 +587,13 @@ export class EnvironmentBuild extends DurableObject<Env> {
       candidates.push({ index, credential, environmentId });
     }
     const environmentId = candidates[0]?.environmentId;
-    if (environmentId === undefined) return outcomes as NetworkSecretBatchResolution[];
+    if (environmentId === undefined) {
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
     let results: NetworkSecretBatchResolution[];
     try {
       results = await resolveBuilderNetworkSecrets({
@@ -619,12 +613,20 @@ export class EnvironmentBuild extends DurableObject<Env> {
     } catch (error) {
       const failure = networkSecretBatchFailure(error);
       for (const candidate of candidates) outcomes[candidate.index] = failure;
-      return outcomes as NetworkSecretBatchResolution[];
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
     }
     for (const [offset, candidate] of candidates.entries()) {
       outcomes[candidate.index] = results[offset] ?? { ok: false, retryable: false };
     }
-    return outcomes as NetworkSecretBatchResolution[];
+    return expandNetworkSecretBatchOutcomes(
+      plan.sources,
+      outcomes as NetworkSecretBatchResolution[],
+      input.credentials.length
+    );
   }
 
   async runnerEvents(

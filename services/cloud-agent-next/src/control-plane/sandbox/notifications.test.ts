@@ -835,6 +835,59 @@ describe('Sandbox notification buffering', () => {
     expect(dispatcher.snapshot().losses).toEqual([]);
   });
 
+  it('uses premeasured event content bytes without rescanning the payload', async () => {
+    const { dispatcher, calls } = harness();
+    let reads = 0;
+    const payloadEvent = {
+      type: 'text',
+      properties: {
+        get text() {
+          reads++;
+          return 'é😀';
+        },
+      },
+    };
+    const contentBytes = new TextEncoder().encode(JSON.stringify(payloadEvent)).byteLength;
+    reads = 0;
+    dispatcher.enqueue(
+      SESSION,
+      { kind: 'events', payload: { events: [payloadEvent] } },
+      contentBytes
+    );
+    expect(reads).toBe(0);
+    const accounted = dispatcher.snapshot().bytes;
+    await pump();
+    const delivered = calls[0]?.notification;
+    if (delivered === undefined) throw new Error('Missing delivery');
+    expect(accounted).toBe(
+      new TextEncoder().encode(JSON.stringify({ sessionId: SESSION, ...delivered })).byteLength
+    );
+  });
+
+  it('falls back to measuring direct enqueue payloads and keeps coalescing byte-exact', async () => {
+    const { dispatcher, calls } = harness();
+    let reads = 0;
+    const payloadEvent = {
+      type: 'text',
+      properties: {
+        get text() {
+          reads++;
+          return 'é';
+        },
+      },
+    };
+    dispatcher.enqueue(SESSION, { kind: 'events', payload: { events: [payloadEvent] } });
+    dispatcher.enqueue(SESSION, { kind: 'events', payload: { events: [payloadEvent] } });
+    expect(reads).toBe(2);
+    const accounted = dispatcher.snapshot().bytes;
+    await pump();
+    const delivered = calls[0]?.notification;
+    if (delivered === undefined) throw new Error('Missing delivery');
+    expect(accounted).toBe(
+      new TextEncoder().encode(JSON.stringify({ sessionId: SESSION, ...delivered })).byteLength
+    );
+  });
+
   it('accounts exact UTF-8 JSON bytes for nested payloads, lone surrogates and coalesced batches', async () => {
     const tricky = 'é😀\ud800\udfff"\\\b\t\n\f\r\u0000\u001f\u2028中';
     const rich: SandboxNotification = {

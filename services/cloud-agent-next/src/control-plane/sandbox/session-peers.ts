@@ -408,6 +408,8 @@ export function createSessionPeers(
           .warn('Review publication recovery warning');
       }
     }
+    let contentBytes = 0;
+    let hasEvents = false;
     const events = frame.events
       .filter(event => {
         if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
@@ -415,14 +417,23 @@ export function createSessionPeers(
         return false;
       })
       .flatMap(event => {
-        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event));
-        return bounded === null ? [] : [bounded];
+        const measurement = { bytes: 0 };
+        const bounded = boundIngestEvent(withoutSummaryWriteTelemetry(event), measurement);
+        if (bounded === null) return [];
+        if (hasEvents) contentBytes += 1;
+        hasEvents = true;
+        contentBytes += measurement.bytes;
+        return [bounded];
       });
     if (events.length === 0) return;
-    notifications.enqueue(frame.sessionId, {
-      kind: 'events',
-      payload: { events },
-    });
+    notifications.enqueue(
+      frame.sessionId,
+      {
+        kind: 'events',
+        payload: { events },
+      },
+      contentBytes
+    );
   }
 
   /**

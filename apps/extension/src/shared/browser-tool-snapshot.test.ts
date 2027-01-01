@@ -1089,10 +1089,7 @@ describe('captureBrowserAriaSnapshot', () => {
     const buttonCount = 60;
     const buttons = '<button>Go</button>'.repeat(buttonCount);
     document.body.innerHTML = `<main><div>${buttons}</div></main>`;
-    const container = document.querySelector('div');
-    if (container === null) {
-      throw new Error('Expected the snapshot container element.');
-    }
+    const container = document.querySelector('div')!;
     const children = vi.spyOn(Element.prototype, 'children', 'get');
     const { session } = createFakeSession({ axUnsupported: true });
 

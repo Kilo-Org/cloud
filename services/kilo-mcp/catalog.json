@@ -14628,15 +14628,32 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     },
     "tags": [
       "cloudagentnext",
       "listgithubrepositories",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "cloudAgentNext.listGitHubRepositories List the user's GitHub repositories available for cloud agent use, with optional refresh. cloudagentnext listgithubrepositories forcerefresh forceRefresh"
+    "searchBlob": "cloudAgentNext.listGitHubRepositories List the user's GitHub repositories available for cloud agent use, with optional refresh. cloudagentnext listgithubrepositories forcerefresh search limit offset forceRefresh search limit offset"
   },
   "cloudAgentNext.listGitLabRepositories": {
     "path": "cloudAgentNext.listGitLabRepositories",
@@ -14649,15 +14666,32 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       }
     },
     "tags": [
       "cloudagentnext",
       "listgitlabrepositories",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "cloudAgentNext.listGitLabRepositories List the user's GitLab repositories available for cloud agent use, with optional refresh. cloudagentnext listgitlabrepositories forcerefresh forceRefresh"
+    "searchBlob": "cloudAgentNext.listGitLabRepositories List the user's GitLab repositories available for cloud agent use, with optional refresh. cloudagentnext listgitlabrepositories forcerefresh search limit offset forceRefresh search limit offset"
   },
   "cloudAgentNext.listHostedSessions": {
     "path": "cloudAgentNext.listHostedSessions",
@@ -19343,6 +19377,26 @@
           "minimum": 0,
           "maximum": 9007199254740991
         },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        },
+        "includeTotal": {
+          "type": "boolean"
+        },
         "status": {
           "type": "string",
           "enum": [
@@ -19377,11 +19431,13 @@
       "organizationid",
       "limit",
       "offset",
+      "cursor",
+      "includetotal",
       "status",
       "repofullname",
       "platform"
     ],
-    "searchBlob": "codeReviews.listForOrganization List code reviews belonging to an organization with pagination and filtering by status, repository, and platform, redacting internal session IDs for non-admin members. codereviews listfororganization organizationid limit offset status repofullname platform organizationId limit offset status repoFullName platform"
+    "searchBlob": "codeReviews.listForOrganization List code reviews belonging to an organization with pagination and filtering by status, repository, and platform, redacting internal session IDs for non-admin members. codereviews listfororganization organizationid limit offset cursor includetotal status repofullname platform organizationId limit offset cursor includeTotal status repoFullName platform"
   },
   "codeReviews.listForUser": {
     "path": "codeReviews.listForUser",
@@ -19402,6 +19458,26 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "cursor": {
+          "type": "object",
+          "properties": {
+            "createdAt": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          "required": [
+            "createdAt",
+            "id"
+          ]
+        },
+        "includeTotal": {
+          "type": "boolean"
         },
         "status": {
           "type": "string",
@@ -19433,11 +19509,13 @@
       "listforuser",
       "limit",
       "offset",
+      "cursor",
+      "includetotal",
       "status",
       "repofullname",
       "platform"
     ],
-    "searchBlob": "codeReviews.listForUser List the signed-in user's own code reviews with pagination and filtering by status, repository, and platform. codereviews listforuser limit offset status repofullname platform limit offset status repoFullName platform"
+    "searchBlob": "codeReviews.listForUser List the signed-in user's own code reviews with pagination and filtering by status, repository, and platform. codereviews listforuser limit offset cursor includetotal status repofullname platform limit offset cursor includeTotal status repoFullName platform"
   },
   "codeReviews.retrigger": {
     "path": "codeReviews.retrigger",
@@ -29419,6 +29497,20 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -29430,9 +29522,12 @@
       "cloudagentnext",
       "listgithubrepositories",
       "organizationid",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "organizations.cloudAgentNext.listGitHubRepositories List GitHub repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgithubrepositories organizationid forcerefresh organizationId forceRefresh"
+    "searchBlob": "organizations.cloudAgentNext.listGitHubRepositories List GitHub repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgithubrepositories organizationid forcerefresh search limit offset organizationId forceRefresh search limit offset"
   },
   "organizations.cloudAgentNext.listGitLabRepositories": {
     "path": "organizations.cloudAgentNext.listGitLabRepositories",
@@ -29450,6 +29545,20 @@
         "forceRefresh": {
           "default": false,
           "type": "boolean"
+        },
+        "search": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
         }
       },
       "required": [
@@ -29461,9 +29570,12 @@
       "cloudagentnext",
       "listgitlabrepositories",
       "organizationid",
-      "forcerefresh"
+      "forcerefresh",
+      "search",
+      "limit",
+      "offset"
     ],
-    "searchBlob": "organizations.cloudAgentNext.listGitLabRepositories List GitLab repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgitlabrepositories organizationid forcerefresh organizationId forceRefresh"
+    "searchBlob": "organizations.cloudAgentNext.listGitLabRepositories List GitLab repositories available to the organization for Cloud Agent, ordered by recent usage. organizations cloudagentnext listgitlabrepositories organizationid forcerefresh search limit offset organizationId forceRefresh search limit offset"
   },
   "organizations.cloudAgentNext.listHostedSessions": {
     "path": "organizations.cloudAgentNext.listHostedSessions",

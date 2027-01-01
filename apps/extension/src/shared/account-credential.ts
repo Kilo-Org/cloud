@@ -1,5 +1,5 @@
 import { EXTENSION_TRPC_PROCEDURE_POLICIES } from '@kilocode/uts-contracts';
-import { EXTENSION_UTS_SCOPES } from './uts-scopes';
+import { EXTENSION_UTS_SCOPES, isExtensionUtsScope } from './uts-scopes';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { utsOrgAccessToken } from './uts-org-session';
 import { utsAccessToken } from './uts-session';
@@ -78,14 +78,18 @@ export const utsCredential = (
 
 /** The scope a tRPC Cloud Agent procedure needs, from the shared procedure contract. */
 export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
-  const policy = procedurePolicy(path);
-  return (policy?.scope as ExtensionUtsScope | undefined) ?? EXTENSION_UTS_SCOPES.cloudAgentWrite;
+  const scope = procedurePolicy(path)?.scope;
+  return scope !== undefined && isExtensionUtsScope(scope)
+    ? scope
+    : EXTENSION_UTS_SCOPES.cloudAgentWrite;
 }
 
 /** The scope of one `/api/trpc` procedure the extension calls. */
 export function trpcScopeFor(path: string): ExtensionUtsScope {
-  const policy = procedurePolicy(path);
-  if (policy !== undefined) return policy.scope as ExtensionUtsScope;
+  const scope = procedurePolicy(path)?.scope;
+  if (scope !== undefined && isExtensionUtsScope(scope)) {
+    return scope;
+  }
   return path.startsWith('modelPreferences.')
     ? EXTENSION_UTS_SCOPES.modelPreferencesRead
     : EXTENSION_UTS_SCOPES.cloudAgentWrite;

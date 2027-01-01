@@ -1725,20 +1725,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async persistWorktreeBranchOperation(
     outcome: Extract<WorktreeBranchOperationResult, { status: 'changed' | 'unchanged' }>
   ): Promise<void> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return;
-    const nextBase = nextRepositoryBase({
-      current: {
-        ...(metadata.repository.baseBranch === undefined
-          ? {}
-          : { baseBranch: metadata.repository.baseBranch }),
-        ...(metadata.repository.baseSha === undefined
-          ? {}
-          : { baseSha: metadata.repository.baseSha }),
-      },
-      result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
-    });
-    await this.persistAdoptedBase(nextBase, outcome.branch);
+    await this.persistAdoptedBase(
+      metadata =>
+        nextRepositoryBase({
+          current: {
+            ...(metadata.repository?.baseBranch === undefined
+              ? {}
+              : { baseBranch: metadata.repository.baseBranch }),
+            ...(metadata.repository?.baseSha === undefined
+              ? {}
+              : { baseSha: metadata.repository.baseSha }),
+          },
+          result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
+        }),
+      outcome.branch
+    );
   }
 
   /**
@@ -1771,16 +1772,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Writes a base + effective prompt + route spec through the queue. Callers
-   * have already resolved the effective values; a null result keeps the
-   * current value upstream in `nextRepositoryBase`.
+   * may pass a resolver to derive the base from the metadata snapshot inside
+   * the queued callback, so fallbacks do not reintroduce a stale base. A null
+   * result keeps the current value upstream in `nextRepositoryBase`.
    */
   private async persistAdoptedBase(
-    nextBase: { baseBranch?: string; baseSha?: string },
+    resolveNextBase:
+      | { baseBranch?: string; baseSha?: string }
+      | ((metadata: SessionMetadata) => { baseBranch?: string; baseSha?: string }),
     fallbackBranch?: string
   ): Promise<boolean> {
     return this.enqueue('persistAdoptedBase', async () => {
       const metadata = this.metadata;
       if (metadata?.repository === undefined) return false;
+      const nextBase =
+        typeof resolveNextBase === 'function' ? resolveNextBase(metadata) : resolveNextBase;
       const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
       const validated = CurrentSessionMetadataSchema.safeParse(next);
       if (!validated.success) {

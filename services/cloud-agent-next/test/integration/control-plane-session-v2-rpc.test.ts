@@ -2726,6 +2726,76 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
+  it('keeps a queued worktree base adoption when a null-result outcome queues behind it', async () => {
+    const sessionId = newSessionId();
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = sessions.getByName(sessionId);
+    const initialBase = { baseBranch: 'main', baseSha: 'a'.repeat(40) };
+    const adoptedBase = { baseBranch: 'release', baseSha: 'b'.repeat(40) };
+    await expect(
+      stub.registerSessionFromMetadata({
+        metadata: metadata({
+          sessionId,
+          kiloSessionId: kiloSessionId(),
+          sandboxId,
+          worktreeId,
+          repository: { type: 'github', repo: 'acme/widgets', ...initialBase },
+        }),
+        sandboxSelection: { provider: 'cloudflare-containers' },
+      })
+    ).resolves.toEqual({ success: true });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const persistBranchOperation = (
+        instance as unknown as {
+          persistWorktreeBranchOperation(outcome: unknown): Promise<void>;
+        }
+      ).persistWorktreeBranchOperation.bind(instance);
+      const enqueue = (
+        instance as unknown as {
+          enqueue<T>(operation: string, task: () => Promise<T>): Promise<T>;
+        }
+      ).enqueue.bind(instance);
+      let releaseBlocker!: () => void;
+      const blocker = new Promise<void>(resolve => {
+        releaseBlocker = resolve;
+      });
+      const ahead = enqueue('testBlocker', async () => {
+        await blocker;
+      });
+      const adoptRelease = instance.adoptWorktreeBase({
+        expectedWorktreeId: worktreeId,
+        ...adoptedBase,
+      });
+      // Let the adoption enqueue ahead of the branch outcome.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // The outcome has null base fields, so the queued fallback must come from
+      // the current metadata snapshot (release) instead of the pre-queue one.
+      const branchOperation = persistBranchOperation({
+        status: 'unchanged',
+        operation: 'sync',
+        branch: 'feature',
+        baseBranch: null,
+        baseSha: null,
+        previousRemoteSha: null,
+        remoteSha: null,
+        headSha: 'c'.repeat(40),
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      releaseBlocker();
+      await ahead;
+      await expect(adoptRelease).resolves.toEqual({ ok: true });
+      await expect(branchOperation).resolves.toBeUndefined();
+
+      const finalMetadata = await instance.getMetadata();
+      const finalRegistration =
+        await state.storage.get<ControlPlaneSessionRegistration>('control_plane_session');
+      expect(finalMetadata?.repository).toMatchObject(adoptedBase);
+      expect(finalRegistration?.spec).toMatchObject(adoptedBase);
+    });
+  });
+
   it('replays a repeated sibling register and rejects a changed intent (N3)', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);

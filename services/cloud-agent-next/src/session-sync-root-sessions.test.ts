@@ -131,7 +131,7 @@ beforeEach(() => {
 
 describe('listHostedRootSessions discovery', () => {
   it('reads the personal index only when no organization is bound', async () => {
-    pgResults.rows = [[], []];
+    pgResults.rows = [[], [], []];
 
     await listHostedRootSessions(env, undefined, {
       userId: USER_ID,
@@ -144,31 +144,43 @@ describe('listHostedRootSessions discovery', () => {
         version: 1,
         tenant: { type: 'user', id: USER_ID },
         cloudAgentOnly: true,
-        limit: 101,
+        limit: 200,
       },
     ]);
   });
 
-  it('follows summary pages until limit plus one rows are available', async () => {
-    pgResults.rows = [[], []];
+  it('reads every summary page so an old activity row with a newer updatedAt is not missed', async () => {
+    pgResults.rows = [[], [], []];
     const firstPage = Array.from({ length: 200 }, (_, index) => ({
       ...summary(),
       sessionID: `ses_${String(index).padStart(26, '0')}`,
       cloudAgentSessionId: `workspace_${String(index).padStart(8, '0')}-0000-4000-8000-000000000000`,
+      updatedAt: 100,
     }));
+    const updatedOldSession = 'ses_zzzzzzzzzzzzzzzzzzzzzzzzzz';
     summaries.pages = [
       { summaries: firstPage, nextCursor: 'summary-cursor-1' },
-      { summaries: [summary()], nextCursor: 'summary-cursor-2' },
+      {
+        summaries: [
+          {
+            ...summary(),
+            sessionID: updatedOldSession,
+            cloudAgentSessionId: 'workspace_ffffffff-ffff-4fff-8fff-ffffffffffff',
+            updatedAt: 9_000,
+          },
+        ],
+        nextCursor: null,
+      },
     ];
 
     const page = await listHostedRootSessions(env, undefined, {
       userId: USER_ID,
       organizationId: null,
-      limit: 200,
+      limit: 1,
     });
 
-    expect(page?.items).toHaveLength(200);
-    expect(page?.nextCursor).not.toBeNull();
+    expect(page?.items.map(item => item.kiloSessionId)).toEqual([updatedOldSession]);
+    expect(page?.items[0]?.updated).toBe(9_000);
     expect(summaries.requests).toEqual([
       {
         version: 1,
@@ -188,7 +200,7 @@ describe('listHostedRootSessions discovery', () => {
 
   it('reads only the bound organization index, never the personal one', async () => {
     const ORG_ID = '11111111-1111-4111-8111-111111111111';
-    pgResults.rows = [[], []];
+    pgResults.rows = [[], [], []];
 
     await listHostedRootSessions(env, undefined, {
       userId: USER_ID,
@@ -201,14 +213,14 @@ describe('listHostedRootSessions discovery', () => {
         version: 1,
         tenant: { type: 'organization', id: ORG_ID },
         cloudAgentOnly: true,
-        limit: 101,
+        limit: 200,
       },
     ]);
   });
 
   it('requires live organization membership on bound organization queries', async () => {
     const ORG_ID = '11111111-1111-4111-8111-111111111111';
-    pgResults.rows = [[], []];
+    pgResults.rows = [[], [], []];
 
     await listHostedRootSessions(env, undefined, {
       userId: USER_ID,
@@ -216,7 +228,7 @@ describe('listHostedRootSessions discovery', () => {
       limit: 100,
     });
 
-    expect(pgConditions.values).toHaveLength(2);
+    expect(pgConditions.values).toHaveLength(3);
     for (const condition of pgConditions.values) {
       if (!(condition instanceof SQL)) throw new Error('Expected a SQL condition');
       const rendered = new PgDialect().sqlToQuery(condition).sql;
@@ -230,8 +242,8 @@ describe('listHostedRootSessions discovery', () => {
     }
   });
 
-  it('forwards the start filter and requests full pages when a post-query filter is set', async () => {
-    pgResults.rows = [[], []];
+  it('does not forward start as Session Sync activeOrRecentSince', async () => {
+    pgResults.rows = [[], [], []];
 
     await listHostedRootSessions(env, undefined, {
       userId: USER_ID,
@@ -246,7 +258,6 @@ describe('listHostedRootSessions discovery', () => {
         tenant: { type: 'user', id: USER_ID },
         cloudAgentOnly: true,
         limit: 200,
-        activeOrRecentSince: 5_000,
       },
     ]);
   });
@@ -297,6 +308,7 @@ describe('listHostedRootSessions discovery', () => {
         },
       ],
       [],
+      [],
     ];
 
     const page = await listHostedRootSessions(env, undefined, {
@@ -324,7 +336,7 @@ describe('listHostedRootSessions discovery', () => {
       },
       { ...summary(), sessionID: 'ses_cccccccccccccccccccccccccc', cloudAgentSessionId: '' },
     ];
-    pgResults.rows = [[], []];
+    pgResults.rows = [[], [], []];
 
     await listHostedRootSessions(env, undefined, {
       userId: USER_ID,
@@ -352,7 +364,7 @@ describe('listHostedRootSessions discovery', () => {
       sessionId: SESSION_ID,
     });
     const workspaceId = 'worktree_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    pgResults.rows = [[], []];
+    pgResults.rows = [[], [], []];
 
     await listHostedRootSessions(env, undefined, {
       userId: USER_ID,
@@ -366,7 +378,7 @@ describe('listHostedRootSessions discovery', () => {
     const legacyCondition = pgConditions.values.find(
       condition =>
         condition instanceof SQL &&
-        new PgDialect().sqlToQuery(condition).sql.includes('"cloud_agent_worktree_id" is null')
+        new PgDialect().sqlToQuery(condition).sql.includes(`date_trunc('milliseconds'`)
     );
     if (!(legacyCondition instanceof SQL)) throw new Error('Expected a legacy root predicate');
     const query = new PgDialect().sqlToQuery(legacyCondition);
@@ -374,7 +386,8 @@ describe('listHostedRootSessions discovery', () => {
     expect(query.sql).toContain('"parent_session_id" is null');
     expect(query.sql).toContain('"cloud_agent_worktree_id" =');
     expect(query.sql).toContain('"updated_at" >=');
-    expect(query.sql).toContain('"updated_at" <');
+    expect(query.sql).toContain(`date_trunc('milliseconds', "cli_sessions_v2"."updated_at") <`);
+    expect(query.sql).toContain(`date_trunc('milliseconds', "cli_sessions_v2"."updated_at") =`);
     expect(query.sql).toContain('"session_id" <');
     expect(query.params).toContain(workspaceId);
     expect(query.params).toContain(SESSION_ID);
@@ -384,8 +397,76 @@ describe('listHostedRootSessions discovery', () => {
     const orderBys = pgConditions.orderBys[0]?.map(field =>
       field instanceof SQL ? new PgDialect().sqlToQuery(field).sql : String(field)
     );
-    expect(orderBys?.[0]).toContain('"updated_at" desc');
+    expect(orderBys?.[0]).toContain(
+      `date_trunc('milliseconds', "cli_sessions_v2"."updated_at") desc`
+    );
     expect(orderBys?.[1]).toContain('"session_id" desc');
+  });
+
+  it('reads legacy enrichment for listed summaries separately from the legacy-only page', async () => {
+    const cursor = encodeCloudAgentRootSessionsCursor({
+      updatedAt: '2026-10-18T22:31:14.123Z',
+      sessionId: SESSION_ID,
+    });
+    const workspaceId = 'worktree_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    summaries.value = [{ ...summary(), updatedAt: 5_000 }];
+    pgResults.rows = [
+      [
+        {
+          cloudAgentSessionId: CLOUD_ID,
+          worktreeId: workspaceId,
+          gitUrl: null,
+          gitBranch: null,
+        },
+      ],
+      [
+        {
+          sessionId: SESSION_ID,
+          cloudAgentSessionId: CLOUD_ID,
+          worktreeId: null,
+          organizationId: null,
+          title: 'Retired title',
+          profileId: 'profile-enriched',
+          gitUrl: 'https://github.com/o/r',
+          gitBranch: 'feature/enriched',
+          createdOnPlatform: 'cli',
+          createdAt: new Date(1).toISOString(),
+          updatedAt: new Date(2).toISOString(),
+        },
+      ],
+      [],
+    ];
+
+    const page = await listHostedRootSessions(env, undefined, {
+      userId: USER_ID,
+      organizationId: null,
+      limit: 10,
+      workspaceId,
+      start: 1_000,
+      cursor,
+    });
+
+    expect(page?.items[0]).toMatchObject({
+      profileId: 'profile-enriched',
+      gitBranch: 'feature/enriched',
+    });
+    const queries = pgConditions.values
+      .filter((condition): condition is SQL => condition instanceof SQL)
+      .map(condition => new PgDialect().sqlToQuery(condition));
+    const enrichment = queries.find(
+      query => query.sql.includes('"session_id"') && !query.sql.includes('date_trunc')
+    );
+    if (enrichment === undefined) throw new Error('Expected an enrichment query');
+    expect(enrichment.sql).not.toContain('"updated_at" >=');
+    expect(enrichment.sql).not.toContain('"cloud_agent_worktree_id" =');
+    expect(enrichment.params).toContain(SESSION_ID);
+
+    const legacyOnly = queries.find(query => query.sql.includes(`date_trunc('milliseconds'`));
+    if (legacyOnly === undefined) throw new Error('Expected a legacy-only page query');
+    expect(legacyOnly.sql).toMatch(/not in|<>/);
+    expect(legacyOnly.sql).toContain('"cloud_agent_worktree_id" =');
+    expect(legacyOnly.sql).toContain('"updated_at" >=');
+    expect(legacyOnly.params).toContain(SESSION_ID);
   });
 
   it('drops an unsafe repository URL and an invalid branch from the retired row', async () => {
@@ -399,6 +480,7 @@ describe('listHostedRootSessions discovery', () => {
           gitBranch: 'bad\u0001branch',
         },
       ],
+      [],
     ];
 
     const page = await listHostedRootSessions(env, undefined, {
@@ -437,6 +519,7 @@ describe('listHostedRootSessions discovery', () => {
     const legacyCloud = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     pgResults.rows = [
       [],
+      [],
       [
         {
           sessionId: legacySession,
@@ -474,6 +557,21 @@ describe('listHostedRootSessions discovery', () => {
   it('keeps the Session Sync identity for a legacy root both sources know', async () => {
     pgResults.rows = [
       [],
+      [
+        {
+          sessionId: SESSION_ID,
+          cloudAgentSessionId: CLOUD_ID,
+          worktreeId: null,
+          organizationId: null,
+          title: 'Retired title',
+          profileId: 'profile-1',
+          gitUrl: null,
+          gitBranch: null,
+          createdOnPlatform: 'cli',
+          createdAt: new Date(1).toISOString(),
+          updatedAt: new Date(2).toISOString(),
+        },
+      ],
       [
         {
           sessionId: SESSION_ID,

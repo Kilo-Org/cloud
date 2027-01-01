@@ -33,7 +33,10 @@ node scripts/kilo-read.mjs login [--service <service>]
 `login` auto-detects the service from the pasted token's `kilo_irp_<service>_...` prefix
 (`--service <service>` is optional; when given, it must match the token prefix). `login` prompts
 without echo (or reads from stdin) and writes `~/.config/kilo-read/token-<service>`
-(`$XDG_CONFIG_HOME/kilo-read/token-<service>`, or `token-<service>.local` for loopback origins).
+(`$XDG_CONFIG_HOME/kilo-read/token-<service>`). For loopback origins, the filename includes a
+canonical origin suffix: `token-<service>.local-<origin>`, where `<origin>` is the canonical
+hostname with characters outside `[A-Za-z0-9.-]` replaced by `-`, followed by `-<port>` when an
+explicit port is present (for example, `token-db.local-127.0.0.1-8828` for `http://127.0.0.1:8828`).
 
 Alternatively, export the service environment variable (see table below; local loopback origins use
 `KILO_READ_LOCAL_<SERVICE>_TOKEN`, or `KILO_READ_LOCAL_TOKEN` for `db`). Never commit tokens or pass

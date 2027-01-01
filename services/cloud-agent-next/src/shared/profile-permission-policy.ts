@@ -41,38 +41,6 @@ export function permissionRulesOf(
   return undefined;
 }
 
-/**
- * Match a command or pattern with the CLI's rule syntax. A permission rule is
- * anchored at both ends of the whole value, `*` matches any run of characters,
- * and `?` matches one.
- */
-const COMPILED_PERMISSION_PATTERN_CACHE = new Map<string, RegExp>();
-const MAX_COMPILED_PERMISSION_PATTERN_CACHE = 16_384;
-
-function compileKiloPermissionPattern(pattern: string): RegExp {
-  const cached = COMPILED_PERMISSION_PATTERN_CACHE.get(pattern);
-  if (cached) return cached;
-  let escaped = pattern
-    .replaceAll('\\', '/')
-    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '.*')
-    .replace(/\?/g, '.');
-  if (escaped.endsWith(' .*')) {
-    escaped = `${escaped.slice(0, -3)}( .*)?`;
-  }
-  const compiled = new RegExp(`^${escaped}$`, 's');
-  if (COMPILED_PERMISSION_PATTERN_CACHE.size >= MAX_COMPILED_PERMISSION_PATTERN_CACHE) {
-    const oldest = COMPILED_PERMISSION_PATTERN_CACHE.keys().next().value;
-    if (oldest !== undefined) COMPILED_PERMISSION_PATTERN_CACHE.delete(oldest);
-  }
-  COMPILED_PERMISSION_PATTERN_CACHE.set(pattern, compiled);
-  return compiled;
-}
-
-export function matchesKiloPermissionPattern(input: string, pattern: string): boolean {
-  return compileKiloPermissionPattern(pattern).test(input.replaceAll('\\', '/'));
-}
-
 type GlobToken = { kind: 'literal'; value: string } | { kind: 'one' } | { kind: 'run' };
 
 /**
@@ -104,6 +72,54 @@ function tokensEqual(left: readonly GlobToken[], right: readonly GlobToken[]): b
     if (a.kind === 'literal' && b.kind === 'literal' && a.value !== b.value) return false;
   }
   return true;
+}
+
+function globTokenToRegexSource(token: GlobToken): string {
+  if (token.kind === 'run') return '.*';
+  if (token.kind === 'one') return '.';
+  return token.value.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+}
+
+function isOptionalTrailingSpaceRun(
+  base: readonly GlobToken[],
+  branch: readonly GlobToken[]
+): boolean {
+  if (branch.length !== base.length + 2) return false;
+  if (!tokensEqual(branch.slice(0, base.length), base)) return false;
+  const space = branch[base.length];
+  const run = branch[base.length + 1];
+  return space.kind === 'literal' && space.value === ' ' && run.kind === 'run';
+}
+
+/**
+ * Match a command or pattern with the CLI's rule syntax. A permission rule is
+ * anchored at both ends of the whole value, `*` matches any run of characters,
+ * and `?` matches one.
+ */
+const COMPILED_PERMISSION_PATTERN_CACHE = new Map<string, RegExp>();
+const MAX_COMPILED_PERMISSION_PATTERN_CACHE = 16_384;
+
+function compileKiloPermissionPattern(pattern: string): RegExp {
+  const cached = COMPILED_PERMISSION_PATTERN_CACHE.get(pattern);
+  if (cached) return cached;
+  const branches = tokenizeGlobPattern(pattern);
+  const first = branches[0] ?? [];
+  const second = branches[1];
+  const escapedSource =
+    branches.length === 2 && second !== undefined && isOptionalTrailingSpaceRun(first, second)
+      ? `${first.map(globTokenToRegexSource).join('')}(?: .*)?`
+      : `(?:${branches.map(branch => branch.map(globTokenToRegexSource).join('')).join('|')})`;
+  const compiled = new RegExp(`^${escapedSource}$`, 's');
+  if (COMPILED_PERMISSION_PATTERN_CACHE.size >= MAX_COMPILED_PERMISSION_PATTERN_CACHE) {
+    const oldest = COMPILED_PERMISSION_PATTERN_CACHE.keys().next().value;
+    if (oldest !== undefined) COMPILED_PERMISSION_PATTERN_CACHE.delete(oldest);
+  }
+  COMPILED_PERMISSION_PATTERN_CACHE.set(pattern, compiled);
+  return compiled;
+}
+
+export function matchesKiloPermissionPattern(input: string, pattern: string): boolean {
+  return compileKiloPermissionPattern(pattern).test(input.replaceAll('\\', '/'));
 }
 
 function isWildcardAll(tokens: readonly GlobToken[]): boolean {

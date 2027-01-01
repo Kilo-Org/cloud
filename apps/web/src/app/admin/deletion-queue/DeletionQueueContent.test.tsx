@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import type { Root } from 'react-dom/client';
+import type { toast as sonnerToast } from 'sonner';
 import type { DeletionQueueContent as DeletionQueueContentComponent } from './DeletionQueueContent';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
@@ -39,6 +40,16 @@ function installDom() {
 
 const dom = installDom();
 
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 let mockSearchParams = new URLSearchParams();
 const mockReplace = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
 const mockPush = jest.fn<(url: string, options?: { scroll?: boolean }) => void>();
@@ -50,6 +61,17 @@ let mockViewerAttempt = 'attempt-1';
 let mockViewerSession = 'session-1';
 let mockNeedsAttention = 0;
 let mockAttentionGroups: Array<{ stepKey: string; errorCode: string; count: number }> = [];
+let mockParseDeletionEntries: (
+  text: string
+) => Array<{ email: string; pylonTicket?: string }> = () => [];
+let mockPreviewMutateAsync: (input: unknown) => Promise<unknown> = async () => ({
+  accepted: [],
+  rejected: [],
+});
+let mockSubmitMutateAsync: (input: unknown) => Promise<unknown> = async () => undefined;
+let mockSubmitPending = false;
+let mockToastSuccess: jest.MockedFunction<typeof sonnerToast.success>;
+let mockToastError: jest.MockedFunction<typeof sonnerToast.error>;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: mockReplace }),
@@ -61,19 +83,23 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: {
       userDeletionQueue: {
-        summary: { queryOptions: () => ({ queryKey: ['summary'] }) },
+        summary: {
+          queryOptions: () => ({ queryKey: ['summary'] }),
+          queryFilter: () => ({}),
+        },
         list: {
           queryOptions: (input: (typeof mockListInputs)[number]) => {
             mockListInputs.push(input);
             return { queryKey: ['list', input] };
           },
+          queryFilter: () => ({}),
         },
         attentionGroups: {
           queryOptions: () => ({ queryKey: ['attentionGroups'] }),
           queryFilter: () => ({}),
         },
-        preview: { mutationOptions: () => ({}) },
-        submit: { mutationOptions: () => ({}) },
+        preview: { mutationOptions: () => ({ mutationKey: ['preview'] }) },
+        submit: { mutationOptions: () => ({ mutationKey: ['submit'] }) },
         substackCredential: {
           queryOptions: () => ({ queryKey: ['substackCredential'] }),
           queryFilter: () => ({}),
@@ -90,13 +116,34 @@ jest.mock('@/lib/trpc/utils', () => ({
 jest.mock('@tanstack/react-query', () => ({
   keepPreviousData: Symbol('keepPreviousData'),
   useQueryClient: () => ({ invalidateQueries: jest.fn() }),
-  useMutation: () => ({
-    mutate: jest.fn(),
-    mutateAsync: jest.fn(),
-    isPending: false,
-    reset: jest.fn(),
-    error: null,
-  }),
+  useMutation: (options?: { mutationKey?: unknown[] }) => {
+    const kind = Array.isArray(options?.mutationKey) ? options.mutationKey[0] : undefined;
+    if (kind === 'preview') {
+      return {
+        mutate: jest.fn(),
+        mutateAsync: (input: unknown) => mockPreviewMutateAsync(input),
+        isPending: false,
+        reset: jest.fn(),
+        error: null,
+      };
+    }
+    if (kind === 'submit') {
+      return {
+        mutate: jest.fn(),
+        mutateAsync: (input: unknown) => mockSubmitMutateAsync(input),
+        isPending: mockSubmitPending,
+        reset: jest.fn(),
+        error: null,
+      };
+    }
+    return {
+      mutate: jest.fn(),
+      mutateAsync: jest.fn(),
+      isPending: false,
+      reset: jest.fn(),
+      error: null,
+    };
+  },
   useQuery: (options: { queryKey?: unknown[] }) => {
     const key = options?.queryKey;
     if (Array.isArray(key) && key[0] === 'summary') {
@@ -167,7 +214,7 @@ jest.mock('./deletion-queue-format', () => ({
   formatAge: () => '',
   formatTimestamp: () => '',
   humanizeToken: (value: string) => value,
-  parseDeletionEntries: () => [],
+  parseDeletionEntries: (text: string) => mockParseDeletionEntries(text),
   parseDeletionQueueTab: (value: string | null) => (value === 'completed' ? 'completed' : 'open'),
   shortId: (value: string) => value,
   statusBadgeClass: () => '',
@@ -246,6 +293,11 @@ jest.mock('@/components/ui/dialog', () => {
 jest.mock('@/components/ui/input', () => ({
   Input: ({ onChange, ...props }: React.InputHTMLAttributes<HTMLInputElement>) =>
     createElement('input', { ...props, onInput: onChange }),
+}));
+
+jest.mock('@/components/ui/textarea', () => ({
+  Textarea: ({ onChange, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) =>
+    createElement('textarea', { ...props, onInput: onChange }),
 }));
 
 jest.mock('@/components/ui/label', () => ({
@@ -450,6 +502,15 @@ describe('DeletionQueueContent email filter', () => {
     mockViewerSession = 'session-1';
     mockNeedsAttention = 0;
     mockAttentionGroups = [];
+    mockParseDeletionEntries = () => [];
+    mockPreviewMutateAsync = async () => ({ accepted: [], rejected: [] });
+    mockSubmitMutateAsync = async () => undefined;
+    mockSubmitPending = false;
+    const { toast } = await import('sonner');
+    mockToastSuccess = jest.mocked(toast.success);
+    mockToastError = jest.mocked(toast.error);
+    mockToastSuccess.mockClear();
+    mockToastError.mockClear();
     const { createRoot } = await import('react-dom/client');
     const { DeletionQueueContent } = await import('./DeletionQueueContent');
     Content = DeletionQueueContent;
@@ -703,5 +764,57 @@ describe('DeletionQueueContent email filter', () => {
 
     expect(dom.container.querySelector('#bulk-retry-reason')).toBeNull();
     expect(dom.container.textContent).not.toContain('safe to retry now');
+  });
+
+  async function openPreviewedAddDialog(deferred: { promise: Promise<void> }): Promise<void> {
+    await renderWithSearchParams();
+    await clickButton('Add requests');
+    mockParseDeletionEntries = text =>
+      text.trim() ? [{ email: text.trim(), pylonTicket: '1234' }] : [];
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com');
+    mockPreviewMutateAsync = async () => ({
+      accepted: [{ email: 'customer@example.com', pylonTicket: '1234', warnings: [] }],
+      rejected: [],
+    });
+    await clickButton('Preview');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    mockSubmitMutateAsync = () => deferred.promise;
+    await clickButton('Confirm submit');
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await typeInto(getTextarea('deletion-entries'), 'customer@example.com\nother@example.com');
+  }
+
+  it('keeps submit success feedback when the draft changes during an in-flight submission', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    await act(async () => {
+      deferred.resolve();
+      await deferred.promise;
+      await Promise.resolve();
+    });
+
+    expect(mockToastSuccess).toHaveBeenCalledWith('Requests submitted');
+    expect(dom.container.querySelector('#deletion-entries')).toBeNull();
+  });
+
+  it('keeps submit error feedback when the draft changes during an in-flight submission', async () => {
+    const deferred = createDeferred<void>();
+    await openPreviewedAddDialog(deferred);
+
+    await act(async () => {
+      deferred.reject(new Error('Submit failed'));
+      await deferred.promise.catch(() => undefined);
+      await Promise.resolve();
+    });
+
+    expect(mockToastError).toHaveBeenCalledWith('Submit failed');
+    expect(dom.container.querySelector('#deletion-entries')).not.toBeNull();
   });
 });

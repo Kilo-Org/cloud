@@ -273,4 +273,31 @@ describe('CancelSubscriptionModal focus return', () => {
     expect(dom.focused.at(-1)).toBe(fallback);
     expect(dom.document.activeElement).toBe(fallback);
   });
+
+  it('returns focus to the opener over a connected fallback by default', () => {
+    const dom = installDomWithFocus();
+    cleanup = dom.cleanup;
+    const trigger = dom.document.createElement('button');
+    const fallback = dom.document.createElement('div');
+    fallback.tabIndex = -1;
+    dom.document.body.append(trigger, fallback);
+    trigger.focus();
+    root = createRoot(dom.container);
+    const fallbackFocusRef = { current: fallback };
+    renderModal(root, true, {
+      fallbackFocusRef,
+      preferFallbackFocus: false,
+    });
+    const focusCount = dom.focused.length;
+
+    renderModal(root, false, {
+      fallbackFocusRef,
+      preferFallbackFocus: false,
+    });
+
+    expect(mockClosePrevented).toBe(true);
+    expect(dom.focused).toHaveLength(focusCount + 1);
+    expect(dom.focused.at(-1)).toBe(trigger);
+    expect(dom.document.activeElement).toBe(trigger);
+  });
 });

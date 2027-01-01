@@ -9,6 +9,10 @@
  *   a specific CLI viewer connection and omits `sessionId` on the wire so the
  *   CLI provisions a fresh session.
  *
+ * This module owns the shared wire-data builder, durable mutation-id helpers,
+ * and `executeCreateSessionCommand` runner used by both forms, including the
+ * single old-CLI bare retry.
+ *
  * Each successful response body is the strict `protocolVersion: 1` envelope
  * (see `createSessionResponseV1Schema`). Anything outside that shape — extra
  * fields, missing fields, the wrong protocol version, or a non-string

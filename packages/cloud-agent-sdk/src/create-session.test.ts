@@ -1,3 +1,15 @@
+/**
+ * Contract tests for the `create_session` module.
+ *
+ * `create_session` has two wire forms: the session-scoped viewer form
+ * (`createSession` on the user-web socket, fenced to a known Kilo session ID)
+ * and the connection-scoped spawn form (`createRemoteSessionOnConnection`),
+ * which targets a specific CLI viewer connection and omits `sessionId` on the
+ * wire so the CLI provisions a fresh session.
+ *
+ * Each successful response body must match the strict `protocolVersion: 1`
+ * envelope validated by `createSessionResponseV1Schema`.
+ */
 import {
   createRemoteSessionOnConnection,
   createSessionResponseV1Schema,

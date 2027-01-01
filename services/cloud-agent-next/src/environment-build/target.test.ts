@@ -347,6 +347,11 @@ describe('resolveEnvironmentBuildTarget', () => {
     });
     const pending = new Map<string, ReturnType<typeof deferred<BillingAdmission>>>();
     getBillingPolicy.mockImplementation((input: { service: string }) => {
+      // Reject retries immediately so the late failure does not leave a
+      // pending timeout behind after the resolution has already returned.
+      if (pending.has(input.service)) {
+        return Promise.reject(new Error('late billing outage'));
+      }
       const admission = deferred<BillingAdmission>();
       pending.set(input.service, admission);
       return admission.promise;

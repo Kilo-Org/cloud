@@ -134,6 +134,65 @@ describe('modelAccessListsForUpdate', () => {
         });
       }
     });
+
+    test('denies catalog models absent from both stored lists when omitted', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: { disable_new_models: false, model_allow_list: ['a/model'] },
+          catalog,
+          request: { kind: 'allow', modelAllowList: ['a/model'] },
+        })
+      ).toEqual({
+        modelAllowList: ['a/model'],
+        modelDenyList: ['b/model', 'c/model', 'new/model'],
+      });
+    });
+
+    test('keeps deny-all when the replacement names only off-catalog models', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: { disable_new_models: false, model_allow_list: ['a/model'] },
+          catalog,
+          request: { kind: 'allow', modelAllowList: ['off/catalog'] },
+        })
+      ).toEqual({
+        modelAllowList: [],
+        modelDenyList: ['a/model', 'b/model', 'c/model', 'new/model'],
+      });
+    });
+
+    test('keeps denying omitted retired models previously in the allow list', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: { disable_new_models: false, model_allow_list: ['a/model', 'retired/model'] },
+          catalog,
+          request: { kind: 'allow', modelAllowList: ['a/model'] },
+        })
+      ).toEqual({
+        modelAllowList: ['a/model'],
+        modelDenyList: ['b/model', 'c/model', 'new/model', 'retired/model'],
+      });
+    });
+
+    test('does not deny variant-suffixed stored approvals matching requested base ids', () => {
+      expect(
+        modelAccessListsForUpdate({
+          settings: {
+            disable_new_models: false,
+            model_allow_list: ['a/model:free', 'b/model'],
+            model_deny_list: [],
+          },
+          catalog,
+          request: {
+            kind: 'allow',
+            modelAllowList: ['a/model', 'b/model', 'c/model', 'new/model'],
+          },
+        })
+      ).toEqual({
+        modelAllowList: ['a/model', 'b/model', 'c/model', 'new/model'],
+        modelDenyList: [],
+      });
+    });
   });
 
   describe('deny', () => {

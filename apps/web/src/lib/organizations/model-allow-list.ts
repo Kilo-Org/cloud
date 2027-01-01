@@ -164,10 +164,11 @@ export function modelAccessListsForUpdate(params: {
   let modelDenyList: string[];
   if (request.kind === 'allow') {
     const requestedAllowed = normalizedSet(request.modelAllowList);
+    const denied = normalizedSet(current);
+    for (const id of catalog) denied.add(id);
     modelDenyList = dedupeModelIds([
       ...storedDenyList.filter(modelId => !requestedAllowed.has(normalizeModelId(modelId))),
-      ...current.filter(modelId => !requestedAllowed.has(modelId)).toSorted(),
-      ...(requestedAllowed.size === 0 ? catalog : []),
+      ...[...denied].filter(modelId => !requestedAllowed.has(modelId)).toSorted(),
     ]);
   } else {
     modelDenyList = modelDenyListForUpdateWithoutCatalog(settings, request) ?? [];

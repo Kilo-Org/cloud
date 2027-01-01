@@ -1285,4 +1285,146 @@ describe('workspace authority read batching and caching', () => {
     const flagReads = get.mock.calls.filter(([key]) => key === 'child_worktree_index_ready');
     expect(flagReads).toHaveLength(1);
   });
+
+  it('rechecks the tombstone after a batched authorization read', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (pausing && Array.isArray(key) && key.join(',') === 'authority,deleted') {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const checking = workspace.assertAuthority(authority);
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(checking).rejects.toThrow('Cloud Agent parent authority denied');
+  });
+
+  it('does not cache a batched authority read that raced with deletion', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    const readSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (
+        pausing &&
+        Array.isArray(key) &&
+        key.join(',') === 'deleted,authority,unadoptable_until'
+      ) {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(describing).resolves.toMatchObject({ state: 'deleted' });
+    readSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('does not cache an adoption read that raced with deletion', async () => {
+    const { workspace, storage } = fixture();
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pausing = true;
+    const readSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      const value = await read(key);
+      if (pausing && Array.isArray(key) && key.join(',') === 'deleted,authority,identity') {
+        pausing = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await workspace.markDeleted();
+    resume.resolve();
+    await expect(describing).resolves.toMatchObject({ state: 'deleted' });
+    readSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite an invalidation queued after the batch snapshot is produced', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.issueMcpGrant(binding);
+    vi.setSystemTime(now.getTime() + 60_000 + 1);
+
+    const read = storage.get.bind(storage);
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const markDeletedDone = Promise.withResolvers<void>();
+    let pauseDeletionRead = false;
+    const getSpy = vi.spyOn(storage, 'get').mockImplementation(async key => {
+      if (
+        pauseDeletionRead &&
+        Array.isArray(key) &&
+        key.join(',') === 'deleted,identity,authority'
+      ) {
+        pauseDeletionRead = false;
+        paused.resolve();
+        await resume.promise;
+      }
+      return read(key);
+    });
+
+    const readKey = storage.kv.get;
+    let armed = true;
+    const kvGet = vi.spyOn(storage.kv, 'get').mockImplementation((key: string) => {
+      const value = readKey(key);
+      if (armed && key === 'deleted') {
+        armed = false;
+        pauseDeletionRead = true;
+        void Promise.resolve().then(() =>
+          workspace.markDeleted().then(() => markDeletedDone.resolve())
+        );
+      }
+      return value;
+    });
+
+    const describing = workspace.describe();
+    await paused.promise;
+    await describing;
+
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+
+    resume.resolve();
+    await markDeletedDone.promise;
+    kvGet.mockRestore();
+    getSpy.mockRestore();
+
+    const get = vi.spyOn(storage, 'get');
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    expect(get).not.toHaveBeenCalled();
+  });
 });

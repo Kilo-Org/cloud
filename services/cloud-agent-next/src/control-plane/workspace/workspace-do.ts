@@ -168,6 +168,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   private cachedRecord: CachedValue<WorkspaceAuthorityRecord> | null = null;
   private cachedDeleted: CachedValue<boolean> | null = null;
   private cachedChildWorktreeIndexReady: CachedValue<true> | null = null;
+  private mutationEpoch = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -398,8 +399,19 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     ) {
       return;
     }
-    if ((await this.ctx.storage.get(CHILD_WORKTREE_INDEX_READY_KEY)) !== undefined) {
-      this.cachedChildWorktreeIndexReady = { value: true, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+    const epoch = this.mutationEpoch;
+    const ready = (await this.ctx.storage.get(CHILD_WORKTREE_INDEX_READY_KEY)) !== undefined;
+    if (ready) {
+      if (this.ctx.storage.kv.get(DELETED_KEY) !== undefined) {
+        this.applyDeleted(true, Date.now());
+        return;
+      }
+      if (this.mutationEpoch === epoch) {
+        this.cachedChildWorktreeIndexReady = {
+          value: true,
+          expiresAt: Date.now() + AUTHORITY_CACHE_TTL_MS,
+        };
+      }
       return;
     }
     this.backfillingChildWorktreeIndex ??= this.backfillChildWorktreeIndex().finally(() => {
@@ -564,40 +576,43 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     } catch {
       return this.refuseEstablishment('workspace_identity_mismatch');
     }
-    const values = await this.ctx.storage.get([DELETED_KEY, IDENTITY_KEY, RECORD_KEY]);
-    const now = Date.now();
-    if (values.get(DELETED_KEY) !== undefined) {
-      this.applyDeleted(true, now);
-      return this.refuseEstablishment('workspace_identity_mismatch');
-    }
-    this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
-    const authority = this.parseRecord(values.get(RECORD_KEY));
-    this.cacheRecord(authority, now);
-    const stored = this.parseIdentity(values.get(IDENTITY_KEY));
-    if (stored !== undefined) {
-      if (
-        stored.ownerId !== identity.ownerId ||
-        stored.organizationId !== identity.organizationId ||
-        stored.worktreeId !== identity.worktreeId
-      ) {
-        return this.refuseEstablishment('workspace_identity_conflict');
+    return this.readStableValues(
+      [DELETED_KEY, IDENTITY_KEY, RECORD_KEY],
+      ({ values, readAt: now, deleted }) => {
+        if (deleted) {
+          this.applyDeleted(true, now);
+          return this.refuseEstablishment('workspace_identity_mismatch');
+        }
+        this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+        const authority = this.parseRecord(values.get(RECORD_KEY));
+        this.cacheRecord(authority, now);
+        const stored = this.parseIdentity(values.get(IDENTITY_KEY));
+        if (stored !== undefined) {
+          if (
+            stored.ownerId !== identity.ownerId ||
+            stored.organizationId !== identity.organizationId ||
+            stored.worktreeId !== identity.worktreeId
+          ) {
+            return this.refuseEstablishment('workspace_identity_conflict');
+          }
+          this.lifecycleDiagnostic('workspace_identity_unchanged');
+          return 'unchanged';
+        }
+        if (
+          authority !== undefined &&
+          (authority.ownerId !== identity.ownerId ||
+            authority.organizationId !== identity.organizationId ||
+            authority.worktreeId !== identity.worktreeId)
+        ) {
+          return this.refuseEstablishment('workspace_identity_mismatch');
+        }
+        if (!this.putUnlessDeleted({ [IDENTITY_KEY]: identity })) {
+          return this.refuseEstablishment('workspace_identity_mismatch');
+        }
+        this.lifecycleDiagnostic('workspace_identity_established');
+        return 'established';
       }
-      this.lifecycleDiagnostic('workspace_identity_unchanged');
-      return 'unchanged';
-    }
-    if (
-      authority !== undefined &&
-      (authority.ownerId !== identity.ownerId ||
-        authority.organizationId !== identity.organizationId ||
-        authority.worktreeId !== identity.worktreeId)
-    ) {
-      return this.refuseEstablishment('workspace_identity_mismatch');
-    }
-    if (!this.putUnlessDeleted({ [IDENTITY_KEY]: identity })) {
-      return this.refuseEstablishment('workspace_identity_mismatch');
-    }
-    this.lifecycleDiagnostic('workspace_identity_established');
-    return 'established';
+    );
   }
 
   /**
@@ -874,17 +889,25 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (this.cachedRecord !== null && this.cachedRecord.expiresAt > now) {
       return this.cachedRecord.value;
     }
-    const values = await this.ctx.storage.get([DELETED_KEY, RECORD_KEY, UNADOPTABLE_UNTIL_KEY]);
-    const readAt = Date.now();
-    if (values.get(DELETED_KEY) !== undefined) {
-      this.applyDeleted(true, readAt);
-      return undefined;
-    }
-    this.cachedDeleted = { value: false, expiresAt: readAt + AUTHORITY_CACHE_TTL_MS };
-    const stored = this.parseRecord(values.get(RECORD_KEY));
-    this.cacheRecord(stored, readAt);
+    const {
+      record: stored,
+      unadoptableUntil,
+      deleted,
+    } = await this.readStableValues(
+      [DELETED_KEY, RECORD_KEY, UNADOPTABLE_UNTIL_KEY],
+      ({ values, readAt, deleted }) => {
+        if (deleted) {
+          this.applyDeleted(true, readAt);
+          return { record: undefined, unadoptableUntil: undefined, deleted: true };
+        }
+        this.cachedDeleted = { value: false, expiresAt: readAt + AUTHORITY_CACHE_TTL_MS };
+        const record = this.parseRecord(values.get(RECORD_KEY));
+        this.cacheRecord(record, readAt);
+        return { record, unadoptableUntil: values.get(UNADOPTABLE_UNTIL_KEY), deleted: false };
+      }
+    );
+    if (deleted) return undefined;
     if (stored !== undefined) return stored;
-    const unadoptableUntil = values.get(UNADOPTABLE_UNTIL_KEY);
     if (typeof unadoptableUntil === 'number' && unadoptableUntil > Date.now()) return undefined;
     this.adopting ??= this.adoptFromAnchor().finally(() => {
       this.adopting = null;
@@ -915,20 +938,28 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       this.putUnlessDeleted({ [UNADOPTABLE_UNTIL_KEY]: Date.now() + UNADOPTABLE_RECHECK_MS });
       return undefined;
     }
-    const values = await this.ctx.storage.get([DELETED_KEY, RECORD_KEY, IDENTITY_KEY]);
-    const readAt = Date.now();
-    if (values.get(DELETED_KEY) !== undefined) {
-      this.applyDeleted(true, readAt);
-      return undefined;
-    }
-    this.cachedDeleted = { value: false, expiresAt: readAt + AUTHORITY_CACHE_TTL_MS };
-    const existing = this.parseRecord(values.get(RECORD_KEY));
-    this.cacheRecord(existing, readAt);
+    const { existing, identity, deleted } = await this.readStableValues(
+      [DELETED_KEY, RECORD_KEY, IDENTITY_KEY],
+      ({ values, readAt, deleted }) => {
+        if (deleted) {
+          this.applyDeleted(true, readAt);
+          return { existing: undefined, identity: undefined, deleted: true };
+        }
+        this.cachedDeleted = { value: false, expiresAt: readAt + AUTHORITY_CACHE_TTL_MS };
+        const existing = this.parseRecord(values.get(RECORD_KEY));
+        this.cacheRecord(existing, readAt);
+        return {
+          existing,
+          identity: this.parseIdentity(values.get(IDENTITY_KEY)),
+          deleted: false,
+        };
+      }
+    );
+    if (deleted) return undefined;
     if (existing !== undefined) return existing;
     // A workspace-first sandbox recorded its identity before any chat. Only the
     // same owner, tenant and worktree may adopt authority, so a first chat from
     // another scope cannot take over the workspace.
-    const identity = this.parseIdentity(values.get(IDENTITY_KEY));
     if (
       identity !== undefined &&
       (identity.ownerId !== record.ownerId ||
@@ -969,25 +1000,64 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   private async readRecord(): Promise<WorkspaceAuthorityRecord | undefined> {
-    const record = this.parseRecord(await this.ctx.storage.get(RECORD_KEY));
-    this.cacheRecord(record, Date.now());
-    return record;
+    return this.readStableValues([RECORD_KEY, DELETED_KEY], ({ values, readAt, deleted }) => {
+      if (deleted) {
+        this.applyDeleted(true, readAt);
+        return undefined;
+      }
+      const record = this.parseRecord(values.get(RECORD_KEY));
+      this.cacheRecord(record, readAt);
+      return record;
+    });
   }
 
   private async readRecordAndDeleted(): Promise<{
     record: WorkspaceAuthorityRecord | undefined;
     deleted: boolean;
   }> {
-    const values = await this.ctx.storage.get([RECORD_KEY, DELETED_KEY]);
-    const now = Date.now();
-    if (values.get(DELETED_KEY) !== undefined) {
-      this.applyDeleted(true, now);
-      return { record: undefined, deleted: true };
+    return this.readStableValues([RECORD_KEY, DELETED_KEY], ({ values, readAt: now, deleted }) => {
+      if (deleted) {
+        this.applyDeleted(true, now);
+        return { record: undefined, deleted: true };
+      }
+      this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
+      const record = this.parseRecord(values.get(RECORD_KEY));
+      this.cacheRecord(record, now);
+      return { record, deleted: false };
+    });
+  }
+
+  /**
+   * Reads keys together and invokes `consume` synchronously in the same
+   * continuation with a snapshot that is still current, or a synchronous
+   * re-read if a mutation committed while the batched read was in flight.
+   * Caches must only be written from `consume`, so a concurrent invalidation
+   * cannot interleave between the snapshot validation and the cache update.
+   */
+  private async readStableValues<T>(
+    keys: readonly string[],
+    consume: (snapshot: { values: Map<string, unknown>; readAt: number; deleted: boolean }) => T
+  ): Promise<T> {
+    const epoch = this.mutationEpoch;
+    const values = await this.ctx.storage.get([...keys]);
+    const readAt = Date.now();
+    const markedDeleted = this.cachedDeleted?.value === true;
+    const { kv } = this.ctx.storage;
+    if (this.mutationEpoch === epoch) {
+      const deleted =
+        markedDeleted || kv.get(DELETED_KEY) !== undefined || values.get(DELETED_KEY) !== undefined;
+      return consume({ values, readAt, deleted });
     }
-    this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
-    const record = this.parseRecord(values.get(RECORD_KEY));
-    this.cacheRecord(record, now);
-    return { record, deleted: false };
+    const current = new Map<string, unknown>();
+    for (const key of keys) current.set(key, kv.get(key));
+    return consume({
+      values: current,
+      readAt: Date.now(),
+      deleted:
+        markedDeleted ||
+        kv.get(DELETED_KEY) !== undefined ||
+        current.get(DELETED_KEY) !== undefined,
+    });
   }
 
   private parseRecord(value: unknown): WorkspaceAuthorityRecord | undefined {
@@ -1008,6 +1078,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
   }
 
   private applyDeleted(deleted: true, now: number): void {
+    this.mutationEpoch += 1;
     this.cachedDeleted = { value: deleted, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
     this.cachedRecord = null;
     this.cachedChildWorktreeIndexReady = null;
@@ -1056,6 +1127,7 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       this.applyDeleted(true, now);
       return false;
     }
+    this.mutationEpoch += 1;
     for (const [key, value] of Object.entries(entries)) kv.put(key, value);
     this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
     if (Object.hasOwn(entries, RECORD_KEY)) {
@@ -1069,13 +1141,14 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     if (this.cachedDeleted !== null && this.cachedDeleted.expiresAt > now) {
       return this.cachedDeleted.value;
     }
-    const deleted = (await this.ctx.storage.get(DELETED_KEY)) !== undefined;
-    if (deleted) {
-      this.applyDeleted(true, now);
-    } else {
-      this.cachedDeleted = { value: false, expiresAt: now + AUTHORITY_CACHE_TTL_MS };
-    }
-    return deleted;
+    return this.readStableValues([DELETED_KEY], ({ readAt, deleted }) => {
+      if (deleted) {
+        this.applyDeleted(true, readAt);
+      } else {
+        this.cachedDeleted = { value: false, expiresAt: readAt + AUTHORITY_CACHE_TTL_MS };
+      }
+      return deleted;
+    });
   }
 
   private async secret(): Promise<string> {

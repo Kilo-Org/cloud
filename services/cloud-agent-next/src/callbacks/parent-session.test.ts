@@ -402,13 +402,11 @@ describe('workspace session callback delivery', () => {
     );
   });
 
-  it('starts the account lookup alongside workspace and target reads and consumes it after access', async () => {
+  it('overlaps the account lookup with workspace reads and settles it before access', async () => {
     const events: string[] = [];
-    let accountStarted = false;
     let resolveAccount: ((value: { pepper: string | null; blocked: boolean }) => void) | undefined;
     findKiloUserPepper.mockImplementation(() => {
       events.push('account');
-      accountStarted = true;
       return new Promise(resolve => {
         resolveAccount = resolve;
       });
@@ -428,24 +426,29 @@ describe('workspace session callback delivery', () => {
         organizationId: null,
       };
     });
-    let accessCompleted = false;
     assertAccess.mockImplementation(async () => {
       events.push('access');
-      accessCompleted = true;
     });
 
     const delivery = deliverWorkspaceSessionCallback(env, job, 1);
-    for (let i = 0; i < 100 && !accessCompleted; i++) await Promise.resolve();
+    try {
+      // Let workspace and target reads finish while the account query is still pending.
+      await new Promise(resolve => setTimeout(resolve, 0));
 
-    expect(accountStarted).toBe(true);
-    expect(accessCompleted).toBe(true);
-    expect(events.indexOf('account')).toBeLessThan(events.indexOf('access'));
-    expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${childId}`));
-    expect(events.indexOf('account')).toBeLessThan(events.indexOf('workspace'));
-    expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${targetId}`));
-    expect(queuePrompt).not.toHaveBeenCalled();
-    resolveAccount?.({ pepper: null, blocked: false });
+      expect(events.indexOf('account')).toBe(0);
+      expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${childId}`));
+      expect(events.indexOf('account')).toBeLessThan(events.indexOf('workspace'));
+      expect(events.indexOf('account')).toBeLessThan(events.indexOf(`metadata:${targetId}`));
+      expect(events).not.toContain('access');
+      expect(queuePrompt).not.toHaveBeenCalled();
+    } finally {
+      resolveAccount?.({ pepper: null, blocked: false });
+    }
+
     await expect(delivery).resolves.toEqual({ type: 'success' });
+    expect(events.indexOf('access')).toBeGreaterThan(events.indexOf(`metadata:${targetId}`));
+    expect(events.indexOf('access')).toBeGreaterThan(events.indexOf('workspace'));
+    expect(queuePrompt).toHaveBeenCalledOnce();
   });
 
   it('preserves permanent denial precedence over a transient account lookup failure', async () => {

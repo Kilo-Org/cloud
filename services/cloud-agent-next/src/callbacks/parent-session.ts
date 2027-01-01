@@ -156,6 +156,10 @@ export async function deliverWorkspaceSessionCallback(
     ) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace session callback denied' });
     }
+    // Settle the account connection before opening the session-access connection so one
+    // callback never holds two Postgres pools at once. Only evaluate the outcome after
+    // access succeeds so a permanent denial keeps precedence over a transient failure.
+    const accountOutcome = await accountResult;
     await requireCurrentSessionAccess({
       env,
       kiloUserId: source.userId,
@@ -163,7 +167,6 @@ export async function deliverWorkspaceSessionCallback(
       expectedOrganizationId: target.identity.orgId ?? null,
       expectedKiloSessionId: target.auth.kiloSessionId,
     });
-    const accountOutcome = await accountResult;
     if (!accountOutcome.ok) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',

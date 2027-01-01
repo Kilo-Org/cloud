@@ -372,10 +372,7 @@ export function computeTaskCacheKey(args = {}) {
   if (!ALLOWED_KINDS.has(kind)) return null;
   if (SUITE_BY_KIND.get(kind) !== task.suite) return null;
   if (!isAllowedKindInput(kind, task.input)) return null;
-  if (
-    FIXED_TEST_SELECTION_KINDS.has(kind) &&
-    testSelection !== FIXED_TEST_SELECTION_MODE
-  ) {
+  if (FIXED_TEST_SELECTION_KINDS.has(kind) && testSelection !== FIXED_TEST_SELECTION_MODE) {
     return null;
   }
   // changedFiles is validated above only to reject sensitive/forbidden paths;

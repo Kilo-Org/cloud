@@ -2528,9 +2528,7 @@ test('task cache eligibility fails closed for every unaudited input', () => {
     [
       'workspace github egress client member',
       workspaceCacheArgs({
-        members: [
-          { name: '@kilocode/github-egress-client', dir: 'packages/github-egress-client' },
-        ],
+        members: [{ name: '@kilocode/github-egress-client', dir: 'packages/github-egress-client' }],
       }),
     ],
     [

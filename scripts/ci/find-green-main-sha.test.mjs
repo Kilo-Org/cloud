@@ -422,6 +422,226 @@ test('require-check-name walks main commits for the newest commit with both kwf/
   }
 });
 
+test('require-check-name rejects non-main Check Suite provenance in the commit walk', () => {
+  const newer = sha(3);
+  const older = sha(2);
+  for (const head_branch of ['feat/foo', 'feat/main', 'gh-readonly-queue/other/pr-1', null]) {
+    const nonMainSuite = { [newer]: [checkRun({ check_suite: { id: 2001 } })] };
+    const nonMainGh = fakeGh({
+      workflowRuns: [legacyRun(newer)],
+      checkRunsBySha: nonMainSuite,
+      checkSuitesById: {
+        1001: { id: 1001, head_branch: 'main' },
+        2001: { id: 2001, head_branch },
+      },
+    });
+    assert.equal(
+      findLatestGreenMainSha(
+        {
+          repo: REPO,
+          workflow: 'ci.yml',
+          ancestor: 'HEAD',
+          checkName: 'kwf/ci',
+          requireCheckName: true,
+        },
+        { ghApi: nonMainGh, isAncestor: () => true, listCommits: () => [newer] }
+      ),
+      '',
+      `require-check-name must reject Check Suite head_branch ${JSON.stringify(head_branch)}`
+    );
+    assert.ok(
+      nonMainGh.calls.includes(`repos/${REPO}/check-suites/2001`),
+      'the matching Check Run must have its Check Suite provenance read'
+    );
+    assert.equal(
+      nonMainGh.calls.some(path => path.includes('/actions/workflows/')),
+      false,
+      'a rejected Check Run must not fall through to the ci.yml push run'
+    );
+
+    const skipGh = fakeGh({
+      workflowRuns: [legacyRun(newer), legacyRun(older)],
+      checkRunsBySha: {
+        ...nonMainSuite,
+        [older]: [checkRun()],
+      },
+      checkSuitesById: {
+        1001: { id: 1001, head_branch: 'main' },
+        2001: { id: 2001, head_branch },
+      },
+    });
+    assert.equal(
+      findLatestGreenMainSha(
+        {
+          repo: REPO,
+          workflow: 'ci.yml',
+          ancestor: 'HEAD',
+          checkName: 'kwf/ci',
+          requireCheckName: true,
+        },
+        { ghApi: skipGh, isAncestor: () => true, listCommits: () => [newer, older] }
+      ),
+      older,
+      `require-check-name must skip non-main suite ${JSON.stringify(head_branch)} and admit an older eligible commit`
+    );
+  }
+
+  const missingSuiteGh = fakeGh({
+    workflowRuns: [legacyRun(newer)],
+    checkRunsBySha: {
+      [newer]: [checkRun({ check_suite: undefined, check_suite_id: null })],
+    },
+  });
+  assert.equal(
+    findLatestGreenMainSha(
+      {
+        repo: REPO,
+        workflow: 'ci.yml',
+        ancestor: 'HEAD',
+        checkName: 'kwf/ci',
+        requireCheckName: true,
+      },
+      { ghApi: missingSuiteGh, isAncestor: () => true, listCommits: () => [newer] }
+    ),
+    '',
+    'require-check-name must reject a Check Run without a positive check_suite_id'
+  );
+  assert.equal(
+    missingSuiteGh.calls.some(path => path.includes('/check-suites/')),
+    false,
+    'a missing check_suite_id makes no Check Suite lookup'
+  );
+
+  const missingSuiteSkipGh = fakeGh({
+    workflowRuns: [legacyRun(newer), legacyRun(older)],
+    checkRunsBySha: {
+      [newer]: [checkRun({ check_suite: undefined, check_suite_id: null })],
+      [older]: [checkRun()],
+    },
+  });
+  assert.equal(
+    findLatestGreenMainSha(
+      {
+        repo: REPO,
+        workflow: 'ci.yml',
+        ancestor: 'HEAD',
+        checkName: 'kwf/ci',
+        requireCheckName: true,
+      },
+      { ghApi: missingSuiteSkipGh, isAncestor: () => true, listCommits: () => [newer, older] }
+    ),
+    older,
+    'require-check-name must skip a suite-less Check Run and admit an older eligible commit'
+  );
+});
+
+test('require-check-name rejects non-main Check Suite provenance on the exact-sha path', () => {
+  const target = sha(2);
+  const options = {
+    repo: REPO,
+    workflow: 'ci.yml',
+    ancestor: 'HEAD',
+    exactSha: target,
+    checkName: 'kwf/ci',
+    requireCheckName: true,
+  };
+  const checkRunPath = `repos/${REPO}/commits/${target}/check-runs?check_name=kwf%2Fci&per_page=100`;
+  for (const head_branch of ['feat/foo', 'gh-readonly-queue/other/pr-1', null]) {
+    const ghApi = fakeGh({
+      workflowRuns: [legacyRun(target)],
+      checkRunsBySha: { [target]: [checkRun()] },
+      checkSuitesById: { 1001: { id: 1001, head_branch } },
+    });
+    assert.equal(
+      findLatestGreenMainSha(options, {
+        ghApi,
+        isAncestor: () => true,
+        listCommits: noGit.listCommits,
+      }),
+      '',
+      `exact-sha require-check-name must reject Check Suite head_branch ${JSON.stringify(head_branch)}`
+    );
+    assert.deepEqual(
+      ghApi.calls,
+      [checkRunPath, `repos/${REPO}/check-suites/1001`],
+      'the Check Suite provenance is checked before any ci.yml lookup'
+    );
+  }
+});
+
+test('require-check-name returns the newest eligible commit among multiple green commits', () => {
+  const newer = sha(3);
+  const middle = sha(2);
+  const older = sha(1);
+  const options = {
+    repo: REPO,
+    workflow: 'ci.yml',
+    ancestor: 'HEAD',
+    checkName: 'kwf/ci',
+    requireCheckName: true,
+  };
+
+  const skipNewerGh = fakeGh({
+    workflowRuns: [
+      legacyRun(newer, { conclusion: 'failure' }),
+      legacyRun(middle),
+      legacyRun(older),
+    ],
+    checkRunsBySha: {
+      [newer]: [checkRun()],
+      [middle]: [checkRun()],
+      [older]: [checkRun()],
+    },
+  });
+  assert.equal(
+    findLatestGreenMainSha(options, {
+      ghApi: skipNewerGh,
+      isAncestor: () => true,
+      listCommits: () => [newer, middle, older],
+    }),
+    middle,
+    'the newest commit green in both systems must be selected'
+  );
+  assert.equal(
+    skipNewerGh.calls.some(
+      path =>
+        path.includes(`/commits/${older}/check-runs`) ||
+        path.includes(`head_sha=${older}&event=push`)
+    ),
+    false,
+    'commits older than the confirmed match must not be inspected'
+  );
+
+  const allGreenGh = fakeGh({
+    workflowRuns: [legacyRun(newer), legacyRun(middle), legacyRun(older)],
+    checkRunsBySha: {
+      [newer]: [checkRun()],
+      [middle]: [checkRun()],
+      [older]: [checkRun()],
+    },
+  });
+  assert.equal(
+    findLatestGreenMainSha(options, {
+      ghApi: allGreenGh,
+      isAncestor: () => true,
+      listCommits: () => [newer, middle, older],
+    }),
+    newer,
+    'the walk must stop at the first eligible commit'
+  );
+  for (const commit of [middle, older]) {
+    assert.equal(
+      allGreenGh.calls.some(
+        path =>
+          path.includes(`/commits/${commit}/check-runs`) ||
+          path.includes(`head_sha=${commit}&event=push`)
+      ),
+      false,
+      `older eligible commit ${commit} must not be inspected after selecting ${newer}`
+    );
+  }
+});
+
 test('require-check-name requires both kwf/ci and ci.yml success on the exact-sha path', () => {
   const target = sha(2);
   const options = {

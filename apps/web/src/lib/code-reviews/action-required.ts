@@ -211,7 +211,7 @@ function getGitLabProjectFullNameFromErrorMessage(errorMessage?: string): string
   ];
   for (const pattern of patterns) {
     const match = pattern.exec(errorMessage);
-    const fullName = normalizeGitLabProjectFullName(match?.[1]);
+    const fullName = normalizeGitLabProjectFullName(match?.[1]?.replace(/\.+$/, ''));
     if (fullName) return fullName;
   }
   return undefined;
@@ -229,27 +229,33 @@ function getGitLabProjectFullNameFromSelection(
       ? record.manually_added_repositories
       : []),
   ];
-  const availableFullNames = new Set<string>();
+  const projects = new Map<string, string | undefined>();
   for (const entry of entries) {
-    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
-    const fullName = normalizeGitLabProjectFullName(Reflect.get(entry, 'full_name'));
-    if (!fullName) continue;
+    const isObject = typeof entry === 'object' && entry !== null && !Array.isArray(entry);
+    const id = isObject
+      ? parseLegacyGitLabProjectId(Reflect.get(entry, 'id'))
+      : parseLegacyGitLabProjectId(entry);
+    const fullName = isObject
+      ? normalizeGitLabProjectFullName(Reflect.get(entry, 'full_name'))
+      : undefined;
     if (projectId !== null) {
-      const id = parseLegacyGitLabProjectId(Reflect.get(entry, 'id'));
-      if (id === projectId) return fullName;
+      if (id === projectId && fullName) return fullName;
       continue;
     }
-    availableFullNames.add(fullName);
+    const key = id !== null ? `id:${id}` : fullName ? `name:${fullName.toLowerCase()}` : null;
+    if (!key) continue;
+    if (!projects.has(key) || (!projects.get(key) && fullName)) {
+      projects.set(key, fullName);
+    }
   }
-  return projectId === null && availableFullNames.size === 1
-    ? [...availableFullNames][0]
-    : undefined;
+  if (projectId !== null || projects.size !== 1) return undefined;
+  return [...projects.values()][0];
 }
 
 async function resolveGitLabProjectInfo(
   args: Pick<
     PersistActionRequiredDisableArgs,
-    'platform' | 'reason' | 'reviewId' | 'platformProjectId'
+    'owner' | 'platform' | 'reason' | 'reviewId' | 'platformProjectId'
   >
 ): Promise<ResolvedGitLabProjectInfo> {
   if (args.platform !== 'gitlab' || args.reason !== 'gitlab_project_access_required') {
@@ -270,7 +276,15 @@ async function resolveGitLabProjectInfo(
         prUrl: cloud_agent_code_reviews.pr_url,
       })
       .from(cloud_agent_code_reviews)
-      .where(eq(cloud_agent_code_reviews.id, reviewId))
+      .where(
+        and(
+          eq(cloud_agent_code_reviews.id, reviewId),
+          eq(cloud_agent_code_reviews.platform, args.platform),
+          args.owner.type === 'org'
+            ? eq(cloud_agent_code_reviews.owned_by_organization_id, args.owner.id)
+            : eq(cloud_agent_code_reviews.owned_by_user_id, args.owner.id)
+        )
+      )
       .limit(1);
     review = row ?? null;
   }
@@ -508,15 +522,24 @@ async function persistActionRequiredDisable(
       !existingState || existingState.reason !== args.reason || !existingState.emailSentAt;
     const isGitLabProjectAccessFailure =
       args.platform === 'gitlab' && args.reason === 'gitlab_project_access_required';
-    const projectFullName = isGitLabProjectAccessFailure
+    const freshProjectFullName = isGitLabProjectAccessFailure
       ? (gitLabProjectInfo.projectFullName ??
-        getGitLabProjectFullNameFromSelection(config.config, gitLabProjectId) ??
         getGitLabProjectFullNameFromErrorMessage(args.errorMessage) ??
-        (existingState?.reason === args.reason ? existingState.projectFullName : undefined))
+        getGitLabProjectFullNameFromSelection(config.config, gitLabProjectId))
       : undefined;
+    const projectFullName =
+      freshProjectFullName ??
+      (isGitLabProjectAccessFailure && existingState?.reason === args.reason
+        ? existingState.projectFullName
+        : undefined);
+    const canReuseExistingProjectUrl =
+      existingState?.reason === args.reason &&
+      (freshProjectFullName === undefined ||
+        (existingState.projectFullName !== undefined &&
+          existingState.projectFullName === freshProjectFullName));
     const projectUrl = isGitLabProjectAccessFailure
       ? (gitLabProjectInfo.projectUrl ??
-        (existingState?.reason === args.reason ? existingState.projectUrl : undefined))
+        (canReuseExistingProjectUrl ? existingState.projectUrl : undefined))
       : undefined;
     const projectContext: CodeReviewActionRequiredProjectContext | undefined =
       projectFullName || projectUrl

@@ -869,6 +869,133 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
   });
 
+  it('does not guess the GitLab project name from a multi-project selection', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101, 202],
+      manually_added_repositories: [
+        { id: 202, name: 'two', full_name: 'group/two', private: false },
+      ],
+    });
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: 'not-a-uuid',
+      reason: 'gitlab_project_access_required',
+      errorMessage:
+        'Dispatch failed: Failed to create Project Access Token for GitLab code review. Error: User does not have permission to create project access token',
+    });
+
+    const config = await getStoredConfig('gitlab');
+    const state = getCodeReviewActionRequiredState(config);
+    expect(config?.is_enabled).toBe(false);
+    expect(state?.projectFullName).toBeUndefined();
+    expect(state?.projectUrl).toBeUndefined();
+    expect(state?.lastErrorMessage).not.toContain('group/two');
+  });
+
+  it('prefers the error-message GitLab project over the selection fallback', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101, 202],
+      manually_added_repositories: [
+        { id: 202, name: 'two', full_name: 'group/two', private: false },
+      ],
+    });
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: 'not-a-uuid',
+      reason: 'gitlab_project_access_required',
+      errorMessage:
+        'Failed to create Project Access Token for GitLab code review on group/one. Error: User does not have permission to create project access token',
+    });
+
+    const state = getCodeReviewActionRequiredState(await getStoredConfig('gitlab'));
+    expect(state?.projectFullName).toBe('group/one');
+    expect(state?.lastErrorMessage).toContain('for group/one.');
+  });
+
+  it('does not pair a newly resolved GitLab project name with the previous project URL', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+      ],
+    });
+    const reviewId = await seedFailedReview({
+      platform: 'gitlab',
+      platformProjectId: 101,
+      repoFullName: 'group/one',
+      prUrl: 'https://gitlab.example.com/group/one/-/merge_requests/7',
+      errorMessage:
+        'Failed to create Project Access Token for GitLab code review on group/one. Error: User does not have permission to create project access token',
+    });
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId,
+      reason: 'gitlab_project_access_required',
+      errorMessage:
+        'Failed to create Project Access Token for GitLab code review on group/one. Error: User does not have permission to create project access token',
+    });
+    expect(getCodeReviewActionRequiredState(await getStoredConfig('gitlab'))?.projectUrl).toBe(
+      'https://gitlab.example.com/group/one'
+    );
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: 'not-a-uuid',
+      reason: 'gitlab_project_access_required',
+      errorMessage:
+        'Failed to create Project Access Token for GitLab code review on group/two. Error: User does not have permission to create project access token',
+    });
+
+    const state = getCodeReviewActionRequiredState(await getStoredConfig('gitlab'));
+    expect(state?.projectFullName).toBe('group/two');
+    expect(state?.projectUrl).toBeUndefined();
+    expect(state?.lastErrorMessage).toContain('for group/two.');
+  });
+
+  it("does not read another owner's GitLab review when resolving project details", async () => {
+    const otherUser = await insertTestUser();
+    extraUserIds.push(otherUser.id);
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+      ],
+    });
+    const otherReviewId = await seedFailedReview({
+      ownerId: otherUser.id,
+      platform: 'gitlab',
+      platformProjectId: 202,
+      repoFullName: 'other/project',
+      prUrl: 'https://gitlab.example.com/other/project/-/merge_requests/9',
+      errorMessage:
+        'Failed to create Project Access Token for GitLab code review. Error: User does not have permission to create project access token',
+    });
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: otherReviewId,
+      reason: 'gitlab_project_access_required',
+      errorMessage:
+        'Failed to create Project Access Token for GitLab code review. Error: User does not have permission to create project access token',
+    });
+
+    const state = getCodeReviewActionRequiredState(await getStoredConfig('gitlab'));
+    expect(state?.projectFullName).toBe('group/one');
+    expect(state?.projectUrl).toBeUndefined();
+    expect(state?.lastErrorMessage).not.toContain('other/project');
+  });
+
   it('does not disable when fewer than three repository clone timeouts completed today', async () => {
     const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
     const errorMessage = 'Repository clone timed out';

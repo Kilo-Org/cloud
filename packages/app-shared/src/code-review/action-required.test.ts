@@ -76,6 +76,8 @@ describe('getCodeReviewActionRequiredCopy', () => {
       '',
       'javascript:alert(1)',
       'https://gitlab.example.com/group/project bad',
+      'https://gitlab.example.com/group/project?ref=main',
+      'https://gitlab.example.com/group/project#readme',
     ]) {
       const copy = getCodeReviewActionRequiredCopy('gitlab_project_access_required', {
         projectFullName: 'group/project',

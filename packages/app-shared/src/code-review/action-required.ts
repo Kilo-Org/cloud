@@ -273,7 +273,10 @@ function normalizeProjectFullName(value: string | undefined): string | undefined
 
 function normalizeHttpProjectUrl(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
-  if (!trimmed || !/^https?:\/\/[^/?#\s<>"']+(?:[/?#][^\s<>"']*)?$/i.test(trimmed)) {
+  if (!trimmed || trimmed.includes('?') || trimmed.includes('#')) {
+    return undefined;
+  }
+  if (!/^https?:\/\/[^/?#\s<>"']+(?:\/[^\s<>"']*)?$/i.test(trimmed)) {
     return undefined;
   }
   return trimmed.replace(/\/+$/, '');

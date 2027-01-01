@@ -56,7 +56,7 @@ async function expectCaptureError(promise: Promise<unknown>, reason: string): Pr
 }
 
 describe('worktree file capture', () => {
-  it('resolves canonical ancestors with a single realpath call per walk', async () => {
+  it('resolves canonical ancestors once per state and reuses it across verifications and reads', async () => {
     const { root, path } = await nestedFile(6);
     realpathCalls = 0;
     const state = await inspectWorktreeFile(root, path);
@@ -64,6 +64,19 @@ describe('worktree file capture', () => {
 
     realpathCalls = 0;
     await verifyWorktreeFile(state);
+    await readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000);
+    await withStableWorktreeFile(
+      state,
+      () => 1_000,
+      async () => undefined
+    );
+    expect(realpathCalls).toBe(0);
+
+    const uninspected = { ...state, parents: state.parents.map(parent => ({ ...parent })) };
+    realpathCalls = 0;
+    await verifyWorktreeFile(uninspected);
+    expect(realpathCalls).toBe(1);
+    await verifyWorktreeFile(uninspected);
     expect(realpathCalls).toBe(1);
   });
 
@@ -116,7 +129,7 @@ describe('worktree file capture', () => {
     await expectCaptureError(verifyWorktreeFile(state), 'capture_failed');
   });
 
-  it('skips the pre-open walk when preVerified is set but still verifies after reading', async () => {
+  it('does not repeat canonicality resolution across preVerified and normal reads', async () => {
     const { root, path } = await nestedFile(3);
     const state = await inspectWorktreeFile(root, path);
     realpathCalls = 0;
@@ -124,7 +137,7 @@ describe('worktree file capture', () => {
       preVerified: true,
     });
     expect(bytes.toString('utf8')).toBe('content\n');
-    expect(realpathCalls).toBe(1);
+    expect(realpathCalls).toBe(0);
 
     realpathCalls = 0;
     await withStableWorktreeFile(
@@ -135,7 +148,7 @@ describe('worktree file capture', () => {
         preVerified: true,
       }
     );
-    expect(realpathCalls).toBe(1);
+    expect(realpathCalls).toBe(0);
 
     realpathCalls = 0;
     await withStableWorktreeFile(
@@ -143,7 +156,7 @@ describe('worktree file capture', () => {
       () => 1_000,
       async () => undefined
     );
-    expect(realpathCalls).toBe(2);
+    expect(realpathCalls).toBe(0);
   });
 
   it('still rejects concurrent ancestor mutation with preVerified set', async () => {
@@ -234,11 +247,15 @@ describe('worktree file capture', () => {
       fs.renameSync(d0Race, movedRace);
       fs.symlinkSync(movedRace, d0Race);
     };
+    const uninspected2 = {
+      ...state2,
+      parents: state2.parents.map(parent => ({ ...parent })),
+    };
     let readInvoked = false;
     try {
       await expectCaptureError(
         withStableWorktreeFile(
-          state2,
+          uninspected2,
           () => 1_000,
           async () => {
             readInvoked = true;

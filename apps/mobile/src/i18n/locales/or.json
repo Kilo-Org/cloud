@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE ପାଇଁ Kilo Code ପ୍ଲଗଇନ୍ ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "cliSubtitle": "Kilo CLI ଇନଷ୍ଟଲ୍ କରନ୍ତୁ।",
     "allOptions": "ସମସ୍ତ ଇନଷ୍ଟଲ୍ ବିକଳ୍ପ ଦେଖନ୍ତୁ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "ଅନୁରୋଧ ଲଗଗୁଡ଼ିକୁ ଲୋଡ୍ କରାଯାଇପାରିଲା ନାହିଁ।",
+    "entrySubtitle": "ଆପଣଙ୍କର ବ୍ୟକ୍ତିଗତ ଗେଟୱେ ଅନୁରୋଧଗୁଡ଼ିକ",
+    "loadErrorTitle": "ଅନୁରୋଧ ଲଗ୍ ଲୋଡ୍ କରାଯାଇପାରିଲା ନାହିଁ",
+    "permissionDenied": "ଆପଣଙ୍କ ଅନୁରୋଧ ଲଗ୍ ପଢ଼ିବାର ଅନୁମତି ଆପଣଙ୍କ ପାଖରେ ନାହିଁ।",
+    "detailTitle": "ଅନୁରୋଧ ବିବରଣୀ",
+    "detail": {
+      "cacheHitTokens": "କ୍ୟାସ୍ ପଠନ ଟୋକନ୍",
+      "latency": "ବିଳମ୍ବ",
+      "generationTime": "ଉତ୍ପାଦନ ସମୟ",
+      "userAgent": "ଉଜର ଏଜେଣ୍ଟ",
+      "timestamp": "ସମୟଚିହ୍ନ",
+      "requestId": "ଅନୁରୋଧ ID"
+    }
   }
 }

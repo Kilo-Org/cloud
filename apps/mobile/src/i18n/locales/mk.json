@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Инсталирајте го приклучокот Kilo Code за JetBrains IDE-а.",
     "cliSubtitle": "Инсталирајте го Kilo CLI.",
     "allOptions": "Прикажи ги сите опции за инсталација"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Барањата за логирање не можеа да се вчитаат.",
+    "entrySubtitle": "Вашите лични барања до порталот",
+    "loadErrorTitle": "Не може да се вчитаат дневниците на барањата",
+    "permissionDenied": "Немате дозвола да ги читате вашите записи за барања.",
+    "detailTitle": "Детали за барањето",
+    "detail": {
+      "cacheHitTokens": "Токени за читање од кеш",
+      "latency": "Латентност",
+      "generationTime": "Време на генерирање",
+      "userAgent": "Кориснички агент",
+      "timestamp": "Временска ознака",
+      "requestId": "ID на барање"
+    }
   }
 }

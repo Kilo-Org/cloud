@@ -5882,5 +5882,20 @@
     "jetbrainsSubtitle": "Wụnye ngwa mgbakwunye Kilo Code maka JetBrains IDE.",
     "cliSubtitle": "Wụnye Kilo CLI.",
     "allOptions": "Lee nhọrọ nwụnye niile"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Enweghị ike ibudata ndekọ arịrịọ ndị ahụ.",
+    "entrySubtitle": "Arịrịọ gateway nkeonwe gị",
+    "loadErrorTitle": "Enweghị ike ibudata ndekọ arịrịọ",
+    "permissionDenied": "Ị nweghị ikike ịgụ ndekọ arịrịọ gị.",
+    "detailTitle": "Nkọwa arịrịọ",
+    "detail": {
+      "cacheHitTokens": "Token ndị e gụrụ na cache",
+      "latency": "Oge igbu",
+      "generationTime": "Oge mmepụta",
+      "userAgent": "Onye ọrụ",
+      "timestamp": "Akara oge",
+      "requestId": "ID arịrịọ"
+    }
   }
 }

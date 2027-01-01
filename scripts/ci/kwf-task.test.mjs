@@ -471,7 +471,7 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
   assert.deepEqual(extensionShard.steps[1], {
     command: 'pnpm',
     args: ['--filter', 'kilo-extension', 'exec', 'vitest', 'run', '--shard=1/2'],
-    env: { VITEST_MAX_WORKERS: '4' },
+    env: { VITEST_MAX_WORKERS: '4', BLACKSMITH_TEST_SELECTION: '0' },
   });
 });
 
@@ -485,7 +485,7 @@ test('workspace-packed-bin preserves the extra workflow steps for standalone wor
       input: { kind: 'workspace-packed-bin', bin: null, members },
     });
   const stepsAfterInstall = command => command.steps.slice(1);
-  const workerEnv = { VITEST_MAX_WORKERS: '4' };
+  const workerEnv = { VITEST_MAX_WORKERS: '4', BLACKSMITH_TEST_SELECTION: '0' };
   assert.deepEqual(
     stepsAfterInstall(resolveMembers([{ name: 'kilo-mcp', dir: 'services/kilo-mcp' }])),
     [
@@ -1850,13 +1850,14 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     task({ input: { kind: 'lint-group', group: 'trpc', affected } })
   );
   assert.deepEqual(trpcLint.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
-  assert.deepEqual(
-    trpcLint.steps.slice(1, 3).map(entry => entry.args),
-    [
-      ['--filter', '@kilocode/trpc', 'run', 'build'],
-      ['--filter', '@kilocode/harness-sdk', 'run', 'build'],
-    ]
-  );
+  assert.deepEqual(trpcLint.steps[1].args, [
+    '--filter',
+    '@kilocode/trpc',
+    '--filter',
+    '@kilocode/harness-sdk',
+    'run',
+    'build',
+  ]);
   for (const snippet of [
     'KILO_AFFECTED: ${{ needs.changes.outputs.affected }}',
     'scripts/typecheck-all.sh --group',
@@ -2159,6 +2160,38 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   }
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 24 } })
+  );
+  assert.equal(
+    mobileTest.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
+    '0',
+    'mobile-test-shard pins selective test execution off'
+  );
+  assert.ok(
+    webRelated.steps.at(-1).env.BLACKSMITH_TEST_SELECTION === '0',
+    'related web-test-shard pins selective test execution off'
+  );
+  const webFull = resolveTaskCommand(
+    task({ input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 72 } })
+  );
+  assert.equal(
+    webFull.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
+    '0',
+    'full web-test-shard pins selective test execution off'
+  );
+  const packedBin = resolveTaskCommand(
+    task({
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: null,
+        members: [{ name: '@kilocode/shared', dir: 'packages/shared' }],
+      },
+    }),
+    options
+  );
+  assert.equal(
+    packedBin.steps.at(-1).env.BLACKSMITH_TEST_SELECTION,
+    '0',
+    'workspace-packed-bin pins selective test execution off'
   );
   assert.deepEqual(mobileTest.steps.find(entry => entry.args[1] === '@kilocode/harness-sdk').args, [
     '--filter',

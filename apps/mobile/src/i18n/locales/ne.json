@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDEहरूका लागि Kilo Code प्लगइन स्थापना गर्नुहोस्।",
     "cliSubtitle": "Kilo CLI स्थापना गर्नुहोस्।",
     "allOptions": "सबै स्थापना विकल्पहरू हेर्नुहोस्"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "अनुरोध लगहरू लोड गर्न सकिएन।",
+    "entrySubtitle": "तपाईंका व्यक्तिगत गेटवे अनुरोधहरू",
+    "loadErrorTitle": "अनुरोध लगहरू लोड गर्न सकिएन",
+    "permissionDenied": "तपाईंलाई आफ्ना अनुरोध लगहरू पढ्न अनुमति छैन।",
+    "detailTitle": "अनुरोध विवरण",
+    "detail": {
+      "cacheHitTokens": "क्यास पढिएका टोकनहरू",
+      "latency": "विलम्बता",
+      "generationTime": "जेनेरेसन समय",
+      "userAgent": "प्रयोगकर्ता एजेन्ट",
+      "timestamp": "टाइमस्ट्याम्प",
+      "requestId": "अनुरोध ID"
+    }
   }
 }

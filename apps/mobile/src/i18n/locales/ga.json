@@ -6266,5 +6266,20 @@
     "jetbrainsSubtitle": "Suiteáil breiseán Kilo Code le haghaidh IDEanna JetBrains.",
     "cliSubtitle": "Suiteáil Kilo CLI.",
     "allOptions": "Féach ar gach rogha suiteála"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Níorbh fhéidir na logaí iarratais a lódáil.",
+    "entrySubtitle": "Do chuid iarratas ar do gheata pearsanta",
+    "loadErrorTitle": "Níorbh fhéidir logaí iarratais a lódáil",
+    "permissionDenied": "Níl cead agat do logaí iarratais a léamh.",
+    "detailTitle": "Sonraí iarratais",
+    "detail": {
+      "cacheHitTokens": "Comharthaí léithe taisce",
+      "latency": "Moill",
+      "generationTime": "Am giniúna",
+      "userAgent": "Gníomhaire úsáideora",
+      "timestamp": "Stampa ama",
+      "requestId": "Aitheantas iarratais"
+    }
   }
 }

@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "JetBrains IDE-д зориулсан Kilo Code плагиныг суулгана уу.",
     "cliSubtitle": "Kilo CLI суулгана уу.",
     "allOptions": "Бүх суулгах сонголтыг харах"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй.",
+    "entrySubtitle": "Таны хувийн гарцын хүсэлтүүд",
+    "loadErrorTitle": "Хүсэлтийн бүртгэлийг ачаалж чадсангүй",
+    "permissionDenied": "Та өөрийн хүсэлтийн бүртгэлийг унших зөвшөөрөлгүй байна.",
+    "detailTitle": "Хүсэлтийн дэлгэрэнгүй",
+    "detail": {
+      "cacheHitTokens": "Кэш уншсан токен",
+      "latency": "Хоцрол",
+      "generationTime": "Үүсгэх хугацаа",
+      "userAgent": "Хэрэглэгчийн агент",
+      "timestamp": "Цагийн тэмдэг",
+      "requestId": "Хүсэлтийн ID"
+    }
   }
 }

@@ -336,6 +336,41 @@ describe('control-plane worktree changes', () => {
     expect(savedPayloads).toHaveLength(1);
   });
 
+  it('reads a legacy session capture passively without seeding the shared worktree', async () => {
+    const { changes, values, savedPayloads, peer, getWorktreeChanges } = fixture();
+    seedLegacy(values);
+    const keys = legacyKeys();
+
+    const result = await changes.changeStates({ seedLegacy: false });
+
+    expect(result.snapshot).toEqual(legacySnapshot);
+    expect(savedPayloads).toHaveLength(0);
+    expect(getWorktreeChanges).not.toHaveBeenCalled();
+    expect(peer.getWorktreeChangeStates).not.toHaveBeenCalled();
+    for (const key of [keys.snapshot, keys.recovery, keys.file]) {
+      expect(values.has(key)).toBe(true);
+    }
+  });
+
+  it('promotes the selected session capture when seeding is requested', async () => {
+    const { changes, values, savedPayloads, peer } = fixture();
+    seedLegacy(values);
+    const keys = legacyKeys();
+    vi.mocked(peer.getWorktreeChangeStates).mockResolvedValue({
+      snapshot: legacySnapshot,
+      states: [],
+    });
+
+    const result = await changes.changeStates();
+
+    expect(result.snapshot).toEqual(legacySnapshot);
+    expect(savedPayloads).toHaveLength(1);
+    expect(peer.getWorktreeChangeStates).toHaveBeenCalledTimes(1);
+    for (const key of [keys.snapshot, keys.recovery, keys.file]) {
+      expect(values.has(key)).toBe(false);
+    }
+  });
+
   it('does not re-send migrated legacy snapshots after a Session DO wake', async () => {
     const first = fixture();
     seedLegacy(first.values);

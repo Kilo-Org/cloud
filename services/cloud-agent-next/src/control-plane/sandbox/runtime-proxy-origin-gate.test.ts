@@ -1,10 +1,51 @@
-import { describe, expect, it } from 'vitest';
-import { runtimeProxyOriginProof } from '../../runtime-credential-proxy-origin.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  isLocalFacadeUrl,
+  runtimeCredentialProxyFacadeBaseUrl,
+} from '../../runtime-credential-proxy.js';
+import type * as RuntimeCredentialProxyModule from '../../runtime-credential-proxy.js';
+import {
+  clearRuntimeProxyOriginCaches,
+  runtimeProxyOriginProof,
+} from '../../runtime-credential-proxy-origin.js';
+import { parseOrgIdList } from '../../sandbox-id.js';
+import type * as SandboxIdModule from '../../sandbox-id.js';
+import {
+  clearRuntimeProxyOriginGateCaches,
   markRuntimeProxyOriginAllocation,
   runtimeProxyOriginAdmitted,
   runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
+
+vi.mock('../../runtime-credential-proxy.js', async importOriginal => {
+  const actual = await importOriginal<typeof RuntimeCredentialProxyModule>();
+  return {
+    ...actual,
+    isLocalFacadeUrl: vi.fn(actual.isLocalFacadeUrl),
+    runtimeCredentialProxyFacadeBaseUrl: vi.fn(actual.runtimeCredentialProxyFacadeBaseUrl),
+  };
+});
+
+vi.mock('../../sandbox-id.js', async importOriginal => {
+  const actual = await importOriginal<typeof SandboxIdModule>();
+  return { ...actual, parseOrgIdList: vi.fn(actual.parseOrgIdList) };
+});
+
+const facadeUrlMock = vi.mocked(runtimeCredentialProxyFacadeBaseUrl);
+const localFacadeUrlMock = vi.mocked(isLocalFacadeUrl);
+const parseOrgIdListMock = vi.mocked(parseOrgIdList);
+
+beforeEach(() => {
+  clearRuntimeProxyOriginCaches();
+  clearRuntimeProxyOriginGateCaches();
+  facadeUrlMock.mockClear();
+  localFacadeUrlMock.mockClear();
+  parseOrgIdListMock.mockClear();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const env = { NEXTAUTH_SECRET: 'origin-gate-secret', RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: '*' };
 const owner = { userId: 'user-1', orgId: 'org-1' };
@@ -173,6 +214,115 @@ it('verifies only a matching proof on a marked allocation with proof-adding egre
   expect(await runtimeProxyOriginStatus({ ...input, presented: other ?? undefined })).toBe(
     'proof_mismatch'
   );
+});
+
+describe('runtime proxy origin gate enforcement caches', () => {
+  function admittedChecker(
+    ids: string | undefined,
+    candidate: { userId?: string; orgId?: string }
+  ) {
+    const storage = memoryStorage();
+    markRuntimeProxyOriginAllocation(storage, 'alloc-1');
+    return runtimeProxyOriginAdmitted({
+      storage,
+      env: { ...env, RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: ids },
+      owner: candidate,
+      provider: 'cloudflare-containers',
+      allocationId: 'alloc-1',
+      outboundId: 'egress-1',
+      presented: 'A'.repeat(43),
+    });
+  }
+
+  it('parses the enforcement list once and checks both owner ids against it', async () => {
+    const ids = 'user-2,user-1,org-2';
+
+    expect(await admittedChecker(ids, { userId: 'user-1' })).toBe(false);
+    expect(await admittedChecker(ids, { orgId: 'org-2' })).toBe(false);
+    expect(await admittedChecker(ids, { userId: 'other', orgId: 'other' })).toBe(true);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips parsing for undefined and empty lists and caches whitespace-only lists', async () => {
+    expect(await admittedChecker(undefined, owner)).toBe(true);
+    expect(await admittedChecker('', owner)).toBe(true);
+    expect(parseOrgIdListMock).not.toHaveBeenCalled();
+
+    expect(await admittedChecker(' , ', owner)).toBe(true);
+    expect(await admittedChecker(' , ', owner)).toBe(true);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reparses when the enforcement list changes or the cache is invalidated', async () => {
+    expect(await admittedChecker('user-1', owner)).toBe(false);
+    expect(await admittedChecker('user-1', owner)).toBe(false);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(1);
+
+    expect(await admittedChecker('org-1', owner)).toBe(false);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(2);
+
+    clearRuntimeProxyOriginGateCaches();
+    expect(await admittedChecker('org-1', owner)).toBe(false);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('expires cached enforcement lists after their TTL', async () => {
+    let now = 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+
+    await admittedChecker('user-1', owner);
+    await admittedChecker('user-1', owner);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(1);
+
+    now += 6 * 60 * 1000;
+    await admittedChecker('user-1', owner);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('evicts the least recently used enforcement list at the bound', async () => {
+    const check = (n: number) => admittedChecker(`user-${n}`, { userId: 'unmatched' });
+
+    for (let n = 0; n < 16; n++) await check(n);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(16);
+
+    await check(0);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(16);
+    await check(16);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(17);
+
+    await check(0);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(17);
+    await check(1);
+    expect(parseOrgIdListMock).toHaveBeenCalledTimes(18);
+  });
+
+  it('reuses the cached facade descriptor for local facade checks', async () => {
+    const storage = memoryStorage();
+    markRuntimeProxyOriginAllocation(storage, 'alloc-1');
+    const facadeUrl = 'http://example.test:8794';
+    facadeUrlMock.mockImplementationOnce(url => url);
+    facadeUrlMock.mockImplementationOnce(url => url);
+    localFacadeUrlMock.mockImplementationOnce(() => true);
+    localFacadeUrlMock.mockImplementationOnce(() => true);
+    const check = () =>
+      runtimeProxyOriginAdmitted({
+        storage,
+        env: { ...env, WORKER_URL: facadeUrl },
+        owner,
+        provider: 'cloudflare-containers',
+        allocationId: 'alloc-1',
+        outboundId: 'egress-1',
+        presented: undefined,
+      });
+
+    expect(await check()).toBe(true);
+    expect(await check()).toBe(true);
+    expect(facadeUrlMock).toHaveBeenCalledTimes(1);
+
+    clearRuntimeProxyOriginCaches();
+    expect(await check()).toBe(true);
+    expect(facadeUrlMock).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('runtimeProxyOriginStatus strict gate', () => {

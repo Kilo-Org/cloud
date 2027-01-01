@@ -3,7 +3,6 @@ import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
-import { gateResponseBody, utsSocketGate } from '../preview/websocket-bridge.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -97,6 +96,8 @@ export const PREVIEW_TUNNEL_LIMITS: PreviewTunnelLimits = {
 
 const TUNNEL_CLOSED_REASON = 'Preview tunnel closed';
 const UNFORWARDED_HEADERS = new Set(['host', 'upgrade', 'connection']);
+const UTS_LIVE_CHECK_TTL_MS = 1_000;
+const UTS_LIVE_CHECK_MAX_ENTRIES = 128;
 
 type CloseFrame = { code: number; reason: string };
 type OpenTarget = { port: number; path: string; headers: [string, string][] };
@@ -188,6 +189,8 @@ export class PreviewTunnel extends DurableObject<Env> {
   private readonly browserMeta = new WeakMap<WebSocket, BrowserSocketEntry>();
   private readonly browsersByStream = new Map<number, WebSocket>();
   private readonly utsChecks = new Map<string, Promise<UtsSocketRevocationOutcome>>();
+  private readonly utsLiveChecks = new Map<string, number>();
+  private utsCacheEpoch = 0;
   private armedAlarmAtMs: number | null = null;
   private alarmEpoch = 0;
   private alarmArmQueue: Promise<void> = Promise.resolve();
@@ -318,22 +321,53 @@ export class PreviewTunnel extends DurableObject<Env> {
     const key = `${record.sub}\0${record.sid}\0${record.issuedAt}\0${record.kid ?? ''}\0${record.org ?? ''}`;
     const existing = this.utsChecks.get(key);
     if (existing !== undefined) return existing;
-    const pending = checkUtsSocketRevocation(
+    const now = Date.now();
+    const liveSince = this.utsLiveChecks.get(key);
+    if (liveSince !== undefined) {
+      if (now >= liveSince && now - liveSince < UTS_LIVE_CHECK_TTL_MS) {
+        return Promise.resolve('live');
+      }
+      this.utsLiveChecks.delete(key);
+    }
+    const epoch = this.utsCacheEpoch;
+    const pending: Promise<UtsSocketRevocationOutcome> = checkUtsSocketRevocation(
       this.env,
       promise => this.ctx.waitUntil(promise),
       record
     ).then(
       outcome => {
-        this.utsChecks.delete(key);
+        if (this.utsChecks.get(key) === pending) this.utsChecks.delete(key);
+        if (outcome === 'live') {
+          if (epoch === this.utsCacheEpoch) this.rememberLiveCheck(key, now);
+        } else if (epoch === this.utsCacheEpoch) {
+          this.utsLiveChecks.delete(key);
+        }
         return outcome;
       },
       error => {
-        this.utsChecks.delete(key);
+        if (this.utsChecks.get(key) === pending) this.utsChecks.delete(key);
+        if (epoch === this.utsCacheEpoch) this.utsLiveChecks.delete(key);
         throw error;
       }
     );
     this.utsChecks.set(key, pending);
     return pending;
+  }
+
+  private rememberLiveCheck(key: string, startedAtMs: number): void {
+    this.utsLiveChecks.delete(key);
+    while (this.utsLiveChecks.size >= UTS_LIVE_CHECK_MAX_ENTRIES) {
+      const oldest = this.utsLiveChecks.keys().next();
+      if (oldest.done === true) break;
+      this.utsLiveChecks.delete(oldest.value);
+    }
+    this.utsLiveChecks.set(key, startedAtMs);
+  }
+
+  private clearUtsCheckCache(): void {
+    this.utsCacheEpoch += 1;
+    this.utsChecks.clear();
+    this.utsLiveChecks.clear();
   }
 
   private persistBrowserUtsPatch(
@@ -382,6 +416,7 @@ export class PreviewTunnel extends DurableObject<Env> {
 
   /** Socket tags and attachments are the only state that survives hibernation. */
   private restoreAfterWake(): void {
+    this.clearUtsCheckCache();
     let highest = 0;
     let browsers = 0;
     for (const socket of this.ctx.getWebSockets()) {
@@ -512,6 +547,14 @@ export class PreviewTunnel extends DurableObject<Env> {
           new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method, {
             expiresAtMs,
             onExpired: () => pipeline.abort(),
+            ...(parent === null
+              ? {}
+              : {
+                  authorization: {
+                    record: parent,
+                    check: (record: UtsSocketRecord) => this.checkUtsRecord(record),
+                  },
+                }),
           }),
         prepared.encoded,
         {
@@ -531,26 +574,7 @@ export class PreviewTunnel extends DurableObject<Env> {
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
-      if (head.ok) {
-        const body: ReadableStream<Uint8Array> | null = head.response.body;
-        if (body === null || (expiresAtMs === undefined && parent === null)) {
-          return head.response;
-        }
-        return new Response(
-          gateResponseBody(body, {
-            expiresAtMs,
-            ...(parent === null
-              ? {}
-              : {
-                  gate: utsSocketGate({
-                    record: parent,
-                    check: record => this.checkUtsRecord(record),
-                  }),
-                }),
-          }),
-          { status: head.response.status, headers: head.response.headers }
-        );
-      }
+      if (head.ok) return head.response;
       if (expired()) return new Response('Preview session expired', { status: 401 });
       return previewTunnelFailureResponse(head.failure);
     } finally {
@@ -888,6 +912,7 @@ export class PreviewTunnel extends DurableObject<Env> {
   /** Ends every stream of a tunnel; a drop after the head errors the body, never a clean end. */
   private dropTunnel(tunnel: TunnelState, close: CloseFrame | null): void {
     if (this.tunnel?.seq === tunnel.seq) this.tunnel = null;
+    this.clearUtsCheckCache();
     if (close !== null) closeWebSocketQuietly(tunnel.socket, close.code, close.reason);
     const streams = [...tunnel.streams.values()];
     for (const stream of streams) stream.fail();

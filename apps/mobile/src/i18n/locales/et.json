@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Paigalda Kilo Code'i plugin JetBrainsi IDE-dele.",
     "cliSubtitle": "Paigalda Kilo CLI.",
     "allOptions": "Vaata kõiki paigaldusvalikuid"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Päringulogisid ei õnnestunud laadida.",
+    "entrySubtitle": "Sinu isiklikud värava päringud",
+    "loadErrorTitle": "Päringulogisid ei õnnestunud laadida",
+    "permissionDenied": "Sul pole õigust oma päringulogisid lugeda.",
+    "detailTitle": "Päringu üksikasjad",
+    "detail": {
+      "cacheHitTokens": "Vahemälu lugemise tokenid",
+      "latency": "Latentsus",
+      "generationTime": "Genereerimisaeg",
+      "userAgent": "Kasutajaagent",
+      "timestamp": "Ajatempel",
+      "requestId": "Päringu ID"
+    }
   }
 }

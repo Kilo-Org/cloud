@@ -5969,5 +5969,20 @@
     "jetbrainsSubtitle": "Kilo Code plagiinii JetBrains IDEs irratti galchi.",
     "cliSubtitle": "Kilo CLI galchi.",
     "allOptions": "Filannoowwan galchii hunda ilaali"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Galmeewwan gaaffii keessaa fe'uu hin dandeenye.",
+    "entrySubtitle": "Gaaffilee karra seensaa dhuunfaa keessan",
+    "loadErrorTitle": "Galmee gaaffii fe'uu hin dandeenye",
+    "permissionDenied": "Galmee gaaffilee keessan dubbisuuf hayyama hin qabdan.",
+    "detailTitle": "Bal'ina gaaffii",
+    "detail": {
+      "cacheHitTokens": "Tokenoota dubbisa kuusaa",
+      "latency": "Latensii",
+      "generationTime": "Yeroo uumuu",
+      "userAgent": "Agantii faydadaa",
+      "timestamp": "Mallattoo yeroo",
+      "requestId": "ID gaaffii"
+    }
   }
 }

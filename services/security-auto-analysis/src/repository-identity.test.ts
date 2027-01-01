@@ -190,6 +190,55 @@ describe('resolveFindingRepository token failures', () => {
     expect(isPermanentGitHubTokenFailure(INTERNAL_AUTH_UNAVAILABLE_REASON)).toBe(false);
   });
 
+  it('preserves no_installation_found when STS minting succeeds', async () => {
+    const getTokenForRepositoryId = vi.fn(async () => ({
+      success: false,
+      reason: 'no_installation_found',
+    }));
+    const environment = {
+      STS: {
+        mintTokens: vi.fn(
+          async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+            status: 'ok',
+            tokens: request.tokens.map(({ audience, scope }) => ({
+              status: 'issued',
+              audience,
+              scope,
+              token: 'minted-rpc-token',
+              jti: 'jti-rpc-token',
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            })),
+          })
+        ),
+      },
+      STS_BROKER_CALLER_HMAC_KEY: 'a'.repeat(64),
+      GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+    } as unknown as CloudflareEnv;
+
+    await expect(
+      resolveFindingRepository({
+        env: environment,
+        db: DB,
+        providerRepositoryId: REPOSITORY_ID,
+        userId: 'user-1',
+        expectedIntegrationId: 'integration-1',
+      })
+    ).resolves.toEqual({
+      status: 'token_unavailable',
+      reason: 'no_installation_found',
+    });
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      {
+        repositoryId: Number(REPOSITORY_ID),
+        userId: 'user-1',
+        orgId: undefined,
+        expectedIntegrationId: 'integration-1',
+      },
+      'minted-rpc-token'
+    );
+    expect(isPermanentGitHubTokenFailure('no_installation_found')).toBe(true);
+  });
+
   it.each(['no_installation_found'])('classifies %s as owner-wide permanent', reason => {
     expect(isPermanentGitHubTokenFailure(reason)).toBe(true);
   });

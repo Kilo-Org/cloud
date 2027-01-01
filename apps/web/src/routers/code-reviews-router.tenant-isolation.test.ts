@@ -19,6 +19,8 @@ const mockIsGitLabCredentialConnected = jest.fn();
 const mockRepairGitLabForgeGrantEnrollment = jest.fn();
 const mockSetCodeReviewEnabled = jest.fn();
 const mockReviewWorkGrantConsent = jest.fn();
+const mockPreflightReviewWorkGrantEnable = jest.fn();
+const mockDiscardUnclaimedPreEnrolledWorkGrants = jest.fn();
 
 jest.mock('@/lib/code-reviews/manual-code-review-jobs', () => {
   const z = jest.requireActual<typeof ZodModule>('zod');
@@ -88,6 +90,10 @@ jest.mock('@/lib/code-reviews/enable-code-review', () => ({
 }));
 
 jest.mock('@/lib/code-reviews/work-grant-consent', () => ({
+  discardUnclaimedPreEnrolledWorkGrants: (...args: unknown[]) =>
+    mockDiscardUnclaimedPreEnrolledWorkGrants(...args),
+  preflightReviewWorkGrantEnable: (...args: unknown[]) =>
+    mockPreflightReviewWorkGrantEnable(...args),
   reviewWorkGrantConsent: (...args: unknown[]) => mockReviewWorkGrantConsent(...args),
 }));
 
@@ -162,6 +168,8 @@ const sideEffectMocks = [
   mockRepairGitLabForgeGrantEnrollment,
   mockSetCodeReviewEnabled,
   mockReviewWorkGrantConsent,
+  mockPreflightReviewWorkGrantEnable,
+  mockDiscardUnclaimedPreEnrolledWorkGrants,
 ];
 
 beforeEach(() => {
@@ -191,6 +199,8 @@ beforeEach(() => {
   mockRepairGitLabForgeGrantEnrollment.mockResolvedValue(undefined);
   mockSetCodeReviewEnabled.mockResolvedValue({ skippedRepositories: [] });
   mockReviewWorkGrantConsent.mockReturnValue(undefined);
+  mockPreflightReviewWorkGrantEnable.mockResolvedValue(undefined);
+  mockDiscardUnclaimedPreEnrolledWorkGrants.mockResolvedValue(undefined);
 });
 
 describe('personalReviewAgent tenant isolation', () => {

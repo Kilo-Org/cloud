@@ -73,7 +73,7 @@ import {
   platform_integrations,
   work_grant_root_retirements,
 } from '@kilocode/db/schema';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 
 const testRouter = createTRPCRouter({
   organizations: createTRPCRouter({ reviewAgent: organizationReviewAgentRouter }),
@@ -578,6 +578,7 @@ describe('organization review agent router: council config', () => {
 });
 
 describe('organization review agent router: patchReviewConfig', () => {
+  const createdInstallationIds: string[] = [];
   const activeCouncil = {
     enabled: true as const,
     aggregation_strategy: 'unanimous' as const,
@@ -807,6 +808,7 @@ describe('organization review agent router: patchReviewConfig', () => {
       installation_id: installationNumber,
       lifecycle_state: 'active',
     });
+    createdInstallationIds.push(installationId);
     await db.insert(platform_integrations).values({
       owned_by_organization_id: organization.id,
       platform: 'github',
@@ -837,6 +839,29 @@ describe('organization review agent router: patchReviewConfig', () => {
 
   it('rejects a combined GitHub enable when work-grant selection is invalid before writing', async () => {
     const { owner, organization } = await createFixtureOrganization();
+    const installationId = crypto.randomUUID();
+    const installationNumber = String(
+      100_000_000_000 +
+        (parseInt(crypto.randomUUID().replace(/-/g, '').slice(0, 10), 16) % 900_000_000_000)
+    );
+    await db.insert(github_app_installations).values({
+      id: installationId,
+      github_app_type: 'standard',
+      installation_id: installationNumber,
+      lifecycle_state: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'acme/one', private: true }],
+    });
+    createdInstallationIds.push(installationId);
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: installationNumber,
+      github_installation_id: installationId,
+      github_app_type: 'standard',
+      github_connection_role: 'workflow',
+    });
     await db.insert(agent_configs).values({
       owned_by_organization_id: organization.id,
       agent_type: 'code_review',
@@ -847,7 +872,7 @@ describe('organization review agent router: patchReviewConfig', () => {
         model_slug: 'test-model',
         custom_instructions: 'before',
         repository_selection_mode: 'selected',
-        selected_repository_ids: [999999],
+        selected_repository_ids: [101, 999999],
       },
       is_enabled: false,
       created_by: owner.id,
@@ -865,11 +890,79 @@ describe('organization review agent router: patchReviewConfig', () => {
           customInstructions: 'after',
           isEnabled: true,
         })
-      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Select accessible repositories on an active installation before enabling Code Reviewer.',
+      });
 
       const stored = await getAgentConfig(organization.id, 'code_review', 'github');
       expect(stored?.is_enabled).toBe(false);
       expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('rejects a combined GitHub enable with a missing browser enrollment session before writing', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    const installationId = crypto.randomUUID();
+    const installationNumber = String(
+      100_000_000_000 +
+        (parseInt(crypto.randomUUID().replace(/-/g, '').slice(0, 10), 16) % 900_000_000_000)
+    );
+    await db.insert(github_app_installations).values({
+      id: installationId,
+      github_app_type: 'standard',
+      installation_id: installationNumber,
+      lifecycle_state: 'active',
+      repositories: [{ id: 101, name: 'one', full_name: 'acme/one', private: true }],
+    });
+    createdInstallationIds.push(installationId);
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: organization.id,
+      platform: 'github',
+      integration_type: 'app',
+      integration_status: 'active',
+      platform_installation_id: installationNumber,
+      github_installation_id: installationId,
+      github_app_type: 'standard',
+      github_connection_role: 'workflow',
+    });
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'github',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        custom_instructions: 'before',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: false,
+      created_by: owner.id,
+    });
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+    });
+    try {
+      const caller = await createCallerForUser(owner.id);
+      await expect(
+        caller.organizations.reviewAgent.patchReviewConfig({
+          organizationId: organization.id,
+          platform: 'github',
+          customInstructions: 'after',
+          isEnabled: true,
+        })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+
+      const stored = await getAgentConfig(organization.id, 'code_review', 'github');
+      expect(stored?.is_enabled).toBe(false);
+      expect(stored?.config).toEqual(expect.objectContaining({ custom_instructions: 'before' }));
+      expect(await settingsChangeAuditLogs(organization.id)).toHaveLength(0);
     } finally {
       env.restore();
     }
@@ -2119,6 +2212,12 @@ describe('organization review agent router: patchReviewConfig', () => {
         .delete(platform_integrations)
         .where(eq(platform_integrations.owned_by_organization_id, organizationId));
     }
+    if (createdInstallationIds.length) {
+      await db
+        .delete(github_app_installations)
+        .where(inArray(github_app_installations.id, [...createdInstallationIds]));
+      createdInstallationIds.length = 0;
+    }
   });
 });
 
@@ -2161,7 +2260,7 @@ describe('organization review agent router: patchReviewConfig Bitbucket validati
   async function seedOrgBitbucketConfig(
     organization: { id: string },
     owner: { id: string },
-    selectedRepositoryIds: string[]
+    selectedRepositoryIds: Array<string | number>
   ): Promise<void> {
     await db.insert(agent_configs).values({
       owned_by_organization_id: organization.id,
@@ -2280,6 +2379,30 @@ describe('organization review agent router: patchReviewConfig Bitbucket validati
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'Replace the Bitbucket Workspace Access Token with one that includes: webhook',
+    });
+
+    const stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    expect(stored?.is_enabled).toBe(false);
+    expect(stored?.config).toEqual(before?.config);
+  });
+
+  it('rejects a combined enable with a preserved invalid Bitbucket selection before writing', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await seedOrgBitbucketConfig(organization, owner, [REPO_A, 999999]);
+    const before = await getAgentConfig(organization.id, 'code_review', 'bitbucket');
+    mockGetBitbucketCodeReviewerReadiness.mockResolvedValue(bitbucketReadiness());
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.reviewAgent.patchReviewConfig({
+        organizationId: organization.id,
+        platform: 'bitbucket',
+        customInstructions: 'after',
+        isEnabled: true,
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Select at least one cached Bitbucket repository',
     });
 
     const stored = await getAgentConfig(organization.id, 'code_review', 'bitbucket');

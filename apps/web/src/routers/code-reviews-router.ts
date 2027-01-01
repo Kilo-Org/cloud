@@ -25,8 +25,10 @@ import { isGitLabCredentialConnected } from '@/lib/integrations/gitlab-service';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { setCodeReviewEnabled } from '@/lib/code-reviews/enable-code-review';
 import {
-  assertReviewWorkGrantEnablePreconditions,
+  discardUnclaimedPreEnrolledWorkGrants,
+  preflightReviewWorkGrantEnable,
   reviewWorkGrantConsent,
+  type PreEnrolledWorkGrantsBatch,
 } from '@/lib/code-reviews/work-grant-consent';
 import {
   createManualCodeReviewJob,
@@ -192,6 +194,7 @@ async function setPersonalReviewAgentEnabled(params: {
   platform: CodeReviewPlatform;
   isEnabled: boolean;
   allowPartialEnable?: boolean;
+  preEnrolledWorkGrants?: PreEnrolledWorkGrantsBatch;
 }) {
   try {
     if (params.platform === PLATFORM.GITLAB && params.isEnabled) {
@@ -211,7 +214,13 @@ async function setPersonalReviewAgentEnabled(params: {
       isEnabled: params.isEnabled,
       createdBy: params.ctx.user.id,
       workGrantConsent: params.isEnabled
-        ? reviewWorkGrantConsent(params.ctx, params.owner, params.platform, 'enable')
+        ? reviewWorkGrantConsent(
+            params.ctx,
+            params.owner,
+            params.platform,
+            'enable',
+            params.preEnrolledWorkGrants
+          )
         : undefined,
       allowPartialEnable: params.allowPartialEnable === true,
     });
@@ -237,6 +246,11 @@ async function setPersonalReviewAgentEnabled(params: {
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to toggle review agent',
     });
+  } finally {
+    await discardUnclaimedPreEnrolledWorkGrants(
+      params.preEnrolledWorkGrants,
+      'Failed to retire pre-enrolled review work grants:'
+    );
   }
 }
 
@@ -457,6 +471,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsWrite })
     .input(PatchReviewConfigInputSchema)
     .mutation(async ({ input, ctx }) => {
+      let preEnrolledWorkGrants: PreEnrolledWorkGrantsBatch | undefined;
       try {
         refuseSandboxAllocation(input.sandboxAllocation);
         const owner = { type: 'user' as const, id: ctx.user.id, userId: ctx.user.id };
@@ -600,7 +615,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
           if (isGitLab) {
             await requireStoredGitLabReviewConfigScope(owner, effectiveConfigForEnable);
           }
-          await assertReviewWorkGrantEnablePreconditions({
+          preEnrolledWorkGrants = await preflightReviewWorkGrantEnable({
             ctx,
             owner,
             platform,
@@ -657,6 +672,7 @@ export const personalReviewAgentRouter = createTRPCRouter({
             platform,
             isEnabled: input.isEnabled,
             allowPartialEnable: input.allowPartialEnable,
+            preEnrolledWorkGrants,
           });
         } catch (error) {
           enableError =
@@ -684,6 +700,11 @@ export const personalReviewAgentRouter = createTRPCRouter({
           logMessage: 'Error patching review config:',
           errorMessage: 'Failed to patch review configuration',
         });
+      } finally {
+        await discardUnclaimedPreEnrolledWorkGrants(
+          preEnrolledWorkGrants,
+          'Failed to retire pre-enrolled review work grants:'
+        );
       }
     }),
 

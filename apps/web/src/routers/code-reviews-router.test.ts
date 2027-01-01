@@ -139,8 +139,16 @@ jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => {
   };
 });
 
+import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import * as browserSessions from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  createBrowserBinding,
+  publishBrowserAuthority,
+  readBrowserAuthority,
+  reserveBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { verifyOrgOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type { SessionSnapshot } from '@/lib/session-ingest-client';
 import type { SuccessResult } from '@kilocode/web-shared/lib/maybe-result';
@@ -187,6 +195,7 @@ import {
   organizations,
   platform_access_token_credentials,
   platform_integrations,
+  web_browser_authorities,
   work_grant_root_retirements,
   type Organization,
   type User,
@@ -2845,6 +2854,126 @@ describe('review agent config REVIEW.md setting', () => {
     );
   });
 
+  it('retires preflighted grants and preserves the failure when a combined GitLab patch fails', async () => {
+    const webSessionPepper = 'fixture-browser-pepper';
+    const cookie = (await createBrowserBinding(true)).split(';')[0];
+    const initial = await readBrowserAuthority(cookie, true);
+    if (initial.kind !== 'initial') throw new Error('Missing test browser binding');
+    const operation = crypto.randomUUID();
+    await reserveBrowserAuthority(
+      initial.authority.binding_hash,
+      initial.authority.generation,
+      operation,
+      'issue'
+    );
+    const publication = await publishBrowserAuthority(
+      initial.authority,
+      operation,
+      {
+        generation: crypto.randomUUID(),
+        family: 'uts',
+        userId: testUser.id,
+        credential: `${Buffer.alloc(32, 7).toString('base64url')}.${browserSessionPepperBinding(webSessionPepper)}`,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      },
+      true,
+      cookie
+    );
+    if (!publication) throw new Error('Could not publish test browser authority');
+    const headers = {
+      cookie: publication.map(value => value.split(';')[0]).join('; '),
+      'sec-fetch-site': 'same-origin',
+    };
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+    });
+    const setupMock = jest.mocked(browserSessions.browserSessionSetup);
+    const originalSetup = setupMock.getMockImplementation();
+    let grantId = '';
+    const grantTargets: string[] = [];
+    setupMock.mockImplementation(
+      () =>
+        ({
+          appOrigin: 'https://example.test',
+          environment: 'development',
+          issuer: 'https://example.test',
+          client: {
+            createWorkflowGrant: async (_handle: string, request: { target: string }) => {
+              grantId = crypto.randomUUID();
+              grantTargets.push(request.target);
+              return { kind: 'ok' as const, value: grantId };
+            },
+          },
+        }) as unknown as ReturnType<typeof browserSessions.browserSessionSetup>
+    );
+    try {
+      const [integration] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_user_id: testUser.id,
+          platform: 'gitlab',
+          integration_type: 'oauth',
+          integration_status: 'active',
+          repositories: [{ id: 101, name: 'one', full_name: 'group/one', private: true }],
+          repositories_synced_at: new Date().toISOString(),
+          metadata: { gitlab_instance_url: 'https://gitlab.example.com' },
+        })
+        .returning();
+      if (!integration) throw new Error('Missing GitLab integration fixture');
+      const target = `review-installation:${integration.id}`;
+      mockEnrollSelectedGitLabProjects.mockRejectedValueOnce(
+        new TRPCError({
+          code: 'CONFLICT',
+          message: 'GitLab authorization changed. Reload the integration and try again.',
+        })
+      );
+      const caller = await createSessionCallerForUser(testUser.id, {
+        browserSessionFamily: 'uts',
+        interactiveUtsBrowser: true,
+        webSessionPepper,
+        headers,
+      });
+
+      await expect(
+        caller.personalReviewAgent.patchReviewConfig({
+          platform: 'gitlab',
+          selectedRepositoryIds: [101],
+          isEnabled: true,
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'GitLab authorization changed. Reload the integration and try again.',
+      });
+
+      expect(grantTargets).toEqual([target]);
+      const retirements = await db
+        .select({ target: work_grant_root_retirements.target })
+        .from(work_grant_root_retirements)
+        .where(eq(work_grant_root_retirements.grant_id, grantId));
+      expect(retirements).toEqual([{ target }]);
+      const stored = await db.query.agent_configs.findFirst({
+        where: and(
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.platform, 'gitlab'),
+          eq(agent_configs.owned_by_user_id, testUser.id)
+        ),
+      });
+      expect(stored).toBeUndefined();
+    } finally {
+      env.restore();
+      setupMock.mockImplementation(originalSetup ?? (() => null));
+      if (grantId) {
+        await db
+          .delete(work_grant_root_retirements)
+          .where(eq(work_grant_root_retirements.grant_id, grantId));
+      }
+      await db
+        .delete(web_browser_authorities)
+        .where(eq(web_browser_authorities.binding_hash, initial.authority.binding_hash));
+    }
+  });
+
   it('saves ordinary settings without resuming an enabled reviewer whose grant is missing', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
@@ -4727,6 +4856,7 @@ describe('review agent config source branch exclusions', () => {
 
 describe('personalReviewAgent.patchReviewConfig', () => {
   let testUser: User;
+  const createdInstallationIds: string[] = [];
 
   beforeAll(async () => {
     testUser = await insertTestUser();
@@ -4743,6 +4873,12 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     await db
       .delete(platform_integrations)
       .where(eq(platform_integrations.owned_by_user_id, testUser.id));
+    if (createdInstallationIds.length) {
+      await db
+        .delete(github_app_installations)
+        .where(inArray(github_app_installations.id, [...createdInstallationIds]));
+      createdInstallationIds.length = 0;
+    }
     mockSyncWebhooksForRepositories.mockReset();
   });
 
@@ -4986,6 +5122,7 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       installation_id: installationNumber,
       lifecycle_state: 'active',
     });
+    createdInstallationIds.push(installationId);
     await db.insert(platform_integrations).values({
       owned_by_user_id: testUser.id,
       platform: 'github',

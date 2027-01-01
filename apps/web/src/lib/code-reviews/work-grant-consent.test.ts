@@ -30,11 +30,19 @@ import { eq, inArray, sql } from 'drizzle-orm';
 
 type MockWorkflowGrantRequest = { target: string };
 const mockCreateWorkflowGrant =
-  jest.fn<(request: MockWorkflowGrantRequest) => Promise<{ kind: 'ok'; value: string }>>();
+  jest.fn<
+    (
+      request: MockWorkflowGrantRequest
+    ) => Promise<
+      | { kind: 'ok'; value: string }
+      | { kind: 'invalid_session' }
+      | { kind: 'failed'; httpStatus: number }
+    >
+  >();
 const mockBrowserSessionSetup = () => ({
-  appOrigin: 'http://127.0.0.1:3000',
+  appOrigin: 'https://example.test',
   environment: 'development' as const,
-  issuer: 'http://127.0.0.1:9417',
+  issuer: 'https://example.test',
   client: {
     createWorkflowGrant: (_handle: string, request: MockWorkflowGrantRequest) =>
       mockCreateWorkflowGrant(request),
@@ -146,8 +154,8 @@ function revokeRequestBody(call: unknown[]) {
 }
 
 async function reviewBrowserContext(user: TRPCContext['user']) {
-  const cookie = (await createBrowserBinding(false)).split(';')[0];
-  const initial = await readBrowserAuthority(cookie, false);
+  const cookie = (await createBrowserBinding(true)).split(';')[0];
+  const initial = await readBrowserAuthority(cookie, true);
   if (initial.kind !== 'initial') throw new Error('Missing test browser binding');
   const operation = randomUUID();
   const webSessionPepper = 'fixture-browser-pepper';
@@ -167,7 +175,7 @@ async function reviewBrowserContext(user: TRPCContext['user']) {
       credential: `${randomBytes(32).toString('base64url')}.${browserSessionPepperBinding(webSessionPepper)}`,
       expiresAt: new Date(Date.now() + 60_000).toISOString(),
     },
-    false,
+    true,
     cookie
   );
   if (!publication) throw new Error('Could not publish test browser authority');
@@ -778,7 +786,7 @@ it('records and publishes retirement of pre-enrolled grants when a deferred sett
       .where(eq(agent_configs.id, fixture.configId));
     let recordedBeforeRevoke = false;
     mockFetch.mockImplementation(async (input, init) => {
-      expect(String(input)).toBe('http://127.0.0.1:9417/internal/work-grants/revoke');
+      expect(String(input)).toBe('https://example.test/internal/work-grants/revoke');
       const body = revokeRequestBody([input, init]);
       const row = await db.query.work_grant_root_retirements.findFirst({
         where: eq(work_grant_root_retirements.grant_id, body.grant_id),
@@ -1192,6 +1200,169 @@ it('enrolls GitLab consent from the canonical allowlist under legacy modes and s
     await db
       .delete(web_browser_authorities)
       .where(eq(web_browser_authorities.binding_hash, bindingHash));
+  }
+});
+
+it('reuses preflighted work grants when the enable consent runs', async () => {
+  const { preflightReviewWorkGrantEnable, reviewWorkGrantConsent } =
+    await import('./work-grant-consent');
+  const { setAgentEnabledForOwner } = await import('../agent-config/db/agent-configs');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  const fixture = {
+    configId: '',
+    integrationIds: [] as string[],
+    installationIds: [] as string[],
+  };
+  try {
+    const integration = await insertGitHubIntegration(user.id, [601]);
+    fixture.integrationIds.push(integration.integrationId);
+    fixture.installationIds.push(integration.installationId);
+    fixture.configId = await insertReviewConfig({
+      userId: user.id,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [601] },
+      isEnabled: false,
+    });
+    let grantId = '';
+    mockCreateWorkflowGrant.mockImplementation(async () => {
+      grantId = randomUUID();
+      return { kind: 'ok' as const, value: grantId };
+    });
+    const config = {
+      repository_selection_mode: 'selected' as const,
+      selected_repository_ids: [601],
+    };
+
+    const batch = await preflightReviewWorkGrantEnable({
+      ctx,
+      owner,
+      platform: 'github',
+      config,
+    });
+    if (!batch) throw new Error('Missing preflighted work grants');
+    expect(batch.claimed).toBe(false);
+    expect(mockCreateWorkflowGrant).toHaveBeenCalledTimes(1);
+
+    const consent = reviewWorkGrantConsent(ctx, owner, 'github', 'enable', batch);
+    if (!consent) throw new Error('Missing Review consent fixture');
+    await setAgentEnabledForOwner(owner, 'code_review', 'github', true, consent);
+
+    expect(batch.claimed).toBe(true);
+    expect(mockCreateWorkflowGrant).toHaveBeenCalledTimes(1);
+    const saved = await db.query.agent_configs.findFirst({
+      where: eq(agent_configs.id, fixture.configId),
+    });
+    expect(
+      workGrantRuntimeSchema.parse(saved?.runtime_state ?? {})[workGrantRuntimeKeys.active]
+    ).toEqual({
+      [`review-installation:${integration.integrationId}`]: grantId,
+    });
+  } finally {
+    env.restore();
+    if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
+  }
+});
+
+it('rejects preflighting enable when the issuer refuses the work grant', async () => {
+  const { preflightReviewWorkGrantEnable } = await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const integration = await insertGitHubIntegration(user.id, [602]);
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  try {
+    mockCreateWorkflowGrant.mockResolvedValue({ kind: 'failed', httpStatus: 403 });
+
+    await expect(
+      preflightReviewWorkGrantEnable({
+        ctx,
+        owner,
+        platform: 'github',
+        config: { repository_selection_mode: 'selected', selected_repository_ids: [602] },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  } finally {
+    env.restore();
+    mockCreateWorkflowGrant.mockReset();
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, integration.integrationId));
+    await db
+      .delete(github_app_installations)
+      .where(eq(github_app_installations.id, integration.installationId));
+    await db
+      .delete(web_browser_authorities)
+      .where(eq(web_browser_authorities.binding_hash, bindingHash));
+  }
+});
+
+it('retires preflighted work grants and preserves the error when enable prepare fails', async () => {
+  const { preflightReviewWorkGrantEnable, reviewWorkGrantConsent } =
+    await import('./work-grant-consent');
+  const user = await insertTestUser();
+  const owner = { type: 'user' as const, id: user.id };
+  const { ctx, bindingHash } = await reviewBrowserContext(user);
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CODE_REVIEW_WORK_GRANT_ISSUER: 'uts',
+  });
+  const fixture = {
+    configId: '',
+    integrationIds: [] as string[],
+    installationIds: [] as string[],
+  };
+  try {
+    const integration = await insertGitHubIntegration(user.id, [611]);
+    fixture.integrationIds.push(integration.integrationId);
+    fixture.installationIds.push(integration.installationId);
+    fixture.configId = await insertReviewConfig({
+      userId: user.id,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [611] },
+      isEnabled: false,
+    });
+    const grantId = randomUUID();
+    mockCreateWorkflowGrant.mockImplementation(async () => ({ kind: 'ok', value: grantId }));
+    const config = {
+      repository_selection_mode: 'selected' as const,
+      selected_repository_ids: [611],
+    };
+    const batch = await preflightReviewWorkGrantEnable({
+      ctx,
+      owner,
+      platform: 'github',
+      config,
+    });
+    if (!batch) throw new Error('Missing preflighted work grants');
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_reason: 'soft-deleted at 2026-12-20T00:00:00.000Z' })
+      .where(eq(kilocode_users.id, user.id));
+
+    const consent = reviewWorkGrantConsent(ctx, owner, 'github', 'enable', batch);
+    if (!consent?.prepare) throw new Error('Missing Review consent prepare fixture');
+    await expect(consent.prepare({ config, isEnabled: true })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    expect(batch.claimed).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(revokeRequestBody(mockFetch.mock.calls[0] ?? [])).toEqual({
+      grant_id: grantId,
+      target: `review-installation:${integration.integrationId}`,
+    });
+  } finally {
+    env.restore();
+    mockCreateWorkflowGrant.mockReset();
+    if (fixture.configId) await cleanupReviewFixtures({ ...fixture, bindingHash });
   }
 });
 

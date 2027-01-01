@@ -8,6 +8,7 @@ import {
   previewWorkGrantAuthorizer,
   previewWorkGrantIntegration,
   reconcileWorkGrants,
+  retireUnusedWorkGrants,
   workGrantEnrollment,
   type DesiredWorkGrant,
   type PreEnrolledWorkGrants,
@@ -55,6 +56,30 @@ export type ReviewWorkGrantConsent = ((
     isEnabled?: boolean;
   }) => Promise<PreparedReviewWorkGrantConsent>;
 };
+export type PreEnrolledWorkGrantsBatch = {
+  grants: PreEnrolledWorkGrants;
+  claimed: boolean;
+};
+
+export async function discardPreEnrolledWorkGrants(
+  preEnrolled: PreEnrolledWorkGrants | undefined
+): Promise<void> {
+  if (preEnrolled?.size) await retireUnusedWorkGrants(preEnrolled, new Set());
+}
+
+/** Retires an unclaimed preflight batch without masking the caller's error. */
+export async function discardUnclaimedPreEnrolledWorkGrants(
+  batch: PreEnrolledWorkGrantsBatch | undefined,
+  logMessage = 'Failed to retire unused pre-enrolled work grants:'
+): Promise<void> {
+  if (!batch || batch.claimed) return;
+  batch.claimed = true;
+  try {
+    await discardPreEnrolledWorkGrants(batch.grants);
+  } catch (error) {
+    console.error(logMessage, error);
+  }
+}
 
 function noReviewTarget() {
   return new TRPCError({
@@ -178,16 +203,18 @@ function desiredReviewWorkGrants(params: {
 }
 
 /**
- * Validates the non-enrolling enable preconditions that `setCodeReviewEnabled`
- * enforces, so a combined save-and-enable can reject before persisting a config.
- * Mirrors `reviewWorkGrantConsent(...).prepare` without pre-enrolling grants.
+ * Validates the enable preconditions that `setCodeReviewEnabled` enforces and
+ * pre-enrols the work grants (including the browser-session credential and
+ * issuer call) before a combined save-and-enable writes its config. The caller
+ * hands the returned grants to the subsequent enable consent so they are reused
+ * rather than enrolled twice.
  */
-export async function assertReviewWorkGrantEnablePreconditions(params: {
+export async function preflightReviewWorkGrantEnable(params: {
   ctx: TRPCContext;
   owner: Owner;
   platform: string;
   config: unknown;
-}): Promise<void> {
+}): Promise<PreEnrolledWorkGrantsBatch | undefined> {
   if (params.platform === 'github') {
     await assertGitHubAutomationCanBeEnabled(params.owner, db, 'code_review');
   }
@@ -196,24 +223,29 @@ export async function assertReviewWorkGrantEnablePreconditions(params: {
     'code-review',
     params.owner.type === 'org' ? params.owner.id : undefined
   );
-  if (!enroll) return;
+  if (!enroll) return undefined;
   const next = selection(params.config, params.platform);
   const installations = await reviewInstallations(db, params.owner, params.platform, false);
-  desiredReviewWorkGrants({
+  const targets = desiredReviewWorkGrants({
     installations,
     platform: params.platform,
     intent: 'enable',
     next,
     before: undefined,
-  });
+  })
+    .filter(root => root.authorize)
+    .map(root => root.target);
   await previewWorkGrantAuthorizer(db, params.ctx.user.id);
+  const grants = targets.length ? await enrollWorkGrants(enroll, targets) : new Map();
+  return { grants, claimed: false };
 }
 
 export function reviewWorkGrantConsent(
   ctx: TRPCContext,
   owner: Owner,
   platform: string,
-  intent: 'enable' | 'scope'
+  intent: 'enable' | 'scope',
+  initialPreEnrolled?: PreEnrolledWorkGrantsBatch
 ): ReviewWorkGrantConsent | undefined {
   const enroll = workGrantEnrollment(
     ctx,
@@ -222,63 +254,82 @@ export function reviewWorkGrantConsent(
   );
   if (!enroll) return undefined;
   const prepare: NonNullable<ReviewWorkGrantConsent['prepare']> = async input => {
-    const preEnrolled: PreEnrolledWorkGrants = new Map();
-    const preflight = async () => {
-      await previewWorkGrantAuthorizer(db, ctx.user.id);
-      if (platform === 'github' && input.isEnabled === true) {
-        await assertGitHubAutomationCanBeEnabled(owner, db, 'code_review');
-      }
-    };
-    const [existing] = await db
-      .select()
-      .from(agent_configs)
-      .where(
-        and(
-          owner.type === 'org'
-            ? eq(agent_configs.owned_by_organization_id, owner.id)
-            : eq(agent_configs.owned_by_user_id, owner.id),
-          eq(agent_configs.agent_type, 'code_review'),
-          eq(agent_configs.platform, platform)
-        )
-      )
-      .limit(1);
-    const nextEnabled = input.isEnabled ?? existing?.is_enabled ?? false;
-    let targets: WorkGrantTarget[] = [];
-    if (nextEnabled) {
-      try {
-        const next = selection(
-          input.config !== undefined ? input.config : existing?.config,
-          platform
-        );
-        const before = existing?.is_enabled ? selection(existing.config, platform) : undefined;
-        if (!(intent === 'scope' && existing?.is_enabled && sameSelection(before ?? null, next))) {
-          const installations = await reviewInstallations(db, owner, platform, false);
-          targets = desiredReviewWorkGrants({
-            installations,
-            platform,
-            intent,
-            next,
-            before,
-          })
-            .filter(root => root.authorize)
-            .map(root => root.target);
+    const initial =
+      initialPreEnrolled && !initialPreEnrolled.claimed ? initialPreEnrolled.grants : undefined;
+    if (initialPreEnrolled) initialPreEnrolled.claimed = true;
+    const preEnrolled: PreEnrolledWorkGrants = new Map(initial ?? []);
+    try {
+      const preflight = async () => {
+        await previewWorkGrantAuthorizer(db, ctx.user.id);
+        if (platform === 'github' && input.isEnabled === true) {
+          await assertGitHubAutomationCanBeEnabled(owner, db, 'code_review');
         }
-      } catch (error) {
-        if (!(error instanceof TRPCError)) throw error;
+      };
+      const [existing] = await db
+        .select()
+        .from(agent_configs)
+        .where(
+          and(
+            owner.type === 'org'
+              ? eq(agent_configs.owned_by_organization_id, owner.id)
+              : eq(agent_configs.owned_by_user_id, owner.id),
+            eq(agent_configs.agent_type, 'code_review'),
+            eq(agent_configs.platform, platform)
+          )
+        )
+        .limit(1);
+      const nextEnabled = input.isEnabled ?? existing?.is_enabled ?? false;
+      let targets: WorkGrantTarget[] = [];
+      if (nextEnabled) {
+        try {
+          const next = selection(
+            input.config !== undefined ? input.config : existing?.config,
+            platform
+          );
+          const before = existing?.is_enabled ? selection(existing.config, platform) : undefined;
+          if (
+            !(intent === 'scope' && existing?.is_enabled && sameSelection(before ?? null, next))
+          ) {
+            const installations = await reviewInstallations(db, owner, platform, false);
+            targets = desiredReviewWorkGrants({
+              installations,
+              platform,
+              intent,
+              next,
+              before,
+            })
+              .filter(root => root.authorize)
+              .map(root => root.target);
+          }
+        } catch (error) {
+          if (!(error instanceof TRPCError)) throw error;
+        }
       }
-    }
-    if (targets.length) {
-      await preflight();
-      const enrolled = await enrollWorkGrants(enroll, targets);
-      for (const [target, grant] of enrolled) preEnrolled.set(target, grant);
-    }
-    return {
-      preEnrolled,
-      enroll: async missing => {
+      if (targets.length) {
         await preflight();
-        await addPreEnrolledWorkGrants(enroll, preEnrolled, missing);
-      },
-    };
+        const missing = targets.filter(target => !preEnrolled.has(target));
+        if (missing.length) {
+          const enrolled = await enrollWorkGrants(enroll, missing);
+          for (const [target, grant] of enrolled) preEnrolled.set(target, grant);
+        }
+      }
+      return {
+        preEnrolled,
+        enroll: async missing => {
+          await preflight();
+          await addPreEnrolledWorkGrants(enroll, preEnrolled, missing);
+        },
+      };
+    } catch (error) {
+      if (initial) {
+        try {
+          await discardPreEnrolledWorkGrants(preEnrolled);
+        } catch (cleanupError) {
+          console.error('Failed to retire pre-enrolled review work grants:', cleanupError);
+        }
+      }
+      throw error;
+    }
   };
   const consent = (async (tx, preEnrolled) => {
     await lockWorkGrantAuthorizer(tx, ctx.user.id);

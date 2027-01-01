@@ -42,8 +42,10 @@ import {
   type SkippedGitLabRepository,
 } from '@/lib/code-reviews/enable-code-review';
 import {
-  assertReviewWorkGrantEnablePreconditions,
+  discardUnclaimedPreEnrolledWorkGrants,
+  preflightReviewWorkGrantEnable,
   reviewWorkGrantConsent,
+  type PreEnrolledWorkGrantsBatch,
 } from '@/lib/code-reviews/work-grant-consent';
 import { repositoryModeForPlatform } from '@/lib/code-reviews/core/repository-mode';
 import {
@@ -383,7 +385,8 @@ type OrganizationReviewMutationContext = TRPCContext & {
 
 async function toggleOrganizationReviewAgent(
   input: OrganizationReviewToggleInput,
-  ctx: OrganizationReviewMutationContext
+  ctx: OrganizationReviewMutationContext,
+  options?: { preEnrolledWorkGrants?: PreEnrolledWorkGrantsBatch }
 ) {
   try {
     const platform = input.platform ?? 'github';
@@ -481,7 +484,7 @@ async function toggleOrganizationReviewAgent(
         'code_review',
         platform,
         true,
-        reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+        reviewWorkGrantConsent(ctx, owner, platform, 'enable', options?.preEnrolledWorkGrants)
       );
       didChange = config.is_enabled !== true;
     } else if (platform === PLATFORM.BITBUCKET) {
@@ -506,7 +509,7 @@ async function toggleOrganizationReviewAgent(
         isEnabled: input.isEnabled,
         createdBy: ctx.user.id,
         workGrantConsent: input.isEnabled
-          ? reviewWorkGrantConsent(ctx, owner, platform, 'enable')
+          ? reviewWorkGrantConsent(ctx, owner, platform, 'enable', options?.preEnrolledWorkGrants)
           : undefined,
         allowPartialEnable: input.allowPartialEnable === true,
       });
@@ -557,6 +560,11 @@ async function toggleOrganizationReviewAgent(
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to toggle review agent',
     });
+  } finally {
+    await discardUnclaimedPreEnrolledWorkGrants(
+      options?.preEnrolledWorkGrants,
+      'Failed to retire pre-enrolled review work grants:'
+    );
   }
 }
 
@@ -989,6 +997,7 @@ export const organizationReviewAgentRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       // Existing mobile patches use personal grants for non-compute settings.
       if (input.sandboxAllocation !== undefined) requireReviewOrganizationGrant(ctx);
+      let preEnrolledWorkGrants: PreEnrolledWorkGrantsBatch | undefined;
       try {
         const platform = input.platform;
         const capabilities = CODE_REVIEW_PLATFORM_CAPABILITIES[platform];
@@ -1189,7 +1198,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             );
           }
           if (isBitbucket) {
-            if (!CodeReviewAgentConfigSchema.safeParse(storedConfigForWrite).success) {
+            const parsedConfig = CodeReviewAgentConfigSchema.safeParse(effectiveConfigForEnable);
+            if (!parsedConfig.success) {
               throw new TRPCError({
                 code: 'BAD_REQUEST',
                 message: 'Save a valid Bitbucket Code Reviewer configuration before enabling it',
@@ -1199,14 +1209,14 @@ export const organizationReviewAgentRouter = createTRPCRouter({
             requireBitbucketWorkspace(readiness);
             requireBitbucketRepositorySelection(
               {
-                repositorySelectionMode,
-                selectedRepositoryIds: effectiveSelectedRepositoryIds,
+                repositorySelectionMode: parsedConfig.data.repository_selection_mode,
+                selectedRepositoryIds: parsedConfig.data.selected_repository_ids,
               },
               readiness
             );
             requireBitbucketCodeReviewerScopes(readiness);
           }
-          await assertReviewWorkGrantEnablePreconditions({
+          preEnrolledWorkGrants = await preflightReviewWorkGrantEnable({
             ctx,
             owner: { type: 'org', id: input.organizationId },
             platform,
@@ -1302,7 +1312,8 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               isEnabled: input.isEnabled,
               allowPartialEnable: input.allowPartialEnable,
             },
-            ctx
+            ctx,
+            { preEnrolledWorkGrants }
           );
         } catch (error) {
           enableError =
@@ -1336,6 +1347,11 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           code: 'INTERNAL_SERVER_ERROR',
           message: 'Failed to patch review configuration',
         });
+      } finally {
+        await discardUnclaimedPreEnrolledWorkGrants(
+          preEnrolledWorkGrants,
+          'Failed to retire pre-enrolled review work grants:'
+        );
       }
     }),
 

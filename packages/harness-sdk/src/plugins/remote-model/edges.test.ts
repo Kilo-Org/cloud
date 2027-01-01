@@ -2,7 +2,7 @@ import { Effect, Schedule, Stream } from 'effect';
 import { expect, it, vi } from 'vitest';
 import { fakeFetch, sampleRequest, sse } from '../gateway/fake.js';
 import { completionsWire } from '../gateway/wire/completions.js';
-import { isChatCall, isIndexedChatCall } from '../gateway/wire/events-chat.js';
+import { isChatCall, isIndexedChatCall, readChatFrame } from '../gateway/wire/events-chat.js';
 import { isIndexedMessageCall, isMessagesCallStart } from '../gateway/wire/events-messages.js';
 import { isIndexedResponseCall, isResponsesCallStart } from '../gateway/wire/events-responses.js';
 import { messagesWire } from '../gateway/wire/messages.js';
@@ -192,17 +192,17 @@ const counted = (value: unknown) => {
   return { value: wrap(value), choicesReads: () => choicesReads };
 };
 
-it('reads a chat token frame once rather than once per independent validator', () => {
-  const frame = { choices: [{ delta: { content: 'hi' } }] };
+it('reads a chat frame once rather than once per independent validator', () => {
+  const frame = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call-1' }] } }] };
   const gateway = counted(frame);
-  expect(completionsWire.readFrame?.(gateway.value)?.part).toEqual({ kind: 'delta', text: 'hi' });
-  expect(gateway.choicesReads()).toBeLessThan(6);
   const remote = counted(frame);
-  expect(remoteWireFor('chat_completions').readFrame?.(remote.value)?.part).toEqual({
-    kind: 'delta',
-    text: 'hi',
-  });
-  expect(remote.choicesReads()).toBeLessThan(6);
+  expect(completionsWire.readFrame?.(gateway.value)?.part).toMatchObject({ kind: 'callStart' });
+  // Typia reads the optional choices property three times, then extraction reads it once.
+  expect(gateway.choicesReads()).toBe(4);
+  const remoteFrame = remoteWireFor('chat_completions').readFrame?.(remote.value);
+  expect(remoteFrame).toMatchObject({ parts: [{ kind: 'callStart' }], part: undefined });
+  expect(remote.choicesReads()).toBe(4);
+  expect(readChatFrame(frame)).not.toHaveProperty('fields');
 });
 
 it('keeps valid chat fields when unrelated fields are malformed', () => {

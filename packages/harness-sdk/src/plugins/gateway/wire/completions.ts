@@ -68,35 +68,34 @@ const stopOf = (frame: ChatFrameFields): StopReason | undefined => asStop(frame.
 const modelOf = (frame: ChatFrameFields): string | undefined =>
   frame.model !== undefined && frame.model.length > 0 ? frame.model : undefined;
 
-interface ChatCompletionsRead {
-  readonly frame: ChatFrameFields;
-  readonly result: WireFrame;
-}
+const chatStopOf = (frame: ChatFrameFields, refused: boolean): StopReason | undefined =>
+  refused ? 'refusal' : stopOf(frame);
 
-/** Reads one frame once for both the gateway methods and the remote chat wire. */
-const readChatCompletions = (event: unknown): ChatCompletionsRead => {
-  const frame = readChatFrame(event);
-  return {
-    frame,
-    result: {
-      usage: usageOf(frame),
-      stop: stopOf(frame),
-      model: modelOf(frame),
-      part: toDelta(frame),
-      parts: undefined,
-    },
-  };
-};
+/**
+ * Builds the wire result from a frame already read. A remote provider may have
+ * several parts, and then its single `part` is never read, so it is not built.
+ */
+const chatResultOf = (
+  frame: ChatFrameFields,
+  parts?: readonly WirePart[],
+  refused = false
+): WireFrame => ({
+  usage: usageOf(frame),
+  stop: chatStopOf(frame, refused),
+  model: modelOf(frame),
+  part: parts === undefined ? toDelta(frame) : undefined,
+  parts,
+});
 
 const completionsWire = {
   path: '/api/gateway/v1/chat/completions',
   toBody,
-  readFrame: event => readChatCompletions(event).result,
+  readFrame: event => chatResultOf(readChatFrame(event)),
   toDelta: event => toDelta(readChatFrame(event)),
   toUsage: event => usageOf(readChatFrame(event)),
   toModel: event => modelOf(readChatFrame(event)),
   toStop: event => stopOf(readChatFrame(event)),
 } satisfies Wire;
 
-export type { ChatCompletionsRead };
-export { completionsWire, readChatCompletions };
+export type { ChatFrameFields };
+export { chatResultOf, chatStopOf, completionsWire };

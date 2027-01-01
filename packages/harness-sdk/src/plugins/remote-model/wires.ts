@@ -1,5 +1,5 @@
 import type { ApiKind } from '../../core/catalog.js';
-import { completionsWire, readChatCompletions } from '../gateway/wire/completions.js';
+import { chatResultOf, chatStopOf, completionsWire } from '../gateway/wire/completions.js';
 import { remoteCompletionsBody } from '../gateway/wire/completions-body.js';
 import { type ChatFrameFields, readChatFrame } from '../gateway/wire/events-chat.js';
 import { isIndexedMessageCall } from '../gateway/wire/events-messages.js';
@@ -26,28 +26,25 @@ const chatToolParts = (calls: NonNullable<ChatFrameFields['indexedCalls']>): Wir
   });
 
 const chatTextParts = (
-  fields: ChatFrameFields['fields'],
+  content: string | undefined,
+  thought: string | undefined,
   refusal: string | undefined
-): WirePart[] => {
-  const content = fields?.content;
-  const thought = fields?.reasoning;
-  return [
-    ...(content !== undefined && content.length > 0
-      ? [{ kind: 'delta' as const, text: content }]
-      : []),
-    ...(thought === undefined ? [] : [{ kind: 'reasoning' as const, text: thought }]),
-    ...(refusal === undefined ? [] : [{ kind: 'delta' as const, text: refusal }]),
-  ];
-};
+): WirePart[] => [
+  ...(content !== undefined && content.length > 0
+    ? [{ kind: 'delta' as const, text: content }]
+    : []),
+  ...(thought === undefined ? [] : [{ kind: 'reasoning' as const, text: thought }]),
+  ...(refusal === undefined ? [] : [{ kind: 'delta' as const, text: refusal }]),
+];
 
 const chatPartsFromFrame = (frame: ChatFrameFields): readonly WirePart[] | undefined => {
-  const { indexedCalls, refusal, fields } = frame;
-  const mixed = fields?.content !== undefined && fields?.reasoning !== undefined;
+  const { indexedCalls, refusal, text, thought } = frame;
+  const mixed = text !== undefined && thought !== undefined;
   if (indexedCalls === undefined && refusal === undefined && !mixed) {
     return undefined;
   }
   return [
-    ...chatTextParts(fields, refusal),
+    ...chatTextParts(text, thought, refusal),
     ...(indexedCalls === undefined ? [] : chatToolParts(indexedCalls)),
   ];
 };
@@ -148,11 +145,11 @@ const remoteWireFor = (
     toParts: protocol.parts,
     toStop: event => {
       if (kind === 'chat_completions') {
-        const { frame, result } = readChatCompletions(event);
+        const frame = readChatFrame(event);
         if (frame.refusal !== undefined && frame.refusal.length > 0) {
           refused = true;
         }
-        return refused ? 'refusal' : result.stop;
+        return chatStopOf(frame, refused);
       }
       if (kind === 'responses' && isResponsesRefusal(event) && event.delta.length > 0) {
         refused = true;
@@ -166,15 +163,11 @@ const remoteWireFor = (
   return {
     ...base,
     readFrame: event => {
-      const { frame, result } = readChatCompletions(event);
+      const frame = readChatFrame(event);
       if (frame.refusal !== undefined && frame.refusal.length > 0) {
         refused = true;
       }
-      return {
-        ...result,
-        stop: refused ? 'refusal' : result.stop,
-        parts: chatPartsFromFrame(frame),
-      };
+      return chatResultOf(frame, chatPartsFromFrame(frame), refused);
     },
   };
 };

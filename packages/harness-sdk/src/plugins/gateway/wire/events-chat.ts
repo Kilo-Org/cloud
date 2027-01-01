@@ -112,10 +112,6 @@ interface ChatFrameFields {
   readonly text: string | undefined;
   /** Reasoning when the reasoning predicate matched. */
   readonly thought: string | undefined;
-  /** Delta fields when the shared fields predicate matched. */
-  readonly fields:
-    | { readonly content: string | undefined; readonly reasoning: string | undefined }
-    | undefined;
   readonly refusal: string | undefined;
   readonly calls: readonly ChatToolCallFragment[] | undefined;
   readonly indexedCalls: readonly IndexedChatToolCallFragment[] | undefined;
@@ -135,135 +131,99 @@ const isChatRefusal = createIs<ChatRefusalEvent>();
 const isChatModel = createIs<ChatModelEvent>();
 const isChatFrame = createIs<ChatFrameEvent>();
 
-interface ChoiceSummary {
-  firstDelta: ChatFrameChoice['delta'] | undefined;
-  firstStop: string | undefined;
-  deltaValid: boolean;
-  callValid: boolean;
-  indexedValid: boolean;
-  refusalValid: boolean;
-  stopValid: boolean;
-}
+const DELTA_VALID = 1;
+const CALL_VALID = 2;
+const INDEXED_VALID = 4;
+const REFUSAL_VALID = 8;
+const STOP_VALID = 16;
+const ALL_VALID = 31;
 
-const scanChoice = (choice: ChatFrameChoice) => {
-  const { delta, finish_reason: finish } = choice;
-  const calls = delta?.tool_calls;
-  const callValid = delta !== undefined && calls !== undefined;
-  return {
-    delta,
-    stop: typeof finish === 'string' ? finish : undefined,
-    deltaValid: delta !== undefined,
-    callValid,
-    indexedValid: callValid && calls.every(call => typeof call.index === 'number'),
-    refusalValid: delta !== undefined && typeof delta.refusal === 'string',
-    stopValid: typeof finish === 'string',
-  };
-};
-
-const emptySummary = (): ChoiceSummary => ({
-  firstDelta: undefined,
-  firstStop: undefined,
-  deltaValid: true,
-  callValid: true,
-  indexedValid: true,
-  refusalValid: true,
-  stopValid: true,
-});
-
-const mergeChoice = (
-  summary: ChoiceSummary,
-  choice: ChatFrameChoice,
-  firstChoice: boolean
-): void => {
-  const scan = scanChoice(choice);
-  if (firstChoice) {
-    summary.firstDelta = scan.delta;
-    summary.firstStop = scan.stop;
+const allIndexed = (calls: readonly ChatFrameToolCallFragment[]): boolean => {
+  for (const call of calls) {
+    if (typeof call.index !== 'number') {
+      return false;
+    }
   }
-  summary.deltaValid &&= scan.deltaValid;
-  summary.callValid &&= scan.callValid;
-  summary.indexedValid &&= scan.indexedValid;
-  summary.refusalValid &&= scan.refusalValid;
-  summary.stopValid &&= scan.stopValid;
-};
-
-const noChoices = (): ChoiceSummary => ({
-  firstDelta: undefined,
-  firstStop: undefined,
-  deltaValid: false,
-  callValid: false,
-  indexedValid: false,
-  refusalValid: false,
-  stopValid: false,
-});
-
-const scanChoices = (choices: readonly ChatFrameChoice[] | undefined): ChoiceSummary => {
-  const summary = choices === undefined ? noChoices() : emptySummary();
-  let first = true;
-  for (const choice of choices ?? []) {
-    mergeChoice(summary, choice, first);
-    first = false;
-  }
-  return summary;
+  return true;
 };
 
 const isIndexedCalls = (
   calls: readonly ChatFrameToolCallFragment[]
-): calls is readonly IndexedChatToolCallFragment[] =>
-  calls.every(call => typeof call.index === 'number');
+): calls is readonly IndexedChatToolCallFragment[] => allIndexed(calls);
 
-const indexedOf = (
+const deltaBits = (delta: ChatFrameChoice['delta']): number => {
+  if (delta === undefined) {
+    return 0;
+  }
+  const { tool_calls: calls } = delta;
+  const callsBits = calls === undefined ? 0 : CALL_VALID | (allIndexed(calls) ? INDEXED_VALID : 0);
+  return DELTA_VALID | callsBits | (typeof delta.refusal === 'string' ? REFUSAL_VALID : 0);
+};
+
+const choiceBits = (choice: ChatFrameChoice): number => {
+  const { delta, finish_reason: finish } = choice;
+  return deltaBits(delta) | (typeof finish === 'string' ? STOP_VALID : 0);
+};
+
+const scanChoices = (choices: readonly ChatFrameChoice[]): number => {
+  let valid = ALL_VALID;
+  for (const choice of choices) {
+    valid &= choiceBits(choice);
+    if (valid === 0) {
+      break;
+    }
+  }
+  return valid;
+};
+
+const indexedCallsOf = (
   calls: readonly ChatFrameToolCallFragment[] | undefined,
   valid: boolean
 ): readonly IndexedChatToolCallFragment[] | undefined =>
   valid && calls !== undefined && isIndexedCalls(calls) ? calls : undefined;
 
 const fastFrame = (event: ChatFrameEvent): ChatFrameFields => {
-  const scan = scanChoices(event.choices);
-  const content = scan.deltaValid ? (scan.firstDelta?.content ?? undefined) : undefined;
-  const reasoning = scan.deltaValid
-    ? (scan.firstDelta?.reasoning ?? scan.firstDelta?.reasoning_content ?? undefined)
-    : undefined;
-  const calls = scan.callValid ? (scan.firstDelta?.tool_calls ?? []) : undefined;
+  const { choices, usage, model } = event;
+  const bits = choices === undefined ? 0 : scanChoices(choices);
+  const first = choices?.[0];
+  const firstDelta = first === undefined ? undefined : first.delta;
+  const firstFinish = first === undefined ? undefined : first.finish_reason;
+  const calls = bits & CALL_VALID ? (firstDelta?.tool_calls ?? []) : undefined;
   return {
-    text: content,
-    thought: reasoning,
-    fields: scan.deltaValid ? { content, reasoning } : undefined,
-    refusal: scan.refusalValid ? (scan.firstDelta?.refusal ?? undefined) : undefined,
+    text: bits & DELTA_VALID ? (firstDelta?.content ?? undefined) : undefined,
+    thought:
+      bits & DELTA_VALID
+        ? (firstDelta?.reasoning ?? firstDelta?.reasoning_content ?? undefined)
+        : undefined,
+    refusal: bits & REFUSAL_VALID ? (firstDelta?.refusal ?? undefined) : undefined,
     calls,
-    indexedCalls: indexedOf(calls, scan.indexedValid),
-    finishReason: scan.stopValid ? scan.firstStop : undefined,
-    usage: event.usage ?? undefined,
-    model: typeof event.model === 'string' ? event.model : undefined,
+    indexedCalls: indexedCallsOf(calls, (bits & INDEXED_VALID) !== 0),
+    finishReason: bits & STOP_VALID && typeof firstFinish === 'string' ? firstFinish : undefined,
+    usage: usage ?? undefined,
+    model: typeof model === 'string' ? model : undefined,
   };
 };
 
 const matchedFrame = (event: unknown) => {
   const delta = isChatDelta(event) ? event : undefined;
   const reasoning = isChatReasoning(event) ? event : undefined;
-  const fields = isChatFields(event) ? event : undefined;
   const call = isChatCall(event) ? event : undefined;
   const indexed = isIndexedChatCall(event) ? event : undefined;
   const refusal = isChatRefusal(event) ? event : undefined;
   const stop = isChatStop(event) ? event : undefined;
   const usage = isChatUsage(event) ? event : undefined;
   const model = isChatModel(event) ? event : undefined;
-  return { delta, reasoning, fields, call, indexed, refusal, stop, usage, model };
+  return { delta, reasoning, call, indexed, refusal, stop, usage, model };
 };
 
 const fallbackFrame = (event: unknown): ChatFrameFields => {
-  const { delta, reasoning, fields, call, indexed, refusal, stop, usage, model } =
-    matchedFrame(event);
-  const fieldContent = fields?.choices[0]?.delta.content ?? undefined;
-  const fieldReasoning =
-    fields?.choices[0]?.delta.reasoning ?? fields?.choices[0]?.delta.reasoning_content ?? undefined;
+  const { delta, reasoning, call, indexed, refusal, stop, usage, model } = matchedFrame(event);
   return {
     text: delta?.choices[0]?.delta.content ?? undefined,
     thought:
       reasoning?.choices[0]?.delta.reasoning ??
       reasoning?.choices[0]?.delta.reasoning_content ??
       undefined,
-    fields: fields === undefined ? undefined : { content: fieldContent, reasoning: fieldReasoning },
     refusal: refusal?.choices[0]?.delta.refusal ?? undefined,
     calls: call === undefined ? undefined : (call.choices[0]?.delta.tool_calls ?? []),
     indexedCalls: indexed === undefined ? undefined : (indexed.choices[0]?.delta.tool_calls ?? []),

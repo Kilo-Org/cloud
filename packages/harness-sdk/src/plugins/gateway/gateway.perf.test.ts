@@ -1,8 +1,11 @@
 import { Effect, Stream } from 'effect';
 import { afterAll, expect, it } from 'vitest';
+import type { ApiKind } from '../../core/catalog.js';
 import { ModelClient } from '../../core/model.js';
+import { remoteWireFor } from '../remote-model/wires.js';
 import { fakeFetch, type Reply, sampleRequest, sse } from './fake.js';
 import { testGateway } from './test-gateway.js';
+import { completionsWire } from './wire/completions.js';
 
 /**
  * What one streamed event costs the gateway, in CPU rather than in wall clock.
@@ -37,25 +40,30 @@ afterAll(() => {
   }
 });
 
-const drained = (chunks: readonly string[]) => {
+const drained = (chunks: readonly string[], kinds: readonly ApiKind[] = ['messages']) => {
   const answer: Reply = { ok: true, status: 200, body: '', chunks };
   const { fetch } = fakeFetch([answer]);
   return Effect.runPromise(
     Effect.provide(
       Effect.flatMap(ModelClient, client => Stream.runDrain(client.stream(sampleRequest()))),
-      testGateway({ fetch })
+      testGateway({ fetch, kinds })
     )
   );
 };
 
 /** CPU actually burned per event, user and system, in microseconds. */
-const busyPer = async (chunks: readonly string[], events: number, rounds: number) => {
-  await drained(chunks);
-  const started = process.cpuUsage();
-  await repeat(rounds, () => drained(chunks));
-  const spent = process.cpuUsage(started);
-  return (spent.user + spent.system) / (rounds * events);
-};
+const busyPerFor =
+  (kinds: readonly ApiKind[]) =>
+  async (chunks: readonly string[], events: number, rounds: number) => {
+    await drained(chunks, kinds);
+    const started = process.cpuUsage();
+    await repeat(rounds, () => drained(chunks, kinds));
+    const spent = process.cpuUsage(started);
+    return (spent.user + spent.system) / (rounds * events);
+  };
+
+const busyPer = busyPerFor(['messages']);
+const busyPerChat = busyPerFor(['chat_completions']);
 
 const deltas = (events: number): readonly string[] =>
   sse(
@@ -76,6 +84,51 @@ it('burns under 70 us of CPU per streamed event', async () => {
      events costs 5.0. Five times the higher number, like every other ceiling
      here — it catches an order of magnitude and not a busy machine. */
   expect(busy).toBeLessThan(70);
+});
+
+const chatDeltas = (events: number): readonly string[] =>
+  sse(
+    ...Array.from({ length: events }, () => ({
+      choices: [{ delta: { content: 'word ' } }],
+    }))
+  );
+
+it('burns under 70 us of CPU per streamed chat_completions event', async () => {
+  const busy = await busyPerChat(chatDeltas(2000), 2000, 10);
+  measured.push(`gateway chat_completions: ${busy.toFixed(2)} us of CPU per event`);
+  expect(busy).toBeLessThan(70);
+});
+
+const readerCost = (readFrame: (event: unknown) => unknown, frame: unknown): number => {
+  let seen = 0;
+  for (let index = 0; index < 10_000; index += 1) {
+    seen += readFrame(frame) === undefined ? 0 : 1;
+  }
+  const started = process.cpuUsage();
+  for (let index = 0; index < 200_000; index += 1) {
+    seen += readFrame(frame) === undefined ? 0 : 1;
+  }
+  const spent = process.cpuUsage(started);
+  if (seen === 0) {
+    throw new Error('reader returned nothing');
+  }
+  return (spent.user + spent.system) / 200_000;
+};
+
+it('reads a chat_completions delta frame in under 1 us', () => {
+  const gatewayRead = completionsWire.readFrame;
+  const remoteRead = remoteWireFor('chat_completions').readFrame;
+  if (gatewayRead === undefined || remoteRead === undefined) {
+    throw new Error('chat_completions reader missing');
+  }
+  const frame = { choices: [{ delta: { content: 'word ' } }] };
+  const gateway = readerCost(gatewayRead, frame);
+  const remote = readerCost(remoteRead, frame);
+  measured.push(
+    `chat_completions readFrame: ${gateway.toFixed(3)} us gateway, ${remote.toFixed(3)} us remote`
+  );
+  expect(gateway).toBeLessThan(1);
+  expect(remote).toBeLessThan(1);
 });
 
 it('costs no more per event on a long answer than on a short one', async () => {

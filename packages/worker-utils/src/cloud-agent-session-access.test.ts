@@ -9,6 +9,7 @@ import {
   queryAccessibleCloudAgentSessions,
   queryAccessibleKiloSession,
   queryAccessibleKiloSessionWithSessionScope,
+  queryPersonalRuntimeControlAdmission,
   resolveWorktreeAccess,
 } from './cloud-agent-session-access.js';
 
@@ -69,6 +70,7 @@ function createSequentialCapturingDb(responses: unknown[][]) {
         capture.whereConditions.push(condition);
         return chain;
       }),
+      limit: vi.fn((): unknown => chain),
       then: (resolve: (value: unknown) => void, reject?: (reason: unknown) => void) =>
         Promise.resolve(rows).then(resolve, reject),
     };
@@ -750,5 +752,99 @@ describe('resolveWorktreeAccess', () => {
     expect(query.sql).toContain('"cloud_agent_worktrees"."organization_id" is null');
     expect(captured.joins).toHaveLength(4);
     expect(query.params).toEqual(expect.arrayContaining([worktreeId, 'usr_1']));
+  });
+});
+
+describe('queryPersonalRuntimeControlAdmission', () => {
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+  const kiloSessionId = 'ses_000000000000AbCdEfGhIjKlMn';
+  const manifest = [
+    { sessionId: kiloSessionId, cloudAgentSessionId, createdAt: '2026-01-01T00:00:00.000Z' },
+  ];
+
+  it('rejects a missing account without a fallback query', async () => {
+    const captured = createSequentialCapturingDb([[]]);
+    await expect(
+      queryPersonalRuntimeControlAdmission(captured.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({ accountBlocked: true, target: null });
+    expect(captured.db.select).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a blocked account without a fallback query', async () => {
+    const captured = createSequentialCapturingDb([
+      [
+        {
+          blocked_at: '2026-01-01T00:00:00.000Z',
+          blocked_reason: null,
+          worktree_id: 'worktree_1',
+          session_manifest: manifest,
+        },
+      ],
+    ]);
+    await expect(
+      queryPersonalRuntimeControlAdmission(captured.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({ accountBlocked: true, target: null });
+    expect(captured.db.select).toHaveBeenCalledOnce();
+  });
+
+  it('resolves the account check and manifest target in one joined query', async () => {
+    const captured = createSequentialCapturingDb([
+      [
+        {
+          blocked_at: null,
+          blocked_reason: null,
+          worktree_id: 'worktree_1',
+          session_manifest: manifest,
+        },
+      ],
+    ]);
+    await expect(
+      queryPersonalRuntimeControlAdmission(captured.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({
+      accountBlocked: false,
+      target: { kiloSessionId, worktreeId: 'worktree_1' },
+    });
+    expect(captured.db.select).toHaveBeenCalledOnce();
+    expect(captured.captures[0]?.joins.map(join => join.table)).toEqual([cloud_agent_worktrees]);
+    const dialect = new PgDialect();
+    expect(dialect.sqlToQuery(captured.captures[0]?.whereConditions[0] as never)).toMatchObject({
+      sql: '"kilocode_users"."id" = $1',
+      params: ['usr_1'],
+    });
+  });
+
+  it('falls back to the legacy target only for an active account without a manifest entry', async () => {
+    const captured = createSequentialCapturingDb([
+      [{ blocked_at: null, blocked_reason: null, worktree_id: null, session_manifest: null }],
+      [{ kiloSessionId, worktreeId: 'worktree_legacy' }],
+    ]);
+    await expect(
+      queryPersonalRuntimeControlAdmission(captured.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({
+      accountBlocked: false,
+      target: { kiloSessionId, worktreeId: 'worktree_legacy' },
+    });
+    expect(captured.db.select).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to the legacy target when a manifest row does not carry the session', async () => {
+    const captured = createSequentialCapturingDb([
+      [
+        {
+          blocked_at: null,
+          blocked_reason: null,
+          worktree_id: 'worktree_1',
+          session_manifest: [],
+        },
+      ],
+      [{ kiloSessionId, worktreeId: 'worktree_legacy' }],
+    ]);
+    await expect(
+      queryPersonalRuntimeControlAdmission(captured.db as never, 'usr_1', cloudAgentSessionId)
+    ).resolves.toEqual({
+      accountBlocked: false,
+      target: { kiloSessionId, worktreeId: 'worktree_legacy' },
+    });
+    expect(captured.db.select).toHaveBeenCalledTimes(2);
   });
 });

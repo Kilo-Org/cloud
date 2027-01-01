@@ -6,10 +6,12 @@ import {
 import {
   cli_sessions_v2,
   cloud_agent_worktrees,
+  kilocode_users,
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
 import { and, asc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { isBlockedAccount } from './account-access';
 import {
   activeOrganizationAccessSql,
   activeOrganizationJoinCondition,
@@ -621,26 +623,11 @@ export async function resolveWorktreeAccess(
   return row ?? null;
 }
 
-export async function queryPersonalRuntimeControlTarget(
+async function queryLegacyPersonalRuntimeControlTarget(
   db: SessionAccessDb,
   kiloUserId: string,
   cloudAgentSessionId: string
 ): Promise<{ kiloSessionId: string; worktreeId: string | null } | null> {
-  if (!cloudAgentSessionIdSchema.safeParse(cloudAgentSessionId).success) return null;
-  const workspace = await readManifestWorkspaceForCloudAgentSession(db, {
-    kiloUserId,
-    cloudAgentSessionId,
-    expectedOrganizationId: null,
-  });
-  if (workspace !== null) {
-    const member = manifestMembers(workspace.session_manifest).find(
-      entry => entry.cloudAgentSessionId === cloudAgentSessionId
-    );
-    if (member !== undefined) {
-      return { kiloSessionId: member.sessionId, worktreeId: workspace.worktree_id };
-    }
-  }
-
   const [target] = await db
     .select({
       kiloSessionId: cli_sessions_v2.session_id,
@@ -673,6 +660,97 @@ export async function queryPersonalRuntimeControlTarget(
     )
     .limit(1);
   return target ?? null;
+}
+
+function manifestTargetForCloudAgentSession(
+  workspace: Pick<ManifestWorkspaceRow, 'worktree_id' | 'session_manifest'>,
+  cloudAgentSessionId: string
+): { kiloSessionId: string; worktreeId: string | null } | null {
+  const member = manifestMembers(workspace.session_manifest).find(
+    entry => entry.cloudAgentSessionId === cloudAgentSessionId
+  );
+  return member === undefined
+    ? null
+    : { kiloSessionId: member.sessionId, worktreeId: workspace.worktree_id };
+}
+
+export async function queryPersonalRuntimeControlTarget(
+  db: SessionAccessDb,
+  kiloUserId: string,
+  cloudAgentSessionId: string
+): Promise<{ kiloSessionId: string; worktreeId: string | null } | null> {
+  if (!cloudAgentSessionIdSchema.safeParse(cloudAgentSessionId).success) return null;
+  const workspace = await readManifestWorkspaceForCloudAgentSession(db, {
+    kiloUserId,
+    cloudAgentSessionId,
+    expectedOrganizationId: null,
+  });
+  if (workspace !== null) {
+    const target = manifestTargetForCloudAgentSession(workspace, cloudAgentSessionId);
+    if (target !== null) return target;
+  }
+  return queryLegacyPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId);
+}
+
+export type PersonalRuntimeControlAdmission = {
+  /** True when the account is missing or blocked. */
+  accountBlocked: boolean;
+  target: { kiloSessionId: string; worktreeId: string | null } | null;
+};
+
+/**
+ * Checks account availability and resolves the session target in one round trip. The account row
+ * and the manifest workspace lookup share a single statement; the legacy row is consulted only
+ * when the account is active and has no matching manifest entry.
+ */
+export async function queryPersonalRuntimeControlAdmission(
+  db: SessionAccessDb,
+  kiloUserId: string,
+  cloudAgentSessionId: string
+): Promise<PersonalRuntimeControlAdmission> {
+  const validSessionId = cloudAgentSessionIdSchema.safeParse(cloudAgentSessionId).success;
+  const [row] = await db
+    .select({
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      worktree_id: cloud_agent_worktrees.worktree_id,
+      session_manifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(kilocode_users)
+    .leftJoin(
+      cloud_agent_worktrees,
+      and(
+        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+        isNull(cloud_agent_worktrees.organization_id),
+        isNull(cloud_agent_worktrees.deletion_started_at),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        validSessionId
+          ? manifestContains(
+              cloud_agent_worktrees.session_manifest,
+              'cloudAgentSessionId',
+              cloudAgentSessionId
+            )
+          : sql`false`
+      )
+    )
+    .where(eq(kilocode_users.id, kiloUserId))
+    .limit(1);
+
+  if (row === undefined || isBlockedAccount(row)) {
+    return { accountBlocked: true, target: null };
+  }
+  if (!validSessionId) return { accountBlocked: false, target: null };
+  if (row.worktree_id !== null) {
+    const target = manifestTargetForCloudAgentSession(
+      { worktree_id: row.worktree_id, session_manifest: row.session_manifest },
+      cloudAgentSessionId
+    );
+    if (target !== null) return { accountBlocked: false, target };
+  }
+  return {
+    accountBlocked: false,
+    target: await queryLegacyPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId),
+  };
 }
 
 export async function queryOrgPendingInteractionsTarget(

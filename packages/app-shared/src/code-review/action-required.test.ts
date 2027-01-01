@@ -199,6 +199,35 @@ describe('action-required failure contract', () => {
     ).toBe('byok_invalid_key');
   });
 
+  it('does not classify bare provider_not_allowed substrings as selected_model_unavailable', () => {
+    const repoName = 'group/provider_not_allowed';
+    const prATFailure = `Failed to create Project Access Token for GitLab code review on ${repoName}. Error: GitLab create Project Access Token failed: 500`;
+    const credentialRejection = `GitLab rejected the connected credential while preparing this review of ${repoName}. Reconnect the GitLab integration, then retry.`;
+    const cloneFailure = `Repository clone failed for https://gitlab.com/${repoName}.git`;
+
+    for (const message of [prATFailure, credentialRejection, cloneFailure]) {
+      expect(isSelectedModelActionRequiredMessage(message)).toBe(false);
+      expect(classifyCodeReviewActionRequiredFailure(message)).toBeNull();
+    }
+
+    expect(isSelectedModelActionRequiredMessage('"repo":"group/provider_not_allowed"')).toBe(false);
+    expect(
+      isSelectedModelActionRequiredMessage('{"error_type":"provider_not_allowed_extra"}')
+    ).toBe(false);
+  });
+
+  it('matches provider_not_allowed JSON error_type fields in raw and escaped envelopes', () => {
+    const raw = '{"error_type":"provider_not_allowed"}';
+    const spaced = '{ "error_type" : "provider_not_allowed" }';
+    const escaped = String.raw`{\"error_type\":\"provider_not_allowed\"}`;
+    const withMessage = `Not Found: {"error_type":"provider_not_allowed","message":"No eligible provider can serve the selected model."}`;
+
+    for (const message of [raw, spaced, escaped, withMessage]) {
+      expect(isSelectedModelActionRequiredMessage(message)).toBe(true);
+      expect(classifyCodeReviewActionRequiredFailure(message)).toBe('selected_model_unavailable');
+    }
+  });
+
   it('shares predicates for producer and consumer matching', () => {
     expect(isSelectedModelUnavailableMessage(SELECTED_MODEL_UNAVAILABLE_MESSAGE)).toBe(true);
     expect(

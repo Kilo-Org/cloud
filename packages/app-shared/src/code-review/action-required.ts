@@ -108,6 +108,13 @@ function normalizedIncludes(message: string, fragment: string): boolean {
   return message.toLowerCase().includes(fragment.toLowerCase());
 }
 
+// Gateway errors carry provider_not_allowed as a structured JSON error_type
+// field. Matching the field instead of a bare substring keeps repository paths
+// like group/provider_not_allowed from being classified as model policy errors.
+// The backreference keeps escaped JSON envelopes and raw JSON consistent.
+const PROVIDER_NOT_ALLOWED_ERROR_TYPE_PATTERN =
+  /(\\*)"error_type\1"\s*:\s*\1"provider_not_allowed\1"/;
+
 function stripKnownErrorPrefixes(errorMessage: string): string {
   let message = errorMessage.trim();
   let next = message.replace(/^dispatch failed:\s*/i, '').trim();
@@ -132,7 +139,7 @@ export function isSelectedModelActionRequiredMessage(message?: string | null): b
     normalized.includes(SELECTED_MODEL_UNAVAILABLE_MESSAGE.toLowerCase()) ||
     normalized.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_MESSAGE.toLowerCase()) ||
     normalized.includes(REQUESTED_MODEL_NOT_ALLOWED_FOR_TEAM_LEGACY_FRAGMENT) ||
-    normalized.includes('provider_not_allowed') ||
+    PROVIDER_NOT_ALLOWED_ERROR_TYPE_PATTERN.test(normalized) ||
     normalized.includes(NO_ELIGIBLE_PROVIDER_CAN_SERVE_SELECTED_MODEL_MESSAGE.toLowerCase()) ||
     normalized.includes('no allowed providers are specified.') ||
     normalized.includes('no allowed providers are available for the selected model.') ||

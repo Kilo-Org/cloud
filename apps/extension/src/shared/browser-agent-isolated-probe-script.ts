@@ -55,6 +55,7 @@ export const ISOLATED_AGENT_PROBE_LIMITS: IsolatedAgentProbeLimits = {
   shadowHostableHtmlElementNames: SHADOW_HOSTABLE_HTML_ELEMENT_NAMES,
 };
 
+// eslint-disable-next-line max-params -- kind, selector, target, and limits are the separate positional inputs scripting.executeScript ships
 export const runIsolatedAgentProbe = (
   kind: string,
   selector: string,

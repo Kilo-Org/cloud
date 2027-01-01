@@ -27,10 +27,50 @@ import {
   continuedSiblingIntentFingerprint,
   createContinuedWorkspaceSibling,
   createSessionWorktreeHandlers,
+  loadWorkspaceSource,
   runSiblingCreate,
   type SiblingCreateRun,
   type WorktreeSource,
 } from './session-worktree.js';
+
+describe('loadWorkspaceSource organization membership', () => {
+  const LETTERED_ORGANIZATION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  function sourceContext(): TRPCContext {
+    return {
+      userId: USER_ID,
+      request: { headers: new Headers() } as Request,
+      env: {},
+    } as unknown as TRPCContext;
+  }
+
+  it('reuses a case-insensitively matching verified organization id', async () => {
+    const db = makeDb([[]]);
+
+    await expect(
+      loadWorkspaceSource(db, sourceContext(), WORKTREE_ID, LETTERED_ORGANIZATION_ID, {
+        verifiedOrganizationId: LETTERED_ORGANIZATION_ID.toUpperCase(),
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(assertOrganizationMembershipMock).not.toHaveBeenCalled();
+  });
+
+  it('still checks membership when the verified organization id differs', async () => {
+    const db = makeDb([[]]);
+
+    await expect(
+      loadWorkspaceSource(db, sourceContext(), WORKTREE_ID, LETTERED_ORGANIZATION_ID, {
+        verifiedOrganizationId: OTHER_ORGANIZATION_ID,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledTimes(1);
+    expect(assertOrganizationMembershipMock).toHaveBeenCalledWith(
+      db,
+      USER_ID,
+      LETTERED_ORGANIZATION_ID
+    );
+  });
+});
 
 describe('worktree chat refusal contract', () => {
   it('pins the stable wire marker values', () => {

@@ -728,6 +728,7 @@ export type SessionCreationPolicyOptions = {
   continuationModeResolution?: boolean;
   hostedAdditionalRepositoryIds?: number[] | undefined;
   hostedEnvironmentSelection?: boolean | undefined;
+  verifiedOrganizationId?: string | undefined;
 };
 
 type SessionCreationContext = Pick<
@@ -905,7 +906,9 @@ export async function preflightSessionCreation(
   let db: WorkerDb | undefined;
   if (organizationId) {
     db = getPgDb(ctx.env);
-    await assertOrganizationMembership(db, ctx.userId, organizationId);
+    if (!sameOrganizationId(policyOptions?.verifiedOrganizationId, organizationId)) {
+      await assertOrganizationMembership(db, ctx.userId, organizationId);
+    }
     const automationOrigin = automationAdmissionOrigin({
       ...(ctx.internalServiceWorkload === undefined
         ? {}

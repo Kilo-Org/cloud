@@ -7111,7 +7111,18 @@ export const createBrowserRuntime = ({
       let guardSettlement: GuardSettlement = { kept: [], stopped: 0 };
       let interceptSettlement: InterceptSettlement = { stopped: [] };
       let holdReports: readonly DownloadReport[] = [];
-      let unguarded: readonly DownloadReport[] = [];
+      let holdSettleState: DownloadSettle | null = null;
+      /**
+       * The file the browser announced during this call, if it announced one: the item the settle waits for.
+       * Written by the sign watch below and read through {@link signedDownload}: the outer flow sees no
+       * assignment of its own, and would otherwise narrow the value to `null`.
+       */
+      let signedFile: { readonly filename: string; readonly url: string | undefined } | null = null;
+      const signedDownload = (): {
+        readonly filename: string;
+        readonly url: string | undefined;
+      } | null => signedFile;
+      let stopTabsOpenedWatch: (() => void) | null = null;
       let outcome: BrowserToolRunOutcome | null = null;
 
       const settleGuardedCall = async (session: BrowserToolSession): Promise<void> => {
@@ -7138,9 +7149,6 @@ export const createBrowserRuntime = ({
             guardSettlement = await downloadGuard.settle();
           }
         });
-        await attempt(() => {
-          stopUnguardedWatch?.();
-        });
         await attempt(async () => {
           if (responseInterceptor !== null) {
             try {
@@ -7157,6 +7165,10 @@ export const createBrowserRuntime = ({
               activeResponseInterceptor.current?.endCall();
             }
           }
+        });
+        // A file no response could stop is announced while the settle is still listening for one.
+        await attempt(() => {
+          stopUnguardedWatch?.();
         });
 
         if (failed) {
@@ -7180,6 +7192,8 @@ export const createBrowserRuntime = ({
             timeoutMs: currentTimings().itemWaitMs,
           })
           .catch(() => null);
+
+        holdSettleState = settledHold;
 
         return settledHold === null ? [] : downloadHold.drain(sessionKey);
       };
@@ -7254,6 +7268,35 @@ export const createBrowserRuntime = ({
             toolName: 'browser_webmcp_call',
             wireArgumentHash: wireStepHash,
           };
+          // The tabs this call owns: its own plus any the page opens while the tool runs.
+          const callTabs = new Set<number>([tabId]);
+          const noteOwnedTab = (openedTabId: number, openerTabId: number | undefined): void => {
+            if (openerTabId !== undefined && callTabs.has(openerTabId)) {
+              callTabs.add(openedTabId);
+            }
+          };
+          const noteBrowserOpenedTab = (opened: {
+            readonly id?: number;
+            readonly openerTabId?: number;
+          }): void => {
+            if (opened.id === undefined || opened.openerTabId === undefined) {
+              return;
+            }
+
+            const owned = callTabs.has(opened.openerTabId);
+
+            noteOwnedTab(opened.id, opened.openerTabId);
+
+            if (owned && downloadHold !== undefined && holdGuards && sessionKey !== '') {
+              registerOpenedDownloadTab({
+                fallbackStep: downloadStep,
+                openerTabId: opened.openerTabId,
+                session: sessionKey,
+                tabId: opened.id,
+              });
+            }
+          };
+          const guardTabIds = (): readonly number[] => [...callTabs];
 
           if (downloadHold !== undefined) {
             tabDownloadSteps.set(tabId, downloadStep);
@@ -7306,7 +7349,7 @@ export const createBrowserRuntime = ({
             downloadGuard = armGuard(downloadsPermission, {
               step: downloadStep,
               tab: guardTab,
-              tabIds: () => [tabId],
+              tabIds: guardTabIds,
               witness: {
                 attachmentResponse: hasAttachmentResponse,
                 pendingNavigation: () =>
@@ -7355,12 +7398,26 @@ export const createBrowserRuntime = ({
           if (holdGuards && downloadHold !== undefined) {
             stopSignWatch = commandSession.watchDownloads(download => {
               holdSignalled = true;
+              signedFile ??= {
+                filename:
+                  download.suggestedFilename ??
+                  requestedFileName(download.url ?? '') ??
+                  'the downloaded file',
+                url: download.url,
+              };
               announceToHold(download, tabId);
             });
 
             if (downloadsPermission !== undefined) {
               ensureTabDownloadWatch(sessionKey, tabId);
             }
+          }
+
+          if (downloadGuard !== null || holdGuards) {
+            tabsApi.onCreated?.addListener?.(noteBrowserOpenedTab);
+            stopTabsOpenedWatch = () => {
+              tabsApi.onCreated?.removeListener?.(noteBrowserOpenedTab);
+            };
           }
 
           if (downloadGuard !== null) {
@@ -7419,14 +7476,7 @@ export const createBrowserRuntime = ({
             await settleGuardedCall(guardedSession);
           }
         } finally {
-          if (caller.kind === 'agent' && guardedSession !== null) {
-            unguarded = [...(unguardedDownloads.get(caller.sessionHandle) ?? [])];
-
-            if (unguarded.length > 0) {
-              unguardedDownloads.delete(caller.sessionHandle);
-            }
-          }
-
+          stopTabsOpenedWatch?.();
           stopSignWatch?.();
           activeResponseInterceptor.current?.endCall();
 
@@ -7465,6 +7515,10 @@ export const createBrowserRuntime = ({
           };
         }
 
+        const possiblySaved =
+          holdSettleState === 'waiting_for_item' && holdReports.length === 0
+            ? (signedDownload()?.filename ?? 'the downloaded file')
+            : undefined;
         const stoppedNames = [
           ...new Set([
             ...(guardSettlement.stoppedItems?.map(item => item.filename) ?? []),
@@ -7474,7 +7528,10 @@ export const createBrowserRuntime = ({
         ].filter(name => name !== '');
 
         if (stoppedNames.length > 0) {
-          const kept = guardSettlement.kept.length > 0 || holdReports.some(file => file.kept);
+          const kept =
+            possiblySaved !== undefined ||
+            guardSettlement.kept.length > 0 ||
+            holdReports.some(file => file.kept);
 
           return {
             kind: 'result',
@@ -7487,7 +7544,21 @@ export const createBrowserRuntime = ({
           };
         }
 
+        if (possiblySaved !== undefined) {
+          return {
+            kind: 'result',
+            result: {
+              error: `${possiblySaved} may have been saved: downloading a file needs your approval.`,
+              ok: false,
+            },
+          };
+        }
+
+        const unguarded = unguardedDownloads.get(caller.sessionHandle) ?? [];
+
         if (unguarded.length > 0) {
+          unguardedDownloads.delete(caller.sessionHandle);
+
           return {
             kind: 'result',
             result: { error: DOWNLOAD_PERMISSION_MISSING_ERROR, ok: false },

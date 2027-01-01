@@ -23,6 +23,7 @@ import type {
 import type { BrowserDownloadsApi, BrowserDownloadItem } from '@/src/shared/browser-runtime';
 import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
+  DOWNLOAD_PERMISSION_MISSING_ERROR,
   DOWNLOAD_PERMISSION_REQUIRED_ERROR,
 } from '@/src/shared/browser-agent-checks';
 import { TAB_TAKEN_ERROR } from '@/src/shared/browser-caller';
@@ -125,13 +126,70 @@ interface FakeDebuggerState {
   detachCalls: number;
 }
 
+const createCommandTrigger = (
+  method: string,
+  action: () => void
+): ((command: string, params?: Record<string, unknown>) => void) => {
+  let triggered = false;
+
+  return command => {
+    if (command === method && !triggered) {
+      triggered = true;
+      action();
+    }
+  };
+};
+
+const createArmedOnce = (
+  action: () => void
+): { readonly arm: () => void; readonly run: () => void } => {
+  let armed = false;
+  let fired = false;
+
+  return {
+    arm: () => {
+      armed = true;
+    },
+    run: () => {
+      if (armed && !fired) {
+        fired = true;
+        action();
+      }
+    },
+  };
+};
+
+const requireTabGet = (
+  tabsApi: BrowserTabsApi
+): ((tabId: number) => BrowserTabInfo | Promise<BrowserTabInfo>) => {
+  if (tabsApi.get === undefined) {
+    throw new Error('The fake tabs API has no get.');
+  }
+
+  return tabsApi.get;
+};
+
 const createFakeDebuggerApi = (
-  options: { readonly opensDialogOn?: string | undefined } = {}
-): { api: ChromeDebuggerApi; state: FakeDebuggerState } => {
+  options: {
+    readonly onCommand?:
+      | ((method: string, params?: Record<string, unknown>) => Promise<void> | void)
+      | undefined;
+    readonly opensDialogOn?: string | undefined;
+  } = {}
+): {
+  api: ChromeDebuggerApi;
+  state: FakeDebuggerState;
+  emitEvent: (method: string, params?: Record<string, unknown>) => void;
+} => {
   const state: FakeDebuggerState = { attachCalls: 0, commands: [], detachCalls: 0 };
   const detachListeners: ChromeDebuggerDetachListener[] = [];
   const eventListeners: ChromeDebuggerEventListener[] = [];
   let dialogEmitted = false;
+  const emitEvent = (method: string, params?: Record<string, unknown>): void => {
+    for (const listener of eventListeners) {
+      listener({}, method, params);
+    }
+  };
   const api: ChromeDebuggerApi = {
     attach: async () => {
       state.attachCalls += 1;
@@ -170,6 +228,8 @@ const createFakeDebuggerApi = (
         ...(commandParams === undefined ? {} : { params: commandParams }),
       });
 
+      await options.onCommand?.(method, commandParams);
+
       // A page's own script opens the dialog while the call runs, as a click's handler would.
       if (options.opensDialogOn === method && !dialogEmitted) {
         dialogEmitted = true;
@@ -205,7 +265,7 @@ const createFakeDebuggerApi = (
     },
   };
 
-  return { api, state };
+  return { api, emitEvent, state };
 };
 
 interface FakeTabsState {
@@ -936,6 +996,282 @@ describe('background WebMCP execution branch', () => {
     expect(response).toMatchObject({
       ok: true,
       result: { ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
+  it('reports a file announced while the response interceptor settles', async () => {
+    const tabs = new Map([[82, { id: 82, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const { api: debuggerApi, emitEvent } = createFakeDebuggerApi();
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        setTimeout(() => {
+          emitEvent('Browser.downloadWillBegin', {
+            guid: 'download-1',
+            suggestedFilename: 'announced.bin',
+            url: 'blob:https://example.com/announced',
+          });
+        }, 20);
+
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 82 });
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi,
+        request: executeRequest({ caller: agent, tabId: 82 }),
+        scriptingApi,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      result: { error: DOWNLOAD_PERMISSION_MISSING_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
+  it('reports a download that the hold leaves waiting for its item', async () => {
+    const tabs = new Map([[83, { id: 83, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: () => undefined,
+      drain: () => [],
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'waiting_for_item' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [{ result: { ok: true, value: 'done' } }],
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadHold: hold,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 83 });
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      downloadHold: hold,
+      downloadsApi: () => downloadsApi,
+      request: executeRequest({ caller: agent, tabId: 83 }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(response).toStrictEqual({
+      ok: true,
+      result: {
+        error: 'the downloaded file may have been saved: downloading a file needs your approval.',
+        ok: false,
+      },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
+  it('cancels a download an agent WebMCP call starts in a tab the page opened', async () => {
+    const tabs = new Map([
+      [84, { id: 84, title: 'Example', url: 'https://example.com/' }],
+      [85, { id: 85, title: 'Opened', url: 'https://example.com/opened' }],
+    ]);
+    const { api: baseTabs } = createFakeTabsApi(tabs);
+    const createdListeners: ((tab: {
+      readonly id?: number;
+      readonly openerTabId?: number;
+    }) => void)[] = [];
+    const tabsApi: BrowserTabsApi = {
+      ...baseTabs,
+      onCreated: {
+        addListener: listener => {
+          createdListeners.push(listener);
+        },
+        removeListener: listener => {
+          createdListeners.splice(
+            0,
+            createdListeners.length,
+            ...createdListeners.filter(entry => entry !== listener)
+          );
+        },
+      },
+    };
+    const listeners: ((item: BrowserDownloadItem) => void)[] = [];
+    const cancelled: number[] = [];
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async id => {
+        cancelled.push(id);
+      },
+      onCreated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: listener => {
+          listeners.splice(0, listeners.length, ...listeners.filter(entry => entry !== listener));
+        },
+      },
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        for (const listener of createdListeners) {
+          listener({ id: 85, openerTabId: 84 });
+        }
+
+        for (const listener of listeners) {
+          listener({
+            filename: 'opened.pdf',
+            id: 10,
+            state: 'in-progress',
+            tabId: 85,
+            url: 'https://example.com/opened.pdf',
+          });
+        }
+
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 84 });
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      downloadsApi: () => downloadsApi,
+      request: executeRequest({ caller: agent, tabId: 84 }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(cancelled).toContain(10);
+    expect(response).toMatchObject({
+      ok: true,
+      result: { ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
+  it('keeps a download report when the call returns early', async () => {
+    const tabs = new Map([
+      [86, { groupId: 7, id: 86, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: baseTabs } = createFakeTabsApi(tabs);
+    const pending: { revocation: Promise<void> | undefined } = { revocation: undefined };
+    const runtimeRef: { current?: ReturnType<typeof getBrowserRuntime> } = {};
+    const { api: debuggerApi, emitEvent } = createFakeDebuggerApi({
+      onCommand: createCommandTrigger('Fetch.enable', () => {
+        pending.revocation = runtimeRef.current?.noteTabGroupUpdated(86, -1);
+      }),
+    });
+    const announceDownload = createArmedOnce(() => {
+      emitEvent('Browser.downloadWillBegin', {
+        guid: 'stale-1',
+        suggestedFilename: 'stale.bin',
+        url: 'blob:https://example.com/stale',
+      });
+    });
+    const readTab = requireTabGet(baseTabs);
+    const tabsApi: BrowserTabsApi & { readonly group: () => Promise<number> } = {
+      ...baseTabs,
+      get: async tabId => {
+        const tab = await readTab(tabId);
+
+        announceDownload.run();
+
+        return tab;
+      },
+      group: async () => 7,
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: { addListener: () => undefined, removeListener: () => undefined },
+      update: async () => undefined,
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [{ result: { ok: true, value: 'done' } }],
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi,
+      scriptingApi,
+      tabGroupsApi,
+      tabsApi,
+    });
+    runtimeRef.current = runtime;
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 86 });
+    await runtime.restoreSessions();
+    announceDownload.arm();
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi,
+        request: executeRequest({ caller: agent, tabId: 86 }),
+        scriptingApi,
+        tabGroupsApi,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    await pending.revocation;
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 86 });
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi,
+        request: executeRequest({ caller: agent, tabId: 86 }),
+        scriptingApi,
+        tabGroupsApi,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      result: { error: DOWNLOAD_PERMISSION_MISSING_ERROR, ok: false },
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
   });

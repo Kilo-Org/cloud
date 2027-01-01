@@ -454,9 +454,12 @@ describe('direct worktree deletion batches', () => {
         getSessionCalls.push(id);
         return f.client.getSession(dir, id);
       },
-      children: async (_dir, id) => {
+      children: async (_dir, id, listing) => {
         childrenCalls.push(id);
-        return [];
+        if (!listing) throw new Error('children queried without its listing snapshot');
+        return listing
+          .filter(session => session.parentID === id)
+          .map(session => ({ id: session.id, directory: session.directory }));
       },
       deleteSession: async (dir, id) => {
         deleted.push(id);

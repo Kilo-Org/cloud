@@ -125,6 +125,7 @@ function manager(
     runSetup,
     recoverWorktree,
     sleep: async () => undefined,
+    allowFileProtocolForTest: true,
     ...overrides,
   });
   return { prepared, frames, gitCalls, open, runtimeEnvs, runSetup, recoverWorktree };

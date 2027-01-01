@@ -166,6 +166,7 @@ function harness(
         () => false
       ),
     log: () => undefined,
+    allowFileProtocolForTest: true,
   });
   const cloneRepository: typeof repository.cloneRepository = options.remotes
     ? cloneInput => {

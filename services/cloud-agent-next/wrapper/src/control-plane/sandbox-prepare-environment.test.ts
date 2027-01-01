@@ -148,6 +148,7 @@ describe('sandboxPreparationEnvironments cloneEnv', () => {
       mkdir: dir => fs.mkdir(dir, { recursive: true }).then(() => undefined),
       hasGit: async () => false,
       log: () => undefined,
+      allowFileProtocolForTest: true,
     });
 
     await repository.cloneRepository({

@@ -2182,6 +2182,7 @@ describe('sandbox Linux preparation isolation', () => {
           homeRoots,
           sandboxWorkload: workload,
           spawnSetup: createSetupSpawn({ enabled: false }),
+          allowFileProtocolForTest: true,
           inheritedEnv: { PATH: process.env.PATH, WRAPPER_PRIVATE_ENV: 'private fixture' },
           timers: CONTROL_PLANE_TIMERS,
           emit: () => undefined,

@@ -924,6 +924,7 @@ describe('preparing real repositories in two roots', () => {
       homeRoots: { directory: path.join(base, 'home'), legacy: path.join(base, 'legacy') },
       allocationId: 'alloc-current',
       sleep: async () => undefined,
+      allowFileProtocolForTest: true,
     });
   }
 

@@ -309,6 +309,8 @@ export type PrepareDeps = {
   homeRoots?: HomeRoots;
   /** Bounds release cleanup; defaults to `RELEASE_CLEANUP_DEADLINE_MS`. */
   releaseCleanupDeadlineMs?: number;
+  /** Test-only opt-in for `file://` origins; production callers omit it. */
+  allowFileProtocolForTest?: boolean;
 };
 
 type PreparedRoute = {
@@ -632,6 +634,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
     mkdir,
     hasGit,
     log,
+    ...(deps.allowFileProtocolForTest ? { allowFileProtocolForTest: true } : {}),
     // Launch-owned gate, read from this wrapper's trusted startup env before any
     // per-session merge. Off (or not exactly `1`) keeps the legacy subtype.
     headCommitTimeoutSubtype: commitReadTimeoutSubtypeEnabled(inheritedEnv)

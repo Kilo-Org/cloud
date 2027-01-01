@@ -247,6 +247,12 @@ export type RepositoryPreparationDeps = {
    * the legacy `workspace_setup_unknown`.
    */
   headCommitTimeoutSubtype?: WorkspaceFailureSubtype;
+  /**
+   * Test-only opt-in for `file://` origins used by real-git fixtures. Production
+   * callers never set it, so only `https:`, `http:`, and (in tests) `file:` URLs
+   * can reach Git.
+   */
+  allowFileProtocolForTest?: boolean;
 };
 
 export type CloneInput = {
@@ -322,6 +328,39 @@ export type RepositoryPreparation = {
   ) => Promise<string>;
 };
 
+/**
+ * Validate the raw repository URL before credentials are stripped or any git
+ * process starts. The refusal deliberately omits the URL so credentials never
+ * reach a message or log line.
+ */
+function assertAllowedCloneUrl(url: string, allowFileProtocolForTest: boolean): void {
+  const reject = (): never => {
+    throw new WrapperBootstrapError({
+      code: 'WORKSPACE_SETUP_FAILED',
+      subtype: 'workspace_setup_unknown',
+      message: 'Repository URL is not supported',
+      retryable: false,
+    });
+  };
+  if (url.length === 0 || url !== url.trim()) reject();
+  for (let index = 0; index < url.length; index += 1) {
+    const code = url.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) reject();
+  }
+  if (url.startsWith('-')) reject();
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return reject();
+  }
+  const allowed =
+    parsed.protocol === 'https:' ||
+    parsed.protocol === 'http:' ||
+    (allowFileProtocolForTest && parsed.protocol === 'file:');
+  if (!allowed) reject();
+}
+
 const SETUP_COMMAND_LABEL: Record<ControlPlaneSetupCommandKind, string> = {
   build: 'Setup command',
   session_setup: 'Session setup command',
@@ -332,6 +371,7 @@ export function createRepositoryPreparation(
   deps: RepositoryPreparationDeps
 ): RepositoryPreparation {
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
+  const allowFileProtocolForTest = deps.allowFileProtocolForTest === true;
   const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
   const setupOutputFlushIntervalMs =
     deps.setupOutputFlushIntervalMs ?? SETUP_OUTPUT_FLUSH_INTERVAL_MS;
@@ -374,11 +414,15 @@ export function createRepositoryPreparation(
 
   async function cloneRepository(input: CloneInput): Promise<{ singleBranch: boolean }> {
     const { directory, env, redact, signal, onProgress } = input;
-    const gitEnv = withGitLfsDisabledEnv(env);
     const spec = input;
     onProgress();
     await mkdir(directory);
     if (!spec.git || (await hasGit(directory))) return { singleBranch: false };
+    assertAllowedCloneUrl(spec.git.url, allowFileProtocolForTest);
+    const gitEnv: Record<string, string> = {
+      ...withGitLfsDisabledEnv(env),
+      GIT_ALLOW_PROTOCOL: allowFileProtocolForTest ? 'https:http:file' : 'https:http',
+    };
     const gitRoute: GitRouteClass = spec.git.token ? 'managed' : 'direct';
     const cloneUrl = credentialFreeGitUrl(spec.git.url);
     const gitConfigArgs = managedGitHubPreparationGitArgs(spec, 'clone');
@@ -431,6 +475,7 @@ export function createRepositoryPreparation(
               ]),
           ...(noCheckout ? ['--no-checkout'] : []),
           ...(reviewBase ? [`--branch=${reviewBase}`] : []),
+          '--',
           cloneUrl,
           directory,
         ],

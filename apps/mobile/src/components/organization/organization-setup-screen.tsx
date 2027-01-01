@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- the setup checklist keeps its four states, progress bar and three step actions in one screen contract. */
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useNavigation, useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
@@ -32,7 +32,15 @@ import {
 } from '@/lib/hooks/use-organization-queries';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
-import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
+import { ORGANIZATION_HUB_PATH, ORGANIZATION_HUB_ROUTE_NAME } from '@/lib/organization-navigation';
+
+import { staleOrganizationScopeExit } from './organization-scope-model';
+
+/** The navigation object a screen of a Stack sees. */
+type StackNavigation = {
+  getState: () => { index: number; routes: { name: string }[] };
+};
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 type OrganizationOnboardingChecklist = RouterOutputs['organizations']['getOnboardingChecklist'];
@@ -352,6 +360,8 @@ export function OrganizationSetupScreen() {
 
 function OrganizationSetupChecklist({ organizationId }: Readonly<{ organizationId: string }>) {
   const router = useRouter();
+  const stackSafeRouter = useStackSafeReplace();
+  const navigation = useNavigation<StackNavigation>();
   const { t } = useTranslation();
   const checklist = useOrgOnboardingChecklist(organizationId);
   const codeReviewerToggle = useToggleReviewer(organizationId, 'github');
@@ -403,7 +413,17 @@ function OrganizationSetupChecklist({ organizationId }: Readonly<{ organizationI
   };
 
   const backToHub = () => {
-    router.push(ORGANIZATION_HUB_PATH);
+    const state = navigation.getState();
+    const exit = staleOrganizationScopeExit({
+      routes: state.routes,
+      currentIndex: state.index,
+      hubRouteName: ORGANIZATION_HUB_ROUTE_NAME,
+    });
+    if (exit === 'hub') {
+      router.dismissTo(ORGANIZATION_HUB_PATH);
+      return;
+    }
+    stackSafeRouter.replace(ORGANIZATION_HUB_PATH);
   };
 
   return (

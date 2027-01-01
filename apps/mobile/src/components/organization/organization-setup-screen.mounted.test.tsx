@@ -55,20 +55,46 @@ const setup = vi.hoisted(() => {
   };
   const checklistHookCalls: unknown[][] = [];
   const toggleHookCalls: unknown[][] = [];
+  const stack: { routes: { name: string }[]; index: number } = {
+    routes: [{ name: 'index' }],
+    index: 0,
+  };
   return {
     boundary,
     checklist,
     checklistHookCalls,
     toggle,
     toggleHookCalls,
+    stack,
     routerPush: vi.fn(),
+    routerDismissTo: vi.fn(),
+    routerReplace: vi.fn(),
     openHandoff: vi.fn(),
     foregroundRefresh: vi.fn(),
   };
 });
 
 vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: setup.routerPush }),
+  useRouter: () => ({
+    dismissTo: (href: unknown) => {
+      setup.routerDismissTo(href);
+      const hub = setup.stack.routes.findLastIndex(route => route.name === 'index');
+      if (hub === -1) {
+        setup.stack.routes.splice(0, setup.stack.routes.length, { name: String(href) });
+      } else {
+        setup.stack.routes.splice(hub + 1);
+      }
+      setup.stack.index = setup.stack.routes.length - 1;
+    },
+    push: setup.routerPush,
+  }),
+  useNavigation: () => ({
+    getState: () => ({ index: setup.stack.index, routes: setup.stack.routes }),
+  }),
+}));
+
+vi.mock('@/lib/navigation/stack-safe-replace', () => ({
+  useStackSafeReplace: () => ({ replace: setup.routerReplace }),
 }));
 
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
@@ -209,7 +235,11 @@ beforeEach(() => {
   setup.toggle.mutateAsync.mockReset();
   setup.toggle.mutateAsync.mockResolvedValue({ success: true });
   setup.toggleHookCalls.length = 0;
+  setup.stack.routes.splice(0, setup.stack.routes.length, { name: 'index' }, { name: 'setup' });
+  setup.stack.index = 1;
   setup.routerPush.mockReset();
+  setup.routerDismissTo.mockReset();
+  setup.routerReplace.mockReset();
   setup.openHandoff.mockReset();
   setup.openHandoff.mockResolvedValue(undefined);
   setup.foregroundRefresh.mockReset();
@@ -428,7 +458,31 @@ describe('OrganizationSetupScreen actions', () => {
     await act(() => {
       handlerOf(buttons[0] as ReactTestInstance, 'onPress')?.();
     });
-    expect(setup.routerPush).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/organization');
+    expect(setup.routerDismissTo).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/organization');
+    expect(setup.routerPush).not.toHaveBeenCalled();
+    expect(setup.routerReplace).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('replaces with the hub when no hub route is beneath setup', async () => {
+    setup.checklist.data = makeChecklist({
+      sourceControl: true,
+      codeReviewer: true,
+      inviteTeam: true,
+      connectedPlatform: 'github',
+    });
+    setup.stack.routes.splice(0, setup.stack.routes.length, { name: 'other' }, { name: 'setup' });
+    setup.stack.index = 1;
+
+    const { renderer, unmount } = await mount();
+
+    const [button] = renderer.root.findAllByType('Button');
+    await act(() => {
+      handlerOf(button as ReactTestInstance, 'onPress')?.();
+    });
+    expect(setup.routerReplace).toHaveBeenCalledWith('/(app)/(tabs)/(3_profile)/organization');
+    expect(setup.routerDismissTo).not.toHaveBeenCalled();
+    expect(setup.routerPush).not.toHaveBeenCalled();
     unmount();
   });
 });

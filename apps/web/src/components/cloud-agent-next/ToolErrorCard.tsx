@@ -2,8 +2,8 @@
 
 import { useMemo } from 'react';
 import { AlertCircle } from 'lucide-react';
+import { normalizeTerminalOutput } from '@kilocode/app-shared/control-plane';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { normalizeTerminalOutput } from './normalize-terminal-output';
 
 type ToolErrorCardProps = {
   toolName: string;

@@ -87,3 +87,14 @@ export {
   type TerminalLegacyErrorInput,
   type TerminalTrpcCode,
 } from './terminal-contract';
+
+/**
+ * Canonical terminal output normalization, ANSI stripping, and bounded result
+ * cache, re-exported through this existing package entrypoint so web and
+ * mobile share one runtime-neutral implementation.
+ */
+export {
+  clearNormalizeTerminalOutputCache,
+  normalizeTerminalOutput,
+  stripAnsi,
+} from './terminal-output';

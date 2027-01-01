@@ -1,5 +1,3 @@
-import { stripAnsi } from '@/lib/stripAnsi';
-
 const CACHE_TTL_MS = 60_000;
 const MAX_EXACT_CACHE_ENTRIES = 100;
 const MAX_EXACT_CACHE_CHARS = 512 * 1024;
@@ -23,6 +21,11 @@ const exactCache = new Map<string, ExactCacheEntry>();
 let exactCacheChars = 0;
 const prefixCache = new Map<string, PrefixCacheEntry>();
 let prefixCacheChars = 0;
+
+export function stripAnsi(raw: string): string {
+  // eslint-disable-next-line no-control-regex
+  return raw.replaceAll(/\u001B\[[0-?]*[ -/]*[@-~]/g, '');
+}
 
 export function clearNormalizeTerminalOutputCache(): void {
   exactCache.clear();

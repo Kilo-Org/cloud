@@ -7,8 +7,8 @@ import { useTranslation } from 'react-i18next';
 import { SelectableText } from '@/components/ui/selectable-text';
 import { codeFieldTextStyle } from '@/lib/rtl-text';
 
+import { normalizeTerminalOutput } from '@kilocode/app-shared/control-plane';
 import { MonoScrollBlock } from '../mono-scroll-block';
-import { normalizeTerminalOutput } from '../normalize-terminal-output';
 import { toolInputFields } from '../tool-input-fields';
 import { ToolCardRow } from './tool-card-row';
 import { TOOL_VALUE_SURFACE_CLASS } from './value-surface';

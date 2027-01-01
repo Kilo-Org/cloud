@@ -1,3 +1,4 @@
+import { normalizeTerminalOutput } from '@kilocode/app-shared/control-plane';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
 import {
   CLOUD_AGENT_PATH_ID_PREFIX_PATTERN,
@@ -8,7 +9,6 @@ import { Terminal } from 'lucide-react';
 import type { ToolPart, ToolState } from './types';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
-import { normalizeTerminalOutput } from './normalize-terminal-output';
 
 type BashToolCardProps = {
   toolPart: ToolPart;

@@ -1,9 +1,9 @@
 import { Fragment, memo, useMemo } from 'react';
 import { Terminal } from 'lucide-react';
 import * as z from 'zod';
+import { normalizeTerminalOutput } from '@kilocode/app-shared/control-plane';
 import { ToolCardShell } from './ToolCardShell';
 import { ToolCodeBlock } from './ToolOutput';
-import { normalizeTerminalOutput } from './normalize-terminal-output';
 import type { ToolPart } from './types';
 
 const actionTitles = new Map([

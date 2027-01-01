@@ -1,4 +1,7 @@
-import type { WebProductionSecretName } from '@kilocode/sts-contracts';
+import {
+  WEB_PRODUCTION_SECRET_NAMES as GENERATED_WEB_PRODUCTION_SECRET_NAMES,
+  type WebProductionSecretName,
+} from '@kilocode/sts-contracts';
 
 export { WEB_PRODUCTION_SECRET_NAMES } from '@kilocode/sts-contracts';
 
@@ -15,3 +18,21 @@ export const WEB_OPTIONAL_SECRET_NAMES = [
   'CONTRIBUTOR_CHAMPION_TEAM_EMAILS',
   'USER_DATA_EXPORT_DISPATCH_SECRET',
 ] as const satisfies readonly WebProductionSecretName[];
+
+type WebOptionalSecretName = (typeof WEB_OPTIONAL_SECRET_NAMES)[number];
+
+export type WebProductionSecretEnrollment = {
+  readonly [Name in WebProductionSecretName]: Name extends WebOptionalSecretName
+    ? 'optional'
+    : 'required';
+};
+
+const optionalSecretNames = new Set<string>(WEB_OPTIONAL_SECRET_NAMES);
+
+/** Kept for callers that read the per-secret enrollment requirement. */
+export const WEB_PRODUCTION_SECRET_ENROLLMENT = Object.fromEntries(
+  GENERATED_WEB_PRODUCTION_SECRET_NAMES.map(name => [
+    name,
+    optionalSecretNames.has(name) ? 'optional' : 'required',
+  ])
+) as WebProductionSecretEnrollment;

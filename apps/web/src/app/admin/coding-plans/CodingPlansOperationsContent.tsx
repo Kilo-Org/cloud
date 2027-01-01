@@ -175,8 +175,8 @@ export function CodingPlansOperationsContent() {
   const retiredRef = useRef(false);
   const reloadedRef = useRef(false);
   const [retired, setRetired] = useState(false);
-  const previousKiloUserIdRef = useRef<string | undefined>(undefined);
-  const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
+  const lastKiloUserIdRef = useRef<string | undefined>(undefined);
+  const lastViewerSessionRef = useRef<string | null>(null);
 
   const cancelAndRemoveQueries = useCallback(() => {
     const filters = getCodingPlanQueryFilters(codingPlans);
@@ -210,14 +210,22 @@ export function CodingPlansOperationsContent() {
   }, [retire]);
 
   useLayoutEffect(() => {
-    const previousKiloUserId = previousKiloUserIdRef.current;
-    const previousViewerSession = previousViewerSessionRef.current;
-    previousKiloUserIdRef.current = kiloUserId;
-    previousViewerSessionRef.current = viewerSession;
-    const userIdChanged = previousKiloUserId !== undefined && previousKiloUserId !== kiloUserId;
+    const previousKiloUserId = lastKiloUserIdRef.current;
+    const previousViewerSession = lastViewerSessionRef.current;
+    // Unavailable session/viewer reads publish no established identity; keep the last signed-in
+    // values so a transient gap neither retires the view nor hides a later real replacement.
+    if (kiloUserId !== undefined) lastKiloUserIdRef.current = kiloUserId;
+    if (viewerSession !== null && viewerSession !== undefined) {
+      lastViewerSessionRef.current = viewerSession;
+    }
+    const userIdChanged =
+      previousKiloUserId !== undefined &&
+      kiloUserId !== undefined &&
+      previousKiloUserId !== kiloUserId;
     const viewerSessionChanged =
       previousViewerSession !== null &&
-      previousViewerSession !== undefined &&
+      viewerSession !== null &&
+      viewerSession !== undefined &&
       previousViewerSession !== viewerSession;
     const lostAdminRole =
       status === 'authenticated' && identityPending === false && isAdmin === false;

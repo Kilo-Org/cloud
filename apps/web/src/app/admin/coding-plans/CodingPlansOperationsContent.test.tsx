@@ -625,6 +625,42 @@ describe('CodingPlansOperationsContent session retirement', () => {
     expect(mockReload).not.toHaveBeenCalled();
   });
 
+  it('survives transient session and viewer unavailability and still retires on a later replacement', async () => {
+    await renderComponent();
+    expect(dom.container.textContent).toContain('Coding plans operations');
+
+    mockViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      identityPending: true,
+      isAdmin: false,
+    };
+    mockUtsStatus = { viewerAttempt: null, viewerSession: null };
+    await rerenderComponent();
+
+    expect(dom.container.textContent).toContain('Coding plans operations');
+    expect(adminQueriesCached(queryClient)).toEqual([true, true, true, true, true]);
+
+    mockViewer = {
+      status: 'authenticated',
+      kiloUserId: 'admin-1',
+      identityPending: false,
+      isAdmin: true,
+    };
+    mockUtsStatus = { viewerAttempt: 'attempt-1', viewerSession: 'session-1' };
+    await rerenderComponent();
+
+    expect(dom.container.textContent).toContain('Coding plans operations');
+    expect(adminQueriesCached(queryClient)).toEqual([true, true, true, true, true]);
+
+    mockUtsStatus = { viewerAttempt: 'attempt-2', viewerSession: 'session-2' };
+    await rerenderComponent();
+
+    expect(adminQueriesCached(queryClient)).toEqual([false, false, false, false, false]);
+    expect(dom.container.textContent).not.toContain('Coding plans operations');
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
   it('ignores late mutation callbacks after retirement', async () => {
     await renderComponent();
 

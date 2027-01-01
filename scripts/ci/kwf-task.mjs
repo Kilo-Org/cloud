@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { isAbsolute, join, posix, resolve } from 'node:path';
+import { isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { LINT_GROUPS, PACKAGE_TYPECHECK_GROUPS } from '../affected-workspaces.mjs';
@@ -91,6 +91,23 @@ const DEFAULT_SEED_MANIFEST_PATH = '/run/kwf-seed/manifest.json';
 const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
 const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
 const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
+const DIST_MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
+const PREWARMED_DIST_CACHE = Object.freeze({
+  harnessSdk: Object.freeze({
+    packageName: '@kilocode/harness-sdk',
+    namespace: 'harness-sdk-dist',
+    keyScript: 'scripts/harness-sdk-build-key.mjs',
+    targetRelDir: 'packages/harness-sdk/dist',
+    requiredEntries: Object.freeze(['index.js', 'index.d.ts']),
+  }),
+  trpc: Object.freeze({
+    packageName: '@kilocode/trpc',
+    namespace: 'trpc-dist',
+    keyScript: 'scripts/trpc-declaration-key.mjs',
+    targetRelDir: 'packages/trpc/dist',
+    requiredEntries: Object.freeze(['index.d.ts', 'mobile.d.ts']),
+  }),
+});
 // The lockfile-wide fallback key shared with the trusted main pre-warmer.
 // Format: sha256 of "platform\0arch\0nodeVersion\0" followed by each path +
 // "\0" + file bytes + "\0", in the order below.
@@ -298,6 +315,235 @@ function ttscEntryReady(entryDir) {
   return true;
 }
 
+function prewarmedDistCacheWarning(message) {
+  process.stderr.write(`kwf-task: prewarmed dist cache: ${message}\n`);
+}
+
+function normalizeDistRelativePath(value, label) {
+  if (typeof value !== 'string' || value === '') throw new Error(`${label} path is empty`);
+  if (
+    value.includes('\\') ||
+    [...value].some(character => {
+      const code = character.charCodeAt(0);
+      return code < 0x20 || code === 0x7f;
+    })
+  ) {
+    throw new Error(`${label} path is invalid`);
+  }
+  let normalized = value;
+  while (normalized.startsWith('./')) normalized = normalized.slice(2);
+  if (
+    normalized === '' ||
+    normalized.startsWith('/') ||
+    /^[A-Za-z]:/.test(normalized) ||
+    normalized.split('/').some(part => part === '' || part === '.' || part === '..')
+  ) {
+    throw new Error(`${label} path is unsafe: ${value}`);
+  }
+  return normalized;
+}
+
+function realDirectoryInside(rootReal, path, label) {
+  const stats = safeLstat(path);
+  if (stats === null) return { exists: false, real: null };
+  if (stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw new Error(`${label} is not a real directory`);
+  }
+  const real = realpathSync(path);
+  const rel = relative(rootReal, real);
+  if (rel === '' || rel === '..' || rel.startsWith('../') || isAbsolute(rel)) {
+    throw new Error(`${label} escapes ${rootReal}`);
+  }
+  return { exists: true, real };
+}
+
+function requireRealFile(path, label) {
+  const stats = safeLstat(path);
+  if (stats === null) throw new Error(`${label} is missing`);
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error(`${label} is not a real file`);
+  }
+  return stats;
+}
+
+function parseDistManifest(content) {
+  if (content === '') throw new Error('manifest is empty');
+  const trimmed = content.endsWith('\n') ? content.slice(0, -1) : content;
+  const lines = trimmed.split('\n');
+  const entries = new Map();
+  for (const line of lines) {
+    const match = /^([0-9a-f]{64}) {2}(.+)$/.exec(line);
+    if (!match) throw new Error('manifest line is malformed');
+    const path = normalizeDistRelativePath(match[2], 'manifest');
+    if (entries.has(path)) throw new Error(`manifest lists ${path} twice`);
+    entries.set(path, match[1]);
+  }
+  if (entries.size === 0) throw new Error('manifest is empty');
+  return entries;
+}
+
+function computeDistCacheKey(workDir, keyScript) {
+  const normalizedScript = normalizeDistRelativePath(keyScript, 'key script');
+  const scriptPath = resolve(workDir, normalizedScript);
+  const stats = safeLstat(scriptPath);
+  if (stats === null || stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error('key script is not a real file');
+  }
+  const stdout = execFileSync(process.execPath, [scriptPath], {
+    cwd: workDir,
+    encoding: 'utf8',
+    maxBuffer: 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 120000,
+  });
+  const matches = [...stdout.matchAll(/^key=([0-9a-f]{64})$/gm)];
+  if (matches.length !== 1) throw new Error('key script did not print a single 64-hex key');
+  return matches[0][1];
+}
+
+function verifyStagedDist(stagingDir, manifest, requiredEntries) {
+  const seen = new Set();
+  const walk = (directory, prefix) => {
+    for (const entry of readdirSync(directory).sort()) {
+      const full = resolve(directory, entry);
+      const stats = lstatSync(full);
+      if (stats.isSymbolicLink()) throw new Error(`symlink in dist: ${entry}`);
+      const rel = prefix === '' ? entry : `${prefix}/${entry}`;
+      if (stats.isDirectory()) {
+        walk(full, rel);
+        continue;
+      }
+      if (!stats.isFile()) throw new Error(`unsupported dist entry ${rel}`);
+      const expected = manifest.get(rel);
+      if (expected === undefined) throw new Error(`unlisted dist file ${rel}`);
+      const digest = createHash('sha256').update(readFileSync(full)).digest('hex');
+      if (digest !== expected) throw new Error(`dist hash mismatch for ${rel}`);
+      seen.add(rel);
+    }
+  };
+  walk(stagingDir, '');
+  for (const path of manifest.keys()) {
+    if (!seen.has(path)) throw new Error(`missing dist file ${path}`);
+  }
+  for (const entry of requiredEntries) {
+    if (!seen.has(entry)) throw new Error(`missing required dist entry ${entry}`);
+  }
+}
+
+export function tryRestorePrewarmedDist({
+  cacheDir,
+  namespace,
+  keyScript,
+  workDir,
+  targetRelDir,
+  requiredEntries,
+}) {
+  if (typeof cacheDir !== 'string' || !isAbsolute(cacheDir)) {
+    return { hit: false, key: null, reason: 'cache-dir-unavailable' };
+  }
+  if (typeof namespace !== 'string' || !/^[a-z0-9-]+$/.test(namespace)) {
+    throw new Error('invalid dist cache namespace');
+  }
+  const cacheStats = safeLstat(cacheDir);
+  if (cacheStats === null) return { hit: false, key: null, reason: 'cache-dir-missing' };
+  if (cacheStats.isSymbolicLink() || !cacheStats.isDirectory()) {
+    throw new Error('cache directory is not a real directory');
+  }
+  const cacheRoot = realpathSync(cacheDir);
+  const namespaceDir = realDirectoryInside(cacheRoot, resolve(cacheRoot, namespace), 'namespace');
+  if (!namespaceDir.exists) {
+    return { hit: false, key: null, reason: 'namespace-missing' };
+  }
+  const workRoot = resolve(workDir);
+  let key;
+  try {
+    key = computeDistCacheKey(workRoot, keyScript);
+    const entryDir = realDirectoryInside(
+      namespaceDir.real,
+      resolve(namespaceDir.real, key),
+      'entry'
+    );
+    if (!entryDir.exists) return { hit: false, key, reason: 'entry-missing' };
+    const readyStats = safeLstat(resolve(entryDir.real, '.ready'));
+    if (readyStats === null) return { hit: false, key, reason: 'not-ready' };
+    if (readyStats.isSymbolicLink() || !readyStats.isFile()) {
+      throw new Error('cache entry ready marker is not a real file');
+    }
+    const manifestStats = requireRealFile(resolve(entryDir.real, 'manifest.sha256'), 'manifest');
+    if (manifestStats.size > DIST_MANIFEST_MAX_BYTES) throw new Error('manifest is too large');
+    const manifest = parseDistManifest(
+      readFileSync(resolve(entryDir.real, 'manifest.sha256'), 'utf8')
+    );
+    const distDir = realDirectoryInside(
+      entryDir.real,
+      resolve(entryDir.real, 'dist'),
+      'cached dist'
+    );
+    if (!distDir.exists) throw new Error('cached dist is missing');
+    const required = requiredEntries.map(entry =>
+      normalizeDistRelativePath(entry, 'required entry')
+    );
+    const normalizedTarget = normalizeDistRelativePath(targetRelDir, 'target dist');
+    const targetDir = resolve(workRoot, normalizedTarget);
+    const parts = normalizedTarget.split('/');
+    const parentDir = ensureSafeDirectory(workRoot, parts.slice(0, -1));
+    const baseName = parts.at(-1);
+    const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`;
+    const stagingDir = resolve(parentDir, `.${baseName}-restore-${suffix}`);
+    const backupDir = resolve(parentDir, `.${baseName}-backup-${suffix}`);
+    let backupMoved = false;
+    try {
+      mkdirSync(stagingDir);
+      copyTreeSafely(distDir.real, stagingDir);
+      verifyStagedDist(stagingDir, manifest, required);
+      const targetStats = safeLstat(targetDir);
+      if (targetStats !== null) {
+        if (targetStats.isSymbolicLink() || !targetStats.isDirectory()) {
+          throw new Error('target dist is not a real directory');
+        }
+        renameSync(targetDir, backupDir);
+        backupMoved = true;
+      }
+      try {
+        renameSync(stagingDir, targetDir);
+      } catch (error) {
+        if (backupMoved) {
+          try {
+            renameSync(backupDir, targetDir);
+            backupMoved = false;
+          } catch {
+            // Leave the backup in place if restoring the previous dist failed.
+            backupMoved = false;
+          }
+        }
+        throw error;
+      }
+      backupMoved = false;
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of the previous dist backup.
+      }
+      return { hit: true, key };
+    } finally {
+      try {
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of a failed restore staging directory.
+      }
+      if (backupMoved) {
+        try {
+          rmSync(backupDir, { recursive: true, force: true });
+        } catch {
+          // Best-effort cleanup of an abandoned previous dist backup.
+        }
+      }
+    }
+  } catch (error) {
+    if (error && typeof error === 'object' && key !== undefined) error.distCacheKey = key;
+    throw error;
+  }
+}
 function restoreTtscPlugins(workDir, cacheDir, keys) {
   let cachedPlugins = null;
   let matchedKey = null;
@@ -643,6 +889,19 @@ function validateInputFields(input, allowed) {
   }
 }
 
+function prewarmedDistBuildStep(kind, extra = {}) {
+  const descriptor = PREWARMED_DIST_CACHE[kind];
+  return step('pnpm', ['--filter', descriptor.packageName, 'run', 'build'], {
+    ...extra,
+    prewarmDistCache: {
+      namespace: descriptor.namespace,
+      keyScript: descriptor.keyScript,
+      targetRelDir: descriptor.targetRelDir,
+      requiredEntries: [...descriptor.requiredEntries],
+    },
+  });
+}
+
 function step(command, args, extra = {}) {
   if (typeof command !== 'string' || command === '') fail('step command must be non-empty');
   if (!Array.isArray(args) || args.some(arg => typeof arg !== 'string')) {
@@ -708,14 +967,8 @@ function buildCommands(kind, input, options = {}) {
       if (group === 'trpc') {
         return {
           steps: [
-            step('pnpm', [
-              '--filter',
-              '@kilocode/trpc',
-              '--filter',
-              '@kilocode/harness-sdk',
-              'run',
-              'build',
-            ]),
+            prewarmedDistBuildStep('trpc'),
+            prewarmedDistBuildStep('harnessSdk'),
             step('scripts/typecheck-all.sh', ['--group', 'trpc'], {
               env: { ...affectedEnv, KILO_TYPECHECK_TRPC_BUILT: '1' },
             }),
@@ -735,14 +988,8 @@ function buildCommands(kind, input, options = {}) {
       if (group === 'trpc') {
         return {
           steps: [
-            step('pnpm', [
-              '--filter',
-              '@kilocode/trpc',
-              '--filter',
-              '@kilocode/harness-sdk',
-              'run',
-              'build',
-            ]),
+            prewarmedDistBuildStep('trpc'),
+            prewarmedDistBuildStep('harnessSdk'),
             step('scripts/lint-all.sh', ['--group', 'trpc'], { env: affectedEnv }),
           ],
         };
@@ -1051,14 +1298,8 @@ function buildCommands(kind, input, options = {}) {
       const trpcOnly = input.trpcOnly ?? false;
       requireBoolean(trpcOnly, 'trpcOnly');
       const steps = [
-        step('pnpm', [
-          '--filter',
-          '@kilocode/trpc',
-          '--filter',
-          '@kilocode/harness-sdk',
-          'run',
-          'build',
-        ]),
+        prewarmedDistBuildStep('trpc'),
+        prewarmedDistBuildStep('harnessSdk'),
         step('pnpm', ['--filter', 'kilo-app', 'exec', 'expo', 'customize', 'tsconfig.json']),
         step(
           ...fixedNodeEval(
@@ -1078,14 +1319,8 @@ function buildCommands(kind, input, options = {}) {
       validateInputFields(input, []);
       return {
         steps: [
-          step('pnpm', [
-            '--filter',
-            '@kilocode/trpc',
-            '--filter',
-            '@kilocode/harness-sdk',
-            'run',
-            'build',
-          ]),
+          prewarmedDistBuildStep('trpc'),
+          prewarmedDistBuildStep('harnessSdk'),
           step('node', [
             'scripts/ci/kwf-oxlint-parallel.mjs',
             '--config',
@@ -1098,9 +1333,7 @@ function buildCommands(kind, input, options = {}) {
     case 'mobile-test-shard': {
       const shard = validateShardInput(input, { total: 24, label: 'mobile-test' });
       const vitestEnv = { VITEST_MAX_WORKERS: process.env.VITEST_MAX_WORKERS || '4' };
-      const steps = [
-        step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build'], { env: vitestEnv }),
-      ];
+      const steps = [prewarmedDistBuildStep('harnessSdk', { env: vitestEnv })];
       if (shard.shard === 1) {
         steps.push(step('pnpm', ['--filter', 'kilo-app', 'run', 'assert:all'], { env: vitestEnv }));
       }
@@ -1154,7 +1387,7 @@ function buildCommands(kind, input, options = {}) {
       validateInputFields(input, []);
       return {
         steps: [
-          step('pnpm', ['--filter', '@kilocode/harness-sdk', 'run', 'build']),
+          prewarmedDistBuildStep('harnessSdk'),
           step('pnpm', ['--filter', 'kilo-app', 'run', 'check:unused']),
         ],
       };
@@ -2317,6 +2550,49 @@ export async function executeTask(
       failureCwd = annotationCwd;
       failureOutput = '';
       break;
+    }
+    if (current.prewarmDistCache) {
+      const descriptor = current.prewarmDistCache;
+      if (pluginCacheDir === null) {
+        prewarmedDistCacheWarning(
+          `miss namespace=${descriptor.namespace} key=none reason=cache-dir-unavailable`
+        );
+      } else {
+        try {
+          const restored = tryRestorePrewarmedDist({
+            cacheDir: pluginCacheDir,
+            namespace: descriptor.namespace,
+            keyScript: descriptor.keyScript,
+            workDir,
+            targetRelDir: descriptor.targetRelDir,
+            requiredEntries: descriptor.requiredEntries,
+          });
+          if (restored.hit) {
+            prewarmedDistCacheWarning(
+              `hit namespace=${descriptor.namespace} key=${restored.key.slice(0, 12)}`
+            );
+            stepIndex++;
+            continue;
+          }
+          prewarmedDistCacheWarning(
+            `miss namespace=${descriptor.namespace} key=${
+              restored.key ? restored.key.slice(0, 12) : 'none'
+            } reason=${restored.reason}`
+          );
+        } catch (error) {
+          const key =
+            error && typeof error === 'object' && typeof error.distCacheKey === 'string'
+              ? error.distCacheKey.slice(0, 12)
+              : 'none';
+          const message = error instanceof Error ? error.message : String(error);
+          prewarmedDistCacheWarning(
+            `miss namespace=${descriptor.namespace} key=${key} reason=${message.replace(
+              /\s+/g,
+              ' '
+            )}`
+          );
+        }
+      }
     }
     const run = await runStepWithFallback(current, stepCwd, remaining);
     appendOutput(run.output);

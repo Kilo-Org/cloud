@@ -33,6 +33,7 @@ import {
   executeTask,
   parseFailureAnnotations,
   resolveTaskCommand,
+  tryRestorePrewarmedDist,
 } from './kwf-task.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -168,7 +169,11 @@ if (runIndex !== -1) {
   }
   const script = manifest.scripts?.[scriptName];
   if (!script) process.exit(1);
-  const result = spawnSync(script, { shell: true, stdio: 'inherit' });
+  const result = spawnSync(script, {
+    shell: true,
+    stdio: 'inherit',
+    env: { ...process.env, FAKE_PNPM_ARGS: JSON.stringify(args) },
+  });
   process.exit(result.status ?? 1);
 }
 process.exit(0);
@@ -1850,14 +1855,8 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     task({ input: { kind: 'lint-group', group: 'trpc', affected } })
   );
   assert.deepEqual(trpcLint.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
-  assert.deepEqual(trpcLint.steps[1].args, [
-    '--filter',
-    '@kilocode/trpc',
-    '--filter',
-    '@kilocode/harness-sdk',
-    'run',
-    'build',
-  ]);
+  assert.deepEqual(trpcLint.steps[1].args, ['--filter', '@kilocode/trpc', 'run', 'build']);
+  assert.deepEqual(trpcLint.steps[2].args, ['--filter', '@kilocode/harness-sdk', 'run', 'build']);
   for (const snippet of [
     'KILO_AFFECTED: ${{ needs.changes.outputs.affected }}',
     'scripts/typecheck-all.sh --group',
@@ -2044,9 +2043,8 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
 
   const mobileTypecheck = resolveTaskCommand(task({ input: { kind: 'mobile-typecheck' } }));
   assert.deepEqual(mobileTypecheck.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
-  assert.deepEqual(mobileTypecheck.steps[1].args, [
-    '--filter',
-    '@kilocode/trpc',
+  assert.deepEqual(mobileTypecheck.steps[1].args, ['--filter', '@kilocode/trpc', 'run', 'build']);
+  assert.deepEqual(mobileTypecheck.steps[2].args, [
     '--filter',
     '@kilocode/harness-sdk',
     'run',
@@ -2054,14 +2052,8 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   ]);
   const mobileLint = resolveTaskCommand(task({ input: { kind: 'mobile-lint' } }));
   assert.deepEqual(mobileLint.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
-  assert.deepEqual(mobileLint.steps[1].args, [
-    '--filter',
-    '@kilocode/trpc',
-    '--filter',
-    '@kilocode/harness-sdk',
-    'run',
-    'build',
-  ]);
+  assert.deepEqual(mobileLint.steps[1].args, ['--filter', '@kilocode/trpc', 'run', 'build']);
+  assert.deepEqual(mobileLint.steps[2].args, ['--filter', '@kilocode/harness-sdk', 'run', 'build']);
   const mobileLintStep = mobileLint.steps.at(-1);
   assert.equal(mobileLintStep.command, 'node');
   assert.deepEqual(mobileLintStep.args, [
@@ -3543,4 +3535,520 @@ process.exit(result.status ?? 1);
     installTask({ kind: 'test-scripts-db', suite: 'worker-utils' })
   );
   assert.equal(dbTask.steps.at(-1).env.JEST_MAX_WORKERS, '2', 'stricter per-task pin survives');
+});
+
+function sha256Text(text) {
+  return createHash('sha256').update(text).digest('hex');
+}
+
+function distCacheKeyFor(workDir, sourcePath) {
+  return sha256Text(readFileSync(join(workDir, sourcePath), 'utf8'));
+}
+
+function writeDistCacheEntry(cacheDir, namespace, key, files, options = {}) {
+  const entryDir = join(cacheDir, namespace, key);
+  const distDir = join(entryDir, 'dist');
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(join(entryDir, '.ready'), '');
+  const lines = [];
+  for (const [rel, content] of Object.entries(files)) {
+    const target = join(distDir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content);
+    lines.push(`${sha256Text(content)}  ./${rel}`);
+  }
+  lines.sort();
+  writeFileSync(join(entryDir, 'manifest.sha256'), options.manifest ?? `${lines.join('\n')}\n`);
+  return { entryDir, distDir };
+}
+
+function makeDistCacheWorkDir(name) {
+  const workDir = join(rootDir, name);
+  const write = (rel, body) => {
+    const target = join(workDir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  write('packages/harness-sdk/src/index.ts', 'export const sdk = 1;\n');
+  write('packages/trpc/src/index.ts', 'export const trpc = 1;\n');
+  for (const [scriptPath, sourcePath] of [
+    ['scripts/harness-sdk-build-key.mjs', 'packages/harness-sdk/src/index.ts'],
+    ['scripts/trpc-declaration-key.mjs', 'packages/trpc/src/index.ts'],
+  ]) {
+    write(
+      scriptPath,
+      [
+        "import { createHash } from 'node:crypto';",
+        "import { readFileSync } from 'node:fs';",
+        `const key = createHash('sha256').update(readFileSync(${JSON.stringify(
+          sourcePath
+        )})).digest('hex');`,
+        'console.log(`key=${key}`);',
+        '',
+      ].join('\n')
+    );
+  }
+  write(
+    'build.mjs',
+    [
+      "import { mkdirSync, writeFileSync } from 'node:fs';",
+      "const args = JSON.parse(process.env.FAKE_PNPM_ARGS || '[]');",
+      "const filterIndex = args.indexOf('--filter');",
+      "const pkg = filterIndex === -1 ? '@kilocode/trpc' : args[filterIndex + 1];",
+      "const dir = pkg === '@kilocode/trpc' ? 'packages/trpc/dist' : 'packages/harness-sdk/dist';",
+      'mkdirSync(dir, { recursive: true });',
+      'writeFileSync(`${dir}/built.txt`, pkg);',
+      'console.log(`built:${pkg}`);',
+      '',
+    ].join('\n')
+  );
+  write(
+    'package.json',
+    `${JSON.stringify(
+      {
+        name: `${name}-fixture`,
+        private: true,
+        type: 'module',
+        scripts: {
+          build: 'node build.mjs',
+          'check:unused': 'node -e "console.log(\'check:unused ran\')"',
+        },
+      },
+      null,
+      2
+    )}\n`
+  );
+  const lintScript = join(workDir, 'scripts', 'lint-all.sh');
+  mkdirSync(dirname(lintScript), { recursive: true });
+  writeFileSync(lintScript, '#!/usr/bin/env bash\necho "lint-all:$*"\n');
+  chmodSync(lintScript, 0o755);
+  return workDir;
+}
+
+async function captureStderr(callback) {
+  const chunks = [];
+  const origWrite = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (chunk, ...rest) => {
+    chunks.push(String(chunk));
+    return origWrite(chunk, ...rest);
+  };
+  try {
+    const result = await callback();
+    return { result, stderr: chunks.join('') };
+  } finally {
+    process.stderr.write = origWrite;
+  }
+}
+
+function assertNoDistStaging(workDir, pkgDir, label) {
+  assert.ok(
+    readdirSync(join(workDir, pkgDir)).every(entry => !entry.startsWith('.dist-')),
+    `${label}: restore staging and backup directories are cleaned up`
+  );
+}
+
+test('tryRestorePrewarmedDist verifies and restores harness-sdk and trpc dist caches', () => {
+  const cacheDir = join(rootDir, 'prewarmed-dist-helper-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-helper-work');
+  const harnessKey = distCacheKeyFor(workDir, 'packages/harness-sdk/src/index.ts');
+  writeDistCacheEntry(cacheDir, 'harness-sdk-dist', harnessKey, {
+    'index.js': 'export const sdk = 1;\n',
+    'index.d.ts': 'export declare const sdk: number;\n',
+    'chunks/a.js': 'export const chunk = true;\n',
+  });
+  const harnessDist = join(workDir, 'packages/harness-sdk/dist');
+  mkdirSync(harnessDist, { recursive: true });
+  writeFileSync(join(harnessDist, 'stale.js'), 'stale\n');
+  const harnessResult = tryRestorePrewarmedDist({
+    cacheDir,
+    namespace: 'harness-sdk-dist',
+    keyScript: 'scripts/harness-sdk-build-key.mjs',
+    workDir,
+    targetRelDir: 'packages/harness-sdk/dist',
+    requiredEntries: ['index.js', 'index.d.ts'],
+  });
+  assert.equal(harnessResult.hit, true);
+  assert.equal(harnessResult.key, harnessKey);
+  assert.equal(readFileSync(join(harnessDist, 'index.js'), 'utf8'), 'export const sdk = 1;\n');
+  assert.equal(
+    readFileSync(join(harnessDist, 'index.d.ts'), 'utf8'),
+    'export declare const sdk: number;\n'
+  );
+  assert.equal(
+    readFileSync(join(harnessDist, 'chunks/a.js'), 'utf8'),
+    'export const chunk = true;\n'
+  );
+  assert.equal(existsSync(join(harnessDist, 'stale.js')), false, 'restore replaces old dist');
+  assertNoDistStaging(workDir, 'packages/harness-sdk', 'harness hit');
+
+  const trpcKey = distCacheKeyFor(workDir, 'packages/trpc/src/index.ts');
+  writeDistCacheEntry(cacheDir, 'trpc-dist', trpcKey, {
+    'index.js': 'export {};\n',
+    'index.d.ts': 'export declare const api: unknown;\n',
+    'mobile.d.ts': 'export declare const mobile: unknown;\n',
+  });
+  const trpcResult = tryRestorePrewarmedDist({
+    cacheDir,
+    namespace: 'trpc-dist',
+    keyScript: 'scripts/trpc-declaration-key.mjs',
+    workDir,
+    targetRelDir: 'packages/trpc/dist',
+    requiredEntries: ['index.d.ts', 'mobile.d.ts'],
+  });
+  assert.equal(trpcResult.hit, true);
+  assert.equal(trpcResult.key, trpcKey);
+  const trpcDist = join(workDir, 'packages/trpc/dist');
+  assert.equal(
+    readFileSync(join(trpcDist, 'index.d.ts'), 'utf8'),
+    'export declare const api: unknown;\n'
+  );
+  assert.equal(
+    readFileSync(join(trpcDist, 'mobile.d.ts'), 'utf8'),
+    'export declare const mobile: unknown;\n'
+  );
+  assert.equal(readFileSync(join(trpcDist, 'index.js'), 'utf8'), 'export {};\n');
+  assertNoDistStaging(workDir, 'packages/trpc', 'trpc hit');
+});
+
+test('tryRestorePrewarmedDist rejects corrupted or unsafe dist cache entries', () => {
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-invalid-work');
+  const key = distCacheKeyFor(workDir, 'packages/harness-sdk/src/index.ts');
+  const targetDir = join(workDir, 'packages/harness-sdk/dist');
+  const baseFiles = {
+    'index.js': 'export const sdk = 1;\n',
+    'index.d.ts': 'export declare const sdk: number;\n',
+  };
+  let caseIndex = 0;
+  const withEntry = (files, setup, check) => {
+    const cacheDir = join(rootDir, `prewarmed-dist-invalid-cache-${caseIndex++}`);
+    mkdirSync(cacheDir, { recursive: true });
+    const entry = writeDistCacheEntry(cacheDir, 'harness-sdk-dist', key, files);
+    if (setup) setup({ cacheDir, ...entry });
+    rmSync(targetDir, { recursive: true, force: true });
+    mkdirSync(targetDir, { recursive: true });
+    writeFileSync(join(targetDir, 'existing.js'), 'existing\n');
+    const spec = {
+      cacheDir,
+      namespace: 'harness-sdk-dist',
+      keyScript: 'scripts/harness-sdk-build-key.mjs',
+      workDir,
+      targetRelDir: 'packages/harness-sdk/dist',
+      requiredEntries: ['index.js', 'index.d.ts'],
+    };
+    check(spec);
+    assert.equal(
+      readFileSync(join(targetDir, 'existing.js'), 'utf8'),
+      'existing\n',
+      'failed restore leaves an existing dist untouched'
+    );
+    assert.equal(existsSync(join(targetDir, 'index.js')), false);
+    assertNoDistStaging(workDir, 'packages/harness-sdk', `invalid case ${caseIndex}`);
+  };
+
+  withEntry(
+    baseFiles,
+    ({ distDir }) => writeFileSync(join(distDir, 'index.js'), 'tampered\n'),
+    spec => assert.throws(() => tryRestorePrewarmedDist(spec), /hash mismatch for index\.js/)
+  );
+  withEntry(
+    baseFiles,
+    ({ distDir }) => writeFileSync(join(distDir, 'extra.js'), 'extra\n'),
+    spec => assert.throws(() => tryRestorePrewarmedDist(spec), /unlisted dist file extra\.js/)
+  );
+  withEntry({ 'index.js': baseFiles['index.js'] }, undefined, spec =>
+    assert.throws(() => tryRestorePrewarmedDist(spec), /missing required dist entry index\.d\.ts/)
+  );
+  withEntry(
+    baseFiles,
+    ({ distDir }) => rmSync(join(distDir, 'index.d.ts')),
+    spec => assert.throws(() => tryRestorePrewarmedDist(spec), /missing dist file index\.d\.ts/)
+  );
+  withEntry(
+    baseFiles,
+    ({ distDir }) => {
+      const outside = join(rootDir, 'prewarmed-dist-outside.txt');
+      writeFileSync(outside, 'outside\n');
+      symlinkSync(outside, join(distDir, 'link.js'));
+    },
+    spec => assert.throws(() => tryRestorePrewarmedDist(spec), /symlink/)
+  );
+  withEntry(
+    baseFiles,
+    ({ entryDir }) => rmSync(join(entryDir, '.ready')),
+    spec => {
+      assert.deepEqual(tryRestorePrewarmedDist(spec), { hit: false, key, reason: 'not-ready' });
+    }
+  );
+  withEntry(
+    baseFiles,
+    ({ entryDir }) => writeFileSync(join(entryDir, 'manifest.sha256'), 'not-a-manifest\n'),
+    spec => assert.throws(() => tryRestorePrewarmedDist(spec), /manifest line is malformed/)
+  );
+  withEntry(
+    baseFiles,
+    ({ entryDir, distDir }) => {
+      const line = `${sha256Text(baseFiles['index.js'])}  ./index.js`;
+      writeFileSync(join(entryDir, 'manifest.sha256'), `${line}\n${line}\n`);
+      rmSync(join(distDir, 'index.d.ts'));
+    },
+    spec => assert.throws(() => tryRestorePrewarmedDist(spec), /twice/)
+  );
+  withEntry(
+    baseFiles,
+    ({ entryDir }) => {
+      writeFileSync(
+        join(entryDir, 'manifest.sha256'),
+        `${sha256Text(baseFiles['index.js'])}  ../index.js\n`
+      );
+    },
+    spec => assert.throws(() => tryRestorePrewarmedDist(spec), /manifest path is unsafe/)
+  );
+
+  const symlinkCacheDir = join(rootDir, 'prewarmed-dist-invalid-namespace-cache');
+  mkdirSync(symlinkCacheDir, { recursive: true });
+  const outsideNamespace = join(rootDir, 'prewarmed-dist-invalid-namespace-outside');
+  mkdirSync(outsideNamespace, { recursive: true });
+  symlinkSync(outsideNamespace, join(symlinkCacheDir, 'harness-sdk-dist'), 'dir');
+  assert.throws(
+    () =>
+      tryRestorePrewarmedDist({
+        cacheDir: symlinkCacheDir,
+        namespace: 'harness-sdk-dist',
+        keyScript: 'scripts/harness-sdk-build-key.mjs',
+        workDir,
+        targetRelDir: 'packages/harness-sdk/dist',
+        requiredEntries: ['index.js', 'index.d.ts'],
+      }),
+    /not a real directory/
+  );
+
+  const entrySymlinkCacheDir = join(rootDir, 'prewarmed-dist-invalid-entry-cache');
+  mkdirSync(join(entrySymlinkCacheDir, 'harness-sdk-dist'), { recursive: true });
+  const outsideEntry = join(rootDir, 'prewarmed-dist-invalid-entry-outside');
+  writeDistCacheEntry(outsideEntry, 'harness-sdk-dist', key, baseFiles);
+  symlinkSync(
+    join(outsideEntry, 'harness-sdk-dist', key),
+    join(entrySymlinkCacheDir, 'harness-sdk-dist', key),
+    'dir'
+  );
+  assert.throws(
+    () =>
+      tryRestorePrewarmedDist({
+        cacheDir: entrySymlinkCacheDir,
+        namespace: 'harness-sdk-dist',
+        keyScript: 'scripts/harness-sdk-build-key.mjs',
+        workDir,
+        targetRelDir: 'packages/harness-sdk/dist',
+        requiredEntries: ['index.js', 'index.d.ts'],
+      }),
+    /not a real directory/
+  );
+});
+
+test('executeTask restores prewarmed harness-sdk dist and skips the build on a cache hit', async () => {
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-exec-hit');
+  const cacheDir = join(rootDir, 'prewarmed-dist-exec-hit-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const key = distCacheKeyFor(workDir, 'packages/harness-sdk/src/index.ts');
+  writeDistCacheEntry(cacheDir, 'harness-sdk-dist', key, {
+    'index.js': 'export const sdk = 1;\n',
+    'index.d.ts': 'export declare const sdk: number;\n',
+    'chunks/a.js': 'export const chunk = true;\n',
+  });
+  const cacheBefore = readdirSync(join(cacheDir, 'harness-sdk-dist', key, 'dist')).sort();
+  const { result, stderr } = await captureStderr(() =>
+    withPluginCacheEnv(cacheDir, () =>
+      executeTask(installTask({ kind: 'mobile-check-unused' }), { cwd: workDir, stream: false })
+    )
+  );
+  assert.equal(result.status, 'success');
+  assert.ok(result.outputTail.includes('check:unused ran'));
+  assert.ok(
+    !result.outputTail.includes('built:@kilocode/harness-sdk'),
+    'cache hit skips the harness-sdk build'
+  );
+  assert.ok(
+    stderr.includes(
+      `kwf-task: prewarmed dist cache: hit namespace=harness-sdk-dist key=${key.slice(0, 12)}`
+    )
+  );
+  const distDir = join(workDir, 'packages/harness-sdk/dist');
+  assert.equal(readFileSync(join(distDir, 'index.js'), 'utf8'), 'export const sdk = 1;\n');
+  assert.equal(readFileSync(join(distDir, 'chunks/a.js'), 'utf8'), 'export const chunk = true;\n');
+  assert.deepEqual(
+    readdirSync(join(cacheDir, 'harness-sdk-dist', key, 'dist')).sort(),
+    cacheBefore,
+    'restore never writes to the host cache'
+  );
+  assertNoDistStaging(workDir, 'packages/harness-sdk', 'executeTask hit');
+});
+
+test('executeTask restores trpc-dist independently from harness-sdk-dist', async () => {
+  const workDir = makeDistCacheWorkDir('prewarmed-dist-trpc-hit');
+  const cacheDir = join(rootDir, 'prewarmed-dist-trpc-hit-cache');
+  mkdirSync(cacheDir, { recursive: true });
+  const trpcKey = distCacheKeyFor(workDir, 'packages/trpc/src/index.ts');
+  writeDistCacheEntry(cacheDir, 'trpc-dist', trpcKey, {
+    'index.js': 'export {};\n',
+    'index.d.ts': 'export declare const api: unknown;\n',
+    'mobile.d.ts': 'export declare const mobile: unknown;\n',
+  });
+  const trpcTask = installTask({
+    kind: 'lint-group',
+    group: 'trpc',
+    affected: affectedFixture,
+  });
+  const hit = await captureStderr(() =>
+    withPluginCacheEnv(cacheDir, () => executeTask(trpcTask, { cwd: workDir, stream: false }))
+  );
+  assert.equal(hit.result.status, 'success');
+  assert.ok(hit.result.outputTail.includes('lint-all:--group trpc'));
+  assert.ok(!hit.result.outputTail.includes('built:@kilocode/trpc'));
+  assert.ok(
+    hit.stderr.includes(
+      `kwf-task: prewarmed dist cache: hit namespace=trpc-dist key=${trpcKey.slice(0, 12)}`
+    )
+  );
+  assert.ok(
+    hit.stderr.includes('kwf-task: prewarmed dist cache: miss namespace=harness-sdk-dist'),
+    'harness-sdk miss still builds while trpc is restored'
+  );
+  assert.ok(hit.result.outputTail.includes('built:@kilocode/harness-sdk'));
+  assert.equal(
+    readFileSync(join(workDir, 'packages/trpc/dist/mobile.d.ts'), 'utf8'),
+    'export declare const mobile: unknown;\n'
+  );
+  assert.equal(
+    readFileSync(join(workDir, 'packages/harness-sdk/dist/built.txt'), 'utf8'),
+    '@kilocode/harness-sdk'
+  );
+
+  const secondWorkDir = makeDistCacheWorkDir('prewarmed-dist-both-hit');
+  const secondCacheDir = join(rootDir, 'prewarmed-dist-both-hit-cache');
+  mkdirSync(secondCacheDir, { recursive: true });
+  const secondTrpcKey = distCacheKeyFor(secondWorkDir, 'packages/trpc/src/index.ts');
+  const secondHarnessKey = distCacheKeyFor(secondWorkDir, 'packages/harness-sdk/src/index.ts');
+  writeDistCacheEntry(secondCacheDir, 'trpc-dist', secondTrpcKey, {
+    'index.js': 'export {};\n',
+    'index.d.ts': 'export declare const api: unknown;\n',
+    'mobile.d.ts': 'export declare const mobile: unknown;\n',
+  });
+  writeDistCacheEntry(secondCacheDir, 'harness-sdk-dist', secondHarnessKey, {
+    'index.js': 'export const sdk = 1;\n',
+    'index.d.ts': 'export declare const sdk: number;\n',
+  });
+  const both = await captureStderr(() =>
+    withPluginCacheEnv(secondCacheDir, () =>
+      executeTask(trpcTask, { cwd: secondWorkDir, stream: false })
+    )
+  );
+  assert.equal(both.result.status, 'success');
+  assert.ok(both.result.outputTail.includes('lint-all:--group trpc'));
+  assert.ok(!both.result.outputTail.includes('built:@kilocode/trpc'));
+  assert.ok(!both.result.outputTail.includes('built:@kilocode/harness-sdk'));
+  assert.ok(
+    both.stderr.includes(
+      `kwf-task: prewarmed dist cache: hit namespace=trpc-dist key=${secondTrpcKey.slice(0, 12)}`
+    )
+  );
+  assert.ok(
+    both.stderr.includes(
+      `kwf-task: prewarmed dist cache: hit namespace=harness-sdk-dist key=${secondHarnessKey.slice(
+        0,
+        12
+      )}`
+    )
+  );
+});
+
+test('executeTask falls back to normal builds on every invalid prewarmed dist cache condition', async () => {
+  const baseFiles = {
+    'index.js': 'cached sdk\n',
+    'index.d.ts': 'export declare const sdk: number;\n',
+  };
+  const scenarios = [
+    [
+      'tampered byte',
+      ({ distDir }) => writeFileSync(join(distDir, 'index.js'), 'tampered\n'),
+      /miss namespace=harness-sdk-dist[^\n]*hash mismatch for index\.js/,
+    ],
+    [
+      'extra unlisted file',
+      ({ distDir }) => writeFileSync(join(distDir, 'extra.js'), 'extra\n'),
+      /miss namespace=harness-sdk-dist[^\n]*unlisted dist file extra\.js/,
+    ],
+    [
+      'missing required entry',
+      ({ entryDir, distDir }) => {
+        rmSync(join(distDir, 'index.d.ts'));
+        writeFileSync(
+          join(entryDir, 'manifest.sha256'),
+          `${sha256Text(baseFiles['index.js'])}  ./index.js\n`
+        );
+      },
+      /miss namespace=harness-sdk-dist[^\n]*missing required dist entry index\.d\.ts/,
+    ],
+    [
+      'symlink inside dist',
+      ({ distDir }) => {
+        const outside = join(rootDir, 'prewarmed-dist-fallback-outside.txt');
+        writeFileSync(outside, 'outside\n');
+        symlinkSync(outside, join(distDir, 'link.js'));
+      },
+      /miss namespace=harness-sdk-dist[^\n]*symlink/,
+    ],
+    [
+      'missing .ready',
+      ({ entryDir }) => rmSync(join(entryDir, '.ready')),
+      /miss namespace=harness-sdk-dist[^\n]*reason=not-ready/,
+    ],
+    [
+      'malformed manifest',
+      ({ entryDir }) => writeFileSync(join(entryDir, 'manifest.sha256'), 'bad line\n'),
+      /miss namespace=harness-sdk-dist[^\n]*manifest line is malformed/,
+    ],
+    [
+      'manifest missing file',
+      ({ distDir }) => rmSync(join(distDir, 'index.d.ts')),
+      /miss namespace=harness-sdk-dist[^\n]*missing dist file index\.d\.ts/,
+    ],
+    [
+      'key mismatch after source change',
+      ({ workDir }) =>
+        writeFileSync(
+          join(workDir, 'packages/harness-sdk/src/index.ts'),
+          'export const sdk = 2;\n'
+        ),
+      /miss namespace=harness-sdk-dist[^\n]*reason=entry-missing/,
+    ],
+  ];
+  for (const [index, [label, prepare, stderrPattern]] of scenarios.entries()) {
+    const workDir = makeDistCacheWorkDir(`prewarmed-dist-fallback-work-${index}`);
+    const cacheDir = join(rootDir, `prewarmed-dist-fallback-cache-${index}`);
+    mkdirSync(cacheDir, { recursive: true });
+    const key = distCacheKeyFor(workDir, 'packages/harness-sdk/src/index.ts');
+    const entry = writeDistCacheEntry(cacheDir, 'harness-sdk-dist', key, baseFiles);
+    prepare({ workDir, cacheDir, key, entryDir: entry.entryDir, distDir: entry.distDir });
+    const { result, stderr } = await captureStderr(() =>
+      withPluginCacheEnv(cacheDir, () =>
+        executeTask(installTask({ kind: 'mobile-check-unused' }), { cwd: workDir, stream: false })
+      )
+    );
+    assert.equal(result.status, 'success', `${label}: task succeeds via fallback build`);
+    assert.ok(
+      result.outputTail.includes('built:@kilocode/harness-sdk'),
+      `${label}: normal build runs`
+    );
+    assert.ok(result.outputTail.includes('check:unused ran'), `${label}: later step still runs`);
+    assert.match(stderr, stderrPattern, `${label}: logs cache miss reason`);
+    const distDir = join(workDir, 'packages/harness-sdk/dist');
+    assert.equal(existsSync(join(distDir, 'built.txt')), true, `${label}: build output exists`);
+    assert.equal(
+      existsSync(join(distDir, 'index.js')),
+      false,
+      `${label}: rejected cache dist is not restored`
+    );
+    assertNoDistStaging(workDir, 'packages/harness-sdk', label);
+  }
 });

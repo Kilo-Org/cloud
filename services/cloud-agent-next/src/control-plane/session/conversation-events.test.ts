@@ -4,7 +4,11 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { KILO2_IDENTIFIER_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import type { SandboxControlSessionEventInput } from '../../sandbox-session/sandbox-control-event.js';
-import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
+import {
+  jsonStringByteLength,
+  MAX_INGEST_EVENT_BYTES,
+  slimPersistedKilocodeEvent,
+} from '../../shared/ingest-frame.js';
 import {
   materializePreparationEvent,
   readLatestPreparationAttemptForMessage,
@@ -1818,4 +1822,218 @@ it('stops accumulated v1 part deltas at the byte limit without advancing the cur
       },
     })
   ).not.toBeNull();
+});
+
+it('updates buffered v1 part text, timestamp, cursor, and live payload on an accepted delta', async () => {
+  const { queries, partText, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_buffered_behavior',
+        messageID: 'msg_buffered_behavior',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  const beforeCursor = queries.getUpdateCursor();
+  const timestamp = '2027-01-01T00:00:01.000Z';
+  const properties = {
+    messageID: 'msg_buffered_behavior',
+    sessionID: kiloSessionId,
+    partID: 'prt_buffered_behavior',
+    field: 'text' as const,
+    delta: ' world',
+  };
+  let buffered = 0;
+  const stored = publish({ type: 'message.part.delta', timestamp, properties }, false, () => {
+    buffered += 1;
+  });
+
+  expect(buffered).toBe(1);
+  expect(stored?.id).toBeGreaterThan(0);
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+  expect(stored?.mutation_cursor).toBeGreaterThan(beforeCursor);
+  expect(stored?.timestamp).toBe(Date.parse(timestamp));
+  expect(stored?.payload).toBe(
+    JSON.stringify({ type: 'message.part.delta', event: 'message.part.delta', properties })
+  );
+  const row = partText.get('part/msg_buffered_behavior/prt_buffered_behavior', 'part');
+  expect(row?.text).toBe('Hello world');
+  expect(row?.timestamp).toBe(Date.parse(timestamp));
+});
+
+it('enforces the exact v1 part cap with escapes and a surrogate pair split across deltas', async () => {
+  const { queries, partText, publish } = await fixture();
+  const part = {
+    id: 'prt_exact_limit',
+    messageID: 'msg_exact_limit',
+    sessionID: kiloSessionId,
+    type: 'text',
+  };
+  const payloadBytes = (text: string) =>
+    new TextEncoder().encode(
+      JSON.stringify(
+        slimPersistedKilocodeEvent({
+          type: 'message.part.updated',
+          event: 'message.part.updated',
+          properties: { part: { ...part, text } },
+        })
+      )
+    ).byteLength;
+  const high = String.fromCharCode(0xd83d);
+  const low = String.fromCharCode(0xde00);
+  const special = 'é"\n\\';
+  const filler = 'a'.repeat(
+    MAX_INGEST_EVENT_BYTES -
+      (payloadBytes('') - 2) -
+      jsonStringByteLength(`${high}${low}${special}`)
+  );
+  const baseText = `${filler}${high}`;
+  const nextText = `${filler}${high}${low}${special}`;
+  expect(payloadBytes(nextText)).toBe(MAX_INGEST_EVENT_BYTES);
+
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: { part: { ...part, text: baseText } },
+    })
+  ).not.toBeNull();
+
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_exact_limit',
+        sessionID: kiloSessionId,
+        partID: 'prt_exact_limit',
+        field: 'text',
+        delta: `${low}${special}`,
+      },
+    })
+  ).not.toBeNull();
+  expect(partText.get('part/msg_exact_limit/prt_exact_limit', 'part')?.text).toBe(nextText);
+
+  const beforeCursor = queries.getUpdateCursor();
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_exact_limit',
+        sessionID: kiloSessionId,
+        partID: 'prt_exact_limit',
+        field: 'text',
+        delta: 'x',
+      },
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  expect(partText.get('part/msg_exact_limit/prt_exact_limit', 'part')?.text).toBe(nextText);
+});
+
+it('keeps serialized work linear in streamed v1 delta length', async () => {
+  const { publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_linear_work',
+        messageID: 'msg_linear_work',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'seed',
+      },
+    },
+  });
+  const chunks = 240;
+  const chunk = 'a'.repeat(64);
+  const totalTextBytes = chunks * chunk.length;
+  const originalStringify = JSON.stringify.bind(JSON) as (
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => string | undefined;
+  let serializedChars = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => {
+    const result = originalStringify(value, replacer, space);
+    if (typeof result === 'string') serializedChars += result.length;
+    return result;
+  }) as typeof JSON.stringify);
+  let accepted = 0;
+  try {
+    for (let index = 0; index < chunks; index++) {
+      const stored = publish({
+        type: 'message.part.delta',
+        properties: {
+          messageID: 'msg_linear_work',
+          sessionID: kiloSessionId,
+          partID: 'prt_linear_work',
+          field: 'text',
+          delta: chunk,
+        },
+      });
+      if (stored !== null) accepted += 1;
+    }
+  } finally {
+    spy.mockRestore();
+  }
+
+  expect(accepted).toBe(chunks);
+  expect(serializedChars).toBeLessThan(totalTextBytes * 8);
+});
+
+it('invalidates a warm v1 buffered part on full updates and removals', async () => {
+  const { queries, partText, publish } = await fixture();
+  const part = (text: string) => ({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_invalidate_v1',
+        messageID: 'msg_invalidate_v1',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text,
+      },
+    },
+  });
+  const delta = (text: string) => ({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_invalidate_v1',
+      sessionID: kiloSessionId,
+      partID: 'prt_invalidate_v1',
+      field: 'text',
+      delta: text,
+    },
+  });
+  publish(part('Hello'));
+  publish(delta(' stale'));
+  publish(part('Replacement'));
+  publish(delta(' extended'));
+  expect(partText.get('part/msg_invalidate_v1/prt_invalidate_v1', 'part')?.text).toBe(
+    'Replacement extended'
+  );
+
+  publish(delta('!'));
+  expect(
+    publish({
+      type: 'message.part.removed',
+      properties: {
+        messageID: 'msg_invalidate_v1',
+        sessionID: kiloSessionId,
+        partID: 'prt_invalidate_v1',
+      },
+    })
+  ).not.toBeNull();
+  expect(partText.get('part/msg_invalidate_v1/prt_invalidate_v1', 'part')).toBeUndefined();
+  expect(publish(delta(' after removal'))).toBeNull();
+  expect(queries.findByEntityId('part/msg_invalidate_v1/prt_invalidate_v1')?.payload).toContain(
+    'message.part.removed'
+  );
 });

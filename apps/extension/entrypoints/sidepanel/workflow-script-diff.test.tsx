@@ -203,6 +203,85 @@ describe('WorkflowScriptDiff memoization', () => {
     }
   });
 
+  it('shows every line of long plain scripts without collapsing', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    const script = lines(20, 'const line');
+    const createView = render(<Parent newScript={script} oldScript={undefined} tick={0} />);
+    expect(createView.container.querySelector('code')?.textContent).toBe(script);
+    expect(createView.container.querySelector('button')).toBeNull();
+    createView.unmount();
+
+    const unchangedView = render(<Parent newScript={script} oldScript={script} tick={0} />);
+    expect(unchangedView.container.textContent).toContain('Script (unchanged)');
+    expect(unchangedView.container.querySelector('code')?.textContent).toBe(script);
+    expect(unchangedView.container.querySelector('button')).toBeNull();
+    unchangedView.unmount();
+
+    mockBuildDiff.mockReturnValueOnce({ kind: 'tooLarge' });
+    const tooLargeView = render(<Parent newScript={script} oldScript="small" tick={0} />);
+    expect(tooLargeView.container.textContent).toContain('Script too large to diff line by line.');
+    expect(tooLargeView.container.querySelector('code')?.textContent).toBe(script);
+    expect(tooLargeView.container.querySelector('button')).toBeNull();
+    tooLargeView.unmount();
+  });
+
+  it('renders visible markers for significant line terminators in diff rows', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    const unicodeView = render(<Parent newScript={'a\u2028b'} oldScript={'a\r\nb'} tick={0} />);
+    expect(
+      unicodeView.container.querySelector('[title="Unicode line separator U+2028"]')?.textContent
+    ).toBe('[U+2028]');
+    expect(unicodeView.container.textContent).toContain('+[U+2028]b');
+    unicodeView.unmount();
+
+    const templateView = render(
+      <Parent
+        newScript={'const v = String.raw`a\nb`;'}
+        oldScript={'const v = String.raw`a\r\nb`;'}
+        tick={0}
+      />
+    );
+    expect(
+      templateView.container.querySelector('[title="Carriage return + line feed"]')?.textContent
+    ).toBe('[CRLF]');
+    expect(templateView.container.querySelector('[title="Line feed"]')?.textContent).toBe('[LF]');
+    templateView.unmount();
+  });
+
+  it('updates a memoized row when only its leading terminator changes', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    mockBuildDiff.mockReturnValueOnce({
+      hunks: [
+        {
+          header: '@@ -1,1 +1,1 @@',
+          lines: [{ kind: 'add', leadingTerminator: '\r\n', text: 'b' }],
+        },
+      ],
+      kind: 'hunks',
+    });
+    mockBuildDiff.mockReturnValueOnce({
+      hunks: [
+        {
+          header: '@@ -1,1 +1,1 @@',
+          lines: [{ kind: 'add', leadingTerminator: '\u2028', text: 'b' }],
+        },
+      ],
+      kind: 'hunks',
+    });
+
+    const { container, rerender } = render(<Parent newScript="new" oldScript="old" tick={0} />);
+    expect(container.textContent).toContain('[CRLF]');
+    rerender(<Parent newScript="other" oldScript="old" tick={1} />);
+    expect(container.textContent).toContain('[U+2028]');
+    expect(container.textContent).not.toContain('[CRLF]');
+  });
+
   it('handles tooLarge scripts and skips recomputation on unrelated re-renders', () => {
     mockBuildDiff.mockClear();
     mockHighlight.mockClear();

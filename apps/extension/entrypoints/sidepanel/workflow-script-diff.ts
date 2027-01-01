@@ -9,7 +9,11 @@
  */
 export type ScriptDiffLineKind = 'context' | 'add' | 'del';
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
-export type ScriptDiffLine = { kind: ScriptDiffLineKind; text: string };
+export type ScriptDiffLine = {
+  kind: ScriptDiffLineKind;
+  text: string;
+  leadingTerminator?: string;
+};
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 export type ScriptDiffHunk = { header: string; lines: ScriptDiffLine[] };
 export type ScriptDiff =
@@ -41,7 +45,7 @@ export const DIFF_CONTEXT_LINES = 3;
  * template segment is surfaced instead of reported as unchanged.
  */
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
-type ScriptLines = { keys: string[]; lines: string[] };
+type ScriptLines = { keys: string[]; lines: string[]; prefixes: string[] };
 
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 type LexFrame =
@@ -297,10 +301,11 @@ const advanceLexer = (script: string, start: number, states: LexFrame[]): LexerS
  */
 const splitScriptLines = (script: string): ScriptLines => {
   if (script === '') {
-    return { keys: [], lines: [] };
+    return { keys: [], lines: [], prefixes: [] };
   }
   const lines: string[] = [];
   const keys: string[] = [];
+  const prefixes: string[] = [];
   const states: LexFrame[] = [
     {
       afterDot: false,
@@ -326,6 +331,7 @@ const splitScriptLines = (script: string): ScriptLines => {
       const insideRawTemplate = top.kind === 'template';
       lines.push(line);
       keys.push(keyPrefix + line);
+      prefixes.push(keyPrefix);
       keyPrefix = insideRawTemplate ? terminator : canonicalTerminator(terminator);
       line = '';
       if (top.kind === 'lineComment' || top.kind === 'regex') {
@@ -354,7 +360,8 @@ const splitScriptLines = (script: string): ScriptLines => {
 
   lines.push(line);
   keys.push(keyPrefix + line);
-  return { keys, lines };
+  prefixes.push(keyPrefix);
+  return { keys, lines, prefixes };
 };
 
 const linesEqual = (left: readonly string[], right: readonly string[]): boolean =>
@@ -722,11 +729,16 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
     const newPart = newCount === 0 ? '0,0' : `${newStart + 1},${newCount}`;
 
     const lines: ScriptDiffLine[] = [];
+    const diffLine = (
+      kind: ScriptDiffLineKind,
+      text: string,
+      leadingTerminator: string | undefined
+    ): ScriptDiffLine => (leadingTerminator ? { kind, leadingTerminator, text } : { kind, text });
     const prefixEnd = Math.min(oldEnd, prefixLength);
     for (let oldIndex = oldStart; oldIndex < prefixEnd; oldIndex += 1) {
       const text = oldLines[oldIndex];
       if (text !== undefined) {
-        lines.push({ kind: 'context', text });
+        lines.push(diffLine('context', text, oldSource.prefixes[oldIndex]));
       }
     }
 
@@ -765,12 +777,12 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
       if (op.kind === 'add') {
         const text = newLines[op.newIndex];
         if (text !== undefined) {
-          lines.push({ kind: 'add', text });
+          lines.push(diffLine('add', text, newSource.prefixes[op.newIndex]));
         }
       } else {
         const text = oldLines[op.oldIndex];
         if (text !== undefined) {
-          lines.push({ kind: op.kind, text });
+          lines.push(diffLine(op.kind, text, oldSource.prefixes[op.oldIndex]));
         }
       }
       opCursor += 1;
@@ -782,7 +794,7 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
     for (let oldIndex = suffixFrom; oldIndex < suffixTo; oldIndex += 1) {
       const text = oldLines[oldIndex];
       if (text !== undefined) {
-        lines.push({ kind: 'context', text });
+        lines.push(diffLine('context', text, oldSource.prefixes[oldIndex]));
       }
     }
 

@@ -361,25 +361,25 @@ describe('workflow script unified diff', () => {
   });
 
   it('surfaces CR, LF, and CRLF differences inside template raw values', () => {
-    const expected = {
+    const expectedFor = (oldTerminator: string) => ({
       kind: 'hunks',
       hunks: [
         {
           header: '@@ -1,2 +1,2 @@',
           lines: [
             { kind: 'context', text: 'const v = String.raw`a' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: oldTerminator, text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
-    };
+    });
     expect(
       buildUnifiedScriptDiff('const v = String.raw`a\r\nb`;', 'const v = String.raw`a\nb`;')
-    ).toStrictEqual(expected);
+    ).toStrictEqual(expectedFor('\r\n'));
     expect(
       buildUnifiedScriptDiff('const v = String.raw`a\rb`;', 'const v = String.raw`a\nb`;')
-    ).toStrictEqual(expected);
+    ).toStrictEqual(expectedFor('\r'));
   });
 
   it('still treats line-ending differences inside template expressions as unchanged', () => {
@@ -409,8 +409,8 @@ describe('workflow script unified diff', () => {
           lines: [
             { kind: 'context', text: 'if (ok) /`/.test(s);' },
             { kind: 'context', text: 'const v = String.raw`a' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: '\r\n', text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
@@ -428,8 +428,8 @@ describe('workflow script unified diff', () => {
           lines: [
             { kind: 'context', text: 'for await (const x of y) /`/.test(x);' },
             { kind: 'context', text: 'const v = String.raw`a' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: '\r\n', text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
@@ -447,8 +447,8 @@ describe('workflow script unified diff', () => {
           lines: [
             { kind: 'context', text: 'obj.if(x) / `a/b` / 2;' },
             { kind: 'context', text: 'const v = String.raw`a' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: '\r\n', text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
@@ -468,8 +468,8 @@ describe('workflow script unified diff', () => {
           lines: [
             { kind: 'context', text: 'class C { #if() {} m() { this.#if() / `a/b` / 2; } }' },
             { kind: 'context', text: 'const v = String.raw`a' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: '\r\n', text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
@@ -487,8 +487,8 @@ describe('workflow script unified diff', () => {
           lines: [
             { kind: 'context', text: '1..if() / `a/b` / 2;' },
             { kind: 'context', text: 'const v = String.raw`a' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: '\r\n', text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
@@ -506,8 +506,8 @@ describe('workflow script unified diff', () => {
           lines: [
             { kind: 'context', text: 'fn(...await /`/.test(x) ? [1] : []);' },
             { kind: 'context', text: 'const v = String.raw`a' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: '\r\n', text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
@@ -525,9 +525,13 @@ describe('workflow script unified diff', () => {
             header: '@@ -1,3 +1,3 @@',
             lines: [
               { kind: 'context', text: 'const s = "a' },
-              { kind: 'context', text: 'b"; const v = String.raw`x' },
-              { kind: 'del', text: 'y`;' },
-              { kind: 'add', text: 'y`;' },
+              {
+                kind: 'context',
+                leadingTerminator: separator,
+                text: 'b"; const v = String.raw`x',
+              },
+              { kind: 'del', leadingTerminator: '\r\n', text: 'y`;' },
+              { kind: 'add', leadingTerminator: '\n', text: 'y`;' },
             ],
           },
         ],
@@ -543,8 +547,8 @@ describe('workflow script unified diff', () => {
           header: '@@ -1,2 +1,2 @@',
           lines: [
             { kind: 'context', text: 'const v = `a\\`' },
-            { kind: 'del', text: 'b`;' },
-            { kind: 'add', text: 'b`;' },
+            { kind: 'del', leadingTerminator: '\r\n', text: 'b`;' },
+            { kind: 'add', leadingTerminator: '\n', text: 'b`;' },
           ],
         },
       ],
@@ -552,7 +556,7 @@ describe('workflow script unified diff', () => {
   });
 
   it('surfaces changes when U+2028 or U+2029 terminators differ', () => {
-    const expected = {
+    const expectedFor = (separator: string) => ({
       kind: 'hunks',
       hunks: [
         {
@@ -560,17 +564,19 @@ describe('workflow script unified diff', () => {
           lines: [
             { kind: 'context', text: 'a' },
             { kind: 'del', text: 'b' },
-            { kind: 'add', text: 'b' },
+            { kind: 'add', leadingTerminator: separator, text: 'b' },
           ],
         },
       ],
-    };
-    expect(buildUnifiedScriptDiff('a\r\nb', 'a\u2028b')).toStrictEqual(expected);
-    expect(buildUnifiedScriptDiff('a\rb', 'a\u2029b')).toStrictEqual(expected);
+    });
+    expect(buildUnifiedScriptDiff('a\r\nb', 'a\u2028b')).toStrictEqual(expectedFor('\u2028'));
+    expect(buildUnifiedScriptDiff('a\rb', 'a\u2029b')).toStrictEqual(expectedFor('\u2029'));
   });
 
   it('splits lines on CR, U+2028, and U+2029 without phantom empty lines', () => {
     for (const terminator of ['\r', '\u2028', '\u2029']) {
+      const leadingTerminator =
+        terminator === '\u2028' || terminator === '\u2029' ? terminator : undefined;
       expect(
         buildUnifiedScriptDiff(`// note${terminator}alert(1)`, `// note${terminator}alert(2)`)
       ).toStrictEqual({
@@ -580,8 +586,12 @@ describe('workflow script unified diff', () => {
             header: '@@ -1,2 +1,2 @@',
             lines: [
               { kind: 'context', text: '// note' },
-              { kind: 'del', text: 'alert(1)' },
-              { kind: 'add', text: 'alert(2)' },
+              leadingTerminator === undefined
+                ? { kind: 'del', text: 'alert(1)' }
+                : { kind: 'del', leadingTerminator, text: 'alert(1)' },
+              leadingTerminator === undefined
+                ? { kind: 'add', text: 'alert(2)' }
+                : { kind: 'add', leadingTerminator, text: 'alert(2)' },
             ],
           },
         ],

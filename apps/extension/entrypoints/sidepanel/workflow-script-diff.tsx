@@ -62,21 +62,55 @@ const linePrefix = (kind: ScriptDiffLineKind): string => {
   }
 };
 
+const terminatorMarker = (
+  terminator: string
+): { description: string; label: string } | undefined => {
+  switch (terminator) {
+    case '\u2028': {
+      return { description: 'Unicode line separator U+2028', label: '[U+2028]' };
+    }
+    case '\u2029': {
+      return { description: 'Unicode paragraph separator U+2029', label: '[U+2029]' };
+    }
+    case '\r\n': {
+      return { description: 'Carriage return + line feed', label: '[CRLF]' };
+    }
+    case '\r': {
+      return { description: 'Carriage return', label: '[CR]' };
+    }
+    case '\n': {
+      return { description: 'Line feed', label: '[LF]' };
+    }
+    default: {
+      return undefined;
+    }
+  }
+};
+
 /**
- * Memoized on primitive kind and text so rebuilds of the diff reuse the
- * rendered row (and its highlight) when the row itself did not change.
+ * Memoized on primitive kind, text, and leadingTerminator so rebuilds of the
+ * diff reuse the rendered row (and its highlight) when the row itself did not
+ * change.
  */
 // eslint-disable-next-line prefer-arrow-callback -- named function expression preserves component identity in React DevTools
 const DiffLine = memo(function DiffLine({
   kind,
   text,
+  leadingTerminator,
 }: {
   kind: ScriptDiffLineKind;
   text: string;
+  leadingTerminator?: string | undefined;
 }): JSX.Element {
+  const marker = leadingTerminator ? terminatorMarker(leadingTerminator) : undefined;
   return (
     <div className={lineRowClassName(kind)}>
       {linePrefix(kind)}
+      {marker ? (
+        <span className="text-foreground-subtle" title={marker.description}>
+          {marker.label}
+        </span>
+      ) : null}
       {highlightScriptLine(text).map((span, index) => (
         // eslint-disable-next-line react/no-array-index-key -- token plus position is the stable key for a static line's spans
         <span className={syntaxClassName(span.token)} key={`${span.token}:${index}`}>
@@ -92,7 +126,12 @@ const DiffHunk = ({ hunk }: { hunk: ScriptDiffHunk }): JSX.Element => (
     <div className="whitespace-pre-wrap break-words text-foreground-subtle">{hunk.header}</div>
     {hunk.lines.map((line, index) => (
       // eslint-disable-next-line react/no-array-index-key -- header plus position is the stable key for a static hunk's rows
-      <DiffLine key={`${hunk.header}:${index}`} kind={line.kind} text={line.text} />
+      <DiffLine
+        key={`${hunk.header}:${index}`}
+        kind={line.kind}
+        leadingTerminator={line.leadingTerminator}
+        text={line.text}
+      />
     ))}
   </>
 );
@@ -100,7 +139,7 @@ const DiffHunk = ({ hunk }: { hunk: ScriptDiffHunk }): JSX.Element => (
 const PlainScriptBlock = ({ script }: { script: string }): JSX.Element => (
   <CollapsibleCodeBlock
     code={script.replaceAll(/\r\n|[\r\n\u2028\u2029]/g, '\n')}
-    forceExpanded={false}
+    forceExpanded={true}
   />
 );
 

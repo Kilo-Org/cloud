@@ -19,7 +19,12 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { setCreatedKeyId } from '@/lib/ssh/created-key';
-import { importedKeyInput } from '@/lib/ssh/key-input';
+import {
+  failureMessageKey,
+  type ImportFailure,
+  importedKeyInput,
+  type ReadyKey,
+} from '@/lib/ssh/key-input';
 import { nativeErrorCode, sshPackage } from '@/lib/ssh/native';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
 import { SSH_HOSTS_ROUTE } from '@/lib/ssh/routes';
@@ -27,25 +32,6 @@ import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
-type ImportMessageKey =
-  | 'ssh.keys.unsupported'
-  | 'ssh.keys.unreadable'
-  | 'ssh.import.unreadableFile';
-type ImportFailure =
-  | { readonly kind: 'wrongPassphrase' }
-  | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
-
-type ReadyKey = {
-  readonly label: string;
-  readonly publicKey: string;
-  readonly fingerprint: string;
-};
-function failureMessageKey(failure: ImportFailure | null): string | null {
-  if (failure === null || failure.kind === 'wrongPassphrase') {
-    return null;
-  }
-  return failure.messageKey;
-}
 
 /**
  * Reads an OpenSSH or PEM private key with the native core and stores it.

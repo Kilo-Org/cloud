@@ -589,11 +589,6 @@ vars:
     production: https://api.kilo.ai
     targets:
       - worker:auto-routing-benchmark
-  KILO_MCP_ORG_PENDING_INTERACTIONS:
-    description: Enable Kilo MCP support for organization pending-interactions scope after UTS issuer rollout.
-    production: 'on'
-    targets:
-      - worker:kilo-mcp
   KILO_OPENROUTER_BASE:
     description: Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`.
     production: http://localhost:3000/api
@@ -1163,6 +1158,11 @@ vars:
     production: 1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com
     targets:
       - worker:uts
+  SIGNIN_GOOGLE_NATIVE_CLIENT_IDS:
+    description: Comma-separated native mobile Google OAuth client IDs accepted as ID token audiences on `/signin/native/token`.
+    production: 1000529458754-rg853b6veuhcgfqqoqbh2gktpltljn5l.apps.googleusercontent.com,1000529458754-ofunjsefso5g50pp7kifn8kif9mjrqq4.apps.googleusercontent.com
+    targets:
+      - worker:uts
   SIGNIN_LINKEDIN_CLIENT_ID:
     description: Cloudflare Worker Wrangler non-secret variable `SIGNIN_LINKEDIN_CLIENT_ID`.
     production: 78089xi7ptev4z
@@ -1370,11 +1370,6 @@ vars:
     targets:
       - worker:uts
       - worker:uts-feed
-  UTS_EMIT_SSO_ORG_CLAIM:
-    description: Cloudflare Worker Wrangler non-secret variable `UTS_EMIT_SSO_ORG_CLAIM`.
-    production: 'on'
-    targets:
-      - worker:uts
   UTS_ENVIRONMENT_UTS_FEED_LOCAL:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`.
     production: development
@@ -1389,16 +1384,6 @@ vars:
   UTS_MAIL_FROM:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_MAIL_FROM`.
     production: Kilo Code <hi@app.kilocode.ai>
-    targets:
-      - worker:uts
-  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE:
-    description: Enable UTS issuer support for MCP organization pending-interactions scope.
-    production: 'on'
-    targets:
-      - worker:uts
-  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE:
-    description: Enable UTS issuer support for mobile organization pending-interactions scope.
-    production: 'on'
     targets:
       - worker:uts
   UTS_PERSONAL_DOMAIN_SSO_MODE:

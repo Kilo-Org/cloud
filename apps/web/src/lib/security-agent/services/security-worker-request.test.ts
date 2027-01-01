@@ -10,8 +10,9 @@ import {
 } from './security-worker-request';
 import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
 
-jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
-  readInternalApiSecret: async () => 'test-internal-secret',
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+  stsCallerToken: jest.fn(async () => 'test-sts-token'),
 }));
 
 const mockFetch = jest.fn();
@@ -21,7 +22,7 @@ const params = {
   url: 'https://security-auto-analysis.test/internal/manual-analysis-start',
   service: 'analysis' as const,
   worker: {
-    sender: { kind: 'legacy' as const },
+    sender: { kind: 'sts' as const, environment: 'production' as const },
     variable: 'security auto-analysis sender',
     label: 'security auto-analysis worker client',
   },
@@ -60,7 +61,7 @@ describe('postSecurityWorkerJson transport classification', () => {
     expect(error.code).toBe('PRECONDITION_FAILED');
     expect(error.message).toBe(SECURITY_SERVICE_UNAVAILABLE_MESSAGE);
     expect(error.message).not.toContain('security-auto-analysis.test');
-    expect(error.message).not.toContain('test-internal-secret');
+    expect(error.message).not.toContain('test-sts-token');
   });
 
   it('treats a name-resolution failure across every tried address as definitive', async () => {
@@ -147,7 +148,7 @@ describe('postSecurityWorkerJson', () => {
       expect(error).toBeInstanceOf(TRPCError);
       expect((error as TRPCError).code).toBe('BAD_GATEWAY');
       expect((error as TRPCError).message).not.toContain('security-auto-analysis.test');
-      expect((error as TRPCError).message).not.toContain('test-internal-secret');
+      expect((error as TRPCError).message).not.toContain('test-sts-token');
     } finally {
       jest.useRealTimers();
     }

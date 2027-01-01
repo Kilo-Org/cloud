@@ -3,11 +3,10 @@ import {
   JWKS_PATH,
   STS_OAUTH_TOKEN_HTTP_PATH,
   STS_PROTECTED_RESOURCE_METADATA_PATH,
-  STS_SECRET_CRUD,
-  STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts';
 import { UTS_ACR_AAL2, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import type { StsConfig } from './env';
+import { STAFF_SCOPES } from './secret-crud/staff-token';
 
 export const OAUTH_TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange';
 
@@ -35,7 +34,7 @@ export function stsProtectedResourceMetadata(config: StsConfig) {
   return {
     resource: config.issuer,
     authorization_servers: [config.issuer, UTS_ENDPOINTS[config.environment].issuer],
-    scopes_supported: [STS_SECRET_CRUD.scope, STS_SECRET_CRUD_APPROVE.scope],
+    scopes_supported: [...STAFF_SCOPES],
     bearer_methods_supported: ['header'],
     resource_name: 'Kilo STS',
   };

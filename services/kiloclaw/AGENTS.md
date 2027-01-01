@@ -167,24 +167,21 @@ The alarm runs for ALL statuses (not just `running`). `destroying` short-circuit
 
 ### Shared core secrets and their exit path
 
-`kiloclaw` binds the STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`) only to mint its web
-internal scopes; that policy grants no secrets (`secrets: []`), so `NEXTAUTH_SECRET` still arrives
-as a plain `wrangler secret put` copy of the core Kilo Cloud secret and has live production readers.
+`kiloclaw` binds the STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`) to mint scoped web
+and chat tokens and read `/shared/NEXTAUTH_SECRET`. The Worker copy covers an absent binding or
+an older bundle without the grant, never a failed STS read. HTTP callers get a retryable 503 on outage.
 `INTERNAL_API_SECRET` has none: platform routes admit only STS in every environment, and
 outbound Web calls mint STS tokens. The exact paths:
 
 | Secret | Production readers |
 |---|---|
-| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`) and signs the legacy auth cookie in `redeemCodeAndSetCookie`; `validateRequiredEnv` refuses to serve without it (`src/index.ts:128`). It is also the signer for every per-user `KILOCODE_API_KEY`: `mintFreshApiKey` signs a Kilo token for the machine (`src/durable-objects/kiloclaw-instance/config.ts:91-124`), `buildUserEnvVars` mints at startup and on every config rebuild (`config.ts:131-190`), `gateway/env.ts:178-180` injects it as `KILOCODE_API_KEY`, and the reconciler mints a fresh key when one approaches expiry (`reconcile.ts:282-303`). |
+| `NEXTAUTH_SECRET` | `authMiddleware` verifies the user's HS256 Kilo JWT, then the account's `api_token_pepper` against Postgres (`src/auth/middleware.ts:23`); `access-gateway` verifies the same family for instance access (`src/routes/access-gateway.ts:335,433`) and signs the legacy auth cookie in `redeemCodeAndSetCookie`; `validateRequiredEnv` requires either STS or the Worker copy (`src/index.ts:128`). It is also the signer for every per-user `KILOCODE_API_KEY`: `mintFreshApiKey` signs a Kilo token for the machine (`src/durable-objects/kiloclaw-instance/config.ts:91-124`), `buildUserEnvVars` mints at startup and on every config rebuild (`config.ts:131-190`), `gateway/env.ts:178-180` injects it as `KILOCODE_API_KEY`, and the reconciler mints a fresh key when one approaches expiry (`reconcile.ts:282-303`). |
 | `INTERNAL_API_SECRET` | None. `internalApiMiddleware` admits only scoped STS tokens via `admitSts` and refuses `x-internal-api-key` on every `/api/platform/*` route in every environment (`src/auth/middleware.ts`), and the controller check-in and scheduled action notices go through `webInternalHeaders`, which sends the secret only in development and mints an STS token otherwise (`src/web-internal-auth.ts`). The inbound senders `gmail-push`, `kiloclaw-billing`, `kiloclaw-inbound-email` and Web's `KiloClawInternalClient` send scoped STS tokens. |
 
 Cutover, in the order that keeps every caller working:
 
-1. `NEXTAUTH_SECRET` track: add an STS read over the `SecretsBroker` binding (`workload:
-   kiloclaw`, `identity: worker-binding`, `secrets: [NEXTAUTH_SECRET]`, resolving from `/shared`)
-   plus that binding in `wrangler.jsonc` (`props.caller: kiloclaw`), and read the signer through
-   it. That keeps the JWT contract while removing the plain copy from the Worker's own bindings;
-   the value still lives in `/shared` and is rotated once for every legacy verifier.
+1. Keep the Worker copy of `NEXTAUTH_SECRET` until all deployed and rollback versions read
+   the same signer from STS. Rotate the shared value and any remaining copies together.
    The end state is UTS access tokens (`@kilocode/verify` / `@kilocode/worker-uts-auth`), which
    removes the signer from `kiloclaw` entirely. That step must also replace the **machine API-key
    mint**, not only request auth: `mintFreshApiKey` has no UTS alternative today, so startup and
@@ -235,7 +232,7 @@ Volumes are region-pinned. Once a user's volume is created in a region, their ma
 ## Commands
 
 ```bash
-pnpm typecheck        # tsgo
+pnpm typecheck        # tsrs
 pnpm lint             # oxlint
 pnpm format           # oxfmt
 pnpm test             # vitest (node)

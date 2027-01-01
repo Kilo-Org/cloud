@@ -1,6 +1,8 @@
 import {
   PAYMENT_METHOD_BADGE_VARIANTS,
   PAYMENT_METHOD_STATUS_DESCRIPTIONS,
+  clearMicrodollarFormatterCache,
+  formatMicrodollars,
   getPaymentMethodBadgeVariant,
   getPaymentMethodStatusDescription,
 } from '@/lib/admin-utils';
@@ -57,5 +59,133 @@ describe('admin-utils payment method status presentation', () => {
       expect(getPaymentMethodStatusDescription(status)).toBeNull();
       expect(getPaymentMethodBadgeVariant(status)).toBe('outline');
     }
+  });
+});
+
+const MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE = 16;
+const MICRODOLLAR_FORMATTER_CACHE_TTL_MS = 60 * 60 * 1000;
+
+describe('formatMicrodollars', () => {
+  const OriginalNumberFormat = Intl.NumberFormat;
+  let formatCtorCount = 0;
+
+  beforeEach(() => {
+    formatCtorCount = 0;
+    clearMicrodollarFormatterCache();
+    jest.spyOn(Intl, 'NumberFormat').mockImplementation((locale, options) => {
+      formatCtorCount++;
+      return new OriginalNumberFormat(locale, options);
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('preserves formatted currency output across precisions', () => {
+    expect(formatMicrodollars(1_500_000)).toBe('$1.50');
+    expect(formatMicrodollars(1_500_000, 2)).toBe('$1.50');
+    expect(formatMicrodollars(2_000_000, 0)).toBe('$2');
+    expect(formatMicrodollars(1_500_000, 4)).toBe('$1.5000');
+
+    for (const value of [-1_500_000, -1, 0, -0]) {
+      const expected = new OriginalNumberFormat(undefined, {
+        style: 'currency',
+        currency: 'USD',
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0,
+      }).format(value / 1_000_000);
+      expect(formatMicrodollars(value, 0)).toBe(expected);
+    }
+  });
+
+  it('reuses cached formatters per precision and shares default with explicit 2', () => {
+    expect(formatMicrodollars(1_000_000)).toBe('$1.00');
+    expect(formatCtorCount).toBe(1);
+
+    expect(formatMicrodollars(2_000_000)).toBe('$2.00');
+    expect(formatMicrodollars(2_000_000, 2)).toBe('$2.00');
+    expect(formatMicrodollars(2_000_000, 2)).toBe('$2.00');
+    expect(formatCtorCount).toBe(1);
+
+    expect(formatMicrodollars(2_000_000, 4)).toBe('$2.0000');
+    expect(formatMicrodollars(2_000_000, 0)).toBe('$2');
+    expect(formatCtorCount).toBe(3);
+  });
+
+  it('expires cached formatters after the TTL boundary', () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(1);
+
+    now += MICRODOLLAR_FORMATTER_CACHE_TTL_MS - 1;
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(1);
+
+    now += 1;
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(2);
+
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(2);
+  });
+
+  it('invalidates cached formatters via clearMicrodollarFormatterCache', () => {
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(1);
+
+    clearMicrodollarFormatterCache();
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(2);
+  });
+
+  it('evicts the least recently used precision when the cache is full', () => {
+    for (let digits = 0; digits < MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE; digits++) {
+      formatMicrodollars(1_000_000, digits);
+    }
+    expect(formatCtorCount).toBe(MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE);
+
+    // Refresh precision 0 so precision 1 becomes the oldest entry.
+    formatMicrodollars(1_000_000, 0);
+    expect(formatCtorCount).toBe(MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE);
+
+    // Inserting precision 16 evicts precision 1.
+    formatMicrodollars(1_000_000, MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE);
+    expect(formatCtorCount).toBe(MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE + 1);
+
+    formatMicrodollars(1_000_000, 0);
+    expect(formatCtorCount).toBe(MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE + 1);
+
+    formatMicrodollars(1_000_000, 1);
+    expect(formatCtorCount).toBe(MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE + 2);
+
+    formatMicrodollars(1_000_000, MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE);
+    expect(formatCtorCount).toBe(MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE + 2);
+  });
+
+  it('propagates RangeError for invalid precisions without polluting or evicting the cache', () => {
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(1);
+
+    for (const invalid of [-1, 101, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => formatMicrodollars(1_000_000, invalid)).toThrow(RangeError);
+    }
+
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(5);
+
+    for (let digits = 0; digits < MICRODOLLAR_FORMATTER_CACHE_MAX_SIZE; digits++) {
+      formatMicrodollars(1_000_000, digits);
+    }
+    const countAfterFill = formatCtorCount;
+    expect(() => formatMicrodollars(1_000_000, -1)).toThrow(RangeError);
+    expect(formatCtorCount).toBe(countAfterFill + 1);
+
+    // Cached precisions remain usable after the failed construction.
+    formatMicrodollars(1_000_000, 0);
+    formatMicrodollars(1_000_000, 2);
+    expect(formatCtorCount).toBe(countAfterFill + 1);
   });
 });

@@ -6,11 +6,13 @@ import { STS_CREDENTIAL_ISSUANCE_PUBLISH, isRegisteredStsScope } from '@kilocode
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import { z } from 'zod';
+import { parsePolicySources } from '../../src/policy/load';
 import { PolicySchema } from '../../src/policy/schema';
-import { repoRoot, shippedPolicyDocuments } from './repo';
+import { repoRoot, shippedPolicySources } from './repo';
 import {
   AUDIT_RELAY_DEPLOYMENTS,
   CLASSIFIED_KEYS,
+  GITHUB_APP_RELAY_PRODUCTION_URL,
   LOGPUSH_EXCEPTIONS,
   type WorkerConfig,
   auditRelayOidcProblems,
@@ -38,9 +40,19 @@ const readWorkerConfig = (root: string, path: string) =>
 
 const ALL_ENVIRONMENTS = ['development', 'production'];
 const PATH = 'services/consumer/wrangler.jsonc';
+const productionLeaseTargets = JSON.parse(
+  String(
+    readWorkerConfig(repoRoot, 'services/sts/wrangler.jsonc').config.vars
+      ?.DB_MIGRATION_LEASE_TARGETS
+  )
+) as Record<'app' | 'uts', { clientHost: string }>;
+const PROD_APP_SUPABASE_HOST = productionLeaseTargets.app.clientHost;
+const PROD_UTS_SUPABASE_HOST = productionLeaseTargets.uts.clientHost;
 
 const shippedPolicies = () =>
-  shippedPolicyDocuments().map(({ document }) => PolicySchema.parse(document));
+  Object.values(parsePolicySources(shippedPolicySources())).map(document =>
+    PolicySchema.parse(document)
+  );
 
 const repoConfigs = () => workerConfigPaths(repoRoot).map(path => readWorkerConfig(repoRoot, path));
 
@@ -160,9 +172,7 @@ describe('repository Worker configs', () => {
 
   it('routes production STS GitHub App calls through the GitHub relay and keeps local direct', () => {
     const sts = repoConfigs().find(candidate => candidate.path === 'services/sts/wrangler.jsonc');
-    expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(
-      'https://github-app-relay.kiloapps.io/sts-github-app'
-    );
+    expect(sts?.config.vars?.GITHUB_APP_RELAY_URL).toBe(GITHUB_APP_RELAY_PRODUCTION_URL);
     expect(sts?.config.env?.local?.vars?.GITHUB_APP_RELAY_URL).toBe('');
   });
 
@@ -655,6 +665,22 @@ describe('worker config rules', () => {
   });
 
   it('refuses an STS block whose vars readConfig would refuse or whose issuer differs', () => {
+    const appLeaseTarget = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      clientHost: PROD_APP_SUPABASE_HOST,
+      clientPort: 5432,
+      sslMode: 'verify-full',
+    } as const;
+    const utsLeaseTarget = {
+      ...appLeaseTarget,
+      passwordSecret: 'DB_MIGRATION_ISSUER_UTS_PASSWORD',
+      clientHost: PROD_UTS_SUPABASE_HOST,
+    } as const;
     const vars = {
       STS_ENVIRONMENT: 'production',
       STS_ISSUER: 'https://sts.kilo-sts.dev',
@@ -665,11 +691,20 @@ describe('worker config rules', () => {
       MINTING_MANAGER_IDENTITY_ID: 'minting-identity',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      GITHUB_APP_RELAY_URL: '',
+      GITHUB_APP_RELAY_URL: GITHUB_APP_RELAY_PRODUCTION_URL,
       CF_DEPLOY_ACCOUNT_ID: '',
+      DB_MIGRATION_LEASE_TARGETS: JSON.stringify({ app: appLeaseTarget, uts: utsLeaseTarget }),
     };
     const sts = (blockVars: Record<string, string>) =>
       parseWorkerConfig('services/sts/wrangler.jsonc', { name: 'sts', vars: blockVars });
+    const stsProblems = (targets: unknown) =>
+      stsVarProblems([
+        sts({
+          ...vars,
+          DB_MIGRATION_LEASE_TARGETS:
+            typeof targets === 'string' ? targets : JSON.stringify(targets),
+        }),
+      ]);
     expect(stsVarProblems([sts(vars)])).toEqual([]);
     expect(stsVarProblems([sts({ ...vars, TOKEN_SIGNING_KIDS_REVOKED: 'a'.repeat(43) })])).toEqual(
       []
@@ -685,7 +720,7 @@ describe('worker config rules', () => {
       stsVarProblems([
         sts({
           ...vars,
-          GITHUB_APP_RELAY_URL: 'https://github-app-relay.kiloapps.io/sts-github-app',
+          GITHUB_APP_RELAY_URL: GITHUB_APP_RELAY_PRODUCTION_URL,
           CF_DEPLOY_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
         }),
       ])
@@ -706,6 +741,120 @@ describe('worker config rules', () => {
     // Only the local block names the loopback issuer; a deployed block never does.
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts.kilo-sts.dev',
+    ]);
+    for (const relayUrl of ['', 'https://github-app-relay.example.test/sts-github-app']) {
+      expect(
+        stsVarProblems([sts({ ...vars, GITHUB_APP_RELAY_URL: relayUrl })]),
+        JSON.stringify(relayUrl)
+      ).toEqual([
+        `services/sts/wrangler.jsonc (top level): GITHUB_APP_RELAY_URL is ${relayUrl}, expected ${GITHUB_APP_RELAY_PRODUCTION_URL}`,
+      ]);
+    }
+    const divergentOperatorTarget = {
+      ...appLeaseTarget,
+      clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co',
+    };
+    expect(
+      stsProblems({
+        app: { ...appLeaseTarget, clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co' },
+        uts: utsLeaseTarget,
+      })
+    ).toEqual([expect.stringContaining('DB_MIGRATION_LEASE_TARGETS.app resolves to')]);
+    expect(
+      stsProblems({
+        app: appLeaseTarget,
+        uts: { ...utsLeaseTarget, clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co' },
+      })
+    ).toEqual([expect.stringContaining('DB_MIGRATION_LEASE_TARGETS.uts resolves to')]);
+    expect(stsProblems({})).toEqual([
+      expect.stringContaining('DB_MIGRATION_LEASE_TARGETS.app is required'),
+      expect.stringContaining('DB_MIGRATION_LEASE_TARGETS.uts is required'),
+    ]);
+    expect(
+      stsProblems({
+        app: appLeaseTarget,
+        uts: utsLeaseTarget,
+        'app-readonly': divergentOperatorTarget,
+      })
+    ).toEqual([expect.stringContaining('vars do not pass EnvVarsSchema')]);
+  });
+
+  it('requires STS test lease targets to parse and stay synthetic', () => {
+    const syntheticApp = {
+      mode: 'direct',
+      host: '127.0.0.1',
+      port: 5432,
+      database: 'postgres',
+      user: 'kilo_lease_issuer',
+      passwordSecret: 'DB_MIGRATION_ISSUER_APP_PASSWORD',
+      clientHost: 'db.abcdefghijklmnopqrst.supabase.co',
+      clientPort: 5432,
+      sslMode: 'verify-full',
+    } as const;
+    const syntheticUts = {
+      ...syntheticApp,
+      passwordSecret: 'DB_MIGRATION_ISSUER_UTS_PASSWORD',
+      clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co',
+    } as const;
+    const syntheticAppReadonlyDivergent = {
+      ...syntheticApp,
+      clientHost: 'db.zyxwvutsrqponmlkjihg.supabase.co',
+    };
+    const leakedAppTarget = { ...syntheticApp, clientHost: PROD_APP_SUPABASE_HOST };
+    const leakedUtsTarget = {
+      ...syntheticUts,
+      host: PROD_UTS_SUPABASE_HOST,
+      clientHost: undefined,
+    };
+    const leakedUtsHyperdrive = {
+      mode: 'hyperdrive',
+      binding: 'DB_MIGRATION_LEASE_UTS',
+      clientHost: PROD_UTS_SUPABASE_HOST,
+      clientPort: 5432,
+      clientDatabase: 'postgres',
+      sslMode: 'verify-full',
+    };
+    const stsTest = (targets: unknown) =>
+      parseWorkerConfig('services/sts/wrangler.test.jsonc', {
+        name: 'sts-test',
+        vars: {
+          DB_MIGRATION_LEASE_TARGETS:
+            typeof targets === 'string' ? targets : JSON.stringify(targets),
+        },
+      });
+    const stsTestProblems = (targets: unknown) => stsVarProblems([stsTest(targets)]);
+
+    expect(
+      stsTestProblems({
+        app: syntheticApp,
+        uts: syntheticUts,
+        'app-readonly': syntheticApp,
+        'app-dml': syntheticApp,
+      })
+    ).toEqual([]);
+    expect(stsTestProblems('not json')).toEqual([
+      expect.stringContaining('DB_MIGRATION_LEASE_TARGETS is invalid'),
+    ]);
+    expect(stsTestProblems({ unknown: syntheticApp })).toEqual([
+      expect.stringContaining('DB_MIGRATION_LEASE_TARGETS is invalid'),
+    ]);
+    expect(
+      stsTestProblems({ app: syntheticApp, 'app-readonly': syntheticAppReadonlyDivergent })
+    ).toEqual([expect.stringContaining('DB_MIGRATION_LEASE_TARGETS is invalid')]);
+    expect(stsTestProblems({ app: leakedAppTarget })).toEqual([
+      expect.stringContaining(
+        'DB_MIGRATION_LEASE_TARGETS.app references a production Supabase project ref'
+      ),
+    ]);
+    expect(stsTestProblems({ uts: leakedUtsTarget })).toEqual([
+      expect.stringContaining(
+        'DB_MIGRATION_LEASE_TARGETS.uts references a production Supabase project ref'
+      ),
+    ]);
+    expect(stsTestProblems({ uts: leakedUtsHyperdrive })).toEqual([
+      expect.stringContaining(
+        'DB_MIGRATION_LEASE_TARGETS.uts references a production Supabase project ref'
+      ),
     ]);
   });
 

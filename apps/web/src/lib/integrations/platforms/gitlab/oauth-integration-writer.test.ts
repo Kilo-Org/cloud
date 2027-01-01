@@ -152,10 +152,10 @@ describe('GitLab OAuth integration writer', () => {
         metadata: expect.objectContaining({
           gitlab_instance_url: input.providerBaseUrl,
           client_id: input.oauthClientId,
-          auth_type: 'oauth',
         }),
       })
     );
+    expect(integration.metadata).not.toHaveProperty('auth_type');
     expect(integration.metadata).not.toHaveProperty('access_token');
     expect(integration.metadata).not.toHaveProperty('refresh_token');
     expect(integration.metadata).not.toHaveProperty('token_expires_at');
@@ -433,11 +433,9 @@ describe('GitLab OAuth integration writer', () => {
         integration_type: 'oauth',
         platform_account_id: 'new-provider-id',
         platform_account_login: 'new-login',
-        metadata: expect.objectContaining({
-          auth_type: 'oauth',
-        }),
       })
     );
+    expect(updatedIntegration.metadata).not.toHaveProperty('auth_type');
     const replacedAccountSecret = (updatedIntegration.metadata as Record<string, unknown> | null)
       ?.webhook_secret;
     expect(replacedAccountSecret).not.toBe('preserved-webhook-secret');

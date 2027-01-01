@@ -35,7 +35,7 @@ jobs:
   bundle:
     # Only main of the canonical repository: both AWS roles also require refs/heads/main.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -90,11 +90,12 @@ jobs:
   bake:
     needs: bundle
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     # Two builders of at most 30 minutes each, and two images of at most 20 minutes each.
     timeout-minutes: 110
     environment: byoc-image-bake
     permissions:
+      actions: read
       contents: read
       id-token: write
     outputs:
@@ -108,6 +109,43 @@ jobs:
       # bake.sh tags its builders with this value; the last step terminates any that remain.
       KILO_BAKE_RUN_TAG: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
+
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -242,14 +280,52 @@ jobs:
       github.ref == 'refs/heads/main' &&
       inputs.publish &&
       needs.bake.result == 'success'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 20
     # Requires a reviewer: approval makes the image public to every AWS account.
     environment: byoc-image-publication
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
+
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''

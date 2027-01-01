@@ -51,11 +51,6 @@ report_memory_peak() {
 }
 trap report_memory_peak EXIT
 
-# The Go-based tsgo compiler spawns a worker per host CPU by default; when the
-# host reports many cores, every concurrent workspace compiles with that many
-# threads and they thrash each other. Two threads per compiler and four
-# workspace compilers fit an 8-vCPU runner without oversubscribing it.
-export GOMAXPROCS=2
 
 # WXT generates the tsconfig apps/extension/tsconfig.json extends during its
 # postinstall (`wxt prepare`). An install with scripts disabled (`--ignore-scripts`)
@@ -177,9 +172,9 @@ if [ -n "$group" ]; then
       if affects web; then
         # A full check: from main's build info, an edit to a shared module
         # rechecks more than a full check costs.
-        GOMAXPROCS="${TSGO_WEB_GOMAXPROCS:-8}" tsgo --noEmit --checkers "${TSGO_CHECKERS:-8}" -p apps/web/tsconfig.json --incremental false &
+        tsrs --noEmit --checkers "${TSRS_CHECKERS:-8}" -p apps/web/tsconfig.json --incremental false &
         pid1=$!
-        tsgo --noEmit -p dev/tsconfig.json &
+        tsrs --noEmit -p dev/tsconfig.json &
         pid2=$!
         rc1=0
         wait "$pid1" || rc1=$?
@@ -192,7 +187,7 @@ if [ -n "$group" ]; then
       ;;
     storybook)
       if affects @kilocode/storybook; then
-        GOMAXPROCS="${TSGO_WEB_GOMAXPROCS:-8}" tsgo --noEmit --checkers "${TSGO_CHECKERS:-8}" -p apps/storybook/tsconfig.json --incremental false
+        tsrs --noEmit --checkers "${TSRS_CHECKERS:-8}" -p apps/storybook/tsconfig.json --incremental false
       fi
       ;;
     trpc)
@@ -212,9 +207,7 @@ if [ -n "$group" ]; then
       fi
       if affects kilo-extension && ! extension_ci_typechecks; then
         prepare_extension_types
-        # This group runs one compiler, so it can use the CI checker budget
-        # instead of the two-thread cap the multi-workspace groups need.
-        GOMAXPROCS="${TSGO_CHECKERS:-8}" pnpm --filter kilo-extension run typecheck
+        pnpm --filter kilo-extension run typecheck
       fi
       ;;
     packages)
@@ -361,9 +354,9 @@ else
   pnpm --filter @kilocode/harness-sdk run build
 fi
 
-# 2. Root typechecks (always — they are fast with incremental tsgo)
-tsgo --noEmit -p apps/web/tsconfig.json
-tsgo --noEmit -p dev/tsconfig.json
+# 2. Root typechecks (always — they are fast with incremental tsrs)
+tsrs --noEmit -p apps/web/tsconfig.json
+tsrs --noEmit -p dev/tsconfig.json
 
 # 3. Workspace typecheck
 if ! $changes_only || [ "$full" = true ]; then

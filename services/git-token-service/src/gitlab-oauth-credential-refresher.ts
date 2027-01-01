@@ -1,3 +1,4 @@
+import { isBlockedAccount } from '@kilocode/db';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   kilocode_users,
@@ -12,9 +13,14 @@ import {
   buildGitLabOAuthCredentialAad,
 } from '@kilocode/worker-utils/gitlab-credential';
 import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
-import { and, eq, exists, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, exists, isNull, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { availableAccountCondition } from './account-availability.js';
+import {
+  gitLabActiveIntegrationConditions,
+  gitLabIntegrationOwnerCondition,
+  selectAuthorizedGitLabIntegrations,
+} from './gitlab-lookup-service.js';
 import {
   GitLabCredentialCrypto,
   type GitLabCredentialCryptoEnv,
@@ -25,10 +31,12 @@ import type { GitLabOAuthCredentialRefresher as GitLabOAuthCredentialRefresherCo
 import { gitTokenKmsDekCacheScope, invalidateGitTokenKmsDekCacheScope } from './kms-envelope.js';
 import { readBoundedJsonBody } from './lib/bounded-read.js';
 import { fetchGitLabInstance } from './lib/gitlab-instance-fetch.js';
+import { needsGitLabOAuthRefresh } from './lib/gitlab-oauth-expiry.js';
 import { readGitTokenServiceSecret, type GitTokenServiceSecretsEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   claimRefreshLease,
+  liveRefreshLeaseExists,
   newRefreshLeaseAttemptId,
   releaseRefreshLease,
 } from './lib/oauth-refresh-lease.js';
@@ -68,9 +76,14 @@ const GitLabRefreshMetadataSchema = z
   })
   .passthrough();
 
-const REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const MAX_REFRESH_RESPONSE_BYTES = 64_000;
 const GITLAB_OAUTH_REFRESH_TIMEOUT_MS = 10_000;
+
+const LIVE_GITLAB_OAUTH_PARENT = {
+  platform: 'gitlab',
+  integrationType: 'oauth',
+  integrationStatus: 'active',
+} as const;
 
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
@@ -105,6 +118,10 @@ type RefreshPhase =
   | { status: 'refresh'; inputs: RefreshInputs }
   | CurrentCredential
   | RefreshResult;
+type RefreshPrecheck =
+  | { status: 'proceed' }
+  | CurrentCredential
+  | Exclude<RefreshResult, { status: 'available' }>;
 /** Secrets of the candidate row, unwrapped before the exchange lease is claimed. */
 type PreopenedSecrets = {
   refresh: GitLabCredentialDecryptionResult;
@@ -130,109 +147,174 @@ async function readBoundedJson(response: Response): Promise<unknown> {
   return readBoundedJsonBody(stream, MAX_REFRESH_RESPONSE_BYTES);
 }
 
-function ownsParent(
-  row: {
-    ownedByUserId: string | null;
-    ownedByOrganizationId: string | null;
-  },
-  input: RefreshInput
+type RefreshRowShape = {
+  credential: unknown;
+  integrationId: string;
+  platform: string | null;
+  integrationType: string | null;
+  integrationStatus: string | null;
+  suspendedAt: string | Date | null;
+  authInvalidAt: string | Date | null;
+  ownedByUserId: string | null;
+  ownedByOrganizationId: string | null;
+  organizationId: string | null;
+  organizationDeletedAt: string | Date | null;
+  membershipId: string | null;
+  userBlockedAt: string | Date | null;
+  userBlockedReason: string | null;
+  accountId: string | null;
+  accountLogin: string | null;
+  metadata: unknown;
+};
+
+function isLiveGitLabOAuthParent(loaded: RefreshRowShape, input: RefreshInput): boolean {
+  if (
+    loaded.integrationId !== input.parent.integrationId ||
+    loaded.platform !== LIVE_GITLAB_OAUTH_PARENT.platform ||
+    loaded.integrationType !== LIVE_GITLAB_OAUTH_PARENT.integrationType ||
+    loaded.integrationStatus !== LIVE_GITLAB_OAUTH_PARENT.integrationStatus ||
+    loaded.suspendedAt !== null ||
+    loaded.authInvalidAt !== null ||
+    isBlockedAccount({
+      blockedAt: loaded.userBlockedAt,
+      blockedReason: loaded.userBlockedReason,
+    })
+  ) {
+    return false;
+  }
+  if (input.owner.type === 'org') {
+    return (
+      loaded.ownedByOrganizationId === input.owner.id &&
+      loaded.ownedByUserId === null &&
+      loaded.organizationId === input.owner.id &&
+      loaded.organizationDeletedAt === null &&
+      loaded.membershipId !== null
+    );
+  }
+  return loaded.ownedByUserId === input.owner.id && loaded.ownedByOrganizationId === null;
+}
+
+function parseRefreshRow(loaded: RefreshRowShape, input: RefreshInput): LoadedRefreshRow | null {
+  const parsedCredential = GitLabOAuthCredentialRowSchema.safeParse(loaded.credential);
+  const parsedMetadata = GitLabRefreshMetadataSchema.safeParse(loaded.metadata ?? {});
+  if (!parsedCredential.success || !parsedMetadata.success) return null;
+  const credential = parsedCredential.data;
+  const metadata = parsedMetadata.data;
+  const instanceUrl = normalizeGitLabInstanceUrl(
+    metadata.gitlab_instance_url ?? 'https://gitlab.com'
+  );
+  if (
+    !instanceUrl ||
+    instanceUrl !== credential.provider_base_url ||
+    credential.id !== input.credential.id ||
+    loaded.integrationId !== credential.platform_integration_id ||
+    loaded.accountId !== credential.provider_subject_id ||
+    loaded.accountLogin !== credential.provider_subject_login ||
+    credential.revoked_at !== null ||
+    !isLiveGitLabOAuthParent(loaded, input)
+  ) {
+    return null;
+  }
+  return { credential, metadata, instanceUrl, integrationId: loaded.integrationId };
+}
+
+function shouldRefreshCredential(
+  credential: LoadedRefreshRow['credential'],
+  input: RefreshInput,
+  now: Date
 ): boolean {
-  return input.owner.type === 'org'
-    ? row.ownedByOrganizationId === input.owner.id && row.ownedByUserId === null
-    : row.ownedByUserId === input.owner.id && row.ownedByOrganizationId === null;
+  if (credential.credential_version !== input.credential.credential_version) return false;
+  return needsGitLabOAuthRefresh(credential.access_token_expires_at, now.getTime());
+}
+
+const refreshRowColumns = {
+  credential: platform_oauth_credentials,
+  integrationId: platform_integrations.id,
+  platform: platform_integrations.platform,
+  integrationType: platform_integrations.integration_type,
+  integrationStatus: platform_integrations.integration_status,
+  suspendedAt: platform_integrations.suspended_at,
+  authInvalidAt: platform_integrations.auth_invalid_at,
+  ownedByUserId: platform_integrations.owned_by_user_id,
+  ownedByOrganizationId: platform_integrations.owned_by_organization_id,
+  organizationId: organizations.id,
+  organizationDeletedAt: organizations.deleted_at,
+  membershipId: organization_memberships.id,
+  userBlockedAt: kilocode_users.blocked_at,
+  userBlockedReason: kilocode_users.blocked_reason,
+  accountId: platform_integrations.platform_account_id,
+  accountLogin: platform_integrations.platform_account_login,
+  metadata: platform_integrations.metadata,
+};
+
+function gitLabOAuthActorJoinCondition(input: Pick<RefreshInput, 'actor'>) {
+  return and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition());
+}
+
+function liveGitLabOAuthParentSql(input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>) {
+  const owner =
+    input.owner.type === 'org'
+      ? { userId: input.actor.userId, orgId: input.owner.id }
+      : { userId: input.owner.id };
+  return [
+    eq(platform_integrations.id, input.parent.integrationId),
+    eq(platform_integrations.integration_type, LIVE_GITLAB_OAUTH_PARENT.integrationType),
+    ...gitLabActiveIntegrationConditions(),
+    gitLabIntegrationOwnerCondition(owner),
+  ];
+}
+
+function buildRefreshRowQuery(
+  db: WorkerDb | WorkerTransaction,
+  input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>,
+  selection: typeof refreshRowColumns | (typeof refreshRowColumns & { hasLiveLease: SQL<boolean> })
+) {
+  return selectAuthorizedGitLabIntegrations(db, selection, { userId: input.actor.userId })
+    .innerJoin(
+      platform_oauth_credentials,
+      eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
+    )
+    .where(and(...liveGitLabOAuthParentSql(input)))
+    .limit(1);
 }
 
 export function buildGitLabOAuthRefreshRowQuery(
   db: WorkerDb | WorkerTransaction,
   input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>
 ) {
-  return db
-    .select({
-      credential: platform_oauth_credentials,
-      integrationId: platform_integrations.id,
-      platform: platform_integrations.platform,
-      integrationType: platform_integrations.integration_type,
-      integrationStatus: platform_integrations.integration_status,
-      suspendedAt: platform_integrations.suspended_at,
-      authInvalidAt: platform_integrations.auth_invalid_at,
-      ownedByUserId: platform_integrations.owned_by_user_id,
-      ownedByOrganizationId: platform_integrations.owned_by_organization_id,
-      organizationId: organizations.id,
-      organizationDeletedAt: organizations.deleted_at,
-      membershipId: organization_memberships.id,
-      userBlockedAt: kilocode_users.blocked_at,
-      userBlockedReason: kilocode_users.blocked_reason,
-      accountId: platform_integrations.platform_account_id,
-      accountLogin: platform_integrations.platform_account_login,
-      metadata: platform_integrations.metadata,
-    })
-    .from(platform_integrations)
-    .innerJoin(
-      platform_oauth_credentials,
-      eq(platform_oauth_credentials.platform_integration_id, platform_integrations.id)
-    )
-    .innerJoin(
-      kilocode_users,
-      and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
-    )
-    .leftJoin(organizations, eq(organizations.id, platform_integrations.owned_by_organization_id))
-    .leftJoin(
-      organization_memberships,
-      and(
-        eq(
-          organization_memberships.organization_id,
-          platform_integrations.owned_by_organization_id
-        ),
-        eq(organization_memberships.kilo_user_id, input.actor.userId)
-      )
-    )
-    .where(
-      and(
-        eq(platform_integrations.id, input.parent.integrationId),
-        eq(platform_integrations.platform, 'gitlab'),
-        eq(platform_integrations.integration_type, 'oauth'),
-        eq(platform_integrations.integration_status, 'active'),
-        isNull(platform_integrations.suspended_at),
-        isNull(platform_integrations.auth_invalid_at),
-        input.owner.type === 'org'
-          ? and(
-              eq(platform_integrations.owned_by_organization_id, input.owner.id),
-              isNull(platform_integrations.owned_by_user_id),
-              isNotNull(organizations.id),
-              isNull(organizations.deleted_at),
-              isNotNull(organization_memberships.id)
-            )
-          : and(
-              eq(platform_integrations.owned_by_user_id, input.owner.id),
-              isNull(platform_integrations.owned_by_organization_id)
-            )
-      )
-    )
-    .limit(1);
+  return buildRefreshRowQuery(db, input, refreshRowColumns);
+}
+
+/**
+ * Single autocommit read used to skip Cloud KMS work when the stored credential
+ * is already current, invalidated, leased by another attempt, or changed
+ * concurrently. Keeps the transactional reload query free of lease probes.
+ */
+export function buildGitLabOAuthRefreshPrecheckQuery(
+  db: WorkerDb | WorkerTransaction,
+  input: Pick<RefreshInput, 'actor' | 'owner' | 'parent' | 'credential'>
+) {
+  return buildRefreshRowQuery(db, input, {
+    ...refreshRowColumns,
+    hasLiveLease: liveRefreshLeaseExists({
+      kind: 'platform-oauth-credential',
+      credentialId: input.credential.id,
+    }),
+  });
 }
 
 export function buildLiveGitLabOAuthParentCondition(
   db: WorkerDb | WorkerTransaction,
   input: Pick<RefreshInput, 'actor' | 'owner' | 'parent'>
 ) {
-  const baseConditions = [
-    eq(platform_integrations.id, input.parent.integrationId),
-    eq(platform_integrations.platform, 'gitlab'),
-    eq(platform_integrations.integration_type, 'oauth'),
-    eq(platform_integrations.integration_status, 'active'),
-    isNull(platform_integrations.suspended_at),
-    isNull(platform_integrations.auth_invalid_at),
-  ];
+  const parentConditions = liveGitLabOAuthParentSql(input);
 
   if (input.owner.type === 'org') {
     return exists(
       db
         .select({ id: platform_integrations.id })
         .from(platform_integrations)
-        .innerJoin(
-          kilocode_users,
-          and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
-        )
+        .innerJoin(kilocode_users, gitLabOAuthActorJoinCondition(input))
         .innerJoin(
           organizations,
           eq(organizations.id, platform_integrations.owned_by_organization_id)
@@ -247,14 +329,7 @@ export function buildLiveGitLabOAuthParentCondition(
             eq(organization_memberships.kilo_user_id, input.actor.userId)
           )
         )
-        .where(
-          and(
-            ...baseConditions,
-            eq(platform_integrations.owned_by_organization_id, input.owner.id),
-            isNull(platform_integrations.owned_by_user_id),
-            isNull(organizations.deleted_at)
-          )
-        )
+        .where(and(...parentConditions))
     );
   }
 
@@ -262,17 +337,8 @@ export function buildLiveGitLabOAuthParentCondition(
     db
       .select({ id: platform_integrations.id })
       .from(platform_integrations)
-      .innerJoin(
-        kilocode_users,
-        and(eq(kilocode_users.id, input.actor.userId), availableAccountCondition())
-      )
-      .where(
-        and(
-          ...baseConditions,
-          eq(platform_integrations.owned_by_user_id, input.owner.id),
-          isNull(platform_integrations.owned_by_organization_id)
-        )
-      )
+      .innerJoin(kilocode_users, gitLabOAuthActorJoinCondition(input))
+      .where(and(...parentConditions))
   );
 }
 
@@ -305,6 +371,14 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     const now = (this.dependencies.now ?? (() => new Date()))();
     const attemptId = newRefreshLeaseAttemptId();
     try {
+      // A single autocommit read skips every Cloud KMS call when the stored
+      // credential is already current, invalidated, leased by another attempt,
+      // or changed concurrently.
+      const precheck = await this.precheckRefresh(db, input, now);
+      if (precheck.status === 'current') {
+        return await this.readCurrentCredential(precheck.credential, input);
+      }
+      if (precheck.status !== 'proceed') return precheck;
       // Every Cloud KMS call runs before the exchange lease is claimed and outside any
       // transaction: wrapping the next generation's DEKs (GitLab rotates the refresh
       // token on use, so a failure after the exchange would discard the new grant) and
@@ -362,50 +436,38 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     input: RefreshInput
   ): Promise<LoadedRefreshRow | null> {
     const [loaded] = await buildGitLabOAuthRefreshRowQuery(db, input);
-    if (!loaded) return null;
-
-    const parsedCredential = GitLabOAuthCredentialRowSchema.safeParse(loaded.credential);
-    const parsedMetadata = GitLabRefreshMetadataSchema.safeParse(loaded.metadata ?? {});
-    if (!parsedCredential.success || !parsedMetadata.success) return null;
-    const credential = parsedCredential.data;
-    const metadata = parsedMetadata.data;
-    const instanceUrl = normalizeGitLabInstanceUrl(
-      metadata.gitlab_instance_url ?? 'https://gitlab.com'
-    );
-    if (
-      !instanceUrl ||
-      instanceUrl !== credential.provider_base_url ||
-      loaded.platform !== 'gitlab' ||
-      loaded.integrationType !== 'oauth' ||
-      loaded.integrationStatus !== 'active' ||
-      loaded.suspendedAt !== null ||
-      loaded.authInvalidAt !== null ||
-      loaded.userBlockedAt !== null ||
-      loaded.userBlockedReason !== null ||
-      credential.id !== input.credential.id ||
-      loaded.integrationId !== credential.platform_integration_id ||
-      loaded.accountId !== credential.provider_subject_id ||
-      loaded.accountLogin !== credential.provider_subject_login ||
-      credential.revoked_at !== null ||
-      !ownsParent(loaded, input) ||
-      (input.owner.type === 'org' &&
-        (loaded.organizationId !== input.owner.id ||
-          loaded.organizationDeletedAt !== null ||
-          loaded.membershipId === null))
-    ) {
-      return null;
-    }
-    return { credential, metadata, instanceUrl, integrationId: loaded.integrationId };
+    return loaded ? parseRefreshRow(loaded, input) : null;
   }
 
-  private shouldRefresh(
-    credential: LoadedRefreshRow['credential'],
+  private async precheckRefresh(
+    db: WorkerDb,
     input: RefreshInput,
     now: Date
-  ): boolean {
-    if (credential.credential_version !== input.credential.credential_version) return false;
-    const expiresAt = credential.access_token_expires_at;
-    return !expiresAt || new Date(expiresAt).getTime() - now.getTime() <= REFRESH_BUFFER_MS;
+  ): Promise<RefreshPrecheck> {
+    const [loaded] = await buildGitLabOAuthRefreshPrecheckQuery(db, input);
+    if (!loaded) return { status: 'reconnect_required' };
+    const parsed = parseRefreshRow(loaded, input);
+    if (!parsed) return { status: 'reconnect_required' };
+    const { credential } = parsed;
+    if (!shouldRefreshCredential(credential, input, now)) {
+      return { status: 'current', credential };
+    }
+    const candidate = input.credential;
+    if (
+      credential.id !== candidate.id ||
+      credential.credential_version !== candidate.credential_version ||
+      credential.refresh_token_encrypted !== candidate.refresh_token_encrypted ||
+      credential.oauth_client_secret_encrypted !== candidate.oauth_client_secret_encrypted
+    ) {
+      return { status: 'temporarily_unavailable' };
+    }
+    if ((loaded as { hasLiveLease?: boolean }).hasLiveLease) {
+      return { status: 'temporarily_unavailable' };
+    }
+    if (parsed.metadata.client_id && !credential.oauth_client_secret_encrypted) {
+      return { status: 'reconnect_required' };
+    }
+    return { status: 'proceed' };
   }
 
   private async readRefreshPhase(
@@ -421,7 +483,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     };
     const loaded = await this.loadRefreshRow(tx, input);
     if (!loaded) return { status: 'reconnect_required' };
-    if (!this.shouldRefresh(loaded.credential, input, now)) {
+    if (!shouldRefreshCredential(loaded.credential, input, now)) {
       return { status: 'current', credential: loaded.credential };
     }
 
@@ -439,7 +501,7 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     // exchange will use and give the lease back when it is no longer the row to
     // refresh.
     const current = await this.loadRefreshRow(tx, input);
-    if (!current || !this.shouldRefresh(current.credential, input, now)) {
+    if (!current || !shouldRefreshCredential(current.credential, input, now)) {
       await releaseRefreshLease(tx, { ...lease, attemptId });
       return current
         ? { status: 'current', credential: current.credential }

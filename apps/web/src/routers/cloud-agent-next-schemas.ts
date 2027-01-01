@@ -80,6 +80,7 @@ import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
   hostedWorkspacePullRequestRefreshStatusSchema,
+  MAX_GIT_URL_LENGTH,
   MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
   validateCloudAgentRootSessionsCursor,
@@ -940,7 +941,7 @@ export const hostedSessionSummarySchema = z
     userId: z.string().min(1),
     organizationId: z.string().nullable(),
     title: z.string().max(512).nullable(),
-    gitUrl: z.string().max(2048).nullable(),
+    gitUrl: z.string().max(MAX_GIT_URL_LENGTH).nullable(),
     gitBranch: z.string().max(512).nullable(),
     profileId: z.string().nullable(),
     createdOnPlatform: z.string().min(1),
@@ -1010,7 +1011,7 @@ export const hostedWorkspaceSummarySchema = z
     organizationId: z.string().nullable(),
     name: z.string().nullable(),
     repositoryProvider: z.enum(['github', 'gitlab', 'bitbucket', 'git']).nullable(),
-    gitUrl: z.string().max(2048).nullable(),
+    gitUrl: z.string().max(MAX_GIT_URL_LENGTH).nullable(),
     gitBranch: z.string().max(512).nullable(),
     profileId: z.string().nullable(),
     pullRequest: workspacePullRequestSummarySchema.nullable(),
@@ -1038,7 +1039,7 @@ export const baseListHostedWorkspacesNextSchema = z
       .max(256)
       .refine(validateCloudAgentWorkspacesCursor, 'Invalid hosted workspaces cursor')
       .optional(),
-    repositoryUrl: z.string().min(1).max(2048).optional(),
+    repositoryUrl: z.string().min(1).max(MAX_GIT_URL_LENGTH).optional(),
   })
   .strict();
 

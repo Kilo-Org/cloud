@@ -26,10 +26,55 @@ export type MetadataSource<T> = {
 /** A stored-metadata reader: the primary connection, or the read replica when one is configured. */
 export type MetadataDb = DrizzleDatabase;
 
+export type MetadataValidators = {
+  etag?: string;
+  lastModified?: string;
+};
+
+export type MetadataFetchResult<T> = {
+  raw: unknown;
+  data: T;
+  validators?: MetadataValidators;
+};
+
+export type ConditionalMetadataFetchResult<T> =
+  | MetadataFetchResult<T>
+  | { notModified: true; validators: MetadataValidators };
+
+export type MetadataFetchOptions = {
+  signal?: AbortSignal;
+  /**
+   * Validators from a previous response. When supplied, matching entries are sent as conditional
+   * request headers and a 304 response resolves with `notModified: true` instead of failing.
+   */
+  validators?: MetadataValidators;
+};
+
+function readResponseValidators(response: Response): MetadataValidators {
+  const etag = response.headers.get('etag')?.trim();
+  const lastModified = response.headers.get('last-modified')?.trim();
+  return {
+    ...(etag ? { etag } : {}),
+    ...(lastModified ? { lastModified } : {}),
+  };
+}
+
+function hasValidators(validators: MetadataValidators | undefined): boolean {
+  return Boolean(validators?.etag || validators?.lastModified);
+}
+
 export async function fetchMetadata<T>(
   source: MetadataSource<T>,
-  options: { signal?: AbortSignal } = {}
-): Promise<{ raw: unknown; data: T }> {
+  options?: { signal?: AbortSignal; validators?: undefined }
+): Promise<MetadataFetchResult<T>>;
+export async function fetchMetadata<T>(
+  source: MetadataSource<T>,
+  options?: MetadataFetchOptions
+): Promise<ConditionalMetadataFetchResult<T>>;
+export async function fetchMetadata<T>(
+  source: MetadataSource<T>,
+  options: MetadataFetchOptions = {}
+): Promise<ConditionalMetadataFetchResult<T>> {
   const timeout = AbortSignal.timeout(source.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS);
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   // The header lookup spends the fetch's own deadline. It is left to finish when that deadline
@@ -39,15 +84,38 @@ export async function fetchMetadata<T>(
   const authorizationHeaders =
     headers instanceof Promise ? await untilAborted(headers, signal) : headers;
   signal.throwIfAborted();
+  const conditional = hasValidators(options.validators);
+  const conditionalHeaders: Record<string, string> = {};
+  if (conditional) {
+    if (options.validators?.etag) conditionalHeaders['if-none-match'] = options.validators.etag;
+    if (options.validators?.lastModified) {
+      conditionalHeaders['if-modified-since'] = options.validators.lastModified;
+    }
+  }
   const response = await fetch(source.url, {
     method: 'GET',
-    headers: { accept: 'application/json', ...authorizationHeaders },
+    headers: {
+      accept: 'application/json',
+      ...authorizationHeaders,
+      ...conditionalHeaders,
+    },
     cache: 'no-store',
     redirect: 'error',
     signal,
   });
+  if (response.status === 304 && conditional) {
+    const validators: MetadataValidators = { ...options.validators };
+    const responseValidators = readResponseValidators(response);
+    if (responseValidators.etag) validators.etag = responseValidators.etag;
+    if (responseValidators.lastModified) validators.lastModified = responseValidators.lastModified;
+    return { notModified: true, validators };
+  }
   if (response.status === 404 && source.rawWhenNotFound !== undefined) {
-    return { raw: source.rawWhenNotFound, data: source.parse(source.rawWhenNotFound) };
+    const validators = readResponseValidators(response);
+    const result = { raw: source.rawWhenNotFound, data: source.parse(source.rawWhenNotFound) };
+    return hasValidators(validators) || options.validators !== undefined
+      ? { ...result, validators }
+      : result;
   }
   if (!response.ok) {
     throw new Error(`Fetching ${source.url} failed: ${response.status} ${response.statusText}`);
@@ -58,7 +126,11 @@ export async function fetchMetadata<T>(
     throw new Error(`Fetching ${source.url} failed: response exceeds ${MAX_METADATA_BYTES} bytes`);
   }
   const raw: unknown = JSON.parse(new TextDecoder().decode(body.bytes));
-  return { raw, data: source.parse(raw) };
+  const validators = readResponseValidators(response);
+  const result = { raw, data: source.parse(raw) };
+  return hasValidators(validators) || options.validators !== undefined
+    ? { ...result, validators }
+    : result;
 }
 
 export function assertMinimumCount(url: string, count: number, minimum: number) {

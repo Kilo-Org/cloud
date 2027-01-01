@@ -9,6 +9,7 @@ import {
   ABANDONABLE_SETUP_RUN_STATUSES,
   AGENT_WRITABLE_SETUP_RUN_STATUSES,
   AGENT_ACTIVE_SETUP_RUN_STATUSES,
+  PUBLISHABLE_SETUP_RUN_STATUSES,
   RESUMABLE_SETUP_RUN_STATUSES,
   STALE_DRAFT_SETUP_RUN_STATUSES,
   effectiveEgressAllowlist,
@@ -23,6 +24,7 @@ import {
   isTerminalSetupRunStatus,
   mergeRequiredHosts,
   pendingRequestCount,
+  publishSetupRunRequirement,
   type EnvironmentSetupCompletionGateInput,
   type EnvironmentSetupRunStatus,
   type EnvironmentSetupVerification,
@@ -146,6 +148,30 @@ describe('environment setup run statuses', () => {
     }
   });
 
+  it('derives publish requirements from the shared status map', () => {
+    expect(PUBLISHABLE_SETUP_RUN_STATUSES.gate).toEqual(['running', 'verifying']);
+    expect(PUBLISHABLE_SETUP_RUN_STATUSES.owner).toEqual(['running', 'verifying']);
+    expect(PUBLISHABLE_SETUP_RUN_STATUSES.force).toEqual([
+      'running',
+      'verifying',
+      'publish_conflict',
+      'failed',
+    ]);
+    expect(publishSetupRunRequirement('running')).toBe('owner');
+    expect(publishSetupRunRequirement('verifying')).toBe('owner');
+    expect(publishSetupRunRequirement('publish_conflict')).toBe('force');
+    expect(publishSetupRunRequirement('failed')).toBe('force');
+    for (const status of ENVIRONMENT_SETUP_RUN_STATUSES) {
+      const expected =
+        status === 'running' || status === 'verifying'
+          ? 'owner'
+          : status === 'publish_conflict' || status === 'failed'
+            ? 'force'
+            : null;
+      expect(publishSetupRunRequirement(status)).toBe(expected);
+    }
+  });
+
   it('treats unrecognized runtime statuses as non-matching instead of throwing', () => {
     const unknown = 'future_status' as unknown as EnvironmentSetupRunStatus;
     expect(isOpenSetupRunStatus(unknown)).toBe(false);
@@ -154,6 +180,7 @@ describe('environment setup run statuses', () => {
     expect(isAgentActiveSetupRunStatus(unknown)).toBe(false);
     expect(isResumableSetupRunStatus(unknown)).toBe(false);
     expect(isStaleDraftSetupRunStatus(unknown)).toBe(false);
+    expect(publishSetupRunRequirement(unknown)).toBeNull();
   });
 
   it('keeps reference identity across package entrypoints', () => {

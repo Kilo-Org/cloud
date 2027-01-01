@@ -7,13 +7,15 @@ import { RepoPickerSheet } from '@/components/profiles/repo-picker-sheet';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileRowIdentity, profileRowLabel } from '@/components/profiles/profile-row-identity';
 import {
-  bindingsForProfile,
+  PROFILE_REPO_PINS_PAGE_SIZE,
   type RepoBindingPlatform,
   type RepoOption,
   repoPlatformBadge,
   repoPlatformLabelKey,
+  visibleRepoBindings,
 } from '@/components/profiles/repo-bindings-model';
 import { QueryError } from '@/components/query-error';
+import { Button } from '@/components/ui/button';
 import { Eyebrow } from '@/components/ui/eyebrow';
 import { Link2, Trash2 } from '@/components/ui/icons';
 import { ROW_FRAME_CLASS } from '@/components/ui/row-frame';
@@ -77,8 +79,27 @@ export function ProfileRepoPinsSection({
   const { bind, unbind } = useRepoBindingMutations(organizationId);
   const [pickerOpen, setPickerOpen] = useState(false);
   const repoOptions = useRepoOptions(organizationId, pickerOpen);
+  // Keyed by profile so a reused screen starts the new profile at the first
+  // page during this render, without briefly mounting the previous expanded
+  // page count.
+  const [pageState, setPageState] = useState({
+    profileId,
+    visibleCount: PROFILE_REPO_PINS_PAGE_SIZE,
+  });
+  const visibleCount =
+    pageState.profileId === profileId ? pageState.visibleCount : PROFILE_REPO_PINS_PAGE_SIZE;
+  const pinnedPage = visibleRepoBindings(bindingsQuery.bindings, visibleCount);
+  const pinned = pinnedPage.visible;
+  const showLoadMore = pinnedPage.hasMore;
 
-  const pinned = bindingsForProfile(bindingsQuery.bindings, profileId);
+  const loadMore = () => {
+    setPageState(previous => ({
+      profileId,
+      visibleCount:
+        (previous.profileId === profileId ? previous.visibleCount : PROFILE_REPO_PINS_PAGE_SIZE) +
+        PROFILE_REPO_PINS_PAGE_SIZE,
+    }));
+  };
 
   // A terminal read failure means the section is not showing this profile's
   // pins at all, so its action and the sheet it opens are withheld. The sheet's
@@ -149,49 +170,66 @@ export function ProfileRepoPinsSection({
     );
   } else {
     body = (
-      <RowGroup>
-        {pinned.map(binding => (
-          <View
-            key={`${binding.repoFullName}-${binding.platform}`}
-            className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-3 px-4 py-3')}
-          >
-            <Link2 size={14} color={colors.mutedForeground} />
-            {/* One identity element, first, as the profile's bindings rows read:
-                the repository and its provider, then the control that unbinds it. */}
-            <ProfileRowIdentity
-              label={profileRowLabel(
-                binding.repoFullName,
-                t(repoPlatformLabelKey(binding.platform))
-              )}
+      <>
+        <RowGroup>
+          {pinned.map(binding => (
+            <View
+              key={`${binding.repoFullName}-${binding.platform}`}
+              className={cn(ROW_TARGET_CLASS, 'flex-row items-center gap-3 px-4 py-3')}
             >
-              <Text variant="mono" className="text-xs" numberOfLines={1}>
-                {binding.repoFullName}
-              </Text>
-            </ProfileRowIdentity>
-            <Eyebrow>{repoPlatformBadge(binding.platform)}</Eyebrow>
-            {canManage ? (
-              <Pressable
-                className={cn(COMPACT_CONTROL_BOX_CLASS, '-me-2 active:opacity-70')}
-                // The compact box pulls its own end margin, so the glyph ends
-                // level with the leading icon's inset while the row keeps one
-                // text line; the slop carries the touch reach to 48 dp inside
-                // the row.
-                hitSlop={COMPACT_CONTROL_HIT_SLOP_DP}
-                accessibilityRole="button"
-                accessibilityLabel={t('profiles.repoBindings.removeForRepo', {
-                  repo: binding.repoFullName,
-                })}
-                disabled={unbind.isPending}
-                onPress={() => {
-                  void handleUnbind(binding.repoFullName, binding.platform as RepoBindingPlatform);
-                }}
+              <Link2 size={14} color={colors.mutedForeground} />
+              {/* One identity element, first, as the profile's bindings rows read:
+                  the repository and its provider, then the control that unbinds it. */}
+              <ProfileRowIdentity
+                label={profileRowLabel(
+                  binding.repoFullName,
+                  t(repoPlatformLabelKey(binding.platform))
+                )}
               >
-                <Trash2 size={16} color={colors.mutedForeground} />
-              </Pressable>
-            ) : null}
+                <Text variant="mono" className="text-xs" numberOfLines={1}>
+                  {binding.repoFullName}
+                </Text>
+              </ProfileRowIdentity>
+              <Eyebrow>{repoPlatformBadge(binding.platform)}</Eyebrow>
+              {canManage ? (
+                <Pressable
+                  className={cn(COMPACT_CONTROL_BOX_CLASS, '-me-2 active:opacity-70')}
+                  // The compact box pulls its own end margin, so the glyph ends
+                  // level with the leading icon's inset while the row keeps one
+                  // text line; the slop carries the touch reach to 48 dp inside
+                  // the row.
+                  hitSlop={COMPACT_CONTROL_HIT_SLOP_DP}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('profiles.repoBindings.removeForRepo', {
+                    repo: binding.repoFullName,
+                  })}
+                  disabled={unbind.isPending}
+                  onPress={() => {
+                    void handleUnbind(
+                      binding.repoFullName,
+                      binding.platform as RepoBindingPlatform
+                    );
+                  }}
+                >
+                  <Trash2 size={16} color={colors.mutedForeground} />
+                </Pressable>
+              ) : null}
+            </View>
+          ))}
+        </RowGroup>
+        {showLoadMore ? (
+          <View className="items-center pt-1">
+            <Button
+              size="sm"
+              variant="outline"
+              onPress={loadMore}
+              accessibilityLabel={t('common.loadMore')}
+            >
+              <Text>{t('common.loadMore')}</Text>
+            </Button>
           </View>
-        ))}
-      </RowGroup>
+        ) : null}
+      </>
     );
   }
 
@@ -212,6 +250,7 @@ export function ProfileRepoPinsSection({
       {pickerOpen && !readErrorTerminal ? (
         <RepoPickerSheet
           repositories={repoOptions.repositories}
+          providers={repoOptions.providers}
           isLoading={repoOptions.isLoading}
           isError={repoOptions.isError}
           error={repoOptions.error}

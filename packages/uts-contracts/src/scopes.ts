@@ -195,11 +195,6 @@ export type UtsScopeEntry = {
    * Implies `browserSessionMint`.
    */
   browserSessionCoalescable?: true;
-  /**
-   * Whether the scope is available only when the Kilo MCP organization pending-interactions
-   * feature gate is on. The gate is on only when `KILO_MCP_ORG_PENDING_INTERACTIONS` is `on`.
-   */
-  mcpOrgPendingInteractions?: true;
 };
 
 /** Scopes that hand out a one-shot capability (an export, a disconnect) live 5 minutes. */
@@ -1581,7 +1576,6 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
       orgRoles: 'any',
     }),
     thirdPartySafe: true,
-    mcpOrgPendingInteractions: true,
     delegatesTo: [KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE],
     consentText: 'Read pending Cloud Agent interactions in the selected organization',
   },
@@ -1774,20 +1768,11 @@ export function utsExchangeRules(actor: string): readonly ExchangeRule[] {
 
 /**
  * The grant scopes of `audience`, in registry order: only scopes that the ordinary OAuth grant
- * flow can mint, never token-exchange-only scopes. A scope marked `mcpOrgPendingInteractions` is
- * included only when the Kilo MCP organization pending-interactions gate is on.
+ * flow can mint, never token-exchange-only scopes.
  */
-export function utsGrantScopesForAudience(
-  audience: string,
-  gates: { mcpOrgPendingInteractions?: boolean } = {}
-): string[] {
+export function utsGrantScopesForAudience(audience: string): string[] {
   return Object.entries(UTS_SCOPE_REGISTRY)
-    .filter(
-      ([, entry]) =>
-        entry.audience === audience &&
-        entry.issuance === 'grant' &&
-        (entry.mcpOrgPendingInteractions !== true || gates.mcpOrgPendingInteractions === true)
-    )
+    .filter(([, entry]) => entry.audience === audience && entry.issuance === 'grant')
     .map(([scope]) => scope);
 }
 

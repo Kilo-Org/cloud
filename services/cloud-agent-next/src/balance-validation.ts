@@ -106,6 +106,7 @@ export async function validateBalanceOnly(
       mode: 'required',
     });
   const balancePath = isControlToken ? '/api/cloud-agent-next/balance' : '/api/profile/balance';
+  let runtimeSecret: string | undefined;
   if (claims !== null && typeof claims === 'object' && claims.runtimeAuthorization !== undefined) {
     const runtimeBalanceFailure = {
       success: false,
@@ -113,9 +114,8 @@ export async function validateBalanceOnly(
       message: 'Failed to verify runtime balance authorization',
     } as const;
 
-    let secret: string;
     try {
-      secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
+      runtimeSecret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx);
     } catch (error) {
       const failure = secretReadFailure(error);
       logger
@@ -130,7 +130,7 @@ export async function validateBalanceOnly(
         .error('Runtime balance authorization failed');
       return runtimeBalanceFailure;
     }
-    if (!secret) {
+    if (!runtimeSecret) {
       logger
         .withFields({
           logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
@@ -146,7 +146,7 @@ export async function validateBalanceOnly(
 
     let verified: Awaited<ReturnType<typeof verifyKiloTokenForPolicy>>;
     try {
-      verified = await verifyKiloTokenForPolicy(token, secret, {
+      verified = await verifyKiloTokenForPolicy(token, runtimeSecret, {
         audience: 'kilo-api',
         mode: 'required',
       });
@@ -156,7 +156,7 @@ export async function validateBalanceOnly(
           logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
           stage: 'token_verification',
           errorClass: errorClass(error),
-          error: scrubCredentialValues(redactErrorForLog(error).error, [token, secret]),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token, runtimeSecret]),
         })
         .error('Runtime balance authorization failed');
       return runtimeBalanceFailure;
@@ -187,7 +187,7 @@ export async function validateBalanceOnly(
       headers.set(
         RUNTIME_PROXY_ATTESTATION_HEADER,
         await issueRuntimeProxyAttestation({
-          secret,
+          secret: runtimeSecret,
           audience: 'kilo-api',
           userId: verified.userId,
           authorizationId: authorization.id,
@@ -201,7 +201,7 @@ export async function validateBalanceOnly(
           logTag: RUNTIME_BALANCE_AUTHORIZATION_LOG_TAG,
           stage: 'attestation_issuance',
           errorClass: errorClass(error),
-          error: scrubCredentialValues(redactErrorForLog(error).error, [token, secret]),
+          error: scrubCredentialValues(redactErrorForLog(error).error, [token, runtimeSecret]),
         })
         .error('Runtime balance authorization failed');
       return runtimeBalanceFailure;
@@ -223,8 +223,17 @@ export async function validateBalanceOnly(
       timeoutMs
     );
   } catch (error) {
+    const rawError = error instanceof Error ? error.message : String(error);
+    const scrubbedError = scrubCredentialValues(rawError, [
+      token,
+      runtimeSecret,
+      headers.get(RUNTIME_PROXY_ATTESTATION_HEADER) ?? undefined,
+    ]);
     logger
-      .withFields({ error: error instanceof Error ? error.message : String(error) })
+      .withFields({
+        errorClass: errorClass(error),
+        error: redactErrorForLog(scrubbedError).error,
+      })
       .error('Failed to fetch balance');
     return { success: false, status: 500, message: 'Failed to verify balance' };
   }

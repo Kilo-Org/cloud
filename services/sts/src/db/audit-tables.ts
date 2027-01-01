@@ -1,6 +1,7 @@
 export {
   AUDIT_TABLE_SPECS,
   auditEvent,
+  auditEventColumns,
   auditPrune,
   auditWatermark,
   sqliteTableSpec,

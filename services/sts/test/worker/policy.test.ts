@@ -33,8 +33,15 @@ import {
   STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+  STS_WEB_MCP_CATALOG_TOKEN_MINT,
+  INTERNAL_READ_PROXY_SECRET_NAMES,
+  STS_POLICY_ENV_GRANT_SECRET_FIELDS,
+  STS_POLICY_SECRET_FIELDS,
 } from '@kilocode/sts-contracts';
 import {
+  RETIRED_GATEWAY_CI_BOT_WORKLOADS,
+  UTS_BOT_TOKEN_MINT_SCOPE,
+  UTS_BOT_TOKEN_MINT_WORKLOADS,
   UTS_FEED_HTTPS_WORKLOADS,
   UTS_FEED_RPC_PRODUCTION_VERIFIER_ONLY_CALLERS,
   UTS_FEED_RPC_READERS,
@@ -48,7 +55,13 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { CLOUDFLARE_DEPLOY_PINS, type CloudflareDeployPins } from '../../src/constants';
 import { loadPolicies, parsePolicySources } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
-import { PolicySchema, PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
+import {
+  EnvironmentGrantsInputSchema,
+  PolicyInputSchema,
+  PolicySchema,
+  PolicySnapshotSchema,
+  bundleFolder,
+} from '../../src/policy/schema';
 import ciKiloMcpReleasePolicy from '../../policy/ci-kilo-mcp-release.yaml';
 import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 import {
@@ -273,6 +286,7 @@ const WEB_PRODUCTION_SCOPES = [
   'webhook-agent-ingest:internal.call',
   'session-sync:internal.call',
   'session-sync:summaries.read',
+  'session-sync:transcript.read',
   'notifications:internal.call',
   'auto-routing:admin.read',
   'auto-routing:admin.write',
@@ -448,6 +462,15 @@ describe('policy token grants', () => {
     }
   );
 
+  it('refuses uts:bot-token.mint for workloads outside the canonical allowlist', () => {
+    const message = `scope ${UTS_BOT_TOKEN_MINT_SCOPE} may only be granted to workloads ${UTS_BOT_TOKEN_MINT_WORKLOADS.join(', ')}`;
+    const sourceFor = (workload: string) =>
+      `${valid.replace('workload: app-one', `workload: ${workload}`)}scopes: ['${UTS_BOT_TOKEN_MINT_SCOPE}']\n`;
+    for (const workload of ['app-one', ...RETIRED_GATEWAY_CI_BOT_WORKLOADS]) {
+      expect(() => loadPolicies({ [`${workload}.yaml`]: sourceFor(workload) })).toThrow(message);
+    }
+  });
+
   it.each([
     STS_AUTO_ROUTING_ADMIN_READ,
     STS_AUTO_ROUTING_ADMIN_WRITE,
@@ -457,6 +480,46 @@ describe('policy token grants', () => {
     expectGrantThrow(
       `scopes: ['${autoRoutingScope.scope}']\n`,
       `scope ${autoRoutingScope.scope} may only be granted to workloads ${STS_SCOPE_WORKLOADS[autoRoutingScope.scope].join(', ')}`
+    );
+  });
+
+  it.each([
+    'cloud-agent-next:session.prepare',
+    'cloud-agent-next:balance.bypass',
+    'internal-read-proxy:posthog.read',
+    'internal-read-proxy:tokens.manage',
+    'web:scim.sync',
+    'web:security-notifications.dispatch',
+  ])('refuses %s for a workload outside the shared allowlist', scope => {
+    const allowlist = STS_SCOPE_WORKLOADS[scope as keyof typeof STS_SCOPE_WORKLOADS];
+    expect(() => loadPolicies({ 'app-one.yaml': withGrants(`scopes: ['${scope}']\n`) })).toThrow(
+      `scope ${scope} may only be granted to workloads ${allowlist.join(', ')}`
+    );
+  });
+
+  it.each(['uts:token-exchange', 'uts:work-grant.revoke'])(
+    'refuses %s for a workload with no UTS exchange rule',
+    scope => {
+      expect(() => loadPolicies({ 'app-one.yaml': withGrants(`scopes: ['${scope}']\n`) })).toThrow(
+        scope === 'uts:token-exchange'
+          ? 'requires a UTS exchange rule for workload app-one in production'
+          : 'requires a UTS work-grant exchange rule for workload app-one in production'
+      );
+    }
+  );
+
+  it('allows dev-stack on the local cloud-agent-next scopes in development only', () => {
+    const scopes = `scopes: ['cloud-agent-next:session.prepare']\n`;
+    const devStack = valid
+      .replace('workload: app-one', 'workload: dev-stack')
+      .replace('environments: [production]', 'environments: [development]');
+    const local = loadPolicies({ 'dev-stack.yaml': `${devStack}${scopes}` });
+    expect(local.get('development', 'dev-stack')?.scopes).toEqual([
+      'cloud-agent-next:session.prepare',
+    ]);
+    const production = valid.replace('workload: app-one', 'workload: dev-stack');
+    expect(() => loadPolicies({ 'dev-stack.yaml': `${production}${scopes}` })).toThrow(
+      `scope cloud-agent-next:session.prepare may only be granted to workloads ${STS_SCOPE_WORKLOADS['cloud-agent-next:session.prepare'].join(', ')}`
     );
   });
 
@@ -1208,6 +1271,24 @@ function expectThrow(sources: Record<string, string>, fragment: string): void {
 }
 
 describe('policy schema', () => {
+  it('derives every STS policy secret field from the shared constants', () => {
+    expect(Object.keys(PolicyInputSchema.shape).sort()).toEqual(
+      [
+        'workload',
+        'environments',
+        'identity',
+        'sharedFolder',
+        'scopes',
+        'dynamic',
+        'environmentGrants',
+        ...STS_POLICY_SECRET_FIELDS,
+      ].sort()
+    );
+    expect(Object.keys(EnvironmentGrantsInputSchema.shape).sort()).toEqual(
+      ['scopes', 'dynamic', ...STS_POLICY_ENV_GRANT_SECRET_FIELDS].sort()
+    );
+  });
+
   it('rejects an unknown field at any level', () => {
     expectThrow({ 'app-one.yaml': `${valid}owner: someone\n` }, 'does not match the policy schema');
     expectThrow(
@@ -2420,8 +2501,8 @@ secrets: [APP_TWO_SECRET]
     expect(policyIndex.get('development', 'o11y')).toBeNull();
     expect(policyIndex.get('development', 'audit-relay')).toBeNull();
     expect(policyIndex.has('audit-relay')).toBe(true);
-    // The runtime reads of each callback consumer, production only: both grant the canonical
-    // shared callback row alongside the rollout fallback.
+    // The webhook-agent-ingest consumer reads both callback names in production; security
+    // auto-analysis authenticates callbacks over the service binding and grants only NEXTAUTH_SECRET.
     const callbackSecrets = [
       'CALLBACK_TOKEN_SECRET',
       'NEXTAUTH_SECRET',
@@ -2430,9 +2511,10 @@ secrets: [APP_TWO_SECRET]
     expect(policyIndex.get('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual(
       callbackSecrets
     );
-    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual(
-      callbackSecrets
-    );
+    expect(policyIndex.get('production', 'security-auto-analysis')?.secrets).toEqual([
+      'NEXTAUTH_SECRET',
+    ]);
+    expect(policyIndex.get('production', 'security-auto-analysis')?.environmentGrants).toEqual({});
     expect(policyIndex.get('development', 'cloudflare-webhook-agent-ingest')).toBeNull();
     expect(policyIndex.get('production', 'not-a-workload')).toBeNull();
   });
@@ -2606,6 +2688,8 @@ const UTS_LOCAL_CREDENTIAL_SCOPES: Readonly<Record<string, readonly string[]>> =
   'cloud-agent-next': [
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
+    'uts:sandbox-grant.issue',
+    'uts:sandbox-token.mint',
     'uts:pats.lookup',
     'uts:preview-session.issue',
     'uts:preview-session.verify',
@@ -2646,7 +2730,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'webhook-agent-ingest:execution.callback': ['cloud-agent-next'],
     'session-sync:hosted-lifecycle.write': ['cloud-agent-next', 'session-ingest'],
     'session-sync:summaries.read': ['cloud-agent-next', 'session-ingest', 'web'],
-    'session-sync:transcript.read': ['session-ingest'],
+    'session-sync:transcript.read': ['session-ingest', 'web'],
     'web:code-review.status-callback': ['kilo-code-review-worker'],
     'cloud-agent-next:session.prepare': [
       'cloudflare-webhook-agent-ingest',
@@ -2793,8 +2877,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:keys.revoke-kid': 'UTS',
     'uts:recovery.clear': 'UTS credential-recovery clear',
     [STS_UTS_SIGNUP_JA4_WRITE.scope]: 'UTS Web sign-up JA4 registration',
-    'uts:sandbox-grant.issue': 'UTS sandbox grant; no shipped grant',
-    'uts:sandbox-token.mint': 'UTS sandbox broker mint; no shipped grant',
+    'uts:sandbox-grant.issue': 'UTS sandbox grant',
+    'uts:sandbox-token.mint': 'UTS sandbox broker mint',
     'uts:runtime-handle.issue': 'UTS sandbox-local handle',
     'uts:runtime-handle.verify': 'UTS sandbox-local handle',
     'uts:preview-session.issue': 'UTS preview-host session',
@@ -2974,17 +3058,25 @@ describe('phase 2 C1 grants of the shipped policies', () => {
 });
 
 describe('MCP catalog token mint grants of the shipped policies', () => {
+  const allowlist = STS_SCOPE_WORKLOADS[STS_WEB_MCP_CATALOG_TOKEN_MINT.scope];
+
   it.each(STS_ENVIRONMENTS)('grants the CI scope only to the catalog jobs in %s', environment => {
     expect(
       policyIndex
         .forEnvironment(environment)
-        .filter(policy => policy.scopes.includes('web:mcp-catalog-token.mint'))
+        .filter(policy => policy.scopes.includes(STS_WEB_MCP_CATALOG_TOKEN_MINT.scope))
         .map(policy => policy.workload)
         .sort()
-    ).toEqual(
-      environment === 'production'
-        ? ['ci-cloud-catalog-merge', 'ci-kilo-app-changelog-history', 'ci-kilo-app-release-notes']
-        : []
+    ).toEqual(environment === 'production' ? [...allowlist].sort() : []);
+  });
+
+  it('refuses the catalog token scope for a workload outside the shared allowlist', () => {
+    expect(() =>
+      loadPolicies({
+        'app-one.yaml': withGrants(`scopes: ['${STS_WEB_MCP_CATALOG_TOKEN_MINT.scope}']\n`),
+      })
+    ).toThrow(
+      `scope ${STS_WEB_MCP_CATALOG_TOKEN_MINT.scope} may only be granted to workloads ${allowlist.join(', ')}`
     );
   });
 });
@@ -3007,24 +3099,7 @@ describe('Bouncer Watch credentials', () => {
     // The column-scoped reporting login's own row: no alias to the Web runtime replica URL.
     expect(production?.aliases).toBeUndefined();
     expect(policyIndex.get('development', 'bouncer-watch')).toBeNull();
-    const productionHolders = [
-      'auto-routing-benchmark',
-      'bouncer-watch',
-      'ci-bouncer-review',
-      'ci-handbook-kilo-review',
-      'ci-handbook-weekly-digest',
-      'ci-kilo-bench-deepswe',
-      'ci-kilo-bench-eval',
-      'ci-kilo-bench-frontier',
-      'ci-kilo-bench-smoke',
-      'ci-kilocode-landing-review-bot',
-      'ci-kilocode-publish-version',
-      'ci-kilocode-v2-port-tracker',
-      'kwf-e2e-runner',
-      'kwf-fixer',
-      'kwf-publisher',
-      'kwf-scanner',
-    ];
+    const productionHolders = [...UTS_BOT_TOKEN_MINT_WORKLOADS].sort();
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex
         .forEnvironment(environment)
@@ -3095,7 +3170,16 @@ describe('the shipped KWF security workload policies', () => {
       'kwf-publisher',
       '105242345012212103847',
       ['uts:bot-token.mint'],
-      publisherGrants,
+      [
+        ...publisherGrants,
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-publisher',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { checks: 'write' },
+          maxPerHour: 240,
+        },
+      ],
       ['KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
@@ -3173,6 +3257,13 @@ describe('the shipped KWF security workload policies', () => {
             organization_self_hosted_runners: 'write',
           },
           maxPerHour: 120,
+        },
+        {
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: ['Kilo-Org/cloud'],
+          permissions: { contents: 'read', pull_requests: 'read' },
+          maxPerHour: 60,
         },
       ],
       environmentGrants: {},
@@ -3388,17 +3479,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     expect(developmentHolders).toEqual([]);
   });
 
-  it.each(STS_ENVIRONMENTS)('registers but does not grant sandbox authority in %s', environment => {
-    const sandbox = ['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'];
-    expect(STS_SCOPE_REGISTRY.uts.scopes).toEqual(expect.arrayContaining(sandbox));
-    expect(
-      policyIndex
-        .forEnvironment(environment)
-        .filter(policy => policy.scopes.some(scope => sandbox.includes(scope)))
-    ).toEqual([]);
-  });
-
   it.each([
+    'uts:sandbox-grant.issue',
+    'uts:sandbox-token.mint',
     'uts:runtime-handle.issue',
     'uts:runtime-handle.verify',
     'uts:preview-session.issue',
@@ -3489,23 +3572,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts-feed:revocation.read',
       STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
     ]);
-    expect([...(production?.secrets ?? [])].sort()).toEqual([
-      'IRP_AWS_COST_ACCESS_KEY_ID',
-      'IRP_AWS_COST_SECRET_ACCESS_KEY',
-      'IRP_AXIOM_AUDIT_READ_TOKEN',
-      'IRP_AXIOM_QUERY_TOKEN',
-      'IRP_CF_AE_READ_TOKEN',
-      'IRP_CF_BILLING_READ_TOKEN',
-      'IRP_CF_PPROF_READ_TOKEN',
-      'IRP_DO_RPC_HMAC_KEY',
-      'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
-      'IRP_POSTHOG_READ_TOKEN',
-      'IRP_PYLON_READ_TOKEN',
-      'IRP_R2_ACCESS_KEY_ID',
-      'IRP_R2_SECRET_ACCESS_KEY',
-      'IRP_SENTRY_READ_TOKEN',
-      'IRP_VERCEL_BILLING_TOKEN',
-    ]);
+    expect([...(production?.secrets ?? [])].sort()).toEqual(
+      [...INTERNAL_READ_PROXY_SECRET_NAMES].sort()
+    );
     expect(production?.dynamic).toEqual([]);
     expect(policyIndex.get('development', 'internal-read-proxy')).toBeNull();
   });
@@ -3915,5 +3984,196 @@ describe('the git-forge migration grant of the shipped policies', () => {
       .map(policy => policy.workload)
       .sort();
     expect(holders).toEqual(environment === 'production' ? ['web'] : []);
+  });
+});
+
+describe('the per-script cloudflare deploy map', () => {
+  const deploy = (body: string) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+    zones: [kiloapps.io]
+${body}    maxActive: 2
+    maxPerHour: 12
+`;
+  const webTag = 'a'.repeat(32);
+  const workerTag = 'b'.repeat(32);
+  const routesBody = "    intendedRoutes:\n      - 'ai-attribution.kiloapps.io/*'\n";
+  const explicit = `    intendedScripts: [web, worker]
+    scriptTags:
+      web: '${webTag}'
+      worker: '${workerTag}'
+    permissionGroupsByScript:
+      web: [workersScriptsWrite]
+      worker: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+    zonesByScript:
+      worker: [kiloapps.io]
+${routesBody}    intendedRoutesByScript:
+      worker: ['ai-attribution.kiloapps.io/*']
+`;
+  const consolidated = `    intendedScripts: [web, worker]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+      worker:
+        tag: '${workerTag}'
+        permissionGroups: [workersScriptsWrite, workersRoutesWrite, zoneRead]
+        zones: [kiloapps.io]
+        routes: ['ai-attribution.kiloapps.io/*']
+${routesBody}`;
+
+  it('expands each script into the explicit grant maps with the same compiled records and hash', async () => {
+    expect(parsePolicySources({ 'ci-deploy-x.yaml': deploy(consolidated) })).toEqual(
+      parsePolicySources({ 'ci-deploy-x.yaml': deploy(explicit) })
+    );
+    const consolidatedIndex = loadPolicies({ 'ci-deploy-x.yaml': deploy(consolidated) });
+    const explicitIndex = loadPolicies({ 'ci-deploy-x.yaml': deploy(explicit) });
+    expect(consolidatedIndex.snapshot('production')[0]?.dynamic).toEqual(
+      explicitIndex.snapshot('production')[0]?.dynamic
+    );
+    expect(await consolidatedIndex.hash('production')).toBe(await explicitIndex.hash('production'));
+  });
+
+  it('refuses a script entry without a tag or a non-empty permissionGroups array', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+`),
+      })
+    ).toThrow(/must declare a non-empty permissionGroups array/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: []
+`),
+      })
+    ).toThrow(/must declare a non-empty permissionGroups array/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        permissionGroups: [workersScriptsWrite]
+`),
+      })
+    ).toThrow(/must declare a non-empty tag/);
+  });
+
+  it('refuses mixing the scripts map with the parallel maps or scriptTagsFrom', () => {
+    const parallel = {
+      scriptTags: ` { web: '${webTag}' }`,
+      permissionGroupsByScript: ' { web: [workersScriptsWrite] }',
+      zonesByScript: ' { web: [kiloapps.io] }',
+      intendedRoutesByScript: " { web: ['ai-attribution.kiloapps.io/*'] }",
+      scriptTagsFrom: ' web',
+    };
+    for (const [key, value] of Object.entries(parallel)) {
+      expect(() =>
+        loadPolicies({
+          'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    ${key}:${value}
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+`),
+        })
+      ).toThrow(new RegExp(`cannot be combined with ${key}`));
+    }
+  });
+
+  it('refuses unknown keys inside a script entry', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        extra: true
+`),
+      })
+    ).toThrow(/unknown key extra/);
+  });
+
+  it('refuses malformed, empty, and non-object script maps', () => {
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('    scripts: []\n') })).toThrow(
+      /scripts must be a mapping of script names/
+    );
+    expect(() => loadPolicies({ 'ci-deploy-x.yaml': deploy('    scripts: {}\n') })).toThrow(
+      /scripts must declare at least one script/
+    );
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web: []
+`),
+      })
+    ).toThrow(/scripts entry web must be an object/);
+  });
+
+  it('refuses empty zones and routes arrays', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        zones: []
+`),
+      })
+    ).toThrow(/zones must be a non-empty array/);
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite]
+        routes: []
+`),
+      })
+    ).toThrow(/routes must be a non-empty array/);
+  });
+
+  it('requires zones when a script declares a zone-scoped permission group', () => {
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(`    intendedScripts: [web]
+    scripts:
+      web:
+        tag: '${webTag}'
+        permissionGroups: [workersScriptsWrite, zoneRead]
+`),
+      })
+    ).toThrow(/must declare zones because its permissionGroups include zone-scoped groups/);
+  });
+
+  it('reports semantic expansion errors with the policy file and without calling them YAML', () => {
+    expect(() =>
+      parsePolicySources({
+        'ci-deploy-x.yaml': deploy(`    scripts:
+      web: []
+`),
+      })
+    ).toThrow(/^ci-deploy-x\.yaml: cloudflare-deploy scripts entry web must be an object/);
   });
 });

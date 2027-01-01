@@ -463,20 +463,25 @@ function stepNamed(job, name) {
 
 const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
 
-test('the release jobs run on Blacksmith and use the pinned checkout', () => {
+const kwfMainEventsFastRunner =
+  "${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}";
+
+test('the release jobs use expected runners and the pinned checkout', () => {
   const jobs = releaseWorkflow().jobs;
-  for (const [name, count] of [
-    ['prepare', 1],
-    ['tag', 2],
-    ['publish', 1],
+  for (const [name, count, expectedRunner] of [
+    ['prepare', 1, 'ubuntu-latest'],
+    // Candidate, STS action, and the trusted deploy-gate side checkout.
+    ['tag', 3, kwfMainEventsFastRunner],
+    ['publish', 3, kwfMainEventsFastRunner],
   ]) {
-    assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+    assert.equal(jobs[name]['runs-on'], expectedRunner);
     assert.deepEqual(
       jobs[name].steps.filter(step => step.uses?.includes('/checkout@')).map(step => step.uses),
       Array(count).fill(blacksmithCheckout),
       name
     );
   }
+  assert.equal(jobs['open-pr']['runs-on'], kwfMainEventsFastRunner);
 });
 
 test('the release tag token is minted from STS only by the isolated tag job', () => {
@@ -491,11 +496,12 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
   assert.ok(prepare.steps.some(step => step.name === 'Install dependencies'));
   assert.match(stepNamed(prepare, 'Build the deployed bundle').run, /wrangler deploy --dry-run/);
   const sbom = stepNamed(prepare, 'Upload SBOM');
-  assert.equal(sbom.with.name, 'kilo-mcp-sbom-${{ inputs.source_sha }}');
+  assert.equal(prepare.outputs.attempt, '${{ github.run_attempt }}');
+  assert.equal(sbom.with.name, 'kilo-mcp-sbom-${{ inputs.source_sha }}-${{ github.run_attempt }}');
 
   assert.equal(tag.needs, 'prepare');
   assert.equal(tag.if, "${{ needs.prepare.outputs.release == 'true' }}");
-  assert.deepEqual(tag.permissions, { contents: 'write', 'id-token': 'write' });
+  assert.deepEqual(tag.permissions, { actions: 'read', contents: 'write', 'id-token': 'write' });
   assert.equal(tag.environment, 'release-kilo-mcp');
 
   const mint = stepNamed(tag, 'Mint the release tag token');
@@ -513,6 +519,9 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
     assert.ok(
       step.uses === undefined ||
         step.uses === './.sts-github-app-token/.github/actions/sts-github-app-token' ||
+        // The deploy-gate reader also comes from a trusted workflow-commit
+        // side checkout, never from the deployed candidate.
+        step.uses === './.deploy-gate-trusted/.github/actions/require-deploy-gate' ||
         step.uses === blacksmithCheckout,
       `tag job must not use another action: ${step.uses}`
     );
@@ -520,7 +529,7 @@ test('the release tag token is minted from STS only by the isolated tag job', ()
       assert.doesNotMatch(step.run, /\b(pnpm|npm|yarn|wrangler|node)\b/, step.name);
     }
   }
-  assert.equal(tag.steps.length, 5);
+  assert.equal(tag.steps.length, 8);
   assert.equal(tag.outputs, undefined, 'no token leaves the job: the runner drops a masked output');
 
   // The local action executes its workspace copy, so it is checked out from main
@@ -540,6 +549,7 @@ test('the release, changelog and SBOM behavior stays in the keyless publish job'
   assert.equal(publish.if, "${{ needs.prepare.outputs.release == 'true' }}");
   assert.equal(publish.permissions['id-token'], undefined);
   assert.deepEqual(publish.permissions, {
+    actions: 'read',
     contents: 'write',
   });
   assert.doesNotMatch(
@@ -549,7 +559,7 @@ test('the release, changelog and SBOM behavior stays in the keyless publish job'
   );
   assert.equal(
     stepNamed(publish, 'Download the SBOM').with.name,
-    'kilo-mcp-sbom-${{ inputs.source_sha }}'
+    'kilo-mcp-sbom-${{ inputs.source_sha }}-${{ needs.prepare.outputs.attempt }}'
   );
   assert.match(stepNamed(publish, 'Publish the release').run, /gh release create/);
   assert.match(stepNamed(publish, 'Land the changelog section').run, /release-notes\.mjs land/);

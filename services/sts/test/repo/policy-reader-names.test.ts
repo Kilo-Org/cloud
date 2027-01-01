@@ -3,8 +3,13 @@ import { basename, dirname, join } from 'node:path';
 import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
+import { parsePolicySources } from '../../src/policy/load';
 import { effectivePolicy, PolicySchema } from '../../src/policy/schema';
-import { repoRoot, shippedPolicyDocuments } from './repo';
+import {
+  deriveWorkerSecretPolicyGrants,
+  renderWorkerSecretsModule,
+} from '../../scripts/compile-policies.mjs';
+import { repoRoot, shippedPolicySources } from './repo';
 import { parseWorkerConfig, workerConfigPaths, type WorkerConfig } from './worker-configs';
 
 /**
@@ -87,20 +92,17 @@ const DEPLOYMENT_CONFIGS: Readonly<Record<string, true>> = {
 
 /**
  * Names a reader still maps while its shipped policy grants no such secret. The migrated Workers
- * declare theirs in `WORKER_SECRET_CONTRACTS`; the remaining readers keep `INTERNAL_API_SECRET` or
- * `NEXTAUTH_SECRET` for a non-production arm: `kilo-code-review-worker` for its `legacy` caller
- * arm, `cloud-agent-next` for its local `pnpm dev` and e2e profiles, `auto-routing-benchmark` for
- * its local assignment signing, and `git-token-service` for its local shared-key git assertion.
- * Production mints every bot token at UTS and pins the STS sender, so the policy grants none of
- * them.
+ * declare theirs in `WORKER_SECRET_CONTRACTS`; the remaining readers keep `INTERNAL_API_SECRET`
+ * for a non-production arm: `kilo-code-review-worker` for its `legacy` caller arm,
+ * `cloud-agent-next` for its local `pnpm dev` and e2e profiles, and `auto-routing-benchmark` for
+ * its local assignment signing. Production mints every bot token at UTS and pins the STS sender,
+ * so the policy grants none of them.
  */
 const LOCAL_ONLY_READER_NAMES: Readonly<Record<string, readonly string[]>> = {
   'kilo-code-review-worker': ['INTERNAL_API_SECRET'],
   'cloudflare-gmail-push': ['INTERNAL_API_SECRET'],
-  'kiloclaw-inbound-email': ['INTERNAL_API_SECRET'],
   'cloud-agent-next': ['INTERNAL_API_SECRET'],
   'auto-routing-benchmark': ['INTERNAL_API_SECRET'],
-  'git-token-service': ['NEXTAUTH_SECRET'],
 };
 
 const migratedContracts = Object.entries(WORKER_SECRET_CONTRACTS);
@@ -149,8 +151,8 @@ describe('policy secrets match the reader that serves them', () => {
     if (canonical !== null) canonicalOf.set(workload, canonical);
   }
 
-  const policies = shippedPolicyDocuments()
-    .map(({ file, document }) => ({ file, policy: PolicySchema.parse(document) }))
+  const policies = Object.entries(parsePolicySources(shippedPolicySources()))
+    .map(([file, document]) => ({ file, policy: PolicySchema.parse(document) }))
     .filter(({ policy }) => policy.identity.kind === 'worker-binding');
 
   it('reads at least one reader, so a parse change cannot make the check vacuous', () => {
@@ -159,6 +161,16 @@ describe('policy secrets match the reader that serves them', () => {
 
   it('reads at least one canonical lookup, so a parse change cannot make the check vacuous', () => {
     expect(canonicalOf.size).toBeGreaterThan(0);
+  });
+
+  it('keeps the generated worker secret grants in sync with the shipped policy YAML sources', () => {
+    const grants = deriveWorkerSecretPolicyGrants(parsePolicySources(shippedPolicySources()));
+    const expected = renderWorkerSecretsModule(grants);
+    const generated = readFileSync(
+      join(repoRoot, 'packages/sts-contracts/src/worker-secrets.generated.ts'),
+      'utf8'
+    );
+    expect(generated).toBe(expected);
   });
 
   it('registers cloudflare-webhook-agent-ingest with its reader bindings and canonical lookup', () => {

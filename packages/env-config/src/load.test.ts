@@ -25,6 +25,33 @@ afterEach(() => {
 });
 
 describe('loadManifest', () => {
+  it.each(['off', 'shadow', 'enforce', 'hold', 'Enforce', 'hold ', 'invalid'])(
+    'validates the resolved deploy gate setting %j',
+    mode => {
+      const dir = createTempDir({
+        'env.yaml': `targets:
+  github:repo:
+    kind: github-repo
+    repository: Kilo-Org/cloud
+vars:
+  MODE:
+    description: Deploy gate
+    production: '${mode}'
+    targets:
+      - target: github:repo
+        as: CI_DEPLOY_GATE
+`,
+      });
+      if (['off', 'shadow', 'enforce', 'hold'].includes(mode)) {
+        expect(
+          loadManifest(dir).targets.get('github:repo')?.production.get('CI_DEPLOY_GATE')?.value
+        ).toBe(mode);
+      } else {
+        expect(() => loadManifest(dir)).toThrow(/CI_DEPLOY_GATE must be/);
+      }
+    }
+  );
+
   it('loads a single env.yaml file for small repositories', () => {
     const dir = createTempDir({
       'env.yaml': `
@@ -46,7 +73,7 @@ vars:
       - worker:bouncer
   RUNNER_LABEL:
     description: Default CI runner.
-    value: blacksmith-4vcpu-ubuntu-2404
+    value: ubuntu-latest
     targets:
       - github:repo
 `,
@@ -59,7 +86,7 @@ vars:
       'enforce'
     );
     expect(manifest.targets.get('github:repo')?.production.get('RUNNER_LABEL')?.value).toBe(
-      'blacksmith-4vcpu-ubuntu-2404'
+      'ubuntu-latest'
     );
   });
 

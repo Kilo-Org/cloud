@@ -6,10 +6,17 @@ import { parseArgs, parseEnv } from 'node:util';
 import { z } from 'zod';
 import { resolveAiGatewayOrigin } from '../../../apps/web/ai-gateway-rewrites.mjs';
 import { parseJsonc } from '../env-sync/parse';
+import { rewriteLocalBasePorts } from '../local-ports';
+import { mergeWorkerProfile } from '../wrangler-profile';
 import { getWranglerRegistryPath } from '../wrangler-registry';
 import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
 import { localWorkloads } from './local-workloads';
-import { identityDbPort, stsOrigin, utsOrigin } from './paths';
+import {
+  identityDatabaseName,
+  identityRolePasswords,
+  localAuthOrigins,
+  readLocalPortOffset,
+} from './paths';
 import {
   localFactoryIdentityVars,
   localGitAssertionJwks,
@@ -45,6 +52,24 @@ type LocalWorker = {
   useDevVars?: true;
   vars?: Record<string, string | number | boolean>;
 };
+
+const workerVarOverridesSchema = z.record(
+  z.string().min(1),
+  z.union([z.string(), z.number(), z.boolean()])
+);
+
+export function parseWorkerVarOverrides(
+  raw: string | undefined
+): Record<string, string | number | boolean> {
+  if (raw === undefined || raw === '') return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('KILO_DEV_VAR_OVERRIDES must be a JSON object of scalar values');
+  }
+  return workerVarOverridesSchema.parse(parsed);
+}
 
 export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   sts: { profile: 'local' },
@@ -82,12 +107,7 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
     feed: true,
     vars: { KILO_CHAT_LOCAL_SECRET_BINDINGS: 'false' },
   },
-  'kilo-mcp': {
-    caller: 'kilo-mcp',
-    profile: 'dev',
-    feed: true,
-    vars: { KILO_MCP_AUTHORIZATION_SERVER: 'uts' },
-  },
+  'kilo-mcp': { caller: 'kilo-mcp', profile: 'dev', feed: true },
   kiloclaw: { caller: 'kiloclaw', useDevVars: true },
   'kiloclaw-billing': { caller: 'kiloclaw-billing' },
   'kiloclaw-inbound-email': { caller: 'kiloclaw-inbound-email' },
@@ -109,33 +129,6 @@ export const localWorkers: Readonly<Record<string, LocalWorker>> = {
   'user-data-export': { caller: 'user-data-export', feed: true },
 };
 
-// Wrangler environments do not inherit these bindings from the deployed profile.
-const nonInherited = [
-  'vars',
-  'services',
-  'durable_objects',
-  'kv_namespaces',
-  'queues',
-  'r2_buckets',
-  'd1_databases',
-  'hyperdrive',
-  'analytics_engine_datasets',
-  'ai',
-  'vectorize',
-  'workflows',
-  'containers',
-  'secrets_store_secrets',
-  'federated_credentials',
-  'version_metadata',
-  'ratelimits',
-  'pipelines',
-  'mtls_certificates',
-  'dispatch_namespaces',
-  'browser',
-  'images',
-  'unsafe',
-];
-
 function localize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(localize);
   if (value === null || typeof value !== 'object') return value;
@@ -153,9 +146,10 @@ export function renderLocalWorker(
   localAppEnv?: {
     fileVars?: Record<string, string>;
     env?: Record<string, string | undefined>;
-  }
+  },
+  localOverride?: LocalWorker
 ) {
-  const local = localWorkers[service];
+  const local = localOverride ?? localWorkers[service];
   if (!local) throw new Error(`No strict local configuration for ${service}`);
   if (local.caller !== undefined && !Object.hasOwn(localWorkloads, local.caller))
     throw new Error(`No local workload policy for ${local.caller}`);
@@ -170,20 +164,12 @@ export function renderLocalWorker(
   const profile = local.profile === undefined ? undefined : env?.[local.profile];
   if (local.profile !== undefined && profile === undefined)
     throw new Error(`Missing local profile for ${service}`);
-  const config = configSchema.parse(
-    profile === undefined
-      ? base
-      : {
-          ...Object.fromEntries(
-            Object.entries(base).filter(([key]) => !nonInherited.includes(key))
-          ),
-          ...profile,
-        }
-  );
+  const config = configSchema.parse(mergeWorkerProfile(base, profile));
   const isAuthWorker = service === 'sts' || service === 'uts' || service === 'uts-feed';
+  const authOrigins = localAuthOrigins(portOffset);
   const port = config.dev?.port;
   if (port === undefined) throw new Error(`Missing dev.port for ${service}`);
-  const localPort = isAuthWorker ? port : port + portOffset;
+  const localPort = port + portOffset;
   const origin = `http://localhost:${localPort}`;
   const servicePort = (name: string) => {
     const candidate = servicePortConfigSchema.parse(
@@ -194,12 +180,21 @@ export function renderLocalWorker(
   };
   const web = `http://localhost:${3000 + portOffset}`;
   const gateway = resolveAiGatewayOrigin({ KILO_PORT_OFFSET: String(portOffset) });
-  const vars = { ...config.vars, ...local.vars };
+  const vars: Record<string, string | number | boolean> = {
+    ...((config.vars as Record<string, string | number | boolean> | undefined) ?? {}),
+    ...(local.vars ?? {}),
+    KILO_PORT_OFFSET: String(portOffset),
+  };
   for (const [key, value] of Object.entries(vars)) {
+    if (typeof value !== 'string') continue;
+    const host = value.startsWith('https://') ? new URL(value).hostname : undefined;
     if (key.endsWith('_AUTH') && value === 'legacy') delete vars[key];
-    if (typeof value !== 'string' || !value.startsWith('https://')) continue;
-    const host = new URL(value).hostname;
-    if (host === 'app.kilo.ai' || host === 'api.kilo.ai') vars[key] = web;
+    else if (
+      host === undefined ||
+      ['localhost', '127.0.0.1', 'host.docker.internal'].includes(host)
+    )
+      vars[key] = rewriteLocalBasePorts(value, portOffset);
+    else if (host === 'app.kilo.ai' || host === 'api.kilo.ai') vars[key] = web;
     else if (
       host === 'ai-gateway.kilo.ai' ||
       host === 'api.openrouter.ai' ||
@@ -247,12 +242,16 @@ export function renderLocalWorker(
   if (!isAuthWorker) {
     vars.WORKER_ENV = 'development';
     vars.STS_ENVIRONMENT = 'development';
-    vars.STS_ISSUER = stsOrigin;
+    vars.STS_ISSUER = authOrigins.stsOrigin;
     vars.STS_RESOURCE_ORIGIN = origin;
     vars.SECRETS_SOURCE = 'sts';
   }
+  if (service === 'sts') {
+    vars.STS_ENVIRONMENT = 'development';
+    vars.STS_ISSUER = authOrigins.stsOrigin;
+  }
   if (service === 'kilo-mcp') {
-    vars.UTS_TOKEN_ENDPOINT = `${utsOrigin}/token`;
+    vars.UTS_TOKEN_ENDPOINT = `${authOrigins.utsOrigin}/token`;
     vars.KILO_MCP_PUBLIC_URL = origin;
   }
   if (service === 'sts') {
@@ -347,25 +346,33 @@ async function main() {
   const dir = process.cwd();
   const service = args['fake-llm'] ? 'fake-llm' : basename(dir);
   const isAuthWorker = service === 'sts' || service === 'uts' || service === 'uts-feed';
-  const offset = z.coerce
-    .number()
-    .int()
-    .min(0)
-    .max(5000)
-    .parse(process.env.KILO_PORT_OFFSET ?? 0);
-  const config = renderLocalWorker(dir, offset, service);
-  const configDir = join(
-    dir,
-    '.wrangler',
-    'dev-auth',
-    ...(service === 'fake-llm' ? [service] : [])
-  );
+  const offset = readLocalPortOffset();
+  const varOverrides = parseWorkerVarOverrides(process.env.KILO_DEV_VAR_OVERRIDES);
+  const rendered = renderLocalWorker(dir, offset, service) as Record<string, unknown>;
+  rendered.vars = {
+    ...((rendered.vars as Record<string, unknown> | undefined) ?? {}),
+    ...varOverrides,
+  };
+  const config = rendered;
+  const configRoot = process.env.KILO_DEV_CONFIG_DIR;
+  const configDir = configRoot
+    ? join(resolve(configRoot), service)
+    : join(dir, '.wrangler', 'dev-auth', ...(service === 'fake-llm' ? [service] : []));
   mkdirSync(configDir, { recursive: true });
   const configPath = join(configDir, 'wrangler.dev.jsonc');
   writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
-  const devVars = localWorkers[service]?.useDevVars
-    ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
-    : undefined;
+  const stateRoot = process.env.KILO_DEV_STATE_ROOT;
+  const persistTo = stateRoot
+    ? join(resolve(stateRoot), service)
+    : isAuthWorker
+      ? join(configDir, 'state')
+      : join(dir, '.wrangler', 'state');
+  const registryPath = process.env.KILO_DEV_REGISTRY_PATH || getWranglerRegistryPath(root);
+  const isolated = Boolean(process.env.KILO_DEV_ISOLATED_INSTANCE);
+  const devVars =
+    !isolated && localWorkers[service]?.useDevVars
+      ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
+      : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
   const factory = service === 'git-token-service' ? localFactoryIdentityVars() : undefined;
   if (factory) {
@@ -394,7 +401,7 @@ async function main() {
   if (service === 'notifications') {
     const devVarsFile = join(dir, '.dev.vars');
     let pushSinkMode = process.env.PUSH_SINK_MODE;
-    if (!pushSinkMode && existsSync(devVarsFile)) {
+    if (!isolated && !pushSinkMode && existsSync(devVarsFile)) {
       const parsed = parseEnv(readFileSync(devVarsFile, 'utf8'));
       pushSinkMode = parsed.PUSH_SINK_MODE;
     }
@@ -414,11 +421,23 @@ async function main() {
     );
     writeFileSync(varsPath, `UTS_DEV_FIXTURE_HANDOFF=${handoff}\n`);
   }
+  const identityDbPort =
+    service === 'uts' && process.env.UTS_PG_PORT
+      ? z.coerce.number().int().min(1).max(65535).parse(process.env.UTS_PG_PORT)
+      : localAuthOrigins(offset).identityDbPort;
+  const identityDatabase = identityDatabaseName();
+  const identityPasswords = identityRolePasswords();
+  const identityLogins: ReadonlyArray<readonly [string, string, string]> = [
+    ['IDENTITY_STORE', 'uts_app_a', identityPasswords.app],
+    ['IDENTITY_STORE_PAT', 'uts_pat_a', identityPasswords.pat],
+    ['IDENTITY_STORE_REPLICA', 'uts_reader_a', identityPasswords.reader],
+    ['IDENTITY_STORE_IMPORT', 'uts_import', identityPasswords.import],
+  ];
   const env = {
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     WRANGLER_SEND_METRICS: 'false',
-    WRANGLER_REGISTRY_PATH: getWranglerRegistryPath(root),
+    WRANGLER_REGISTRY_PATH: registryPath,
     MINIFLARE_CONTAINER_EGRESS_IMAGE: process.env.MINIFLARE_CONTAINER_EGRESS_IMAGE,
     ...Object.fromEntries(
       Object.entries(process.env).filter(
@@ -431,14 +450,9 @@ async function main() {
     ),
     ...(service === 'uts'
       ? Object.fromEntries(
-          [
-            ['IDENTITY_STORE', 'app'],
-            ['IDENTITY_STORE_PAT', 'pat'],
-            ['IDENTITY_STORE_REPLICA', 'reader'],
-            ['IDENTITY_STORE_IMPORT', 'import'],
-          ].map(([binding, role]) => [
+          identityLogins.map(([binding, login, password]) => [
             `CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`,
-            `postgres://uts_${role}${role === 'import' ? '' : '_a'}:uts-local-${role}@127.0.0.1:${identityDbPort}/uts`,
+            `postgres://${login}:${encodeURIComponent(password)}@127.0.0.1:${identityDbPort}/${encodeURIComponent(identityDatabase)}`,
           ])
         )
       : {}),
@@ -453,7 +467,7 @@ async function main() {
       '--env-file',
       varsPath,
       '--persist-to',
-      isAuthWorker ? join(configDir, 'state') : join(dir, '.wrangler', 'state'),
+      persistTo,
       '--ip',
       isAuthWorker || service === 'fake-llm' || factory?.FACTORY_IDENTITY_DEV_SECRET
         ? '127.0.0.1'

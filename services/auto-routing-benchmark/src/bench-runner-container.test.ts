@@ -334,6 +334,59 @@ it('proxies a direct probe through the worker case route without starting a cont
   expect(containerFetch).not.toHaveBeenCalled();
 });
 
+it('logs a structured event when a probe transport fails without leaking the capability', async () => {
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => {
+      throw new Error('gateway connection reset');
+    })
+  );
+  const container = createContainer();
+
+  const response = await container.fetch(probeRequest());
+
+  expect(response.status).toBe(502);
+  expect(response.headers.get('x-benchmark-runner')).toBe('gateway_error');
+  expect(consoleWarn).toHaveBeenCalledOnce();
+  const raw = String(consoleWarn.mock.calls[0][0]);
+  expect(raw).not.toContain(probeInference.authorization);
+  expect(raw).not.toContain(probeInference.invocation);
+  expect(raw).not.toContain('{"model":"vendor/model"}');
+  expect(JSON.parse(raw)).toEqual({
+    event: 'benchmark_runner_probe_failed',
+    runId: probeExecution.runId,
+    model: probeExecution.model,
+    rep: probeExecution.rep,
+    caseId: probeExecution.caseId,
+    attemptStartedAt: probeExecution.attemptStartedAt,
+    endpoint: 'responses',
+    error: 'gateway connection reset',
+  });
+});
+
+it('does not log an aborted probe as a transport failure', async () => {
+  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const released = Promise.withResolvers<void>();
+  const gateway = vi.fn(async (_url: string, init: RequestInit) => {
+    const signal = init.signal;
+    if (!(signal instanceof AbortSignal)) throw new Error('probe fetch needs a signal');
+    signal.addEventListener('abort', () => released.resolve(), { once: true });
+    await released.promise;
+    throw new DOMException('aborted', 'AbortError');
+  });
+  vi.stubGlobal('fetch', gateway);
+  const container = createContainer();
+
+  const probe = container.fetch(probeRequest());
+  await vi.waitFor(() => expect(gateway).toHaveBeenCalledOnce());
+  await container.fetch(cancelRequest());
+  const response = await probe;
+
+  expect(response.status).toBe(409);
+  expect(consoleWarn).not.toHaveBeenCalled();
+});
+
 it('refuses a probe that names anything but a case-inference api', async () => {
   const worker = vi.fn();
   vi.stubGlobal('fetch', worker);

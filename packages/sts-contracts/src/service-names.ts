@@ -8,7 +8,8 @@ import { z } from 'zod';
  */
 export const UTS_SERVICE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
 /** A workload name equals the Worker name or the policy file name. */
-export const WorkloadNameSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
+export const WORKLOAD_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+export const WorkloadNameSchema = z.string().regex(WORKLOAD_NAME_PATTERN);
 export type WorkloadName = z.infer<typeof WorkloadNameSchema>;
 /** Audience of the runtime-credential-proxy handle JWT shared by UTS and Worker callers. */
 export const RUNTIME_CREDENTIAL_PROXY_AUDIENCE = 'cloud-agent-next:runtime-credential-proxy';
@@ -20,6 +21,8 @@ export const AI_ATTRIBUTION_AUDIENCE = 'ai-attribution';
 export const KILO_API_AUDIENCE = 'kilo-api';
 /** Audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
+/** The AI gateway inference scope, the gateway audience's inference permission. */
+export const KILO_GATEWAY_INFERENCE_SCOPE = `${KILO_GATEWAY_AUDIENCE}:inference`;
 /** Audience of the Cloud Agent Next service and its UTS resource server. */
 export const CLOUD_AGENT_NEXT_AUDIENCE = 'cloud-agent-next';
 /** Audience and STS workload identity of the production Pages deployment. */
@@ -206,8 +209,8 @@ export const BASE64URL_48_PATTERN = /^[A-Za-z0-9_-]{64}$/;
 /** A 48-byte base64url value (unpadded): P-384 coordinate. */
 export const Base64Url48Schema = z.string().regex(BASE64URL_48_PATTERN);
 
-/** JWK members that carry private or symmetric key material (RFC 7518 sections 6.2.2, 6.3.2, 6.4.1). */
-export const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth'] as const;
+/** Private or symmetric key material for RFC 7518 keys and AKP keys. */
+export const PRIVATE_JWK_MEMBERS = ['d', 'p', 'q', 'dp', 'dq', 'qi', 'k', 'oth', 'priv'] as const;
 
 /** Whether a JWK carries no private or symmetric key member, own or inherited. */
 export function isPublicJwk(jwk: object): boolean {
@@ -569,6 +572,8 @@ export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'staff.manage'
 ).scope;
+/** Signed `decision_binding.action` of an `internal-read-proxy:staff.manage` mint token. */
+export const INTERNAL_READ_PROXY_MINT_ACTION = 'read_proxy_mint' as const;
 
 export const STS_SECRET_CRUD = stsScope('sts', 'secret-crud');
 export const STS_SECRET_CRUD_APPROVE = stsScope('sts', 'secret-crud.approve');

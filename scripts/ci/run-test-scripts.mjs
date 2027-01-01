@@ -5,6 +5,8 @@ import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  RECORD_FLUSH_MAX_MS,
+  RECORD_WRITE_TIMEOUT_MS,
   buildScriptCommandRecord,
   createExecutionRecordEmitter,
   createExecutionTreeResolver,
@@ -35,7 +37,10 @@ const SUITES = [
       'scripts/check-permission-policy-v2-contract.test.mjs',
     ],
   ],
-  ['test:firewall-rules', ['pnpm', 'run', 'test:firewall-rules']],
+  [
+    'check-web-dependency-cycles',
+    ['node', '--test', 'scripts/check-web-dependency-cycles.test.mjs'],
+  ],
   // `test:dev-local` as one entry serializes ~45 files behind the slowest
   // file's process tree (36.9s). One entry per file runs the exact same files
   // under this runner's concurrency; the root script is unchanged for direct
@@ -55,14 +60,13 @@ const SUITES = [
   ['test:kilo-extension-release', ['pnpm', 'run', 'test:kilo-extension-release']],
   ['test:dependency-security', ['pnpm', 'run', 'test:dependency-security']],
   ['test:pqc-attest', ['pnpm', 'run', 'test:pqc-attest']],
-  ['js-yaml-version', ['node', '--test', 'scripts/js-yaml-version.test.mjs']],
-  ['dependency-cruiser-version', ['node', '--test', 'scripts/dependency-cruiser-version.test.mjs']],
-  ['chromatic-version', ['node', '--test', 'scripts/chromatic-version.test.mjs']],
+  ['ci-wiring-inventory', ['node', '--test', 'scripts/ci-wiring-inventory.test.mjs']],
   ['test:validate', ['pnpm', 'run', 'test:validate']],
   ['main-module-guard', ['node', '--test', 'scripts/main-module-guard.test.mjs']],
   ['android-prefs-commit-guard', ['node', '--test', 'scripts/android-prefs-commit-guard.test.mjs']],
   ['android-prefs-json-guard', ['node', '--test', 'scripts/android-prefs-json-guard.test.mjs']],
   ['execution-record-jest', ['node', '--test', 'scripts/ci/execution-record-jest.test.mjs']],
+  ['stress-changed-tests', ['node', '--test', 'scripts/ci/stress-changed-tests.test.mjs']],
 ];
 
 const executionTreeFor = createExecutionTreeResolver();
@@ -93,25 +97,42 @@ function parseShard(argv) {
   return { shard, total };
 }
 
+export function selectScriptPartition(suites, shard) {
+  if (!shard) return suites;
+  return [...suites]
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+    .filter((_, index) => index % shard.total === shard.shard - 1);
+}
+
+export function expectedScriptCommands(shardValue, suites = SUITES) {
+  const shard = shardValue == null ? null : parseShard(['--shard', shardValue]);
+  return selectScriptPartition(suites, shard).map(([name]) => name);
+}
+
+// Each suite is its own Node or tsx process tree. A host that shows more CPUs
+// must not start more suites at once than the job's process limit allows.
+export const MAX_SCRIPT_CONCURRENCY = 16;
+
+export function scriptConcurrency(selectedCount, parallelism = availableParallelism()) {
+  return Math.max(2, Math.min(selectedCount, parallelism, MAX_SCRIPT_CONCURRENCY));
+}
+
 export async function runTestScripts({
   argv = process.argv.slice(2),
   env = process.env,
   stdout = process.stdout,
   stderr = process.stderr,
   suites = SUITES,
+  recordWriteTimeoutMs = RECORD_WRITE_TIMEOUT_MS,
 } = {}) {
   const shard = parseShard(argv);
-  const selected = shard
-    ? [...suites]
-        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .filter((_, index) => index % shard.total === shard.shard - 1)
-    : suites;
+  const selected = selectScriptPartition(suites, shard);
   if (shard && selected.length === 0 && suites.length > 0) {
     stderr.write(`[test:scripts] shard ${shard.shard}/${shard.total} matched no suites\n`);
     return 1;
   }
 
-  const concurrency = Math.max(2, Math.min(selected.length, availableParallelism()));
+  const concurrency = scriptConcurrency(selected.length);
   let nextIndex = 0;
   const failures = [];
   const recordsEnabled = executionRecordsEnabled(env);
@@ -138,7 +159,10 @@ export async function runTestScripts({
     if (!recordsEnabled) return;
     try {
       if (recordEmitter === null) {
-        recordEmitter = createExecutionRecordEmitter({ stream: process.stdout });
+        recordEmitter = createExecutionRecordEmitter({
+          stream: process.stdout,
+          maxWriteMs: recordWriteTimeoutMs,
+        });
       }
       await recordEmitter.emit([
         buildScriptCommandRecord({
@@ -212,7 +236,7 @@ function isMainModule() {
 // is no natural-exit branch, so no output-stream wait outlives this point.
 export async function runTestScriptsCli(options = {}) {
   const status = await runTestScripts(options);
-  await flushOutput();
+  await flushOutput(undefined, options.recordFlushTimeoutMs ?? RECORD_FLUSH_MAX_MS);
   process.exit(status);
 }
 

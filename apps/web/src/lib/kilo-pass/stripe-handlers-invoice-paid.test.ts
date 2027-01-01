@@ -45,6 +45,10 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import Stripe from 'stripe';
 import type * as affiliateEventsModule from '@/lib/impact/affiliate-events';
 import { randomUUID } from 'node:crypto';
+import {
+  getCachedDuplicateGroupSummaries,
+  invalidateAccountDeduplicationCache,
+} from '@/lib/admin/account-deduplication';
 import { digestCardFingerprint } from '@/lib/kilo-pass/card-fingerprint-gate';
 import {
   markServiceFeeAssessmentCharged,
@@ -569,7 +573,6 @@ describe('handleKiloPassInvoicePaid', () => {
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,
       UTS_BROWSER_SESSIONS: 'on',
-      UTS_WEB_AUTHORITY_HOLD: 'on',
     });
     try {
       await handleKiloPassInvoicePaid({
@@ -1177,6 +1180,10 @@ describe('handleKiloPassInvoicePaid', () => {
         cadence,
       });
 
+      invalidateAccountDeduplicationCache();
+      const primedLoader = jest.fn(async () => ({ kind: 'groups' as const, groups: [] }));
+      await getCachedDuplicateGroupSummaries(primedLoader);
+      const refreshLoader = jest.fn(async () => ({ kind: 'groups' as const, groups: [] }));
       await handleKiloPassInvoicePaid({
         eventId: 'evt_blocked_initial',
         invoice: makeStripeInvoice({
@@ -1209,6 +1216,9 @@ describe('handleKiloPassInvoicePaid', () => {
         } as unknown as Stripe,
       });
 
+      await getCachedDuplicateGroupSummaries(refreshLoader);
+      expect(refreshLoader).toHaveBeenCalledTimes(1);
+      invalidateAccountDeduplicationCache();
       expect(cancel).toHaveBeenCalled();
       expect(refund).toHaveBeenCalledWith(
         expect.objectContaining({ charge: 'ch_blocked', reason: 'duplicate' }),

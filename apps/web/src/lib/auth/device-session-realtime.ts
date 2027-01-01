@@ -187,9 +187,6 @@ async function sendClose(
         variable: 'device_session_realtime_close',
         label: 'device session realtime close',
         request,
-        legacyHeaders: async () => {
-          throw new ServiceSenderCredentialError({ kind: 'refused', reason: 'sts_required' });
-        },
       }),
       signal
     );

@@ -124,9 +124,6 @@ export type AdmitOptions = {
   onRefusal?: (response: Response, reason: InternalServiceRefusalReason) => Response;
 };
 
-export const InternalRpcAuthModeSchema = z.enum(['expand', 'enforce']);
-export type InternalRpcAuthMode = z.infer<typeof InternalRpcAuthModeSchema>;
-
 export type InternalRpcRouteContract = Pick<
   InternalRouteContract,
   'label' | 'scope' | 'workloads' | 'localWorkloads'
@@ -136,7 +133,6 @@ export type InternalRpcReceiverEnv = Pick<InternalReceiverEnv, 'STS_ENVIRONMENT'
 
 export type InternalRpcAdmitOptions = {
   waitUntil: (promise: Promise<unknown>) => void;
-  mode?: string;
   expectedCaller?: string;
   sink?: InternalAuthSink;
 };
@@ -148,15 +144,10 @@ export type InternalRpcRefusalReason =
   | 'workload_not_allowed'
   | 'caller_mismatch';
 
-export type InternalRpcUnavailableReason =
-  | FailureReason
-  | 'auth_mode'
-  | 'sts_environment'
-  | 'sts_issuer';
+export type InternalRpcUnavailableReason = FailureReason | 'sts_environment' | 'sts_issuer';
 
 export type InternalRpcAdmission =
   | { status: 'admitted'; mode: 'sts'; workload: string }
-  | { status: 'admitted'; mode: 'legacy_tokenless' }
   | { status: 'refused'; reason: InternalRpcRefusalReason }
   | { status: 'unavailable'; reason: InternalRpcUnavailableReason };
 
@@ -287,7 +278,7 @@ export function createInternalRpcReceiver(config: { receiver: string; audience: 
 
   function misconfigured(
     route: string,
-    reason: 'auth_mode' | 'sts_environment' | 'sts_issuer'
+    reason: 'sts_environment' | 'sts_issuer'
   ): InternalRpcAdmission {
     console.error(JSON.stringify({ event: 'internal_rpc_misconfigured', receiver, route, reason }));
     return { status: 'unavailable', reason };
@@ -305,24 +296,7 @@ export function createInternalRpcReceiver(config: { receiver: string; audience: 
       route: InternalRpcRouteContract,
       options: InternalRpcAdmitOptions
     ): Promise<InternalRpcAdmission> {
-      const mode = InternalRpcAuthModeSchema.safeParse(
-        options.mode === undefined ? 'expand' : options.mode
-      );
-      if (!mode.success) return misconfigured(route.label, 'auth_mode');
-
-      if (token === undefined) {
-        if (mode.data === 'enforce') return refused(route.label, 'missing_token');
-        console.log(
-          JSON.stringify({
-            event: 'internal_rpc_legacy_tokenless',
-            receiver,
-            route: route.label,
-            caller: options.expectedCaller,
-          })
-        );
-        return { status: 'admitted', mode: 'legacy_tokenless' };
-      }
-
+      if (token === undefined) return refused(route.label, 'missing_token');
       const parsedToken = InternalRpcTokenSchema.safeParse(token);
       if (!parsedToken.success) return refused(route.label, 'malformed_token');
 

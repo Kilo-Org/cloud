@@ -24,7 +24,7 @@ export type KiloClawEnv = {
   // Backend app origin for internal API calls (e.g. instance-ready email)
   BACKEND_API_URL?: string;
 
-  // STS SecretsBroker binding (caller `kiloclaw`): mints scoped tokens for web internal calls.
+  // STS SecretsBroker binding: mints scoped tokens and serves the legacy signing secret.
   STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: StsBinding;
 

@@ -29,6 +29,7 @@ import {
   PROVIDER_FETCH_TIMEOUT_MS,
 } from '../constants';
 import type { IssuerClaims, PolicyIndex } from '../policy/load';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 import {
   JobWorkflowRefSchema,
   VERCEL_ISSUER_PREFIX,
@@ -169,64 +170,30 @@ const ProviderJwksSchema = z.object({
 });
 
 // Google's pinned key set additionally requires every key to carry a non-empty kid and clean shape.
-const GoogleJwksSchema = z.object({
-  keys: z
-    .array(
-      z.union([
-        z.object({
-          kty: z.literal('RSA'),
-          kid: z.string().min(1),
-          n: RsaPublicParameterSchema,
-          e: RsaPublicParameterSchema,
-          alg: z.string().min(1).optional(),
-          use: z.literal('sig').optional(),
-          key_ops: z.tuple([z.literal('verify')]).optional(),
-          ext: z.literal(true).optional(),
-          d: z.never().optional(),
-          p: z.never().optional(),
-          q: z.never().optional(),
-          dp: z.never().optional(),
-          dq: z.never().optional(),
-          qi: z.never().optional(),
-          oth: z.never().optional(),
-        }),
-        z.object({
-          kty: z.literal('EC'),
-          crv: z.literal('P-256'),
-          kid: z.string().min(1),
-          x: Base64Url32Schema,
-          y: Base64Url32Schema,
-          alg: z.literal('ES256').optional(),
-          use: z.literal('sig').optional(),
-          key_ops: z.tuple([z.literal('verify')]).optional(),
-          ext: z.literal(true).optional(),
-          d: z.never().optional(),
-        }),
-        z.object({
-          kty: z.literal('OKP'),
-          crv: z.literal('Ed25519'),
-          kid: z.string().min(1),
-          x: Base64Url32Schema,
-          alg: z.literal('EdDSA').optional(),
-          use: z.literal('sig').optional(),
-          key_ops: z.tuple([z.literal('verify')]).optional(),
-          ext: z.literal(true).optional(),
-          d: z.never().optional(),
-        }),
-      ])
-    )
-    .min(1)
-    .refine(keys => {
-      const kids = new Set<string>();
-      for (const key of keys) {
-        if (key.alg !== undefined && !ALGORITHMS.includes(key.alg)) continue;
-        if (key.kty === 'RSA' && !hasUsableRsaModulus(key.n)) return false;
-        if (kids.has(key.kid)) return false;
-        kids.add(key.kid);
-      }
-      return kids.size > 0;
-    }, 'Expected usable signing keys with unique key IDs'),
-});
+const GoogleJwksSchema = ProviderJwksSchema.refine(jwks => {
+  const kids = new Set<string>();
+  for (const key of jwks.keys) {
+    const { key_ops: keyOps, ext } = key as z.infer<typeof ProviderKeySchema> & {
+      key_ops?: unknown;
+      ext?: unknown;
+    };
+    if (key.kid === undefined) return false;
+    if (key.use !== undefined && key.use !== 'sig') return false;
+    if (
+      keyOps !== undefined &&
+      !(Array.isArray(keyOps) && keyOps.length === 1 && keyOps[0] === 'verify')
+    ) {
+      return false;
+    }
+    if (ext !== undefined && ext !== true) return false;
+    // Keys declaring an algorithm outside ALGORITHMS are skipped, matching ProviderJwksSchema.
+    if (key.alg !== undefined && !ALGORITHMS.includes(key.alg)) continue;
+    if (!isUsableProviderKey(key)) return false;
+    if (kids.has(key.kid)) return false;
+    kids.add(key.kid);
+  }
+  return kids.size > 0;
+}, 'Expected Google signing keys with kid, verify use and unique key IDs');
 
 export type IdentityProvider = 'fly' | 'github' | 'vercel' | 'gcp';
 export type DeniedReason = CallerDeniedReason;
@@ -550,6 +517,10 @@ function meetsGithubBindings(
   const ref = claim(payload, 'ref');
   if (ref === null || !identity.refs.includes(ref)) return false;
   if (!jobWorkflowRef.endsWith(`@${ref}`)) return false;
+  if (identity.runnerEnvironments !== undefined) {
+    const runner = claim(payload, 'runner_environment');
+    if (!identity.runnerEnvironments.some(listed => listed === runner)) return false;
+  }
   // GitHub sends `ref_protected` as the string "true" or "false".
   if (identity.requireRefProtected === true && claim(payload, 'ref_protected') !== 'true') {
     return false;
@@ -716,7 +687,10 @@ export class IdentityVerifier {
         let response: Response;
         try {
           // Never follow a redirect: a 3xx is not 200, so it answers as a provider outage below.
-          response = await this.options.fetch(url, { ...init, signal, redirect: 'manual' });
+          response = await this.options.fetch(
+            url,
+            withTraceRequestInit({ ...init, signal, redirect: 'manual' }, currentTraceContext())
+          );
         } catch {
           throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
         }
@@ -741,7 +715,10 @@ export class IdentityVerifier {
   private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
-      response = await this.options.fetch(url, { ...init, redirect: 'manual' });
+      response = await this.options.fetch(
+        url,
+        withTraceRequestInit({ ...init, redirect: 'manual' }, currentTraceContext())
+      );
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }

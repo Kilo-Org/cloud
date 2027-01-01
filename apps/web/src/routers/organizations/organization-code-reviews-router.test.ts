@@ -38,7 +38,9 @@ jest.mock('@/lib/cloud-agent-next/sandbox-allocation-offers', () => ({
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { GATE_THRESHOLDS, REVIEW_STYLES } from '@kilocode/app-shared/code-review';
-import { createCallerForUser } from '@/routers/test-utils';
+import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createCallerForRouter, type CallerForRouterOptions } from '@/routers/router-test-caller';
+import { organizationReviewAgentRouter } from './organization-code-reviews-router';
 import { runWithConcurrentAgentConfigWrite } from '@/lib/agent-config/db/agent-config-lock-waiter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -53,6 +55,12 @@ import {
   work_grant_root_retirements,
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
+
+const testRouter = createTRPCRouter({
+  organizations: createTRPCRouter({ reviewAgent: organizationReviewAgentRouter }),
+});
+const createCallerForUser = (userId: string, opts?: CallerForRouterOptions) =>
+  createCallerForRouter(testRouter, userId, opts);
 const createdOrganizationIds: string[] = [];
 
 async function createFixtureOrganization() {
@@ -1950,6 +1958,33 @@ describe('organization review agent router: skip bot pull requests', () => {
         skip_bot_pull_requests: false,
       })
     );
+  });
+
+  it('clamps GitLab capability settings when reading a stored organization config', async () => {
+    const { owner, organization } = await createFixtureOrganization();
+    await db.insert(agent_configs).values({
+      owned_by_organization_id: organization.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      is_enabled: false,
+      created_by: owner.id,
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'all',
+        selected_repository_ids: [101],
+        skip_bot_pull_requests: false,
+      },
+    });
+    const caller = await createCallerForUser(owner.id);
+
+    const returned = await caller.organizations.reviewAgent.getReviewConfig({
+      organizationId: organization.id,
+      platform: 'gitlab',
+    });
+    expect(returned.repositorySelectionMode).toBe('selected');
+    expect(returned.skipBotPullRequests).toBe(true);
   });
 });
 

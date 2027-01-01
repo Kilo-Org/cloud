@@ -1,14 +1,9 @@
 const mockHeaders = jest.fn<Promise<Headers>, []>();
-const mockNextAuthHttpHandler = jest.fn<Promise<Response>, [NextRequest, unknown]>();
 const mockBeforeOrganizationSsoRead = jest.fn<Promise<void>, [string]>();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
-}));
-
-jest.mock('@/lib/user/next-auth-options', () => ({
-  nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
@@ -71,22 +66,23 @@ import { cookies } from 'next/headers';
 import { NextRequest } from 'next/server';
 import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
-import { encode } from 'next-auth/jwt';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type * as WebBrowserAuthority from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   createBrowserBinding,
   publishBrowserAuthority,
   readBrowserAuthority,
-  reserveBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   getBrowserSessionState,
   getUserFromSessionForCredentialIssuance,
 } from '@kilocode/web-shared/lib/user/server';
-import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
+import {
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -95,18 +91,14 @@ import {
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as UtsContracts from '@kilocode/uts-contracts';
-import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
-import {
-  readWebSessionPepper,
-  revokeWebSessions,
-} from '@kilocode/web-shared/lib/web-session-revocation';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
+import { CLIENT_USER_OMITTED_KEYS } from '@/lib/user/client-user';
 import { GET as start, POST as startSubmission } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
+import { GET as sessionViewer } from './session/viewer/route';
 import { POST as end } from './end/route';
-import { POST as revokeLegacy } from '../revoke-web-session/route';
-import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
+import { POST as mintChatToken } from '../../kilo-chat/token/route';
 import { POST as mintOrganizationToken } from '../../organizations/[id]/user-tokens/route';
 
 const APP = 'http://localhost:3000';
@@ -301,6 +293,7 @@ async function signIn(userId: string, signInMethod?: FakeSignIn, ...priorCookies
     authority,
     binding: issuedBinding,
     cookie: `${issuedBinding}; ${authority}`,
+    pending: issued.find(pair => pair.startsWith('__Host-kilo-web-dbsc-pending=')),
   };
 }
 
@@ -334,61 +327,6 @@ function commitEnd(cookie: string, receipt: string) {
   );
 }
 
-function rollbackAction(path: 'revoke' | 'end', cookie: string) {
-  browserSends(cookie);
-  const headers = { cookie, origin: APP, 'content-type': 'application/json' };
-  return path === 'revoke'
-    ? revokeLegacy(new Request(`${APP}/api/auth/revoke-web-session`, { method: 'POST', headers }))
-    : end(
-        new Request(`${APP}/api/auth/uts/end`, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true }),
-        })
-      );
-}
-
-async function unscopedBrowserCookie(userId: string) {
-  const token = await encode({
-    token: {
-      sub: userId,
-      kiloUserId: userId,
-      webSessionPepper: await readWebSessionPepper(userId),
-    },
-    secret: getEnvVariable('NEXTAUTH_SECRET'),
-  });
-  return `next-auth.session-token=${token}`;
-}
-
-describe('initial binding after issuer rollback', () => {
-  test('rollback refuses ambiguous, invalid, tagged and established legacy fallback without rotation', async () => {
-    const user = await insertTestUser();
-    const legacy = await unscopedBrowserCookie(user.id);
-    const oldPepper = await readWebSessionPepper(user.id);
-    const binding = firstPair(await createBrowserBinding(false));
-    const other = firstPair(await createBrowserBinding(false));
-    const scoped = await signIn(user.id);
-    const cleared = (pair: string) =>
-      `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
-    for (const [candidate, endStatus, expectedCookies] of [
-      [`${binding}; ${other}`, 409, [cleared(binding), cleared(other)]],
-      [`${binding}x`, 503, []],
-      [`${scoped.binding}`, 409, []],
-      [scoped.cookie, 200, []],
-    ] as const) {
-      const cookie = `${candidate}; ${legacy}`;
-      const refused = await rollbackAction('revoke', cookie);
-      expect(refused.status).toBe(409);
-      expect(refused.headers.getSetCookie()).toEqual([]);
-      const preparation = await rollbackAction('end', cookie);
-      expect(preparation.status).toBe(endStatus);
-      if (endStatus === 200) expect(await preparation.json()).toMatchObject({ status: 'prepared' });
-      expect(preparation.headers.getSetCookie()).toEqual(expectedCookies);
-      expect((await readWebSessionPepper(user.id)) === oldPepper).toBe(true);
-    }
-  });
-});
-
 describe('UTS browser session routes', () => {
   test('every route is absent outside a serving deployment', async () => {
     process.env.VERCEL_TARGET_ENV = 'preview';
@@ -400,7 +338,7 @@ describe('UTS browser session routes', () => {
     );
   });
 
-  test('start is absent outside a serving deployment: the NextAuth sign-in serves', async () => {
+  test('start is absent outside a serving deployment', async () => {
     const prior = captureDeploymentEnvironment();
     Object.assign(process.env, UNSERVED_DEPLOYMENT);
     try {
@@ -786,18 +724,6 @@ describe('UTS browser session routes', () => {
     expect(completed.headers.getSetCookie()).toEqual([]);
   });
 
-  test('a NextAuth-signed-in browser is returned to the app, never converted', async () => {
-    const owner = await insertTestUser();
-    const cookie = await scopedNextAuthSessionCookie(owner);
-    browserSends(cookie);
-    const response = await start(
-      navigation(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile&entry=internal`, { cookie })
-    );
-    expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe(`${APP}/profile`);
-    expect(response.headers.getSetCookie()).toEqual([]);
-  });
-
   test('a failed recovery publication answers 503 and the user can sign in again', async () => {
     const user = await insertTestUser();
     const { cookie, binding } = await signIn(user.id);
@@ -1024,13 +950,13 @@ describe('UTS browser session routes', () => {
     expect(completed.status).toBe(303);
     expect(completed.headers.get('Location')).toBe(`${APP}/profile`);
     const cookies = completed.headers.getSetCookie();
-    expect(cookies).toHaveLength(5);
     expect(firstPair(cookies[0] ?? '')).toBe(authority);
     expect(firstPair(cookies[1] ?? '')).toBe(binding);
     expect(cookies[2]).toBe(`${pairName(transaction)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
-    expect(cookies.slice(3)).toEqual(
-      legacy.map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`)
-    );
+    expect(cookies.slice(3)).toEqual([
+      ...legacy.map(name => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`),
+      expect.stringMatching(/^__Host-kilo-web-dbsc-pending=/),
+    ]);
     expect(cookies[0]).toContain('HttpOnly');
     expect(cookies[0]).toContain('SameSite=Lax');
 
@@ -1125,7 +1051,7 @@ describe('UTS browser session routes', () => {
     expect(restartUrl.searchParams.get('state')).not.toBe(firstUrl.searchParams.get('state'));
   });
 
-  test('a deployment rollback stops a pending UTS flow and keeps the NextAuth fallback', async () => {
+  test('an unregistered deployment leaves the pending flow intact', async () => {
     const owner = await insertTestUser();
     const flow = await pendingBrowserFlow(owner.id);
     const cookie = `${flow.binding}; ${flow.transaction}`;
@@ -1140,20 +1066,6 @@ describe('UTS browser session routes', () => {
       expect(replayed.headers.getSetCookie()).toEqual([]);
       expect(uts.calls.length).toBe(callsBefore);
       expect(await readBrowserAuthority(cookie, false)).toEqual(before);
-      const legacyToken = {
-        sub: owner.id,
-        kiloUserId: owner.id,
-        webSessionPepper: await readWebSessionPepper(owner.id),
-      };
-      const legacyCookie = await encode({
-        token: legacyToken,
-        secret: getEnvVariable('NEXTAUTH_SECRET'),
-      });
-      browserSends(`next-auth.session-token=${legacyCookie}`);
-      await expect(getBrowserSessionState()).resolves.toMatchObject({
-        status: 'signed_in',
-        family: 'nextauth',
-      });
       // The disabled 404 consumed nothing: the same original flow now publishes.
       restoreDeploymentEnvironment(prior);
       const published = await flow.request();
@@ -1188,6 +1100,86 @@ describe('UTS browser session routes', () => {
     expect(next.kind).toBe('initial');
   });
 
+  test('only the same-origin check of the newly published session offers DBSC', async () => {
+    const user = await insertTestUser();
+    const { completed, cookie, pending } = await signIn(user.id);
+    expect(completed.headers.has('secure-session-registration')).toBe(false);
+    if (!pending) throw new Error('Missing DBSC challenge');
+    const check = (cookies: string, site = 'same-origin', extra: Record<string, string> = {}) =>
+      session(
+        new Request(`${APP}/api/auth/uts/session`, {
+          headers: { cookie: cookies, 'sec-fetch-site': site, ...extra },
+        })
+      );
+    const eligible = `${cookie}; ${pending}`;
+    const response = await check(eligible);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.headers.get('secure-session-registration')).toBe(
+      `(ES256 RS256);path="/api/auth/uts/dbsc/register";challenge="${pending.split('=')[1]}"`
+    );
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      selectBrowserSigner('   ');
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const failure = JSON.stringify({ event: 'uts.session.dbsc_unavailable' });
+      for (const other of [`prefix-${pending}`, `theme=${pending}`, `${pending}; ${pending}`]) {
+        const ignored = await check(`${cookie}; ${other}`);
+        expect(ignored.status).toBe(200);
+        expect(ignored.headers.has('secure-session-registration')).toBe(false);
+      }
+      expect(warn).not.toHaveBeenCalledWith(failure);
+      const unavailable = await check(eligible);
+      expect(warn).toHaveBeenCalledWith(failure);
+      expect(unavailable.status).toBe(200);
+      expect(await unavailable.json()).toMatchObject({ status: 'signed_in' });
+      expect(unavailable.headers.has('secure-session-registration')).toBe(false);
+      expect(unavailable.headers.getSetCookie()).toEqual([]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+    const crossSite = await check(eligible, 'cross-site');
+    expect(crossSite.headers.has('secure-session-registration')).toBe(false);
+    for (const origin of ['https://evil.example', 'null']) {
+      const mismatch = await check(eligible, 'same-origin', { origin });
+      expect(mismatch.status).toBe(200);
+      expect(mismatch.headers.getSetCookie()).toEqual([]);
+      expect(mismatch.headers.has('secure-session-registration')).toBe(false);
+    }
+    expect((await check(cookie)).headers.has('secure-session-registration')).toBe(false);
+    const replacement = await signIn(user.id);
+    const swapped = await check(`${replacement.cookie}; ${pending}`);
+    expect(swapped.status).toBe(200);
+    expect(swapped.headers.has('secure-session-registration')).toBe(false);
+    const signedOut = await check(pending);
+    expect(signedOut.status).toBe(401);
+    expect(signedOut.headers.has('secure-session-registration')).toBe(false);
+  });
+
+  test('a standalone UTS cookie signs the viewer in but cannot authorize Chat or DBSC', async () => {
+    const user = await insertTestUser();
+    const { authority, pending } = await signIn(user.id);
+    const credential = authority.slice(authority.indexOf('=') + 1);
+    if (!pending) throw new Error('Missing DBSC challenge');
+    const headers = {
+      cookie: `kilo-web-session=${credential}; ${pending}`,
+      'sec-fetch-site': 'same-origin',
+    };
+    const viewer = await session(new Request(`${APP}/api/auth/uts/session`, { headers }));
+    expect(await viewer.json()).toMatchObject({ status: 'signed_in', family: 'uts' });
+    expect(viewer.headers.has('secure-session-registration')).toBe(false);
+    const before = uts.calls.length;
+    const chat = await mintChatToken(
+      new Request(`${APP}/api/kilo-chat/token`, { method: 'POST', headers })
+    );
+    expect(chat.status).toBe(401);
+    expect(await chat.json()).toEqual({ error: 'uts_session_unscoped' });
+    expect(chat.headers.getSetCookie()).toEqual([]);
+    const paths = uts.calls.slice(before).map(call => call.path);
+    expect(paths).not.toContain(UTS_BROWSER_SESSION_TOKEN_PATH);
+  });
+
   test('the session route reports status without account or credential data', async () => {
     const user = await insertTestUser();
     const { cookie, authority } = await signIn(user.id);
@@ -1208,6 +1200,77 @@ describe('UTS browser session routes', () => {
     expect(serialized).not.toContain(user.google_user_email);
     expect(serialized).not.toContain(authority.split('=')[1]?.split('.')[0]);
     for (const value of uts.sessions.values()) expect(serialized).not.toContain(value.session_id);
+  });
+
+  test('the session viewer route returns the sanitized client user beside the status', async () => {
+    const user = await insertTestUser({
+      is_admin: true,
+      kiloclaw_early_access: true,
+      can_access_factory: true,
+    });
+    const { cookie } = await signIn(user.id);
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
+
+    const response = await sessionViewer();
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const body = (await response.json()) as {
+      status: string;
+      family: string;
+      expires: string;
+      isNewUser: boolean;
+      user: Record<string, unknown>;
+    };
+    expect(body).toMatchObject({
+      status: 'signed_in',
+      family: 'uts',
+      isNewUser: false,
+      user: {
+        id: user.id,
+        google_user_email: user.google_user_email,
+        is_admin: true,
+        kiloclaw_early_access: true,
+      },
+    });
+    for (const key of CLIENT_USER_OMITTED_KEYS) expect(body.user).not.toHaveProperty(key);
+  });
+
+  test('the session viewer route offers DBSC registration while writing no cookie', async () => {
+    const user = await insertTestUser();
+    const { cookie, pending } = await signIn(user.id);
+    if (!pending) throw new Error('Missing DBSC challenge');
+
+    const response = await sessionViewer(
+      new Request(`${APP}/api/auth/uts/session/viewer`, {
+        headers: {
+          cookie: `${cookie}; ${pending}`,
+          'sec-fetch-site': 'same-origin',
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.headers.get('secure-session-registration')).toBe(
+      `(ES256 RS256);path="/api/auth/uts/dbsc/register";challenge="${pending.split('=')[1]}"`
+    );
+    expect(await response.json()).toMatchObject({
+      status: 'signed_in',
+      user: { id: user.id, google_user_email: user.google_user_email },
+    });
+  });
+
+  test('the session viewer route returns no account data for an ended session', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    for (const value of uts.sessions.values()) value.ended = true;
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
+
+    const response = await sessionViewer();
+    expect(response.status).toBe(401);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await response.json()).toEqual({ status: 'ended' });
   });
 
   test('a session UTS reads as ended keeps every cookie for an explicit end; no account answers', async () => {
@@ -1267,54 +1330,8 @@ describe('UTS browser session routes', () => {
     expect(uts.calls).toEqual([]);
   });
 
-  test('checks a scoped legacy session with the selected signer and keeps its cookie when the signer is missing', async () => {
-    const priorRead = globalThis.__kilocodeServerSecretRead;
-    const selected = 'scoped-session-signer-fixture';
-    try {
-      selectBrowserSigner(selected);
-      const user = await insertTestUser();
-      const binding = firstPair(await createBrowserBinding(false));
-      const initial = await readBrowserAuthority(binding, false);
-      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
-      const operation = 'issue-selected-session';
-      const { binding_hash, generation } = initial.authority;
-      const reserved = await reserveBrowserAuthority(binding_hash, generation, operation, 'issue');
-      if (!reserved) throw new Error('Could not reserve the initial browser binding');
-
-      const issued = await publishLegacyBrowserSignIn(
-        navigation(`${APP}/api/auth/uts/legacy-complete`, { cookie: binding }),
-        initial.authority,
-        operation,
-        { user, method: 'fake-login', isNewUser: false },
-        false
-      );
-      const [sessionCookie] = issued.headers.getSetCookie();
-      if (!sessionCookie) throw new Error('Expected a scoped browser session cookie');
-      browserSends(`${binding}; ${firstPair(sessionCookie)}`);
-      const response = await session();
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ status: 'signed_in', family: 'nextauth' });
-
-      selectBrowserSigner('   ');
-      const unavailable = await session();
-      expect(unavailable.status).toBe(503);
-      expect(unavailable.headers.get('Retry-After')).toBe('60');
-      expect(await unavailable.json()).toEqual({ status: 'unavailable' });
-      expect(unavailable.headers.getSetCookie()).toEqual([]);
-    } finally {
-      globalThis.__kilocodeServerSecretRead = priorRead;
-    }
-  });
-
   test('a bare NextAuth cookie is the retired credential and names no session', async () => {
-    const user = await insertTestUser();
-    const token = {
-      sub: user.id,
-      kiloUserId: user.id,
-      webSessionPepper: await readWebSessionPepper(user.id),
-    };
-    const existing = await encode({ token, secret: getEnvVariable('NEXTAUTH_SECRET') });
-    browserSends(`next-auth.session-token=${existing}`);
+    browserSends('next-auth.session-token=retired-nextauth-cookie');
     const response = await session();
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ status: 'signed_out' });
@@ -1774,34 +1791,6 @@ describe('UTS browser session routes', () => {
     expect(uts.calls.some(call => call.path === '/account/browser-sessions/end-all')).toBe(false);
   });
 
-  test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by subject, and only once UTS confirms', async () => {
-    const SUBJECT_END_PATH = '/internal/subjects/end-browser-sessions';
-    const subjectEnds = () => uts.calls.filter(call => call.path === SUBJECT_END_PATH);
-    const user = await insertTestUser();
-    // Browser Y: a UTS sign-in to the same account.
-    await signIn(user.id);
-    const cookie = await scopedNextAuthSessionCookie(user);
-    browserSends(cookie);
-
-    const receipt = await prepareEnd(cookie, true);
-    uts.failNext(SUBJECT_END_PATH, 503, { error: 'temporarily_unavailable' });
-    const unfinished = await commitEnd(cookie, receipt);
-    expect(unfinished.status).toBe(503);
-    expect(unfinished.headers.getSetCookie()).toEqual([]);
-    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([false]);
-    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'current' });
-
-    const retried = await commitEnd(cookie, receipt);
-    expect(retried.status).toBe(200);
-    expect(await retried.json()).toEqual({ status: 'ended' });
-    expect(subjectEnds().map(call => call.status)).toEqual([503, 200]);
-    // Browser Y's issuer session ended, so its next authorization asks for credentials.
-    expect([...uts.sessions.values()].map(value => value.ended)).toEqual([true]);
-    expect(uts.calls.some(call => call.path.startsWith('/account/browser-sessions/end'))).toBe(
-      false
-    );
-  });
-
   test('outside production, after a lost end-all reply and reservation expiry, sign out everywhere answers 503 and a this-browser sign-out completes', async () => {
     const END_ALL_PATH = '/account/browser-sessions/end-all';
     const user = await insertTestUser();
@@ -1837,43 +1826,6 @@ describe('UTS browser session routes', () => {
     expect(uts.calls.some(call => call.path === '/internal/subjects/end-browser-sessions')).toBe(
       false
     );
-  });
-
-  test('a retry after UTS committed a sign-out but could not publish it replays the same operation', async () => {
-    const user = await insertTestUser();
-    await signIn(user.id);
-    const cookie = await scopedNextAuthSessionCookie(user);
-    browserSends(cookie);
-    const [other] = [...uts.sessions.keys()];
-
-    const receipt = await prepareEnd(cookie, true);
-    uts.failSubjectPublishNext();
-    const unpublished = await commitEnd(cookie, receipt);
-    expect(unpublished.status).toBe(503);
-    expect(unpublished.headers.getSetCookie()).toEqual([]);
-    expect(uts.published.size).toBe(0);
-
-    // The Web session expires before the retry.
-    const selected = await readBrowserAuthority(cookie, false);
-    if (selected.kind !== 'current') throw new Error('Expected the signed-in browser authority');
-    await db
-      .update(web_browser_authorities)
-      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
-      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
-    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'recoverable' });
-
-    const retried = await commitEnd(cookie, receipt);
-    expect(retried.status).toBe(200);
-    // The same operation id both times: UTS answers the repeat with the batch it committed and
-    // publishes that batch.
-    expect(uts.subjectOperations).toHaveLength(2);
-    expect(new Set(uts.subjectOperations).size).toBe(1);
-    expect(
-      uts.calls
-        .filter(call => call.path === '/internal/subjects/end-browser-sessions')
-        .map(call => call.status)
-    ).toEqual([503, 200]);
-    expect([...uts.published]).toEqual([other]);
   });
 
   test.each(['handle already ended', 'Web session expired'] as const)(
@@ -1939,168 +1891,6 @@ describe('UTS browser session routes', () => {
     const cleared = retried.headers.getSetCookie().map(firstPair);
     expect(cleared).toHaveLength(1);
     expect(pairName(cleared[0] ?? '')).toBe(pairName(authority));
-  });
-});
-
-describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
-  const NEW_SESSION =
-    'next-auth.session-token=new-session; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax';
-  const CLEARED_STATE = 'next-auth.state=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax';
-
-  /** NextAuth answers the callback with `setCookies`; the browser sent `cookie`. */
-  function completeNextAuthSignIn(
-    cookie: string,
-    { setCookies = [NEW_SESSION, CLEARED_STATE], json = false } = {}
-  ) {
-    const headers = new Headers(json ? {} : { Location: `${APP}/users/after-sign-in` });
-    for (const value of setCookies) headers.append('Set-Cookie', value);
-    mockNextAuthHttpHandler.mockResolvedValue(
-      json
-        ? new Response(JSON.stringify({ url: `${APP}/users/after-sign-in` }), { headers })
-        : new Response(null, { status: 302, headers })
-    );
-    mockHeaders.mockResolvedValue(new Headers({ cookie }));
-    return json
-      ? nextAuthPost(
-          new NextRequest(`${APP}/api/auth/callback/email`, {
-            method: 'POST',
-            headers: { cookie },
-          }),
-          { params: Promise.resolve({ nextauth: ['callback', 'email'] }) }
-        )
-      : nextAuthGet(
-          new NextRequest(`${APP}/api/auth/callback/google?code=c&state=s`, {
-            headers: { cookie },
-          }),
-          { params: Promise.resolve({ nextauth: ['callback', 'google'] }) }
-        );
-  }
-
-  async function utsCookie() {
-    const user = await insertTestUser();
-    const { cookie } = await signIn(user.id);
-    return { user, cookie };
-  }
-
-  function expectWithheld(response: Response) {
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Location')).toBeNull();
-    expect(response.headers.getSetCookie()).toEqual([]);
-  }
-
-  test('a raw NextAuth session is withheld while a scoped UTS cookie is present', async () => {
-    const { cookie } = await utsCookie();
-    for (const value of uts.sessions.values()) value.ended = true;
-    const endCalls = uts.calls.filter(call => call.path === '/account/browser-sessions/end').length;
-
-    const response = await completeNextAuthSignIn(cookie);
-    expectWithheld(response);
-    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toHaveLength(
-      endCalls
-    );
-  });
-
-  test('a raw NextAuth session is withheld before any UTS end, even when that end would fail', async () => {
-    const { cookie } = await utsCookie();
-    for (const value of uts.sessions.values()) value.ended = true;
-    uts.failNext(
-      '/account/browser-sessions/end',
-      503,
-      { error: 'temporarily_unavailable' },
-      { 'Retry-After': '7' }
-    );
-
-    const response = await completeNextAuthSignIn(cookie);
-    expectWithheld(response);
-    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toEqual([]);
-  });
-
-  test('an untracked fixed UTS cookie is refused without adoption or a UTS call', async () => {
-    const response = await completeNextAuthSignIn('kilo-web-session=garbage');
-    expect(response.status).toBe(400);
-    expect(response.headers.getSetCookie()).toEqual([]);
-    expect(response.headers.get('Location')).toBeNull();
-    expect(uts.calls).toEqual([]);
-  });
-
-  test('a raw NextAuth session is withheld after a pepper rotation, without ending UTS', async () => {
-    const { user, cookie } = await utsCookie();
-    await revokeWebSessions(user.id);
-    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
-    const endCalls = uts.calls.filter(call => call.path === '/account/browser-sessions/end').length;
-
-    const response = await completeNextAuthSignIn(cookie);
-    expectWithheld(response);
-    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toHaveLength(
-      endCalls
-    );
-    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
-  });
-
-  test('a raw NextAuth session is withheld even while the UTS session still admits the browser', async () => {
-    const { cookie } = await utsCookie();
-
-    const response = await completeNextAuthSignIn(cookie);
-    expectWithheld(response);
-    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
-  });
-
-  test('a raw NextAuth session is withheld before a configured UTS end failure can run', async () => {
-    const { user, cookie } = await utsCookie();
-    await revokeWebSessions(user.id);
-    uts.failNext(
-      '/account/browser-sessions/end',
-      503,
-      { error: 'temporarily_unavailable' },
-      { 'Retry-After': '7' }
-    );
-
-    const response = await completeNextAuthSignIn(cookie);
-    expectWithheld(response);
-    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toEqual([]);
-    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
-  });
-
-  test("an unchecked UTS session withholds a JSON sign-in and names the sign-in page for NextAuth's client", async () => {
-    const { cookie } = await utsCookie();
-    uts.failNext(
-      '/account/browser-sessions/read',
-      503,
-      { error: 'temporarily_unavailable' },
-      { 'Retry-After': '7' }
-    );
-
-    const response = await completeNextAuthSignIn(cookie, {
-      json: true,
-      setCookies: [NEW_SESSION, CLEARED_STATE, 'kilo-device=fixture; Path=/; HttpOnly'],
-    });
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({
-      url: `${APP}/users/sign_in?error=SIGN-IN-UNFINISHED`,
-    });
-    expect(response.headers.getSetCookie()).toEqual([]);
-  });
-
-  test('a callback without a scoped sign-in continuation is fenced before UTS', async () => {
-    const { cookie } = await utsCookie();
-    for (const value of uts.sessions.values()) value.ended = true;
-    const calls = jest.mocked(globalThis.fetch).mock.calls.length;
-
-    // This callback carries no stored `oauth_start` continuation, so the fence refuses it before
-    // any browser-session read: a NextAuth answer cannot pass through, and UTS is never asked to
-    // end the stale session. The 302 pass-through of a NextAuth answer that issues no session is
-    // covered for the unscoped callback in `../[...nextauth]/route.test.ts`.
-    const response = await completeNextAuthSignIn(cookie, {
-      setCookies: ['next-auth.session-token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'],
-    });
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({
-      url: `${APP}/users/sign_in?error=SIGN-IN-UNFINISHED`,
-    });
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('location')).toBeNull();
-    expect(response.headers.getSetCookie()).toEqual([]);
-    expect(jest.mocked(globalThis.fetch).mock.calls).toHaveLength(calls);
   });
 });
 
@@ -2368,6 +2158,254 @@ describe('signup JA4 forwarding on /api/auth/uts/start', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  async function withDeadline<T>(promise: Promise<T>, message: string): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(message)), 2000);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  async function expectJa4OverlapsAuthorityWrite(
+    method:
+      | 'createBrowserBindingWithContinuation'
+      | 'storeBrowserContinuation'
+      | 'recoverBrowserAuthority',
+    invoke: () => Promise<Response>
+  ) {
+    const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const actual = jest.requireActual<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const original = actual[method] as (...args: unknown[]) => Promise<unknown>;
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => {
+      releaseWrite = resolve;
+    });
+    let markWriteEntered!: () => void;
+    const writeEntered = new Promise<void>(resolve => {
+      markWriteEntered = resolve;
+    });
+    const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
+    spy.mockImplementation(async (...args: unknown[]) => {
+      markWriteEntered();
+      await writeGate;
+      return original(...args);
+    });
+    let releaseJa4!: () => void;
+    const ja4Gate = new Promise<void>(resolve => {
+      releaseJa4 = resolve;
+    });
+    let markJa4Entered!: () => void;
+    const ja4Entered = new Promise<void>(resolve => {
+      markJa4Entered = resolve;
+    });
+    let ja4Finished = false;
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        markJa4Entered();
+        await ja4Gate;
+        ja4Finished = true;
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const responsePromise = invoke();
+      // Neither the authority write nor the JA4 POST may wait for the other to finish before
+      // starting, so both must enter while their gates are still held.
+      await withDeadline(
+        Promise.all([writeEntered, ja4Entered]),
+        'JA4 registration did not overlap the authority write'
+      );
+      expect(ja4Finished).toBe(false);
+      expect(calls).toHaveLength(1);
+      // Release the fail-open registration before the real authority write runs, so the
+      // production signup-JA4 deadline cannot race a slow database write.
+      releaseJa4();
+      releaseWrite();
+      const response = await withDeadline(responsePromise, 'start did not answer');
+      expect(response.status).toBe(303);
+      expect(calls).toHaveLength(1);
+    } finally {
+      releaseWrite();
+      releaseJa4();
+      spy.mockRestore();
+    }
+  }
+
+  test('starts signup JA4 registration while a fresh binding write is still pending', async () => {
+    await expectJa4OverlapsAuthorityWrite('createBrowserBindingWithContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('starts signup JA4 registration while a continuation write is still pending', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    // A live authority without its credential cookie is the continuation-store path.
+    await expectJa4OverlapsAuthorityWrite('storeBrowserContinuation', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie: binding,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('starts signup JA4 registration while a recovery write is still pending', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    await expectJa4OverlapsAuthorityWrite('recoverBrowserAuthority', () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  async function expectJa4CancelledWhenWriteDoesNotAdmit(
+    method:
+      | 'createBrowserBindingWithContinuation'
+      | 'storeBrowserContinuation'
+      | 'recoverBrowserAuthority',
+    expectedStatus: number,
+    invoke: () => Promise<Response>,
+    options: { reject?: boolean } = {}
+  ) {
+    const authorityModule = jest.requireMock<typeof WebBrowserAuthority>(
+      '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
+    );
+    const spy = jest.spyOn(authorityModule, method) as jest.SpyInstance;
+    if (options.reject || method === 'createBrowserBindingWithContinuation') {
+      spy.mockRejectedValue(new Error('authority write failed'));
+    } else if (method === 'recoverBrowserAuthority') spy.mockResolvedValue(undefined);
+    else spy.mockResolvedValue(false);
+    let releaseMint!: () => void;
+    const mintGate = new Promise<void>(resolve => {
+      releaseMint = resolve;
+    });
+    let markMintEntered!: () => void;
+    const mintEntered = new Promise<void>(resolve => {
+      markMintEntered = resolve;
+    });
+    jest.mocked(stsServiceTokenWithin).mockImplementation(async () => {
+      markMintEntered();
+      await mintGate;
+      return 'sts-ja4-token';
+    });
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/internal/signup-ja4')) {
+        calls.push(url);
+        return new Response(null, { status: 204 });
+      }
+      return originalFetch(input, init);
+    }) as typeof fetch;
+    try {
+      const responsePromise = invoke();
+      await withDeadline(mintEntered, 'JA4 registration did not start');
+      // Let the non-admitting write settle and cancel the registration before its mint returns.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      releaseMint();
+      const response = await withDeadline(responsePromise, 'start did not answer');
+      expect(response.status).toBe(expectedStatus);
+      expect(calls).toHaveLength(0);
+      return { status: response.status, calls };
+    } finally {
+      releaseMint();
+      spy.mockRestore();
+    }
+  }
+
+  test('cancels signup JA4 registration when a fresh binding write rejects', async () => {
+    await expectJa4CancelledWhenWriteDoesNotAdmit('createBrowserBindingWithContinuation', 503, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('cancels signup JA4 registration when a continuation write is refused', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    await expectJa4CancelledWhenWriteDoesNotAdmit('storeBrowserContinuation', 429, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie: binding,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
+  });
+
+  test('cancels signup JA4 registration when a continuation write rejects', async () => {
+    const user = await insertTestUser();
+    const { binding } = await signIn(user.id);
+    const result = await expectJa4CancelledWhenWriteDoesNotAdmit(
+      'storeBrowserContinuation',
+      503,
+      () =>
+        start(
+          navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+            cookie: binding,
+            'x-vercel-ja4-digest': JA4,
+          })
+        ),
+      { reject: true }
+    );
+    expect(result.status).toBe(503);
+    expect(result.calls).toHaveLength(0);
+  });
+
+  test('cancels signup JA4 registration when a recovery write does not admit', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    const selected = await readBrowserAuthority(cookie, false);
+    if (selected.kind !== 'current') throw new Error('Expected a current session');
+    await db
+      .update(web_browser_authorities)
+      .set({ expires_at: sql`clock_timestamp() - interval '1 second'` })
+      .where(eq(web_browser_authorities.binding_hash, selected.authority.binding_hash));
+    await expectJa4CancelledWhenWriteDoesNotAdmit('recoverBrowserAuthority', 503, () =>
+      start(
+        navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`, {
+          cookie,
+          'x-vercel-ja4-digest': JA4,
+        })
+      )
+    );
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final admitted redirect', async () => {

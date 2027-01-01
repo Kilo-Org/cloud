@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { eq, sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 import { TAXONOMY_ROUTE_KEYS } from '@kilocode/auto-routing-contracts';
 import { organization_memberships } from '@kilocode/db/schema';
@@ -8,6 +9,7 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION } from '@/lib/auto-routing-usage-hourly-rollup';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import {
   dimensionConditions,
@@ -29,6 +31,7 @@ import {
   readSavingsCoverage,
   readSavingsStart,
   savingsAnswersSql,
+  savingsRead,
   savingsRowSource,
   toSavingsAnswerRows,
 } from './savings-row-source';
@@ -43,6 +46,59 @@ const DAY_6_11 = '2026-12-06T11:00:00.000Z';
 const LIVE_END = '2026-12-07T01:00:00.000Z';
 const FEATURE = SUBTASK_TYPE_CODES.feature_development;
 const EFFICIENT = 'kilo-auto/efficient';
+
+/** The daily statement as it rendered before the split was added, text and parameters. */
+const DAILY_STATEMENT = [
+  '',
+  "        SELECT 'answer' AS kind, a.day, a.subtask_type, a.auto_model,",
+  '          a.answer_count, a.answer_cost_microdollars, NULL::integer AS covered_hours',
+  '        FROM (',
+  '    SELECT',
+  "      to_char(u.hour AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,",
+  '      u.subtask_type,',
+  '      am.auto_model,',
+  '      SUM(u.auto_answer_count)::bigint AS answer_count,',
+  '      SUM(u.auto_answer_cost_microdollars)::bigint AS answer_cost_microdollars',
+  '    FROM (SELECT u.* FROM "auto_routing_usage_hourly" u',
+  '          WHERE u.hour >= $1::timestamptz',
+  '            AND u.hour < $2::timestamptz',
+  '            AND u.hour IN (SELECT rh.hour',
+  '    FROM "auto_routing_usage_hourly_hours" rh',
+  '    JOIN "usage_hourly_hours" gh ON gh.hour = rh.hour',
+  '    WHERE rh.hour >= $3::timestamptz',
+  '      AND rh.hour < $4::timestamptz',
+  '      AND rh.general_usage_matches',
+  '      AND rh.general_usage_built_at = gh.built_at',
+  '      AND rh.build_version >= $5::integer)) u',
+  '    LEFT JOIN "auto_model" am ON am.auto_model_id = u.auto_model_id',
+  '    WHERE u.auto_answer_count > 0',
+  '    GROUP BY 1, 2, 3',
+  '    ORDER BY 1, 2, 3) a',
+  '        UNION ALL',
+  "        SELECT 'coverage', c.day, NULL, NULL, NULL, NULL, c.hours",
+  '        FROM (',
+  "    SELECT to_char(h.hour AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day, COUNT(*)::integer AS hours",
+  '    FROM (SELECT rh.hour',
+  '    FROM "auto_routing_usage_hourly_hours" rh',
+  '    JOIN "usage_hourly_hours" gh ON gh.hour = rh.hour',
+  '    WHERE rh.hour >= $6::timestamptz',
+  '      AND rh.hour < $7::timestamptz',
+  '      AND rh.general_usage_matches',
+  '      AND rh.general_usage_built_at = gh.built_at',
+  '      AND rh.build_version >= $8::integer) h',
+  '    GROUP BY 1) c',
+  '        ORDER BY 1, 2, 3, 4',
+].join('\n');
+const DAILY_PARAMS = [
+  WINDOW.start,
+  WINDOW.end,
+  WINDOW.start,
+  WINDOW.end,
+  2,
+  WINDOW.start,
+  WINDOW.end,
+  2,
+];
 
 let user: TestUser;
 let other: TestUser;
@@ -273,6 +329,87 @@ describe('savingsRowSource', () => {
         () => []
       )
     ).toThrow('Savings measures are read from usage_hourly only');
+  });
+});
+
+describe('savingsRead', () => {
+  const dialect = new PgDialect();
+  const statement = (savingsStart: string | null, options?: Parameters<typeof savingsRead>[2]) => {
+    const source = savingsRowSource(savingsStart)(
+      { rollup: [{ table: 'usage_hourly', ...WINDOW }], live: null },
+      () => [sql`u.user_numeric_id = 1`]
+    );
+    return dialect.sqlToQuery(savingsRead(WINDOW, savingsStart, options).statement(source));
+  };
+
+  // The daily savings read must not change when classifier charges are off.
+  test('without classifier charges, the statement is the answers and coverage read alone', () => {
+    const covered = statement(WINDOW.start);
+    expect(covered.sql).toMatch(
+      /^\n {8}SELECT 'answer' AS kind, a\.day, a\.subtask_type, a\.auto_model,\n {10}a\.answer_count, a\.answer_cost_microdollars, NULL::integer AS covered_hours\n {8}FROM \(\n/
+    );
+    expect(covered.sql).toContain(
+      ") a\n        UNION ALL\n        SELECT 'coverage', c.day, NULL, NULL, NULL, NULL, c.hours\n        FROM (\n"
+    );
+    expect(covered.sql).toMatch(/GROUP BY 1\) c\n {8}ORDER BY 1, 2, 3, 4$/);
+    expect(covered.params).toEqual([
+      WINDOW.start,
+      WINDOW.end,
+      WINDOW.start,
+      WINDOW.end,
+      AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+      WINDOW.start,
+      WINDOW.end,
+      AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+    ]);
+    expect(statement(null).sql).toMatch(/ORDER BY 1, 2, 3\) a\n {8}\n {8}ORDER BY 1, 2, 3, 4$/);
+    for (const text of [covered.sql, statement(null).sql]) {
+      expect(text).not.toContain('charges_microdollars');
+      expect(text).not.toContain('classifier');
+    }
+
+    const withCharges = statement(WINDOW.start, { classifierCharges: true }).sql;
+    expect(withCharges).toContain('covered_hours, NULL::bigint AS charges_microdollars');
+    expect(withCharges).toContain('c.hours, NULL, NULL\n');
+    expect(withCharges).toContain("SELECT 'classifier'");
+  });
+
+  test('answers and charges share one scoped source while coverage counts hours separately', () => {
+    for (const split of [undefined, 'mode', 'servedModel'] as const) {
+      const { sql: text } = statement(WINDOW.start, { split, classifierCharges: true });
+      const shared = text.slice(0, text.indexOf("SELECT 'answer' AS kind"));
+      expect(shared).toContain('WITH savings_rows AS MATERIALIZED');
+      expect(text.match(/FROM "auto_routing_usage_hourly" u/g)).toHaveLength(1);
+      expect(shared).toContain('u.user_numeric_id = 1');
+      expect(shared).toContain('WHERE u.auto_answer_count > 0 OR u.model_id = (');
+      expect(text.match(/FROM savings_rows u/g)).toHaveLength(2);
+      expect(text.match(/FROM "auto_routing_usage_hourly_hours" rh/g)).toHaveLength(2);
+      if (split === 'mode') expect(text).toContain('sd.mode_id = u.mode_id');
+      if (split === 'servedModel') expect(text).toContain('sd.usage_model_id = u.model_id');
+    }
+  });
+
+  const render = (split?: 'mode' | 'servedModel') => {
+    const source = savingsRowSource(WINDOW.start)(
+      { rollup: [{ table: 'usage_hourly', ...WINDOW }], live: null },
+      () => []
+    );
+    return new PgDialect().sqlToQuery(
+      savingsRead(WINDOW, WINDOW.start, { split }).statement(source)
+    );
+  };
+
+  test('without a split, the daily statement has no label column and no split join', () => {
+    const daily = render();
+    expect(daily.sql).not.toMatch(/label/i);
+    expect(daily.sql).not.toMatch(/"mode"|"usage_model"|\bsd\b/);
+    expect(daily.sql).toBe(DAILY_STATEMENT);
+    expect(daily.params).toEqual(DAILY_PARAMS);
+    // The same render with a split has them, so the checks above can fail.
+    expect(render('mode').sql).toMatch(/sd\.mode AS label,[\s\S]*LEFT JOIN "mode" sd/);
+    expect(render('servedModel').sql).toMatch(
+      /sd\.usage_model AS label,[\s\S]*LEFT JOIN "usage_model" sd/
+    );
   });
 });
 

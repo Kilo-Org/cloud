@@ -39,7 +39,7 @@ import {
   type GitTokenKmsDekCache,
   type GitTokenKmsDekCacheOptions,
 } from './kms-envelope.js';
-import { readBoundedJsonBody } from './lib/bounded-read.js';
+import { readBoundedJsonBody, ResponseTooLargeError } from './lib/bounded-read.js';
 import { resolveGitHubApiBaseUrl } from './lib/github-api-url.js';
 import { GITHUB_TOKEN_EXPIRY_BUFFER_MS as EXPIRY_MS } from './lib/github-token-expiry.js';
 import {
@@ -129,9 +129,17 @@ type DisconnectRefreshResult =
   | 'already_removed'
   | 'busy'
   | null;
-type RefreshResult = 'refreshed' | 'transient_failure' | 'terminal_rejection';
+type RefreshResult =
+  | 'refreshed'
+  | { status: 'refreshed'; authorization: AuthorizationRow; accessToken: string }
+  | 'transient_failure'
+  | 'terminal_rejection';
 
 export type GitHubAppCredentials = { clientId: string; clientSecret: string };
+
+type ResolvedGitHubAppCredentials =
+  | { status: 'resolved'; credentials: GitHubAppCredentials | null }
+  | { status: 'failed'; error: unknown };
 
 const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 /**
@@ -153,6 +161,30 @@ type GitHubProviderRefreshResult =
   | { status: 'available'; data: GitHubUserTokenResponse }
   | { status: 'terminal_rejection' }
   | { status: 'transient_failure' };
+
+type GitHubOAuthRefreshFailureReason =
+  | 'network_error'
+  | 'timeout'
+  | 'missing_body'
+  | 'response_too_large'
+  | 'invalid_json'
+  | 'body_read_error'
+  | 'http_error'
+  | 'schema_mismatch';
+
+function isAbortOrTimeout(error: unknown, signal: AbortSignal): boolean {
+  if (signal.aborted) return true;
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+function logGitHubOAuthRefreshFailure(
+  reason: GitHubOAuthRefreshFailureReason,
+  httpStatus: number | null
+): void {
+  // Only the bounded reason and HTTP status: credentials, identifiers, provider
+  // bodies, and raw error messages never reach a log.
+  console.warn(JSON.stringify({ logTag: 'github_oauth_refresh_failed', reason, httpStatus }));
+}
 
 export class CredentialSelectionError extends Error {
   constructor(readonly reason: 'credential_unreadable' | 'credential_configuration_error') {
@@ -538,16 +570,23 @@ export class GitHubAppCredentialLifecycle {
     }
     const writer = prepared.writer;
     try {
+      const credentials = await this.readGitHubAppCredentials().then(
+        (value): ResolvedGitHubAppCredentials => ({ status: 'resolved', credentials: value }),
+        (error: unknown): ResolvedGitHubAppCredentials => ({ status: 'failed', error })
+      );
       const attemptId = newRefreshLeaseAttemptId();
       const decision = await db.transaction(tx =>
-        this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken)
+        this.readRefreshDecision(tx, candidate, attemptId, options, refreshToken, credentials)
       );
       if (typeof decision !== 'object') return decision;
+      if (decision.status !== 'refresh') return decision;
       const refreshed = await this.requestAuthorizationRefresh(decision.inputs);
       const result = await db.transaction(tx =>
         this.commitRefresh(tx, candidate, refreshed, attemptId, writer)
       );
-      if (result === 'refreshed') this.invalidateCredentialCaches(candidate.id);
+      if (result === 'refreshed' || (typeof result === 'object' && result.status === 'refreshed')) {
+        this.invalidateCredentialCaches(candidate.id);
+      }
       return result;
     } finally {
       writer.wipe();
@@ -559,19 +598,16 @@ export class GitHubAppCredentialLifecycle {
     candidate: AuthorizationRow,
     attemptId: string,
     options: { force?: boolean },
-    refreshToken: PreopenedGitHubCredential
+    refreshToken: PreopenedGitHubCredential,
+    resolvedCredentials: ResolvedGitHubAppCredentials
   ): Promise<{ status: 'refresh'; inputs: AuthorizationRefreshInputs } | RefreshResult> {
     const lease = { kind: 'user-github-app-token' as const, credentialId: candidate.id };
     const initial = await this.selectAuthorizationForRefresh(tx, candidate, options);
     if (typeof initial !== 'object') return initial;
 
-    const clientId = this.env.GITHUB_APP_CLIENT_ID;
-    const clientSecret = await readGitTokenServiceSecret(
-      this.env,
-      'GITHUB_APP_CLIENT_SECRET',
-      this.ctx
-    );
-    if (!clientId || !clientSecret) return 'transient_failure';
+    if (resolvedCredentials.status === 'failed') throw resolvedCredentials.error;
+    if (!resolvedCredentials.credentials) return 'transient_failure';
+    const { clientId, clientSecret } = resolvedCredentials.credentials;
     // Only the attempt that holds the exchange lease may use the refresh token:
     // a second concurrent exchange would make one of the two attempts look like
     // a rejected credential.
@@ -650,6 +686,7 @@ export class GitHubAppCredentialLifecycle {
   protected async requestAuthorizationRefresh(
     inputs: AuthorizationRefreshInputs
   ): Promise<GitHubProviderRefreshResult> {
+    const signal = AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS);
     let response: Response;
     try {
       response = await fetch(this.getGitHubOAuthAccessTokenUrl(), {
@@ -662,28 +699,48 @@ export class GitHubAppCredentialLifecycle {
           refresh_token: inputs.refreshToken,
         }),
         // Bounded deadline for the provider token request.
-        signal: AbortSignal.timeout(GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS),
+        signal,
       });
-    } catch {
+    } catch (error) {
+      logGitHubOAuthRefreshFailure(
+        isAbortOrTimeout(error, signal) ? 'timeout' : 'network_error',
+        null
+      );
       return { status: 'transient_failure' };
     }
 
     const stream = response.body;
-    if (!stream) return { status: 'transient_failure' };
+    if (!stream) {
+      logGitHubOAuthRefreshFailure('missing_body', response.status);
+      return { status: 'transient_failure' };
+    }
     let responseBody: unknown;
     try {
       responseBody = await readBoundedJsonBody(stream, 64 * 1024);
-    } catch {
+    } catch (error) {
+      const reason: GitHubOAuthRefreshFailureReason = isAbortOrTimeout(error, signal)
+        ? 'timeout'
+        : error instanceof ResponseTooLargeError
+          ? 'response_too_large'
+          : error instanceof SyntaxError
+            ? 'invalid_json'
+            : 'body_read_error';
+      logGitHubOAuthRefreshFailure(reason, response.status);
       return { status: 'transient_failure' };
     }
     if (RefreshErrorResponseSchema.safeParse(responseBody).success) {
       return { status: 'terminal_rejection' };
     }
-    if (!response.ok) return { status: 'transient_failure' };
+    if (!response.ok) {
+      logGitHubOAuthRefreshFailure('http_error', response.status);
+      return { status: 'transient_failure' };
+    }
     const parsed = GitHubUserTokenResponseSchema.safeParse(responseBody);
-    return parsed.success
-      ? { status: 'available', data: parsed.data }
-      : { status: 'transient_failure' };
+    if (!parsed.success) {
+      logGitHubOAuthRefreshFailure('schema_mismatch', response.status);
+      return { status: 'transient_failure' };
+    }
+    return { status: 'available', data: parsed.data };
   }
 
   protected async commitRefresh(
@@ -703,25 +760,9 @@ export class GitHubAppCredentialLifecycle {
       attemptId,
     });
     if (!holdsLease) return 'transient_failure';
-    const [authorization] = await tx
-      .select()
-      .from(user_github_app_tokens)
-      .where(eq(user_github_app_tokens.id, candidate.id))
-      .limit(1);
-    if (!authorization) {
-      this.invalidateCredentialCaches(candidate.id);
-      return 'transient_failure';
-    }
-    if (authorization.revoked_at) {
-      this.invalidateCredentialCaches(candidate.id);
-      return 'terminal_rejection';
-    }
-    if (authorization.credential_source !== 'github_app') return 'refreshed';
-    if (authorization.credential_version !== candidate.credential_version) {
-      // A concurrent refresh committed the new secrets while this request
-      // waited on the token endpoint: its credential is current and healthy.
-      return 'refreshed';
-    }
+    const selected = await this.selectAuthorizationForRefresh(tx, candidate, { force: true });
+    if (typeof selected !== 'object') return selected;
+    const { authorization } = selected;
     if (refreshed.status !== 'available') return refreshed.status;
     if (!this.writerMatches(writer, authorization)) return 'transient_failure';
 
@@ -734,7 +775,13 @@ export class GitHubAppCredentialLifecycle {
     // The lease release above commits and a sealing failure leaves the stored
     // generation untouched.
     if (persisted.status === 'sealing_failed') return 'transient_failure';
-    if (persisted.status === 'updated') return 'refreshed';
+    if (persisted.status === 'updated') {
+      return {
+        status: 'refreshed',
+        authorization: persisted.authorization,
+        accessToken: refreshed.data.access_token,
+      };
+    }
 
     const [winner] = await tx
       .select()

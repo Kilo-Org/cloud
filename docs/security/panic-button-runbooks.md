@@ -56,10 +56,9 @@ as unsafe for 10 minutes after the deploy.
 
 ### 1b. UTS access-token `kid`
 
-The operator route is `POST /internal/keys/revoke-kid` on `uts.kiloapps.io`. It **lands in PR
-#14255 and is not live until that PR is merged and deployed**; until then this branch of the
-runbook is unavailable and the STS `kid` revocation (1a) is the only signing-key kill switch. Once
-live, the route removes the key from its signer object at once, writes the revocation-feed entry
+For a compromised UTS access-token signer, use `POST /internal/keys/revoke-kid` on
+`uts.kiloapps.io`, not the STS service-token procedure in 1a or the shared-secret rotation in
+3a. The route removes the key from its signer object at once, writes the revocation-feed entry
 (`revokeUntil`), audits the removal, and alerts. It accepts a public `kid` only, and the caller
 must hold the staff scope `uts:keys.revoke-kid` (audience `uts`), which is minted after a passkey
 step-up and held only by a browser session of the admin console. No static secret can call it.
@@ -105,7 +104,7 @@ other ring unchanged.
    keys first, wait once, then remove both `current` keys.
 
    ```sh
-   # Direct UTS call; the guarded Web admin path from PR #14255 makes this call for you.
+   # Direct UTS call; the guarded Web admin path makes this call for you.
    # Both credentials are required: the STS web token proves the Web workload, and the
    # UTS staff header proves the stepped-up operator. One without the other is refused.
    curl -fsS -X POST https://uts.kiloapps.io/internal/keys/revoke-kid \
@@ -274,10 +273,14 @@ Rotate in this order for each secret: **new value live → consumers verified �
 Never delete the old value first: that is a self-inflicted outage. Record the propagation window
 in the incident.
 
-### 3a. `NEXTAUTH_SECRET` (session signing)
+### 3a. `NEXTAUTH_SECRET` (legacy HS256 credentials)
 
-Blast radius: every NextAuth session cookie minted by `apps/web`. Rotating it signs every user out.
-That is expected and acceptable during a compromise.
+Blast radius: legacy cookies, API tokens and assertions that still use this shared secret.
+Rotation invalidates those signatures and can require affected users to sign in again.
+That is expected and acceptable during a compromise. Rotation does not revoke UTS access tokens,
+STS service tokens or their signing keys. Use 1b or 1a respectively for a compromised asymmetric
+signer. Keep any deployed Worker fallback copies in sync with the STS bundle during rotation;
+do not roll back to the compromised value.
 
 1. Rotate through the approved Infisical EU workflow. The value is generated into a pipe, never
    printed, and never placed on a command line. The project, environment and path are explicit:
@@ -312,8 +315,8 @@ That is expected and acceptable during a compromise.
 3. Wait for the STS refresher: the `*/5` cron and the deploy webhook publish within 10 minutes.
    `web` revalidates its bundle with `If-None-Match`; a bundle older than 8 minutes is served
    marked stale, so a 10-minute wait covers every isolate.
-4. Verify: a fresh sign-in sets a cookie with a new signature; an old cookie is rejected with a
-   redirect to sign-in. No 500s appear on `/api/auth/*` in Axiom.
+4. Verify that legacy verifiers reject an old signature and accept a fresh credential. Check
+   that unaffected UTS and STS callers still authenticate and `/api/auth/*` shows no new 500s.
 5. Revoke the old value from Infisical (it is now unused). Rotate `CRON_SECRET` and
    `INTERNAL_API_SECRET` too if the same exposure could read them.
 6. Revoke every device session the old signing key protected, not only the browser cookies:
@@ -337,11 +340,17 @@ tokens. It is stored only in `/ci/minting`, readable only by the `minting` ident
    needs (Account API Tokens Write; Workers Scripts Write, Workers Containers Write, Workers
    Routes Write on the deploy zones). Use the narrowest scope that still mints the CI grants.
 2. Write it to Infisical EU `/ci/minting/CLOUDFLARE_MINTING_TOKEN`.
-3. `DeployTokenDO` caches the value in memory for 4 minutes and evicts it on a 401/403. Wait 4
-   minutes; no Worker deploy is required.
+3. `DeployTokenDO` caches the value in memory for 4 minutes. Wait 4 minutes for it to expire; no
+   Worker deploy is required. A creation `401` is the credential-refused signal: it invalidates
+   the cached credential immediately (the next mint re-reads Infisical) and starts a credential
+   hold. A creation `403` can refuse only that request (for example, a permission group outside
+   the minting token's policy), so it neither invalidates the cached value nor starts a hold.
 4. Verify with one CI deploy job: the job receives a token and the mint succeeds
-   (`deploy_token.minted` in `kilo-audit`; a `deploy_token.denied` with `minting_credential` means
-   the old value is still cached).
+   (`ai.kilo.sts.deploy_token.minted` in `kilo-audit`). An
+   `ai.kilo.sts.deploy_token.mint_failed` with `outcome: 'refused'` and `httpStatus` 401 means
+   Cloudflare refused the minting credential (which is invalidated and held, not still cached);
+   a `httpStatus` 403 may be specific to the requested permission group and does not by itself
+   prove a stale cached credential.
 5. Revoke the old Cloudflare token in the dashboard (`Manage Account > Account API Tokens`) and
    confirm a second deploy still mints.
 
@@ -351,6 +360,9 @@ Blast radius:
 
 - `KILOCODE_MAINTAINER_APP_PRIVATE_KEY` (`Kilo Maintainer` App): minting installation tokens against
   `Kilo-Org/kilocode`, `Kilo-Org/cloud`, `Kilo-Org/kilo-marketplace`, `Kilo-Org/kilocode-legacy`.
+- `KWF_READONLY_APP_PRIVATE_KEY` (`kilo-kwf-readonly` App): minting strictly read-only
+  single-repository installation tokens for KWF workloads against `Kilo-Org/cloud`,
+  `Kilo-Org/bouncer`, `Kilo-Org/kilocode`.
 - `KWF_PUBLISHER_APP_PRIVATE_KEY` (`kilo-kwf-publisher` App): minting write-scoped publisher
   installation tokens against `Kilo-Org/cloud`, `Kilo-Org/bouncer`, `Kilo-Org/kilocode`.
 - `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY` (`kilo-release-committer` App): minting `contents: write`
@@ -365,14 +377,15 @@ Blast radius:
   `Kilo-Org/byok_lambda` and `Kilo-Org/kilo-workflow`, plus organization members and teams.
   No write access.
 
-1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-publisher`,
-   `kilo-release-committer`, `kilo-env-sync`, `kilo-kwf-gh-runner`, or `kilo-infra-github`) →
-   `Key pairs` → `New key`. Download the PEM once.
+1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-readonly`,
+   `kilo-kwf-publisher`, `kilo-release-committer`, `kilo-env-sync`, `kilo-kwf-gh-runner`, or
+   `kilo-infra-github`) → `Key pairs` → `New key`. Download the PEM once.
 2. Write it to Infisical EU under `/ci/minting/<APP_PRIVATE_KEY_SECRET>`
-   (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
-   `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, `KILO_ENV_SYNC_APP_PRIVATE_KEY`,
-   `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, or `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`; keep
-   `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a legacy caller still reads it).
+   (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_READONLY_APP_PRIVATE_KEY`,
+   `KWF_PUBLISHER_APP_PRIVATE_KEY`, `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`,
+   `KILO_ENV_SYNC_APP_PRIVATE_KEY`, `KILO_KWF_GH_RUNNER_APP_PRIVATE_KEY`, or
+   `KILO_INFRA_GITHUB_APP_PRIVATE_KEY`; keep `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a
+   legacy caller still reads it).
 3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` / `github-app-relay` to pick
    up the rotated key on its next mint.
 4. Verify: `POST https://sts.kilo-sts.dev/v1/ci/github-app-token` with a granted caller returns an

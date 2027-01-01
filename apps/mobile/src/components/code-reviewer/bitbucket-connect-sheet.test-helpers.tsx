@@ -50,6 +50,7 @@ const refetchMock = vi.hoisted(() => ({
 const state = vi.hoisted(() => ({
   role: 'owner' as string | undefined,
   isTrialExpiredForEnforcement: false,
+  readinessPending: false,
   readiness: {
     connected: false,
     ready: false,
@@ -59,7 +60,9 @@ const state = vi.hoisted(() => ({
     repositoryCache: { status: 'uninitialized', repositories: [], syncedAt: null as string | null },
   },
   status: {
-    data: undefined as { method: IntegrationMethod; integrationId: string | null } | undefined,
+    data: undefined as
+      | ({ method: IntegrationMethod; integrationId: string | null } & Record<string, unknown>)
+      | undefined,
     isPending: false,
     isError: false,
     error: undefined as unknown,
@@ -161,7 +164,7 @@ vi.mock('@/lib/hooks/use-bitbucket', async () => {
   return {
     useBitbucketReadiness: () => ({
       data: state.readinessError === undefined ? state.readiness : undefined,
-      isPending: false,
+      isPending: state.readinessPending,
       isError: state.readinessError !== undefined,
       isFetching: false,
       error: state.readinessError,
@@ -216,12 +219,20 @@ vi.mock('@/components/code-reviewer/bitbucket-connect-form', async () => {
   }
   return { BitbucketConnectForm };
 });
+vi.mock('@/components/code-reviewer/bitbucket-oauth-management', async () => {
+  const { createElement: h } = await import('react');
+  return {
+    BitbucketOAuthManagement: (props: Record<string, unknown>) =>
+      h('BitbucketOAuthManagement', props),
+  };
+});
 
 export const BOUNDARY = 'OrganizationBoundary' as ElementType;
 export const BUTTON = 'Button' as ElementType;
 export const DIALOG = 'ConfirmDialog' as ElementType;
 export const FORM = 'BitbucketConnectForm' as ElementType;
 export const HEADER = 'SheetHeader' as ElementType;
+export const MANAGEMENT = 'BitbucketOAuthManagement' as ElementType;
 export const PERMISSION_DENIED = 'PermissionDenied' as ElementType;
 export const QUERY_ERROR = 'QueryError' as ElementType;
 export const SKELETON = 'Skeleton' as ElementType;
@@ -299,6 +310,8 @@ export function resetSheetMocks(): void {
   state.isTrialExpiredForEnforcement = false;
   platformMock.OS = 'ios';
   state.readiness.integrationId = null;
+  state.readiness.connected = false;
+  state.readinessPending = false;
   state.readinessError = undefined;
   state.status.data = undefined;
   state.status.isPending = false;

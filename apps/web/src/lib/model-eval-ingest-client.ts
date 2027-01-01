@@ -2,6 +2,7 @@ import 'server-only';
 import {
   ModelEvalSyncErrorSchema,
   MODEL_EVAL_INGEST_PRODUCTION_ORIGIN,
+  MODEL_EVAL_INGEST_SYNC_PATH,
   ModelEvalSyncResultSchema,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   type ModelEvalSyncRequest,
@@ -58,13 +59,11 @@ export async function syncModelEvalPromotions(
       variable: 'model eval ingest sender',
       label: 'model eval ingest client',
       request: STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
-      // Unreachable: an `admitSts`-only receiver has no legacy arm.
-      legacyHeaders: async () => ({}),
     }),
     CONTROL_PLANE_UPSTREAM_BUDGET_MS
   );
   const response = await fetchWithinBudget(
-    `${modelEvalIngestBaseUrl}/internal/sync`,
+    `${modelEvalIngestBaseUrl}${MODEL_EVAL_INGEST_SYNC_PATH}`,
     {
       method: 'POST',
       headers: {

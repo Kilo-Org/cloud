@@ -17,6 +17,7 @@ import {
   isPushDataPreferenceEnabled,
   type UserNotificationPreferences,
 } from './cloud-agent-session-push';
+import { diagnosticMessageAcrossRpc } from './diagnostic-error';
 import { classifyDispatchError } from './dispatch-error';
 import { agentBriefingIdempotencyKey } from './push-idempotency';
 
@@ -202,6 +203,14 @@ function mapOutcome(kind: DispatchPushOutcome['kind']): PerRecipientResult['outc
   return kind;
 }
 
+function warnDispatchRejected(kind: InternalDispatchRequest['kind'], reason: unknown): void {
+  console.warn('Internal dispatch push delivery rejected', {
+    kind,
+    reason: 'dispatch_rejected',
+    error: diagnosticMessageAcrossRpc('internal_dispatch_push', reason),
+  });
+}
+
 /**
  * Dispatch a low-balance, spend-alert, security, or account-security push to
  * one or more recipients. Per-recipient preference gate runs before any DO
@@ -231,7 +240,8 @@ export async function dispatchInternalPushCore(
           },
         ],
       };
-    } catch {
+    } catch (error) {
+      warnDispatchRejected(input.kind, error);
       return {
         perRecipient: [{ userId: input.userId, outcome: 'failed', reason: 'dispatch_rejected' }],
       };
@@ -300,9 +310,13 @@ export async function dispatchInternalPushCore(
 
   const perRecipient: PerRecipientResult[] = recipients.map((userId, index) => {
     const result = results[index];
-    return result?.status === 'fulfilled'
-      ? { userId, ...result.value }
-      : { userId, outcome: 'failed', reason: 'dispatch_rejected' };
+    if (result?.status === 'fulfilled') {
+      return { userId, ...result.value };
+    }
+    if (result?.status === 'rejected') {
+      warnDispatchRejected(kind, result.reason);
+    }
+    return { userId, outcome: 'failed', reason: 'dispatch_rejected' };
   });
 
   return { perRecipient };

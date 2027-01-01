@@ -50,7 +50,12 @@ import {
   requestProtectedCall,
 } from './call';
 import { resourceMetadataUrlOf } from './uts/reader';
-import { extractTraceContext, logTracedMcpOperation, type TraceContext } from './trace';
+import {
+  extractTraceContext,
+  logTracedMcpOperation,
+  resolveMcpTraceContext,
+  type TraceContext,
+} from './trace';
 import { discoveryRoute } from './discovery';
 import {
   getSkill,
@@ -168,7 +173,6 @@ import {
   mcpAuthorizationRoute,
   readUtsRequest,
   delegationRefusalResponse,
-  usesOrgPendingInteractions,
   utsConfigured,
   utsChallenge,
   type McpUtsEnv,
@@ -914,6 +918,42 @@ function lockedRefusal(retryAfterSeconds: number): JsonRpcFailure {
   );
 }
 
+const SEARCH_ALLOWANCE_EXHAUSTED_EVENT = 'kilo_mcp_search_allowance_exhausted';
+const SEARCH_ALLOWANCE_FAILED_EVENT = 'kilo_mcp_search_allowance_failed';
+
+type SearchAllowanceErrorClass =
+  | 'aborted'
+  | 'timeout'
+  | 'type_error'
+  | 'error'
+  | 'unknown'
+  | 'non_error';
+
+/**
+ * The class of a failed allowance binding. Only this closed vocabulary is
+ * logged; raw error messages and arbitrary error names are never emitted.
+ */
+function searchAllowanceErrorClass(error: unknown): SearchAllowanceErrorClass {
+  const name =
+    error instanceof Error || (typeof DOMException !== 'undefined' && error instanceof DOMException)
+      ? error.name
+      : undefined;
+  switch (name) {
+    case 'AbortError':
+      return 'aborted';
+    case 'TimeoutError':
+      return 'timeout';
+    case 'TypeError':
+      return 'type_error';
+    case 'Error':
+      return 'error';
+    case undefined:
+      return 'non_error';
+    default:
+      return 'unknown';
+  }
+}
+
 /**
  * Whether one search request may run the semantic stage, which embeds the query
  * with Workers AI and queries Vectorize on every call. The request spends one
@@ -932,15 +972,19 @@ async function semanticStageAllowed(
     const { success } = await allowance.limit({ key: kiloUserId });
     if (!success) {
       console.warn(
-        '[kilo-mcp] search allowance spent for this account; answering without semantic search'
+        JSON.stringify({
+          event: SEARCH_ALLOWANCE_EXHAUSTED_EVENT,
+          reason: 'allowance_spent',
+        })
       );
     }
     return success;
   } catch (error) {
     console.warn(
-      `[kilo-mcp] search allowance check failed; answering without semantic search: ${
-        error instanceof Error ? error.message : String(error)
-      }`
+      JSON.stringify({
+        event: SEARCH_ALLOWANCE_FAILED_EVENT,
+        errorClass: searchAllowanceErrorClass(error),
+      })
     );
     return false;
   }
@@ -1441,7 +1485,7 @@ async function handleRpcMessage(
   const method = message.method;
   const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
-  const trace = extractTraceContext(message.params, request);
+  const { trace, propagationTrace } = resolveMcpTraceContext(message.params, request);
   const effectiveProtocolVersion = isModern
     ? MODERN_PROTOCOL_VERSION
     : (headerProtocolVersion ?? OLDEST_LEGACY_PROTOCOL_VERSION);
@@ -1465,7 +1509,7 @@ async function handleRpcMessage(
   const rpcStartedAt = performance.now();
   const analyticsMethod = PUBLISHED_RPC_METHODS.has(method) ? method : 'unknown';
   const logNonToolTrace = (success: boolean, errorType?: string, errorCode?: number) => {
-    if (trace && method !== 'tools/call') {
+    if (method !== 'tools/call') {
       logTracedMcpOperation({
         trace,
         method: analyticsMethod,
@@ -1864,7 +1908,7 @@ async function handleRpcMessage(
             catalog: deps.catalog,
             webBaseUrl: deps.webBaseUrl,
             ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            ...(trace ? { trace } : {}),
+            ...(propagationTrace ? { trace: propagationTrace } : {}),
           },
           parsed.data?.cursor
         );
@@ -1896,7 +1940,7 @@ async function handleRpcMessage(
           catalog: deps.catalog,
           webBaseUrl: deps.webBaseUrl,
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          ...(trace ? { trace } : {}),
+          ...(propagationTrace ? { trace: propagationTrace } : {}),
         };
         const task = isModern
           ? await getMcpTaskModern(taskExec, parsed.data.taskId)
@@ -1930,7 +1974,7 @@ async function handleRpcMessage(
             catalog: deps.catalog,
             webBaseUrl: deps.webBaseUrl,
             ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            ...(trace ? { trace } : {}),
+            ...(propagationTrace ? { trace: propagationTrace } : {}),
           },
           parsed.data.taskId,
           parsed.data.inputResponses
@@ -1963,7 +2007,7 @@ async function handleRpcMessage(
           catalog: deps.catalog,
           webBaseUrl: deps.webBaseUrl,
           ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-          ...(trace ? { trace } : {}),
+          ...(propagationTrace ? { trace: propagationTrace } : {}),
         };
         const cancelled = isModern
           ? await cancelMcpTaskModern(taskExec, parsed.data.taskId)
@@ -1999,7 +2043,7 @@ async function handleRpcMessage(
             catalog: deps.catalog,
             webBaseUrl: deps.webBaseUrl,
             ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-            ...(trace ? { trace } : {}),
+            ...(propagationTrace ? { trace: propagationTrace } : {}),
           },
           parsed.data.taskId
         );
@@ -2018,7 +2062,7 @@ async function handleRpcMessage(
                   catalog: deps.catalog,
                   webBaseUrl: deps.webBaseUrl,
                   ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
-                  ...(trace ? { trace } : {}),
+                  ...(propagationTrace ? { trace: propagationTrace } : {}),
                 })
               ),
               ...environmentSetupTools(auth.cloudAgentAuthority),
@@ -2043,17 +2087,15 @@ async function handleRpcMessage(
       case 'tools/call': {
         const parsed = toolsCallParamsSchema.safeParse(message.params);
         if (!parsed.success) {
-          if (trace) {
-            logTracedMcpOperation({
-              trace,
-              method,
-              protocolVersion: effectiveProtocolVersion,
-              success: false,
-              durationMs: performance.now() - rpcStartedAt,
-              errorType: 'invalid_params',
-              errorCode: INVALID_PARAMS,
-            });
-          }
+          logTracedMcpOperation({
+            trace,
+            method,
+            protocolVersion: effectiveProtocolVersion,
+            success: false,
+            durationMs: performance.now() - rpcStartedAt,
+            errorType: 'invalid_params',
+            errorCode: INVALID_PARAMS,
+          });
           throw new JsonRpcFailure(
             INVALID_PARAMS,
             `Invalid tools/call params: ${describeZodIssues(parsed.error)}`
@@ -2077,7 +2119,7 @@ async function handleRpcMessage(
             analytics,
             callerIdentity,
             sessionHash,
-            trace,
+            propagationTrace,
             {
               isModern,
               ...(modernClientCapabilities !== undefined
@@ -2092,16 +2134,14 @@ async function handleRpcMessage(
             }
           );
           const durationMs = performance.now() - startedAt;
-          if (trace) {
-            logTracedMcpOperation({
-              trace,
-              method,
-              protocolVersion: effectiveProtocolVersion,
-              toolName: analyticsTool,
-              success: true,
-              durationMs,
-            });
-          }
+          logTracedMcpOperation({
+            trace,
+            method,
+            protocolVersion: effectiveProtocolVersion,
+            toolName: analyticsTool,
+            success: true,
+            durationMs,
+          });
           if (outcome.kind === 'input_required') {
             analytics.toolCalled({
               identity: callerIdentity,
@@ -2150,18 +2190,16 @@ async function handleRpcMessage(
         } catch (error) {
           const durationMs = performance.now() - startedAt;
           const errorClass = classifyToolError(error);
-          if (trace) {
-            logTracedMcpOperation({
-              trace,
-              method,
-              protocolVersion: effectiveProtocolVersion,
-              toolName: analyticsTool,
-              success: false,
-              durationMs,
-              errorType: errorClass,
-              ...(error instanceof JsonRpcFailure ? { errorCode: error.code } : {}),
-            });
-          }
+          logTracedMcpOperation({
+            trace,
+            method,
+            protocolVersion: effectiveProtocolVersion,
+            toolName: analyticsTool,
+            success: false,
+            durationMs,
+            errorType: errorClass,
+            ...(error instanceof JsonRpcFailure ? { errorCode: error.code } : {}),
+          });
           const schemaLocations = extractSchemaLocationsFromError(error);
           analytics.toolCalled({
             identity: callerIdentity,
@@ -2253,15 +2291,14 @@ function isJsonMediaType(header: string | null): boolean {
 export function resolveUtsStepUpScope(
   path: string,
   input: unknown,
-  auth: ForwardedAuth,
-  orgPendingInteractionsEnabled: boolean
+  auth: ForwardedAuth
 ): string | null {
   if (auth.credential !== 'uts' || auth.catalogScope !== KILO_MCP_CATALOG_READ_SCOPE) {
     return null;
   }
-  // Check the narrow org pending-interactions scope first when enabled so a caller
-  // needing only that read procedure is never steered into broad catalog.invoke.
-  if (orgPendingInteractionsEnabled && path === MCP_ORG_PENDING_INTERACTIONS_PATH) {
+  // Check the narrow org pending-interactions scope first so a caller needing only that read
+  // procedure is never steered into broad catalog.invoke.
+  if (path === MCP_ORG_PENDING_INTERACTIONS_PATH) {
     const pendingRow = utsOrgPendingInteractionsCatalog[path];
     if (!pendingRow) return null;
     const decoded = decodeStringifiedInput(pendingRow.inputSchema, input);
@@ -2558,6 +2595,7 @@ export const apiHandler = {
       const identity = await verifyKiloSessionToken({
         webBaseUrl: env.WEB_BASE_URL,
         token: props.kiloToken,
+        trace: extractTraceContext(undefined, request),
       });
       if (
         !identity?.cloudAgentAuthority ||
@@ -2583,7 +2621,7 @@ export const apiHandler = {
       catalog,
       webBaseUrl: env.WEB_BASE_URL,
       ...(expectedHostname !== undefined ? { expectedHostname } : {}),
-      requireOrgPendingInteractionsConsent: usesOrgPendingInteractions(env),
+      requireOrgPendingInteractionsConsent: true,
       semanticCandidates: createSemanticCandidates(env),
       // The per-account allowance for the paid semantic stage. Resolved only
       // when the binding is present so a handler built without one (tests)
@@ -2626,6 +2664,7 @@ export async function resolveExternalToken(
   const identity = await verifyKiloSessionToken({
     webBaseUrl: input.env.WEB_BASE_URL,
     token: input.token,
+    trace: extractTraceContext(undefined, input.request),
   });
   if (!identity) return null;
 
@@ -2777,14 +2816,12 @@ async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise
       // the legacy org-consent gate never apply to it, and the selected catalog
       // is already the consent's scope. Search still runs its full semantic and
       // telemetry path, and the restricted catalog drops out-of-scope matches.
-      const orgPendingEnabled = usesOrgPendingInteractions(env);
       const expectedHostname = expectedHostnameFromEnv(env);
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: env.WEB_BASE_URL,
         ...(expectedHostname !== undefined ? { expectedHostname } : {}),
-        resolveStepUpScope: (path, input, callerAuth) =>
-          resolveUtsStepUpScope(path, input, callerAuth, orgPendingEnabled),
+        resolveStepUpScope: resolveUtsStepUpScope,
         semanticCandidates: createSemanticCandidates(env),
         ...(env.SEARCH_RATE_LIMITER ? { searchAllowance: env.SEARCH_RATE_LIMITER } : {}),
         analytics: createMcpAnalytics({ env, ctx }),

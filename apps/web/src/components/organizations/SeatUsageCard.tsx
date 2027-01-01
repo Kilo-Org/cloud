@@ -33,15 +33,32 @@ export function SeatUsageCard({ organizationId }: Props) {
     error: orgError,
     refetch: orgRefetch,
   } = useOrganizationWithMembers(organizationId);
-  const { data: seatUsage, isLoading, error, refetch } = useOrganizationSeatUsage(organizationId);
+  const visibleOrg =
+    !orgLoading &&
+    !orgError &&
+    org != null &&
+    !org.settings.suppress_trial_messaging &&
+    !isSalesDemoOrganizationSettings(org.settings)
+      ? org
+      : null;
   const {
     data: trial,
     isLoading: trialLoading,
     isError: trialIsError,
     error: trialError,
     refetch: trialRefetch,
-  } = useOrganizationTrial(organizationId);
+  } = useOrganizationTrial(organizationId, { enabled: visibleOrg !== null });
   const status = trialIsError ? 'error' : trialLoading ? 'loading' : (trial?.status ?? 'loading');
+  const canLoadSeatUsage =
+    visibleOrg !== null && (visibleOrg.require_seats || status === 'subscribed');
+  const {
+    data: seatUsage,
+    isLoading,
+    error,
+    refetch,
+  } = useOrganizationSeatUsage(organizationId, {
+    enabled: canLoadSeatUsage,
+  });
   const retry = () => {
     void refetch();
     void orgRefetch();
@@ -77,7 +94,7 @@ export function SeatUsageCard({ organizationId }: Props) {
     return null;
   }
 
-  if (error || trialIsError || trialError) {
+  if ((canLoadSeatUsage && error) || trialIsError || trialError) {
     return (
       <ErrorCard
         title="Seat Usage"
@@ -88,7 +105,7 @@ export function SeatUsageCard({ organizationId }: Props) {
     );
   }
 
-  if (isLoading || status === 'loading') {
+  if ((canLoadSeatUsage && isLoading) || status === 'loading') {
     return (
       <LoadingCard
         title="Seat Usage"

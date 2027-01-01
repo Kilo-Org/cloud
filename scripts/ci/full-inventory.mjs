@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 
 import { fullSelection, selectGroups } from '../affected-workspaces.mjs';
+import { WIRING_SHARD_COUNT, wiringLegNames, wiringLegSteps } from '../ci-wiring-suites.mjs';
 import { isMainModule } from '../validate.mjs';
 import {
   CLOUD_AGENT_FULL_PARTS,
@@ -9,18 +11,22 @@ import {
   packCloudAgentParts,
 } from './cloud-agent-plan.mjs';
 import { FULL_WEB_SHARDS, evaluateFilters, loadFilters } from './match-path-filters.mjs';
+import { SPECIAL_SUITES } from './pack-selected-tests.mjs';
+
+export { SPECIAL_SUITES };
 
 export const DEPLOY_GATE_VALUES = ['off', 'shadow', 'enforce', 'hold'];
 
 export function resolveDeployGateMode(value) {
-  const mode = (value ?? '').trim();
-  if (mode === '' || mode.toLowerCase() === 'off') return 'off';
-  if (mode === 'shadow') return 'shadow';
-  if (mode === 'enforce' || mode === 'hold') {
+  const raw = value ?? '';
+  const mode = raw.trim();
+  if (raw !== mode) {
     throw new Error(
-      `CI_DEPLOY_GATE=${mode} is recognized but not implemented yet; it grants no permission`
+      `CI_DEPLOY_GATE=${JSON.stringify(raw)} is invalid; expected one of ${DEPLOY_GATE_VALUES.join(', ')}`
     );
   }
+  if (mode === '' || mode.toLowerCase() === 'off') return 'off';
+  if (DEPLOY_GATE_VALUES.includes(mode)) return mode;
   throw new Error(
     `CI_DEPLOY_GATE=${JSON.stringify(value ?? '')} is invalid; expected one of ${DEPLOY_GATE_VALUES.join(', ')}`
   );
@@ -33,15 +39,18 @@ export const DB_SUITES = [
   'worker-utils',
 ];
 
-export const SCRIPT_SHARDS = ['1/2', '2/2'];
+export const SCRIPT_SHARDS = ['1/4', '2/4', '3/4', '4/4'];
 
-export const MOBILE_SHARDS = [1, 2, 3, 4, 5, 6];
+export const WIRING_SHARDS = Array.from(
+  { length: WIRING_SHARD_COUNT },
+  (_value, index) => `${index + 1}/${WIRING_SHARD_COUNT}`
+);
+
+export const MOBILE_SHARDS = Array.from({ length: 24 }, (_value, index) => index + 1);
 
 export const EXTENSION_SHARDS = [1, 2, 3, 4];
 
 export const MOBILE_JOBS = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
@@ -53,14 +62,12 @@ export const MOBILE_JOBS = [
 export const EXTENSION_JOBS = ['verify', 'e2e-chrome-shard'];
 
 export const MOBILE_IDENTITIES = [
-  'prepare-harness-sdk',
-  'prepare-trpc',
   'mobile-typecheck',
   'mobile-lint',
   'i18n-leftover',
   'i18n-catalogs',
   'check-unused',
-  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/6`),
+  ...MOBILE_SHARDS.map(shard => `mobile-test-${shard}/${MOBILE_SHARDS.length}`),
 ];
 
 export const EXTENSION_IDENTITIES = [
@@ -71,7 +78,7 @@ export const EXTENSION_IDENTITIES = [
 
 export const MOBILE_JOB_EXCLUSIONS = {
   'mobile-changes': 'the selection job itself; it runs no checks of its own',
-  'mobile-test-result': 'fan-in aggregate over the mobile family and its producers',
+  'mobile-test-result': 'fan-in aggregate over the mobile family',
 };
 
 export const EXTENSION_JOB_EXCLUSIONS = {
@@ -142,49 +149,11 @@ export function duplicateOwnershipProblems(inventory) {
     : [];
 }
 
-export const SPECIAL_SUITES = {
-  'cloudflare-sts': [
-    'mint',
-    'rest-1',
-    'rest-2',
-    'rest-3',
-    'rest-4',
-    'rest-5',
-    'rest-6',
-    'rest-7',
-    'rest-8',
-    'rest-9',
-    'rest-10',
-    'rest-11',
-    'rest-12',
-    'node-1',
-    'node-2',
-  ],
-  'cloudflare-uts': [
-    'shard-1',
-    'shard-2',
-    'shard-3',
-    'shard-4',
-    'shard-5',
-    'shard-6',
-    'shard-7',
-    'shard-8',
-    'shard-9',
-    'shard-10',
-    'shard-11',
-    'shard-12',
-    'repo-script',
-  ],
-  'auto-routing-benchmark': ['vitest-1', 'vitest-2', 'vitest-3', 'vitest-4', 'deploy', 'python'],
-  'kilo-chat': ['shard-1', 'shard-2', 'shard-3'],
-  'kilo-extension': ['shard-1', 'shard-2'],
-  'cloudflare-session-sync': ['shard-1', 'shard-2', 'scripts'],
-};
-
 export const WORKSPACE_EXCLUDES = [
   'services/cloud-agent-next',
   'apps/web',
   'apps/mobile',
+  'apps/extension',
   'packages/harness-sdk',
 ];
 
@@ -220,7 +189,12 @@ export const DEDICATED_RULES = [
   { check: 'repo-guards', when: () => true },
   { check: 'browser-acl', when: onFilter('browser_acl') },
   { check: 'vercel-firewall-rules', when: onFilter('vercel_firewall_rules') },
-  { check: 'ci-wiring', when: onFilter('wiring') },
+  {
+    check: 'ci-wiring',
+    legs: wiringLegNames(),
+    steps: wiringLegSteps,
+    when: onFilter('wiring'),
+  },
   { check: 'harness-sdk', when: onFilter('harness_sdk') },
   { check: 'mobile-diagram-host', when: onFilter('mobile_diagram_host') },
   { check: 'session-sync-postgres', when: onFilter('session_sync') },
@@ -242,7 +216,7 @@ export const DEDICATED_RULES = [
 
 function dedicatedChecks(selection) {
   return DEDICATED_RULES.filter(rule => rule.when(selection))
-    .map(rule => rule.check)
+    .flatMap(rule => rule.legs ?? [rule.check])
     .sort();
 }
 
@@ -263,7 +237,12 @@ export const JOB_EXCLUSIONS = {
   typecheck: 'fan-in aggregate over the typecheck family',
   lint: 'fan-in aggregate over the lint family',
   'uts-migrations':
-    'production migration that runs only on main pushes; later slices gate the migration receipt separately from test selection',
+    'production migration that runs only on main pushes while the deploy gate does not enforce',
+  'uts-migrations-gated': 'production migration of the full mode; it runs only after the verdict',
+  'mobile-full': 'calls kilo-app-ci.yml, whose jobs the mobile family names',
+  'extension-full': 'calls extension-ci.yml, whose jobs the extension family names',
+  'full-tests': 'the verdict over every other family; it runs no checks of its own',
+  'deploy-gate': 'fan-in over the verdict and the production migration',
 };
 
 export function workflowCoverageProblems({
@@ -271,6 +250,7 @@ export function workflowCoverageProblems({
   specialSuiteNames,
   workspaceExcludes,
   scriptShards,
+  wiringShards,
 }) {
   const problems = [];
   const dedicated = new Set(DEDICATED_RULES.map(rule => rule.check));
@@ -296,6 +276,7 @@ export function workflowCoverageProblems({
   compare('special suite', Object.keys(SPECIAL_SUITES), specialSuiteNames);
   compare('workspace exclude', WORKSPACE_EXCLUDES, workspaceExcludes);
   compare('script shard', SCRIPT_SHARDS, scriptShards);
+  compare('wiring shard', WIRING_SHARDS, wiringShards);
   return problems;
 }
 
@@ -436,9 +417,77 @@ export function missingObligations(inventory, { workspaceIdentities = null } = {
   }
   requireAll(
     'dedicated',
-    DEDICATED_RULES.map(rule => rule.check)
+    DEDICATED_RULES.flatMap(rule => rule.legs ?? [rule.check])
   );
   return missing;
+}
+
+// Compare what the `changes` job published with the independently computed
+// inventory. The workspace matrix rows already carry their suite, so they are
+// named here and never expanded a second time.
+export function selectionProblems(inventory, env) {
+  const problems = [];
+  const json = name => {
+    try {
+      return JSON.parse(env[name] ?? '');
+    } catch {
+      problems.push(`${name} is not valid JSON`);
+      return null;
+    }
+  };
+  const filters = json('SELECTED_FILTERS') ?? {};
+  const affected = json('SELECTED_AFFECTED') ?? {};
+  const typecheck = json('SELECTED_TYPECHECK') ?? [];
+  const lint = json('SELECTED_LINT') ?? [];
+  const db = json('SELECTED_DB_SUITES') ?? [];
+  const agentRows = json('SELECTED_AGENT_ROWS') ?? [];
+  const workspaces = json('SELECTED_WORKSPACES') ?? [];
+  const compare = (family, expected, actual) => {
+    const seen = new Set();
+    for (const id of actual) {
+      if (seen.has(id)) problems.push(`${family}:${id} is selected twice`);
+      seen.add(id);
+      if (!expected.includes(id)) problems.push(`${family}:${id} is not in the inventory`);
+    }
+    for (const id of expected) {
+      if (!seen.has(id)) problems.push(`${family}:${id} is not selected`);
+    }
+  };
+  if (affected.full !== true) problems.push('the affected selection is not full');
+  if (filters.web_test_mode !== 'full') problems.push('the web selection is not full');
+  const { families } = inventory;
+  compare('typecheck', families.typecheck, typecheck);
+  compare('lint', families.lint, lint);
+  compare('db', families.db, db);
+  compare('uts', families.uts, parseJsonList(filters.uts_postgres_suites));
+  compare(
+    'web',
+    families.web,
+    parseJsonList(filters.web_test_shards).map(shard => `web-shard-${shard}`)
+  );
+  compare('cloud-agent', inventory.cloudAgentRows, agentRows);
+  compare(
+    'filters',
+    families.filters,
+    Object.keys(loadFilters()).filter(name => filters[name] === 'true')
+  );
+  compare(
+    'workspaces',
+    families.workspaces,
+    workspaces.map(row => (row.suite ? `${row.name}#${row.suite}` : row.name))
+  );
+  if (affected.full === true) {
+    compare(
+      'dedicated',
+      families.dedicated,
+      dedicatedChecks({
+        affected,
+        filters,
+        groups: { typecheck_groups: typecheck, lint_groups: lint },
+      })
+    );
+  }
+  return problems;
 }
 
 export function formatInventoryRecord(inventory, { mode, durationMs, ownershipProblems = [] }) {
@@ -469,6 +518,10 @@ export function runFullInventory({
   inventory: givenInventory,
 } = {}) {
   const mode = resolveDeployGateMode(env.CI_DEPLOY_GATE);
+  const full = env.FORCE_FULL === 'true';
+  if (full && mode !== 'enforce') {
+    throw new Error(`the full mode requires CI_DEPLOY_GATE=enforce; got ${mode}`);
+  }
   if (mode === 'off') return null;
   const started = performance.now();
   const base = env.BASE_SHA ?? '';
@@ -496,6 +549,18 @@ export function runFullInventory({
   }
   if (duplicates.length > 0) {
     failures.push(`full inventory has duplicate ownership: ${duplicates.join(', ')}`);
+  }
+  if (env.FIREWALL_CONFIGURED === 'false' && env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(
+      env.GITHUB_STEP_SUMMARY,
+      'Firewall check not configured: vercel-firewall-rules must be skipped in this run.\n'
+    );
+  }
+  if (full) {
+    const drift = selectionProblems(inventory, env);
+    if (drift.length > 0) {
+      failures.push(`the selection differs from the full inventory: ${drift.join(', ')}`);
+    }
   }
   if (failures.length > 0) throw new Error(failures.join('; '));
   return inventory;

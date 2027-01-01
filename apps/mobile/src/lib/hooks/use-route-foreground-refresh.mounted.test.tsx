@@ -1,5 +1,10 @@
 import { createElement } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query';
 import type * as TanStackReactQuery from '@tanstack/react-query';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +57,12 @@ vi.mock('@tanstack/react-query', async importOriginal => {
   return {
     ...actual,
     useQueryClient: () =>
-      useRealQueryClient.value ? actual.useQueryClient() : { invalidateQueries },
+      useRealQueryClient.value
+        ? actual.useQueryClient()
+        : {
+            invalidateQueries,
+            getQueryCache: () => ({ findAll: () => [] }),
+          },
   };
 });
 
@@ -100,7 +110,19 @@ function AppWideProbe({ queryKeys }: { queryKeys: readonly (readonly unknown[])[
   return createElement('AppWideProbeText', null, 'app-wide');
 }
 
+const noop = () => undefined;
+
 const mountedRenderers: TestRenderer.ReactTestRenderer[] = [];
+const observerUnsubscribes: (() => void)[] = [];
+
+async function settleAsyncWork(): Promise<void> {
+  await act(async () => {
+    for (let i = 0; i < 100; i += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- drain chained microtasks between fetches
+      await Promise.resolve();
+    }
+  });
+}
 
 async function renderProbe(
   queryKeys: readonly (readonly unknown[])[],
@@ -323,6 +345,10 @@ describe('useRouteForegroundRefresh key matching with a real QueryClient', () =>
 
   afterEach(() => {
     useRealQueryClient.value = false;
+    for (const unsubscribe of observerUnsubscribes) {
+      unsubscribe();
+    }
+    observerUnsubscribes.length = 0;
     act(() => {
       for (const renderer of mountedRenderers) {
         renderer.unmount();
@@ -379,5 +405,239 @@ describe('useRouteForegroundRefresh key matching with a real QueryClient', () =>
     expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
     expect(queryClient.getQueryState(listKey)?.isInvalidated).toBe(true);
     expect(getRouteRecoveryScope(navigation.current)).toEqual([[['organizations']]]);
+  });
+
+  it('refreshes only page one of an active multi-page infinite query on foreground', async () => {
+    const queryClient = new QueryClient();
+    const key = [['agentBriefing', 'list'], { input: {}, type: 'infinite' }] as const;
+    const calls: number[] = [];
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: key,
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage, _allPages, lastPageParam: number) => lastPageParam + 1,
+      maxPages: 2,
+      staleTime: Infinity,
+    });
+    observerUnsubscribes.push(observer.subscribe(noop));
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+    calls.length = 0;
+
+    await renderProbeWithProvider(queryClient, [[['agentBriefing']]]);
+
+    backgroundThenActive();
+    await settleAsyncWork();
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [{ items: [{ id: 'p0' }] }],
+      pageParams: [0],
+    });
+  });
+
+  it('refreshes only page one of an active multi-page infinite query on focus regain', async () => {
+    const queryClient = new QueryClient();
+    const key = [['agentBriefing', 'list'], { input: { unread: true }, type: 'infinite' }] as const;
+    const calls: number[] = [];
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: key,
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage, _allPages, lastPageParam: number) => lastPageParam + 1,
+      staleTime: Infinity,
+    });
+    observerUnsubscribes.push(observer.subscribe(noop));
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+    calls.length = 0;
+
+    await renderProbeWithProvider(queryClient, [[['agentBriefing']]]);
+
+    // First focus is the mount focus; the second is a focus regain.
+    act(() => {
+      focusEffect.effect?.();
+    });
+    expect(calls).toEqual([]);
+    act(() => {
+      focusEffect.effect?.();
+    });
+    await settleAsyncWork();
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+  });
+
+  it('deduplicates overlapping prefixes and keeps finite and excluded matching', async () => {
+    const queryClient = new QueryClient();
+    const listKey = [['organizations', 'list'], { type: 'infinite' }] as const;
+    const excludedKey = [
+      ['organizations', 'creditTransactionsPage'],
+      { input: { organizationId: 'org-1' }, type: 'infinite' },
+    ] as const;
+    const finiteKey = [['organizations', 'detail'], { type: 'finite' }] as const;
+    const listCalls: number[] = [];
+    const excludedCalls: number[] = [];
+    const finiteCalls: string[] = [];
+    const makeInfinite = (queryKey: readonly unknown[], calls: number[]) =>
+      new InfiniteQueryObserver(queryClient, {
+        queryKey,
+        queryFn: ({ pageParam }: { pageParam: number }) => {
+          calls.push(pageParam);
+          return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+        },
+        initialPageParam: 0,
+        getNextPageParam: (_lastPage, _allPages, lastPageParam: number) => lastPageParam + 1,
+        staleTime: Infinity,
+      });
+    const listObserver = makeInfinite(listKey, listCalls);
+    const excludedObserver = makeInfinite(excludedKey, excludedCalls);
+    const finiteObserver = new QueryObserver(queryClient, {
+      queryKey: finiteKey,
+      queryFn: () => {
+        finiteCalls.push('detail');
+        return Promise.resolve({ id: 'detail' });
+      },
+      staleTime: Infinity,
+    });
+    observerUnsubscribes.push(listObserver.subscribe(noop));
+    observerUnsubscribes.push(excludedObserver.subscribe(noop));
+    observerUnsubscribes.push(finiteObserver.subscribe(noop));
+    await listObserver.refetch();
+    await listObserver.fetchNextPage();
+    await excludedObserver.refetch();
+    await excludedObserver.fetchNextPage();
+    await finiteObserver.refetch();
+    expect(listObserver.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(excludedObserver.getCurrentResult().data?.pages).toHaveLength(2);
+    listCalls.length = 0;
+    excludedCalls.length = 0;
+    finiteCalls.length = 0;
+
+    await renderProbeWithProvider(
+      queryClient,
+      [[['organizations']], [['organizations', 'list']]],
+      [[['organizations', 'creditTransactionsPage']]]
+    );
+
+    backgroundThenActive();
+    await settleAsyncWork();
+
+    expect(listCalls).toEqual([0]);
+    expect(excludedCalls).toEqual([]);
+    expect(finiteCalls).toEqual(['detail']);
+    expect(queryClient.getQueryState(excludedKey)?.isInvalidated).not.toBe(true);
+    expect(queryClient.getQueryState(finiteKey)?.isInvalidated).not.toBe(true);
+    expect(getRouteRecoveryScope(navigation.current)).toEqual([
+      [['organizations']],
+      [['organizations', 'list']],
+    ]);
+  });
+
+  it('invalidates inactive and disabled infinite entries without refetching', async () => {
+    const queryClient = new QueryClient();
+    const inactiveKey = [['securityAgent', 'inactiveList'], { type: 'infinite' }] as const;
+    const disabledKey = [['securityAgent', 'disabledList'], { type: 'infinite' }] as const;
+    const inactiveCalls: number[] = [];
+    const disabledCalls: number[] = [];
+    const inactiveObserver = new InfiniteQueryObserver(queryClient, {
+      queryKey: inactiveKey,
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        inactiveCalls.push(pageParam);
+        return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage, _allPages, lastPageParam: number) => lastPageParam + 1,
+      staleTime: Infinity,
+    });
+    const unsubscribeInactive = inactiveObserver.subscribe(noop);
+    await inactiveObserver.refetch();
+    await inactiveObserver.fetchNextPage();
+    unsubscribeInactive();
+
+    const disabledObserver = new InfiniteQueryObserver(queryClient, {
+      queryKey: disabledKey,
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        disabledCalls.push(pageParam);
+        return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage, _allPages, lastPageParam: number) => lastPageParam + 1,
+      staleTime: Infinity,
+      enabled: false,
+    });
+    observerUnsubscribes.push(disabledObserver.subscribe(noop));
+    queryClient.setQueryData(disabledKey, {
+      pages: [{ items: [{ id: 'p0' }] }, { items: [{ id: 'p1' }] }],
+      pageParams: [0, 1],
+    });
+    inactiveCalls.length = 0;
+    disabledCalls.length = 0;
+
+    await renderProbeWithProvider(queryClient, [[['securityAgent']]]);
+
+    backgroundThenActive();
+    await settleAsyncWork();
+
+    expect(inactiveCalls).toEqual([]);
+    expect(disabledCalls).toEqual([]);
+    expect(queryClient.getQueryState(inactiveKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(disabledKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(inactiveKey)).toBeDefined();
+    expect(queryClient.getQueryData(inactiveKey)).toBeDefined();
+  });
+
+  it('retains cached pages and trimmed cursors when page one refresh fails', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const key = [['agentBriefing', 'list'], { input: { failed: true }, type: 'infinite' }] as const;
+    const calls: number[] = [];
+    let fail = false;
+    const observer = new InfiniteQueryObserver(queryClient, {
+      queryKey: key,
+      queryFn: ({ pageParam }: { pageParam: number }) => {
+        calls.push(pageParam);
+        if (fail) {
+          return Promise.reject(new Error('network down'));
+        }
+        return Promise.resolve({ items: [{ id: `p${pageParam}` }] });
+      },
+      initialPageParam: 0,
+      getNextPageParam: (_lastPage, _allPages, lastPageParam: number) => lastPageParam + 1,
+      maxPages: 2,
+      staleTime: Infinity,
+    });
+    observerUnsubscribes.push(observer.subscribe(noop));
+    await observer.refetch();
+    await observer.fetchNextPage();
+    await observer.fetchNextPage();
+    expect(observer.getCurrentResult().data?.pages).toHaveLength(2);
+    expect(observer.getCurrentResult().data?.pageParams).toEqual([1, 2]);
+    calls.length = 0;
+    fail = true;
+
+    await renderProbeWithProvider(queryClient, [[['agentBriefing']]]);
+
+    backgroundThenActive();
+    await vi.waitFor(() => {
+      expect(queryClient.getQueryState(key)?.error).toBeTruthy();
+      expect(observer.getCurrentResult().fetchStatus).toBe('idle');
+    });
+
+    expect(calls).toEqual([0]);
+    expect(observer.getCurrentResult().data).toEqual({
+      pages: [{ items: [{ id: 'p1' }] }, { items: [{ id: 'p2' }] }],
+      pageParams: [1, 2],
+    });
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
   });
 });

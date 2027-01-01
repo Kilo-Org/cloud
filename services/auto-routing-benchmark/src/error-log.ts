@@ -55,6 +55,35 @@ export function isD1OverloadError(error: unknown): boolean {
   return d1OverloadEvidence(error) !== null;
 }
 
+/** Closed vocabulary for the generic 500 log; anything else is `UnknownError`. */
+const ERROR_CLASS_ALLOWLIST = new Set([
+  'Error',
+  'EvalError',
+  'RangeError',
+  'ReferenceError',
+  'SyntaxError',
+  'TypeError',
+  'URIError',
+  'AggregateError',
+  'DrizzleQueryError',
+]);
+
+/**
+ * The allowlisted class name of an error, or `UnknownError`. The name comes from the
+ * prototype's constructor, not an overwritable `name` property, so arbitrary error names
+ * cannot shape the structured log vocabulary.
+ */
+export function errorClass(error: unknown): string {
+  if (!(error instanceof Error)) return 'UnknownError';
+  const proto = Object.getPrototypeOf(error) as { constructor?: unknown } | null;
+  const ctor = proto?.constructor;
+  const name =
+    typeof ctor === 'function' && 'name' in ctor && typeof ctor.name === 'string'
+      ? ctor.name
+      : null;
+  return typeof name === 'string' && ERROR_CLASS_ALLOWLIST.has(name) ? name : 'UnknownError';
+}
+
 /** A strict driver code token from a non-wrapper frame: `D1_ERROR`, `SQLITE_CONSTRAINT`, … */
 const DRIVER_CODE_PATTERN = /\b(D1_[A-Z0-9_]+|SQLITE_[A-Z0-9_]+)\b/;
 

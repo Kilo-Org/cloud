@@ -37,6 +37,7 @@ import {
   DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS,
   DEFAULT_OUTBOX_MAX_ATTEMPTS,
   DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS,
+  DEFAULT_OUTBOX_PURGE_LIMIT,
   DEFAULT_OUTBOX_STALE_SENDING_WINDOW_MS,
   outboxClaimFence,
   outboxDeliveredSet,
@@ -51,6 +52,7 @@ import {
   external_side_effect_outbox,
   organization_invitations,
   type BotIdentityLinkPurgeOutboxPayload,
+  type ExternalSideEffectOutboxOperation,
   type ExternalSideEffectOutboxRow,
   type InviteEmailOutboxPayload,
   type KFactoryOrganizationErasureOutboxPayload,
@@ -68,6 +70,14 @@ export const INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS = DEFAULT_OUTBOX_STALE_
 /** Retry backoff constants (same shape as the analytics outbox drainer). */
 export const INVITE_EMAIL_OUTBOX_INITIAL_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_INITIAL_RETRY_BACKOFF_MS;
 export const INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS = DEFAULT_OUTBOX_MAX_RETRY_BACKOFF_MS;
+
+/** Retention windows for terminal and stale pending side-effect outbox rows. */
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS = 7;
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS = 30;
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS = 30;
+
+/** Maximum rows deleted per retention branch in one maintenance pass. */
+export const EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT = DEFAULT_OUTBOX_PURGE_LIMIT;
 
 // ----- connection types ------------------------------------------------------
 
@@ -132,7 +142,7 @@ export async function claimDueInviteEmails(
       FROM ${external_side_effect_outbox}
       WHERE ${external_side_effect_outbox.status} = 'pending'
         AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
-        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+        AND (${external_side_effect_outbox.next_attempt_at} IS NULL OR ${external_side_effect_outbox.next_attempt_at} <= now())
         AND ${exists(
           database
             .select({ one: sql`1` })
@@ -484,6 +494,212 @@ export async function cleanupInviteEmailOutbox(
   };
 }
 
+export type ExternalSideEffectOutboxPurgeResult = {
+  delivered: number;
+  failed: number;
+  pending: number;
+};
+
+/**
+ * Bounded retention sweep run by the cron drainer:
+ * - deletes `delivered` rows older than
+ *   `EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS` by `delivered_at`;
+ * - deletes `failed` rows older than
+ *   `EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS` by `created_at` when
+ *   they belong to `send_org_invite_email` or are malformed erasure markers;
+ * - deletes stale `pending` `send_org_invite_email` rows older than
+ *   `EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS` by `created_at`.
+ *
+ * Invite rows whose invitation is still live are never deleted, so a long-lived
+ * invitation keeps its delivery status and resend row even past the retention
+ * window. Retryable non-malformed failed and pending erasure rows are never
+ * deleted so GDPR/account/organization deletion retries stay durable. Every
+ * branch is locked with `FOR UPDATE SKIP LOCKED` and bounded by the clamped
+ * limit.
+ */
+export async function purgeExpiredExternalSideEffectOutbox(
+  database: SideEffectOutboxDatabase,
+  limit: number = EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT
+): Promise<ExternalSideEffectOutboxPurgeResult> {
+  const boundedLimit = Number.isFinite(limit)
+    ? Math.min(Math.max(0, Math.floor(limit)), EXTERNAL_SIDE_EFFECT_OUTBOX_PURGE_LIMIT)
+    : 0;
+  if (boundedLimit === 0) {
+    return { delivered: 0, failed: 0, pending: 0 };
+  }
+
+  const delivered = await database
+    .delete(external_side_effect_outbox)
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.status} = 'delivered'
+          AND ${external_side_effect_outbox.delivered_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_DELIVERED_RETENTION_DAYS})
+          AND (
+            ${external_side_effect_outbox.operation} <> 'send_org_invite_email'
+            OR NOT ${liveInvitationExistsSql()}
+          )
+        ORDER BY ${external_side_effect_outbox.delivered_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  const failed = await database
+    .delete(external_side_effect_outbox)
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.status} = 'failed'
+          AND ${external_side_effect_outbox.created_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_FAILED_RETENTION_DAYS})
+          AND (
+            (
+              ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+              AND NOT ${liveInvitationExistsSql()}
+            )
+            OR (
+              ${external_side_effect_outbox.operation} = 'purge_bot_identity_links'
+              AND ${external_side_effect_outbox.last_error} = 'bot_identity_purge_malformed'
+            )
+            OR (
+              ${external_side_effect_outbox.operation} = 'purge_webhook_triggers'
+              AND ${external_side_effect_outbox.last_error} = 'webhook_trigger_erasure_malformed'
+            )
+            OR (
+              ${external_side_effect_outbox.operation} = 'purge_kfactory_organization'
+              AND ${external_side_effect_outbox.last_error} = 'kfactory_organization_erasure_malformed'
+            )
+          )
+        ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  const pending = await database
+    .delete(external_side_effect_outbox)
+    .where(
+      sql`${external_side_effect_outbox.id} IN (
+        SELECT ${external_side_effect_outbox.id}
+        FROM ${external_side_effect_outbox}
+        WHERE ${external_side_effect_outbox.status} = 'pending'
+          AND ${external_side_effect_outbox.operation} = 'send_org_invite_email'
+          AND ${external_side_effect_outbox.created_at} < now() - make_interval(days => ${EXTERNAL_SIDE_EFFECT_OUTBOX_PENDING_RETENTION_DAYS})
+          AND NOT ${liveInvitationExistsSql()}
+        ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+        LIMIT ${boundedLimit}
+        FOR UPDATE SKIP LOCKED
+      )`
+    )
+    .returning({ id: external_side_effect_outbox.id });
+
+  return {
+    delivered: delivered.length,
+    failed: failed.length,
+    pending: pending.length,
+  };
+}
+
+// ----- shared erasure lifecycle helpers ---------------------------------------
+
+function deterministicErasureOutboxId(prefix: string, value: string): string {
+  const hash = createHash('sha256').update(`${prefix}:${value}`).digest('hex');
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+async function claimDueErasureRows(
+  database: SideEffectOutboxDatabase,
+  operation: ExternalSideEffectOutboxOperation,
+  limit: number
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'sending',
+      claimed_at: sql`now()`,
+    })
+    .where(sql`${external_side_effect_outbox.id} IN (
+      SELECT ${external_side_effect_outbox.id}
+      FROM ${external_side_effect_outbox}
+      WHERE ${external_side_effect_outbox.status} = 'pending'
+        AND ${external_side_effect_outbox.operation} = ${operation}
+        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
+      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
+      LIMIT ${limit}
+      FOR UPDATE SKIP LOCKED
+    )`)
+    .returning();
+}
+
+async function reclaimStaleErasureRows(
+  database: SideEffectOutboxDatabase,
+  operation: ExternalSideEffectOutboxOperation
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({ status: 'pending', claimed_at: null })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'sending'),
+        eq(external_side_effect_outbox.operation, operation),
+        staleSendingClaimSql(
+          external_side_effect_outbox.claimed_at,
+          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
+        )
+      )
+    )
+    .returning();
+}
+
+async function releaseErasureClaim(
+  database: SideEffectOutboxDatabase,
+  operation: ExternalSideEffectOutboxOperation,
+  input: { id: string; claimedAt: string }
+): Promise<ExternalSideEffectOutboxRow | null> {
+  const [updated] = await database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      next_attempt_at: sql`now()`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.operation, operation),
+        outboxClaimFence(external_side_effect_outbox, input)
+      )
+    )
+    .returning();
+  return updated ?? null;
+}
+
+async function rearmFailedErasureRows(
+  database: SideEffectOutboxDatabase,
+  operation: ExternalSideEffectOutboxOperation,
+  malformedError: string
+): Promise<ExternalSideEffectOutboxRow[]> {
+  return database
+    .update(external_side_effect_outbox)
+    .set({
+      status: 'pending',
+      attempts: 0,
+      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
+      claimed_at: null,
+    })
+    .where(
+      and(
+        eq(external_side_effect_outbox.status, 'failed'),
+        eq(external_side_effect_outbox.operation, operation),
+        sql`${external_side_effect_outbox.last_error} is distinct from ${malformedError}`
+      )
+    )
+    .returning();
+}
+
 // ----- bot identity link purge ------------------------------------------------
 
 const BOT_IDENTITY_PURGE_OPERATION = 'purge_bot_identity_links' as const;
@@ -494,8 +710,7 @@ const BOT_IDENTITY_PURGE_OPERATION = 'purge_bot_identity_links' as const;
  * deletion from enqueueing a second cleanup row for the same user.
  */
 export function botIdentityPurgeOutboxId(userId: string): string {
-  const hash = createHash('sha256').update(`bot-identity-purge:${userId}`).digest('hex');
-  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  return deterministicErasureOutboxId('bot-identity-purge', userId);
 }
 
 /** Enqueues a durable retry for a deleted user's Redis chat-identity cleanup. */
@@ -533,43 +748,14 @@ export async function claimDueBotIdentityLinkPurges(
   database: SideEffectOutboxDatabase,
   limit: number
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'sending',
-      claimed_at: sql`now()`,
-    })
-    .where(sql`${external_side_effect_outbox.id} IN (
-      SELECT ${external_side_effect_outbox.id}
-      FROM ${external_side_effect_outbox}
-      WHERE ${external_side_effect_outbox.status} = 'pending'
-        AND ${external_side_effect_outbox.operation} = ${BOT_IDENTITY_PURGE_OPERATION}
-        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )`)
-    .returning();
+  return claimDueErasureRows(database, BOT_IDENTITY_PURGE_OPERATION, limit);
 }
 
 /** Reclaims stale `sending` bot identity purge claims after a crashed drainer. */
 export async function reclaimStaleBotIdentityLinkPurges(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({ status: 'pending', claimed_at: null })
-    .where(
-      and(
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
-        staleSendingClaimSql(
-          external_side_effect_outbox.claimed_at,
-          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
-        )
-      )
-    )
-    .returning();
+  return reclaimStaleErasureRows(database, BOT_IDENTITY_PURGE_OPERATION);
 }
 
 /**
@@ -581,21 +767,7 @@ export async function releaseBotIdentityLinkPurgeClaim(
   database: SideEffectOutboxDatabase,
   input: { id: string; claimedAt: string }
 ): Promise<ExternalSideEffectOutboxRow | null> {
-  const [updated] = await database
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'pending',
-      next_attempt_at: sql`now()`,
-      claimed_at: null,
-    })
-    .where(
-      and(
-        eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
-        outboxClaimFence(external_side_effect_outbox, input)
-      )
-    )
-    .returning();
-  return updated ?? null;
+  return releaseErasureClaim(database, BOT_IDENTITY_PURGE_OPERATION, input);
 }
 
 /**
@@ -606,22 +778,11 @@ export async function releaseBotIdentityLinkPurgeClaim(
 export async function rearmFailedBotIdentityLinkPurges(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'pending',
-      attempts: 0,
-      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
-      claimed_at: null,
-    })
-    .where(
-      and(
-        eq(external_side_effect_outbox.status, 'failed'),
-        eq(external_side_effect_outbox.operation, BOT_IDENTITY_PURGE_OPERATION),
-        sql`${external_side_effect_outbox.last_error} is distinct from 'bot_identity_purge_malformed'`
-      )
-    )
-    .returning();
+  return rearmFailedErasureRows(
+    database,
+    BOT_IDENTITY_PURGE_OPERATION,
+    'bot_identity_purge_malformed'
+  );
 }
 
 // ----- webhook trigger erasure ------------------------------------------------
@@ -634,8 +795,7 @@ const WEBHOOK_TRIGGER_ERASURE_OPERATION = 'purge_webhook_triggers' as const;
  * for the same user.
  */
 export function webhookTriggerErasureOutboxId(userId: string): string {
-  const hash = createHash('sha256').update(`webhook-trigger-erasure:${userId}`).digest('hex');
-  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  return deterministicErasureOutboxId('webhook-trigger-erasure', userId);
 }
 
 /**
@@ -818,43 +978,14 @@ export async function claimDueWebhookTriggerErasures(
   database: SideEffectOutboxDatabase,
   limit: number
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'sending',
-      claimed_at: sql`now()`,
-    })
-    .where(sql`${external_side_effect_outbox.id} IN (
-      SELECT ${external_side_effect_outbox.id}
-      FROM ${external_side_effect_outbox}
-      WHERE ${external_side_effect_outbox.status} = 'pending'
-        AND ${external_side_effect_outbox.operation} = ${WEBHOOK_TRIGGER_ERASURE_OPERATION}
-        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )`)
-    .returning();
+  return claimDueErasureRows(database, WEBHOOK_TRIGGER_ERASURE_OPERATION, limit);
 }
 
 /** Reclaims stale `sending` webhook trigger erasure claims after a crash. */
 export async function reclaimStaleWebhookTriggerErasures(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({ status: 'pending', claimed_at: null })
-    .where(
-      and(
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        staleSendingClaimSql(
-          external_side_effect_outbox.claimed_at,
-          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
-        )
-      )
-    )
-    .returning();
+  return reclaimStaleErasureRows(database, WEBHOOK_TRIGGER_ERASURE_OPERATION);
 }
 
 /** Returns a deadline-stopped webhook erasure claim to `pending` without an attempt. */
@@ -862,43 +993,18 @@ export async function releaseWebhookTriggerErasureClaim(
   database: SideEffectOutboxDatabase,
   input: { id: string; claimedAt: string }
 ): Promise<ExternalSideEffectOutboxRow | null> {
-  const [updated] = await database
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'pending',
-      next_attempt_at: sql`now()`,
-      claimed_at: null,
-    })
-    .where(
-      and(
-        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        outboxClaimFence(external_side_effect_outbox, input)
-      )
-    )
-    .returning();
-  return updated ?? null;
+  return releaseErasureClaim(database, WEBHOOK_TRIGGER_ERASURE_OPERATION, input);
 }
 
 /** Re-arms terminal `failed` webhook trigger erasure rows after a cooldown. */
 export async function rearmFailedWebhookTriggerErasures(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'pending',
-      attempts: 0,
-      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
-      claimed_at: null,
-    })
-    .where(
-      and(
-        eq(external_side_effect_outbox.status, 'failed'),
-        eq(external_side_effect_outbox.operation, WEBHOOK_TRIGGER_ERASURE_OPERATION),
-        sql`${external_side_effect_outbox.last_error} is distinct from 'webhook_trigger_erasure_malformed'`
-      )
-    )
-    .returning();
+  return rearmFailedErasureRows(
+    database,
+    WEBHOOK_TRIGGER_ERASURE_OPERATION,
+    'webhook_trigger_erasure_malformed'
+  );
 }
 
 // ----- kfactory organization erasure -----------------------------------------
@@ -907,10 +1013,7 @@ const KFACTORY_ORGANIZATION_ERASURE_OPERATION = 'purge_kfactory_organization' as
 
 /** Deterministic UUID stored in the unique `invitation_id` column for an organization purge. */
 export function kfactoryOrganizationErasureOutboxId(organizationId: string): string {
-  const hash = createHash('sha256')
-    .update(`kfactory-organization-erasure:${organizationId}`)
-    .digest('hex');
-  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+  return deterministicErasureOutboxId('kfactory-organization-erasure', organizationId);
 }
 
 /** Enqueues durable cleanup for a deleted organization's KFactory workspace. */
@@ -969,75 +1072,28 @@ export async function claimDueKFactoryOrganizationErasures(
   database: SideEffectOutboxDatabase,
   limit: number
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({ status: 'sending', claimed_at: sql`now()` })
-    .where(sql`${external_side_effect_outbox.id} IN (
-      SELECT ${external_side_effect_outbox.id}
-      FROM ${external_side_effect_outbox}
-      WHERE ${external_side_effect_outbox.status} = 'pending'
-        AND ${external_side_effect_outbox.operation} = ${KFACTORY_ORGANIZATION_ERASURE_OPERATION}
-        AND coalesce(${external_side_effect_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${external_side_effect_outbox.created_at} ASC, ${external_side_effect_outbox.id} ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )`)
-    .returning();
+  return claimDueErasureRows(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION, limit);
 }
 
 export async function reclaimStaleKFactoryOrganizationErasures(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({ status: 'pending', claimed_at: null })
-    .where(
-      and(
-        eq(external_side_effect_outbox.status, 'sending'),
-        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
-        staleSendingClaimSql(
-          external_side_effect_outbox.claimed_at,
-          INVITE_EMAIL_OUTBOX_STALE_SENDING_WINDOW_MS
-        )
-      )
-    )
-    .returning();
+  return reclaimStaleErasureRows(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION);
 }
 
 export async function releaseKFactoryOrganizationErasureClaim(
   database: SideEffectOutboxDatabase,
   input: { id: string; claimedAt: string }
 ): Promise<ExternalSideEffectOutboxRow | null> {
-  const [updated] = await database
-    .update(external_side_effect_outbox)
-    .set({ status: 'pending', next_attempt_at: sql`now()`, claimed_at: null })
-    .where(
-      and(
-        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
-        outboxClaimFence(external_side_effect_outbox, input)
-      )
-    )
-    .returning();
-  return updated ?? null;
+  return releaseErasureClaim(database, KFACTORY_ORGANIZATION_ERASURE_OPERATION, input);
 }
 
 export async function rearmFailedKFactoryOrganizationErasures(
   database: SideEffectOutboxDatabase
 ): Promise<ExternalSideEffectOutboxRow[]> {
-  return database
-    .update(external_side_effect_outbox)
-    .set({
-      status: 'pending',
-      attempts: 0,
-      next_attempt_at: sql`now() + (${INVITE_EMAIL_OUTBOX_MAX_RETRY_BACKOFF_MS} * interval '1 millisecond')`,
-      claimed_at: null,
-    })
-    .where(
-      and(
-        eq(external_side_effect_outbox.status, 'failed'),
-        eq(external_side_effect_outbox.operation, KFACTORY_ORGANIZATION_ERASURE_OPERATION),
-        sql`${external_side_effect_outbox.last_error} is distinct from 'kfactory_organization_erasure_malformed'`
-      )
-    )
-    .returning();
+  return rearmFailedErasureRows(
+    database,
+    KFACTORY_ORGANIZATION_ERASURE_OPERATION,
+    'kfactory_organization_erasure_malformed'
+  );
 }

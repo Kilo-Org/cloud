@@ -123,10 +123,16 @@ function safeClose(ws: WebSocket, code: number, reason: string): void {
  * Only checks auth secrets -- AI provider keys are not required at the worker
  * level since users can bring their own keys (BYOK) via encrypted secrets.
  */
-function validateRequiredEnv(env: KiloClawEnv): string[] {
+function validateRequiredEnv(env: KiloClawEnv, platform: boolean): string[] {
   const missing: string[] = [];
-  if (!env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
+  if (platform && !env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
+  if (env.STS) {
+    if (!env.STS_BROKER_CALLER_HMAC_KEY) missing.push('STS_BROKER_CALLER_HMAC_KEY');
+  } else if (!env.NEXTAUTH_SECRET) {
+    missing.push('NEXTAUTH_SECRET');
+  }
   if (!env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
+  if (platform) return missing;
   // Per-instance virtual-hosting config. Canonical values live in
   // wrangler.jsonc `vars`; when unset (e.g. a misconfigured preview),
   // reject requests rather than silently fall back to prod defaults.
@@ -325,25 +331,15 @@ function isPlatformRoute(c: Context<AppEnv>): boolean {
 
 /** Reject early if required secrets are missing. */
 async function requireEnvVars(c: Context<AppEnv>, next: Next) {
-  // Platform routes need infra bindings but not AI provider keys
-  if (isPlatformRoute(c)) {
-    const missing: string[] = [];
-    if (!c.env.HYPERDRIVE?.connectionString) missing.push('HYPERDRIVE');
-    if (!c.env.NEXTAUTH_SECRET) missing.push('NEXTAUTH_SECRET');
-    if (!c.env.GATEWAY_TOKEN_SECRET) missing.push('GATEWAY_TOKEN_SECRET');
-    if (missing.length > 0) {
-      console.error('[CONFIG] Platform route missing bindings:', missing.join(', '));
-      return c.json(
-        { error: 'Configuration error' },
-        { status: 503, headers: { 'Retry-After': '5' } }
-      );
-    }
-    return next();
-  }
-
-  const missingVars = validateRequiredEnv(c.env);
+  const platform = isPlatformRoute(c);
+  const missingVars = validateRequiredEnv(c.env, platform);
   if (missingVars.length > 0) {
-    console.error('[CONFIG] Missing required environment variables:', missingVars.join(', '));
+    console.error(
+      platform
+        ? '[CONFIG] Platform route missing bindings:'
+        : '[CONFIG] Missing required environment variables:',
+      missingVars.join(', ')
+    );
     return c.json(
       { error: 'Configuration error' },
       { status: 503, headers: { 'Retry-After': '5' } }

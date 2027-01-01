@@ -7,7 +7,9 @@ import {
   StrictActorSchema,
 } from '@kilocode/sts-contracts';
 import {
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  KILO_GATEWAY_AUDIENCE,
   SECRET_CRUD_APPROVAL_ACTIONS,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   STS_SECRET_CRUD,
@@ -118,7 +120,7 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
   return (
     claims.dlg === undefined ||
     (claims.act?.sub === 'cloud-agent-next' &&
-      claims.aud === 'kilo-gateway' &&
+      claims.aud === KILO_GATEWAY_AUDIENCE &&
       claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
       claims.req === undefined &&
       claims.workflow_root === undefined)
@@ -165,9 +167,9 @@ const UtsAccessTokenClaimShape = {
   scope: UtsScopeSchema,
   org: z.uuid().optional(),
   /**
-   * The WorkOS organization an SSO sign-in proved, when UTS emits it (its
-   * `UTS_EMIT_SSO_ORG_CLAIM` switch). A verifier passes it to the interactive-organization
-   * admission checks, which match it against the credential's `org` authority.
+   * The WorkOS organization an SSO sign-in proved. A verifier passes it to the
+   * interactive-organization admission checks, which match it against the credential's `org`
+   * authority.
    */
   sso_org: z.string().min(1).max(255).optional(),
   act: StrictActorSchema.optional(),
@@ -254,7 +256,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
         (claims.workflow_root !== undefined &&
           claims.workflow_source !== claims.workflow_root &&
           claims.workflow_source !== claims.sid &&
-          claims.aud === 'kilo-gateway' &&
+          claims.aud === KILO_GATEWAY_AUDIENCE &&
           claims.scope === KILO_GATEWAY_INFERENCE_SCOPE &&
           claims.act?.sub === 'cloud-agent-next' &&
           claims.req === 'cloud-agent-next'),
@@ -281,7 +283,7 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
         return binding !== undefined && binding.action === 'revoke_kid';
       }
       if (claims.scope === INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE) {
-        return binding === undefined || binding.action === 'read_proxy_mint';
+        return binding === undefined || binding.action === INTERNAL_READ_PROXY_MINT_ACTION;
       }
       return binding === undefined;
     }, 'a decision binding belongs exactly to its own decision scope')

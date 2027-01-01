@@ -1,5 +1,9 @@
 import { z } from 'zod';
 
+import {
+  SYSTEM_SEARCH_TIMEOUT_ERROR_CODE,
+  SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE,
+} from '../../modules/kilo-system-search/src/system-search-contract';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /**
@@ -8,19 +12,17 @@ import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-
  * The index is unreachable for a while, mostly while the app is in the
  * background, so the call fails without any app defect.
  */
-const SYSTEM_SEARCH_TIMEOUT_CODE = 'ERR_SYSTEM_SEARCH_TIMEOUT';
-
-const SystemSearchTimeoutSchema = z.looseObject({ code: z.literal(SYSTEM_SEARCH_TIMEOUT_CODE) });
+const SystemSearchTimeoutSchema = z.looseObject({
+  code: z.literal(SYSTEM_SEARCH_TIMEOUT_ERROR_CODE),
+});
 
 /**
  * The code the Android module rejects a consumed tap with when it could not
  * read the index to resolve the picked identifier. The tap is still in the
  * module's slot, so the same consume is what retries it.
  */
-const SYSTEM_SEARCH_UNRESOLVED_CODE = 'ERR_SYSTEM_SEARCH_UNRESOLVED';
-
 const SystemSearchUnresolvedSchema = z.looseObject({
-  code: z.literal(SYSTEM_SEARCH_UNRESOLVED_CODE),
+  code: z.literal(SYSTEM_SEARCH_UNRESOLVED_ERROR_CODE),
 });
 
 /**

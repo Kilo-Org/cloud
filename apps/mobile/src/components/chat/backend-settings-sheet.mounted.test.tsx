@@ -3,6 +3,7 @@ import { createElement, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BackendSettingsControl } from '@/components/chat/backend-settings-sheet';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { act, TestRenderer } from '@/test/renderer';
 
 /**
@@ -53,25 +54,53 @@ vi.mock('@/lib/chat/backend-store', () => ({
   useChatBackends: () => [],
 }));
 vi.mock('./backend-form', () => ({ BackendForm: 'BackendForm' }));
-vi.mock('./backend-provider-choices', () => ({
-  BackendProviderChoice: 'BackendProviderChoice',
-  CloudProviderChoice: 'CloudProviderChoice',
-}));
+const cloudChoiceRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./backend-provider-choices', async () => {
+  const { createElement: createMockElement } = await import('react');
+  function BackendProviderChoice(props: Record<string, unknown>) {
+    return createMockElement('BackendProviderChoice', props);
+  }
+  function CloudProviderChoice(props: Record<string, unknown>) {
+    cloudChoiceRenders.count += 1;
+    return createMockElement('CloudProviderChoice', props);
+  }
+  return { BackendProviderChoice, CloudProviderChoice };
+});
 vi.mock('./local-model-section', () => ({ LocalModelSection: 'LocalModelSection' }));
 vi.mock('./gguf-model-section', () => ({ GgufModelSection: 'GgufModelSection' }));
 
 type SheetProps = { visible: boolean; onClose: () => void; onDismiss: () => void };
 
+type Selection = {
+  selectedModel?: string;
+  onSelectModel?: (modelId: string) => void;
+};
+
+type CloudChoiceProps = {
+  selectedModel?: string;
+  onSelectModel?: (modelId: string) => void;
+};
+
 let renderer: TestRenderer.ReactTestRenderer | undefined = undefined;
 
-function mount() {
+function mount(selection: Selection = {}) {
   act(() => {
-    renderer = TestRenderer.create(createElement(BackendSettingsControl));
+    renderer = TestRenderer.create(createElement(BackendSettingsControl, selection));
   });
   if (!renderer) {
     throw new Error('Missing renderer');
   }
   return renderer;
+}
+
+function update(tree: TestRenderer.ReactTestRenderer, selection: Selection) {
+  act(() => {
+    tree.update(createElement(BackendSettingsControl, selection));
+  });
+}
+
+function cloudChoice(tree: TestRenderer.ReactTestRenderer): CloudChoiceProps {
+  return tree.root.find(node => (node.type as string) === 'CloudProviderChoice').props;
 }
 
 function sheetProps(tree: TestRenderer.ReactTestRenderer): SheetProps[] {
@@ -96,11 +125,84 @@ function call(handler: (() => void) | undefined) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   router.push.mockReset();
+  cloudChoiceRenders.count = 0;
 });
 afterEach(() => {
   act(() => renderer?.unmount());
   renderer = undefined;
   vi.unstubAllGlobals();
+});
+
+describe('BackendSettingsControl render boundary', () => {
+  it('does not re-render the provider list when its selection props are unchanged', () => {
+    const onSelectModel = vi.fn<(modelId: string) => void>();
+    const tree = mount({ selectedModel: 'm1', onSelectModel });
+    press(tree, 'Pressable', 'onPress');
+    const afterOpen = cloudChoiceRenders.count;
+
+    update(tree, { selectedModel: 'm1', onSelectModel });
+
+    expect(cloudChoiceRenders.count).toBe(afterOpen);
+    expect(cloudChoice(tree).selectedModel).toBe('m1');
+  });
+
+  it('re-renders the provider list when the selection or callback changes', () => {
+    const onSelectModel = vi.fn<(modelId: string) => void>();
+    const tree = mount({ selectedModel: 'm1', onSelectModel });
+    press(tree, 'Pressable', 'onPress');
+    const afterOpen = cloudChoiceRenders.count;
+
+    update(tree, { selectedModel: 'm2', onSelectModel });
+
+    expect(cloudChoiceRenders.count).toBeGreaterThan(afterOpen);
+    expect(cloudChoice(tree).selectedModel).toBe('m2');
+
+    const afterModel = cloudChoiceRenders.count;
+    const previousPick = cloudChoice(tree).onSelectModel;
+    const nextSelect = vi.fn<(modelId: string) => void>();
+    update(tree, { selectedModel: 'm2', onSelectModel: nextSelect });
+
+    expect(cloudChoiceRenders.count).toBeGreaterThan(afterModel);
+    expect(cloudChoice(tree).onSelectModel).not.toBe(previousPick);
+  });
+
+  it('closes the sheet before applying a provider selection and stays mounted until dismissal', () => {
+    const onSelectModel = vi.fn<(modelId: string) => void>();
+    const tree = mount({ selectedModel: 'm1', onSelectModel });
+    press(tree, 'Pressable', 'onPress');
+    const pick = cloudChoice(tree).onSelectModel;
+    if (pick === undefined) {
+      throw new TypeError('CloudProviderChoice has no selection handler');
+    }
+
+    act(() => {
+      pick('m2');
+    });
+
+    expect(onSelectModel).toHaveBeenCalledExactlyOnceWith('m2');
+    expect(sheetProps(tree).map(props => props.visible)).toEqual([false]);
+    expect(tree.root.findAll(node => (node.type as string) === 'GgufModelSection')).toHaveLength(1);
+    call(sheetProps(tree)[0]?.onDismiss);
+    expect(sheetProps(tree)).toHaveLength(0);
+  });
+
+  it('drops a provider selection made after the auth epoch changed', () => {
+    const onSelectModel = vi.fn<(modelId: string) => void>();
+    const tree = mount({ selectedModel: 'm1', onSelectModel });
+    press(tree, 'Pressable', 'onPress');
+    const pick = cloudChoice(tree).onSelectModel;
+    if (pick === undefined) {
+      throw new TypeError('CloudProviderChoice has no selection handler');
+    }
+
+    bumpAuthEpoch();
+    act(() => {
+      pick('m2');
+    });
+
+    expect(onSelectModel).not.toHaveBeenCalled();
+    expect(sheetProps(tree).map(props => props.visible)).toEqual([true]);
+  });
 });
 
 describe('BackendSettingsControl browse models', () => {

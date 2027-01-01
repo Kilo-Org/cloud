@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AuditEvent } from './audit';
 import { OCSF_API_ACTIVITY, OCSF_CLASS } from './audit';
 import {
+  INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPES,
   INTERNAL_READ_PROXY_AUDIT_EVENT_TYPE_PREFIX,
   INTERNAL_READ_PROXY_AUDIT_SOURCE_PREFIX,
@@ -11,11 +12,13 @@ import {
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   INTERNAL_READ_PROXY_QUERY_AUDIT_SHARD_COUNT,
   INTERNAL_READ_PROXY_QUERY_AUDIT_SHARDS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES,
+  InternalReadProxyAuditErrorCodeSchema,
   InternalReadProxyDbQueryRequestSchema,
   InternalReadProxyDbQueryResultSchema,
   InternalReadProxyMintBindingTargetSchema,
@@ -31,13 +34,21 @@ import {
   isValidInternalReadProxyStreamRest,
   serviceResultHttpStatus,
 } from './internal-read-proxy';
+import { INTERNAL_READ_PROXY_MINT_ACTION as SERVICE_NAME_MINT_ACTION } from './service-names';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
   MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET,
+  containsForbiddenSecretValue,
   internalReadProxyR2GrantSpecsJsonBytes,
 } from './internal-read-proxy-r2-buckets';
+import {
+  INTERNAL_READ_PROXY_JWT_PREFIX,
+  INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE,
+  INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS,
+  INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE,
+} from './internal-read-proxy-secret-patterns';
 
 function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
   return {
@@ -87,6 +98,72 @@ const AXIOM_REQUEST_ATTRS = {
 };
 
 describe('internal-read-proxy contracts', () => {
+  it('derives provider key and URL patterns from the shared credential sources', () => {
+    const jwtPrefix = ['ey', 'J'].join('');
+    expect(INTERNAL_READ_PROXY_JWT_PREFIX).toBe(jwtPrefix);
+    expect(INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE).toBe(
+      ['postgres', '(?:ql)?:', '\\/', '\\/'].join('')
+    );
+    expect(INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE).toBe(
+      ['https?:\\/\\/[0-9a-f]+', '@[^/\\s]+\\/\\d+'].join('')
+    );
+    expect(INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS).toEqual({
+      openai: {
+        prefix: ['sk', '-'].join(''),
+        source: ['sk', '-[A-Za-z0-9_-]{16,}'].join(''),
+      },
+      githubClassic: {
+        prefix: ['ghp', '_'].join(''),
+        source: ['ghp', '_[A-Za-z0-9]{20,}'].join(''),
+      },
+      githubFineGrained: {
+        prefix: ['github', '_pat_'].join(''),
+        source: ['github', '_pat_[A-Za-z0-9_]{20,}'].join(''),
+      },
+    });
+    for (const { prefix, source } of Object.values(INTERNAL_READ_PROXY_PROVIDER_KEY_PATTERNS)) {
+      expect(source.startsWith(prefix)).toBe(true);
+    }
+    expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.source).toBe(
+      [
+        INTERNAL_READ_PROXY_TOKEN_PREFIX,
+        ['kilo', '_pat_'].join(''),
+        ['kilo', '_bot_'].join(''),
+        INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES.join('|'),
+        INTERNAL_READ_PROXY_POSTGRES_URL_PREFIX_SOURCE,
+        INTERNAL_READ_PROXY_SENTRY_DSN_PATTERN_SOURCE,
+      ].join('|')
+    );
+    expect(INTERNAL_READ_PROXY_CREDENTIAL_PREFIX_PATTERN.flags).toBe('i');
+  });
+
+  it('preserves exact-value credential lookbehinds and JWT segment floors', () => {
+    const jwtPrefix = ['ey', 'J'].join('');
+    const jwt = (headerLength: number, payloadLength: number, lead = ''): string =>
+      `${lead}${jwtPrefix}${'a'.repeat(headerLength)}.${'b'.repeat(payloadLength)}.`;
+    for (const allowed of [
+      ['task', '-0123456789abcdef'].join(''),
+      ['ask', '-0123456789abcdef'].join(''),
+      ['x', 'ghp', '_', 'a'.repeat(20)].join(''),
+      ['x', 'github', '_pat_', 'a'.repeat(20)].join(''),
+      'surveyj.users.id',
+      jwt(4, 4, 'a'),
+      jwt(3, 4),
+      jwt(4, 3),
+    ]) {
+      expect(containsForbiddenSecretValue(allowed)).toBe(false);
+    }
+    for (const forbidden of [
+      ['1', 'sk', '-', 'a'.repeat(16)].join(''),
+      ['ghp', '_', 'a'.repeat(20)].join(''),
+      ['github', '_pat_', 'a'.repeat(20)].join(''),
+      jwt(4, 4, '_'),
+      jwt(4, 4),
+    ]) {
+      expect(containsForbiddenSecretValue(forbidden)).toBe(true);
+    }
+  });
+
   it('derives credential-prefix guards from the shared prefix list', () => {
     expect(INTERNAL_READ_PROXY_TOKEN_PREFIX).toBe('kilo_irp_');
     expect(INTERNAL_READ_PROXY_UPSTREAM_CREDENTIAL_PREFIXES).toEqual([
@@ -686,6 +763,75 @@ describe('internal-read-proxy contracts', () => {
     expect(isInternalReadProxyAuditEvent(sampleEvent())).toBe(true);
   });
 
+  it('accepts bounded errorCode on query.failed events and rejects unbounded or secret values', () => {
+    const dbFailed = (errorCode?: string): AuditEvent['data']['attributes'] => {
+      const attrs: AuditEvent['data']['attributes'] = {
+        service: 'db',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        operation: 'query',
+        sqlSha256: 'a'.repeat(64),
+        sqlLength: 8,
+        sqlPreview: 'SELECT 1',
+        resultStatus: 'query_error',
+        bytesOut: 42,
+      };
+      if (errorCode !== undefined) attrs.errorCode = errorCode;
+      return attrs;
+    };
+    const upstreamFailed = (errorCode?: string): AuditEvent['data']['attributes'] => {
+      const attrs: AuditEvent['data']['attributes'] = {
+        ...AXIOM_REQUEST_ATTRS,
+        resultStatus: 'query_error',
+        bytesOut: 24,
+      };
+      if (errorCode !== undefined) attrs.errorCode = errorCode;
+      return attrs;
+    };
+
+    expect(INTERNAL_READ_PROXY_AUDIT_ERROR_CODE_PATTERN.test('57014')).toBe(true);
+    expect(InternalReadProxyAuditErrorCodeSchema.safeParse('ROW_TOO_LARGE').success).toBe(true);
+    for (const errorCode of ['57014', '55P03', 'ROW_TOO_LARGE', 'DB_UNAVAILABLE', 'TypeError']) {
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', dbFailed(errorCode))
+        )
+      ).toBe(true);
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', upstreamFailed(errorCode))
+        )
+      ).toBe(true);
+    }
+    // Absence stays valid for rolling compatibility with queued events.
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.failed', dbFailed())
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.failed', upstreamFailed())
+      )
+    ).toBe(true);
+    for (const invalid of [
+      'bad-code',
+      'free text error',
+      'A'.repeat(65),
+      ['phx_', 'A'.repeat(20)].join(''),
+    ]) {
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', dbFailed(invalid))
+        )
+      ).toBe(false);
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.failed', upstreamFailed(invalid))
+        )
+      ).toBe(false);
+    }
+  });
+
   it('rejects an operation that belongs to another service', () => {
     expect(
       isInternalReadProxyAuditEvent(
@@ -1045,5 +1191,23 @@ describe('internal-read-proxy contracts', () => {
     expect(singleBucket).not.toBe(r2BucketsA);
     expect(singleBucket).not.toBe(wholeBucketGrant);
     expect(r2GrantsA).not.toBe(widerPrefixGrant);
+  });
+
+  it('shares the read_proxy_mint decision action contract across entrypoints and schemas', () => {
+    expect(INTERNAL_READ_PROXY_MINT_ACTION).toBe('read_proxy_mint');
+    expect(INTERNAL_READ_PROXY_MINT_ACTION).toBe(SERVICE_NAME_MINT_ACTION);
+    const binding = {
+      action: INTERNAL_READ_PROXY_MINT_ACTION,
+      service: 'db',
+      ttl_days: 7,
+      params_hash: 'a'.repeat(64),
+    };
+    expect(InternalReadProxyMintDecisionBindingSchema.safeParse(binding).success).toBe(true);
+    expect(
+      InternalReadProxyMintDecisionBindingSchema.safeParse({
+        ...binding,
+        action: 'read_proxy_mint_mismatch',
+      }).success
+    ).toBe(false);
   });
 });

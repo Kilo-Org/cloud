@@ -185,7 +185,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(policyIndex.get('production', 'ci-deploy-cloud-runtime')?.dynamic[0]).toMatchObject({
       maxActive: 1,
       maxPerHour: 30,
-      ttlSeconds: 3600,
+      ttlSeconds: 2700,
     });
   });
 
@@ -890,6 +890,22 @@ dynamic:
     }
   );
 
+  it('caps the account-scoped runtime deploy token TTL to the publish job timeout', () => {
+    const policy = policyIndex.get('production', 'ci-deploy-cloud-runtime');
+    if (policy?.dynamic[0]?.grant !== 'cloudflare-deploy') {
+      throw new Error('missing ci-deploy-cloud-runtime deploy policy');
+    }
+    const grant = policy.dynamic[0];
+    expect(grant.ttlSeconds).toBe(2700);
+    expect(policyFileProblems(policy)).toEqual([]);
+    for (const ttlSeconds of [2701, 3600]) {
+      const raised = { ...policy, dynamic: [{ ...grant, ttlSeconds }] };
+      expect(policyFileProblems(raised).join('\n')).toContain(
+        'ci-deploy-cloud-runtime ttlSeconds is above 2700'
+      );
+    }
+  });
+
   it.each([
     '',
     ' ',
@@ -963,7 +979,7 @@ dynamic:
 });
 
 describe('Bouncer deployment policy', () => {
-  it('serves the shared alert webhook but never a shared Bouncer deploy query token', () => {
+  it('serves the shared alert webhook and Bouncer deploy query token', () => {
     const policy = policyIndex.get('production', 'ci-deploy-bouncer');
     if (!policy) throw new Error('missing Bouncer deploy policy');
     const token = 'BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN';
@@ -971,7 +987,7 @@ describe('Bouncer deployment policy', () => {
     const path = bundleFolder(policy).path;
     expect(path).toBe('/ci/ci-deploy-bouncer');
     expect(policy.secrets).toEqual([webhook, token]);
-    expect(policyFileProblems({ ...policy, localOnlySecrets: [] }).join('\n')).toContain(
+    expect(policyFileProblems({ ...policy, localOnlySecrets: [token] }).join('\n')).toContain(
       'Workers Routes Write requires zone patterns'
     );
     const entry = (path: string, name: string) => ({
@@ -990,7 +1006,10 @@ describe('Bouncer deployment policy', () => {
         policy.aliases,
         policy.localOnlySecrets
       );
-    expect(resolve([]).missing).toEqual([token]);
+    expect(resolve([]).secrets).toMatchObject({
+      [token]: { source: 'shared', value: `/shared:${token}` },
+      [webhook]: { source: 'shared', value: `/shared:${webhook}` },
+    });
     expect(resolve([entry(path, token)]).secrets).toMatchObject({
       [token]: { source: 'own', value: `${path}:${token}` },
       [webhook]: { source: 'shared', value: `/shared:${webhook}` },
@@ -1013,7 +1032,9 @@ describe('Bouncer deployment policy', () => {
     expect(policyIndex.get('development', PLAN)).toBeNull();
     expect(bundleFolder(policy).path).toBe('/ci/ci-deploy-bouncer-plan');
     expect(policy.secrets).toEqual(['BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN']);
-    expect(policy.localOnlySecrets).toEqual(policy.secrets);
+    expect(
+      policyFileProblems({ ...policy, localOnlySecrets: policy.secrets }).join('\n')
+    ).toContain('read-only Bouncer plan');
     expect(policy.scopes).toEqual([]);
     expect(policy.dynamic).toHaveLength(1);
     expect(grant.permissionSet).toBe('bouncer-deploy-plan');
@@ -1077,6 +1098,13 @@ describe('Bouncer deployment policy', () => {
       expect(() => load({ scriptTags: { ...grant.scriptTags, bouncer: '0'.repeat(32) } })).toThrow(
         /must read ci-deploy-bouncer/
       );
+      expect(() => load({ scriptTags: { ...grant.scriptTags, extra: 'a'.repeat(32) } })).toThrow(
+        /read-only Bouncer plan/
+      );
+      const missing = Object.fromEntries(
+        Object.entries(grant.scriptTags).filter(([script]) => script !== 'bouncer')
+      );
+      expect(() => load({ scriptTags: missing })).toThrow(/read-only Bouncer plan/);
       for (const raised of [{ ttlSeconds: 900 }, { maxActive: 2 }, { maxPerHour: 13 }]) {
         expect(() => load(raised)).toThrow(/read-only Bouncer plan/);
       }
@@ -1086,6 +1114,20 @@ describe('Bouncer deployment policy', () => {
       expect(() =>
         load({ permissionGroups: [...grant.permissionGroups, 'workersScriptsWrite'] })
       ).toThrow(/read-only Bouncer plan/);
+      const ownerExtra = {
+        ...owner,
+        dynamic: owner.dynamic.map((entry, index) => {
+          if (index !== 0 || entry.grant !== 'cloudflare-deploy') return entry;
+          return {
+            ...entry,
+            intendedScripts: [...entry.intendedScripts, 'extra'],
+            scriptTags: { ...entry.scriptTags, extra: 'a'.repeat(32) },
+          };
+        }),
+      };
+      expect(() =>
+        loadPolicyDocuments({ 'ci-deploy-bouncer.yaml': ownerExtra, [file]: plan }, { lazy })
+      ).toThrow(/must read ci-deploy-bouncer's extra tag/);
     }
   );
 

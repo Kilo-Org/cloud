@@ -31,17 +31,19 @@ import {
 } from './paid-case-store';
 import {
   LANE_CANCELLED_CASE_COUNTS_SQL,
+  LIST_PENDING_OUTPUT_RECOVERIES_SQL,
   countCurrentProfilesByStatus,
   countRequeueableCurrentProfiles,
   exactPairKey,
   getClassifierWinner,
   getConfigRows,
+  getRoutingCaseResultsForEntries,
   getLatestRoutingTable,
   getLatestRoutingTablePublication,
   getLatestSummariesByModel,
   laneCancelledCaseCounts,
   listPaidRequestedPairs,
-  listPausedBenchmarksForRouters,
+  listLatestBenchmarkSummariesForRouters,
   listPendingCurrentProfiles,
   listRuns,
   markProfilesFailedForEntries,
@@ -78,7 +80,11 @@ import {
   listPaidBenchmarkAdminRequests,
   readPaidBenchmarkAdminProgress,
 } from './paid-benchmark-admin';
-import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
+import {
+  readPairsPendingOutputs,
+  readPairsStoredDraws,
+  type PaidBenchmarkPlan,
+} from './paid-benchmark-plan';
 import { checkPaidCaseAdmission } from './cli-runner';
 
 const AT = '2026-12-01T00:00:00.000Z';
@@ -1402,6 +1408,95 @@ describe('D1 overload surfacing', () => {
     } finally {
       error.mockRestore();
       warn.mockRestore();
+    }
+  });
+
+  it('emits one structured event for a generic 500 with the registered route', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await errorApp('/admin/runs/:runId/cancel', new TypeError('boom')).request(
+        '/admin/runs/org_sensitive_owner_98765/cancel'
+      );
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Internal server error' });
+
+      expect(error).toHaveBeenCalledOnce();
+      const event = JSON.parse(String(error.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_unhandled_error',
+        route: '/admin/runs/:runId/cancel',
+        status_code: 500,
+        error_class: 'TypeError',
+        error_code: null,
+        error: 'boom',
+      });
+      expect(JSON.stringify(event)).not.toContain('org_sensitive_owner_98765');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('classifies a D1 driver fault and keeps the query and bound values redacted', async () => {
+    class DrizzleQueryError extends Error {}
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fault = new DrizzleQueryError(
+        'Failed query: select * from benchmark_runs where owner_id = ?\nparams: org_sensitive_owner_98765',
+        { cause: new Error('D1_ERROR: no such column: owner_id') }
+      );
+      const response = await errorApp('/admin/config', fault).request('/admin/config');
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: 'Internal server error' });
+
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('"event":"benchmark_d1_error"'));
+      expect(error).toHaveBeenCalledOnce();
+      const event = JSON.parse(String(error.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_unhandled_error',
+        route: '/admin/config',
+        status_code: 500,
+        error_class: 'DrizzleQueryError',
+        error_code: 'D1_ERROR',
+        error: 'Database query failed (D1_ERROR)',
+      });
+      expect(event.stack).toBeUndefined();
+      const output = JSON.stringify(event);
+      expect(output).not.toContain('org_sensitive_owner_98765');
+      expect(output).not.toContain('benchmark_runs');
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('bounds custom error classes and ignores custom error codes', async () => {
+    class UpstreamProviderError extends Error {
+      code = 'CUSTOM_SQLITE_CODE';
+    }
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const response = await errorApp(
+        '/admin/config',
+        new UpstreamProviderError('provider rejected request')
+      ).request('/admin/config');
+      expect(response.status).toBe(500);
+
+      expect(error).toHaveBeenCalledOnce();
+      const event = JSON.parse(String(error.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(event).toMatchObject({
+        event: 'benchmark_unhandled_error',
+        route: '/admin/config',
+        status_code: 500,
+        error_class: 'UnknownError',
+        error_code: null,
+        error: 'provider rejected request',
+      });
+      const output = JSON.stringify(event);
+      expect(output).not.toContain('UpstreamProviderError');
+      expect(output).not.toContain('CUSTOM_SQLITE_CODE');
+    } finally {
+      error.mockRestore();
     }
   });
 });
@@ -2828,13 +2923,17 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     insertRequestCase('paused-b', { model: 'vendor/beta', caseId: 'case-b', status: 'paused' });
 
     const captured: string[] = [];
-    const paused = await listPausedBenchmarksForRouters(capturingD1(captured), {
+    const summaries = await listLatestBenchmarkSummariesForRouters(capturingD1(captured), {
       ownerType: 'user',
       ownerId: 'user-1',
       routerIds: ['router-a', 'router-b'],
     });
-    expect(paused.get('router-a')).toBeUndefined();
-    expect(paused.get('router-b')).toEqual({ reason: null, pausedModels: ['vendor/beta'] });
+    expect(summaries.paused.get('router-a')).toBeUndefined();
+    expect(summaries.paused.get('router-b')).toEqual({
+      reason: null,
+      pausedModels: ['vendor/beta'],
+    });
+    expect(summaries.active.size).toBe(0);
 
     const latestSql = captured.find(statement =>
       statement.includes('FROM json_each(?) AS requested')
@@ -2852,5 +2951,74 @@ describe('D1 query-path indexes and pushed-down latest summaries', () => {
     const casesDetail = plan(casesSql as string);
     expect(casesDetail).toContain('IX_paid_benchmark_request_cases_status');
     expect(casesDetail).not.toMatch(/\bSCAN (?:rc|paid_benchmark_request_cases)\b/);
+  });
+});
+
+describe('D1 overload pending and evidence query plans', () => {
+  it('sweeps pending recovery through the decider router/engine index and pending primary key', () => {
+    const detail = plan(LIST_PENDING_OUTPUT_RECOVERIES_SQL);
+    expect(detail).toMatch(
+      /SEARCH run USING COVERING INDEX IX_benchmark_runs_decider_router_engine \(router=\? AND engine_identity=\?\)/
+    );
+    expect(detail).toMatch(
+      /SEARCH p USING (?:COVERING )?INDEX sqlite_autoindex_pending_decider_outputs_1 \(run_id=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:benchmark_runs|run|pending_decider_outputs|p)\b/);
+  });
+
+  it('seeks batched stored draws and pending outputs by run then slot primary key', async () => {
+    const input = {
+      router: 'efficient' as const,
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      pairs: [{ model: 'vendor/alpha', variant: null }],
+      minimumRevisions: {},
+    };
+
+    const drawCaptured: string[] = [];
+    await readPairsStoredDraws(capturingD1(drawCaptured), input);
+    const drawSql = drawCaptured.find(statement => statement.includes('case_results AS source'));
+    expect(drawSql).toBeDefined();
+    const drawDetail = plan(drawSql as string);
+    expect(drawDetail).toMatch(
+      /SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)/
+    );
+    expect(drawDetail).toMatch(
+      /SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_case_results_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(drawDetail).not.toMatch(/\bSCAN (?:benchmark_runs|run|case_results|source)\b/);
+    expect(drawDetail).not.toContain('IX_case_results_slot');
+
+    const pendingCaptured: string[] = [];
+    await readPairsPendingOutputs(capturingD1(pendingCaptured), input);
+    const pendingSql = pendingCaptured.find(statement =>
+      statement.includes('pending_decider_outputs AS source')
+    );
+    expect(pendingSql).toBeDefined();
+    const pendingDetail = plan(pendingSql as string);
+    expect(pendingDetail).toMatch(
+      /SEARCH run USING (?:COVERING )?INDEX IX_benchmark_runs_decider_settled_engine_started \(router=\? AND engine_identity=\?\)/
+    );
+    expect(pendingDetail).toMatch(
+      /SEARCH source USING (?:COVERING )?INDEX sqlite_autoindex_pending_decider_outputs_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(pendingDetail).not.toMatch(
+      /\bSCAN (?:benchmark_runs|run|pending_decider_outputs|source)\b/
+    );
+    expect(pendingDetail).not.toContain('IX_pending_decider_outputs_slot');
+  });
+
+  it('seeks offline routing case results by the five-column primary-key prefix', async () => {
+    const captured: string[] = [];
+    await getRoutingCaseResultsForEntries(capturingD1(captured), [
+      { entry: { model: 'vendor/alpha', variant: null }, runId: 'run-a' },
+    ]);
+    const sql = captured.find(statement => statement.includes('FROM json_each(?) AS requested'));
+    expect(sql).toBeDefined();
+    const detail = plan(sql as string);
+    expect(detail).toMatch(
+      /SEARCH cr USING INDEX sqlite_autoindex_case_results_1 \(run_id=\? AND model=\? AND variant=\?\)/
+    );
+    expect(detail).not.toMatch(/\bSCAN (?:case_results|cr)\b/);
   });
 });

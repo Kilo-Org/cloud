@@ -50,7 +50,15 @@ jest.mock('@/components/ui/card.client', () => ({
   CardLinkFooter: ({ children }: { children?: React.ReactNode }) =>
     createElement('div', null, children),
 }));
-jest.mock('@/components/LoadingCard', () => ({ LoadingCard: () => null }));
+jest.mock('@/components/LoadingCard', () => ({
+  LoadingCard: ({ title, description }: { title: string; description?: string }) =>
+    createElement(
+      'div',
+      { 'data-testid': 'loading-card', 'data-title': title },
+      createElement('h3', null, title),
+      description ? createElement('p', null, description) : null
+    ),
+}));
 jest.mock('@/components/ErrorCard', () => ({ ErrorCard: () => null }));
 jest.mock('@/components/models/CondensedProviderAndModelsList', () => ({
   CondensedProviderAndModelsList: () => null,
@@ -503,6 +511,25 @@ describe('OrganizationProvidersAndModelsConfigurationCard error recovery', () =>
       expect(container.textContent).toContain('1 provider and');
       expect(container.textContent).toContain('2 models');
       expect(container.textContent).not.toContain('Could not load available models');
+    });
+  });
+
+  test('renders the Providers and models heading while loading', async () => {
+    mockSummaryState.isLoading = true;
+    mockSummaryState.isError = false;
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(
+          createElement(OrganizationProvidersAndModelsConfigurationCard, {
+            organizationId: '00000000-0000-4000-8000-000000000001',
+            readonly: false,
+          })
+        );
+      });
+      const loadingCard = container.querySelector('[data-testid="loading-card"]');
+      expect(loadingCard?.getAttribute('data-title')).toBe('Providers and models');
+      expect(container.textContent).toContain('Providers and models');
+      expect(container.textContent).toContain('Loading providers and models...');
     });
   });
 });

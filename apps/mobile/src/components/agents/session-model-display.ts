@@ -1,7 +1,20 @@
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
+import {
+  findMatchingModelOption,
+  KILO_PROVIDER_ID,
+  resolveModelOptionIdentity,
+} from '@/lib/model-id';
 
-/** The provider id Kilo's own gateway catalog rows are matched and named by. */
-const KILO_PROVIDER_ID = 'kilo';
+/**
+ * Name a resolved model from an already-matched catalog option, falling back
+ * to the raw model ID with trailing date suffixes stripped.
+ */
+export function modelDisplayNameFromMatch(
+  modelID: string,
+  match: SessionModelOption | undefined
+): string {
+  return match ? match.name : stripDateSuffix(modelID);
+}
 
 /**
  * Resolve the display name and provider of a reported (providerID, modelID)
@@ -12,11 +25,11 @@ const KILO_PROVIDER_ID = 'kilo';
 export function resolveModelDisplay(
   providerID: string,
   modelID: string,
-  options: SessionModelOption[]
+  options: readonly SessionModelOption[]
 ) {
-  const match = findMatchingOption(providerID, modelID, options);
+  const match = findMatchingModelOption(providerID, modelID, options);
   return {
-    model: match ? match.name : stripDateSuffix(modelID),
+    model: modelDisplayNameFromMatch(modelID, match),
     provider: match?.provider?.name ?? (providerID === KILO_PROVIDER_ID ? 'Kilo' : providerID),
   };
 }
@@ -29,7 +42,7 @@ export function resolveModelDisplay(
 export function friendlyModelName(
   providerID: string,
   modelID: string,
-  options: SessionModelOption[]
+  options: readonly SessionModelOption[]
 ): string {
   return resolveModelDisplay(providerID, modelID, options).model;
 }
@@ -42,7 +55,7 @@ export function friendlyModelName(
 export function resolveModelProviderName(
   providerID: string,
   modelID: string,
-  options: SessionModelOption[]
+  options: readonly SessionModelOption[]
 ): string {
   return resolveModelDisplay(providerID, modelID, options).provider;
 }
@@ -56,7 +69,10 @@ export function resolveModelProviderName(
  * Empty strings when no option carries the selection, so the caller keeps its
  * placeholder for a model the app cannot name.
  */
-export function resolveSelectionModelDisplay(selectionId: string, options: SessionModelOption[]) {
+export function resolveSelectionModelDisplay(
+  selectionId: string,
+  options: readonly SessionModelOption[]
+) {
   const option = selectionId ? options.find(candidate => candidate.id === selectionId) : undefined;
   if (!option) {
     return { model: '', provider: '' };
@@ -74,28 +90,14 @@ export function resolveSelectionModelDisplay(selectionId: string, options: Sessi
   }
   // A gateway row carries no `modelRef`: its model is a Kilo catalog id, which
   // the lookup matches through `showGatewayMetadata` and names 'Kilo'.
-  const providerID = option.modelRef?.providerID ?? KILO_PROVIDER_ID;
-  const modelID = option.modelRef?.modelID ?? option.id;
-  return {
-    model: friendlyModelName(providerID, modelID, options) || option.displayId,
-    provider: resolveModelProviderName(providerID, modelID, options),
+  const identity = resolveModelOptionIdentity(option, KILO_PROVIDER_ID) ?? {
+    providerID: KILO_PROVIDER_ID,
+    modelID: option.id,
   };
-}
-
-/**
- * Find the catalog option matching a (providerID, modelID) pair. Matches via
- * the modelRef when present, or via the kilo-auto gateway metadata path.
- */
-function findMatchingOption(
-  providerID: string,
-  modelID: string,
-  options: SessionModelOption[]
-): SessionModelOption | undefined {
-  return options.find(
-    option =>
-      (option.modelRef?.providerID === providerID && option.modelRef.modelID === modelID) ||
-      (providerID === KILO_PROVIDER_ID && option.showGatewayMetadata && option.id === modelID)
-  );
+  return {
+    model: friendlyModelName(identity.providerID, identity.modelID, options) || option.displayId,
+    provider: resolveModelProviderName(identity.providerID, identity.modelID, options),
+  };
 }
 
 /**

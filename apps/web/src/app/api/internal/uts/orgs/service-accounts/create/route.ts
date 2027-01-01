@@ -1,3 +1,4 @@
+import { captureException } from '@sentry/nextjs';
 import { eq } from 'drizzle-orm';
 import { kilocode_users as users } from '@kilocode/db/schema';
 import {
@@ -12,6 +13,7 @@ import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizat
 import { effectiveMembershipRole } from '@kilocode/web-shared/routers/organizations/utils';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { errorDetails } from '@/lib/auth/uts-error-details';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   createOrganizationServiceAccount,
@@ -125,6 +127,14 @@ export async function POST(request: Request): Promise<Response> {
     if (error instanceof ServiceAccountNotFoundError) {
       return reply({ outcome: 'forbidden' }, 200);
     }
+    const details = errorDetails(error);
+    console.error(
+      JSON.stringify({ event: 'uts.org_service_account_create.error', error: details })
+    );
+    captureException(new Error('UTS org service account create failed'), {
+      tags: { operation: 'uts_org_service_account_create' },
+      extra: { error: details },
+    });
     return reply({ outcome: 'retry' }, 503);
   }
 }

@@ -1,14 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
-import type { BundleBinding } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/worker-utils/cloud-agent-next-client';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import {
   claimRowsForOwner,
   clearOwnerActorResolutionFailure,
+  clearOwnerTokenFailure,
   getSecurityFindingsByIds,
   markOwnerActorResolutionFailure,
   markOwnerCreditFailure,
+  markOwnerTokenFailure,
   resolveAutoAnalysisActor,
   updateQueueFromPending,
 } from './db/queries.js';
@@ -27,9 +29,11 @@ vi.mock('./analysis-start-lifecycle.js', () => ({
 vi.mock('./db/queries.js', () => ({
   claimRowsForOwner: vi.fn(),
   clearOwnerActorResolutionFailure: vi.fn(),
+  clearOwnerTokenFailure: vi.fn(),
   getSecurityFindingsByIds: vi.fn(),
   markOwnerActorResolutionFailure: vi.fn(),
   markOwnerCreditFailure: vi.fn(),
+  markOwnerTokenFailure: vi.fn(),
   resolveAutoAnalysisActor: vi.fn(),
   updateQueueFromPending: vi.fn(),
 }));
@@ -87,8 +91,10 @@ beforeEach(() => {
     mode: 'owner',
   });
   vi.mocked(clearOwnerActorResolutionFailure).mockResolvedValue(undefined);
+  vi.mocked(clearOwnerTokenFailure).mockResolvedValue(undefined);
   vi.mocked(markOwnerActorResolutionFailure).mockResolvedValue(undefined);
   vi.mocked(markOwnerCreditFailure).mockResolvedValue(undefined);
+  vi.mocked(markOwnerTokenFailure).mockResolvedValue(undefined);
   vi.mocked(updateQueueFromPending).mockResolvedValue({ updated: true, attemptCount: 1 });
   vi.mocked(transitionAnalysisStartLifecycle).mockResolvedValue({ transitioned: true });
   vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
@@ -267,6 +273,54 @@ describe('consumeOwnerBatch repository identity', () => {
         rowId: queueRowId,
         status: 'queued',
         failureCode: 'TEMP_TOKEN_FAILURE',
+        incrementAttempt: true,
+        nextRetryAt: expect.any(String),
+      })
+    );
+  });
+
+  it('terminates repository lookup failures on the final attempt', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue({
+      rows: [
+        {
+          id: queueRowId,
+          finding_id: findingId,
+          claim_token: 'scheduled-claim-token',
+          attempt_count: AUTO_ANALYSIS_MAX_ATTEMPTS - 1,
+          owned_by_organization_id: null,
+          owned_by_user_id: userId,
+        },
+      ],
+      config: {
+        analysis_mode: 'auto',
+        auto_analysis_enabled: true,
+        auto_analysis_min_severity: 'high',
+        auto_analysis_include_existing: true,
+      },
+      isAgentEnabled: true,
+      autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
+      blocked: false,
+    } as never);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('API rate limit exceeded', { status: 403 }))
+    );
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'failed',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        incrementAttempt: true,
+        nextRetryAt: null,
       })
     );
   });
@@ -546,8 +600,12 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       expect(message.retry).toHaveBeenCalledOnce();
       expect(log).toHaveBeenCalledWith(
         'Failed processing owner queue message',
-        expect.objectContaining({ error: 'owner_processing_failed' })
+        expect.objectContaining({
+          error: 'owner_processing_failed',
+          exception_name: 'Error',
+        })
       );
+      expect(log.mock.calls[0]?.[1]).not.toHaveProperty('error_code');
       expect(JSON.stringify(log.mock.calls)).not.toContain('scheduled-claim-token');
     } finally {
       log.mockRestore();
@@ -707,7 +765,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
-  it('requeues credit-gated scheduled starts through lifecycle after running promotion', async () => {
+  it('fails credit-gated scheduled starts through lifecycle after running promotion', async () => {
     vi.mocked(startSecurityAnalysis).mockRejectedValue(
       new InsufficientCreditsError('Insufficient credits')
     );
@@ -749,9 +807,10 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         outcome: expect.objectContaining({
           type: 'start-failed',
           errorMessage: 'Insufficient credits',
-          queueStatus: 'queued',
+          queueStatus: 'failed',
           failureCode: 'INSUFFICIENT_CREDITS',
           incrementAttempt: false,
+          nextRetryAt: null,
         }),
       })
     );
@@ -1148,6 +1207,134 @@ describe('consumeOwnerBatch claim release', () => {
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
+  });
+});
+
+describe('consumeOwnerBatch failure telemetry', () => {
+  const queue = 'security-auto-analysis-owner';
+
+  async function captureFailure(error: unknown) {
+    vi.mocked(claimRowsForOwner).mockRejectedValue(error);
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const message = ownerMessage('dispatch-failure-telemetry');
+
+    try {
+      await consumeOwnerBatch({ queue, messages: [message] } as never, scheduledEnv());
+      const call = log.mock.calls.find(
+        ([text]) => text === 'Failed processing owner queue message'
+      );
+      expect(call).toBeDefined();
+      return {
+        payload: call?.[1] as Record<string, unknown>,
+        message,
+        calls: log.mock.calls.map(logCall => [...logCall]),
+      };
+    } finally {
+      log.mockRestore();
+    }
+  }
+
+  it('logs a direct SQLSTATE failure with exception_name and bounded error_code', async () => {
+    const error = Object.assign(
+      new Error('Failed query: bound parameter super-secret-query-parameter'),
+      { name: 'PostgresError', code: '57014' }
+    );
+
+    const { payload, message, calls } = await captureFailure(error);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'PostgresError',
+      error_code: '57014',
+    });
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(calls)).not.toContain('super-secret-query-parameter');
+  });
+
+  it('extracts a bounded code from a nested cause without logging either message', async () => {
+    const inner = Object.assign(
+      new Error('inner query failed; bound parameter nested-secret-param'),
+      { name: 'PostgresError', code: '08006' }
+    );
+    const outer = new Error('outer failure; token outer-secret-token', { cause: inner });
+
+    const { payload, calls } = await captureFailure(outer);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'Error',
+      error_code: '08006',
+    });
+    expect(JSON.stringify(calls)).not.toContain('nested-secret-param');
+    expect(JSON.stringify(calls)).not.toContain('outer-secret-token');
+  });
+
+  it('prefers a bounded SecretUnavailableError reason over its code', async () => {
+    const error = new SecretUnavailableError('missing', {
+      secretName: 'NEXTAUTH_SECRET',
+      code: 'denied',
+    });
+
+    const { payload, calls } = await captureFailure(error);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'SecretUnavailableError',
+      error_code: 'missing',
+    });
+    expect(JSON.stringify(calls)).not.toContain('NEXTAUTH_SECRET');
+  });
+
+  it('drops unbounded error codes and sanitizes unsafe exception names', async () => {
+    const unsafeCode = 'secret-code-that-must-not-be-logged';
+    const error = Object.assign(new Error('sensitive failure message'), {
+      name: 'Unsafe Name\nwith newline',
+      code: unsafeCode,
+    });
+
+    const { payload, calls } = await captureFailure(error);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'Error',
+    });
+    expect(payload).not.toHaveProperty('error_code');
+    expect(JSON.stringify(calls)).not.toContain(unsafeCode);
+    expect(JSON.stringify(calls)).not.toContain('sensitive failure message');
+  });
+
+  it('maps non-Error throws to UnknownError without raw values or error_code', async () => {
+    const thrown = 'raw thrown value that must not be logged';
+
+    const { payload, calls } = await captureFailure(thrown);
+
+    expect(payload).toEqual({
+      queue,
+      owner_type: 'user',
+      owner_id: userId,
+      attempts: 1,
+      error: 'owner_processing_failed',
+      exception_name: 'UnknownError',
+    });
+    expect(payload).not.toHaveProperty('error_code');
+    expect(JSON.stringify(calls)).not.toContain('raw thrown value');
   });
 });
 
@@ -1656,7 +1843,7 @@ describe('consumeOwnerBatch batched processing', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
-  it('requeues rows that have not started when another row is credit-gated', async () => {
+  it('fails rows that have not started when another row is credit-gated', async () => {
     const secondFindingId = secondClaim.finding_id;
     vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
     vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
@@ -1709,12 +1896,323 @@ describe('consumeOwnerBatch batched processing', () => {
       expect.anything(),
       expect.objectContaining({
         rowId: secondClaim.id,
-        status: 'queued',
+        status: 'failed',
         failureCode: 'INSUFFICIENT_CREDITS',
         incrementAttempt: false,
+        nextRetryAt: null,
       })
     );
     expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses the owner and requeues at cooldown for a permanent token failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('unexpected repository lookup', { status: 500 }))
+    );
+    const message = ownerMessage('dispatch-token-permanent');
+    const before = Date.now();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: {
+          getTokenForRepositoryId: async () => ({
+            success: false,
+            reason: 'no_installation_found',
+          }),
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(markOwnerTokenFailure).toHaveBeenCalledWith(expect.anything(), {
+      type: 'user',
+      id: userId,
+    });
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        errorMessage: 'GitHub token unavailable: no_installation_found',
+        incrementAttempt: false,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    const update = vi.mocked(updateQueueFromPending).mock.calls[0]?.[1];
+    expect(Date.parse(update?.nextRetryAt ?? '')).toBeGreaterThan(before + 5 * 60 * 60 * 1000);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('requeues the row at cooldown when marking the owner token failure rejects', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('unexpected repository lookup', { status: 500 }))
+    );
+    vi.mocked(markOwnerTokenFailure).mockRejectedValue(new Error('owner state write failed'));
+    const message = ownerMessage('dispatch-token-failure-write');
+    const before = Date.now();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: {
+          getTokenForRepositoryId: async () => ({
+            success: false,
+            reason: 'no_installation_found',
+          }),
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        errorMessage: 'GitHub token unavailable: no_installation_found',
+        incrementAttempt: false,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    const update = vi.mocked(updateQueueFromPending).mock.calls[0]?.[1];
+    expect(Date.parse(update?.nextRetryAt ?? '')).toBeGreaterThan(before + 5 * 60 * 60 * 1000);
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits remaining rows in the batch once the owner is token-blocked', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [secondFindingId, findingRecord(secondFindingId, '4243')],
+      ])
+    );
+    const secondLookup = Promise.withResolvers<void>();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) => {
+        const match = /^https:\/\/api\.github\.com\/repositories\/(\d+)$/.exec(String(input));
+        const repositoryId = Number(match?.[1]);
+        if (repositoryId === 4243) await secondLookup.promise;
+        return Response.json({ id: repositoryId, full_name: 'kilo/repo' });
+      })
+    );
+    const getTokenForRepositoryId = vi.fn(async (params: { repositoryId: number }) =>
+      params.repositoryId === 4242
+        ? { success: false, reason: 'no_installation_found' }
+        : { success: true, token: 'github-token' }
+    );
+    vi.mocked(markOwnerTokenFailure).mockImplementation(async () => {
+      secondLookup.resolve();
+    });
+    const message = ownerMessage('dispatch-token-batch');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(clearOwnerTokenFailure).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+    for (const call of vi.mocked(updateQueueFromPending).mock.calls) {
+      expect(call[1]).toEqual(
+        expect.objectContaining({
+          status: 'queued',
+          failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+          incrementAttempt: false,
+          nextRetryAt: expect.any(String),
+        })
+      );
+    }
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps bounded retry for a transient token failure', async () => {
+    const message = ownerMessage('dispatch-token-transient');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: {
+          getTokenForRepositoryId: async () => ({ success: false, reason: 'refresh_failed' }),
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'queued',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        errorMessage: 'GitHub token unavailable: refresh_failed',
+        incrementAttempt: true,
+        nextRetryAt: expect.any(String),
+      })
+    );
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+  });
+
+  it('keeps integration_mismatch row-scoped so an unlisted repo does not block a healthy sibling', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [findingId, findingRecord(findingId, '4242')],
+        [secondFindingId, findingRecord(secondFindingId, '4243')],
+      ])
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ id: 4243, full_name: 'kilo/healthy-repo' }))
+    );
+    const getTokenForRepositoryId = vi.fn(async (params: { repositoryId: number }) =>
+      params.repositoryId === 4242
+        ? { success: false, reason: 'integration_mismatch' }
+        : { success: true, token: 'github-token' }
+    );
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({
+      started: true,
+      triageOnly: false,
+      transition: { transitioned: true, fromState: 'pending', toState: 'running', attemptCount: 1 },
+    } as never);
+    const message = ownerMessage('dispatch-unlisted-repo');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({ findingId: secondFindingId })
+    );
+  });
+
+  it('fails a transient token failure after the last attempt', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(
+      claimedRows([
+        {
+          ...scheduledClaim,
+          attempt_count: AUTO_ANALYSIS_MAX_ATTEMPTS - 1,
+        },
+      ])
+    );
+    const message = ownerMessage('dispatch-token-terminal');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      {
+        ...scheduledEnv(),
+        GIT_TOKEN_SERVICE: {
+          getTokenForRepositoryId: async () => ({ success: false, reason: 'refresh_failed' }),
+        },
+      } as unknown as CloudflareEnv
+    );
+
+    expect(markOwnerTokenFailure).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'failed',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        incrementAttempt: true,
+        nextRetryAt: null,
+      })
+    );
+  });
+
+  it('fails only the orphaned finding when it has no platform integration id', async () => {
+    const secondFindingId = secondClaim.finding_id;
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    vi.mocked(getSecurityFindingsByIds).mockResolvedValue(
+      new Map([
+        [
+          findingId,
+          {
+            id: findingId,
+            created_at: '2026-05-19T08:01:00.000Z',
+            status: 'open',
+            severity: 'high',
+            repo_full_name: 'kilo/repo',
+            provider_repository_id: '4242',
+            platform_integration_id: null,
+          } as never,
+        ],
+        [secondFindingId, findingRecord(secondFindingId, '4243')],
+      ])
+    );
+    vi.stubGlobal('fetch', githubStandIn({ '4243': 'kilo/repo' }));
+
+    await consumeOwnerBatch(
+      {
+        queue: 'security-auto-analysis-owner',
+        messages: [ownerMessage('dispatch-no-integration')],
+      } as never,
+      scheduledEnv()
+    );
+
+    expect(markOwnerTokenFailure).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(1);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: scheduledClaim.id,
+        status: 'failed',
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        errorMessage: 'GitHub token unavailable: missing_platform_integration_id',
+        incrementAttempt: false,
+        nextRetryAt: null,
+      })
+    );
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({
+        findingId: secondFindingId,
+        githubRepo: 'kilo/repo',
+        githubToken: 'github-token',
+      })
+    );
+  });
+
+  it('clears the owner token pause after resolving a repository token', async () => {
+    await consumeOwnerBatch(
+      {
+        queue: 'security-auto-analysis-owner',
+        messages: [ownerMessage('dispatch-token-ok')],
+      } as never,
+      scheduledEnv()
+    );
+
+    expect(clearOwnerTokenFailure).toHaveBeenCalledTimes(1);
+    expect(clearOwnerTokenFailure).toHaveBeenCalledWith(expect.anything(), {
+      type: 'user',
+      id: userId,
+    });
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(1);
   });
 
   it('does not count a guard-rejected lifecycle start-failure settlement', async () => {
@@ -1876,7 +2374,7 @@ describe('consumeOwnerBatch batched processing', () => {
   );
 
   it.each([
-    { transitioned: true, counts: { failed: 0, requeued: 1 } },
+    { transitioned: true, counts: { failed: 1, requeued: 0 } },
     { transitioned: false, counts: { failed: 0, requeued: 0 } },
   ])(
     'settles a credit-gated start through the lifecycle (transitioned: $transitioned)',
@@ -1901,10 +2399,10 @@ describe('consumeOwnerBatch batched processing', () => {
         const applied = info.mock.calls.find(
           ([message, payload]) =>
             message === 'Auto-analysis queue transition' &&
-            (payload as { to_state?: string } | undefined)?.to_state === 'queued'
+            (payload as { to_state?: string } | undefined)?.to_state === 'failed'
         );
         expect(applied?.[1]).toMatchObject({
-          to_state: 'queued',
+          to_state: 'failed',
           failure_code: 'INSUFFICIENT_CREDITS',
           transition_outcome: 'applied',
         });
@@ -1913,7 +2411,7 @@ describe('consumeOwnerBatch batched processing', () => {
           ([message]) => message === 'Auto-analysis queue transition was not applied'
         );
         expect(rejected?.[1]).toMatchObject({
-          to_state: 'queued',
+          to_state: 'failed',
           failure_code: 'INSUFFICIENT_CREDITS',
           transition_outcome: 'guard_rejected',
         });

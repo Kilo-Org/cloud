@@ -83,6 +83,12 @@ function ciDeployStatement(template, sid) {
   );
 }
 
+function setBootstrapImagePurpose(template, purpose) {
+  ciDeployStatement(template, 'PruneOldEgressAmis').Condition.StringEquals[
+    'ec2:ResourceTag/Purpose'
+  ] = purpose;
+}
+
 function setBootstrapValues(template, { baseAmiParam, prefix, purpose }) {
   ciDeployStatement(template, 'ReadBaseAmiParameter').Resource['Fn::Sub'] =
     `arn:\${AWS::Partition}:ssm:us-east-1::parameter${baseAmiParam}`;
@@ -293,17 +299,22 @@ if (args[0] === 'ec2' && args[1] === 'describe-images') {
 }
 process.exit(1);
 `;
-    for (const [purpose, expected] of [
-      ['custom-egress', 'custom-egress'],
-      [undefined, 'github-egress'],
+    for (const [purpose, bootstrapPurpose, expected] of [
+      ['custom-egress', 'custom-egress', 'custom-egress'],
+      [undefined, 'github-egress', 'github-egress'],
+      [undefined, 'derived-egress', 'derived-egress'],
     ]) {
       const templatePath = writeTemplateVariant(dir, purpose);
+      const bootstrapPath = writeBootstrapVariant(dir, `bootstrap-purpose-${expected}`, template =>
+        setBootstrapImagePurpose(template, bootstrapPurpose)
+      );
       const { binDir, readCalls } = makeFakeBin(dir, handler, "#!/bin/sh\nprintf 'ok\\n'\n");
       const result = spawnSync('bash', [bakeScript], {
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
           TEMPLATE_PATH: templatePath,
+          BOOTSTRAP_TEMPLATE_PATH: bootstrapPath,
           BUNDLE_PATH: bundle,
           EXPECTED_BUNDLE_SHA256: sha256(body),
           BAKE_BUCKET: 'test-bucket',
@@ -851,6 +862,27 @@ test('bake-ami.sh fails closed on missing, invalid, or mismatched bootstrap poli
       }),
       /invalid builder Purpose/
     );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-missing-image-purpose', template => {
+        delete ciDeployStatement(template, 'PruneOldEgressAmis').Condition;
+      }),
+      /missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag\/Purpose condition/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-invalid-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'bad purpose');
+      }),
+      /invalid image Purpose/
+    );
+
+    runBootstrapFailure(
+      writeBootstrapVariant(dir, 'bootstrap-mismatched-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'other-egress');
+      }),
+      /AMI Purpose mismatch/
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1086,6 +1118,197 @@ process.exit(1);
       readCalls().filter(c => c[0] === 'ec2' && c[1] === 'get-console-output').length,
       1
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh falls back to post-stop console output without --latest after --latest returns None', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-post-stop-fallback-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("post-stop-fallback");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (args.includes('--instance-ids')) {
+    state.describeCalls = (state.describeCalls || 0) + 1;
+    save();
+    if (state.describeCalls === 1) {
+      console.log(JSON.stringify({ State: 'running', ReasonCode: '' }));
+    } else {
+      console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+    }
+  } else {
+    console.log('[]');
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  save();
+  console.log('i-0cafe00000000003');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  if (args.includes('--latest')) {
+    console.log('None');
+  } else {
+    console.log('persisted...\\nKILO-BAKE-OK:' + state.buildKey);
+  }
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'create-image') {
+  console.log('ami-0de0ba5ed123459');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'wait' || args[1] === 'terminate-instances')) {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+        CONSOLE_POLL_SECONDS: '5',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0de0ba5ed123459');
+    const consoleCalls = readCalls().filter(c => c[0] === 'ec2' && c[1] === 'get-console-output');
+    assert.ok(consoleCalls.some(c => c.includes('--latest')));
+    assert.ok(
+      consoleCalls.some(c => !c.includes('--latest')),
+      'expected a post-stop get-console-output call without --latest'
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bake-ami.sh logs transient EC2 API errors and keeps polling the live console', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-bake-transient-'));
+  try {
+    const bundle = join(dir, 'server.mjs');
+    const body = 'console.log("transient");\n';
+    writeFileSync(bundle, body);
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      `
+if (args[0] === 'cloudformation' && args[1] === 'describe-stacks') {
+  console.error('An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id github-egress does not exist');
+  process.exit(1);
+}
+if (args[0] === 'ssm' && args[1] === 'get-parameter') {
+  console.log('ami-0ba5e1234567890');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-images') {
+  console.log('None');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'describe-instances') {
+  if (!args.includes('--instance-ids')) {
+    console.log('[]');
+    process.exit(0);
+  }
+  state.describeCalls = (state.describeCalls || 0) + 1;
+  save();
+  if (state.describeCalls === 1) {
+    console.error('An error occurred (ThrottlingException) when calling DescribeInstances');
+    process.exit(1);
+  }
+  if (state.describeCalls === 2) {
+    console.log(JSON.stringify({ State: 'running', ReasonCode: '' }));
+  } else {
+    console.log(JSON.stringify({ State: 'stopped', ReasonCode: 'Client.InstanceInitiatedShutdown' }));
+  }
+  process.exit(0);
+}
+if (args[0] === 's3' && (args[1] === 'cp' || args[1] === 'rm')) {
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'run-instances') {
+  const tagIdx = args.indexOf('--tag-specifications');
+  const m = /BuildKey,Value=([0-9a-f]+)/.exec(args[tagIdx + 1]);
+  state.buildKey = m ? m[1] : '';
+  save();
+  console.log('i-0cafe00000000004');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'get-console-output') {
+  state.consoleCalls = (state.consoleCalls || 0) + 1;
+  save();
+  if (state.consoleCalls === 1) {
+    console.error('An error occurred (ServiceUnavailableException) when calling GetConsoleOutput');
+    process.exit(1);
+  }
+  console.log('booting...\\nKILO-BAKE-OK:' + state.buildKey);
+  process.exit(0);
+}
+if (args[0] === 'ec2' && args[1] === 'create-image') {
+  console.log('ami-0de0ba5ed123460');
+  process.exit(0);
+}
+if (args[0] === 'ec2' && (args[1] === 'wait' || args[1] === 'terminate-instances')) {
+  process.exit(0);
+}
+process.exit(1);
+`
+    );
+    const result = spawnSync('bash', [bakeScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        BUNDLE_PATH: bundle,
+        EXPECTED_BUNDLE_SHA256: sha256(body),
+        BAKE_BUCKET: 'test-bucket',
+        BAKE_SUBNET_ID: 'subnet-111',
+        BAKE_SG_ID: 'sg-111',
+        BUILDER_INSTANCE_PROFILE_ARN: 'arn:aws:iam::111122223333:instance-profile/builder',
+        GIT_SHA: 'abc123def456',
+        POLL_INTERVAL_SECONDS: '1',
+        CONSOLE_POLL_SECONDS: '5',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'ami-0de0ba5ed123460');
+    assert.match(result.stderr, /ThrottlingException/);
+    assert.match(result.stderr, /ServiceUnavailableException/);
+    assert.match(result.stderr, /observed KILO-BAKE-OK:/);
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.ok(commands.includes('ec2 create-image'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1542,8 +1765,280 @@ if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
     const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
     assert.equal(commands.includes('cloudformation delete-change-set'), true);
     assert.equal(commands.includes('cloudformation execute-change-set'), false);
+    assert.equal(commands.includes('cloudformation get-template'), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh skips fetching the previous template when the change set has no changes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-no-changes-'));
+  try {
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'FAILED',
+    StatusReason: "The submitted information didn't contain changes. Submit different information to create a change set.",
+  }));
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        AMI_ID: 'ami-0a0000000000002',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('cloudformation get-template'), false);
+    assert.equal(commands.includes('cloudformation execute-change-set'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh derives the change-set modify allow-list from the stack policy', () => {
+  for (const [label, policy] of [
+    [
+      'narrowed policy omits a previously hardcoded resource',
+      {
+        Statement: [
+          {
+            Effect: 'Allow',
+            Action: 'Update:Modify',
+            Principal: '*',
+            Resource: ['LogicalResourceId/LaunchTemplate', 'LogicalResourceId/EgressGroupA'],
+          },
+          {
+            Effect: 'Deny',
+            Action: ['Update:Replace', 'Update:Delete'],
+            Principal: '*',
+            Resource: '*',
+          },
+        ],
+      },
+    ],
+    [
+      'widened policy allows an additional non-ASG resource',
+      {
+        Statement: [
+          {
+            Effect: 'Allow',
+            Action: 'Update:Modify',
+            Principal: '*',
+            Resource: [
+              'LogicalResourceId/LaunchTemplate',
+              'LogicalResourceId/EgressGroupA',
+              'LogicalResourceId/EgressGroupB',
+              'LogicalResourceId/TargetGroup',
+            ],
+          },
+          {
+            Effect: 'Deny',
+            Action: ['Update:Replace', 'Update:Delete'],
+            Principal: '*',
+            Resource: '*',
+          },
+        ],
+      },
+    ],
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-policy-derive-'));
+    try {
+      const policyPath = join(dir, 'stack-policy.json');
+      writeFileSync(policyPath, JSON.stringify(policy));
+      const alteredResource = label.startsWith('narrowed') ? 'EgressGroupB' : 'TargetGroup';
+      const { binDir, readCalls } = makeFakeBin(
+        dir,
+        deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'get-stack-policy') {
+  console.log(${JSON.stringify(JSON.stringify(policy))});
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'CREATE_COMPLETE',
+    Changes: [
+      { ResourceChange: { Action: 'Modify', LogicalResourceId: ${JSON.stringify(alteredResource)}, Replacement: 'False' } },
+    ],
+  }));
+  process.exit(0);
+}
+`)
+      );
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          STACK_POLICY_PATH: policyPath,
+          AMI_ID: 'ami-0a0000000000002',
+          KEEP_AMIS: '2',
+          POLL_INTERVAL_SECONDS: '1',
+        },
+        encoding: 'utf8',
+      });
+      const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+      if (label.startsWith('narrowed')) {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, /disallowed infrastructure changes/);
+        assert.equal(commands.includes('cloudformation delete-change-set'), true);
+        assert.equal(commands.includes('cloudformation execute-change-set'), false);
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(commands.includes('cloudformation execute-change-set'), true);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('deploy.sh keeps Replacement=Conditional scoped to the ASG resources for newly allowed resources', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-policy-conditional-'));
+  try {
+    const policy = {
+      Statement: [
+        {
+          Effect: 'Allow',
+          Action: 'Update:Modify',
+          Principal: '*',
+          Resource: [
+            'LogicalResourceId/LaunchTemplate',
+            'LogicalResourceId/EgressGroupA',
+            'LogicalResourceId/EgressGroupB',
+            'LogicalResourceId/TargetGroup',
+          ],
+        },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    };
+    const policyPath = join(dir, 'stack-policy.json');
+    writeFileSync(policyPath, JSON.stringify(policy));
+    const { binDir, readCalls } = makeFakeBin(
+      dir,
+      deployAwsHandler(`
+if (args[0] === 'cloudformation' && args[1] === 'get-stack-policy') {
+  console.log(${JSON.stringify(JSON.stringify(policy))});
+  process.exit(0);
+}
+if (args[0] === 'cloudformation' && args[1] === 'describe-change-set') {
+  console.log(JSON.stringify({
+    Status: 'CREATE_COMPLETE',
+    Changes: [
+      {
+        ResourceChange: {
+          Action: 'Modify',
+          LogicalResourceId: 'TargetGroup',
+          Replacement: 'Conditional',
+          Details: [
+            {
+              Target: { Attribute: 'Properties', Name: 'Name', RequiresRecreation: 'Conditionally' },
+              CausingEntity: 'TargetGroup.Name',
+            },
+          ],
+        },
+      },
+    ],
+  }));
+  process.exit(0);
+}
+`)
+    );
+    const result = spawnSync('bash', [deployScript], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH}`,
+        STACK_POLICY_PATH: policyPath,
+        AMI_ID: 'ami-0a0000000000002',
+        KEEP_AMIS: '2',
+        POLL_INTERVAL_SECONDS: '1',
+      },
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /disallowed infrastructure changes/);
+    const commands = readCalls().map(c => `${c[0]} ${c[1]}`);
+    assert.equal(commands.includes('cloudformation delete-change-set'), true);
+    assert.equal(commands.includes('cloudformation execute-change-set'), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('deploy.sh fails closed on invalid stack policy Allow rules before calling AWS', () => {
+  const invalidPolicies = [
+    {
+      Statement: [
+        { Effect: 'Allow', Action: 'Update:Modify', Principal: '*', Resource: [] },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    },
+    {
+      Statement: [
+        {
+          Effect: 'Allow',
+          Action: 'Update:Replace',
+          Principal: '*',
+          Resource: 'LogicalResourceId/LaunchTemplate',
+        },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    },
+    {
+      Statement: [
+        { Effect: 'Allow', Action: 'Update:Modify', Principal: '*', Resource: '*' },
+        {
+          Effect: 'Deny',
+          Action: ['Update:Replace', 'Update:Delete'],
+          Principal: '*',
+          Resource: '*',
+        },
+      ],
+    },
+  ];
+  for (const policy of invalidPolicies) {
+    const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-policy-invalid-'));
+    try {
+      const policyPath = join(dir, 'stack-policy.json');
+      writeFileSync(policyPath, JSON.stringify(policy));
+      const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          STACK_POLICY_PATH: policyPath,
+          AMI_ID: 'ami-0a0000000000002',
+        },
+        encoding: 'utf8',
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /failed to derive allowed modify resources/);
+      assert.deepEqual(readCalls(), []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });
 
@@ -1579,25 +2074,38 @@ test('deploy.sh executes approved change set, verifies live stack, and prunes on
     assert.deepEqual(deletedSnaps, ['snap-3']);
     const pruneDescribe = calls.find(c => c[0] === 'ec2' && c[1] === 'describe-images');
     assert.ok(pruneDescribe.includes('Name=tag:Purpose,Values=github-egress'));
+    const getTemplateIndex = calls.findIndex(
+      c => c[0] === 'cloudformation' && c[1] === 'get-template'
+    );
+    const executeIndex = calls.findIndex(
+      c => c[0] === 'cloudformation' && c[1] === 'execute-change-set'
+    );
+    assert.ok(getTemplateIndex >= 0);
+    assert.ok(executeIndex > getTemplateIndex);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test('deploy.sh resolves the published AMI Purpose tag from template metadata with a legacy fallback', () => {
-  for (const [purpose, expected] of [
-    ['custom-egress', 'custom-egress'],
-    [undefined, 'github-egress'],
+  for (const [purpose, bootstrapPurpose, expected] of [
+    ['custom-egress', 'custom-egress', 'custom-egress'],
+    [undefined, 'github-egress', 'github-egress'],
+    [undefined, 'derived-egress', 'derived-egress'],
   ]) {
     const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-purpose-'));
     try {
       const templatePath = writeTemplateVariant(dir, purpose);
+      const bootstrapPath = writeBootstrapVariant(dir, `bootstrap-purpose-${expected}`, template =>
+        setBootstrapImagePurpose(template, bootstrapPurpose)
+      );
       const { binDir, readCalls } = makeFakeBin(dir, deployAwsHandler());
       const result = spawnSync('bash', [deployScript], {
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
           TEMPLATE_PATH: templatePath,
+          BOOTSTRAP_TEMPLATE_PATH: bootstrapPath,
           AMI_ID: 'ami-0a0000000000002',
           KEEP_AMIS: '2',
           POLL_INTERVAL_SECONDS: '1',
@@ -1610,6 +2118,49 @@ test('deploy.sh resolves the published AMI Purpose tag from template metadata wi
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('deploy.sh fails closed on bootstrap image Purpose drift before calling AWS', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'egress-deploy-bootstrap-purpose-'));
+  try {
+    const run = (bootstrapPath, expectedMessage) => {
+      const { binDir, readCalls } = makeFakeBin(dir, 'process.exit(1);');
+      const result = spawnSync('bash', [deployScript], {
+        env: {
+          ...process.env,
+          PATH: `${binDir}:${process.env.PATH}`,
+          BOOTSTRAP_TEMPLATE_PATH: bootstrapPath,
+          AMI_ID: 'ami-0a0000000000002',
+        },
+        encoding: 'utf8',
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, expectedMessage);
+      assert.deepEqual(readCalls(), []);
+    };
+
+    run(join(dir, 'missing-bootstrap.json'), /CI bootstrap template not found/);
+    run(
+      writeBootstrapVariant(dir, 'deploy-missing-image-purpose', template => {
+        delete ciDeployStatement(template, 'PruneOldEgressAmis').Condition;
+      }),
+      /missing CiDeployRole PruneOldEgressAmis ec2:ResourceTag\/Purpose condition/
+    );
+    run(
+      writeBootstrapVariant(dir, 'deploy-invalid-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'bad purpose');
+      }),
+      /invalid image Purpose/
+    );
+    run(
+      writeBootstrapVariant(dir, 'deploy-mismatched-image-purpose', template => {
+        setBootstrapImagePurpose(template, 'other-egress');
+      }),
+      /AMI Purpose mismatch/
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1974,6 +2525,41 @@ test('verify-main-ancestor.sh accepts main HEAD and main ancestors, and rejects 
     const rejectBranchName = check(mainHeadSha, 'feature/unmerged');
     assert.notEqual(rejectBranchName.status, 0);
     assert.match(rejectBranchName.stderr, /40-character lowercase hex commit SHA/);
+
+    // 4b. ANCESTRY_ONLY=1 proves SOURCE_SHA against origin/main in the helper
+    // repo AND requires the candidate workspace HEAD to be exactly SOURCE_SHA.
+    runGit(cloneDir, ['checkout', '--detach', mainAncestorSha]);
+    const ancestryOnly = (sourceSha, workspaceDir = cloneDir) =>
+      spawnSync('bash', [verifyMainAncestorScript], {
+        env: {
+          ...gitEnv,
+          REPO_DIR: cloneDir,
+          SOURCE_SHA: sourceSha,
+          ANCESTRY_ONLY: '1',
+          ...(workspaceDir === null ? {} : { WORKSPACE_DIR: workspaceDir }),
+        },
+        encoding: 'utf8',
+      });
+    const okAncestryOnly = ancestryOnly(mainAncestorSha);
+    assert.equal(okAncestryOnly.status, 0, okAncestryOnly.stderr);
+    assert.equal(okAncestryOnly.stdout.trim(), mainAncestorSha);
+    // Candidate workspace checked out at a different commit than SOURCE_SHA fails.
+    const rejectWorkspaceMismatch = ancestryOnly(mainHeadSha, cloneDir);
+    assert.notEqual(rejectWorkspaceMismatch.status, 0);
+    assert.match(rejectWorkspaceMismatch.stderr, /does not match SOURCE_SHA/);
+    const rejectAncestryOnlyNoWorkspace = ancestryOnly(mainAncestorSha, null);
+    assert.notEqual(rejectAncestryOnlyNoWorkspace.status, 0);
+    assert.match(rejectAncestryOnlyNoWorkspace.stderr, /ANCESTRY_ONLY=1 requires WORKSPACE_DIR/);
+    runGit(cloneDir, ['checkout', '--detach', offMainSha]);
+    const rejectAncestryOnlyOffMain = ancestryOnly(offMainSha, cloneDir);
+    assert.notEqual(rejectAncestryOnlyOffMain.status, 0);
+    assert.match(
+      rejectAncestryOnlyOffMain.stderr,
+      /is not an ancestor of refs\/remotes\/origin\/main/
+    );
+    const rejectAncestryOnlyEmpty = ancestryOnly('', cloneDir);
+    assert.notEqual(rejectAncestryOnlyEmpty.status, 0);
+    assert.match(rejectAncestryOnlyEmpty.stderr, /ANCESTRY_ONLY=1 requires SOURCE_SHA/);
 
     // 5. Missing origin/main ref fails closed.
     runGit(cloneDir, ['update-ref', '-d', 'refs/remotes/origin/main']);

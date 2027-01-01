@@ -1,5 +1,4 @@
 // Test support for audit-report-screen.mounted.test.tsx,
-// audit-report-screen.report.mounted.test.tsx,
 // audit-report-screen-evidence.mounted.test.tsx, and
 // audit-report-screen-timestamps.mounted.test.tsx: the module-mock harness, the
 // report fixtures, and the render/query helpers. The vi.mock registrations in
@@ -119,6 +118,7 @@ vi.mock('@/components/empty-state', () => ({
     ),
 }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
+vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/security-agent/collapsible-section', () => ({
   // The real section resolves a function child inside its expanded branch; this
   // suite renders that body (host element kept, so findByType still sees it).

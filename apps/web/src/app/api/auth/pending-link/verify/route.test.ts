@@ -19,6 +19,14 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
 jest.mock('@/lib/auth/email-signin-eligibility', () => ({
   checkDomainSignInEligibility: jest.fn(),
 }));
+jest.mock('@/lib/user', () => {
+  const actual = jest.requireActual('@/lib/user') as Record<string, unknown>;
+  const actualMailbox = actual.accountMailboxProofStanding as (...args: unknown[]) => unknown;
+  return {
+    ...actual,
+    accountMailboxProofStanding: jest.fn((...args: unknown[]) => actualMailbox(...args)),
+  };
+});
 
 import { POST } from './route';
 import {
@@ -35,9 +43,14 @@ import {
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { accountMailboxProofStanding } from '@/lib/user';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { eq } from 'drizzle-orm';
-import { auth_audit_logs, uts_web_authority_versions } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  magic_link_tokens,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   authAuditEmailHash,
@@ -55,7 +68,12 @@ const mockMagic = jest.mocked(createMagicLinkToken);
 const mockFindPurpose = jest.mocked(findEmailCodeChallengePurpose);
 const mockRelease = jest.mocked(releaseSignInCode);
 const mockFindUser = jest.mocked(findUserById);
+const mockMailbox = jest.mocked(accountMailboxProofStanding);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
+
+async function flushMicrotasks() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
 
 function pendingRow(challengeId: string | null) {
   return {
@@ -126,6 +144,40 @@ describe('POST /api/auth/pending-link/verify', () => {
     }
   });
 
+  it('reports remaining attempts from challenge-bound attempts only', async () => {
+    const userId = `pending-verify-${crypto.randomUUID()}`;
+    const challengeId = crypto.randomUUID();
+    const tokenHash = `pending-verify-${crypto.randomUUID()}`;
+    mockGetPending.mockResolvedValue({
+      ...(pendingRow(challengeId) as object),
+      kilo_user_id: userId,
+    } as never);
+    mockFindUser.mockResolvedValue({
+      id: userId,
+      google_user_email: 'user@example.com',
+      blocked_reason: null,
+    } as never);
+    mockReserve.mockResolvedValue('invalid');
+    await db.insert(magic_link_tokens).values({
+      token_hash: tokenHash,
+      email: 'user@example.com',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      purpose: 'account_link',
+      challenge_id: challengeId,
+      attempts: 1,
+      legacy_attempts: 4,
+    });
+    try {
+      const response = await POST(verifyRequest());
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'INVALID_CODE', attemptsLeft: 4 });
+    } finally {
+      await db.delete(magic_link_tokens).where(eq(magic_link_tokens.token_hash, tokenHash));
+      await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
+    }
+  });
+
   it('answers 409 CODE_NOT_REQUESTED and never reserves without a challenge', async () => {
     mockGetPending.mockResolvedValue(pendingRow(null));
 
@@ -137,12 +189,11 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
-  it('reserves with the stored challenge and signs in on success', async () => {
+  it('reserves with the stored challenge and completes the link on success', async () => {
     mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
     mockReserve.mockResolvedValue('ok');
     mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
     mockCommit.mockResolvedValue(true);
-    mockMagic.mockResolvedValue({ plaintext_token: 'magic-1' } as never);
 
     const response = await POST(verifyRequest());
 
@@ -153,7 +204,11 @@ describe('POST /api/auth/pending-link/verify', () => {
       'challenge-1',
       'account_link'
     );
-    expect(await response.json()).toMatchObject({ token: 'magic-1' });
+    expect(await response.json()).toMatchObject({
+      callbackUrl: '/users/after-sign-in',
+      provider: 'github',
+    });
+    expect(mockMagic).not.toHaveBeenCalled();
   });
 
   it('does not attach the provider link or mint a token when the code can no longer be settled', async () => {
@@ -170,6 +225,60 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(mockComplete).not.toHaveBeenCalled();
     expect(mockMagic).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { attempts: 2, legacyAttempts: 4, expectedAttemptsLeft: 3 },
+    { attempts: 6, legacyAttempts: 0, expectedAttemptsLeft: 0 },
+  ])(
+    'reports settlement-failure attemptsLeft from the challenge token only (attempts=$attempts)',
+    async ({ attempts, legacyAttempts, expectedAttemptsLeft }) => {
+      const userId = `pending-verify-${crypto.randomUUID()}`;
+      const challengeId = crypto.randomUUID();
+      const tokenHash = `pending-verify-${crypto.randomUUID()}`;
+      mockGetPending.mockResolvedValue({
+        ...(pendingRow(challengeId) as object),
+        kilo_user_id: userId,
+      } as never);
+      mockFindUser.mockResolvedValue({
+        id: userId,
+        google_user_email: 'user@example.com',
+        blocked_reason: null,
+      } as never);
+      mockReserve.mockResolvedValue('ok');
+      mockCommit.mockResolvedValue(false);
+      mockConsume.mockResolvedValue(false);
+      mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+      await db.insert(magic_link_tokens).values({
+        token_hash: tokenHash,
+        email: 'user@example.com',
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        purpose: 'account_link',
+        challenge_id: challengeId,
+        attempts,
+        legacy_attempts: legacyAttempts,
+      });
+      try {
+        const response = await POST(verifyRequest());
+
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({
+          error: 'INVALID_CODE',
+          attemptsLeft: expectedAttemptsLeft,
+        });
+        expect(mockRelease).toHaveBeenCalledWith(
+          'user@example.com',
+          '123456',
+          challengeId,
+          'account_link'
+        );
+        expect(mockComplete).not.toHaveBeenCalled();
+        expect(mockMagic).not.toHaveBeenCalled();
+      } finally {
+        await db.delete(magic_link_tokens).where(eq(magic_link_tokens.token_hash, tokenHash));
+        await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
+      }
+    }
+  );
 
   it('releases the reservation and propagates when code settlement throws', async () => {
     mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
@@ -188,6 +297,132 @@ describe('POST /api/auth/pending-link/verify', () => {
     );
     expect(mockConsume).not.toHaveBeenCalled();
     expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it('reads the user once and reuses it for mailbox and domain eligibility', async () => {
+    mockGetPending.mockResolvedValue(pendingRow(null));
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(409);
+    expect(mockFindUser).toHaveBeenCalledTimes(1);
+    const user = expect.objectContaining({
+      id: 'user-1',
+      google_user_email: 'user@example.com',
+    });
+    expect(mockMailbox).toHaveBeenCalledWith(expect.anything(), user);
+    expect(mockEligibility).toHaveBeenCalledWith('user@example.com', {
+      knownExistingUser: user,
+    });
+  });
+
+  it('starts mailbox proof and domain eligibility together before either resolves', async () => {
+    let resolveMailbox!: (value: { quarantined: boolean; verified: boolean }) => void;
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockGetPending.mockResolvedValue(pendingRow(null));
+    mockMailbox.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveMailbox = resolve;
+        }) as never
+    );
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+
+    const pending = POST(verifyRequest());
+    await flushMicrotasks();
+
+    expect(mockMailbox).toHaveBeenCalledTimes(1);
+    expect(mockEligibility).toHaveBeenCalledTimes(1);
+
+    resolveMailbox({ quarantined: false, verified: true });
+    resolveDomain({ ok: true, existingUser: true });
+    const response = await pending;
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'CODE_NOT_REQUESTED' });
+  });
+
+  it('returns a mailbox refusal without waiting for the domain check to settle', async () => {
+    let resolveDomain!: (value: { ok: true; existingUser: boolean }) => void;
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDomain = resolve;
+        }) as never
+    );
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    expect(mockReserve).not.toHaveBeenCalled();
+    resolveDomain({ ok: true, existingUser: true });
+  });
+
+  it('refuses EMAIL_CODE_NOT_ALLOWED before a domain eligibility refusal', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockEligibility.mockResolvedValueOnce({
+      ok: false,
+      status: 403,
+      errorCode: 'BLOCKED',
+    } as never);
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    expect(mockReserve).not.toHaveBeenCalled();
+  });
+
+  it('propagates a domain eligibility rejection when the mailbox is verified', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockEligibility.mockRejectedValueOnce(new Error('domain eligibility unavailable'));
+
+    await expect(POST(verifyRequest())).rejects.toThrow('domain eligibility unavailable');
+    expect(mockReserve).not.toHaveBeenCalled();
+  });
+
+  it('handles a domain rejection on an early mailbox refusal without an unhandled rejection', async () => {
+    let rejectDomain!: (reason: unknown) => void;
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockResolvedValueOnce({ quarantined: false, verified: false } as never);
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDomain = reject;
+        }) as never
+    );
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'EMAIL_CODE_NOT_ALLOWED' });
+    rejectDomain(new Error('domain eligibility unavailable'));
+    await flushMicrotasks();
+  });
+
+  it('propagates a mailbox rejection without an unhandled domain rejection', async () => {
+    let rejectDomain!: (reason: unknown) => void;
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockMailbox.mockRejectedValueOnce(new Error('mailbox proof unavailable'));
+    mockEligibility.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDomain = reject;
+        }) as never
+    );
+
+    await expect(POST(verifyRequest())).rejects.toThrow('mailbox proof unavailable');
+    rejectDomain(new Error('domain eligibility unavailable'));
+    await flushMicrotasks();
   });
 
   it('refuses an account whose block timestamp is set', async () => {
@@ -293,7 +528,6 @@ describe('POST /api/auth/pending-link/verify audit', () => {
     mockReserve.mockResolvedValue('ok');
     mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
     mockCommit.mockResolvedValue(true);
-    mockMagic.mockResolvedValue({ plaintext_token: 'magic-1' } as never);
 
     expect((await POST(verifyRequest())).status).toBe(200);
 

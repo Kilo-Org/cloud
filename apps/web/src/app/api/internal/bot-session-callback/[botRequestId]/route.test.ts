@@ -322,6 +322,20 @@ describe('completed callback continuation', () => {
     consoleError.mockRestore();
   });
 
+  test('continues completed callbacks without allowing new Cloud Agent sessions', async () => {
+    addSession();
+    await deliver({ lastAssistantMessageText: 'Completed the requested work.' });
+
+    expect(runBotAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        allowSpawnCloudAgentSession: false,
+      })
+    );
+    const prompt = jest.mocked(runBotAgent).mock.calls[0]?.[0].prompt;
+    expect(prompt).toContain('ask the user to confirm');
+    expect(prompt).toContain('Do not start a new Cloud Agent session');
+  });
+
   test('continues missing summary with labeled partial evidence', async () => {
     addSession();
     await deliver({ recentActivity: 'Assistant: changed a file\nTool: test (completed)' });
@@ -682,11 +696,83 @@ describe('completed callback continuation', () => {
     });
     expect(captureException).toHaveBeenCalled();
     expect(JSON.stringify(jest.mocked(captureException).mock.calls)).not.toContain('PRIVATE');
-    expect(jest.mocked(captureException).mock.calls[0]?.[0]).toEqual(
-      new Error('Deferred Cloud Agent callback processing failed.')
-    );
+    const reportedError = jest.mocked(captureException).mock.calls[0]?.[0] as Error;
+    expect(reportedError.message).toBe('Deferred Cloud Agent callback processing failed.');
+    expect(reportedError.cause).toEqual(expect.any(Error));
     expect(JSON.stringify(consoleLog.mock.calls)).not.toContain('PRIVATE');
     expect(JSON.stringify(consoleError.mock.calls)).not.toContain('PRIVATE');
+  });
+
+  test('attributes deferred callback failures with redacted structured error details', async () => {
+    addSession();
+    const recentActivity = 'PRIVATE RAW ACTIVITY 1234567890';
+    const lastAssistantMessageText = 'PRIVATE ASSISTANT SUMMARY';
+    const drizzleFailure = Object.assign(
+      new Error(`Failed query: select * from bot_requests where ? = ?\nparams: ${recentActivity}`),
+      {
+        query: 'select * from bot_requests where ? = ?',
+        params: [recentActivity],
+      }
+    );
+    const failure = Object.assign(
+      new Error(`model error includes ${recentActivity} and ${lastAssistantMessageText}`, {
+        cause: drizzleFailure,
+      }),
+      { name: 'CallbackContinuationError', code: 'E_CALLBACK_FAILURE' }
+    );
+    jest.mocked(runBotAgent).mockRejectedValue(failure);
+
+    await deliver({ recentActivity, lastAssistantMessageText });
+
+    const failureLog = consoleError.mock.calls.find(
+      call => call[0] === '[BotSessionCallback] Deferred callback processing failed'
+    );
+    expect(failureLog?.[1]).toEqual({
+      botRequestId: '00000000-0000-4000-8000-000000000001',
+      errorName: 'CallbackContinuationError',
+      errorCode: 'E_CALLBACK_FAILURE',
+      errorMessage: 'model error includes [redacted] and [redacted]',
+    });
+
+    const reported = jest.mocked(captureException).mock.calls[0];
+    const reportedError = reported?.[0] as Error & { cause?: Error & { code?: string } };
+    expect(reportedError.message).toBe('Deferred Cloud Agent callback processing failed.');
+    expect(reportedError.cause?.name).toBe('CallbackContinuationError');
+    expect(reportedError.cause?.code).toBe('E_CALLBACK_FAILURE');
+    expect(reportedError.cause?.message).toBe('model error includes [redacted] and [redacted]');
+    const causeChain = reportedError.cause?.cause as Error & { query?: string; params?: unknown[] };
+    expect(causeChain?.message).toBe(
+      'Failed query: select * from bot_requests where ? = ?\nparams: [redacted]'
+    );
+    expect(causeChain?.query).toBe('select * from bot_requests where ? = ?');
+    expect(causeChain?.params).toEqual(['[redacted]']);
+    expect(reported?.[1]).toEqual({
+      tags: { source: 'bot-session-callback-api' },
+      extra: {
+        botRequestId: '00000000-0000-4000-8000-000000000001',
+        payload: {
+          status: 'completed',
+          cloudAgentSessionId: 'session-1',
+          executionId: 'execution-1',
+          hasLastAssistantMessageText: true,
+        },
+      },
+    });
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain('PRIVATE');
+    expect(JSON.stringify(jest.mocked(captureException).mock.calls)).not.toContain('PRIVATE');
+  });
+
+  test('bounds deferred callback failure log message length', async () => {
+    addSession();
+    jest.mocked(runBotAgent).mockRejectedValue(new Error('x'.repeat(2_000)));
+    await deliver({});
+
+    const failureLog = consoleError.mock.calls.find(
+      call => call[0] === '[BotSessionCallback] Deferred callback processing failed'
+    );
+    const failureDetails = failureLog?.[1] as { errorMessage: string } | undefined;
+    expect(failureDetails?.errorMessage).toHaveLength(1_000);
+    expect(failureDetails?.errorMessage?.endsWith('…')).toBe(true);
   });
 
   test('does not log continuation text that may quote partial evidence', async () => {

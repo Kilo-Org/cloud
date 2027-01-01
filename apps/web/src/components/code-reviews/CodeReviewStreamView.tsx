@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, useRef, useCallback, memo } from 'react';
+import { useEffect, useMemo, useState, useRef, useCallback, memo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -15,7 +15,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, isRetryableQueryError } from '@/lib/trpc/query-error';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import {
   createWebSocketManager,
   type ConnectionState,
@@ -23,15 +23,22 @@ import {
 import type { CloudAgentEvent, StreamError } from '@/lib/cloud-agent-next/event-types';
 import { CLOUD_AGENT_NEXT_WS_URL } from '@kilocode/web-shared/lib/constants';
 import {
+  CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS,
   getCodeReviewDisplayBehavior,
   getCodeReviewTranscriptPollInterval,
   isInFlightReviewStatus,
   isTerminalReviewStatus,
+  mergeSessionMessages as mergeSessionMessagesShared,
+  type SessionMessagesEntriesAdapter,
+  type SessionMessagesResult,
 } from '@kilocode/app-shared/code-review';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
+  applyIncrementalTranscriptEntries,
   createCodeReviewEventBuffer,
+  createPersistentTranscriptEntries,
   formatCodeReviewTimestamp,
+  getTranscriptEntriesChange,
   toCodeReviewDisplayEvent,
   type CodeReviewDisplayEvent,
 } from './code-review-stream-events';
@@ -41,6 +48,10 @@ type CodeReviewStreamViewProps = {
   onComplete?: () => void;
   onStatusChange?: (status: string) => void;
   attempts?: CodeReviewAttemptSummary[];
+  reviewStatusHint?: string;
+  agentVersionHint?: string | null;
+  organizationIdHint?: string | null;
+  isOrganizationReviewHint?: boolean;
 };
 
 type CodeReviewAttemptSummary = {
@@ -63,45 +74,18 @@ type StreamInfoData = {
   agentVersion: string;
 };
 
-type SessionMessagesData =
-  | {
-      success: true;
-      entries: DisplayEvent[];
-      nextCursor?: string;
-      incremental?: boolean;
-      fromIndex?: number;
-      streamInfo?: StreamInfoData;
-    }
-  | { success: false; error: string; streamInfo?: StreamInfoData };
+type SessionMessagesData = SessionMessagesResult<DisplayEvent, StreamInfoData>;
 
-function mergeSessionMessages(
+const transcriptEntriesAdapter: SessionMessagesEntriesAdapter<DisplayEvent> = {
+  create: createPersistentTranscriptEntries,
+  applyIncremental: applyIncrementalTranscriptEntries,
+};
+
+export function mergeSessionMessages(
   previous: SessionMessagesData | undefined,
   incoming: SessionMessagesData
 ): SessionMessagesData {
-  const streamInfo = incoming.streamInfo ?? previous?.streamInfo;
-  const preserveStreamInfo = <T extends SessionMessagesData>(result: T): T =>
-    streamInfo && result.streamInfo !== streamInfo ? ({ ...result, streamInfo } as T) : result;
-  if (!incoming.success) return preserveStreamInfo(incoming);
-  if (incoming.incremental === true) {
-    const base = previous?.success ? previous.entries : [];
-    const fromIndex = Math.max(0, Math.min(incoming.fromIndex ?? base.length, base.length));
-    if (
-      incoming.entries.length === 0 &&
-      previous?.success &&
-      previous.entries.length === fromIndex &&
-      previous.nextCursor === incoming.nextCursor
-    ) {
-      return preserveStreamInfo(previous);
-    }
-    return preserveStreamInfo({
-      ...incoming,
-      entries: base.slice(0, fromIndex).concat(incoming.entries),
-    });
-  }
-  if (incoming.entries.length === 0 && previous?.success && previous.entries.length > 0) {
-    return preserveStreamInfo(previous);
-  }
-  return preserveStreamInfo(incoming);
+  return mergeSessionMessagesShared(previous, incoming, transcriptEntriesAdapter);
 }
 
 const TranscriptRow = memo(function TranscriptRow({ event }: { event: DisplayEvent }) {
@@ -121,6 +105,320 @@ const TranscriptRow = memo(function TranscriptRow({ event }: { event: DisplayEve
     </div>
   );
 });
+
+export const TRANSCRIPT_VIEWPORT_FALLBACK_HEIGHT = 500;
+export const TRANSCRIPT_OVERSCAN_ROWS = 6;
+export const TRANSCRIPT_ROW_GAP = 4;
+export const TRANSCRIPT_ROW_HEIGHT_CACHE_MAX_ENTRIES = 512;
+export const TRANSCRIPT_ROW_HEIGHT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+export type TranscriptLayout = {
+  start: number;
+  end: number;
+  totalHeight: number;
+};
+
+export class TranscriptHeightIndex {
+  private heights: number[] = [];
+  private bit: number[] = [0];
+  private count = 0;
+
+  get length() {
+    return this.count;
+  }
+
+  reset(): void {
+    this.heights = [];
+    this.bit = [0];
+    this.count = 0;
+  }
+
+  rebuild(heights: readonly number[]): void {
+    this.heights = heights.slice();
+    this.count = this.heights.length;
+    this.bit = new Array<number>(this.count + 1).fill(0);
+    for (let index = 1; index <= this.count; index += 1) {
+      this.bit[index] += this.heights[index - 1];
+      const parent = index + (index & -index);
+      if (parent <= this.count) this.bit[parent] += this.bit[index];
+    }
+  }
+
+  prefixSum(length: number): number {
+    let sum = 0;
+    for (
+      let index = Math.min(Math.max(0, length), this.count);
+      index > 0;
+      index -= index & -index
+    ) {
+      sum += this.bit[index];
+    }
+    return sum;
+  }
+
+  getHeight(index: number): number {
+    return index >= 0 && index < this.count ? this.heights[index] : 0;
+  }
+
+  getOffset(index: number): number {
+    return this.prefixSum(Math.max(0, Math.min(index, this.count)));
+  }
+
+  setHeight(index: number, height: number): boolean {
+    if (index < 0 || index >= this.count || !Number.isFinite(height) || height <= 0) return false;
+    const previous = this.heights[index];
+    if (Math.abs(previous - height) < 0.01) return false;
+    const delta = height - previous;
+    this.heights[index] = height;
+    for (let cursor = index + 1; cursor <= this.count; cursor += cursor & -cursor) {
+      this.bit[cursor] += delta;
+    }
+    return true;
+  }
+
+  appendHeight(height: number): void {
+    const nextCount = this.count + 1;
+    const lowBit = nextCount & -nextCount;
+    const rangeStart = nextCount - lowBit;
+    const rangePrefix = this.prefixSum(this.count) - this.prefixSum(rangeStart);
+    this.heights.push(height);
+    this.bit.push(rangePrefix + height);
+    this.count = nextCount;
+  }
+
+  truncate(newLength: number): void {
+    const target = Math.max(0, Math.min(newLength, this.count));
+    if (target === this.count) return;
+    if (target === 0) {
+      this.reset();
+      return;
+    }
+    const removed = this.count - target;
+    if (removed > 64 && removed > target / 2) {
+      this.rebuild(this.heights.slice(0, target));
+      return;
+    }
+    for (let index = this.count - 1; index >= target; index -= 1) {
+      const height = this.heights[index];
+      for (let cursor = index + 1; cursor <= this.count; cursor += cursor & -cursor) {
+        this.bit[cursor] -= height;
+      }
+    }
+    this.heights.length = target;
+    this.bit.length = target + 1;
+    this.count = target;
+  }
+
+  private findFirstVisible(scrollTop: number): number {
+    if (this.count === 0) return 0;
+    let index = 0;
+    let sum = 0;
+    let step = 1;
+    while (step << 1 <= this.count) step <<= 1;
+    for (; step > 0; step >>= 1) {
+      const next = index + step;
+      if (next <= this.count && sum + this.bit[next] <= scrollTop) {
+        index = next;
+        sum += this.bit[next];
+      }
+    }
+    return Math.min(index, this.count - 1);
+  }
+
+  computeLayout(
+    scrollTop: number,
+    viewportHeight: number,
+    overscan = TRANSCRIPT_OVERSCAN_ROWS
+  ): TranscriptLayout {
+    if (this.count === 0) return { start: 0, end: 0, totalHeight: 0 };
+    const totalHeight = this.prefixSum(this.count);
+    const viewport = Math.max(0, viewportHeight);
+    const maxScrollTop = Math.max(0, totalHeight - viewport);
+    const clampedScrollTop = Math.min(Math.max(0, scrollTop), maxScrollTop);
+    const firstVisible = this.findFirstVisible(clampedScrollTop);
+    const bottom = clampedScrollTop + viewport;
+    let end = firstVisible;
+    let offset = this.prefixSum(firstVisible);
+    while (end < this.count && (end === firstVisible || offset < bottom)) {
+      offset += this.heights[end];
+      end += 1;
+    }
+    const clampedOverscan = Math.max(0, Math.floor(overscan));
+    const start = Math.max(0, firstVisible - clampedOverscan);
+    const boundedEnd = Math.min(this.count, Math.max(end, start + 1) + clampedOverscan);
+    return { start, end: boundedEnd, totalHeight };
+  }
+}
+
+type RowHeightCacheEntry = {
+  height: number;
+  signature: string;
+  measuredAt: number;
+};
+
+type RowHeightCache = Map<string, RowHeightCacheEntry>;
+
+function rowCacheKey(event: DisplayEvent, index: number): string {
+  return event.key ? `k:${event.key}` : `i:${index}`;
+}
+
+function rowSignature(event: DisplayEvent): string {
+  const fingerprint = (value: string): number => {
+    let hash = 0x811c9dc5;
+    for (let index = 0; index < value.length; index += 1) {
+      hash ^= value.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return hash >>> 0;
+  };
+  return `${event.timestamp.length}:${fingerprint(event.timestamp)}|${event.eventType}|${
+    event.key ?? ''
+  }|${event.message.length}:${fingerprint(event.message)}|${
+    event.content ? `${event.content.length}:${fingerprint(event.content)}` : ''
+  }`;
+}
+
+function estimateLineCount(text: string, charactersPerLine: number): number {
+  let lines = 0;
+  let start = 0;
+  for (let index = 0; index <= text.length; index += 1) {
+    if (index === text.length || text.charCodeAt(index) === 10) {
+      const length = index - start;
+      lines += Math.max(1, Math.ceil(length / charactersPerLine));
+      start = index + 1;
+    }
+  }
+  return Math.max(1, lines);
+}
+
+export function estimateTranscriptRowHeight(event: DisplayEvent): number {
+  const messageLines = estimateLineCount(event.message, 72);
+  const contentLines = event.content ? estimateLineCount(event.content, 72) : 0;
+  return Math.max(
+    24,
+    TRANSCRIPT_ROW_GAP + 8 + messageLines * 16 + (contentLines > 0 ? 4 + contentLines * 14 : 0)
+  );
+}
+
+function pruneRowHeightCache(
+  cache: RowHeightCache,
+  now: number,
+  maxEntries = TRANSCRIPT_ROW_HEIGHT_CACHE_MAX_ENTRIES,
+  ttlMs = TRANSCRIPT_ROW_HEIGHT_CACHE_TTL_MS
+): void {
+  for (const [key, entry] of cache) {
+    if (now - entry.measuredAt > ttlMs) cache.delete(key);
+  }
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function resolveRowHeight(
+  event: DisplayEvent,
+  index: number,
+  cache: RowHeightCache,
+  now: number
+): number {
+  const key = rowCacheKey(event, index);
+  const cached = cache.get(key);
+  if (cached) {
+    if (now - cached.measuredAt > TRANSCRIPT_ROW_HEIGHT_CACHE_TTL_MS) {
+      cache.delete(key);
+    } else if (cached.signature === rowSignature(event)) {
+      return cached.height;
+    } else {
+      cache.delete(key);
+    }
+  }
+  return estimateTranscriptRowHeight(event);
+}
+
+function recordMeasuredRowHeight(
+  cache: RowHeightCache,
+  event: DisplayEvent,
+  index: number,
+  height: number,
+  now: number
+): void {
+  const key = rowCacheKey(event, index);
+  cache.delete(key);
+  cache.set(key, {
+    height,
+    signature: rowSignature(event),
+    measuredAt: now,
+  });
+  pruneRowHeightCache(cache, now);
+}
+
+type HeightSyncState = {
+  identityKey: string;
+  entries: readonly DisplayEvent[] | undefined;
+};
+
+function syncTranscriptHeightIndex(
+  index: TranscriptHeightIndex,
+  cache: RowHeightCache,
+  stateRef: { current: HeightSyncState },
+  identityKey: string,
+  entries: readonly DisplayEvent[]
+): void {
+  if (stateRef.current.identityKey !== identityKey) {
+    stateRef.current = { identityKey, entries: undefined };
+    index.reset();
+    cache.clear();
+  }
+  const previous = stateRef.current.entries;
+  if (previous === entries) return;
+  const now = Date.now();
+  const change = getTranscriptEntriesChange(previous, entries);
+  const rebuildAll = () => {
+    const heights = new Array<number>(entries.length);
+    for (let row = 0; row < entries.length; row += 1) {
+      const event = entries[row];
+      heights[row] = event ? resolveRowHeight(event, row, cache, now) : 24;
+    }
+    index.rebuild(heights);
+  };
+
+  if (change.full) {
+    rebuildAll();
+  } else if (change.removed === 0 && change.added === 0) {
+    // Reuse all existing heights.
+  } else if (change.suffix === 0 && change.start <= index.length) {
+    index.truncate(change.start);
+    for (let row = change.start; row < entries.length; row += 1) {
+      const event = entries[row];
+      index.appendHeight(event ? resolveRowHeight(event, row, cache, now) : 24);
+    }
+  } else if (change.removed === change.added) {
+    for (let row = change.start; row < change.start + change.added; row += 1) {
+      const event = entries[row];
+      index.setHeight(row, event ? resolveRowHeight(event, row, cache, now) : 24);
+    }
+  } else {
+    rebuildAll();
+  }
+  stateRef.current.entries = entries;
+}
+
+export function buildAttemptParamUrl(
+  pathname: string,
+  currentSearch: string,
+  attemptId: string | undefined,
+  hash: string
+): string {
+  const nextParams = new URLSearchParams(currentSearch);
+  if (attemptId) {
+    nextParams.set('attemptId', attemptId);
+  } else {
+    nextParams.delete('attemptId');
+  }
+  const queryString = nextParams.toString();
+  return `${queryString ? `${pathname}?${queryString}` : pathname}${hash}`;
+}
 
 function formatStatusLabel(status: string): string {
   return status.slice(0, 1).toUpperCase() + status.slice(1);
@@ -145,15 +443,62 @@ function formatAttemptLabel(attempt: CodeReviewAttemptSummary): string {
   return parts.join(' · ');
 }
 
+function formatTranscriptForCopy(entries: readonly DisplayEvent[]): string {
+  const lines: string[] = [];
+  for (let index = 0; index < entries.length; index += 1) {
+    const event = entries[index];
+    if (!event) continue;
+    const timestamp = formatCodeReviewTimestamp(event.timestamp);
+    lines.push(timestamp ? `${timestamp} ${event.message}` : event.message);
+    if (event.content) lines.push(event.content);
+  }
+  return lines.join('\n');
+}
+
+function eventMatchesSearch(event: DisplayEvent, query: string): boolean {
+  if (event.message.toLowerCase().includes(query)) return true;
+  if (event.content?.toLowerCase().includes(query)) return true;
+  return formatCodeReviewTimestamp(event.timestamp).toLowerCase().includes(query);
+}
+
+const TRANSCRIPT_SCROLL_PADDING_Y = 16;
+
+function getTranscriptMaxScrollTop(
+  element: HTMLElement,
+  contentHeight: number,
+  viewportHeight: number
+): number {
+  const scrollHeight = element.scrollHeight;
+  if (typeof scrollHeight === 'number' && scrollHeight > 0) {
+    return Math.max(0, scrollHeight - element.clientHeight);
+  }
+  return Math.max(0, contentHeight + TRANSCRIPT_SCROLL_PADDING_Y * 2 - viewportHeight);
+}
+
+function readElementHeight(element: Element): number | null {
+  if (typeof element.getBoundingClientRect === 'function') {
+    const rect = element.getBoundingClientRect();
+    if (Number.isFinite(rect.height) && rect.height > 0) return rect.height;
+  }
+  const htmlElement = element as HTMLElement;
+  if (typeof htmlElement.offsetHeight === 'number' && htmlElement.offsetHeight > 0) {
+    return htmlElement.offsetHeight;
+  }
+  return null;
+}
+
 export function CodeReviewStreamView({
   reviewId,
   onComplete,
   onStatusChange,
   attempts = [],
+  reviewStatusHint,
+  agentVersionHint,
+  organizationIdHint,
+  isOrganizationReviewHint,
 }: CodeReviewStreamViewProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [events, setEvents] = useState<{
@@ -168,6 +513,15 @@ export function CodeReviewStreamView({
   const [wsError, setWsError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(TRANSCRIPT_VIEWPORT_FALLBACK_HEIGHT);
+  const [layoutVersion, setLayoutVersion] = useState(0);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatchCursor, setSearchMatchCursor] = useState(0);
+  const [searchNavigationNonce, setSearchNavigationNonce] = useState(0);
+  const lastSearchScrollKeyRef = useRef<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const wsManagerRef = useRef<ReturnType<typeof createWebSocketManager> | null>(null);
   const eventBufferRef = useRef<ReturnType<typeof createCodeReviewEventBuffer> | null>(null);
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -183,6 +537,19 @@ export function CodeReviewStreamView({
     nextCursor?: string;
     status?: string;
   } | null>(null);
+  const streamInfoFailureCountRef = useRef(0);
+  const latestStreamInfoFailureCountRef = useRef(0);
+  const awaitingTerminalStatusRef = useRef(false);
+  const retainedTranscriptRef = useRef<{
+    reviewId: string;
+    attemptId?: string;
+    entries: DisplayEvent[];
+  } | null>(null);
+  const heightIndexRef = useRef<TranscriptHeightIndex | null>(null);
+  if (heightIndexRef.current === null) heightIndexRef.current = new TranscriptHeightIndex();
+  const heightIndex = heightIndexRef.current;
+  const heightCacheRef = useRef<RowHeightCache>(new Map());
+  const heightSyncRef = useRef<HeightSyncState>({ identityKey: '', entries: undefined });
 
   const orderedAttempts = [...attempts].sort((a, b) => a.attempt_number - b.attempt_number);
   const attemptIds = orderedAttempts.map(attempt => attempt.id).join('|');
@@ -202,16 +569,16 @@ export function CodeReviewStreamView({
 
   const updateAttemptParam = useCallback(
     (attemptId: string | undefined) => {
-      const nextParams = new URLSearchParams(searchParams.toString());
-      if (attemptId) {
-        nextParams.set('attemptId', attemptId);
-      } else {
-        nextParams.delete('attemptId');
-      }
-      const queryString = nextParams.toString();
-      router.replace(queryString ? `${pathname}?${queryString}` : pathname, { scroll: false });
+      if (typeof window === 'undefined') return;
+      const nextUrl = buildAttemptParamUrl(
+        pathname,
+        searchParams.toString(),
+        attemptId,
+        window.location.hash ?? ''
+      );
+      window.history.replaceState(window.history.state, '', nextUrl);
     },
-    [pathname, router, searchParams]
+    [pathname, searchParams]
   );
 
   useEffect(() => {
@@ -228,18 +595,30 @@ export function CodeReviewStreamView({
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
     eventBufferRef.current = createCodeReviewEventBuffer();
     setEvents({ reviewId, attemptId: effectiveAttemptId, entries: [] });
     setAccessDenied(false);
     setConnectionState({ status: 'disconnected' });
     setWsError(null);
     setAutoScroll(true);
+    setScrollTop(0);
+    setSearchQuery('');
+    setSearchMatchCursor(0);
+    setCopyStatus('idle');
     wasRunningRef.current = false;
     reconcileUntilRef.current = 0;
     previousStatusRef.current = null;
     transcriptPollGenerationRef.current += 1;
     idleTranscriptPollsRef.current = 0;
     previousTranscriptPollRef.current = null;
+    retainedTranscriptRef.current = null;
+    streamInfoFailureCountRef.current = 0;
+    latestStreamInfoFailureCountRef.current = 0;
+    awaitingTerminalStatusRef.current = false;
     wsManagerRef.current?.disconnect();
     wsManagerRef.current = null;
     return () => {
@@ -247,24 +626,62 @@ export function CodeReviewStreamView({
         clearTimeout(flushTimerRef.current);
         flushTimerRef.current = null;
       }
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
     };
   }, [reviewId, effectiveAttemptId]);
 
+  const streamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
+    reviewId,
+    attemptId: effectiveAttemptId,
+  });
   const {
     data: streamInfo,
     error: streamInfoError,
     refetch: refetchStreamInfo,
   } = useQuery({
-    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({
-      reviewId,
-      attemptId: effectiveAttemptId,
-    }),
+    ...streamInfoOptions,
+    queryFn: async context => {
+      if (!streamInfoOptions.queryFn) {
+        throw new Error('Stream info query is unavailable');
+      }
+      try {
+        const result = await streamInfoOptions.queryFn({
+          ...context,
+          queryKey: streamInfoOptions.queryKey,
+        } as never);
+        if (result?.success) {
+          streamInfoFailureCountRef.current = 0;
+        } else {
+          streamInfoFailureCountRef.current = Math.min(streamInfoFailureCountRef.current + 1, 3);
+        }
+        return result;
+      } catch (error) {
+        if (!isAccessDeniedError(error)) {
+          streamInfoFailureCountRef.current = Math.min(streamInfoFailureCountRef.current + 1, 3);
+        }
+        throw error;
+      }
+    },
     refetchInterval: query => {
       if (isAccessDeniedError(query.state.error)) return false;
       const data = query.state.data;
-      if (!data?.success) return 2000;
-
-      return getCodeReviewDisplayBehavior(data).shouldPollStatus ? 2000 : false;
+      if (query.state.error || (data && !data.success)) {
+        return getCodeReviewTranscriptPollInterval(streamInfoFailureCountRef.current);
+      }
+      if (!data?.success) return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
+      if (!getCodeReviewDisplayBehavior(data).shouldPollStatus) return false;
+      if (
+        isSelectedLatestAttempt &&
+        connectionState.status === 'connected' &&
+        !wsError &&
+        !awaitingTerminalStatusRef.current
+      ) {
+        return false;
+      }
+      return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
     enabled: !!reviewId && !accessDenied,
@@ -272,33 +689,96 @@ export function CodeReviewStreamView({
 
   const shouldTrackLatestAttemptStatus =
     !isSelectedLatestAttempt && !!latestAttempt && isInFlightReviewStatus(latestAttempt.status);
+  const latestStreamInfoOptions = trpc.codeReviews.getReviewStreamInfo.queryOptions({
+    reviewId,
+    attemptId: latestAttempt?.id,
+  });
   const { data: latestStreamInfo } = useQuery({
-    ...trpc.codeReviews.getReviewStreamInfo.queryOptions({
-      reviewId,
-      attemptId: latestAttempt?.id,
-    }),
+    ...latestStreamInfoOptions,
+    queryFn: async context => {
+      if (!latestStreamInfoOptions.queryFn) {
+        throw new Error('Latest stream info query is unavailable');
+      }
+      try {
+        const result = await latestStreamInfoOptions.queryFn({
+          ...context,
+          queryKey: latestStreamInfoOptions.queryKey,
+        } as never);
+        if (result?.success) {
+          latestStreamInfoFailureCountRef.current = 0;
+        } else {
+          latestStreamInfoFailureCountRef.current = Math.min(
+            latestStreamInfoFailureCountRef.current + 1,
+            3
+          );
+        }
+        return result;
+      } catch (error) {
+        if (!isAccessDeniedError(error)) {
+          latestStreamInfoFailureCountRef.current = Math.min(
+            latestStreamInfoFailureCountRef.current + 1,
+            3
+          );
+        }
+        throw error;
+      }
+    },
     refetchInterval: query => {
       if (isAccessDeniedError(query.state.error)) return false;
       const data = query.state.data;
-      if (!data?.success) return 2000;
+      if (query.state.error || (data && !data.success)) {
+        return getCodeReviewTranscriptPollInterval(latestStreamInfoFailureCountRef.current);
+      }
+      if (!data?.success) return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
 
       // The selected attempt may be historical while the latest attempt is
       // still running; keep tracking the latest attempt status independently.
-      return isInFlightReviewStatus(data.status) ? 2000 : false;
+      return isInFlightReviewStatus(data.status)
+        ? CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
+        : false;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
     enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied,
   });
 
+  useEffect(() => {
+    latestStreamInfoFailureCountRef.current = 0;
+  }, [reviewId, latestAttempt?.id]);
+
+  useEffect(() => {
+    if (streamInfo?.success && isTerminalReviewStatus(streamInfo.status)) {
+      awaitingTerminalStatusRef.current = false;
+    }
+  }, [streamInfo]);
+
   const initialStreamInfo = streamInfo?.success ? streamInfo : undefined;
-  const initialOrganizationId = initialStreamInfo?.organizationId;
   const initialDisplayBehavior = initialStreamInfo
     ? getCodeReviewDisplayBehavior(initialStreamInfo)
     : null;
+  const hintStatus = selectedAttempt?.status ?? reviewStatusHint;
+  const hasHintStatus = typeof hintStatus === 'string' && hintStatus.length > 0;
+  const hasHintAgentVersion = typeof agentVersionHint === 'string' && agentVersionHint.length > 0;
+  const hasHintOwnership = typeof isOrganizationReviewHint === 'boolean';
+  const hintDisplayBehavior =
+    hasHintStatus && hasHintAgentVersion && hasHintOwnership && hintStatus && agentVersionHint
+      ? getCodeReviewDisplayBehavior({
+          status: hintStatus,
+          agentVersion: agentVersionHint,
+          ...(isOrganizationReviewHint
+            ? { organizationId: organizationIdHint ?? '__organization__' }
+            : {}),
+        })
+      : null;
+  const queryDisplayBehavior = initialDisplayBehavior ?? hintDisplayBehavior;
+  const includeStreamInfo = initialStreamInfo
+    ? Boolean(initialStreamInfo.organizationId)
+    : isOrganizationReviewHint === true;
+  const streamInfoAccessDenied = isAccessDeniedError(streamInfoError);
+  const accessDeniedBeforeSession = accessDenied || streamInfoAccessDenied;
   const sessionMessagesOptions = trpc.codeReviews.getSessionMessages.queryOptions({
     reviewId,
     attemptId: effectiveAttemptId,
-    ...(initialOrganizationId ? { includeStreamInfo: true } : {}),
+    ...(includeStreamInfo ? { includeStreamInfo: true } : {}),
   });
   const {
     data: sessionMessages,
@@ -307,6 +787,7 @@ export function CodeReviewStreamView({
     refetch: refetchSessionMessages,
   } = useQuery({
     ...sessionMessagesOptions,
+    structuralSharing: false,
     queryFn: async context => {
       const transcriptPollGeneration = transcriptPollGenerationRef.current;
       const cached = queryClient.getQueryData<SessionMessagesData>(sessionMessagesOptions.queryKey);
@@ -315,7 +796,7 @@ export function CodeReviewStreamView({
         ? trpc.codeReviews.getSessionMessages.queryOptions({
             reviewId,
             attemptId: effectiveAttemptId,
-            ...(initialOrganizationId ? { includeStreamInfo: true } : {}),
+            ...(includeStreamInfo ? { includeStreamInfo: true } : {}),
             cursor,
           })
         : sessionMessagesOptions;
@@ -366,7 +847,7 @@ export function CodeReviewStreamView({
         }
       } else {
         const entries = merged.entries;
-        const last = entries.at(-1);
+        const last = entries.length > 0 ? entries[entries.length - 1] : undefined;
         const nextSnapshot = {
           entriesLength: entries.length,
           lastEntryKey: last?.key ?? '',
@@ -392,7 +873,10 @@ export function CodeReviewStreamView({
       }
       return merged;
     },
-    enabled: !!reviewId && (initialDisplayBehavior?.shouldLoadMessages ?? false) && !accessDenied,
+    enabled:
+      !!reviewId &&
+      (queryDisplayBehavior?.shouldLoadMessages ?? false) &&
+      !accessDeniedBeforeSession,
     refetchInterval: query => {
       if (isAccessDeniedError(query.state.error)) return false;
       const queryStreamInfo =
@@ -407,7 +891,7 @@ export function CodeReviewStreamView({
         return getCodeReviewTranscriptPollInterval(idleTranscriptPollsRef.current);
       }
       return (queryBehavior?.isTerminal ?? false) && Date.now() < reconcileUntilRef.current
-        ? 2000
+        ? CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS
         : false;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
@@ -425,13 +909,17 @@ export function CodeReviewStreamView({
   const isHistoricalReview = displayBehavior?.isHistorical ?? false;
   const isComplete = displayBehavior?.isTerminal ?? false;
   const shouldLoadMessages = displayBehavior?.shouldLoadMessages ?? false;
+  const sessionMessagesAccessDenied = isAccessDeniedError(sessionMessagesError);
+  const accessDeniedNow = accessDeniedBeforeSession || sessionMessagesAccessDenied;
   const useWebSocket =
-    !!displayBehavior && !shouldLoadMessages && isSelectedLatestAttempt && !accessDenied;
-  const reportedStatus = isSelectedLatestAttempt
-    ? reviewStatus
-    : latestStreamInfo?.success
-      ? latestStreamInfo.status
-      : undefined;
+    !!displayBehavior && !shouldLoadMessages && isSelectedLatestAttempt && !accessDeniedNow;
+  const reportedStatus = accessDeniedNow
+    ? undefined
+    : isSelectedLatestAttempt
+      ? reviewStatus
+      : latestStreamInfo?.success
+        ? latestStreamInfo.status
+        : undefined;
 
   useEffect(() => {
     if (!reportedStatus) return;
@@ -443,6 +931,16 @@ export function CodeReviewStreamView({
       onComplete?.();
     }
   }, [reportedStatus, onComplete, onStatusChange]);
+
+  useEffect(() => {
+    if (sessionMessages?.success && sessionMessages.entries.length > 0) {
+      retainedTranscriptRef.current = {
+        reviewId,
+        attemptId: effectiveAttemptId,
+        entries: sessionMessages.entries,
+      };
+    }
+  }, [reviewId, effectiveAttemptId, sessionMessages]);
 
   const getTicket = useCallback(
     async (
@@ -471,6 +969,7 @@ export function CodeReviewStreamView({
         }
       }
       if (event.streamEventType === 'complete' || event.streamEventType === 'interrupted') {
+        awaitingTerminalStatusRef.current = true;
         void refetchStreamInfo();
       }
     },
@@ -547,24 +1046,13 @@ export function CodeReviewStreamView({
     handleWsError,
   ]);
 
-  useEffect(() => {
-    if (shouldLoadMessages && sessionMessages?.success && sessionMessages.entries.length > 0) {
-      if (flushTimerRef.current !== null) {
-        clearTimeout(flushTimerRef.current);
-        flushTimerRef.current = null;
-      }
-      eventBufferRef.current = createCodeReviewEventBuffer(sessionMessages.entries);
-      setEvents({ reviewId, attemptId: effectiveAttemptId, entries: sessionMessages.entries });
-    }
-  }, [reviewId, effectiveAttemptId, shouldLoadMessages, sessionMessages]);
-
   const isTrackingLiveReview =
     (displayBehavior?.shouldPollStatus ?? false) || (displayBehavior?.shouldPollMessages ?? false);
 
   useEffect(() => {
     if (isTrackingLiveReview) {
       wasRunningRef.current = true;
-    } else if (isComplete && wasRunningRef.current && !accessDenied) {
+    } else if (isComplete && wasRunningRef.current && !accessDeniedNow) {
       wasRunningRef.current = false;
       reconcileUntilRef.current = Date.now() + 10_000;
       void refetchSessionMessages();
@@ -574,37 +1062,247 @@ export function CodeReviewStreamView({
     effectiveAttemptId,
     isTrackingLiveReview,
     isComplete,
-    accessDenied,
+    accessDeniedNow,
     refetchSessionMessages,
   ]);
 
   useEffect(() => {
-    if (isAccessDeniedError(streamInfoError) || isAccessDeniedError(sessionMessagesError)) {
+    if (streamInfoAccessDenied || sessionMessagesAccessDenied) {
       setAccessDenied(true);
+      retainedTranscriptRef.current = null;
     }
-  }, [streamInfoError, sessionMessagesError]);
+  }, [streamInfoAccessDenied, sessionMessagesAccessDenied]);
 
-  const displayEvents: DisplayEvent[] =
+  const retainedTranscript = retainedTranscriptRef.current;
+  const retainedMatchesIdentity =
+    retainedTranscript !== null &&
+    retainedTranscript.reviewId === reviewId &&
+    retainedTranscript.attemptId === effectiveAttemptId;
+  const persistedEvents =
     shouldLoadMessages && sessionMessages?.success && sessionMessages.entries.length > 0
       ? sessionMessages.entries
-      : events.reviewId === reviewId && events.attemptId === effectiveAttemptId
-        ? events.entries
-        : [];
+      : null;
+  const liveEvents =
+    events.reviewId === reviewId && events.attemptId === effectiveAttemptId ? events.entries : [];
+  const displayEvents: DisplayEvent[] = accessDeniedNow
+    ? []
+    : (persistedEvents ??
+      (retainedMatchesIdentity && retainedTranscript ? retainedTranscript.entries : liveEvents));
   const displayError =
     streamInfoError?.message ??
     (streamInfo && !streamInfo.success ? streamInfo.error : null) ??
-    (shouldLoadMessages
+    (shouldLoadMessages || sessionMessagesAccessDenied
       ? (sessionMessagesError?.message ??
         (sessionMessages && !sessionMessages.success ? sessionMessages.error : null))
       : (wsError ?? (connectionState.status === 'error' ? connectionState.error : null)));
+  const showLiveIndicator =
+    !displayError && displayEvents.length > 0 && !isComplete && !isHistoricalReview;
+  const liveIndicatorHeight = showLiveIndicator ? 28 : 0;
+  const identityKey = `${reviewId}:${effectiveAttemptId ?? ''}`;
+  syncTranscriptHeightIndex(
+    heightIndex,
+    heightCacheRef.current,
+    heightSyncRef,
+    identityKey,
+    displayEvents
+  );
+  const layout = useMemo(
+    () => heightIndex.computeLayout(scrollTop, viewportHeight, TRANSCRIPT_OVERSCAN_ROWS),
+    [heightIndex, displayEvents, scrollTop, viewportHeight, layoutVersion]
+  );
+  const visibleRows = useMemo(() => {
+    const rows: Array<{ index: number; event: DisplayEvent; top: number }> = [];
+    let top = heightIndex.getOffset(layout.start);
+    for (let index = layout.start; index < layout.end; index += 1) {
+      const event = displayEvents[index];
+      if (!event) continue;
+      rows.push({ index, event, top });
+      top += heightIndex.getHeight(index);
+    }
+    return rows;
+  }, [displayEvents, heightIndex, layout.start, layout.end, layoutVersion]);
+
+  const normalizedSearchQuery = searchQuery.trim().toLowerCase();
+  const searchMatches = useMemo(() => {
+    if (!normalizedSearchQuery) return [];
+    const matches: number[] = [];
+    for (let index = 0; index < displayEvents.length; index += 1) {
+      const event = displayEvents[index];
+      if (event && eventMatchesSearch(event, normalizedSearchQuery)) matches.push(index);
+    }
+    return matches;
+  }, [displayEvents, normalizedSearchQuery]);
+  const boundedSearchCursor =
+    searchMatches.length === 0 ? 0 : Math.min(searchMatchCursor, searchMatches.length - 1);
+  const selectedSearchRow =
+    searchMatches.length > 0 ? searchMatches[boundedSearchCursor] : undefined;
 
   useEffect(() => {
-    if (autoScroll && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [displayEvents, autoScroll]);
+    setSearchMatchCursor(0);
+  }, [normalizedSearchQuery]);
 
-  if (!streamInfo?.success && !displayError) {
+  useEffect(() => {
+    setSearchMatchCursor(previous =>
+      searchMatches.length === 0 ? 0 : Math.min(previous, searchMatches.length - 1)
+    );
+  }, [searchMatches.length]);
+
+  useEffect(() => {
+    if (!normalizedSearchQuery || selectedSearchRow === undefined) {
+      lastSearchScrollKeyRef.current = null;
+      return;
+    }
+    const element = scrollRef.current;
+    if (!element) return;
+    const scrollKey = `${normalizedSearchQuery}:${selectedSearchRow}:${searchNavigationNonce}`;
+    if (lastSearchScrollKeyRef.current === scrollKey) return;
+    lastSearchScrollKeyRef.current = scrollKey;
+    const totalContentHeight = layout.totalHeight + liveIndicatorHeight;
+    const maxScrollTop = getTranscriptMaxScrollTop(element, totalContentHeight, viewportHeight);
+    const nextScrollTop = Math.min(heightIndex.getOffset(selectedSearchRow), maxScrollTop);
+    element.scrollTop = nextScrollTop;
+    setScrollTop(previous => (Math.abs(previous - nextScrollTop) < 0.5 ? previous : nextScrollTop));
+    setAutoScroll(false);
+  }, [
+    normalizedSearchQuery,
+    selectedSearchRow,
+    searchNavigationNonce,
+    heightIndex,
+    layout.totalHeight,
+    liveIndicatorHeight,
+    viewportHeight,
+  ]);
+
+  const isLoadingCard = !streamInfo?.success && !displayError;
+  const accessDeniedCard =
+    !!displayError &&
+    (accessDeniedNow ||
+      isAccessDeniedError(streamInfoError) ||
+      isAccessDeniedError(sessionMessagesError));
+  const logVisible = !isLoadingCard && !accessDeniedCard;
+
+  useEffect(() => {
+    if (!logVisible) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    const updateViewport = () => {
+      const height = element.clientHeight;
+      if (height > 0) {
+        setViewportHeight(previous => (Math.abs(previous - height) < 0.5 ? previous : height));
+      }
+    };
+    updateViewport();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', updateViewport);
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      const observer = new ResizeObserver(updateViewport);
+      observer.observe(element);
+      return () => {
+        observer.disconnect();
+        if (typeof window !== 'undefined') window.removeEventListener('resize', updateViewport);
+      };
+    }
+    return () => {
+      if (typeof window !== 'undefined') window.removeEventListener('resize', updateViewport);
+    };
+  }, [logVisible]);
+
+  useEffect(() => {
+    if (!logVisible) return;
+    const container = scrollRef.current;
+    if (!container) return;
+    const measure = (elements: Iterable<Element>) => {
+      const now = Date.now();
+      let changed = false;
+      for (const element of elements) {
+        const indexAttribute = element.getAttribute('data-transcript-index');
+        if (indexAttribute === null) continue;
+        const rowIndex = Number(indexAttribute);
+        if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= displayEvents.length) {
+          continue;
+        }
+        const event = displayEvents[rowIndex];
+        if (!event) continue;
+        const height = readElementHeight(element);
+        if (height === null) continue;
+        const strideHeight = Math.max(24, Math.round((height + TRANSCRIPT_ROW_GAP) * 100) / 100);
+        recordMeasuredRowHeight(heightCacheRef.current, event, rowIndex, strideHeight, now);
+        if (heightIndex.setHeight(rowIndex, strideHeight)) changed = true;
+      }
+      if (changed) setLayoutVersion(version => version + 1);
+    };
+    const rowElements = Array.from(container.querySelectorAll('[data-transcript-row]'));
+    measure(rowElements);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(entries => {
+      measure(entries.map(entry => entry.target));
+    });
+    for (const row of rowElements) observer.observe(row);
+    return () => observer.disconnect();
+  }, [logVisible, displayEvents, layout.start, layout.end, heightIndex]);
+
+  useEffect(() => {
+    if (!autoScroll || !logVisible) return;
+    const element = scrollRef.current;
+    if (!element) return;
+    const totalContentHeight = layout.totalHeight + liveIndicatorHeight;
+    const maxScrollTop = getTranscriptMaxScrollTop(element, totalContentHeight, viewportHeight);
+    element.scrollTop = maxScrollTop;
+    setScrollTop(previous => (Math.abs(previous - maxScrollTop) < 0.5 ? previous : maxScrollTop));
+  }, [autoScroll, logVisible, layout.totalHeight, liveIndicatorHeight, viewportHeight]);
+
+  const handleScroll = useCallback(
+    (element: HTMLDivElement) => {
+      const nextScrollTop = element.scrollTop;
+      setScrollTop(nextScrollTop);
+      const totalContentHeight = layout.totalHeight + liveIndicatorHeight;
+      const maxScrollTop = getTranscriptMaxScrollTop(element, totalContentHeight, viewportHeight);
+      const isAtBottom = nextScrollTop >= maxScrollTop - 1;
+      setAutoScroll(previous => (previous === isAtBottom ? previous : isAtBottom));
+    },
+    [layout.totalHeight, liveIndicatorHeight, viewportHeight]
+  );
+
+  const handleCopyTranscript = useCallback(async () => {
+    const text = formatTranscriptForCopy(displayEvents);
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else if (typeof document !== 'undefined') {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand?.('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('failed');
+    }
+    if (copyResetTimerRef.current !== null) clearTimeout(copyResetTimerRef.current);
+    copyResetTimerRef.current = setTimeout(() => {
+      copyResetTimerRef.current = null;
+      setCopyStatus('idle');
+    }, 1500);
+  }, [displayEvents]);
+
+  const moveSearchMatch = useCallback(
+    (delta: number) => {
+      if (searchMatches.length === 0) return;
+      setSearchMatchCursor(
+        (boundedSearchCursor + delta + searchMatches.length) % searchMatches.length
+      );
+      setSearchNavigationNonce(previous => previous + 1);
+    },
+    [boundedSearchCursor, searchMatches.length]
+  );
+
+  if (isLoadingCard) {
     return (
       <Card className="border-l-4 border-l-blue-500">
         <CardHeader>
@@ -617,12 +1315,7 @@ export function CodeReviewStreamView({
     );
   }
 
-  if (
-    displayError &&
-    (accessDenied ||
-      isAccessDeniedError(streamInfoError) ||
-      isAccessDeniedError(sessionMessagesError))
-  ) {
+  if (accessDeniedCard) {
     return (
       <Card className="border-l-4 border-l-red-500">
         <CardHeader className="pb-3">
@@ -723,17 +1416,71 @@ export function CodeReviewStreamView({
         </div>
       </CardHeader>
       <CardContent className="pt-0">
+        {!displayError && displayEvents.length > 0 ? (
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <label className="sr-only" htmlFor={`transcript-search-${reviewId}`}>
+              Search transcript
+            </label>
+            <input
+              id={`transcript-search-${reviewId}`}
+              type="search"
+              value={searchQuery}
+              onInput={event => setSearchQuery(event.currentTarget.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  moveSearchMatch(event.shiftKey ? -1 : 1);
+                }
+              }}
+              placeholder="Search transcript"
+              aria-label="Search transcript"
+              className="bg-background text-foreground placeholder:text-muted-foreground h-7 min-w-40 flex-1 rounded border border-slate-700 px-2 font-mono text-xs sm:max-w-64"
+            />
+            {normalizedSearchQuery && (
+              <div className="flex items-center gap-1 font-mono text-xs text-slate-400">
+                <span role="status" aria-live="polite">
+                  {searchMatches.length === 0
+                    ? 'No matches'
+                    : `${boundedSearchCursor + 1} of ${searchMatches.length}`}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Previous match"
+                  disabled={searchMatches.length === 0}
+                  onClick={() => moveSearchMatch(-1)}
+                  className="rounded border border-slate-700 px-1.5 py-0.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                >
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  aria-label="Next match"
+                  disabled={searchMatches.length === 0}
+                  onClick={() => moveSearchMatch(1)}
+                  className="rounded border border-slate-700 px-1.5 py-0.5 text-slate-300 hover:bg-slate-800 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleCopyTranscript()}
+              className="rounded border border-slate-700 px-2 py-0.5 font-mono text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Copy transcript
+            </button>
+            <span role="status" aria-live="polite" className="font-mono text-xs text-slate-400">
+              {copyStatus === 'copied' ? 'Copied' : copyStatus === 'failed' ? 'Copy failed' : ''}
+            </span>
+          </div>
+        ) : null}
         <div
           ref={scrollRef}
           role="log"
           aria-live="polite"
           className="max-h-[500px] overflow-y-auto rounded-md bg-slate-950 p-4 font-mono text-xs dark:bg-slate-950"
-          onScroll={e => {
-            const element = e.currentTarget;
-            const isAtBottom =
-              Math.abs(element.scrollHeight - element.scrollTop - element.clientHeight) < 1;
-            setAutoScroll(isAtBottom);
-          }}
+          onScroll={event => handleScroll(event.currentTarget)}
         >
           {displayError ? (
             <div role="alert" className="text-red-400">
@@ -756,17 +1503,27 @@ export function CodeReviewStreamView({
               )}
             </div>
           ) : (
-            <div className="space-y-1">
-              {displayEvents.map((event, index) => (
-                <TranscriptRow key={event.key ?? index} event={event} />
-              ))}
+            <>
+              <div className="relative" style={{ height: layout.totalHeight }}>
+                {visibleRows.map(row => (
+                  <div
+                    key={row.event.key ?? row.index}
+                    data-transcript-row=""
+                    data-transcript-index={row.index}
+                    className="absolute right-0 left-0"
+                    style={{ top: row.top }}
+                  >
+                    <TranscriptRow event={row.event} />
+                  </div>
+                ))}
+              </div>
               {!isComplete && !isHistoricalReview && (
-                <div className="flex items-center gap-2 px-2 py-1 text-slate-500">
+                <div className="mt-1 flex items-center gap-2 px-2 py-1 text-slate-500">
                   <div className="h-1.5 w-1.5 animate-pulse rounded-full bg-blue-500" />
                   <span>Live</span>
                 </div>
               )}
-            </div>
+            </>
           )}
         </div>
       </CardContent>

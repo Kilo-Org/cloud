@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 
 import { load } from 'js-yaml';
 
-import { wiringCommand } from './ci-wiring-suites.mjs';
+import { wiringShardCommand, wiringSuites } from './ci-wiring-suites.mjs';
 
 function readWorkflow(name) {
   return load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
@@ -114,5 +114,8 @@ test('sends the payload to the CI Slack webhook and surfaces delivery failures',
 });
 
 test('CI runs the production deployment notification regression tests', () => {
-  assert.ok(readWorkflow('ci').jobs['ci-wiring'].steps.some(step => step.run === wiringCommand));
+  assert.ok(
+    readWorkflow('ci').jobs['ci-wiring'].steps.some(step => step.run === wiringShardCommand)
+  );
+  assert.ok(wiringSuites.includes('scripts/production-deploy-failure.test.mjs'));
 });

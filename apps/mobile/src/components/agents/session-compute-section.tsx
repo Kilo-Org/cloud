@@ -1,3 +1,10 @@
+import {
+  CLOUD_AGENT_CONTAINER_SKUS,
+  computeHourlyUsdFromCentsPerSecond,
+  isComputeRunActive,
+  SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE,
+  type SandboxComputeInstance,
+} from '@kilocode/app-shared/cloud-agent';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
@@ -13,7 +20,6 @@ import {
 } from '@/lib/format';
 import { useComputeRates } from '@/lib/hooks/use-session-compute';
 import {
-  computeHourlyUsdFromCentsPerSecond,
   type SessionComputeCharges,
   type SessionComputeRate,
   type SessionComputeRun,
@@ -75,18 +81,38 @@ function formatRunMeasure(seconds: number, rateCentsPerSecond: number, locale: s
   return duration.length === 0 ? rate : `${duration} × ${rate}`;
 }
 
+const COMPUTE_INSTANCE_BY_SKU: Readonly<Partial<Record<string, SandboxComputeInstance>>> =
+  Object.fromEntries(
+    Object.entries(CLOUD_AGENT_CONTAINER_SKUS).map(([instance, skuId]) => [skuId, instance])
+  ) as Readonly<Partial<Record<string, SandboxComputeInstance>>>;
+
 /**
- * The sandbox size a saved rate belongs to. The catalogue names sizes by their
- * platform instance, so the two selectable sizes are the only ones shown.
+ * The sandbox size a saved rate belongs to. The shared SKU table maps the
+ * catalogue row onto its compute instance, and the shared descriptor contract
+ * supplies the canonical label. Existing localized copy still wins when a
+ * translation key matches that label.
  */
 function rateLabel(rate: SessionComputeRate): string | null {
-  if (rate.instance === 'standard-3') {
-    return i18n.t('cloudAgent.compute.mediumSandbox');
+  const instance = COMPUTE_INSTANCE_BY_SKU[rate.skuId];
+  if (instance === undefined) {
+    return null;
   }
-  if (rate.instance === 'standard-4') {
-    return i18n.t('cloudAgent.compute.largeSandbox');
+  const descriptor = SANDBOX_DESCRIPTOR_BY_COMPUTE_INSTANCE[instance];
+  switch (descriptor.label) {
+    case 'Medium': {
+      return i18n.exists('cloudAgent.compute.mediumSandbox')
+        ? i18n.t('cloudAgent.compute.mediumSandbox')
+        : descriptor.label;
+    }
+    case 'Large': {
+      return i18n.exists('cloudAgent.compute.largeSandbox')
+        ? i18n.t('cloudAgent.compute.largeSandbox')
+        : descriptor.label;
+    }
+    default: {
+      return descriptor.label;
+    }
   }
-  return null;
 }
 
 /**
@@ -171,11 +197,17 @@ export function SessionComputeSectionView({
   }
 
   // A rate the catalogue no longer accepts new usage for is not a rate a new
-  // sandbox can be billed at, so the block only names the ones it can offer.
-  const availableRates = (rates ?? []).filter(
-    (rate): rate is SessionComputeRate & { hourlyUsd: number } =>
-      rate.available && rate.hourlyUsd !== null && rate.hourlyUsd > 0
-  );
+  // sandbox can be billed at, so the block only names the ones it can offer
+  // that also map onto a shared sandbox descriptor.
+  const availableRates = (rates ?? [])
+    .filter(
+      (rate): rate is SessionComputeRate & { hourlyUsd: number } =>
+        rate.available && rate.hourlyUsd !== null && rate.hourlyUsd > 0
+    )
+    .flatMap(rate => {
+      const label = rateLabel(rate);
+      return label === null ? [] : [{ rate, label }];
+    });
 
   return (
     <View
@@ -230,22 +262,16 @@ export function SessionComputeSectionView({
           <Text className="text-xs text-muted-foreground">
             {t('cloudAgent.compute.currentRates')}
           </Text>
-          {availableRates.map(rate => {
-            const label = rateLabel(rate);
-            if (label === null) {
-              return null;
-            }
-            return (
-              <View key={rate.instance} className="flex-row items-center justify-between gap-3">
-                <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={1}>
-                  {label}
-                </Text>
-                <Text className="shrink-0 text-xs text-foreground tabular-nums">
-                  {formatPerHourRate(rate.hourlyUsd)}
-                </Text>
-              </View>
-            );
-          })}
+          {availableRates.map(({ rate, label }) => (
+            <View key={rate.skuId} className="flex-row items-center justify-between gap-3">
+              <Text className="min-w-0 flex-1 text-xs text-foreground" numberOfLines={1}>
+                {label}
+              </Text>
+              <Text className="shrink-0 text-xs text-foreground tabular-nums">
+                {formatPerHourRate(rate.hourlyUsd)}
+              </Text>
+            </View>
+          ))}
         </View>
       ) : null}
     </View>
@@ -255,7 +281,7 @@ export function SessionComputeSectionView({
 function ComputeRunRow({ run }: Readonly<{ run: SessionComputeRun }>) {
   const locale = i18n.language;
   const start = parseTimestamp(run.startedAt);
-  const stopped = run.running || run.stoppedAt === null ? null : parseTimestamp(run.stoppedAt);
+  const stopped = isComputeRunActive(run) ? null : parseTimestamp(run.stoppedAt);
   const end =
     stopped === null ? i18n.t('cloudAgent.compute.now') : formatClockTime(stopped, locale);
   const today = formatDate(new Date(), locale, { dateStyle: 'short' });

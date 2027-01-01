@@ -175,8 +175,6 @@ async function resolveClient(): Promise<ClientResolution> {
       variable: 'session sync summaries sender',
       label: 'session sync summaries',
       request: STS_SESSION_SYNC_SUMMARIES_READ,
-      // The summaries routes admit only an STS token; there is no legacy credential arm.
-      legacyHeaders: async () => ({}),
     });
     const authorization = headers.Authorization;
     if (!authorization?.startsWith('Bearer ')) {

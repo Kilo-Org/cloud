@@ -32,52 +32,48 @@ export function ProfileOrganizationsSection({ orgs }: ProfileOrganizationsSectio
                 href={`/organizations/${encodeURIComponent(org.organizationId)}`}
                 className="block"
               >
-                <Card className="hover:border-primary/20 transition-shadow duration-200 hover:shadow-md">
-                  <CardContent className="p-4">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-3">
-                        <div className="shrink-0">
-                          <div className="bg-primary/10 flex h-10 w-10 items-center justify-center rounded-lg">
-                            <Building2 className="text-primary h-5 w-5" />
-                          </div>
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-1 flex items-center gap-3">
-                            <h4 className="text-foreground truncate text-lg font-semibold">
-                              {org.organizationName}
-                            </h4>
-                            <Badge
-                              variant={getRoleBadgeVariant(org.role)}
-                              className="flex items-center gap-1"
-                            >
-                              {getRoleIcon(org.role)}
-                              {getRoleLabel(org.role)}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-4">
-                            <div className="text-muted-foreground flex items-center gap-1 text-sm">
-                              <Users className="h-4 w-4" />
-                              <span>
-                                {org.memberCount} member{org.memberCount !== 1 ? 's' : ''}
-                              </span>
-                            </div>
-                            {org.role === 'owner' && (
-                              <div className="text-muted-foreground flex items-center gap-1 text-sm">
-                                <PiggyBank className="h-4 w-4" />
-                                <span className="font-mono">{formatMicrodollars(org.balance)}</span>
-                              </div>
-                            )}
-                          </div>
+                <div className="bg-surface-inset rounded-lg p-4 transition-colors duration-200 hover:bg-surface-hover">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 items-center space-x-3">
+                      <div className="shrink-0">
+                        <div className="bg-primary/10 flex h-10 w-10 items-center justify-center rounded-lg">
+                          <Building2 className="text-primary h-5 w-5" />
                         </div>
                       </div>
-                      <div className="flex items-center gap-6">
-                        <div className="text-muted-foreground flex items-center">
-                          <span className="text-sm">View details →</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <h4 className="text-foreground min-w-0 truncate text-lg font-semibold">
+                            {org.organizationName}
+                          </h4>
+                          <Badge
+                            variant={getRoleBadgeVariant(org.role)}
+                            className="flex shrink-0 items-center gap-1"
+                          >
+                            {getRoleIcon(org.role)}
+                            {getRoleLabel(org.role)}
+                          </Badge>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                          <div className="text-muted-foreground flex items-center gap-1 text-sm">
+                            <Users className="h-4 w-4" />
+                            <span>
+                              {org.memberCount} member{org.memberCount !== 1 ? 's' : ''}
+                            </span>
+                          </div>
+                          {org.role === 'owner' && (
+                            <div className="text-muted-foreground flex items-center gap-1 text-sm">
+                              <PiggyBank className="h-4 w-4" />
+                              <span className="font-mono">{formatMicrodollars(org.balance)}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
-                  </CardContent>
-                </Card>
+                    <span className="text-muted-foreground shrink-0 text-sm whitespace-nowrap">
+                      View details →
+                    </span>
+                  </div>
+                </div>
               </Link>
             ))}
           </CardContent>

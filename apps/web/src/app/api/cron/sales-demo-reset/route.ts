@@ -9,19 +9,24 @@ import { restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { invalidateOrganizationEntitlementCache } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 
+const demoOrganizationSelection = {
+  id: organizations.id,
+  created_by_kilo_user_id: organizations.created_by_kilo_user_id,
+};
+
+function liveSalesDemoWhere() {
+  return and(isNull(organizations.deleted_at), isSalesDemoSettings(sql`${organizations.settings}`));
+}
+
+async function findDemoOrganizations() {
+  return db.select(demoOrganizationSelection).from(organizations).where(liveSalesDemoWhere());
+}
+
 export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
 
-  const demoOrgs = await db
-    .select({
-      id: organizations.id,
-      created_by_kilo_user_id: organizations.created_by_kilo_user_id,
-    })
-    .from(organizations)
-    .where(
-      and(isSalesDemoSettings(sql`${organizations.settings}`), isNull(organizations.deleted_at))
-    );
+  const demoOrgs = await findDemoOrganizations();
 
   let reset = 0;
   let failed = 0;

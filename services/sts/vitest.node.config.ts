@@ -37,11 +37,13 @@ export default defineConfig({
                 '../../dev/local/auth/workloads.json',
                 '../../packages/db/src/schema.ts',
                 '../../packages/web-shared/src/lib/bouncer/sts-auth-contract.ts',
+                '../../packages/web-shared/src/lib/read-replicas.ts',
                 '../../scripts/prod-operator/**',
                 '../../services/github-egress/deploy/aws/template.egress.json',
                 '../../services/github-egress/deploy/aws/verify-bundle.mjs',
                 '../../services/usage-ingest/README.md',
                 '../../services/uts/migrations/**',
+                '../../services/uts/production-migration-target.json',
               ],
               'test/runtime/**/*.test.ts': [
                 'src/**',

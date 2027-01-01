@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 
@@ -7,7 +8,9 @@ import { Text } from '@/components/ui/text';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { usePersonalInvoicesPage } from '@/lib/hooks/use-personal-credits';
+import { PERSONAL_INVOICES_QUERY_KEY } from '@/lib/invoices-query-key';
 import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation';
+import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 
 /**
  * The person's own Stripe invoices. It reads the same page the web `/invoices`
@@ -17,10 +20,14 @@ import { CREDIT_HISTORY_HREF, PROFILE_TAB_HREF } from '@/lib/profile-navigation'
 export function PersonalInvoicesScreen() {
   const { t } = useTranslation();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const { query, entries, hasMore, isRetentionLimited } = usePersonalInvoicesPage();
   // An invoice can appear off-screen (a renewal charging while the app is
-  // backgrounded), so the list refreshes when the route regains foreground.
-  useRouteForegroundRefresh([[['user', 'invoicesPage']]]);
+  // backgrounded), so the list reconciles page one when the route regains
+  // foreground instead of refetching every retained page.
+  useRouteForegroundRefresh([PERSONAL_INVOICES_QUERY_KEY], {
+    onRefresh: () => reconcileFirstPage(queryClient, PERSONAL_INVOICES_QUERY_KEY),
+  });
 
   return (
     <InvoiceListScreen
@@ -28,6 +35,7 @@ export function PersonalInvoicesScreen() {
       subtitle={t('invoices.personalPeriod')}
       backFallback={PROFILE_TAB_HREF}
       query={query}
+      refreshQueryKey={PERSONAL_INVOICES_QUERY_KEY}
       entries={entries}
       hasMore={hasMore}
       isRetentionLimited={isRetentionLimited}

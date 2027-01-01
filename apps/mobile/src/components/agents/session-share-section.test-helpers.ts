@@ -9,7 +9,7 @@ export type ShareRefetchResult = {
   isError: boolean;
 };
 
-/** What the section's `cliSessionsV2.get` read returns; every case replaces it. */
+/** What the section's `cliSessionsV2.getShareIdentity` read returns; every case replaces it. */
 export type ShareQueryState = {
   data?: { public_id?: string | null };
   isPending: boolean;
@@ -65,6 +65,7 @@ const holder = vi.hoisted(
     lastShareInput: ShareInput | null;
     lastUnshareInput: unknown;
     confirm: ShareConfirmConfig | null;
+    announcements: string[];
   } => ({
     queryState: {
       data: undefined,
@@ -86,6 +87,7 @@ const holder = vi.hoisted(
     lastShareInput: null,
     lastUnshareInput: undefined,
     confirm: null,
+    announcements: [],
   })
 );
 export { holder };
@@ -132,9 +134,9 @@ vi.mock('@tanstack/react-query', () => ({
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     cliSessionsV2: {
-      get: {
+      getShareIdentity: {
         queryOptions: (_input: unknown, options?: Record<string, unknown>) => ({ ...options }),
-        queryKey: () => ['get'],
+        queryKey: () => ['getShareIdentity'],
       },
       share: { mutationOptions: (config?: object) => ({ ...config, share: true }) },
       unshare: { mutationOptions: (config?: object) => ({ ...config, unshare: true }) },
@@ -158,6 +160,11 @@ vi.mock('expo-clipboard', () => ({
   },
 }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: {
+    announceForAccessibility: (message: string) => {
+      holder.announcements.push(message);
+    },
+  },
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   Share: {
@@ -194,6 +201,7 @@ vi.mock('react-i18next', async importOriginal => {
 });
 
 beforeEach(() => {
+  holder.announcements = [];
   holder.queryState = {
     data: undefined,
     isPending: true,

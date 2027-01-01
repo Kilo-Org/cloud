@@ -1,3 +1,5 @@
+import * as z from 'zod';
+
 export const TOPUP_AMOUNT_QUERY_STRING_KEY = 'topup-amount-usd';
 export const TOPUP_TRANSACTION_QUERY_STRING_KEY = 'topup-transaction-id';
 export const TOPUP_STATUS_QUERY_STRING_KEY = 'topup-status';
@@ -12,6 +14,12 @@ export const STRIPE_SUB_QUERY_STRING_KEY = 'subscription_session_id';
 export const MIN_ORGANIZATION_SEATS = 1;
 export const MAX_ORGANIZATION_SEATS = 100;
 export const MAX_ORGANIZATION_SEATS_MESSAGE = `If you want to create more than ${MAX_ORGANIZATION_SEATS} seats please contact our enterprise support team.`;
+
+export const SubscriptionsSeatQuantitySchema = z
+  .number()
+  .int('Quantity must be a whole number')
+  .min(MIN_ORGANIZATION_SEATS)
+  .max(MAX_ORGANIZATION_SEATS, MAX_ORGANIZATION_SEATS_MESSAGE);
 
 export function clampOrganizationSeatCount(count: number): number {
   return Math.min(MAX_ORGANIZATION_SEATS, Math.max(MIN_ORGANIZATION_SEATS, count));

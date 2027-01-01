@@ -27,7 +27,7 @@ import {
   lazyImportRefusal,
   signInChoices,
 } from '../../src/signin/flows';
-import { signInHandoff } from '../../src/signin/handoff';
+import { CLI_ORG_INVALID_SSO_DESCRIPTION, signInHandoff } from '../../src/signin/handoff';
 import { requiresReauthentication } from '../../src/signin/reauthentication';
 import { anonymousWriteRetryAfter } from '../../src/signin/limits';
 import { signInPage, signUpStepUpPage } from '../../src/signin/pages';
@@ -48,6 +48,7 @@ import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { idpConfirmationBinding } from '../../src/signin/requests';
 import { handleSsoRequest, startSso } from '../../src/signin/sso/routes';
+import { runWithTraceContext } from '../../src/trace';
 import { base64url, sha256 } from '../../src/token/credentials';
 import { deviceDeps, fakeSignIn } from './signin-support';
 import { fakeGrants, oauthDeps, storeFailure } from './oauth-support';
@@ -227,6 +228,43 @@ it('takes the same browser account through target WorkOS before binding CLI orga
   expect(
     await handoff(request(denial.replace('denied.', 'verified.'), oldCookie), pending)
   ).toEqual(refused);
+});
+
+it('refuses invalid organization SSO with actionable non-identifying guidance', async () => {
+  const orgId = crypto.randomUUID();
+  const pending: PendingAuthorization = {
+    client: {
+      kind: 'first_party',
+      redirectKind: 'loopback',
+      clientClass: 'desktop',
+      clientId: 'kilo-cli',
+      name: 'Kilo CLI',
+    },
+    redirectUri: 'http://127.0.0.1:4100/callback',
+    orgHint: orgId,
+    audiences: ['kilo-api'],
+    scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+  };
+  const signIn = fakeSignIn({
+    cliOrgPreflight: async () => ({ kind: 'invalid_sso' as const }),
+  });
+  const handoff = signInHandoff(signIn.deps, null);
+  const cookie = `${SESSION_COOKIE}=${'B'.repeat(43)}`;
+  const result = await handoff(
+    new Request(new URL(`/authorize?client_id=kilo-cli&org=${orgId}&state=cli-state`, ISSUER), {
+      headers: { Cookie: cookie },
+    }),
+    pending
+  );
+  expect(result).toEqual({
+    status: 'refused',
+    error: 'server_error',
+    description: CLI_ORG_INVALID_SSO_DESCRIPTION,
+  });
+  expect(CLI_ORG_INVALID_SSO_DESCRIPTION).toBe(
+    'organization SSO is misconfigured; ask an organization admin to verify the organization has one active SSO connection and a verified domain'
+  );
+  expect(CLI_ORG_INVALID_SSO_DESCRIPTION).not.toContain(orgId);
 });
 
 it('re-renders a CLI SSO confirmation whose activation hash predates the deploy', async () => {
@@ -2838,6 +2876,112 @@ describe('SSO routes', () => {
     expect(brokenHtml).not.toContain('class="back-link"');
   });
 
+  it('logs renewal recovery store failures with structured attribution and trace correlation', async () => {
+    const binding = { accountId: 'oauth/device-renewal', sessionId: crypto.randomUUID() };
+    const marked = deviceRenewalReturnTo('/device', binding);
+    const state = 'S'.repeat(43);
+    const binder = 'B'.repeat(43);
+    const session = 'V'.repeat(43);
+    const flowCookie = `${flowCookieName(await sha256(state))}=${binder}`;
+    const cookie = `${flowCookie}; ${SESSION_COOKIE}=${session}`;
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736';
+    const trace = {
+      traceparent: `00-${traceId}-00f067aa0ba902b7-01`,
+      traceId,
+    };
+    const flow = {
+      intent: 'sign_in' as const,
+      returnTo: marked,
+      connection: 'conn_1',
+      organization: 'org_1',
+      appOrganizationId: crypto.randomUUID(),
+    };
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logs = () => errors.mock.calls.map(([line]) => JSON.parse(String(line)));
+    const recoveryRequest = () =>
+      new Request(`${ISSUER}/signin/sso/callback?error=server_error&state=${state}`, {
+        headers: { Cookie: cookie },
+      });
+    try {
+      await runWithTraceContext(trace, async () => {
+        const { methods: sessionFailure } = methodsWith({
+          readFlow: async () => flow,
+          readRenewalSession: async () => {
+            throw storeFailure('retryable');
+          },
+        });
+        const sessionPage = await handleSsoRequest(
+          recoveryRequest(),
+          '/signin/sso/callback',
+          sessionFailure
+        );
+        if (sessionPage === null) throw new Error('expected the callback page');
+        expect(sessionPage.status).toBe(400);
+        const sessionHtml = await sessionPage.text();
+        expect(sessionHtml).not.toContain('action="/device/sign-out"');
+
+        const { methods: genericFailure } = methodsWith({
+          readFlow: async () => flow,
+          readRenewalSession: async () => {
+            throw new Error('renewal-session-secret-message');
+          },
+        });
+        await handleSsoRequest(recoveryRequest(), '/signin/sso/callback', genericFailure);
+
+        const { methods: flowFailure } = methodsWith({
+          readFlow: async () => {
+            throw storeFailure('permanent');
+          },
+        });
+        const flowPage = await handleSsoRequest(
+          recoveryRequest(),
+          '/signin/sso/callback',
+          flowFailure
+        );
+        if (flowPage === null) throw new Error('expected the callback page');
+        expect(flowPage.status).toBe(400);
+        const flowHtml = await flowPage.text();
+        expect(flowHtml).not.toContain('action="/device/sign-out"');
+        expect(flowHtml).not.toContain('name="approval_session"');
+
+        expect(logs()).toEqual([
+          {
+            event: 'uts.oauth.store_failed',
+            endpoint: 'signin_renewal_session',
+            failure: 'retryable',
+            sqlState: '08006',
+            traceId,
+          },
+          {
+            event: 'uts.oauth.failed',
+            endpoint: 'signin_renewal_session',
+            error: 'Error',
+            traceId,
+          },
+          {
+            event: 'uts.oauth.store_failed',
+            endpoint: 'signin_renewal_flow_read',
+            failure: 'permanent',
+            sqlState: '23514',
+            traceId,
+          },
+        ]);
+        const serialized = errors.mock.calls.map(([line]) => String(line)).join('\n');
+        for (const sensitive of [
+          state,
+          binder,
+          session,
+          binding.accountId,
+          binding.sessionId,
+          'renewal-session-secret-message',
+        ])
+          expect(serialized).not.toContain(sensitive);
+      });
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('keeps the tab code on an ordinary WorkOS sign-in that returns to /device', async () => {
     const { methods } = methodsWith({
       startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
@@ -5401,7 +5545,7 @@ describe('email routes', () => {
       Buffer.from('BCDFGHJK')
     );
     const legacyV1 = Buffer.concat([v1Iv, new Uint8Array(v1Ct)]).toString('base64url');
-    for (const returnTo of [sealed, `/device?continuation=${legacyV1}`]) {
+    for (const returnTo of [sealed]) {
       const byCode = methodsWith({
         verifyEmailCode: async () => ({
           outcome: 'signed_in',
@@ -5435,7 +5579,7 @@ describe('email routes', () => {
     // A value sealed under another key or altered returns to the device page without a code.
     const foreign = await sealedReturnPath(new Uint8Array(32).fill(1), 'BCDFGHJK');
     const altered = `${sealed.slice(0, -1)}${sealed.endsWith('A') ? 'B' : 'A'}`;
-    for (const returnTo of [foreign, altered]) {
+    for (const returnTo of [foreign, altered, `/device?continuation=${legacyV1}`]) {
       const other = methodsWith({
         verifyEmailCode: async () => ({ outcome: 'signed_in', returnTo, signedIn: signedIn() }),
       });

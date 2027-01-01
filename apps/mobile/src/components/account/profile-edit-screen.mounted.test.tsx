@@ -598,6 +598,24 @@ describe('ProfileEditScreen', () => {
     expect(state.refetchDisplayName).toHaveBeenCalledTimes(1);
   });
 
+  it('does not refetch the display name while the user id is unknown', async () => {
+    state.identityError = true;
+    state.userId = undefined;
+    const root = await mount();
+    const [errorView] = root.findAll(node => Object.is(node.type, 'QueryError'));
+    if (!errorView) {
+      throw new Error('missing QueryError');
+    }
+
+    act(() => {
+      (errorView.props.onRetry as () => void)();
+    });
+
+    expect(state.refetchIdentity).toHaveBeenCalledTimes(1);
+    expect(state.refetchLinks).toHaveBeenCalledTimes(1);
+    expect(state.refetchDisplayName).not.toHaveBeenCalled();
+  });
+
   it('keeps the fields live and takes one save while a save is pending', async () => {
     state.links = { linkedinUrl: 'https://www.linkedin.com/in/ada', githubUrl: null };
     state.pending = true;

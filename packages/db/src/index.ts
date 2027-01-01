@@ -41,6 +41,7 @@ export {
 export {
   computeDatabaseUrl,
   DatabaseTlsPolicyError,
+  MissingDatabaseConfigError,
   getDatabaseClientConfig,
   postgresConnectionTarget,
   selectedPostgresUrlVariable,
@@ -67,7 +68,10 @@ export {
 } from './security-agent-command-repository';
 export {
   activeCanonicalGitHubInstallation,
+  canonicalOrLegacyGitHubInstallationSql,
+  healthyCanonicalGitHubInstallationSql,
   organizationWorkflowGitHubConnectionEligibility,
+  type CanonicalGitHubInstallationOptions,
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
 } from './organization-github-connection';
@@ -99,8 +103,6 @@ export {
   createSessionAssociatedPr,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
-  sessionAssociatedPr,
-  sessionAssociatedPrRefresh,
   selectSessionAssociatedPrColumns,
   selectSessionAssociatedPrRefreshColumns,
   workspacePullRequestPriorityOrderSql,
@@ -115,8 +117,28 @@ export {
   registrationVersionSql,
 } from './push-registration-version';
 export { unblockedAccountSql, type AccountBlockRelation } from './account-blocked';
+export { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 export {
   activeOrganizationOwnerSql,
   unblockedOrganizationOwnerRecipientSql,
 } from './organization-owner-recipient';
+export {
+  buildOrganizationServiceAccountUserValues,
+  computeOpenRouterDownstreamSafetyIdentifier,
+  computeOpenRouterUpstreamSafetyIdentifier,
+  computeProviderSpecificHash,
+  computeVercelDownstreamSafetyIdentifier,
+  OPENROUTER_PROVIDER_HASH_PEPPER,
+  organizationServiceAccountsLockKey,
+  VERCEL_PROVIDER_HASH_PEPPER,
+  type OrganizationServiceAccountUserValues,
+} from './organization-service-account';
+export {
+  activeMembershipAccountCondition,
+  inheritedParentMembershipJoinCondition,
+  liveOrganizationCondition,
+  membershipCondition,
+  type OrganizationColumns,
+  type OrganizationMembershipColumns,
+} from './organization-membership';
 export { and, eq, inArray, like, lt, ne, or, sql } from 'drizzle-orm';

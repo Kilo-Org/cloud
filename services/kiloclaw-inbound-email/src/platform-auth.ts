@@ -1,12 +1,14 @@
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER } from '@kilocode/sts-contracts';
+import { brokerProofFromEnv, type SecretsExecutionContext } from '@kilocode/secrets-client';
+import {
+  STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER,
+  requireWorkerEnvironment,
+} from '@kilocode/sts-contracts';
 import {
   PlatformCredentialError,
   kiloclawPlatformCredential as resolveKiloclawPlatformCredential,
   type PlatformCredential,
   type PlatformCredentialFailure,
 } from '@kilocode/worker-utils/platform-credential';
-import { kiloclawInboundEmailBrokerProof } from './secrets';
 import type { AppEnv } from './types';
 
 export { PlatformCredentialError };
@@ -21,6 +23,7 @@ export function kiloclawPlatformCredential(
   ctx?: SecretsExecutionContext
 ): Promise<PlatformCredential> {
   return resolveKiloclawPlatformCredential(env, STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER, ctx, {
-    brokerProof: () => kiloclawInboundEmailBrokerProof(env),
+    brokerProof: () =>
+      brokerProofFromEnv(env, 'kiloclaw-inbound-email', requireWorkerEnvironment(env.WORKER_ENV)),
   });
 }

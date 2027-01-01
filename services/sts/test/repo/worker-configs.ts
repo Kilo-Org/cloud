@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   AUDIT_QUEUES,
@@ -16,13 +16,23 @@ import {
   managerLoginAudience,
   normalizeManagerBaseUrl,
   normalizeManagerIdentityId,
+  stsGithubAppRelayUrl,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { EnvVarsSchema } from '../../src/env';
+import { resolveMigrationClientEndpoint } from '../../src/db-migration-leases/postgres';
+import { DbMigrationLeaseTargetsSchema, EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
 import externalWorkloads from './external-workloads.json';
+import { repoRoot } from './repo';
 import { localWorkloads } from '../../../../dev/local/auth/local-workloads';
+import productionMigrationTarget from '../../../../services/uts/production-migration-target.json';
+import githubAppRelayConfig from '../../../../services/github-app-relay/deploy/config.json';
+
+/** The one production GitHub App relay URL STS calls, derived from the relay's deploy config. */
+export const GITHUB_APP_RELAY_PRODUCTION_URL = stsGithubAppRelayUrl(
+  githubAppRelayConfig.publicOrigin
+);
 
 /**
  * Every deployed name of the STS Worker and the STS environment it serves. A consumer's top-level
@@ -1382,13 +1392,33 @@ export function internalWorkerProblems(configs: readonly WorkerConfig[]): string
   return problems;
 }
 
+const PRIMARY_SUPABASE_REF = (() => {
+  const source = readFileSync(
+    join(repoRoot, 'packages/web-shared/src/lib/read-replicas.ts'),
+    'utf8'
+  );
+  const match = /^export const PRIMARY_SUPABASE_REF = '([^']+)';$/m.exec(source);
+  if (match?.[1] === undefined) {
+    throw new Error(
+      'PRIMARY_SUPABASE_REF is missing from packages/web-shared/src/lib/read-replicas.ts'
+    );
+  }
+  return match[1];
+})();
+const UTS_PRODUCTION_PROJECT_REF = productionMigrationTarget.projectRef;
+const productionDbHost = (projectRef: string) => `db.${projectRef}.supabase.co`;
+
 /**
  * Problems with the vars of each STS deployment block: Wrangler inherits no vars into an env
  * block, and `readConfig` refuses every request when one is missing or malformed (a bad kid in
  * `TOKEN_SIGNING_KIDS_REVOKED`, say), so each block must pass `EnvVarsSchema` on its own, and its
  * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`), or the
  * local block's own loopback issuer, which only a local run serves. Each
- * `DB_MIGRATION_LEASE_TARGETS` Hyperdrive binding must exist in the same block.
+ * `DB_MIGRATION_LEASE_TARGETS` Hyperdrive binding must exist in the same block, and production's
+ * app and UTS targets must resolve to their canonical hosts; production's `GITHUB_APP_RELAY_URL`
+ * must equal the URL derived from the relay's deploy config and shared path prefix. The STS test
+ * config's lease targets
+ * must parse with `DbMigrationLeaseTargetsSchema` and reference no production project ref.
  */
 export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -1414,6 +1444,59 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
           problems.push(
             `${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} names ${targetConfig.binding}, which is no Hyperdrive binding of this block`
           );
+        }
+      }
+      if (block.env === null) {
+        if (vars.data.GITHUB_APP_RELAY_URL !== GITHUB_APP_RELAY_PRODUCTION_URL) {
+          problems.push(
+            `${block.where}: GITHUB_APP_RELAY_URL is ${vars.data.GITHUB_APP_RELAY_URL}, expected ${GITHUB_APP_RELAY_PRODUCTION_URL}`
+          );
+        }
+        for (const [targetName, expectedHost] of [
+          ['app', productionDbHost(PRIMARY_SUPABASE_REF)],
+          ['uts', productionDbHost(UTS_PRODUCTION_PROJECT_REF)],
+        ] as const) {
+          const targetConfig = vars.data.DB_MIGRATION_LEASE_TARGETS[targetName];
+          if (targetConfig === undefined) {
+            problems.push(`${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} is required`);
+            continue;
+          }
+          const { host } = resolveMigrationClientEndpoint(targetConfig);
+          if (host !== expectedHost) {
+            problems.push(
+              `${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} resolves to ${host}, expected ${expectedHost}`
+            );
+          }
+        }
+      }
+    }
+  }
+  for (const worker of configs.filter(({ config }) => config.name === 'sts-test')) {
+    for (const block of blocksOf(worker).filter(candidate => !candidate.preview)) {
+      const parsed = DbMigrationLeaseTargetsSchema.safeParse(
+        block.bindings.vars?.DB_MIGRATION_LEASE_TARGETS
+      );
+      if (!parsed.success) {
+        problems.push(
+          `${block.where}: DB_MIGRATION_LEASE_TARGETS is invalid: ${parsed.error.message}`
+        );
+        continue;
+      }
+      for (const [targetName, targetConfig] of Object.entries(parsed.data)) {
+        if (targetConfig === undefined) continue;
+        const hosts =
+          targetConfig.mode === 'hyperdrive'
+            ? [targetConfig.clientHost]
+            : [targetConfig.host, targetConfig.clientHost];
+        for (const host of hosts) {
+          if (
+            host !== undefined &&
+            (host.includes(PRIMARY_SUPABASE_REF) || host.includes(UTS_PRODUCTION_PROJECT_REF))
+          ) {
+            problems.push(
+              `${block.where}: DB_MIGRATION_LEASE_TARGETS.${targetName} references a production Supabase project ref in ${host}`
+            );
+          }
         }
       }
     }

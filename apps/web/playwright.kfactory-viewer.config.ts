@@ -10,6 +10,7 @@ import {
   kfactoryViewerTokenPath,
   requiredPostgresUrl,
 } from './tests/kfactory-viewer/env';
+import { fakeUtsAppEnv } from './tests/uts/client-key';
 
 const e2eEnvKeys = new Set<string>();
 
@@ -59,6 +60,7 @@ const modeFactoryEnv =
 
 export default defineConfig({
   testDir: './tests/kfactory-viewer',
+  globalSetup: './tests/uts/global-setup.ts',
   testMatch: mode === 'enabled' ? /viewer\.spec\.ts/ : /access-variants\.spec\.ts/,
   fullyParallel: false,
   workers: 1,
@@ -85,9 +87,7 @@ export default defineConfig({
       APP_URL_OVERRIDE: baseUrl,
       NEXTAUTH_URL: baseUrl,
       PORT: String(port),
-      VERCEL_ENV: '',
-      VERCEL_TARGET_ENV: '',
-      VERCEL: '',
+      ...fakeUtsAppEnv(),
       LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST: '1',
       LOCAL_EMAIL_OPEN_BROWSER: 'false',
       ...modeFactoryEnv,

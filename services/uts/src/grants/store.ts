@@ -100,6 +100,10 @@ export type IssueCodeInput = {
   nonce?: string | null;
   /** The RFC 9396 `authorization_details` the user approved, stored only for a third-party code. */
   authorizationDetails?: UtsAuthorizationDetails | null;
+  /**
+   * True only for a `kilo-mobile` browser code approved after Turnstile on the confirmation page.
+   */
+  mobileBrowserVerified?: boolean;
 };
 
 /**
@@ -170,8 +174,7 @@ export type Minted = {
   orgId: string | null;
   /**
    * The WorkOS organization the interactive sign-in proved, from its browser or device session.
-   * Null or absent for a grant without an SSO sign-in. Emitted as `sso_org` only while the
-   * `UTS_EMIT_SSO_ORG_CLAIM` switch is on.
+   * Null or absent for a grant without an SSO sign-in. Emitted as `sso_org`.
    */
   ssoOrganizationId?: string | null;
   /**
@@ -403,11 +406,11 @@ export function identityStoreGrants(
   release?: () => void
 ): GrantStore {
   const mode = resolvePersonalDomainSsoMode(options.personalDomainSsoMode);
-  const authorityOf = (binding: OrgBinding | null) =>
+  const authorityOf = (binding: OrgBinding | null, requestedOrgId: string | null = null) =>
     binding === null
       ? Promise.resolve<OrgAuthorityAnswer | null>(null)
-      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId, {
-          requireSsoAuthority: binding.requireSsoAuthority === true,
+      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId ?? requestedOrgId, {
+          requireSsoAuthority: binding.orgId !== null && binding.requireSsoAuthority === true,
         });
 
   const personalSsoOf = async (binding: OrgBinding | null): Promise<PersonalGrantSso> => {
@@ -530,11 +533,7 @@ export function identityStoreGrants(
       // For a silent org mint from a primary (personal) grant, read the requested organization's
       // live membership and SSO policy before opening the transaction.
       const [authority, personal, sessionSso] = await Promise.all([
-        binding !== null && binding.orgId === null && requestedOrgId !== null
-          ? resolveOrgAuthorityOrNull(ports, binding.accountId, requestedOrgId, {
-              requireSsoAuthority: false,
-            })
-          : authorityOf(binding),
+        authorityOf(binding, requestedOrgId),
         personalSsoOf(binding),
         sessionSsoOf(binding),
       ]);
@@ -604,15 +603,12 @@ export function identityStoreGrants(
           ? thirdPartyFamilyBinding(db, input.grantId)
           : grantBinding(db, input.grantId)
       );
-      if (bindingReachesAuthority(binding, mode)) release?.();
-      const personal = await personalSsoOf(binding);
-      const [authority, sessionSso] = await Promise.all([
-        authorityOf(binding),
-        // A personal binding already resolved its original connection inside `personal`; an
-        // organization-bound one still needs it for the delegated original-connection check.
-        binding === null || binding.orgId === null
-          ? Promise.resolve(personal.sessionSso ?? null)
-          : sessionSsoOf(binding),
+      const requestedOrgId = input.clientKind === 'first_party' ? input.orgId : null;
+      if (bindingReachesAuthority(binding, mode, requestedOrgId)) release?.();
+      const [authority, personal, sessionSso] = await Promise.all([
+        authorityOf(binding, requestedOrgId),
+        personalSsoOf(binding),
+        sessionSsoOf(binding),
       ]);
       const result = await store.transaction(tx =>
         exchangeDelegated(tx, input, authority, sessionSso, personal)

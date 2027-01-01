@@ -10,9 +10,10 @@ import {
   createFallbackTriage,
   parseAndFinalizeTriageResult,
 } from '@kilocode/worker-utils/security-auto-analysis-policy';
-import { createGatewayModel, type GatewayApi } from './gateway-model.js';
+import { createGatewayModel, type GatewayApi, type GatewayCatalog } from './gateway-model.js';
 import { extractJsonContent } from './json-content.js';
 import { logger } from './logger.js';
+import { traceHeaders, type TraceContext } from './trace.js';
 import type { SecurityFindingRecord } from './db/queries.js';
 import type { SecurityFindingTriage } from './types.js';
 
@@ -201,19 +202,30 @@ export async function triageSecurityFinding(params: {
   model: string;
   backendBaseUrl: string;
   organizationId?: string;
+  trace?: TraceContext;
+  /** Optional catalog snapshot already fetched by the caller for this launch. */
+  prefetchedCatalog?: GatewayCatalog | null;
+  /** Called with the model that actually serves triage after catalog fallback. */
+  onModelResolved?: (model: string, catalog: GatewayCatalog | null) => void;
 }): Promise<SecurityFindingTriage> {
   const headers = {
     'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
     'User-Agent': TRIAGE_SERVICE_USER_AGENT,
     ...(params.organizationId && { 'X-KiloCode-OrganizationId': params.organizationId }),
+    ...traceHeaders(params.trace),
   };
 
-  const { api, languageModel, maxOutputTokens } = await createGatewayModel(params.model, {
-    backendBaseUrl: params.backendBaseUrl,
-    authToken: params.authToken,
-    headers,
-  });
-  const context = { finding_id: params.finding.id, model: params.model, api };
+  const { api, model, languageModel, maxOutputTokens, catalog } = await createGatewayModel(
+    params.model,
+    {
+      backendBaseUrl: params.backendBaseUrl,
+      authToken: params.authToken,
+      headers,
+    },
+    params.prefetchedCatalog
+  );
+  params.onModelResolved?.(model, catalog);
+  const context = { finding_id: params.finding.id, model, api };
 
   try {
     const { toolCalls, text } = await generateText({

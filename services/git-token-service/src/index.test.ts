@@ -1684,11 +1684,7 @@ describe('GitTokenRPCEntrypoint.getTokenForRepo', () => {
     });
 
     expect(result).toEqual({ success: false, reason: 'no_installation_found' });
-    expect(
-      consoleLog.mock.calls.filter(
-        call => !String(call[0]).includes('"event":"internal_rpc_legacy_tokenless"')
-      )
-    ).toEqual([]);
+    expect(consoleLog).not.toHaveBeenCalled();
     expect(consoleWarn).toHaveBeenCalledWith(
       JSON.stringify({
         message: 'GitHub installation login repair found no integration row to update',

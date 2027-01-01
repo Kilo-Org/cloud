@@ -28,9 +28,10 @@ type MetadataFormProps = Readonly<{
 }>;
 
 /**
- * Uncontrolled metadata form, remounted via `metadataFormKey` only when server
- * metadata changes. Defaults follow the draft refs so pending/error renders
- * cannot restore the old server values in the native fields.
+ * Uncontrolled metadata form, remounted when server metadata changes or a
+ * confirmed Discard drops the draft. Defaults follow the draft refs so
+ * pending/error renders cannot restore the old server values in the native
+ * fields.
  */
 export function ProfileMetadataForm({
   profile,

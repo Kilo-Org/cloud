@@ -144,7 +144,11 @@ import {
 } from '../../secrets.js';
 import { sessionIngest, sessionIngestAuth } from '../../session-ingest-auth.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
-import { CALLBACK_PROVENANCE_QUEUE } from '../../callbacks/types.js';
+import {
+  CALLBACK_PROVENANCE_QUEUE,
+  type CallbackQueueTraceContext,
+} from '../../callbacks/types.js';
+import { parseCallbackTraceContext, storeMessageCallbackTrace } from './message-callback-trace.js';
 import { doCapabilityArgs, signQueueMessage } from '../../do-capability.js';
 import { webhookCallbackSenderAuth } from '../../callbacks/callback-auth.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
@@ -665,12 +669,8 @@ const EVENT_RECEIPT_PREFIX = 'native_event_receipt/';
  * Receipts outlive the deadline so a late attempt still applies once and its retry cannot repeat it.
  */
 const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
-/** The sandbox status stream upgrade is a DO-to-DO call; keep a failed one cheap. */
-const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
 /** The Sandbox DO answers a status request for a sandbox with no owner yet with this status. */
 const SANDBOX_STATUS_NOT_ALLOCATED = 409;
-/** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
-const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
 /**
  * Cap on uploads waiting for a lineage row. Each waiter is two words of memory and no timer work
  * beyond its own deadline, so this only bounds a pathological caller; past it the read answers
@@ -1937,7 +1937,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   async createSessionWithInitialAdmission(
     input: ControlPlaneSessionCreateInput,
     utsPrepareBearer?: string,
-    sidebarAdmission?: string
+    sidebarAdmission?: string,
+    traceContext?: CallbackQueueTraceContext
   ): Promise<ControlPlaneSessionCreateResult> {
     await this.initialized;
     const parsed = controlPlaneSessionCreateInputSchema.safeParse(input);
@@ -1971,7 +1972,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (sidebarAdmission !== undefined) {
         await this.assertRegisteredSidebarParent(sidebarAdmission);
       }
-      const sent = await this.send(message);
+      const sent = await this.send(message, traceContext);
       // A replay carries the stored initial message id, so the queued bound
       // cannot refuse it; if it somehow did, fail as a transport error the
       // caller retries rather than inventing a create failure code.
@@ -2075,7 +2076,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
     if (registrationFailure !== null) return registrationFailure;
 
-    const sent = await this.send(message);
+    const sent = await this.send(message, traceContext);
     // A fresh session has an empty queue, so the bound cannot refuse its first
     // message; a refusal is a transport error the caller retries, not a create
     // failure code.
@@ -4059,7 +4060,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   private envelopeKeys(): EnvelopeKeys {
-    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env', { allowLegacyDoSnapshot: true });
+    return cloudAgentEnvelopeKeys(this.env, 'cloud-agent-env');
   }
 
   private async unsealAuthorization(
@@ -4233,10 +4234,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
   }
 
-  async send(intent: ControlPlanePromptPayload): Promise<ControlPlaneSendResult> {
+  async send(
+    intent: ControlPlanePromptPayload,
+    traceContext?: CallbackQueueTraceContext
+  ): Promise<ControlPlaneSendResult> {
     await this.initialized;
     if (this.registration === null) return { type: 'session-not-found' };
     const parsed = controlPlanePromptPayloadSchema.parse(intent);
+    const trace = parseCallbackTraceContext(traceContext);
     return this.enqueue('send', async () => {
       // A delete queued ahead of this task made the session not-found; do not
       // persist a queued row against wiped storage.
@@ -4244,7 +4249,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (await this.isBotStopped()) {
         return { type: 'bot-runtime-stopped' };
       }
-      const admitted = await this.admitMessage(await this.withSessionCallbackContext(parsed));
+      const admitted = await this.admitMessage(
+        await this.withSessionCallbackContext(parsed),
+        trace
+      );
       return admitted === 'queue-full' ? { type: 'queue-full' } : { type: 'ok' };
     });
   }
@@ -4290,7 +4298,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * reports `queueMessage`'s refusal of a new message over the queued bound; the
    * reducer owns the count and `admitMessage` does not re-derive it.
    */
-  private async admitMessage(parsed: ControlPlanePromptPayload): Promise<'ok' | 'queue-full'> {
+  private async admitMessage(
+    parsed: ControlPlanePromptPayload,
+    traceContext?: CallbackQueueTraceContext
+  ): Promise<'ok' | 'queue-full'> {
     const now = Date.now();
     let reduction = queueMessage(this.messages, parsed, now);
     if (reduction.rejected === 'queue-full') return 'queue-full';
@@ -4309,9 +4320,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
+      const admitted = reduction.changed.find(message => message.messageId === parsed.messageId);
       const { queuedEvents, clearedStatus } = await this.ctx.storage.transaction(async () => {
         await this.persistMessages(reduction.changed);
         this.ensureReportAnchor(reduction.changed[0]);
+        if (traceContext !== undefined && admitted !== undefined) {
+          storeMessageCallbackTrace(this.ctx.storage, admitted.messageId, traceContext);
+        }
         // A stored clear, not a deleted row, so a cursor reader also sees the failure end.
         const clearedStatus =
           this.readRetainedTransportFailure() === null
@@ -4889,11 +4904,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * once the session settles again.
    */
   async admitAnswerContinuation(
-    payload: ControlPlaneAdmitAnswerPayload
+    payload: ControlPlaneAdmitAnswerPayload,
+    traceContext?: CallbackQueueTraceContext
   ): Promise<ControlPlaneContinuationAdmissionResult> {
     await this.initialized;
     if (this.registration === null) return 'not_connected';
     const parsed = controlPlaneAdmitAnswerPayloadSchema.parse(payload);
+    const trace = parseCallbackTraceContext(traceContext);
     return this.enqueue('admitAnswerContinuation', async () => {
       if (await this.isBotStopped()) {
         return 'not_connected';
@@ -4935,7 +4952,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // Same callback context `send` injects, so a subagent the continuation
       // spawns can route its completion back to this chat.
       const admitted = await this.admitMessage(
-        await this.withSessionCallbackContext(admittedPayload(parsed.intent))
+        await this.withSessionCallbackContext(admittedPayload(parsed.intent)),
+        trace
       );
       if (admitted === 'queue-full') return 'queue-full';
       await this.resolvePendingInteraction(parsed.reply);
@@ -5883,9 +5901,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.worktreeChanges.getFile(input);
   }
 
-  async getWorktreeChangeStates(): Promise<WorktreeChangeStates> {
+  async getWorktreeChangeStates(options?: { seedLegacy?: boolean }): Promise<WorktreeChangeStates> {
     await this.initialized;
-    return this.worktreeChanges.changeStates();
+    return this.worktreeChanges.changeStates(options);
   }
 
   async refreshWorktreeChanges(): Promise<RefreshWorktreeChangesOutput> {
@@ -7827,11 +7845,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (peer === null || statusRequest === null) return;
     const controller = new AbortController();
     const attempt = peer.fetch(new Request(statusRequest, { signal: controller.signal }));
+    const openDeadlineMs = this.sessionTimers().sandboxStatusOpenDeadlineMs;
     this.sandboxStatusSubscriptionOpening = true;
     try {
       const response = await withTimeout(
         attempt,
-        SANDBOX_STATUS_OPEN_DEADLINE_MS,
+        openDeadlineMs,
         'Sandbox status stream open timed out'
       );
       const socket = response.webSocket;
@@ -7925,13 +7944,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (this.sandboxStatusRetryTimer !== null) return;
     if (!this.hasAttendingSandboxSocket()) return;
     this.sandboxStatusReopenAttempted = true;
+    const reopenDelayMs = this.sessionTimers().sandboxStatusReopenDelayMs;
     const retry = new Promise<boolean>(resolve => {
       this.sandboxStatusRetryResolve = resolve;
       this.sandboxStatusRetryTimer = setTimeout(() => {
         this.sandboxStatusRetryTimer = null;
         this.sandboxStatusRetryResolve = null;
         resolve(true);
-      }, SANDBOX_STATUS_REOPEN_DELAY_MS);
+      }, reopenDelayMs);
     });
     this.ctx.waitUntil(
       retry.then(fire => (fire ? this.openSandboxStatusSubscription({ reopen: true }) : undefined))

@@ -38,6 +38,7 @@ import { config, env } from './test-env';
 import {
   SENDERS,
   SHARDS,
+  drainPending,
   flushedDenials,
   issuedRows,
   mintAsShipped,
@@ -337,11 +338,12 @@ describe('UTS bot work-grant scopes of the shipped web policy', () => {
       ['ai-gateway', 'scope_not_allowed'],
       ['container-usage-meter', 'audience_not_allowed'],
     ] as const) {
-      expect(await mintAsShipped('production', workload, entry)).toEqual({
+      expect(await mintAsShipped('production', workload, entry, { drainPending: false })).toEqual({
         status: 'ok',
         tokens: [{ status: 'denied', ...entry, reason }],
       });
     }
+    await drainPending();
     expect(await issuedRows()).toEqual([]);
   });
 });
@@ -364,10 +366,6 @@ identity:
 secrets: []
 scopes: ['uts:accounts.read']
 `;
-  /**
-   * The real policy loader and checked scope registry, with a test policy. No shipped policy
-   * grants either scope, so a deployed mint refuses them until a grant is added.
-   */
   const authority: MintAuthority = {
     scopes: STS_SCOPE_REGISTRY,
     policies: loadPolicies(
@@ -450,7 +448,7 @@ it.each(['factory', 'cloud-agent-next'])(
   async workload => {
     const { requests } = productionSigner();
     for (const grant of [STS_UTS_WORKFLOW_TOKEN_MINT, STS_UTS_WORKFLOW_GRANT_VERIFY]) {
-      expect(await mintAsShipped('production', workload, grant)).toEqual({
+      expect(await mintAsShipped('production', workload, grant, { drainPending: false })).toEqual({
         status: 'ok',
         tokens: [
           {
@@ -461,6 +459,7 @@ it.each(['factory', 'cloud-agent-next'])(
         ],
       });
     }
+    await drainPending();
     expect(requests).toEqual([]);
     vi.restoreAllMocks();
   }
@@ -646,11 +645,14 @@ describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and 
 
   it('denies PAT and org bot key lookups to production Web', async () => {
     for (const entry of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
-      expect(await mintAsShipped('production', 'web', entry)).toMatchObject({
+      expect(
+        await mintAsShipped('production', 'web', entry, { drainPending: false })
+      ).toMatchObject({
         status: 'ok',
         tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
       });
     }
+    await drainPending();
     for (const entry of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
       const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
         tokens: [entry],
@@ -788,11 +790,14 @@ describe('Session Ingest notification issuance under the effective policies', ()
         tokens: [{ status: 'denied', ...entry }],
       });
       for (const workload of ['ai-gateway', 'o11y', 'session-ingest']) {
-        expect(await mintAsShipped('production', workload, entry)).toMatchObject({
+        expect(
+          await mintAsShipped('production', workload, entry, { drainPending: false })
+        ).toMatchObject({
           status: 'ok',
           tokens: [{ status: 'denied', ...entry }],
         });
       }
+      await drainPending();
       expect(requests.map(({ workload }) => workload)).toEqual(['web']);
     }
   );

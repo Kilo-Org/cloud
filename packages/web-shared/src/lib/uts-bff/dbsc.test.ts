@@ -8,6 +8,7 @@ import {
   dbscCookie,
   dbscOriginSupported,
   dbscRefreshScope,
+  dbscRegistrationCookie,
   dbscRegistrationHeader,
   dbscRegistrationScope,
   dbscSessionInstructions,
@@ -16,6 +17,7 @@ import {
   mintDbscChallenge,
   mintDbscSessionIdentifier,
   openDbscSessionIdentifier,
+  pendingDbscRegistration,
   readDbscHeaderString,
   verifyDbscChallenge,
   verifyDbscRefreshProof,
@@ -65,6 +67,24 @@ describe('registration header and challenges', () => {
     expect(dbscRegistrationHeader(challenge)).toBe(
       `(ES256 RS256);path="/api/auth/uts/dbsc/register";challenge="${challenge}"`
     );
+  });
+
+  test('only an unexpired, unambiguous callback challenge can prompt registration', () => {
+    const challenge = mintDbscChallenge(SECRET, dbscRegistrationScope(APP, GENERATION), NOW);
+    const pending = `__Host-kilo-web-dbsc-pending=${challenge}`;
+    const offer = (cookies: string, now = NOW) =>
+      pendingDbscRegistration(SECRET, APP, GENERATION, cookies, now);
+    const bound = dbscCookie(SECRET, APP, GENERATION, NOW).split(';')[0];
+    const previous = dbscCookie(SECRET, APP, 'previous', NOW).split(';')[0];
+
+    expect(offer(pending)).toBe(dbscRegistrationHeader(challenge));
+    expect(offer(`${pending}; ${bound}`)).toBeNull();
+    expect(offer(`${pending}; ${previous}`)).toBe(dbscRegistrationHeader(challenge));
+    expect(offer(`${pending}; ${pending}`)).toBeNull();
+    expect(offer('theme=dark')).toBeNull();
+    expect(offer(`${pending}x`)).toBeNull();
+    expect(offer(pending, NOW + DBSC_CHALLENGE_TTL_SECONDS * 1000)).toBeNull();
+    expect(pendingDbscRegistration(SECRET, APP, 'next', pending, NOW)).toBeNull();
   });
 
   test('a challenge verifies for its own endpoint and generation until it expires', () => {
@@ -409,11 +429,15 @@ describe('bound cookie and session instructions', () => {
     });
   });
 
-  test('sign-out expires only the bound cookie when the request presented it', () => {
+  test('sign-out expires only the DBSC cookies the request presented', () => {
     expect(expiredDbscCookies('theme=dark')).toEqual([]);
     expect(expiredDbscCookies(null)).toEqual([]);
     expect(expiredDbscCookies('__Host-kilo-web-dbsc=v')).toEqual([
       '__Host-kilo-web-dbsc=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Lax',
+    ]);
+    const pending = dbscRegistrationCookie(SECRET, APP, GENERATION).split(';')[0];
+    expect(expiredDbscCookies(pending)).toEqual([
+      '__Host-kilo-web-dbsc-pending=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict',
     ]);
   });
 });

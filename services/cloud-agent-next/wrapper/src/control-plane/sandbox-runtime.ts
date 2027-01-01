@@ -23,6 +23,7 @@ import {
 } from './sandbox-files.js';
 import { SandboxTerminals, type SandboxTerminalResult } from './sandbox-terminals.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
+import { redactSecrets } from '../redact-output.js';
 
 export type SandboxRuntime = {
   /** Handles one `sandbox.*` frame; false when the frame belongs elsewhere. */
@@ -121,6 +122,10 @@ function terminalResult(
  * because only that frame names the workspace directory.
  */
 export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRuntime {
+  const logFailure = (event: string, error: unknown): void => {
+    const detail = error instanceof Error ? error.message : String(error);
+    options.log?.(`${event}:${redactSecrets(detail)}`);
+  };
   let directory: string | null = null;
   let exec: SandboxExec | null = null;
   let files: SandboxFiles | null = null;
@@ -272,14 +277,16 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             });
           void preparing.then(
             reply => options.send({ ...reply, requestId: frame.requestId }),
-            () =>
+            error => {
+              logFailure('sandbox_prepare_failed', error);
               options.send(
                 result(frame.requestId, false, {
                   code: 'workspace_setup_failed',
                   message: 'The workspace could not be prepared',
                   retryable: true,
                 })
-              )
+              );
+            }
           );
           return true;
         }
@@ -307,14 +314,16 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             options.changesTimeoutMs ?? MAX_CHANGES_TIMEOUT_MS
           ).then(
             reply => options.send(result(frame.requestId, true, reply)),
-            () =>
+            error => {
+              logFailure('sandbox_changes_failed', error);
               options.send(
                 result(frame.requestId, false, {
                   code: 'unavailable',
                   message: 'The workspace changes could not be read',
                   retryable: true,
                 })
-              )
+              );
+            }
           );
           entry.done = operation
             .finally(() => {
@@ -375,7 +384,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             if (exec === null) throw new Error('The workspace is not prepared');
             const chunks = exec.readOutput(frame.processId, frame.fromSeq, frame.maxBytes);
             options.send(result(frame.requestId, true, { chunks }));
-          } catch {
+          } catch (error) {
+            logFailure('sandbox_process_output_read_failed', error);
             options.send(
               result(frame.requestId, false, {
                 code: 'unavailable',
@@ -407,15 +417,16 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
                 options.send(reply.result);
               } else options.send(reply);
             })
-            .catch(() =>
+            .catch(error => {
+              logFailure('sandbox_file_op_failed', error);
               options.send(
                 result(frame.requestId, false, {
                   code: 'unavailable',
                   message: 'The file operation failed',
                   retryable: true,
                 })
-              )
-            );
+              );
+            });
           return true;
         }
         case 'sandbox.file.write.begin': {
@@ -437,8 +448,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         case 'sandbox.file.write.chunk': {
           try {
             if (prepared !== null) files?.writeChunk(frame);
-          } catch {
-            options.log?.('sandbox_file_chunk_rejected');
+          } catch (error) {
+            logFailure('sandbox_file_chunk_rejected', error);
           }
           return true;
         }
@@ -464,7 +475,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           }
           void current.connect(frame).then(
             reply => options.send(terminalResult(frame.requestId, reply)),
-            () =>
+            error => {
+              logFailure('sandbox_terminal_connect_failed', error);
               options.send(
                 terminalResult(frame.requestId, {
                   ok: false,
@@ -472,14 +484,16 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
                   message: 'The terminal transport failed',
                   retryable: true,
                 })
-              )
+              );
+            }
           );
           return true;
         }
         case 'sandbox.terminal.close_all': {
           void (terminals?.closeAll() ?? Promise.resolve()).then(
             () => options.send(terminalResult(frame.requestId, { ok: true })),
-            () =>
+            error => {
+              logFailure('sandbox_terminal_close_all_failed', error);
               options.send(
                 terminalResult(frame.requestId, {
                   ok: false,
@@ -487,7 +501,8 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
                   message: 'The terminals did not close',
                   retryable: true,
                 })
-              )
+              );
+            }
           );
           return true;
         }

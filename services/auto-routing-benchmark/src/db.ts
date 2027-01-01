@@ -12,6 +12,7 @@ import type {
   PolicySettingOverrides,
   ProductionTokenProfile,
   RoutingTable,
+  CustomRouterActiveBenchmark,
   CustomRouterPausedBenchmark,
 } from '@kilocode/auto-routing-contracts';
 import {
@@ -1264,23 +1265,28 @@ export async function listPaidRequestedPairs(
 }
 
 /**
- * The latest paid benchmark request's paused summary for each requested saved pool of one owner.
- * Only a router whose latest request is `paused` has an entry: a newer preparing, active,
- * completed or failed request supersedes an older paused one. Batches every router into one
- * covering-index lookup on IX_paid_benchmark_requests_owner, then reads the affected models in
- * one IX_paid_benchmark_request_cases_status query only when at least one request is paused.
+ * The latest paid benchmark request's live summary for each requested saved pool of one owner.
+ * Only the latest request counts: a newer preparing, active, paused, completed or failed request
+ * supersedes an older one. A paused latest request yields a paused summary; a preparing or active
+ * one yields an active benchmark. Batches every router into one covering-index lookup on
+ * IX_paid_benchmark_requests_owner, then reads the affected models in one
+ * IX_paid_benchmark_request_cases_status query only when at least one request is paused.
  */
-export async function listPausedBenchmarksForRouters(
+export async function listLatestBenchmarkSummariesForRouters(
   db: D1Database,
   input: {
     ownerType: 'user' | 'org';
     ownerId: string;
     routerIds: readonly string[];
   }
-): Promise<Map<string, CustomRouterPausedBenchmark>> {
+): Promise<{
+  paused: Map<string, CustomRouterPausedBenchmark>;
+  active: Map<string, CustomRouterActiveBenchmark>;
+}> {
   const routerIds = [...new Set(input.routerIds)];
   const pausedByRouter = new Map<string, CustomRouterPausedBenchmark>();
-  if (routerIds.length === 0) return pausedByRouter;
+  const activeByRouter = new Map<string, CustomRouterActiveBenchmark>();
+  if (routerIds.length === 0) return { paused: pausedByRouter, active: activeByRouter };
   const latest = await db
     .prepare(
       `SELECT latest.router_id, latest.id, latest.status, latest.pause_reason
@@ -1299,8 +1305,13 @@ export async function listPausedBenchmarksForRouters(
       input.ownerId
     )
     .all<{ router_id: string; id: string; status: string; pause_reason: string | null }>();
+  for (const row of latest.results) {
+    if (row.status === 'preparing' || row.status === 'active') {
+      activeByRouter.set(row.router_id, { status: row.status });
+    }
+  }
   const paused = latest.results.filter(row => row.status === 'paused');
-  if (paused.length === 0) return pausedByRouter;
+  if (paused.length === 0) return { paused: pausedByRouter, active: activeByRouter };
   const cases = await db
     .prepare(
       `SELECT DISTINCT request_id, model
@@ -1322,7 +1333,7 @@ export async function listPausedBenchmarksForRouters(
       pausedModels: modelsByRequest.get(row.id) ?? [],
     });
   }
-  return pausedByRouter;
+  return { paused: pausedByRouter, active: activeByRouter };
 }
 
 /** True while the exact pair is a member of the automatic platform pool. */
@@ -2285,7 +2296,6 @@ export async function getRoutingCaseResultsForEntries(
 ): Promise<OfflineSweep['pairs']> {
   if (entries.length === 0) return [];
   const pairs = new Map<string, OfflineSweep['pairs'][number]>();
-  const orm = drizzle(db);
   type RoutingCaseRow = {
     model: string;
     variant: string;
@@ -2297,41 +2307,37 @@ export async function getRoutingCaseResultsForEntries(
     latencyMs: number;
     error: string | null;
   };
-  const queries = [];
-  for (let offset = 0; offset < entries.length; offset += 30) {
-    const chunk = entries.slice(offset, offset + 30);
-    queries.push(
-      orm
-        .select({
-          model: caseResults.model,
-          variant: caseResults.variant,
-          caseId: caseResults.case_id,
-          routeKey: caseResults.route_key,
-          rep: caseResults.rep,
-          score: caseResults.score,
-          costUsd: caseResults.cost_usd,
-          latencyMs: caseResults.latency_ms,
-          error: caseResults.error,
-        })
-        .from(caseResults)
-        .where(
-          or(
-            ...chunk.map(({ entry, runId }) =>
-              and(
-                eq(caseResults.run_id, runId),
-                eq(caseResults.model, entry.model),
-                eq(caseResults.variant, variantToStorage(entry.variant))
-              )
-            )
-          )
-        )
-    );
+  const queries: D1PreparedStatement[] = [];
+  const seen = new Set<string>();
+  const tuples: Array<[string, string, string]> = [];
+  for (const { entry, runId } of entries) {
+    const variant = variantToStorage(entry.variant);
+    const key = `${runId}\u0000${entry.model}\u0000${variant}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tuples.push([runId, entry.model, variant]);
   }
-  const resultSets = (await orm.batch(
-    queries as unknown as [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]
-  )) as unknown as RoutingCaseRow[][];
-  for (const rows of resultSets) {
-    for (const row of rows) {
+  const selectSql = `SELECT
+      cr.model AS model,
+      cr.variant AS variant,
+      cr.case_id AS caseId,
+      cr.route_key AS routeKey,
+      cr.rep AS rep,
+      cr.score AS score,
+      cr.cost_usd AS costUsd,
+      cr.latency_ms AS latencyMs,
+      cr.error AS error
+    FROM json_each(?) AS requested
+    CROSS JOIN case_results AS cr
+      ON cr.run_id = requested.value ->> 0
+      AND cr.model = requested.value ->> 1
+      AND cr.variant = requested.value ->> 2`;
+  for (let offset = 0; offset < tuples.length; offset += 30) {
+    queries.push(db.prepare(selectSql).bind(JSON.stringify(tuples.slice(offset, offset + 30))));
+  }
+  const resultSets = await db.batch<RoutingCaseRow>(queries);
+  for (const result of resultSets) {
+    for (const row of result.results) {
       if (row.routeKey === null) continue;
       const variant = variantFromStorage(row.variant);
       const key = benchmarkPairKey({ model: row.model, variant });
@@ -2670,9 +2676,11 @@ export async function needsPendingOutputRecovery(
 /** SQL for {@link listPendingOutputRecoveries}; exported for the query-plan test. */
 export const LIST_PENDING_OUTPUT_RECOVERIES_SQL = `
   SELECT p.run_id, p.model, p.variant, p.rep, p.case_id
-  FROM pending_decider_outputs AS p
-  JOIN benchmark_runs AS run ON run.id = p.run_id
-  WHERE run.router = ?1 AND run.engine_identity = ?2
+  FROM benchmark_runs AS run
+  CROSS JOIN pending_decider_outputs AS p ON p.run_id = run.id
+  WHERE run.kind = 'decider'
+    AND run.status IN ('running', 'completed', 'failed')
+    AND run.router = ?1 AND run.engine_identity = ?2
     AND p.grading_lease_until <= ?3
     AND (run.status != 'running' OR EXISTS (
       SELECT 1 FROM run_lane_failures f WHERE f.run_id = p.run_id

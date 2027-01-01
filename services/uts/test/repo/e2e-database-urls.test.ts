@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
 import {
   E2E_HYPERDRIVE_BINDINGS,
@@ -16,6 +16,7 @@ import {
   LOCAL_ADMIN_HOST,
   LOCAL_ADMIN_PASSWORD,
   LOCAL_ADMIN_USER,
+  localAdminConfig,
   localAdminUrl,
 } from '../../scripts/local-postgres';
 
@@ -40,22 +41,163 @@ function withLogin(url: string): string {
 
 afterEach(() => {
   delete process.env[NAME];
-  delete process.env.UTS_PG_PORT;
+  vi.unstubAllEnvs();
 });
 
 describe('localAdminUrl', () => {
+  beforeEach(() => {
+    vi.stubEnv('UTS_PG_PORT', undefined);
+    vi.stubEnv('UTS_PG_DATABASE', undefined);
+    vi.stubEnv('UTS_ADMIN_USER', undefined);
+    vi.stubEnv('UTS_ADMIN_PASSWORD', undefined);
+  });
+
   it('uses the shared local admin defaults', () => {
     expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55432/uts');
   });
 
-  it('honors UTS_PG_PORT', () => {
+  it('treats empty identity-store overrides as unset', () => {
+    process.env.UTS_PG_DATABASE = '';
+    process.env.UTS_ADMIN_USER = '';
+    process.env.UTS_ADMIN_PASSWORD = '';
+    const url = new URL(localAdminUrl());
+    expect(url.host).toBe(`${LOCAL_ADMIN_HOST}:${DEFAULT_UTS_PG_PORT}`);
+    expect(url.pathname).toBe(`/${LOCAL_ADMIN_DATABASE}`);
+    expect(decodeURIComponent(url.username)).toBe(LOCAL_ADMIN_USER);
+    expect(decodeURIComponent(url.password)).toBe(LOCAL_ADMIN_PASSWORD);
+    expect(localAdminConfig()).toEqual({
+      host: LOCAL_ADMIN_HOST,
+      port: DEFAULT_UTS_PG_PORT,
+      database: LOCAL_ADMIN_DATABASE,
+      user: LOCAL_ADMIN_USER,
+      password: LOCAL_ADMIN_PASSWORD,
+    });
+  });
+
+  it('round-trips reserved password characters without changing the connection target', () => {
+    const password = 'fixture@:/#?%2F &=';
+    process.env.UTS_ADMIN_USER = 'isolated_admin';
+    process.env.UTS_ADMIN_PASSWORD = password;
+    process.env.UTS_PG_DATABASE = 'isolated_1';
     process.env.UTS_PG_PORT = '55433';
-    expect(localAdminUrl()).toBe('postgres://uts_admin:uts-local-admin@127.0.0.1:55433/uts');
+    const url = new URL(localAdminUrl());
+    expect(url).toMatchObject({
+      username: 'isolated_admin',
+      host: '127.0.0.1:55433',
+      pathname: '/isolated_1',
+      search: '',
+      hash: '',
+    });
+    expect(decodeURIComponent(url.password)).toBe(password);
+    expect(localAdminConfig().password).toBe(password);
+  });
+
+  it.each(['UTS_ADMIN_USER', 'UTS_PG_DATABASE'])('rejects an invalid %s in both forms', name => {
+    process.env[name] = 'invalid@host';
+    expect(localAdminUrl).toThrow();
+    expect(localAdminConfig).toThrow();
   });
 
   it('refuses an out-of-range UTS_PG_PORT', () => {
     process.env.UTS_PG_PORT = '70000';
     expect(() => localAdminUrl()).toThrow();
+  });
+});
+
+it('keeps local database passwords out of command arguments and output', () => {
+  const output = execFileSync(
+    'bash',
+    [
+      '-c',
+      `
+    docker() {
+      if [[ "$*" == *"$UTS_ADMIN_PASSWORD"* || "$*" == *"$UTS_PG_SUPERUSER_PASSWORD"* ]]; then
+        exit 1
+      fi
+      [[ $1 != container ]]
+    }
+    source scripts/local-db.sh up
+  `,
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        PATH: process.env.PATH,
+        UTS_ADMIN_PASSWORD: 'fixture-admin@:/#?',
+        UTS_PG_SUPERUSER_PASSWORD: 'fixture-superuser',
+      },
+    }
+  );
+  expect(output).not.toContain('fixture-');
+});
+
+describe('scripts/local-db.sh identifier validation', () => {
+  const message = 'UTS_ADMIN_USER and UTS_PG_DATABASE must be valid local identifiers';
+
+  it.each([
+    ['UTS_ADMIN_USER', 'invalid@host'],
+    ['UTS_ADMIN_USER', '1leading_digit'],
+    ['UTS_ADMIN_USER', 'bad-name'],
+    ['UTS_ADMIN_USER', 'name;drop'],
+    ['UTS_PG_DATABASE', 'invalid@host'],
+    ['UTS_PG_DATABASE', '1leading_digit'],
+    ['UTS_PG_DATABASE', 'bad-name'],
+    ['UTS_PG_DATABASE', 'name;drop'],
+  ])('rejects an invalid %s before calling docker', (name, value) => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+    docker() {
+      echo docker-called >&2
+      exit 99
+    }
+    source scripts/local-db.sh up
+  `,
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH, [name]: value },
+      }
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim()).toBe(message);
+  });
+
+  it.each([
+    ['isolated_admin', 'isolated_1'],
+    ['_admin2', 'db_2'],
+  ])('accepts valid custom identifiers (%s, %s)', (adminUser, adminDatabase) => {
+    const result = spawnSync(
+      'bash',
+      [
+        '-c',
+        `
+    docker() {
+      echo "docker:$1" >&2
+      if [[ "$1" == container ]]; then
+        return 1
+      fi
+      return 0
+    }
+    source scripts/local-db.sh up
+  `,
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          UTS_ADMIN_USER: adminUser,
+          UTS_PG_DATABASE: adminDatabase,
+        },
+      }
+    );
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('docker:run');
+    expect(result.stderr).not.toContain('must be valid local identifiers');
   });
 });
 

@@ -1,6 +1,15 @@
 import { NextRequest } from 'next/server';
+import type * as SalesDemoModule from '@/lib/organizations/sales-demo';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+
+jest.mock('@/lib/organizations/sales-demo', () => {
+  const actual = jest.requireActual<typeof SalesDemoModule>('@/lib/organizations/sales-demo');
+  return {
+    ...actual,
+    restoreSalesDemoOrganization: jest.fn(actual.restoreSalesDemoOrganization),
+  };
+});
 
 beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret';
@@ -10,7 +19,7 @@ beforeEach(() => {
 // needs more than the default 5s budget.
 jest.setTimeout(30_000);
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   compute_usage_charge,
   credit_transactions,
@@ -28,16 +37,87 @@ import {
 } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { createSalesDemoOrganization, salesDemoMemberId } from '@/lib/organizations/sales-demo';
+import {
+  createSalesDemoOrganization,
+  restoreSalesDemoOrganization,
+  salesDemoMemberId,
+} from '@/lib/organizations/sales-demo';
 import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import type { User } from '@kilocode/db/schema';
 import { GET } from './route';
+
+const SALES_DEMO_INDEX = 'UQ_organizations_live_sales_demo_per_owner_v2';
+
+type CapturedQuery = { text: string; params: unknown[] };
+type PlanNode = {
+  'Node Type'?: string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  Plans?: PlanNode[];
+};
+
+function readCapturedQuery(call: unknown[]): CapturedQuery {
+  const first = call[0];
+  let text = '';
+  if (typeof first === 'string') {
+    text = first;
+  } else if (first && typeof first === 'object' && 'text' in first) {
+    text = (first as { text?: string }).text ?? '';
+  }
+
+  const second = call[1];
+  if (second !== undefined) return { text, params: second as unknown[] };
+  if (first && typeof first === 'object' && 'values' in first) {
+    return { text, params: (first as { values?: unknown[] }).values ?? [] };
+  }
+  return { text, params: [] };
+}
+
+function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
+  if (Array.isArray(value)) {
+    for (const item of value) collectPlanNodes(item, nodes);
+    return nodes;
+  }
+  if (value === null || typeof value !== 'object') return nodes;
+  const record = value as Record<string, unknown>;
+  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
+  for (const [key, child] of Object.entries(record)) {
+    if (key !== 'Node Type') collectPlanNodes(child, nodes);
+  }
+  return nodes;
+}
+
+async function captureSalesDemoDiscoveryQueries(): Promise<CapturedQuery[]> {
+  const querySpy = jest.spyOn(pool, 'query');
+  try {
+    const response = await GET(
+      new NextRequest('https://example.test/api/cron/sales-demo-reset', {
+        method: 'GET',
+        headers: { authorization: 'Bearer cron-secret' },
+      })
+    );
+    expect(response.status).toBe(200);
+
+    return (querySpy.mock.calls as unknown as unknown[][])
+      .map(readCapturedQuery)
+      .filter(query => query.text.includes('is_sales_demo'));
+  } finally {
+    querySpy.mockRestore();
+  }
+}
+
+async function captureSalesDemoDiscoveryQuery(): Promise<CapturedQuery> {
+  const queries = await captureSalesDemoDiscoveryQueries();
+  const captured = queries.find(query => query.text.includes("->'is_sales_demo'"));
+  if (!captured) throw new Error('route did not issue the index-compatible discovery query');
+  return captured;
+}
 
 async function deleteAllSalesDemoOrgs() {
   const rows = await db
     .select({ id: organizations.id })
     .from(organizations)
-    .where(sql`${organizations.settings}->>'is_sales_demo' = 'true'`);
+    .where(sql`${organizations.settings}->'is_sales_demo' = 'true'::jsonb`);
   const ids = rows.map(row => row.id);
   if (ids.length === 0) return;
   await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
@@ -112,6 +192,206 @@ describe('GET /api/cron/sales-demo-reset', () => {
     );
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+  });
+
+  it('selects only live organizations flagged as sales demos', async () => {
+    const mockedRestore = jest.mocked(restoreSalesDemoOrganization);
+    const actualRestore = jest.requireActual<typeof SalesDemoModule>(
+      '@/lib/organizations/sales-demo'
+    ).restoreSalesDemoOrganization;
+    mockedRestore.mockResolvedValue({ organizationId: 'stub', organizationName: 'stub' });
+
+    const createdIds: string[] = [];
+    try {
+      const rows = await db
+        .insert(organizations)
+        .values([
+          {
+            name: 'Selected JSON true demo',
+            created_by_kilo_user_id: target.id,
+            settings: { is_sales_demo: true },
+          },
+          {
+            name: 'Selected string true demo',
+            created_by_kilo_user_id: admin.id,
+            settings: { is_sales_demo: 'true' } as never,
+          },
+          { name: 'Truthy yes demo', settings: { is_sales_demo: 'yes' } as never },
+          { name: 'Truthy one demo', settings: { is_sales_demo: '1' } as never },
+          { name: 'False demo', settings: { is_sales_demo: false } },
+          { name: 'Missing flag demo', settings: {} },
+          {
+            name: 'Deleted live flag demo',
+            created_by_kilo_user_id: target.id,
+            settings: { is_sales_demo: true },
+            deleted_at: '2020-01-01T00:00:00.000Z',
+          },
+          {
+            name: 'Deleted string flag demo',
+            created_by_kilo_user_id: admin.id,
+            settings: { is_sales_demo: 'true' } as never,
+            deleted_at: '2020-01-01T00:00:00.000Z',
+          },
+        ])
+        .returning({ id: organizations.id, name: organizations.name });
+      createdIds.push(...rows.map(row => row.id));
+
+      const response = await GET(
+        new NextRequest('https://example.test/api/cron/sales-demo-reset', {
+          method: 'GET',
+          headers: { authorization: 'Bearer cron-secret' },
+        })
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ reset: 1, failed: 0 });
+      const expectedIds = rows
+        .filter(row => row.name === 'Selected JSON true demo')
+        .map(row => row.id);
+      expect(mockedRestore.mock.calls.map(([arg]) => arg.organizationId).sort()).toEqual(
+        expectedIds.sort()
+      );
+    } finally {
+      mockedRestore.mockImplementation(actualRestore);
+      if (createdIds.length > 0) {
+        await db.delete(organizations).where(inArray(organizations.id, createdIds));
+      }
+    }
+  });
+
+  it('uses the sales demo partial index predicate for discovery', async () => {
+    const query = await captureSalesDemoDiscoveryQuery();
+
+    expect(query.text).toContain('"organizations"."deleted_at" is null');
+    expect(query.text).toContain("->'is_sales_demo' = 'true'::jsonb");
+    expect(query.text).not.toContain('::boolean');
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL enable_seqscan = off');
+      // Give the planner live non-demo rows so the broader live index cannot win
+      // an empty-table cost tie against the sales-demo partial index.
+      await client.query(`
+        INSERT INTO organizations (id, name, created_by_kilo_user_id)
+        SELECT gen_random_uuid(), 'Index Probe ' || value, 'index-probe-' || value
+        FROM generate_series(1, 1000) AS value
+      `);
+      await client.query('ANALYZE organizations');
+      const { rows } = await client.query<{ 'QUERY PLAN': unknown }>(
+        `EXPLAIN (FORMAT JSON) ${query.text}`,
+        query.params
+      );
+      const nodes = collectPlanNodes(rows[0]?.['QUERY PLAN']);
+      expect(nodes.some(node => node['Index Name'] === SALES_DEMO_INDEX)).toBe(true);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  it('ignores malformed and non-boolean settings during sequential scans', async () => {
+    const queries = await captureSalesDemoDiscoveryQueries();
+    expect(queries).toHaveLength(1);
+    const [query] = queries;
+    expect(query.text).toContain("->'is_sales_demo' = 'true'::jsonb");
+    expect(query.text).not.toContain('::boolean');
+    expect(query.text).toContain('"organizations"."deleted_at" is null');
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`
+        CREATE TEMP TABLE organizations (
+          id uuid PRIMARY KEY,
+          created_by_kilo_user_id text,
+          settings jsonb DEFAULT '{}'::jsonb,
+          deleted_at timestamptz
+        )
+      `);
+      await client.query(`
+        INSERT INTO organizations (id, settings) VALUES
+          ('00000000-0000-4000-8000-000000000101', '{"is_sales_demo": true}'),
+          ('00000000-0000-4000-8000-000000000102', '{"is_sales_demo": "true"}'),
+          ('00000000-0000-4000-8000-000000000103', '{"is_sales_demo": "invalid"}'),
+          ('00000000-0000-4000-8000-000000000104', '{"is_sales_demo": ""}'),
+          ('00000000-0000-4000-8000-000000000105', '{"is_sales_demo": {}}'),
+          ('00000000-0000-4000-8000-000000000106', '{"is_sales_demo": 2}'),
+          ('00000000-0000-4000-8000-000000000107', '{"is_sales_demo": "yes"}'),
+          ('00000000-0000-4000-8000-000000000108', '{"is_sales_demo": "1"}'),
+          ('00000000-0000-4000-8000-000000000109', '{"is_sales_demo": false}'),
+          ('00000000-0000-4000-8000-000000000110', '{}'),
+          ('00000000-0000-4000-8000-000000000111', '{"is_sales_demo": true}'),
+          ('00000000-0000-4000-8000-000000000112', NULL)
+      `);
+      await client.query(`
+        UPDATE organizations
+           SET deleted_at = '2020-01-01T00:00:00.000Z'
+         WHERE id = '00000000-0000-4000-8000-000000000111'
+      `);
+      await client.query('SET LOCAL enable_seqscan = on');
+      await client.query('SET LOCAL enable_indexscan = off');
+      await client.query('SET LOCAL enable_bitmapscan = off');
+
+      const { rows: discovered } = await client.query<{ id: string }>(query.text, query.params);
+      expect(discovered.map(row => row.id).sort()).toEqual([
+        '00000000-0000-4000-8000-000000000101',
+      ]);
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
+  it('ignores truthy, missing, and deleted flags during sequential scans', async () => {
+    const query = await captureSalesDemoDiscoveryQuery();
+    const createdIds: string[] = [];
+    try {
+      const rows = await db
+        .insert(organizations)
+        .values([
+          {
+            name: 'Seqscan JSON true demo',
+            settings: { is_sales_demo: true },
+          },
+          {
+            name: 'Seqscan string true demo',
+            settings: { is_sales_demo: 'true' } as never,
+          },
+          { name: 'Seqscan yes demo', settings: { is_sales_demo: 'yes' } as never },
+          { name: 'Seqscan one demo', settings: { is_sales_demo: '1' } as never },
+          { name: 'Seqscan false demo', settings: { is_sales_demo: false } },
+          { name: 'Seqscan missing demo', settings: {} },
+          {
+            name: 'Seqscan deleted demo',
+            settings: { is_sales_demo: true },
+            deleted_at: '2020-01-01T00:00:00.000Z',
+          },
+        ])
+        .returning({ id: organizations.id, name: organizations.name });
+      createdIds.push(...rows.map(row => row.id));
+
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('SET LOCAL enable_seqscan = on');
+        await client.query('SET LOCAL enable_indexscan = off');
+        await client.query('SET LOCAL enable_bitmapscan = off');
+        const { rows: discovered } = await client.query<{ id: string }>(query.text, query.params);
+        const expectedIds = rows
+          .filter(row => row.name === 'Seqscan JSON true demo')
+          .map(row => row.id)
+          .sort();
+        expect(discovered.map(row => row.id).sort()).toEqual(expectedIds);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    } finally {
+      if (createdIds.length > 0) {
+        await db.delete(organizations).where(inArray(organizations.id, createdIds));
+      }
+    }
   });
 
   it('refreshes demo credits and usage while preserving membership', async () => {

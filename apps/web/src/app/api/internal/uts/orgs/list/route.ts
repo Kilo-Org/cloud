@@ -24,14 +24,15 @@ import {
   type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { loadEffectiveMembershipSsoRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
-  resolveEffectiveOrganizationSsoPoliciesFromRows,
-  type OrganizationSsoPreloadedRow,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+  loadEffectiveMembershipSsoRows,
+  projectMembershipSsoPolicyRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveEffectiveOrganizationSsoPoliciesFromRows } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { errorDetails } from '@/lib/auth/uts-error-details';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 
 /**
@@ -189,29 +190,9 @@ async function listOrganizations(
       }
       const policyOrganizationIds = list.map(({ id }) => id);
       const policyOrganizationIdSet = new Set(policyOrganizationIds);
-      const policyRows: OrganizationSsoPreloadedRow[] = [];
-      const seenPolicyOrganizationIds = new Set<string>();
-      for (const row of rows) {
-        if (
-          !policyOrganizationIdSet.has(row.organizationId) ||
-          seenPolicyOrganizationIds.has(row.organizationId)
-        )
-          continue;
-        seenPolicyOrganizationIds.add(row.organizationId);
-        policyRows.push({
-          id: row.organizationId,
-          deletedAt: row.deletedAt,
-          domains: row.domains,
-          parentOrganizationId: row.parentOrganizationId,
-          parentId: row.parentId,
-          parentDeletedAt: row.parentDeletedAt,
-          parentDomains: row.parentDomains,
-          parentParentOrganizationId: row.parentParentOrganizationId,
-          workosOrganizationId: row.workosOrganizationId,
-          parentWorkosOrganizationId: row.parentWorkosOrganizationId,
-          authorityRows: row.authorityRows,
-        });
-      }
+      const { policyRows } = projectMembershipSsoPolicyRows(rows, {
+        includeOrganizationIds: policyOrganizationIdSet,
+      });
       const policies = await resolveEffectiveOrganizationSsoPoliciesFromRows(
         policyRows,
         policyOrganizationIds,
@@ -327,7 +308,13 @@ export async function POST(request: Request): Promise<Response> {
           ? { ...headers, [UTS_PENDING_WORKOS_INVITE_HEADER]: '1' }
           : headers,
     });
-  } catch {
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.orgs_list.error',
+        error: errorDetails(error),
+      })
+    );
     return Response.json(
       explicitAdmission
         ? { outcome: 'retry', signInAdmission: 'unavailable' }

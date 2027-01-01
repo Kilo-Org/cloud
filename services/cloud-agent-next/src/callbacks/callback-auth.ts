@@ -11,6 +11,7 @@ import {
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
 } from '@kilocode/sts-contracts';
 import { readStsToken, type StsTokenUnavailableReason } from '@kilocode/worker-utils/sts-sender';
+import { isLocalWebOrigin } from '@kilocode/worker-utils/web-internal-credential';
 import {
   CALLBACK_CAPABILITY_EXPIRY_HEADER,
   CALLBACK_CAPABILITY_HEADER,
@@ -18,6 +19,8 @@ import {
 } from '@kilocode/worker-utils';
 import {
   SECURITY_ANALYSIS_ATTEMPT_PROOF_HEADER_LOWER,
+  SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN,
+  SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN,
   SECURITY_ANALYSIS_WEB_CALLBACK_PATH_PATTERN,
   SECURITY_CALLBACK_TOKEN_HEADER_LOWER,
 } from '@kilocode/worker-utils/security-callback-binding';
@@ -25,6 +28,7 @@ import type { CallbackJob, CallbackTarget } from './types.js';
 
 export type CallbackSenderAuthEnv = StsBrokerEnv & {
   ENVIRONMENT?: string;
+  KILOCODE_BACKEND_BASE_URL?: string;
   STS?: MintBinding;
   SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
 };
@@ -51,9 +55,8 @@ type CallbackRoute = {
  * `services/sts/policy/cloud-agent-next.yaml`, STS refuses it and nothing is sent under `sts`.
  * Origins are the production targets the callers build: the web app's `APP_URL` (bot, Security
  * Agent analysis and code review callbacks) and Webhook Agent Ingest's `WEBHOOK_AGENT_URL`. A
- * Security Auto Analysis callback goes over its service binding (`delivery.ts`), so its HTTP
- * route keeps its stored headers. The web app has no remediation callback route, so a remediation
- * callback in `web` routing mode matches no entry and keeps its stored headers.
+ * Security Auto Analysis callback goes over its service binding (`delivery.ts`). Only the two
+ * explicitly listed legacy HTTP paths can drain jobs queued before that migration.
  */
 export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   {
@@ -85,8 +88,11 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
   },
 ];
 
-/** The route `url` names exactly: https, no userinfo, a listed origin and path. */
-export function callbackRouteOf(url: string): CallbackRoute | null {
+/**
+ * The route `url` names exactly: https, no userinfo, a listed origin and path. Only development
+ * can supply a local review origin for the code-review callback route.
+ */
+export function callbackRouteOf(url: string, developmentWebOrigin?: string): CallbackRoute | null {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -96,12 +102,48 @@ export function callbackRouteOf(url: string): CallbackRoute | null {
   if (parsed.username !== '' || parsed.password !== '') return null;
   return (
     CALLBACK_ROUTES.find(
-      route => route.origin === parsed.origin && route.path.test(parsed.pathname)
+      route =>
+        route.path.test(parsed.pathname) &&
+        (route.origin === parsed.origin ||
+          (route.scope === STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope &&
+            developmentWebOrigin === parsed.origin))
     ) ?? null
   );
 }
 
+/**
+ * The origin of `url` when it is the local web app, in development only: a loopback origin, or the
+ * origin of `KILOCODE_BACKEND_BASE_URL`. Public tunnels rewrite that variable to the tunnel URL
+ * while the Review Worker still builds its callback targets from the loopback one.
+ */
+function developmentWebOriginOf(env: CallbackSenderAuthEnv, url: string): string | undefined {
+  if (env.ENVIRONMENT !== 'development' || !URL.canParse(url)) return undefined;
+  const { origin } = new URL(url);
+  const configured = env.KILOCODE_BACKEND_BASE_URL;
+  const isWebApp =
+    isLocalWebOrigin(url) ||
+    (configured !== undefined && URL.canParse(configured) && new URL(configured).origin === origin);
+  return isWebApp ? origin : undefined;
+}
+
+function isLegacySecurityCallback(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.origin === 'https://security-auto-analysis.kilosessions.ai' &&
+    !parsed.username &&
+    !parsed.password &&
+    (SECURITY_ANALYSIS_CALLBACK_PATH_PATTERN.test(parsed.pathname) ||
+      SECURITY_REMEDIATION_CALLBACK_PATH_PATTERN.test(parsed.pathname))
+  );
+}
+
 export type CallbackAuthUnavailableReason =
+  | 'unlisted_callback_route'
   | 'webhook_callback_capability_unavailable'
   | 'web_proof_unavailable'
   | StsTokenUnavailableReason;
@@ -162,9 +204,17 @@ export async function callbackAuth(
   pinnedWebhookAuth?: CallbackJob['webhookAuth']
 ): Promise<CallbackAuth> {
   const stored: Record<string, string> = { 'Content-Type': 'application/json', ...target.headers };
-  const route = callbackRouteOf(target.url);
-  if (route === null) return { kind: 'headers', headers: stored };
+  const developmentWebOrigin = developmentWebOriginOf(env, target.url);
+  const route = callbackRouteOf(target.url, developmentWebOrigin);
   const production = env.ENVIRONMENT === 'production';
+  if (route === null) {
+    if (production && !isLegacySecurityCallback(target.url)) {
+      return { kind: 'unavailable', reason: 'unlisted_callback_route', terminal: true };
+    }
+    return { kind: 'headers', headers: stored };
+  }
+  const isDevelopmentReviewCallback =
+    developmentWebOrigin !== undefined && route.scope === STS_WEB_CODE_REVIEW_AGENT_CALLBACK.scope;
   const isWebhook = route.webhook;
   // Production cannot deliver a webhook job without an STS pin. Local jobs can still drain
   // a stored legacy pin using their original HMAC.
@@ -196,7 +246,9 @@ export async function callbackAuth(
           terminal: true,
         };
   }
-  if (!production && webhookAuth === undefined) return { kind: 'headers', headers: stored };
+  if (!production && webhookAuth === undefined && !isDevelopmentReviewCallback) {
+    return { kind: 'headers', headers: stored };
+  }
   if (route.webProofHeader !== undefined && !hasWebProof(stored, route.webProofHeader)) {
     return { kind: 'unavailable', reason: 'web_proof_unavailable', terminal: true };
   }

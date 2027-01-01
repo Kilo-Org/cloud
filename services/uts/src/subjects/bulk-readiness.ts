@@ -4,6 +4,7 @@ import {
   type WebAuthorityHeartbeatRequest,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { errorFields } from '../audit/maintenance';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
@@ -16,6 +17,16 @@ import { freshReadiness, renewReadiness } from './readiness-store';
 const ProviderList = z
   .array(UtsAdditionalImportProviderSchema)
   .max(UTS_ADDITIONAL_IMPORT_PROVIDERS.length);
+
+function logReadinessFailure(operation: 'ready' | 'renew', error: unknown): void {
+  console.error(
+    JSON.stringify({
+      event: 'uts.bulk_readiness.failed',
+      operation,
+      ...errorFields(error),
+    })
+  );
+}
 
 export type BulkImportDeps = {
   subjects: SubjectDeps | null;
@@ -51,7 +62,8 @@ export function bulkReadinessDeps(
         return await withIdentityStore(binding.connectionString, context, store =>
           store.drizzle(async db => (await freshReadiness(db, config.environment)).length !== 0)
         );
-      } catch {
+      } catch (error) {
+        logReadinessFailure('ready', error);
         return false;
       }
     },
@@ -68,7 +80,8 @@ export function bulkReadinessDeps(
           );
           return committed ? 'accepted' : 'refused';
         });
-      } catch {
+      } catch (error) {
+        logReadinessFailure('renew', error);
         return null;
       }
     },

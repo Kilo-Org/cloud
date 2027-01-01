@@ -249,8 +249,10 @@ function makeFetch(state: {
   mode: SampleMode;
   backlog: number;
   fail?: (sql: string) => boolean;
+  failBody?: string;
   rows?: (sql: string) => unknown[];
   failSlack?: (body: string) => boolean;
+  failSlackBody?: string;
   hold?: { match: (sql: string) => boolean; gate: Promise<void>; skip?: number };
 }) {
   const slackMessages: Array<{ webhook: string; body: unknown }> = [];
@@ -266,7 +268,9 @@ function makeFetch(state: {
         if (heldMatches < (state.hold.skip ?? 0)) heldMatches += 1;
         else await state.hold.gate;
       }
-      if (state.fail?.(sql)) return new Response('upstream failed', { status: 500 });
+      if (state.fail?.(sql)) {
+        return new Response(state.failBody ?? 'upstream failed', { status: 500 });
+      }
       return Response.json({ data: state.rows?.(sql) ?? analyticsEngineRows(sql, state.mode) });
     }
 
@@ -322,7 +326,9 @@ function makeFetch(state: {
 
     if (url.startsWith('https://hooks.slack.com/')) {
       const body = requestBody(init);
-      if (state.failSlack?.(body)) return new Response('slack failed', { status: 500 });
+      if (state.failSlack?.(body)) {
+        return new Response(state.failSlackBody ?? 'slack failed', { status: 500 });
+      }
       slackMessages.push({ webhook: url, body: JSON.parse(body) });
       return new Response(null, { status: 200 });
     }
@@ -710,6 +716,70 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(delivered).toHaveLength(2);
     expect(delivered[1]).toContain('gpt-4o');
     expect(kv.store.has('o11y:episode:page:error_rate:openai:gpt-4o:kilo-gateway')).toBe(true);
+  });
+
+  it('does not leak a Slack webhook response body into evaluation errors', async () => {
+    const canary = 'CANARY_SLACK_RESPONSE_MARKER_9f3a';
+    const kv = makeKv();
+    const state: {
+      mode: SampleMode;
+      backlog: number;
+      failSlack?: (body: string) => boolean;
+      failSlackBody?: string;
+    } = {
+      mode: 'above',
+      backlog: 0,
+      failSlack: () => true,
+      failSlackBody: canary,
+    };
+    const { fetchFn } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+
+    const failure = await evaluateAlerts(makeEnv(kv)).then(
+      () => expect.fail('expected a failure'),
+      (caught: unknown) => caught
+    );
+    expect(failure).toBeInstanceOf(AggregateError);
+    const aggregate = failure as AggregateError;
+    expect(aggregate.message).toContain('error_rate page episode (openai/gpt-4/kilo-gateway)');
+    expect(aggregate.message).toContain('Error');
+    expect(aggregate.message).not.toContain(canary);
+    expect(JSON.stringify(aggregate.errors)).not.toContain(canary);
+    for (const entry of aggregate.errors) {
+      expect(entry).toBeInstanceOf(Error);
+      expect('cause' in (entry as Error)).toBe(false);
+      expect((entry as Error).message).not.toContain(canary);
+    }
+    expect(kv.store.has(ERROR_EPISODE_KEY)).toBe(false);
+  });
+
+  it('does not leak an upstream Analytics Engine error body into evaluation errors', async () => {
+    const canary = 'CANARY_AE_RESPONSE_MARKER_7b2c';
+    const kv = makeKv();
+    const state: { mode: SampleMode; backlog: number; fail?: () => boolean; failBody?: string } = {
+      mode: 'above',
+      backlog: 0,
+      fail: () => true,
+      failBody: canary,
+    };
+    const { fetchFn } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+
+    const failure = await evaluateAlerts(makeEnv(kv)).then(
+      () => expect.fail('expected a failure'),
+      (caught: unknown) => caught
+    );
+    expect(failure).toBeInstanceOf(AggregateError);
+    const aggregate = failure as AggregateError;
+    expect(aggregate.message).toContain('error_rate window (30m)');
+    expect(aggregate.message).toContain('Error');
+    expect(aggregate.message).not.toContain(canary);
+    expect(JSON.stringify(aggregate.errors)).not.toContain(canary);
+    for (const entry of aggregate.errors) {
+      expect(entry).toBeInstanceOf(Error);
+      expect('cause' in (entry as Error)).toBe(false);
+      expect((entry as Error).message).not.toContain(canary);
+    }
   });
 
   it('seeds an open legacy episode on the first clear, resets on an early recross, and pages only after three clears', async () => {

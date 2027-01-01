@@ -193,7 +193,7 @@ async function selectNextActiveGrant(
 function ownerColumns(owner: ClaudeBillingOwner): ClaudeBillingOwnerColumns {
   return {
     kilo_user_id: owner.kind === 'organization' ? null : owner.kiloUserId,
-    organization_id: owner.kind === 'personal' ? null : owner.organizationId,
+    organization_id: owner.kind === 'personal' ? null : owner.organizationId.toLowerCase(),
   };
 }
 
@@ -210,11 +210,20 @@ export async function activateClaudeBillingGrant(
       ...ownerColumns(owner),
       created_by: createdBy,
     })
-    .onConflictDoNothing();
-  await onDb
-    .update(claude_billing_connection_grants)
-    .set({ payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null })
-    .where(claudeBillingGrantOwnerWhere(owner));
+    .onConflictDoUpdate({
+      target:
+        owner.kind === 'personal'
+          ? claude_billing_connection_grants.kilo_user_id
+          : claude_billing_connection_grants.organization_id,
+      targetWhere:
+        owner.kind === 'personal'
+          ? isNull(claude_billing_connection_grants.organization_id)
+          : and(
+              isNotNull(claude_billing_connection_grants.organization_id),
+              isNull(claude_billing_connection_grants.kilo_user_id)
+            ),
+      set: { payer_connection_id: payerConnectionId, created_by: createdBy, removed_at: null },
+    });
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
 }
@@ -235,6 +244,15 @@ export type ClaudeBillingGrantedConnection = {
    */
   connector?: ConnectionConnector;
 };
+
+/**
+ * A lazily invoked loader of the owner's granted Claude billing connection.
+ * Callers that make several independent eligibility reads for one request pass
+ * a shared loader so the connection query runs once.
+ */
+export type GrantedClaudeBillingConnectionLoader = (
+  owner: ClaudeBillingOwner
+) => Promise<ClaudeBillingGrantedConnection | null>;
 
 /**
  * The payer row as the scope that holds it sees it: the grant's owner columns and
@@ -609,11 +627,10 @@ export async function shareClaudeBillingConnection(
       if (targetOwner.kind === 'personal') {
         await deletePersonalAnthropicByokKey(tx, targetOwner.kiloUserId);
       }
-      const shared = await getGrantedClaudeBillingConnection(targetOwner, tx);
-      if (!shared || shared.connection.id !== source.connection.id) {
-        throw new ClaudeBillingShareError('target_connected');
-      }
-      return claudeBillingEffectiveConnection(shared);
+      return claudeBillingEffectiveConnection({
+        connection: source.connection,
+        grant: { ...ownerColumns(targetOwner), created_by: createdBy },
+      });
     },
     onDb
   );

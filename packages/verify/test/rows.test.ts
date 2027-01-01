@@ -86,6 +86,14 @@ function table(cases: Case[]): void {
 const uts: Partial<Route> = { issuer: 'uts' };
 
 describe('bearer scope inspection', () => {
+  it('keeps a truncated UTS bearer in its family when inspection returns no header', () => {
+    const token = btoa('{"alg":"EdDSA","typ":"at+jwt"}').replace(/=+$/, '');
+    const inspection = inspectBearerScope(bearer(token));
+    if (inspection === null) throw new Error('Expected a bearer inspection');
+    expect(inspection.header).toBeNull();
+    expect(classifyBearerFamily(token, inspection.header)).toBe('uts');
+  });
+
   it('binds the reused payload to the authorization bytes, not the hint object', async () => {
     const authorized = bearer(await sign(h.sts, stsClaims()));
     const other = bearer(await sign(h.sts, stsClaims({ scope: OTHER_SCOPE })));

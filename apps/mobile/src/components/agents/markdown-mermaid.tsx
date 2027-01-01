@@ -10,7 +10,13 @@ import { tokenSchemeForSurface } from '@/lib/pr-review/diff/syntax-colors';
 
 import { MarkdownCodeFence } from './markdown-code-fence';
 import { type MarkdownCopyCodeHandler } from './markdown-handlers';
-import { HOST_PAGE, PAGE_FILE_NAME, SCRIPT_FILE_NAME } from './markdown-mermaid-host';
+import {
+  DIAGRAM_MESSAGE_KINDS,
+  HOST_PAGE,
+  PAGE_FILE_NAME,
+  RENDER_STATE_KEYS,
+  SCRIPT_FILE_NAME,
+} from './markdown-mermaid-host';
 import { type MarkdownPalette } from './markdown-palette';
 import { darkPieThemeVariables, lightPieThemeVariables } from './mermaid-pie-theme';
 
@@ -109,17 +115,24 @@ type MarkdownMermaidProps = {
 };
 
 const DiagramMessageSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('height'), height: z.number(), source: z.string() }),
-  z.object({ kind: z.literal('error'), source: z.string() }),
+  z.object({
+    kind: z.literal(DIAGRAM_MESSAGE_KINDS.height),
+    height: z.number(),
+    [RENDER_STATE_KEYS.source]: z.string(),
+  }),
+  z.object({
+    kind: z.literal(DIAGRAM_MESSAGE_KINDS.error),
+    [RENDER_STATE_KEYS.source]: z.string(),
+  }),
 ]);
 
 /** What the page should paint: the diagram, the theme it takes, and the card it
  * sits on. `themeVariables` is null for a theme that takes mermaid's own. */
 type RenderState = {
-  source: string;
-  dark: boolean;
-  background: string;
-  themeVariables: Record<string, string> | null;
+  [RENDER_STATE_KEYS.source]: string;
+  [RENDER_STATE_KEYS.dark]: boolean;
+  [RENDER_STATE_KEYS.background]: string;
+  [RENDER_STATE_KEYS.themeVariables]: Record<string, string> | null;
 };
 
 /**
@@ -133,11 +146,25 @@ type RenderState = {
  * rather than a state this caller reaches.
  */
 function renderCall(state: RenderState): string {
-  const { source, dark, background, themeVariables } = state;
+  const {
+    [RENDER_STATE_KEYS.source]: source,
+    [RENDER_STATE_KEYS.dark]: dark,
+    [RENDER_STATE_KEYS.background]: background,
+    [RENDER_STATE_KEYS.themeVariables]: themeVariables,
+  } = state;
   const wire =
     themeVariables === null
-      ? { source, dark, background }
-      : { source, dark, background, themeVariables };
+      ? {
+          [RENDER_STATE_KEYS.source]: source,
+          [RENDER_STATE_KEYS.dark]: dark,
+          [RENDER_STATE_KEYS.background]: background,
+        }
+      : {
+          [RENDER_STATE_KEYS.source]: source,
+          [RENDER_STATE_KEYS.dark]: dark,
+          [RENDER_STATE_KEYS.background]: background,
+          [RENDER_STATE_KEYS.themeVariables]: themeVariables,
+        };
   return `window.kiloRenderDiagram(${JSON.stringify(wire)});true;`;
 }
 
@@ -301,7 +328,7 @@ export const MarkdownMermaid = memo(function MarkdownMermaid({
         // A malformed message keeps the source as a code block.
         setFailure({ source });
       } else if (message.source === source) {
-        if (message.kind === 'height') {
+        if (message.kind === DIAGRAM_MESSAGE_KINDS.height) {
           setHeight(Math.max(MIN_HEIGHT, message.height));
         } else {
           // A failed render keeps the source as a code block.

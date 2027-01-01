@@ -27,6 +27,10 @@ const MAX_FILE_PART_CACHE_ENTRIES = 300;
 const MAX_FILE_PART_CACHE_BYTES = 200 * 1024 * 1024;
 /** Inactivity window after which a cache entry is evicted. */
 const FILE_PART_CACHE_TTL_MS = 30 * 60 * 1000;
+/** Renewal window before a presigned URL's expiry. The renewal deadline index
+ *  stores expiry timestamps, so a retry deadline is shifted by this window to
+ *  make the entry eligible exactly when its backoff expires. */
+const FILE_PART_RENEW_THRESHOLD_MS = 120_000;
 
 /** A captured FilePart URL. `data:` URLs are written to disk and stored as a
  *  small `file://` URI; `http(s)` URLs are stored as-is. No bytes are
@@ -47,6 +51,11 @@ export type FilePartCacheEntry = {
   resolveFailed?: boolean;
   // a `data:` body is being written; `url` lands when the write resolves
   writePending?: boolean;
+  // consecutive failed automatic renewals; cleared on a successful renewal
+  renewFailureCount?: number;
+  // absolute time (ms since epoch) before which automatic renewal stays backed
+  // off; cleared on a successful renewal and with the cache entry
+  renewRetryAt?: number;
 };
 
 /** Private wrapper carrying eviction metadata and the persisted cache file
@@ -73,10 +82,6 @@ const subscriptions = createPartSubscriptions();
 /** Part ids whose `data:` body is still being written; keeps first write wins
  *  while the bytes land instead of publishing an entry with no file behind it. */
 const pendingPartIds = new Set<string>();
-/** Part ids with at least one mounted `useFilePartCache` subscriber. Such
- *  entries stay hot: eviction refreshes their recency instead of dropping an
- *  attachment a component is still rendering. */
-const activeSubscriberCounts = new Map<string, number>();
 /** Bumped by every reset; a write that started before a reset never publishes
  *  its entry into the next account's map. */
 let cacheGeneration = 0;
@@ -93,8 +98,19 @@ function isPending(partId: string, record: CachedFilePart): boolean {
   return !isSettled(record) || pendingPartIds.has(partId);
 }
 
-function hasActiveSubscribers(partId: string): boolean {
-  return (activeSubscriberCounts.get(partId) ?? 0) > 0;
+function isRenewableEntry(entry: FilePartCacheEntry): boolean {
+  return entry.attachmentRef !== undefined && entry.url !== undefined;
+}
+
+export function getFilePartRenewDueInMs(deadlineMs: number, now: number): number {
+  if (!Number.isFinite(deadlineMs)) {
+    return 0;
+  }
+  return Math.max(0, deadlineMs - now - FILE_PART_RENEW_THRESHOLD_MS);
+}
+
+export function isFilePartRenewDue(entry: FilePartCacheEntry, now: number): boolean {
+  return isRenewableEntry(entry) && renewableDeadline(entry) <= now + FILE_PART_RENEW_THRESHOLD_MS;
 }
 
 function deleteDiskFile(file: File | undefined): void {
@@ -147,7 +163,7 @@ function pruneExpired(now = Date.now()): void {
     }
     // Pending writes are protected from eviction; subscribed entries are still
     // on screen, so refresh their recency instead of evicting them.
-    if (hasActiveSubscribers(partId)) {
+    if (subscriptions.hasSubscribers(partId)) {
       hotPartIds.push(partId);
     } else if (!isPending(partId, record)) {
       evictRecord(partId, record);
@@ -174,7 +190,7 @@ function enforceCapacity(now = Date.now(), protectedPartId?: string): void {
     if (!overEntries && !overBytes) {
       break;
     }
-    if (hasActiveSubscribers(partId)) {
+    if (subscriptions.hasSubscribers(partId)) {
       hotPartIds.push(partId);
     } else if (
       !isPending(partId, record) &&
@@ -243,9 +259,22 @@ function updateRecordEntry(
 
 type PersistedDataUrl = { url: string; diskFile?: File; bytes: number };
 
-function dataUrlByteWeight(payload: Readonly<{ url: string; mime: string }>): number {
+type StrippedDataUrlPayload =
+  | { kind: 'base64'; base64: string; bytes: number }
+  | { kind: 'raw'; bytes: number };
+
+function stripDataUrlPayload(
+  payload: Readonly<{ url: string; mime: string }>
+): StrippedDataUrlPayload {
   const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
-  return stripped === undefined ? payload.url.length : base64DecodedByteLength(stripped);
+  if (stripped === undefined) {
+    return { kind: 'raw', bytes: payload.url.length };
+  }
+  return {
+    kind: 'base64',
+    base64: stripped,
+    bytes: base64DecodedByteLength(stripped),
+  };
 }
 
 /**
@@ -257,18 +286,22 @@ function dataUrlByteWeight(payload: Readonly<{ url: string; mime: string }>): nu
  */
 type PersistedDataUrlOutcome = PersistedDataUrl & { stale?: boolean };
 
+type PersistDataUrlContext = {
+  partId: string;
+  payload: Readonly<{ url: string; mime: string; filename?: string }>;
+  stripped: StrippedDataUrlPayload;
+};
+
 async function persistDataUrl(
-  partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string }>,
+  { partId, payload, stripped }: PersistDataUrlContext,
   fence: FilePartCacheWriteFence
 ): Promise<PersistedDataUrlOutcome> {
-  const stripped = stripDataUrlBase64Prefix(payload.url, payload.mime);
-  if (stripped === undefined) {
-    return { url: payload.url, bytes: payload.url.length };
+  if (stripped.kind === 'raw') {
+    return { url: payload.url, bytes: stripped.bytes };
   }
   try {
     const result = await writeFilePartCacheData({
-      base64: stripped,
+      base64: stripped.base64,
       fence,
       cacheFilename: generation =>
         getSafeCacheFilename({
@@ -282,7 +315,7 @@ async function persistDataUrl(
     return {
       url: result.file.uri,
       diskFile: result.file,
-      bytes: base64DecodedByteLength(stripped),
+      bytes: stripped.bytes,
     };
   } catch {
     return { url: payload.url, bytes: payload.url.length };
@@ -305,19 +338,19 @@ function entryFor(
  *  that still belongs to the current cache generation settles a pending entry
  *  with the raw payload URL so an aborted auth transition cannot pin it. */
 function persistAndPublish(
-  partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string }>,
+  context: PersistDataUrlContext,
   handlers: {
     publish: (resolved: PersistedDataUrl) => void;
     settlePending?: () => void;
   }
 ): void {
+  const { partId } = context;
   pendingPartIds.add(partId);
   const generation = cacheGeneration;
   const fence = captureFilePartCacheFence();
   void (async () => {
     try {
-      const resolved = await persistDataUrl(partId, payload, fence);
+      const resolved = await persistDataUrl(context, fence);
       if (
         generation === cacheGeneration &&
         resolved.stale !== true &&
@@ -375,6 +408,7 @@ export function cacheFilePart(
     emitChange(partId);
     return;
   }
+  const stripped = stripDataUrlPayload(payload);
   storeRecord(
     partId,
     {
@@ -382,22 +416,25 @@ export function cacheFilePart(
       ...(payload.filename ? { filename: payload.filename } : {}),
       writePending: true,
     },
-    { bytes: dataUrlByteWeight(payload) }
+    { bytes: stripped.bytes }
   );
   emitChange(partId);
-  persistAndPublish(partId, payload, {
-    publish: ({ url, diskFile, bytes }) => {
-      storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
-      emitChange(partId);
-    },
-    settlePending: () => {
-      if (entriesByPartId.get(partId)?.entry.writePending !== true) {
-        return;
-      }
-      storeRecord(partId, entryFor(payload, payload.url), { bytes: payload.url.length });
-      emitChange(partId);
-    },
-  });
+  persistAndPublish(
+    { partId, payload, stripped },
+    {
+      publish: ({ url, diskFile, bytes }) => {
+        storeRecord(partId, entryFor(payload, url), { diskFile, bytes });
+        emitChange(partId);
+      },
+      settlePending: () => {
+        if (entriesByPartId.get(partId)?.entry.writePending !== true) {
+          return;
+        }
+        storeRecord(partId, entryFor(payload, payload.url), { bytes: payload.url.length });
+        emitChange(partId);
+      },
+    }
+  );
 }
 
 /**
@@ -408,7 +445,13 @@ export function cacheFilePart(
  */
 export function overwriteFilePartCacheEntry(
   partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string; urlExpiresAt?: number }>
+  payload: Readonly<{
+    url: string;
+    mime: string;
+    filename?: string;
+    urlExpiresAt?: number;
+    attachmentRef?: CloudAgentAttachmentRef;
+  }>
 ): void {
   pruneExpired();
   if (!isUsableFilePartUrl(payload.url)) {
@@ -418,26 +461,48 @@ export function overwriteFilePartCacheEntry(
     applyOverwrite(partId, payload);
     return;
   }
-  persistAndPublish(partId, payload, {
-    publish: ({ url, diskFile, bytes }) => {
-      applyOverwrite(partId, payload, { url, diskFile, bytes });
-    },
-  });
+  const stripped = stripDataUrlPayload(payload);
+  persistAndPublish(
+    { partId, payload, stripped },
+    {
+      publish: ({ url, diskFile, bytes }) => {
+        applyOverwrite(partId, payload, { url, diskFile, bytes });
+      },
+    }
+  );
 }
 
 function renewableDeadline(entry: FilePartCacheEntry): number {
   const expiresAt = entry.urlExpiresAt;
-  return expiresAt !== undefined && Number.isFinite(expiresAt)
-    ? expiresAt
-    : Number.NEGATIVE_INFINITY;
+  const expiryDeadline =
+    expiresAt !== undefined && Number.isFinite(expiresAt) ? expiresAt : Number.NEGATIVE_INFINITY;
+  const retryAt = entry.renewRetryAt;
+  if (retryAt === undefined || !Number.isFinite(retryAt)) {
+    return expiryDeadline;
+  }
+  return Math.max(expiryDeadline, retryAt + FILE_PART_RENEW_THRESHOLD_MS);
+}
+
+function syncRenewableDeadline(partId: string, entry: FilePartCacheEntry): void {
+  if (isRenewableEntry(entry) && subscriptions.hasSubscribers(partId)) {
+    renewableDeadlines.set(partId, renewableDeadline(entry));
+  } else {
+    renewableDeadlines.delete(partId);
+  }
 }
 
 function applyOverwrite(
   partId: string,
-  payload: Readonly<{ url: string; mime: string; filename?: string; urlExpiresAt?: number }>,
+  payload: Readonly<{
+    url: string;
+    mime: string;
+    filename?: string;
+    urlExpiresAt?: number;
+    attachmentRef?: CloudAgentAttachmentRef;
+  }>,
   resolved?: Readonly<{ url: string; diskFile?: File; bytes: number }>
 ): void {
-  const attachmentRef = entriesByPartId.get(partId)?.entry.attachmentRef;
+  const attachmentRef = payload.attachmentRef ?? entriesByPartId.get(partId)?.entry.attachmentRef;
   const entry: FilePartCacheEntry = {
     url: resolved?.url ?? payload.url,
     mime: payload.mime,
@@ -446,19 +511,34 @@ function applyOverwrite(
     attachmentRef,
   };
   storeRecord(partId, entry, { diskFile: resolved?.diskFile, bytes: resolved?.bytes ?? 0 });
-  if (attachmentRef !== undefined && hasActiveSubscribers(partId)) {
-    renewableDeadlines.set(partId, renewableDeadline(entry));
-  } else {
-    renewableDeadlines.delete(partId);
-  }
+  syncRenewableDeadline(partId, entry);
   emitChange(partId);
 }
 
-/** Mark an existing entry's last on-demand presign as failed. */
-export function markFilePartResolveFailed(partId: string): void {
+/** Mark an entry's last on-demand presign as failed. When no entry exists yet
+ *  (an initial presign that resolved before any cache write), a ref-only failed
+ *  entry is materialized so the mounted hook leaves `resolving` and retry works. */
+export function markFilePartResolveFailed(
+  partId: string,
+  fallback?: Readonly<{
+    attachmentRef: CloudAgentAttachmentRef;
+    mime: string;
+    filename?: string;
+  }>
+): void {
   pruneExpired();
   const record = entriesByPartId.get(partId);
   if (!record) {
+    if (fallback === undefined) {
+      return;
+    }
+    storeRecord(partId, {
+      mime: fallback.mime,
+      ...(fallback.filename ? { filename: fallback.filename } : {}),
+      attachmentRef: fallback.attachmentRef,
+      resolveFailed: true,
+    });
+    emitChange(partId);
     return;
   }
   const next = { ...record.entry, resolveFailed: true };
@@ -502,6 +582,43 @@ export function clearFilePartRenewing(partId: string): void {
   delete next.renewing;
   updateRecordEntry(partId, record, next);
   emitChange(partId);
+}
+
+/**
+ * Record a failed renewal for an existing entry: clear the in-flight mark,
+ * preserve the last-good URL and actual expiry, and move the indexed renewal
+ * deadline out to the retry backoff. The retry metadata lives on the bounded,
+ * TTL-evicted cache entry so eviction and cache resets drop it with the entry.
+ */
+export function markFilePartRenewFailed(
+  partId: string,
+  failureCount: number,
+  retryAt: number
+): void {
+  pruneExpired();
+  const record = entriesByPartId.get(partId);
+  if (!record) {
+    return;
+  }
+  const next: FilePartCacheEntry = {
+    ...record.entry,
+    renewFailureCount: failureCount,
+    renewRetryAt: retryAt,
+  };
+  delete next.renewing;
+  updateRecordEntry(partId, record, next);
+  syncRenewableDeadline(partId, next);
+  emitChange(partId);
+}
+
+/** True while this part has at least one mounted cache subscriber. */
+export function hasActiveFilePartSubscribers(partId: string): boolean {
+  return subscriptions.hasSubscribers(partId);
+}
+
+/** True while any part has at least one mounted cache subscriber. */
+export function hasAnyActiveFilePartSubscribers(): boolean {
+  return subscriptions.hasAnySubscribers();
 }
 
 /** Synchronous lookup used by tests. */
@@ -553,6 +670,16 @@ export function listDueFilePartCacheEntries(cutoffMs: number): readonly {
   return due;
 }
 
+/** Renewable entries due for a renew at `now`, honoring any failure backoff. */
+export function listDueFilePartRenewals(now: number): readonly {
+  partId: string;
+  entry: FilePartCacheEntry;
+}[] {
+  return listDueFilePartCacheEntries(now + FILE_PART_RENEW_THRESHOLD_MS).filter(({ entry }) =>
+    isFilePartRenewDue(entry, now)
+  );
+}
+
 /**
  * Reactive lookup of a captured FilePart entry. Returns `undefined` until a
  * write is recorded for `partId`. The snapshot is the entry object itself so
@@ -567,17 +694,14 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
       }
       // Evict entries that were already stale before subscribing, so mounting
       // does not resurrect an expired record; entries with a live subscriber
-      // stay hot once the count is recorded below.
+      // stay hot while the listener remains registered.
       pruneExpired();
-      activeSubscriberCounts.set(partId, (activeSubscriberCounts.get(partId) ?? 0) + 1);
+      const unsubscribe = subscriptions.subscribe(partId, listener);
       const record = entriesByPartId.get(partId);
       if (record) {
         touchRecord(partId, record);
-        if (record.entry.attachmentRef !== undefined && record.entry.url !== undefined) {
-          renewableDeadlines.set(partId, renewableDeadline(record.entry));
-        }
+        syncRenewableDeadline(partId, record.entry);
       }
-      const unsubscribe = subscriptions.subscribe(partId, listener);
       let subscribed = true;
       return () => {
         if (!subscribed) {
@@ -585,12 +709,9 @@ export function useFilePartCache(partId: string, enabled = true): FilePartCacheE
         }
         subscribed = false;
         unsubscribe();
-        const remaining = (activeSubscriberCounts.get(partId) ?? 1) - 1;
-        if (remaining > 0) {
-          activeSubscriberCounts.set(partId, remaining);
+        if (subscriptions.hasSubscribers(partId)) {
           return;
         }
-        activeSubscriberCounts.delete(partId);
         renewableDeadlines.delete(partId);
         pruneExpired();
         enforceCapacity();
@@ -642,7 +763,6 @@ export function __resetFilePartCacheForTests(): void {
   __resetPreviewCopyCacheForTests();
   __resetFilePartCacheStorageForTests();
   cacheGeneration += 1;
-  activeSubscriberCounts.clear();
   pendingPartIds.clear();
   entriesByPartId.clear();
   settledEntryCount = 0;

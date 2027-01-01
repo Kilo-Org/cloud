@@ -2,6 +2,8 @@ import type { Context, Next } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import type { AppEnv } from '../types';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
+import { readRequestSigner } from '../secrets';
 import { KILOCLAW_AUTH_COOKIE } from '../config';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { validateKiloToken } from './jwt';
@@ -215,7 +217,8 @@ export const kiloclawServiceReceiver = createInternalServiceReceiver({
  * 7. Set ctx.userId, ctx.authToken on context
  */
 export async function authMiddleware(c: Context<AppEnv>, next: Next) {
-  const secret = c.env.NEXTAUTH_SECRET;
+  const secret = await readRequestSigner(c.env, honoExecutionCtx(c));
+  if (secret instanceof Response) return secret;
   if (!secret) {
     console.error('[auth] NEXTAUTH_SECRET not configured');
     return c.json({ error: 'Server configuration error' }, 500);

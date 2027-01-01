@@ -19,6 +19,13 @@ const adapters = vi.hoisted(() => ({
   complete: vi.fn<() => Promise<UtsSessionTypes.MobileUtsSession>>(),
 }));
 const authMock = vi.hoisted(() => ({ signInWithUtsSession: vi.fn() }));
+// Live so a case can flip the interface direction before it renders: the email
+// field's base direction is read per render from `I18nManager.isRTL`.
+const rtl = vi.hoisted(() => ({ isRTL: false }));
+const loginDraft = vi.hoisted(() => ({
+  email: '',
+  ssoRecovery: null as { email: string; ssoOrganizationId: string | undefined } | null,
+}));
 
 // The screen reads the platform, the keychain and the provider SDKs; none of them exist in a Node
 // project, and this suite's subject is the email step, so each is a stand-in.
@@ -28,7 +35,7 @@ vi.mock('@/lib/config', () => ({
   GOOGLE_WEB_CLIENT_ID: 'web-client-id',
 }));
 vi.mock('react-native', () => ({
-  I18nManager: { isRTL: false },
+  I18nManager: rtl,
   Platform: { OS: 'ios' },
   Pressable: 'Pressable',
   useColorScheme: () => 'light',
@@ -49,9 +56,6 @@ vi.mock('expo-apple-authentication', () => ({
   formatFullName: vi.fn(),
   signInAsync: vi.fn(),
   isAvailableAsync: vi.fn().mockResolvedValue(false),
-}));
-vi.mock('@react-native-google-signin/google-signin', () => ({
-  GoogleSignin: { configure: vi.fn(), hasPlayServices: vi.fn(), signIn: vi.fn() },
 }));
 vi.mock('@expo/app-integrity', () => ({
   isSupported: false,
@@ -81,9 +85,16 @@ vi.mock('@/lib/auth/uts-native-signin', () => ({
   exchangeNativeCode: vi.fn(),
 }));
 vi.mock('@/lib/login-draft', () => ({
-  beginLoginEmail: vi.fn(),
-  holdLoginEmail: vi.fn(),
-  holdSsoRecovery: vi.fn(),
+  beginLoginEmail: vi.fn((email: string) => {
+    loginDraft.email = email;
+  }),
+  holdSsoRecovery: vi.fn((recovery: typeof loginDraft.ssoRecovery) => {
+    loginDraft.ssoRecovery = recovery;
+  }),
+  readLoginDraft: vi.fn(() => ({
+    email: loginDraft.email,
+    ssoRecovery: loginDraft.ssoRecovery,
+  })),
 }));
 // UI primitives render as host strings so the test can drive their props.
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
@@ -191,15 +202,38 @@ async function mountCodeStep(email = 'user@example.com'): Promise<R> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  rtl.isRTL = false;
+  loginDraft.email = '';
+  loginDraft.ssoRecovery = null;
   adapters.startEmail.mockResolvedValue({ withCode: true });
   adapters.complete.mockResolvedValue(SESSION);
 });
 
 afterEach(() => {
   vi.clearAllMocks();
+  rtl.isRTL = false;
 });
 
 describe('IdleAuth email sign-in', () => {
+  it('pins the email field value left to right in an RTL interface', async () => {
+    rtl.isRTL = true;
+    const { renderer } = await mount();
+
+    // `ltrValueTextStyle` pins both platforms' paragraph direction (the value
+    // and cursor keep LTR order) while the value stays on the label's right
+    // start edge in RTL. Without the field's style prop, neither direction key
+    // would be present and the value would inherit the RTL interface.
+    expect(field(renderer.root).props.style).toEqual({
+      direction: 'ltr',
+      writingDirection: 'ltr',
+      textAlign: 'right',
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
   it('posts the typed address and opens the code step', async () => {
     const { renderer } = await mount();
 

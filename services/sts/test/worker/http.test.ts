@@ -824,6 +824,7 @@ describe('HTTP denials', () => {
     ['empty token', 'Bearer '],
     ['embedded whitespace', 'Bearer abc def'],
     ['non-b64token character', 'Bearer abc!def'],
+    ['padding-only token', 'Bearer ='],
   ])('rejects malformed RFC 6750 Bearer header (%s) as missing', async (_label, header) => {
     const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const response = await SELF.fetch(`${config.issuer}/v1/ci/github-app-token`, {

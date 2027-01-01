@@ -1,4 +1,5 @@
 import { NETWORK_SECRET_LIMITS, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
+import { mapWithKmsConcurrency } from '@kilocode/encryption';
 import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
 import { cloudAgentEnvelopeKeys, openStoredEnvelope } from '../kms-envelope.js';
 import {
@@ -6,15 +7,26 @@ import {
   networkSecretEnvironment,
   networkSecretGrantsSchema,
   networkSecretInfrastructureUrls,
+  type NetworkSecretGrant,
 } from '../network-secrets/grants.js';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
-import { matchNetworkSecret, type NetworkSecretAuthority } from '../network-secrets/admission.js';
+import {
+  matchNetworkSecret,
+  networkSecretBatchFailure,
+  type NetworkSecretAuthority,
+} from '../network-secrets/admission.js';
 import type { Env } from '../types.js';
 import {
   resolvedNetworkSecretSchema,
+  type NetworkSecretBatchResolution,
   type NetworkSecretResolution,
 } from '../network-secrets/contract.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
+import {
+  batchFailureOutcomes,
+  expandNetworkSecretBatchOutcomes,
+  planNetworkSecretBatch,
+} from '../network-secrets/batch.js';
 import type { CheckBuildAuthority } from './build-authority.js';
 import type { BuilderRefusal } from './builder-errors.js';
 import type { EnvironmentScope } from './reference.js';
@@ -299,4 +311,263 @@ export async function resolveBuilderNetworkSecret(input: {
   const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
   if (expiresAt > afterNow) writeCachedSecret(cache, cacheKey, value, expiresAt);
   return result;
+}
+
+type ResolveBuilderNetworkSecretsInput = {
+  env: Env;
+  store: Pick<BuildStore, 'environment' | 'activeBuild'>;
+  environmentId: string;
+  physicalSandboxId: string;
+  request: {
+    credentials: readonly string[];
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  };
+  authority: CheckBuildAuthority;
+  refuse(buildId: string, reason: BuilderRefusal): Promise<void>;
+  now?: () => number;
+};
+
+/**
+ * Resolves every presented builder alias against one live build read and one builder authority
+ * check. Duplicate aliases share one resolution, matched envelopes open with bounded concurrency,
+ * and each alias keeps its own cache entry, liveness checks and failure outcome so presented-order
+ * denial and error precedence is preserved.
+ */
+export async function resolveBuilderNetworkSecrets(
+  input: ResolveBuilderNetworkSecretsInput
+): Promise<NetworkSecretBatchResolution[]> {
+  const originalCredentials = input.request.credentials;
+  const plan = planNetworkSecretBatch(originalCredentials);
+  if (plan === null) return batchFailureOutcomes(originalCredentials.length);
+  const outcomes = await resolveBuilderNetworkSecretBatch({
+    ...input,
+    request: { ...input.request, credentials: plan.credentials },
+  });
+  return expandNetworkSecretBatchOutcomes(plan.sources, outcomes, originalCredentials.length);
+}
+
+async function resolveBuilderNetworkSecretBatch(
+  input: ResolveBuilderNetworkSecretsInput
+): Promise<NetworkSecretBatchResolution[]> {
+  const credentials = input.request.credentials;
+  const outcomes: (NetworkSecretBatchResolution | undefined)[] = new Array<
+    NetworkSecretBatchResolution | undefined
+  >(credentials.length);
+  const scope = builderCredentialScope(input.environmentId);
+  const candidates: { index: number; credential: string }[] = [];
+  for (const [index, credential] of credentials.entries()) {
+    const alias = parseControlPlaneCredential(credential);
+    if (alias?.purpose !== 'secret' || alias.sandboxId !== scope) {
+      outcomes[index] = { ok: true, result: null };
+      continue;
+    }
+    candidates.push({ index, credential });
+  }
+  if (candidates.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  let containerId: string;
+  try {
+    containerId = input.env.SANDBOX_CONTAINERS.idFromName(input.physicalSandboxId).toString();
+  } catch (error) {
+    for (const candidate of candidates) {
+      outcomes[candidate.index] = networkSecretBatchFailure(error);
+    }
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const matching = candidates.filter(candidate => {
+    if (containerId === input.request.outboundContainerId) return true;
+    outcomes[candidate.index] = { ok: true, result: null };
+    return false;
+  });
+  if (matching.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  const readNow = input.now ?? Date.now;
+  const live = readLiveBuilderBuild({
+    store: input.store,
+    environmentId: input.environmentId,
+    now: readNow(),
+  });
+  if (!live) {
+    for (const candidate of matching) outcomes[candidate.index] = { ok: true, result: null };
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const authority: NetworkSecretAuthority = {
+    userId: live.build.actor_user_id,
+    sandboxId: scope,
+    provider: 'cloudflare-containers',
+    outboundContainerId: containerId,
+    preparedAt: live.build.created_at,
+    expiresAt: live.build.deadline_at,
+    members: [{ sessionId: live.build.id }],
+    networkSecrets: live.grants,
+  };
+  let excludedUrls: readonly string[];
+  try {
+    excludedUrls = networkSecretInfrastructureUrls(input.env);
+  } catch (error) {
+    for (const candidate of matching) {
+      outcomes[candidate.index] = networkSecretBatchFailure(error);
+    }
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const liveAllocationId = live.build.allocation_id;
+  const toAuthorize: { index: number; secret: NetworkSecretGrant }[] = [];
+  for (const candidate of matching) {
+    try {
+      const match = matchNetworkSecret(
+        [authority],
+        candidate.credential,
+        excludedUrls,
+        input.request.url
+      );
+      if (match === null) {
+        outcomes[candidate.index] = { ok: true, result: null };
+      } else if ('type' in match) {
+        outcomes[candidate.index] = { ok: true, result: match };
+      } else if (liveAllocationId === null) {
+        outcomes[candidate.index] = { ok: true, result: null };
+      } else {
+        toAuthorize.push({ index: candidate.index, secret: match.secret });
+      }
+    } catch (error) {
+      outcomes[candidate.index] = networkSecretBatchFailure(error);
+    }
+  }
+  if (toAuthorize.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  if (liveAllocationId === null) return outcomes as NetworkSecretBatchResolution[];
+  let denied = false;
+  try {
+    const verdict = await input.authority({
+      buildId: live.build.id,
+      allocationId: liveAllocationId,
+      revision: live.build.revision,
+      deadlineAt: live.build.deadline_at,
+      trigger: live.build.trigger,
+      actorUserId: live.build.actor_user_id,
+      environmentId: live.reference.environmentId,
+      owner: live.reference.owner,
+      reference: live.reference,
+    });
+    if (!verdict.ok) {
+      invalidateBuilderNetworkSecretCache(input.store);
+      await input.refuse(live.build.id, verdict.reason);
+      denied = true;
+    }
+  } catch (error) {
+    for (const entry of toAuthorize) {
+      outcomes[entry.index] = networkSecretBatchFailure(error);
+    }
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  if (denied) {
+    for (const entry of toAuthorize) outcomes[entry.index] = { ok: true, result: null };
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const stillLive = (at: number) => {
+    const current = readLiveBuilderBuild({
+      store: input.store,
+      environmentId: input.environmentId,
+      now: at,
+    });
+    return current && current.signature === live.signature ? current : null;
+  };
+  const envelopeEntries: { index: number; secret: EnvelopeSecret }[] = [];
+  for (const entry of toAuthorize) {
+    if (!('envelope' in entry.secret)) {
+      outcomes[entry.index] = { ok: true, result: null };
+    } else {
+      envelopeEntries.push({ index: entry.index, secret: entry.secret });
+    }
+  }
+  if (envelopeEntries.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  const cache = cacheFor(input.store);
+  const misses: { index: number; secret: EnvelopeSecret; cacheKey: string }[] = [];
+  for (const entry of envelopeEntries) {
+    const cacheKey = envelopeCacheKey(entry.secret);
+    const cachedAt = readNow();
+    let cached: string | undefined;
+    try {
+      cached = readCachedSecret(cache, cacheKey, cachedAt);
+    } catch (error) {
+      outcomes[entry.index] = networkSecretBatchFailure(error);
+      continue;
+    }
+    if (cached === undefined) {
+      misses.push({ index: entry.index, secret: entry.secret, cacheKey });
+      continue;
+    }
+    try {
+      if (!stillLive(cachedAt)) {
+        outcomes[entry.index] = { ok: true, result: null };
+        continue;
+      }
+      outcomes[entry.index] = { ok: true, result: resolvedNetworkSecret(entry.secret, cached) };
+    } catch (error) {
+      outcomes[entry.index] = networkSecretBatchFailure(error);
+    }
+  }
+  if (misses.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  let keys: ReturnType<typeof cloudAgentEnvelopeKeys>;
+  try {
+    keys = cloudAgentEnvelopeKeys(input.env, 'cloud-agent-env');
+  } catch (error) {
+    for (const miss of misses) outcomes[miss.index] = networkSecretBatchFailure(error);
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  if (keys.legacyPrivateKey && misses.some(miss => !('scheme' in miss.secret.envelope))) {
+    try {
+      await keys.legacyPrivateKey();
+    } catch (error) {
+      const remaining: typeof misses = [];
+      for (const miss of misses) {
+        if ('scheme' in miss.secret.envelope) remaining.push(miss);
+        else outcomes[miss.index] = networkSecretBatchFailure(error);
+      }
+      misses.length = 0;
+      misses.push(...remaining);
+    }
+  }
+  if (misses.length === 0) return outcomes as NetworkSecretBatchResolution[];
+  try {
+    if (!stillLive(readNow())) {
+      for (const miss of misses) outcomes[miss.index] = { ok: true, result: null };
+      return outcomes as NetworkSecretBatchResolution[];
+    }
+  } catch (error) {
+    for (const miss of misses) outcomes[miss.index] = networkSecretBatchFailure(error);
+    return outcomes as NetworkSecretBatchResolution[];
+  }
+  const opened = await mapWithKmsConcurrency(misses, async miss => {
+    try {
+      return {
+        miss,
+        ok: true as const,
+        value: await openStoredEnvelope(miss.secret.envelope, keys),
+      };
+    } catch (error) {
+      return { miss, ok: false as const, error };
+    }
+  });
+  for (const entry of opened) {
+    if (!entry.ok) {
+      outcomes[entry.miss.index] = networkSecretBatchFailure(entry.error);
+      continue;
+    }
+    try {
+      const afterNow = readNow();
+      const current = stillLive(afterNow);
+      if (!current) {
+        outcomes[entry.miss.index] = { ok: true, result: null };
+        continue;
+      }
+      const result = resolvedNetworkSecret(entry.miss.secret, entry.value);
+      const expiresAt = Math.min(current.build.deadline_at, afterNow + NETWORK_SECRET_CACHE_TTL_MS);
+      if (expiresAt > afterNow)
+        writeCachedSecret(cache, entry.miss.cacheKey, entry.value, expiresAt);
+      outcomes[entry.miss.index] = { ok: true, result };
+    } catch (error) {
+      outcomes[entry.miss.index] = networkSecretBatchFailure(error);
+    }
+  }
+  return outcomes as NetworkSecretBatchResolution[];
 }

@@ -12,6 +12,7 @@ import {
   SignerKeysRequestSchema,
   UtsPublicJwkSchema,
   plainRpcResult,
+  utsRpcAuthBucketEndMs,
   type FeedKeysEntry,
   type SignerKeysAnswer,
   type SignerKeysBinding,
@@ -19,7 +20,11 @@ import {
   type SignerKeysRead,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
-import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import {
+  MIN_STUB_RETRY_TIMEOUT_MS,
+  stubRetryForDeadline,
+  withCallScope,
+} from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import {
@@ -29,10 +34,12 @@ import {
   type KeyCopyOptions,
 } from './account/bearer';
 import {
+  KEYS_READ_TIMEOUT_MS,
   UTS_FEED_DO_CLASS,
   UTS_KEY_SET_DO_CLASS,
   UTS_SIGNER_DO_CLASS,
   doRpcAuthParam,
+  doRpcSecretSource,
   feedRpcIdentity,
   keySetRpcIdentity,
   mintDoRpcAuth,
@@ -70,6 +77,98 @@ export const KEY_SET_ACTIVE_SHARD_COUNT = 2;
  * so the feed Worker still receives the answer built from the held keys.
  */
 export const SIGNER_READ_DEADLINE_MS = 5 * 1000;
+
+const AUTH_CACHE_MAX_ENTRIES = 64;
+
+/** A bounded LRU map whose entries carry an absolute expiry and are invalidated explicitly. */
+class BucketCache<T> {
+  readonly #entries = new Map<string, { value: T; expiresAt: number }>();
+  #generation = 0;
+
+  constructor(readonly maxEntries: number) {}
+
+  /** The current invalidation generation; captures prevent in-flight writes after a clear. */
+  get generation(): number {
+    return this.#generation;
+  }
+
+  get(key: string, nowMs: number): T | undefined {
+    const entry = this.#entries.get(key);
+    if (entry === undefined) return undefined;
+    if (entry.expiresAt <= nowMs) {
+      this.#entries.delete(key);
+      return undefined;
+    }
+    this.#entries.delete(key);
+    this.#entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(
+    key: string,
+    value: T,
+    expiresAt: number,
+    generation: number,
+    nowMs: number = Date.now()
+  ): void {
+    if (generation !== this.#generation || expiresAt <= nowMs) return;
+    this.#entries.delete(key);
+    this.#entries.set(key, { value, expiresAt });
+    while (this.#entries.size > this.maxEntries) {
+      const oldest = this.#entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.#entries.delete(oldest);
+    }
+  }
+
+  invalidate(): void {
+    this.#generation += 1;
+    this.#entries.clear();
+  }
+}
+
+const signerDoRpcTokens = new BucketCache<string>(AUTH_CACHE_MAX_ENTRIES);
+
+const encoder = new TextEncoder();
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(value)));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/** Explicit invalidation for the signer key-set DO RPC token cache. */
+export function invalidateSignerKeysAuthCaches(): void {
+  signerDoRpcTokens.invalidate();
+}
+
+/** Mints one DO RPC token per target, secret source and bucket, caching only successes. */
+async function mintSignerDoRpcToken(
+  env: Env,
+  config: UtsConfig,
+  ctx: SecretsExecutionContext | undefined,
+  target: { class: string; method: string; object: string },
+  startedAt: number,
+  generation: number,
+  deadlineAt: number,
+  sourceFingerprint: string
+): Promise<string> {
+  const targetIdentity = JSON.stringify([target.class, target.method, target.object]);
+  const key = `${sourceFingerprint}:${targetIdentity}`;
+  const cached = signerDoRpcTokens.get(key, startedAt);
+  if (cached !== undefined) return cached;
+  const remainingMs = deadlineAt - Date.now();
+  const mintBudgetMs = remainingMs - MIN_STUB_RETRY_TIMEOUT_MS;
+  if (mintBudgetMs <= 0) return 'unavailable';
+  const minted = await mintDoRpcAuth(env, config, ctx, target, {
+    nowMs: startedAt,
+    bundleTimeoutMs: Math.min(KEYS_READ_TIMEOUT_MS, mintBudgetMs),
+  });
+  const auth = doRpcAuthParam(minted);
+  if (auth !== 'unavailable') {
+    signerDoRpcTokens.set(key, auth, utsRpcAuthBucketEndMs(startedAt), generation);
+  }
+  return auth;
+}
 
 /**
  * Every call from the `SignerKeys` entrypoint to its shard, retries included, ends by this
@@ -529,35 +628,57 @@ export async function readSignerObjects(
   ctx?: SecretsExecutionContext
 ): Promise<SignerAnswers> {
   const deadlineAt = startedAt + SIGNER_READ_DEADLINE_MS;
-  const retry = stubRetryForDeadline(deadlineAt);
+  const generation = signerDoRpcTokens.generation;
+  const sourceFingerprint = await sha256Hex(doRpcSecretSource(env));
   const [signers, feeds] = await Promise.all([
     Promise.allSettled(
       Array.from({ length: UTS_SIGNER_COUNT }, async (_, signer) => {
-        const auth = doRpcAuthParam(
-          await mintDoRpcAuth(env, config, ctx, {
+        const auth = await mintSignerDoRpcToken(
+          env,
+          config,
+          ctx,
+          {
             class: UTS_SIGNER_DO_CLASS,
             method: 'publicKeys',
             object: signerRpcIdentity(config, signer),
-          })
+          },
+          startedAt,
+          generation,
+          deadlineAt,
+          sourceFingerprint
         );
         if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
+        if (Date.now() >= deadlineAt) throw new Error('do rpc deadline elapsed');
+        const retry = stubRetryForDeadline(deadlineAt);
         return await withCallScope({ deadlineAt }, () =>
           plainRpcResult(
-            getSignerStub(env, config, signer, { retry }).publicKeys(auth, { oidcAlgs: true })
+            getSignerStub(env, config, signer, { retry }).publicKeys(auth, {
+              oidcAlgs: true,
+              deadlineAt,
+            })
           )
         );
       })
     ),
     Promise.allSettled(
       Array.from({ length: UTS_FEED_COUNT }, async (_, feed) => {
-        const auth = doRpcAuthParam(
-          await mintDoRpcAuth(env, config, ctx, {
+        const auth = await mintSignerDoRpcToken(
+          env,
+          config,
+          ctx,
+          {
             class: UTS_FEED_DO_CLASS,
             method: 'publicKeys',
             object: feedRpcIdentity(config, feed),
-          })
+          },
+          startedAt,
+          generation,
+          deadlineAt,
+          sourceFingerprint
         );
         if (auth === 'unavailable') throw new Error('do rpc mint unavailable');
+        if (Date.now() >= deadlineAt) throw new Error('do rpc deadline elapsed');
+        const retry = stubRetryForDeadline(deadlineAt);
         return await withCallScope({ deadlineAt }, () =>
           plainRpcResult(getFeedStub(env, config, feed, { retry }).publicKeys(auth))
         );

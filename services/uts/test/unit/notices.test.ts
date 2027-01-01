@@ -903,21 +903,93 @@ describe('Mailgun email', () => {
     ]).toEqual(['no', 'no', 'no']);
   });
 
+  it('does not log a failure when Mailgun accepts the message', async () => {
+    const logged: string[] = [];
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const send = mailgunEmail(config, async () => new Response('{}', { status: 200 }));
+      expect(await send(message)).toBe('sent');
+      expect(logged).toEqual([]);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('does not log a send failure when no recipient survives validation', async () => {
+    const logged: string[] = [];
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const send = mailgunEmail(config, async () => {
+        throw new Error('network should not be called');
+      });
+      expect(await send({ ...message, to: ['not an address'] })).toBe('no_target');
+      expect(logged.some(line => line.includes('uts.mail.send_failed'))).toBe(false);
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
   it.each([
     [429, 'retryable_failure'],
     [503, 'retryable_failure'],
     [400, 'permanent_failure'],
     [401, 'permanent_failure'],
-  ] as const)('maps status %i to %s', async (status, outcome) => {
-    const send = mailgunEmail(config, async () => new Response('{}', { status }));
-    expect(await send(message)).toBe(outcome);
+  ] as const)('maps status %i to %s and logs the bounded failure', async (status, outcome) => {
+    const logged: string[] = [];
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
+    });
+    try {
+      const send = mailgunEmail(
+        config,
+        async () => new Response('raw upstream error body', { status })
+      );
+      expect(await send(message)).toBe(outcome);
+      expect(logged).toEqual([
+        JSON.stringify({
+          event: 'uts.mail.send_failed',
+          outcome,
+          reason: `http_${status}`,
+          status,
+        }),
+      ]);
+      expect(logged[0]).not.toContain('@example.com');
+      expect(logged[0]).not.toContain('synthetic-key');
+      expect(logged[0]).not.toContain('Kilo security notice');
+      expect(logged[0]).not.toContain('Line');
+      expect(logged[0]).not.toContain('api.mailgun.test');
+      expect(logged[0]).not.toContain('raw upstream error body');
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 
-  it('maps a network failure to a retryable failure', async () => {
-    const send = mailgunEmail(config, async () => {
-      throw new TypeError('network');
+  it('maps a network failure to a retryable failure and logs the bounded failure', async () => {
+    const logged: string[] = [];
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logged.push(args.map(String).join(' '));
     });
-    expect(await send(message)).toBe('retryable_failure');
+    try {
+      const send = mailgunEmail(config, async () => {
+        throw new TypeError('network a@example.com synthetic-key');
+      });
+      expect(await send(message)).toBe('retryable_failure');
+      expect(logged).toEqual([
+        JSON.stringify({
+          event: 'uts.mail.send_failed',
+          outcome: 'retryable_failure',
+          reason: 'unreachable',
+        }),
+      ]);
+      expect(logged[0]).not.toContain('@example.com');
+      expect(logged[0]).not.toContain('synthetic-key');
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 });
 

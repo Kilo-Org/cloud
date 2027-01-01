@@ -1,12 +1,23 @@
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { resourceOriginOf } from '../../packages/uts-contracts/src/oauth';
 import { SESSION_SYNC_GRANTS_EXCHANGE_SCOPE } from '../../packages/uts-contracts/src/scopes';
 import { exchangeResponseSchema } from '../../services/session-sync/src/protocol';
 import { assertLocalSeedDatabase, closeSeedDb, getSeedDb } from '../seed/lib/db';
 import { isSyntheticLocalEmail, localUtsAccessToken } from '../seed/lib/local-user-token';
+import { localAuthOrigins, localServiceOrigin, readLocalPortOffset } from './auth/paths';
 
-async function seedCredential(email: string) {
+const SESSION_SYNC_DEV_PORT = 8817;
+
+export function localSyncGrantOrigins(offset: number = readLocalPortOffset()) {
+  const { utsOrigin, stsOrigin } = localAuthOrigins(offset);
+  return {
+    origin: localServiceOrigin(SESSION_SYNC_DEV_PORT, offset),
+    issuer: utsOrigin,
+    stsOrigin,
+  };
+}
+
+async function seedCredential(email: string, origins: { issuer: string; stsOrigin: string }) {
   assertLocalSeedDatabase('native-snapshot-blob-cache-e2e');
   try {
     const [account] = await getSeedDb()
@@ -15,10 +26,13 @@ async function seedCredential(email: string) {
       .where(eq(kilocode_users.google_user_email, email))
       .limit(1);
     if (!account) throw new Error('No existing synthetic local account matches');
-    return await localUtsAccessToken({
-      account: { userId: account.userId, email },
-      scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
-    });
+    return await localUtsAccessToken(
+      {
+        account: { userId: account.userId, email },
+        scope: SESSION_SYNC_GRANTS_EXCHANGE_SCOPE,
+      },
+      origins
+    );
   } finally {
     await closeSeedDb();
   }
@@ -26,10 +40,9 @@ async function seedCredential(email: string) {
 
 export async function syncGrant(email: string) {
   if (!isSyntheticLocalEmail(email)) throw new Error('Specify an existing synthetic local account');
-  const origin = resourceOriginOf('development', 'session-sync');
-  if (origin === null) throw new Error('Local Session Sync is not configured');
+  const { origin, issuer, stsOrigin } = localSyncGrantOrigins();
 
-  const credential = await seedCredential(email);
+  const credential = await seedCredential(email, { issuer, stsOrigin });
   const response = await fetch(`${origin}/v1/auth/exchange`, {
     method: 'POST',
     redirect: 'error',

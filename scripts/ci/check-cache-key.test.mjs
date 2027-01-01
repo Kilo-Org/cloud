@@ -6,9 +6,14 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { ROOT_FILES_BY_KIND } from './check-cache-key.mjs';
+import {
+  ROOT_FILES_BY_KIND,
+  computeCheckCacheKey,
+  createCheckCacheKeyScan,
+} from './check-cache-key.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./check-cache-key.mjs', import.meta.url));
+const AFFECTED = fileURLToPath(new URL('../affected-workspaces.mjs', import.meta.url));
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 'check-cache-key-test',
   GIT_AUTHOR_EMAIL: 'check-cache-key-test@example.com',
@@ -18,9 +23,15 @@ const GIT_ENV = {
   GIT_CONFIG_SYSTEM: '/dev/null',
 };
 
+const scans = new Map();
+
 function createRepo(t) {
   const root = mkdtempSync(join(tmpdir(), 'check-cache-key-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const invalidate = () => scans.delete(root);
+  t.after(() => {
+    invalidate();
+    rmSync(root, { recursive: true, force: true });
+  });
   const git = (...args) =>
     execFileSync('git', args, {
       cwd: root,
@@ -29,10 +40,12 @@ function createRepo(t) {
     }).trim();
   git('init', '-q');
   const write = (path, content) => {
+    invalidate();
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), content);
   };
   const commit = message => {
+    invalidate();
     git('add', '-A');
     git('commit', '-q', '-m', message);
     return git('rev-parse', 'HEAD');
@@ -84,14 +97,44 @@ function seedFixture(repo) {
   repo.write('apps/mobile/src/index.ts', 'export const mobile = 1;\n');
 }
 
-function run(root, args) {
-  const result = spawnSync(process.execPath, [SCRIPT, ...args], {
+function parseRunArgs(args) {
+  const parsed = {};
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (!['--kind', '--target', '--os', '--arch', '--shard', '--dirs'].includes(flag)) {
+      throw new Error(`unknown argument: ${flag}`);
+    }
+    const value = args[++index];
+    if (value === undefined) throw new Error(`missing value for ${flag}`);
+    if (flag === '--dirs') {
+      const dirs = JSON.parse(value);
+      if (!Array.isArray(dirs) || dirs.some(entry => typeof entry !== 'string')) {
+        throw new Error('--dirs must be a JSON array of strings');
+      }
+      parsed.dirs = dirs;
+    } else {
+      parsed[flag.slice(2)] = value;
+    }
+  }
+  if (!parsed.kind || !parsed.target || !parsed.os || !parsed.arch) {
+    throw new Error('missing required arguments');
+  }
+  if (!['test', 'typecheck', 'lint', 'build'].includes(parsed.kind)) {
+    throw new Error(`unsupported kind: ${parsed.kind}`);
+  }
+  return parsed;
+}
+
+function spawnCli(root, args) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
     cwd: root,
     encoding: 'utf8',
     env: { ...process.env },
   });
-  assert.equal(result.status, 0, `script failed: ${result.stderr}`);
-  const lines = result.stdout.trim().split('\n');
+}
+
+function parseOutput(stdout) {
+  const lines = stdout.trim().split('\n');
   const output = {};
   for (const line of lines) {
     const index = line.indexOf('=');
@@ -99,6 +142,29 @@ function run(root, args) {
     output[line.slice(0, index)] = line.slice(index + 1);
   }
   return output;
+}
+
+function runCli(root, args) {
+  const result = spawnCli(root, args);
+  assert.equal(result.status, 0, `script failed: ${result.stderr}`);
+  return parseOutput(result.stdout);
+}
+
+function run(root, args) {
+  const parsed = parseRunArgs(args);
+  const previousCwd = process.cwd();
+  process.chdir(root);
+  try {
+    let scan = scans.get(root);
+    if (!scan) {
+      scan = createCheckCacheKeyScan(root);
+      if (scan) scans.set(root, scan);
+    }
+    const result = computeCheckCacheKey({ ...parsed, cwd: root, scan });
+    return { key: result.key, cacheable: String(result.cacheable) };
+  } finally {
+    process.chdir(previousCwd);
+  }
 }
 
 const argsFor = (target, kind = 'test', extra = []) => [
@@ -373,18 +439,47 @@ test('an unresolved target or missing git object fails open', t => {
   seedFixture(repo);
   repo.commit('initial');
 
-  const unknown = run(repo.root, argsFor('does-not-exist'));
+  const unknown = runCli(repo.root, argsFor('does-not-exist'));
   assert.equal(unknown.cacheable, 'false');
   assert.equal(unknown.key, '');
 
-  const badDirs = run(repo.root, argsFor('@t/b', 'test', ['--dirs', '["missing"]']));
+  const badDirs = runCli(repo.root, argsFor('@t/b', 'test', ['--dirs', '["missing"]']));
   assert.equal(badDirs.cacheable, 'false');
   assert.equal(badDirs.key, '');
 
   repo.write('packages/untracked/package.json', JSON.stringify({ name: '@t/untracked' }) + '\n');
-  const untracked = run(repo.root, argsFor('@t/untracked'));
+  const untracked = runCli(repo.root, argsFor('@t/untracked'));
   assert.equal(untracked.cacheable, 'false');
   assert.equal(untracked.key, '');
+});
+
+test('single-target CLI output matches in-process run and usage errors exit non-zero', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const inProcess = run(repo.root, args);
+  assert.equal(inProcess.cacheable, 'true');
+  assert.match(inProcess.key, /^ci-check-v1-test-t-b-[0-9a-f]{32}$/);
+
+  const cli = spawnCli(repo.root, args);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(
+    cli.stdout,
+    `key=${inProcess.key}\ncacheable=${inProcess.cacheable}\n`,
+    'single-target CLI stdout matches the in-process run'
+  );
+
+  for (const invalid of [
+    [...args, '--unknown-flag'],
+    ['--kind', 'test', '--os', 'Linux', '--arch', 'X64', '--target'],
+    ['--kind', 'bogus', '--target', '@t/b', '--os', 'Linux', '--arch', 'X64'],
+  ]) {
+    const usage = spawnCli(repo.root, invalid);
+    assert.notEqual(usage.status, 0, `invalid flags must exit non-zero: ${invalid.join(' ')}`);
+    assert.equal(usage.stdout, '', 'usage errors write no key output');
+    assert.match(usage.stderr, /^usage:/m);
+  }
 });
 
 test('partial selections distinguish direct roots, include dev for web, and hash lint plugins and repo wrangler configs', t => {
@@ -618,20 +713,14 @@ test('lint-only root inputs change lint keys without moving typecheck or test ke
     }
   }
 
-  // The workflow defines every check kind's cache wiring, so editing it moves
-  // every kind's key, including typecheck and test.
-  const sharedKeys = {};
-  for (const kind of kinds) {
-    sharedKeys[kind] = run(repo.root, argsFor('@t/b', kind)).key;
-  }
-  repo.write('.github/workflows/ci.yml', 'name: CI\n# edit\n');
-  repo.commit('edit .github/workflows/ci.yml');
-  for (const kind of kinds) {
-    assert.notEqual(
-      run(repo.root, argsFor('@t/b', kind)).key,
-      sharedKeys[kind],
-      `.github/workflows/ci.yml changes the ${kind} key`
-    );
+  for (const file of ['.github/workflows/ci.yml', '.github/actions/ci-tools/action.yml']) {
+    repo.write(file, 'name: CI\n# edit\n');
+    repo.commit(`edit ${file}`);
+    for (const kind of kinds) {
+      const after = run(repo.root, argsFor('@t/b', kind)).key;
+      assert.notEqual(after, keys[kind].at(-1), `${file} changes the ${kind} key`);
+      keys[kind].push(after);
+    }
   }
 });
 
@@ -949,4 +1038,178 @@ test('configured pnpmfile paths in .npmrc and pnpm-workspace.yaml are hashed and
     assert.equal(res.cacheable, 'false', `must fail open for ${file}: ${content.trim()}`);
     assert.equal(res.key, '');
   }
+});
+
+test('a stale scan keeps the pre-edit key so repo mutation invalidation is load-bearing', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const before = run(repo.root, args);
+  assert.equal(before.cacheable, 'true');
+  assert.match(before.key, /^ci-check-v1-test-t-b-[0-9a-f]{32}$/);
+
+  const previousCwd = process.cwd();
+  process.chdir(repo.root);
+  let staleKey;
+  try {
+    const staleScan = createCheckCacheKeyScan(repo.root);
+    assert.ok(staleScan, 'scan builds on the fixture repo');
+    const warm = computeCheckCacheKey({
+      kind: 'test',
+      target: '@t/b',
+      os: 'Linux',
+      arch: 'X64',
+      cwd: repo.root,
+      scan: staleScan,
+    });
+    assert.equal(warm.key, before.key, 'the warmed scan matches the initial key');
+    repo.write('packages/b/src/index.ts', 'export const b = 2;\n');
+    repo.commit('workspace edit');
+    staleKey = computeCheckCacheKey({
+      kind: 'test',
+      target: '@t/b',
+      os: 'Linux',
+      arch: 'X64',
+      cwd: repo.root,
+      scan: staleScan,
+    }).key;
+  } finally {
+    process.chdir(previousCwd);
+  }
+  assert.equal(staleKey, before.key, 'a deliberately stale scan yields the old key');
+  const after = run(repo.root, args);
+  assert.equal(after.cacheable, 'true');
+  assert.notEqual(after.key, staleKey, 'the invalidated repo scan yields the new key');
+});
+
+test('a shared scan yields the same keys as one target at a time', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  // relativeReferences scans the process working directory, so the parity
+  // comparison must run rooted at the fixture, not in this test process.
+  repo.write(
+    'parity.mjs',
+    `import { computeCheckCacheKey, createCheckCacheKeyScan } from ${JSON.stringify(SCRIPT)};
+const scan = createCheckCacheKeyScan(process.cwd());
+if (!scan) throw new Error('shared scan failed to build on the fixture repo');
+const out = {};
+for (const target of ['@t/b', 'reader', 'web', 'kilo-extension', '@t/unrelated']) {
+  for (const shard of ['', 'shard-1']) {
+    const base = { kind: 'test', target, shard, os: 'Linux', arch: 'X64', cwd: process.cwd() };
+    out[target + '#' + shard] = { alone: computeCheckCacheKey(base), shared: computeCheckCacheKey({ ...base, scan }) };
+  }
+}
+console.log(JSON.stringify(out));
+`
+  );
+  const runParity = () => {
+    const result = spawnSync(process.execPath, ['parity.mjs'], {
+      cwd: repo.root,
+      encoding: 'utf8',
+      env: { ...process.env },
+    });
+    assert.equal(result.status, 0, `parity script failed: ${result.stderr}`);
+    return JSON.parse(result.stdout.trim().split('\n').at(-1));
+  };
+  const before = runParity();
+  for (const [id, pair] of Object.entries(before)) {
+    assert.equal(pair.alone.cacheable, true, `${id} is cacheable in the fixture`);
+    assert.deepEqual(pair.shared, pair.alone, id);
+  }
+  // The reader reaches the peer only through a relative reference; changing
+  // the peer must move both reader keys identically.
+  repo.write('packages/peer/src/shared.ts', 'export const peer = 2;\n');
+  repo.commit('peer change');
+  const after = runParity();
+  assert.equal(
+    after['reader#'].alone.cacheable,
+    true,
+    'reader stays cacheable after the peer change'
+  );
+  assert.notEqual(after['reader#'].alone.key, before['reader#'].alone.key);
+  assert.deepEqual(after['reader#'].shared, after['reader#'].alone);
+});
+
+test('a lazy shared scan matches standalone and eager scans across targets and literal dirs', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.write(
+    'apps/[id]/package.json',
+    JSON.stringify({ name: '@t/glob', scripts: { test: 'true' } }) + '\n'
+  );
+  repo.write(
+    'apps/[id]/src/index.ts',
+    "import '../../../packages/peer/src/shared';\nexport const glob = 1;\n"
+  );
+  repo.commit('initial');
+  repo.write(
+    'parity-lazy.mjs',
+    `import { computeCheckCacheKey, createCheckCacheKeyScan } from ${JSON.stringify(SCRIPT)};
+import { relativeReferences } from ${JSON.stringify(AFFECTED)};
+const lazyScan = createCheckCacheKeyScan(process.cwd());
+if (!lazyScan) throw new Error('lazy scan failed to build on the fixture repo');
+const allRefs = relativeReferences(lazyScan.workspaces.allDirs);
+const eagerScan = {
+  workspaces: lazyScan.workspaces,
+  hashes: new Map(),
+  referencesFor: dirs =>
+    allRefs.filter(([reader]) => dirs.some(dir => reader === dir || reader.startsWith(dir + '/'))),
+};
+const cases = [
+  ['test', '@t/b'],
+  ['test', '@t/unrelated'],
+  ['test', 'reader'],
+  ['test', 'web'],
+  ['test', '@t/glob'],
+  ['typecheck', 'web'],
+];
+const out = {};
+for (const [kind, target] of cases) {
+  const base = { kind, target, shard: '', os: 'Linux', arch: 'X64', cwd: process.cwd() };
+  out[kind + ':' + target] = {
+    alone: computeCheckCacheKey(base),
+    lazy: computeCheckCacheKey({ ...base, scan: lazyScan }),
+    eager: computeCheckCacheKey({ ...base, scan: eagerScan }),
+  };
+}
+const dotRefsLazy = lazyScan.referencesFor(['.']);
+const dotRefsStandalone = relativeReferences(['.']);
+if (JSON.stringify(dotRefsLazy) !== JSON.stringify(dotRefsStandalone)) {
+  throw new Error('lazy referencesFor(["."]) diverged from relativeReferences(["."])');
+}
+if (dotRefsLazy.length === 0) {
+  throw new Error('expected non-empty references for "."');
+}
+console.log(JSON.stringify(out));
+`
+  );
+  const result = spawnSync(process.execPath, ['parity-lazy.mjs'], {
+    cwd: repo.root,
+    encoding: 'utf8',
+    env: { ...process.env },
+  });
+  assert.equal(result.status, 0, `parity script failed: ${result.stderr}`);
+  const parsed = JSON.parse(result.stdout.trim().split('\n').at(-1));
+  for (const [id, pair] of Object.entries(parsed)) {
+    assert.equal(pair.alone.cacheable, true, `${id} is cacheable in the fixture`);
+    assert.deepEqual(pair.lazy, pair.alone, `${id} lazy scan matches standalone`);
+    assert.deepEqual(pair.eager, pair.alone, `${id} eager scan matches standalone`);
+  }
+});
+
+test('an untracked duplicate workspace manifest cannot move or disable keys', t => {
+  const repo = createRepo(t);
+  seedFixture(repo);
+  repo.commit('initial');
+  const args = argsFor('@t/b');
+  const clean = run(repo.root, args);
+  assert.equal(clean.cacheable, 'true');
+  // Untracked twin of @t/a inside the workspace glob: discovery sees it on
+  // disk, but the key loader must only read tracked manifests.
+  repo.write('packages/evil/package.json', JSON.stringify({ name: '@t/a' }) + '\n');
+  repo.write('packages/evil/src/index.ts', 'export const evil = 1;\n');
+  const withUntracked = run(repo.root, args);
+  assert.deepEqual(withUntracked, clean);
 });

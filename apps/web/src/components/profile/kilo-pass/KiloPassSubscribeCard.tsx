@@ -42,6 +42,12 @@ export function KiloPassSubscribeCard(props: {
   } = props;
 
   const tiers = Object.keys(KILO_PASS_TIER_CONFIG) as KiloPassTier[];
+  // Without usage history there is no computed recommendation; keep a single
+  // primary CTA on the middle tier so the pricing hierarchy stays intact, label
+  // it as the default popular choice, and reserve "Recommended" for a
+  // computed recommendation.
+  const hasRecommendation = recommendedTier != null;
+  const primaryTier = recommendedTier ?? KiloPassTier.Tier49;
   const subscriptionStartedAtIso = new Date().toISOString();
   const { welcomeDescription } = getMonthlyBonusPreview({
     tier: KiloPassTier.Tier19,
@@ -58,9 +64,13 @@ export function KiloPassSubscribeCard(props: {
 
   const content = (
     <div className={cn('grid gap-5', contentClassName)}>
-      <div className="bg-muted/20 border-border/60 flex flex-wrap items-center justify-between gap-3 overflow-hidden rounded-lg border px-3 py-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-muted-foreground text-sm">Billing cadence</div>
-        <div className="bg-white/[0.04] flex w-full items-center gap-1 rounded-lg p-1 sm:w-56">
+        <div
+          role="group"
+          aria-label="Billing cadence"
+          className="border-border bg-surface-inset flex w-full items-center gap-1 rounded-lg border p-1 sm:w-56"
+        >
           {cadenceOptions.map(option => (
             <Button
               key={option.value}
@@ -68,12 +78,13 @@ export function KiloPassSubscribeCard(props: {
               variant="ghost"
               size="sm"
               disabled={pending}
+              aria-pressed={cadence === option.value}
               onClick={() => setCadence(option.value)}
               className={cn(
-                'h-8 flex-1 rounded-md px-3 text-xs font-semibold transition',
+                'h-11 flex-1 rounded-md border px-3 text-xs font-semibold transition motion-reduce:transition-none sm:h-8',
                 cadence === option.value
-                  ? 'bg-foreground text-background shadow-sm hover:bg-foreground/90 hover:text-background'
-                  : 'text-muted-foreground hover:text-foreground hover:bg-white/5'
+                  ? 'border-border-strong bg-surface-selected text-foreground hover:bg-surface-selected hover:text-foreground'
+                  : 'text-muted-foreground hover:text-foreground border-transparent hover:bg-white/5'
               )}
             >
               {option.label}
@@ -91,7 +102,9 @@ export function KiloPassSubscribeCard(props: {
             pending={pending}
             showFirstMonthPromo={showFirstMonthPromo}
             subscriptionStartedAtIso={subscriptionStartedAtIso}
-            isRecommended={recommendedTier != null && tier === recommendedTier}
+            isRecommended={tier === recommendedTier}
+            isPrimary={tier === primaryTier}
+            badgeLabel={!hasRecommendation && tier === primaryTier ? 'Most popular' : undefined}
             onSelect={onSelectTier}
           />
         ))}
@@ -124,7 +137,7 @@ export function KiloPassSubscribeCard(props: {
   }
 
   return (
-    <Card className={cn('border-border/60 w-full overflow-hidden rounded-xl shadow-sm', className)}>
+    <Card className={cn('w-full overflow-hidden rounded-xl', className)}>
       {showHeader ? (
         <CardHeader>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -146,7 +159,7 @@ export function KiloPassSubscribeCard(props: {
               {headerAction}
               {pending ? (
                 <Badge variant="secondary" className="gap-1.5">
-                  <Loader2 className="size-3.5 animate-spin" />
+                  <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" />
                   Processing
                 </Badge>
               ) : null}

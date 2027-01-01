@@ -51,15 +51,13 @@ export const LOOKUP_ROUTE: InternalRouteContract = {
 };
 
 /**
- * Session Ingest's public-share transcript reads (`GET /v1/sessions/:id[/entities|/blobs/:hash]`,
- * admitted in `src/auth.ts` beside its claims check). It rides on this receiver's STS verifier
- * and metadata, not on an `/internal` route: the route table records its scope and its one
- * workload, and `authorizeTranscript` runs the claims bounds after `admitSts` returns.
+ * Web and Session Ingest read transcripts via `GET /v1/sessions/:id[/entities|/blobs/:hash]`.
+ * `authorizeTranscript` checks the claims bounds after `admitSts` verifies the workload.
  */
 export const SESSION_TRANSCRIPT_ROUTE: InternalRouteContract = {
   label: 'session_sync_transcript',
   scope: STS_SESSION_SYNC_TRANSCRIPT_READ.scope,
-  workloads: ['session-ingest'],
+  workloads: ['session-ingest', 'web'],
 };
 
 /**

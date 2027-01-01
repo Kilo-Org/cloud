@@ -22,7 +22,12 @@ vi.mock('@/lib/utils', utilsMockFactory);
 
 // Native hosts only: the inbox, authorization queries, and reconnect mutation
 // remain real in the mounted recovery tests.
-vi.mock('react-native', () => ({ View: 'View', Pressable: 'Pressable' }));
+vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
+  View: 'View',
+  Pressable: 'Pressable',
+}));
 // The mounted tree reads landscape insets from the inbox list; the real
 // package pulls Flow-typed react-native, which this DOM-free transform
 // cannot parse.

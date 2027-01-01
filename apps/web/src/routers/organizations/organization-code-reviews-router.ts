@@ -22,6 +22,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   getGitHubConnectionStatusForOwner,
+  getGitLabConnectionStatusRowForOwner,
   getIntegrationForOrganization,
 } from '@/lib/integrations/db/platform-integrations';
 import {
@@ -33,11 +34,9 @@ import {
 import {
   CodeReviewAgentConfigSchema,
   type CodeReviewAgentConfig,
-  type RepositoryModelOverride,
 } from '@/lib/agent-config/core/types';
 import { fetchAllGitHubRepositoriesForOrganization } from '@/lib/cloud-agent/github-integration-helpers';
 import { fetchGitLabRepositoriesForOrganization } from '@/lib/cloud-agent/gitlab-integration-helpers';
-import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import {
   setCodeReviewEnabled,
   type SkippedGitLabRepository,
@@ -110,6 +109,7 @@ import {
 } from '@/routers/code-review-input-bounds';
 import {
   buildDefaultReviewConfig,
+  buildStoredReviewConfig,
   buildStoredReviewConfigSnapshot,
   mapStoredReviewConfig,
 } from '@/routers/code-review-config-mapping';
@@ -478,10 +478,10 @@ export const organizationReviewAgentRouter = createTRPCRouter({
   getGitLabStatus: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.codeReviewsRead })
     .query(async ({ input, ctx }) => {
-      const integration = await getIntegrationForOrganization(
-        input.organizationId,
-        PLATFORM.GITLAB
-      );
+      const integration = await getGitLabConnectionStatusRowForOwner({
+        type: 'org',
+        id: input.organizationId,
+      });
 
       // An existing row that cannot serve a review is a different state from
       // "never connected": the organization already authorized this integration,
@@ -541,7 +541,9 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           accountLogin: integration.platform_account_login,
           repositorySelection: integration.repository_access,
           installedAt: integration.installed_at,
-          instanceUrl: parseGitLabWebhookMetadata(integration.metadata).instanceUrl,
+          instanceUrl: parseGitLabWebhookMetadata({
+            gitlab_instance_url: integration.gitlab_instance_url,
+          }).instanceUrl,
         },
       };
     }),
@@ -639,25 +641,6 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           }
         }
 
-        // Per-repository model overrides are independent of the trigger selection —
-        // they apply in both 'all' and 'selected' modes. Keep only overrides whose id
-        // type matches the platform (numeric for GitHub/GitLab, UUID string for
-        // Bitbucket), mirroring how selected repository ids are validated.
-        const repositoryModelOverrides: RepositoryModelOverride[] = (
-          input.repositoryModelOverrides ?? []
-        )
-          .filter(override =>
-            isBitbucket
-              ? typeof override.repositoryId === 'string'
-              : typeof override.repositoryId === 'number'
-          )
-          .map(override => ({
-            repository_id: override.repositoryId,
-            repo_full_name: override.repoFullName,
-            model_slug: override.modelSlug,
-            thinking_effort: override.thinkingEffort ?? null,
-          }));
-
         // Council config may only be SAVED by council-entitled orgs. This is the authoritative
         // save-time gate (the UI also hides the section); without it a non-entitled org could
         // persist an active council that the automated trigger would then honor.
@@ -690,38 +673,32 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               )
             : undefined,
           preserveCodeReviewRepositorySelection: !authorizesScope,
-          config: {
-            review_style: input.reviewStyle,
-            focus_areas: input.focusAreas,
-            custom_instructions: input.customInstructions || null,
-            model_slug: input.modelSlug,
-            thinking_effort: input.thinkingEffort ?? null,
-            gate_threshold: capabilities.gateRow ? (input.gateThreshold ?? 'off') : 'off',
-            repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: selectedRepositoryIds,
-            manually_added_repositories: isBitbucket ? [] : input.manuallyAddedRepositories || [],
-            repository_model_overrides: repositoryModelOverrides,
-            ...storedExclusionFieldsForWrite(input),
-            council,
-            council_enabled_repository_ids: capabilities.council
-              ? (input.councilEnabledRepositoryIds ?? [])
-              : [],
-            disable_review_md: capabilities.reviewMd ? (input.disableReviewMd ?? true) : true,
-            review_guideline_source_repositories: input.reviewGuidelineSourceRepositories ?? [],
-            skip_bot_pull_requests: capabilities.skipBotPullRequests
-              ? (input.skipBotPullRequests ?? true)
-              : true,
+          // Per-repository model overrides are independent of the trigger selection —
+          // they apply in both 'all' and 'selected' modes.
+          config: buildStoredReviewConfig({
+            platform,
+            scope: 'organization',
+            reviewStyle: input.reviewStyle,
+            focusAreas: input.focusAreas,
+            customInstructions: input.customInstructions,
+            modelSlug: input.modelSlug,
+            thinkingEffort: input.thinkingEffort,
+            gateThreshold: input.gateThreshold,
+            repositorySelectionMode,
+            selectedRepositoryIds,
+            manuallyAddedRepositories: input.manuallyAddedRepositories,
+            repositoryModelOverrides: input.repositoryModelOverrides,
+            disableReviewMd: input.disableReviewMd,
+            reviewGuidelineSourceRepositories: input.reviewGuidelineSourceRepositories,
+            skipBotPullRequests: input.skipBotPullRequests,
             // A client that does not know this setting must not reset it. The
             // upsert preserves the stored value when the key is absent.
-            ...(input.autoResolveFixedThreads !== undefined
-              ? { auto_resolve_fixed_threads: input.autoResolveFixedThreads }
-              : {}),
-            review_memory_enabled: false,
-            review_analytics_enabled: false,
-            ...(input.sandboxAllocation !== undefined && {
-              sandbox_allocation: input.sandboxAllocation,
-            }),
-          },
+            autoResolveFixedThreads: input.autoResolveFixedThreads,
+            council,
+            councilEnabledRepositoryIds: input.councilEnabledRepositoryIds,
+            sandboxAllocation: input.sandboxAllocation,
+            exclusionFields: storedExclusionFieldsForWrite(input),
+          }),
           preserveCodeReviewFeatureSettings: !isBitbucket,
           isEnabled: isBitbucket && !previousConfig ? false : undefined,
           createdBy: ctx.user.id,
@@ -929,55 +906,12 @@ export const organizationReviewAgentRouter = createTRPCRouter({
           }
         }
 
-        // Re-apply platform forcing post-merge. Mirrors the full save
-        // exactly so a save→patch round-trip preserves the same invariant:
-        //   - GitLab: 'selected' only
-        //   - Bitbucket: 'selected' + gateThreshold='off' +
-        //     disableReviewMd=true + manuallyAddedRepositories=[]
-        // repositoryModelOverrides are pruned to the platform's id type, same
-        // as the full save.
         const repositorySelectionMode: 'all' | 'selected' = capabilities.selectionModePicker
           ? (merged.repositorySelectionMode ?? 'all')
           : 'selected';
-        const gateThreshold = capabilities.gateRow ? (merged.gateThreshold ?? 'off') : 'off';
-        const disableReviewMd = capabilities.reviewMd ? (merged.disableReviewMd ?? true) : true;
-        const skipBotPullRequests = capabilities.skipBotPullRequests
-          ? (merged.skipBotPullRequests ?? true)
-          : true;
         const manuallyAddedRepositories: typeof merged.manuallyAddedRepositories = isBitbucket
           ? []
           : (merged.manuallyAddedRepositories ?? []);
-        // `merged.council` is statically typed as the loose shared-helper
-        // shape (`CodeReviewCouncilConfigInput | null | undefined`). At
-        // runtime it is always the canonical `CodeReviewCouncilConfig` —
-        // the stored config is validated by `CodeReviewAgentConfigSchema`
-        // on read, and the patch input is validated by
-        // `CodeReviewCouncilConfigSchema` at the route boundary, so the
-        // merge helper can only ever produce the strict shape. Cast to
-        // satisfy `upsertAgentConfig`'s strict config type.
-        const council = capabilities.council
-          ? Object.prototype.hasOwnProperty.call(patch, 'council')
-            ? ((patch.council as CodeReviewCouncilConfig | null) ?? undefined)
-            : ((merged.council as CodeReviewCouncilConfig | null | undefined) ?? undefined)
-          : undefined;
-        const councilEnabledRepositoryIds: Array<number | string> = capabilities.council
-          ? (merged.councilEnabledRepositoryIds ?? [])
-          : [];
-
-        const repositoryModelOverrides: RepositoryModelOverride[] = (
-          merged.repositoryModelOverrides ?? []
-        )
-          .filter(override =>
-            isBitbucket
-              ? typeof override.repositoryId === 'string'
-              : typeof override.repositoryId === 'number'
-          )
-          .map(override => ({
-            repository_id: override.repositoryId,
-            repo_full_name: override.repoFullName,
-            model_slug: override.modelSlug,
-            thinking_effort: override.thinkingEffort ?? null,
-          }));
 
         // Bitbucket selections must be re-validated against the workspace
         // repository cache before persisting, exactly like the full save. A
@@ -1023,37 +957,34 @@ export const organizationReviewAgentRouter = createTRPCRouter({
               )
             : undefined,
           preserveCodeReviewRepositorySelection: !authorizesScope,
-          config: {
-            review_style: merged.reviewStyle ?? 'balanced',
-            focus_areas: merged.focusAreas ?? [],
-            custom_instructions: merged.customInstructions ?? null,
-            model_slug: merged.modelSlug ?? PRIMARY_DEFAULT_MODEL,
-            thinking_effort: merged.thinkingEffort ?? null,
-            gate_threshold: gateThreshold,
-            repository_selection_mode: repositorySelectionMode,
-            selected_repository_ids: effectiveSelectedRepositoryIds as Array<number | string>,
-            manually_added_repositories: manuallyAddedRepositories,
-            repository_model_overrides: repositoryModelOverrides,
-            ...storedExclusionFieldsForWrite(input),
-            council,
-            council_enabled_repository_ids: councilEnabledRepositoryIds,
-            disable_review_md: disableReviewMd,
-            review_guideline_source_repositories: merged.reviewGuidelineSourceRepositories ?? [],
-            // `skipBotPullRequests` is GitHub-only; capability normalization
-            // above forces unsupported platforms to the default.
-            skip_bot_pull_requests: skipBotPullRequests,
+          config: buildStoredReviewConfig({
+            platform,
+            scope: 'organization',
+            reviewStyle: merged.reviewStyle,
+            focusAreas: merged.focusAreas,
+            customInstructions: merged.customInstructions,
+            modelSlug: merged.modelSlug,
+            thinkingEffort: merged.thinkingEffort,
+            gateThreshold: merged.gateThreshold,
+            repositorySelectionMode,
+            selectedRepositoryIds: effectiveSelectedRepositoryIds,
+            manuallyAddedRepositories: merged.manuallyAddedRepositories,
+            repositoryModelOverrides: merged.repositoryModelOverrides,
+            disableReviewMd: merged.disableReviewMd,
+            reviewGuidelineSourceRepositories: merged.reviewGuidelineSourceRepositories,
+            skipBotPullRequests: merged.skipBotPullRequests,
             // Omission preserves the stored value atomically in the upsert, so a
             // PATCH built from an earlier read cannot turn the setting back on.
-            ...(input.autoResolveFixedThreads !== undefined
-              ? { auto_resolve_fixed_threads: merged.autoResolveFixedThreads ?? false }
-              : {}),
-            review_memory_enabled: false,
-            review_analytics_enabled: false,
+            autoResolveFixedThreads:
+              input.autoResolveFixedThreads !== undefined
+                ? merged.autoResolveFixedThreads
+                : undefined,
+            council: merged.council as CodeReviewCouncilConfig | null | undefined,
+            councilEnabledRepositoryIds: merged.councilEnabledRepositoryIds,
             // Never replay a stale allocation from the read before this patch.
-            ...(input.sandboxAllocation !== undefined && {
-              sandbox_allocation: input.sandboxAllocation,
-            }),
-          },
+            sandboxAllocation: input.sandboxAllocation,
+            exclusionFields: storedExclusionFieldsForWrite(input),
+          }),
           preserveCodeReviewFeatureSettings: !isBitbucket,
           createdBy: ctx.user.id,
         });

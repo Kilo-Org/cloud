@@ -201,6 +201,23 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     expect(texts(malformed)).not.toContain('Next run');
   });
 
+  it('follows baked statusRank for rows, primary, other counts, and speech', () => {
+    const layout = renderWithCopy({ statusRank: 'idle,scheduled,running,needsInput' })(PERMISSION);
+    expect(texts(layout.banner)).toEqual([
+      'Checked',
+      '1',
+      'Scheduled',
+      'Approve',
+      '3 Working · 2 Needs input',
+    ]);
+    expect(texts(layout.expandedBottom)).toContain('3 Working · 2 Needs input');
+    const spokenLabels = collect(layout.banner)
+      .flatMap(item => (Array.isArray(item.props.modifiers) ? item.props.modifiers : []))
+      .filter((modifier: { $type?: string }) => modifier.$type === 'accessibilityLabel')
+      .map((modifier: { args?: unknown }) => modifier.args);
+    expect(spokenLabels).toContain('0 Idle, 1 Scheduled, 3 Working, 2 Needs input, Open agents');
+  });
+
   it('keeps the spoken count block apart from the Approve control', () => {
     const combined = collect(render(PERMISSION).banner).filter(item =>
       (Array.isArray(item.props.modifiers) ? item.props.modifiers : []).some(
@@ -292,8 +309,9 @@ describe('Live Activity press target', () => {
     const approveTarget = 'approve-from-copy';
     const layout = renderWithCopy({ approveTarget })(PERMISSION);
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
-      const targets = buttons(surface).map(button => button.props.target);
-      expect(targets).toEqual([approveTarget]);
+      expect(buttons(surface).map(button => button.props)).toMatchObject([
+        { target: approveTarget, openAppWhenRun: true },
+      ]);
     }
   });
 

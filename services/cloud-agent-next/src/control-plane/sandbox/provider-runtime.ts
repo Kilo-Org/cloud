@@ -26,6 +26,7 @@ import type { StoredProviderPin } from './provider-adapters.js';
 import { defaultPin, readProviderPin } from './provider-pin.js';
 import {
   readWorkspaceSpec,
+  readWorkspaceSpecState,
   requiresExactWorkspaceStop,
   WORKSPACE_HARNESS_KILO2,
 } from './workspace-spec.js';
@@ -131,7 +132,7 @@ export function createProviderRuntime(
      * The workspace spec wins because a sandbox_v1 workspace must never fall back to Kilo v1.
      */
     async harness(): Promise<RuntimeHarness | undefined> {
-      if (readWorkspaceSpec(db)?.harness === WORKSPACE_HARNESS_KILO2) {
+      if (readWorkspaceSpecState(db)?.harness === WORKSPACE_HARNESS_KILO2) {
         return WORKSPACE_HARNESS_KILO2;
       }
       return z
@@ -274,6 +275,7 @@ export async function runProviderStop(
   let confirmed = false;
   let providerFenced = false;
   let verifiedStopEpoch: number | undefined;
+  let failure: { errorName: string; cause: string } | undefined;
   try {
     const stop = await owners.stop.read();
     const factory = owners.stop.factory();
@@ -309,8 +311,12 @@ export async function runProviderStop(
     );
     // A launch already in flight can reach the provider after a terminal stop reply.
     confirmed = result === 'terminal' && (providerFenced || !launching);
-  } catch {
+  } catch (error) {
     confirmed = false;
+    failure = {
+      errorName: error instanceof Error ? sanitizeDiagnosticToken(error.name) : 'unknown',
+      cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
+    };
   }
   logControlDiagnostic('stop_origin', {
     origin: 'ladder',
@@ -318,6 +324,7 @@ export async function runProviderStop(
     allocationId: state.allocationId,
     stopAttempt,
     confirmed,
+    ...failure,
   });
   await platform.enqueue(async () => {
     if (verifiedStopEpoch !== undefined && (await owners.stop.read()).epoch !== verifiedStopEpoch)

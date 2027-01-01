@@ -1,18 +1,20 @@
 import { NextResponse } from 'next/server';
 import crypto from 'node:crypto';
+import { errors as joseErrors } from 'jose';
 import { z } from 'zod';
+import { captureException } from '@sentry/nextjs';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
-import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  profileOrganizationsFromRows,
+  readProfileOrganizationRows,
+} from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   admitsSsoPolicy,
   browserSsoFromProvenance,
-  browserSsoProof,
-  interactiveSsoProof,
-  NO_SSO_PROOF,
   type EffectiveOrganizationSsoPolicy,
-  type SsoProof,
 } from '@kilocode/app-shared/organizations/sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
@@ -27,19 +29,30 @@ import { PAGES_AUTH_STATE_PATTERN, verifyPagesAuthCode } from '@/lib/pages-auth/
 import { verifyPagesUtsToken } from '@/lib/pages-auth/pages-auth-uts';
 import { pagesDirectoryCapabilities } from '@/lib/pages-auth/pages-directory';
 import {
-  EMPTY_PAGES_AUTH_QUOTA_SIGNALS,
-  loadPagesAuthQuotaSignals,
+  loadHasActiveKiloPass,
+  paidOrganizationIdsFromProfileRows,
   resolvePagesAuthPageLimit,
 } from '@/lib/pages-auth/pages-auth-quota';
 import {
   createPagesMemberSearchProof,
+  pagesMemberSearchSsoContext,
   type PagesMemberSearchBrowserSso,
 } from '@/lib/pages-auth/pages-member-search-proof';
 import { hasPagesVerifiedPrimaryAddress } from '@/lib/pages-auth/pages-verified-email';
 import { getUserAuthProviders, readAccountMailboxProofQuarantine } from '@/lib/user';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
+import { ssoProofFromContext } from '@/lib/organizations/organization-sso-admission';
 
 const MAX_EXCHANGE_BODY_BYTES = 64 * 1024;
+const PAGES_AUTH_EXCHANGE_PATH = '/api/pages-auth/exchange';
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+const EXPECTED_POLICY_REJECTION_MESSAGES: ReadonlySet<string> = new Set([
+  'Unexpected token audience',
+  'Missing or invalid token issued-at',
+  'Token issued in the future',
+]);
+type PagesTokenVerificationOperation = 'read_nextauth_secret' | 'verify_pages_token';
 
 const CodeExchangeSchema = z.object({
   code: z.string().min(1).max(2048),
@@ -96,44 +109,78 @@ function parseExchange(body: unknown): Exchange | null {
   return parsed.success ? { kind: 'token', ...parsed.data } : null;
 }
 
-/** Verified SSO provenance carried by the exchange, in the space `admitsSsoPolicy` reads. */
-function ssoProofFromBrowserSso(browserSso: PagesMemberSearchBrowserSso): SsoProof {
-  if (browserSso.amr !== undefined) {
-    return interactiveSsoProof({
-      amr: browserSso.amr,
-      workosOrganizationId: browserSso.workosOrganizationId,
-    });
-  }
-  if (browserSso.ssoOrganizationId !== undefined || browserSso.workosOrganizationId !== undefined) {
-    return browserSsoProof({
-      kiloSourceOrganizationId: browserSso.ssoOrganizationId,
-      workosOrganizationId: browserSso.workosOrganizationId,
-    });
-  }
-  return NO_SSO_PROOF;
+function boundedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+}
+
+function isExpectedPagesTokenRejection(error: unknown): boolean {
+  return (
+    error instanceof joseErrors.JOSEError ||
+    error instanceof z.ZodError ||
+    (error instanceof Error && EXPECTED_POLICY_REJECTION_MESSAGES.has(error.message))
+  );
+}
+
+function reportPagesTokenVerificationError(
+  operation: PagesTokenVerificationOperation,
+  error: unknown,
+  secrets: readonly string[],
+  reason?: string
+): void {
+  console.error(
+    JSON.stringify({
+      event: 'pages_auth.exchange.token_verification_error',
+      route: PAGES_AUTH_EXCHANGE_PATH,
+      operation,
+      errorName: boundedErrorName(error),
+      ...(reason === undefined ? {} : { reason }),
+    })
+  );
+  captureException(sanitizeErrorForTelemetry(error, secrets), {
+    tags: {
+      route: PAGES_AUTH_EXCHANGE_PATH,
+      operation,
+      ...(reason === undefined ? {} : { reason }),
+    },
+  });
 }
 
 /** The user a Pages token names, or null when it is not a valid, unexpired token for `audience`. */
 async function userIdFromPagesToken(token: string, audience: string): Promise<string | null> {
+  let secret: string;
   try {
-    const verified = await verifyKiloTokenForPolicy(token, await readNextAuthSecret(), {
+    secret = await readNextAuthSecret();
+  } catch (error) {
+    const reason = stsSecretReadFailureReason(error);
+    reportPagesTokenVerificationError('read_nextauth_secret', error, [token], reason);
+    return null;
+  }
+
+  let verified: Awaited<ReturnType<typeof verifyKiloTokenForPolicy>>;
+  try {
+    verified = await verifyKiloTokenForPolicy(token, secret, {
       audience,
       mode: 'required',
     });
-    const { claims } = verified;
-    if (
-      claims.aud !== audience ||
-      claims.tokenPurpose !== 'delegated-workload' ||
-      claims.credentialExchange !== false ||
-      claims.env !== process.env.NODE_ENV ||
-      !verified.claimNames.every(name => PAGES_TOKEN_CLAIM_NAMES.has(name))
-    ) {
-      return null;
+  } catch (error) {
+    if (!isExpectedPagesTokenRejection(error)) {
+      reportPagesTokenVerificationError('verify_pages_token', error, [token, secret]);
     }
-    return verified.userId;
-  } catch {
     return null;
   }
+
+  const { claims } = verified;
+  if (
+    claims.aud !== audience ||
+    claims.tokenPurpose !== 'delegated-workload' ||
+    claims.credentialExchange !== false ||
+    claims.env !== process.env.NODE_ENV ||
+    !verified.claimNames.every(name => PAGES_TOKEN_CLAIM_NAMES.has(name))
+  ) {
+    return null;
+  }
+  return verified.userId;
 }
 
 /**
@@ -284,12 +331,18 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const userMs = Math.max(0, Math.round(performance.now() - userStartedAt));
 
   const profileStartedAt = performance.now();
-  const [organizations, providers, quarantine, quotaSignals] = await Promise.all([
-    getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
+  const [profileRows, providers, quarantine, hasActiveKiloPass] = await Promise.all([
+    readProfileOrganizationRows(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
     readAccountMailboxProofQuarantine(user.id),
-    loadPagesAuthQuotaSignals(user.id).catch(() => EMPTY_PAGES_AUTH_QUOTA_SIGNALS),
+    loadHasActiveKiloPass(user.id).catch(() => false),
   ]);
+  const now = new Date();
+  const organizations = profileOrganizationsFromRows(
+    profileRows,
+    { excludeAccessBlocked: true },
+    now
+  );
   const profileMs = Math.max(0, Math.round(performance.now() - profileStartedAt));
   const ssoStartedAt = performance.now();
   let ssoPolicies = new Map<string, EffectiveOrganizationSsoPolicy>();
@@ -304,15 +357,19 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     return refuse(503, 'temporarily_unavailable');
   }
   const ssoMs = Math.max(0, Math.round(performance.now() - ssoStartedAt));
-  const proof = ssoProofFromBrowserSso(browserSso);
+  const proof = ssoProofFromContext(pagesMemberSearchSsoContext(browserSso));
   const admittedOrganizations = organizations.filter(organization => {
     const policy = ssoPolicies.get(organization.id.toLowerCase());
     return policy !== undefined && admitsSsoPolicy(policy, proof);
   });
+  const paidOrganizationIds =
+    admittedOrganizations.length === 0
+      ? new Set<string>()
+      : paidOrganizationIdsFromProfileRows(profileRows, now);
   const pageLimit = resolvePagesAuthPageLimit({
     admittedOrganizations,
     ssoPolicies,
-    signals: quotaSignals,
+    signals: { hasActiveKiloPass, paidOrganizationIds },
   });
   const verified =
     !quarantine.quarantined &&

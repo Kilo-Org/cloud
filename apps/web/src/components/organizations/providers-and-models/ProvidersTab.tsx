@@ -12,7 +12,13 @@ import {
 } from '@/components/ui/table';
 import { LockableContainer } from '@/components/organizations/LockableContainer';
 import { ProviderCountry } from './ProviderCountry';
-import { AccessListToolbar, useListTopOnFilterChange } from './AccessListToolbar';
+import {
+  accessListCardClassNames,
+  accessListClassName,
+  accessListHeaderClassName,
+  AccessListToolbar,
+  useListTopOnFilterChange,
+} from './AccessListToolbar';
 import { ProviderFilters } from './ProviderFilters';
 import { ProviderLogo } from './ProviderLogo';
 import { Info } from 'lucide-react';
@@ -75,13 +81,10 @@ export function ProvidersTab({
   showOpenRouterRequired?: boolean;
 }) {
   const id = useId();
-  // The organization page scrolls as a whole; the group policy drawer keeps its own scroll area.
-  const scrollsWithPage = scope === 'organization';
   const listRef = useRef<HTMLDivElement>(null);
   useListTopOnFilterChange(
     listRef,
-    JSON.stringify([search, enabledOnly, filters, providerHeadquartersFilter]),
-    scrollsWithPage
+    JSON.stringify([search, enabledOnly, filters, providerHeadquartersFilter])
   );
   const providersToEnable = filteredProviderRows
     .filter(row => !enabledProviderSlugs.has(row.providerSlug))
@@ -118,7 +121,7 @@ export function ProvidersTab({
         </div>
       ) : (
         <LockableContainer>
-          <div className="rounded-lg border">
+          <div className={cn('@container rounded-lg border', accessListCardClassNames[scope])}>
             <div className="bg-muted/50 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
               <div className="text-sm font-medium">Providers</div>
               <div className="text-muted-foreground text-xs">
@@ -130,7 +133,6 @@ export function ProvidersTab({
               search={search}
               onSearchChange={onSearchChange}
               label="Search providers"
-              sticky={scrollsWithPage}
             >
               <label className="flex shrink-0 items-center gap-2 text-sm">
                 <Checkbox checked={enabledOnly} onCheckedChange={onEnabledOnlyChange} />
@@ -169,21 +171,9 @@ export function ProvidersTab({
                 }}
               />
             </div>
-            <div
-              ref={listRef}
-              className={cn(
-                '@container relative',
-                !scrollsWithPage && 'max-h-[560px] overflow-y-auto'
-              )}
-            >
+            <div ref={listRef} className={accessListClassName}>
               <Table aria-label="Providers" className="table-fixed [&_td]:py-1">
-                <TableHeader
-                  className={cn(
-                    'bg-card sticky z-10 border-b-0 shadow-[inset_0_-1px_0_var(--border)] [&_th]:h-9 [&_tr]:h-9 [&_tr]:border-b-0',
-                    // Clears the sticky app top bar and toolbar.
-                    scrollsWithPage ? 'top-29' : 'top-0'
-                  )}
-                >
+                <TableHeader className={accessListHeaderClassName}>
                   <TableRow>
                     <TableHead scope="col" className="w-11 pl-4">
                       <span className="sr-only">Allowed</span>

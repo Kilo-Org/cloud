@@ -9,7 +9,10 @@ import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/process
 import type { sendUpstreamAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
-import { setResolvedModelHeader } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import {
+  setKiloCreditsFallbackHeader,
+  setResolvedModelHeader,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import {
   accountForChatCompletionsMicrodollarUsage,
   accountForMicrodollarUsage,
@@ -105,6 +108,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     byokProviderIds: userByokProviderIds,
   });
   if (upstreamErrorResponse) {
+    void response.body?.cancel().catch(() => undefined);
     emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: metricsParams.ttfbMs });
     recordTerminalNoChargeReceipt(usageContext, response.status, logMicrodollarUsage, after);
     return upstreamErrorResponse;
@@ -143,6 +147,11 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     if (answered && !replacement.ok) replacement.headers.set(REPLACED_ANSWER_HEADER, 'true');
     return replacement;
   };
+  const markKiloCreditsFallback = <T extends Response>(response: T): T =>
+    setKiloCreditsFallbackHeader(
+      response,
+      answered && providerResult.kiloCreditsFallback === true && !providerResult.isFree
+    );
   const settlementToken = input.briefingSettlementToken;
   const sessionId = usageContext.session_id;
   if (
@@ -188,7 +197,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
       logging: input.logging,
       error: null,
     });
-    return declineAfterAnswer(errorResponse);
+    return markKiloCreditsFallback(declineAfterAnswer(errorResponse));
   }
 
   let rewritten: Awaited<ReturnType<typeof rewriteModelResponse>>;
@@ -216,7 +225,9 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     throw error;
   }
 
-  return declineAfterAnswer(setResolvedModelHeader(rewritten, model, input.requestedModel));
+  return markKiloCreditsFallback(
+    declineAfterAnswer(setResolvedModelHeader(rewritten, model, input.requestedModel))
+  );
 }
 
 function cancelUnconsumedResponseBody(response: Response, reason: unknown) {

@@ -17,10 +17,10 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `Kilo-Org/bouncer/.github/workflows/deploy.yml` | `plan` | `ci-deploy-bouncer-plan` | `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` |
 | `Kilo-Org/bouncer/.github/workflows/deploy.yml` | `deploy` | `ci-deploy-bouncer` | `BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, `KWF_SLACK_ALERT_WEBHOOK_URL` |
 | `Kilo-Org/bouncer/.github/workflows/deploy.yml` | `alarm` | `ci-bouncer-alarm` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` | `apply` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
-| `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` | `notify` | `ci-infra-byok-apply` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `drift` | `ci-infra-bouncer-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
-| `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` | `notify` | `ci-infra-bouncer-drift` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `Kilo-Org/infra/.github/workflows/infra-apply.yml` | `import` | `ci-infra-bouncer-apply` | one per run: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY` or `BOUNCER_INFRA_SUPABASE_TOKEN` |
+| `Kilo-Org/infra/.github/workflows/infra-drift.yml` | `private` | `ci-infra-private-drift` | one per step: `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` |
+| `Kilo-Org/infra/.github/workflows/infra-drift.yml` | `notify` | `ci-infra-private-drift` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml` | `watch-image-pins` | `ci-infra-bouncer-drift` | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
 These callers are outside this repository:
 
@@ -34,31 +34,27 @@ These callers are outside this repository:
   The cron secret reads from `/shared`: the dashboard's Vercel project
   (`community-contributions-dashboard`) reads the same value, so there is no `/ci` copy.
 - `Kilo-Org/bouncer/.github/workflows/deploy.yml` must run directly on protected `main`.
-  The scheduled `bouncer-plan` job can read only the health query token from
-  `/ci/ci-deploy-bouncer-plan`. The scheduled `bouncer-alarm` job can read only the alert
-  webhook from `/shared`. The `production` jobs use `/ci/ci-deploy-bouncer` for health
-  queries and `/shared` for alerts. During the transition only `production` also accepts `push`.
-- `Kilo-Org/bouncer/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
-  `main` SHA. A person runs one OpenTofu root, and the run requests only the key of that root:
-  `BOUNCER_INFRA_AXIOM_TOKEN` (`infra/axiom`), `BOUNCER_INFRA_STRIPE_KEY` (`infra/stripe`) or
-  `BOUNCER_INFRA_SUPABASE_TOKEN` (`infra/supabase`). The action also supports
-  `BOUNCER_INFRA_INFISICAL_TOKEN` (`infra/infisical`); the bouncer apply and drift callers will
-  request it in a later change. STS delivers all available keys in the bundle; the
-  action masks them and sets only the requested one as an output. The policy
-  `ci-infra-bouncer-apply` pins `refs/heads/main`, the GitHub environment `production-infra-apply`
-  and the `workflow_dispatch` event. The values live only in `/ci/ci-infra-bouncer-apply`.
-- `Kilo-Org/byok_lambda/.github/workflows/infra-apply.yml` pins this action from `Kilo-Org/cloud` at a
-  `main` SHA in its `notify` job and requests `KWF_SLACK_ALERT_WEBHOOK_URL`. Its policy
-  `ci-infra-byok-apply` pins `refs/heads/main`, the GitHub environment `production` and the
-  `schedule` event only; it reads the webhook from `/shared` and grants no Cloudflare token.
-- `Kilo-Org/bouncer/.github/workflows/infra-drift.yml` pins this action from `Kilo-Org/cloud` at a
-  `main` SHA. Its `drift` job reads each of the `BOUNCER_INFRA_*` keys in a step of its own,
-  so a missing key leaves only its root unchecked; its `notify` job requests
-  `KWF_SLACK_ALERT_WEBHOOK_URL`. The policy `ci-infra-bouncer-drift` pins `refs/heads/main`, the
-  GitHub environment `infra-drift` (no reviewer, so scheduled runs never wait) and the `schedule`
-  event only. The provider keys live only in `/ci/ci-infra-bouncer-drift` and are separate from those
-  of `ci-infra-bouncer-apply`; the webhook comes from `/shared`. The drift job mints its read-only
-  Cloudflare token directly from STS and signs in to Google Cloud via WIF.
+  The scheduled `bouncer-plan` job reads the health query token from `/shared`. The scheduled
+  `bouncer-alarm` job reads only the alert webhook from `/shared`. The `production` jobs read both
+  the health query token and the alert webhook from `/shared`. During the transition only
+  `production` also accepts `push`.
+- `Kilo-Org/infra/.github/workflows/infra-apply.yml` (`import` job) and
+  `Kilo-Org/infra/.github/workflows/infra-drift.yml` (`private` and `notify` jobs) pin this action
+  from `Kilo-Org/cloud` at a `main` SHA. Each root step requests only the key of that root:
+  `BOUNCER_INFRA_AXIOM_TOKEN` (`axiom`), `BOUNCER_INFRA_INFISICAL_TOKEN` (`infisical`),
+  `BOUNCER_INFRA_STRIPE_KEY` (`stripe`), or `BOUNCER_INFRA_SUPABASE_TOKEN` (`supabase`), and
+  `notify` requests `KWF_SLACK_ALERT_WEBHOOK_URL`. STS delivers all available keys in the bundle;
+  the action masks them and sets only the requested one as an output. `ci-infra-bouncer-apply`
+  pins `refs/heads/main`, `production-infra-apply`, and `workflow_dispatch` (values live only in
+  `/ci/ci-infra-bouncer-apply`); `ci-infra-private-drift` pins `refs/heads/main`, `infra-drift`,
+  and `schedule` (reads `/ci/ci-infra-bouncer-drift` and `/shared`).
+- `Kilo-Org/bouncer/.github/workflows/watch-image-pins.yml` pins this action from `Kilo-Org/cloud` at a
+  `main` SHA. Its `watch-image-pins` job requests `KWF_SLACK_ALERT_WEBHOOK_URL`. The policy
+  `ci-infra-bouncer-drift` pins `refs/heads/main`, the GitHub environment `infra-drift` (no reviewer,
+  so scheduled runs never wait) and the `schedule` event only; it reads the webhook from
+  `/shared` and grants no Cloudflare token and no GitHub App token. The provider keys that
+  `Kilo-Org/infra`'s drift job reads live only in `/ci/ci-infra-bouncer-drift` and are separate
+  from those of `ci-infra-bouncer-apply`.
 
 Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`
@@ -87,7 +83,7 @@ token for its exact repositories and permissions through `.github/actions/sts-gi
 `pull_requests: write` alone. Each job mints and uses its own token because GitHub drops masked
 values from job outputs. GitHub refuses a `GITHUB_TOKEN` pull-request create and approve, which is
 why the repository's automated PRs and the janitor approval use the App.
-`catalog-merge`, the release notes job and the manual changelog rewrite mint their
+`catalog-verify`, the release notes job and the manual changelog rewrite mint their
 `web:mcp-catalog-token.mint` token directly through STS with GitHub OIDC and read no secret bundle.
 The release notes jobs use `release-catalog-notes` and receive neither the Expo token nor a
 GitHub App token grant. The manual changelog rewrite shares that environment, and its `open-pr`
@@ -170,9 +166,10 @@ the tool by its path, without a package manager and without adding it to `PATH`.
   the runtime code of the pinned CLI version and of the dependencies npm resolves for it at
   install time. The stage job uses the same verified CLI artifact; neither job installs packages.
 
-`catalog-merge` mints a short-lived catalog token through STS before unpacking a verified same-run
+`catalog-verify` mints a short-lived catalog token through STS before unpacking a verified same-run
 workspace. `catalog-prepare` installs the CLI and package tree without OIDC. The scripts run with
-the OIDC request variables removed and never receive a secret bundle.
+the OIDC request variables removed and never receive a secret bundle. `catalog-merge` reports
+the result without any token permissions. The required check is `catalog (PR)`.
 
 ## Tests
 

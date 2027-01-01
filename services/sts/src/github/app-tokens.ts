@@ -1,8 +1,11 @@
 import {
+  GITHUB_API_BASE,
+  GITHUB_API_VERSION,
   GITHUB_RELAY_AUTHORIZATION_HEADER,
   GITHUB_RELAY_ERROR_HEADER,
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
+  GithubRelayedInstallationReplySchema,
   validateGithubAccessTokenReply,
   type AccessTokenValidationFailureCheck,
 } from '@kilocode/sts-contracts';
@@ -11,17 +14,14 @@ import {
   fetchWithTimeout,
   readBoundedBody,
 } from '@kilocode/worker-utils';
-import { z } from 'zod';
-import { GITHUB_FETCH_TIMEOUT_MS } from '../constants';
+import { GITHUB_FETCH_TIMEOUT_MS, RATE_LIMITED_DEFAULT_WAIT_MS } from '../constants';
+import { parseRetryAfterMs } from '../retry-after';
+import { currentTraceContext, withTraceRequestInit } from '../trace';
 
-/** https://docs.github.com/en/rest */
-export const GITHUB_API_BASE = 'https://api.github.com';
+export { GITHUB_API_BASE };
 
 /** Carries the STS service token to `services/github-app-relay`; `Authorization` stays GitHub's. */
 export const RELAY_AUTHORIZATION_HEADER = GITHUB_RELAY_AUTHORIZATION_HEADER;
-
-/** GitHub's API version header; the installation-token endpoints are stable under it. */
-const GITHUB_API_VERSION = '2022-11-28';
 
 /** GitHub's REST API refuses a request without a User-Agent; Workers add no default one. */
 const GITHUB_USER_AGENT = 'kilo-sts';
@@ -44,12 +44,6 @@ async function readCappedJson(response: Response): Promise<unknown> {
 
 /** Bounded error-body read used only to classify 403/429 causes; the raw body is discarded. */
 const ERROR_BODY_MAX_BYTES = 4 * 1024;
-
-const InstallationSchema = z.object({
-  id: z.number().int().positive(),
-  app_slug: z.string().min(1),
-  account: z.object({ login: z.string().min(1) }),
-});
 
 function invalidInstallationTokenProblem(check: AccessTokenValidationFailureCheck): string {
   switch (check) {
@@ -172,16 +166,10 @@ export type GithubTokenRevocation =
   | { status: 'already_revoked' }
   | GithubUnavailable;
 
-/** A 429 without a readable `Retry-After` still asks STS to wait this long. */
-const RATE_LIMITED_DEFAULT_WAIT_MS = 60_000;
-
 function retryAfterMs(response: Response): number | null {
-  const header = response.headers.get('retry-after');
-  if (header !== null) {
-    const seconds = Number(header);
-    if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
-  }
-  return response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null;
+  return parseRetryAfterMs(response, {
+    defaultMs: response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null,
+  });
 }
 
 function unavailableAnswer(
@@ -332,12 +320,15 @@ export class GithubAppTokens {
       response = await fetchWithTimeout(
         this.#fetch,
         `${this.#baseUrl}${path}`,
-        {
-          method: init?.method ?? 'GET',
-          headers,
-          body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-          redirect: 'manual',
-        },
+        withTraceRequestInit(
+          {
+            method: init?.method ?? 'GET',
+            headers,
+            body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+            redirect: 'manual',
+          },
+          currentTraceContext()
+        ),
         GITHUB_FETCH_TIMEOUT_MS
       );
     } catch (error) {
@@ -414,7 +405,7 @@ export class GithubAppTokens {
         cause: 'invalid_response',
       };
     }
-    const parsed = InstallationSchema.safeParse(body);
+    const parsed = GithubRelayedInstallationReplySchema.safeParse(body);
     if (!parsed.success) {
       return {
         status: 'unavailable',

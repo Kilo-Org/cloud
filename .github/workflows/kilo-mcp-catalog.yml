@@ -10,11 +10,16 @@ name: Kilo MCP catalog
 #   The dump preserves author-edited summaries, and this job never touches
 #   Vectorize or the embedding script.
 #   `catalog (PR)` is a REQUIRED check on main, so this workflow runs on every
-#   PR (no pull_request path filter). A fast 2-vCPU detection job gates the
-#   heavy 8-vCPU dump on the catalog's source paths, and a lightweight
-#   aggregator always reports `catalog (PR)` so an unrelated PR gets a fast,
-#   green check instead of "Expected" while a detection or dump failure still
-#   fails the required context.
+#   PR (no pull_request path filter). The single PR job detects catalog and
+#   tooling changes itself after a warm checkout and exits in seconds with no
+#   install or dump when nothing catalog-relevant changed, so an unrelated PR
+#   gets a fast, green check instead of "Expected". `Check catalog workflow
+#   wiring` runs on every catalog-relevant PR (`catalog == 'true'`): the
+#   closure, pattern and static guards always run, while the shell-behavior
+#   temp-repo tests self-skip when `CATALOG_TOOLING == 'false'`. The publisher
+#   boundary and runtime tests stay gated on `tooling == 'true'`. Router and
+#   schema changes run the wiring guard, the dump, the skill regeneration and
+#   the drift check.
 # - Merge job: gated to main pushes only, so PRs structurally cannot reach it
 #   (requirement 10). The workflow triggers on every main push — the merge job
 #   is required on main and must always report — and its own change-detection
@@ -54,20 +59,25 @@ permissions:
   contents: read
 
 jobs:
-  # Fast change detection on a 2-vCPU runner: the heavy 8-vCPU PR dump and
-  # main-push preparation start only when a catalog source path changed. The
-  # checkout is shallow, blobless and sparse because the diff compares trees
-  # only: a blobless checkout of the whole tree downloads every file it writes
-  # and takes about 30 seconds, while the sparse cone writes the root files and
-  # .github alone. A step added here that reads another path must widen the cone.
+  # Fast change detection on a 2-vCPU runner for main pushes: the heavy
+  # preparation and Vectorize-upsert work starts only when a catalog source
+  # path changed. Pull requests detect inside the `catalog (PR)` job itself,
+  # so no second hop is paid there. The checkout is shallow, blobless and
+  # sparse because the diff compares trees only: a blobless checkout of the
+  # whole tree downloads every file it writes and takes about 30 seconds,
+  # while the sparse cone writes the root files and .github alone. A step
+  # added here that reads another path must widen the cone.
   catalog-detect:
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404') }}
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
     outputs:
-      catalog: ${{ steps.catalog_changes.outputs.catalog }}
+      gate: ${{ steps.deploy_gate_mode.outputs.gate }}
+      upsert: ${{ steps.index_gate.outputs.needs_upsert }}
+      catalog: ${{ steps.catalog_changes.outputs.catalog == 'true' || steps.index_gate.outputs.needs_upsert == 'true' }}
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -82,7 +92,13 @@ jobs:
       # every workspace the router sources read schemas from — a schema-only
       # change there changes catalog.json without touching apps/web.
       # scripts/kilo-mcp-catalog.test.mjs derives that second set from the
-      # routers' imports and fails when a workspace is missing.
+      # routers' imports and fails when a workspace is missing. Under
+      # apps/web/src only the router closure matches: routers, lib, types,
+      # data, the mcp-catalog scripts and the exact app/components files the
+      # closure imports (derived from the routers' import graph). UI-only
+      # trees (the rest of components/, app/, hooks/, styles/) and test files
+      # cannot change catalog.json, so they never select the dump. The
+      # `catalog (PR)` job runs this same pattern.
       - name: Detect catalog-relevant changes
         id: catalog_changes
         env:
@@ -120,7 +136,7 @@ jobs:
           # No match is status 1 and is the only non-zero status accepted; a
           # diff or a match that fails runs the catalog work.
           if ! matches=$(git diff --no-renames --name-only "$base" HEAD \
-            | { grep -E '^apps/web/src/|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$' || [ $? -eq 1 ]; }); then
+            | { grep -E '^apps/web/src/(routers|lib|types|data)/|^apps/web/src/scripts/mcp-catalog/|^apps/web/src/scripts/lib/server-only-shim\.ts$|^apps/web/tsconfig\.scripts\.json$|^apps/web/src/app/\(app\)/claw/components/billing/billing-types\.ts$|^apps/web/src/app/\(app\)/claw/components/changelog-data\.ts$|^apps/web/src/app/\(app\)/data-exports/data-export-contract\.ts$|^apps/web/src/app/admin/api/cloud-agent-next/health-query-input\.ts$|^apps/web/src/app/admin/api/code-reviews/contracts\.ts$|^apps/web/src/app/s/\[sessionId\]/shared-transcript\.ts$|^apps/web/src/components/admin/step-up/step-up-error\.ts$|^apps/web/src/components/auth/(Anaconda|Apple|Claude|Discord|GitHub|GitLab|Google|LinkedIn|OpenAI)Logo\.tsx$|^apps/web/src/components/cloud-agent-next/(legacy-session-types|shared-transcript-presentation|stacked-workspace-preparation|types|workspace-stacks|worktree-meta)\.ts$|^apps/web/src/components/cloud-agent-next/utils/github-pr-link\.ts$|^apps/web/src/components/cloud-agent/(demo-config|types)\.ts$|^apps/web/src/components/models/util\.ts$|^apps/web/src/components/organizations/providers-and-models/(offeringDataPolicy|offeringPricing|providerIconUrl|providersAndModels\.types)\.ts$|^apps/web/src/components/subscriptions/seats/scheduled-seat-decrease\.ts$|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$' || [ $? -eq 1 ]; }); then
             echo "::warning::Could not list the catalog paths changed since $base"
             echo "catalog=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -131,38 +147,318 @@ jobs:
             echo "catalog=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: &classify-index-mode |
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo "gate=legacy" >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo "gate=on" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::CI_DEPLOY_GATE must be empty, off, shadow, enforce or hold" >&2; exit 1 ;;
+          esac
+
+      - name: Decide whether the Vectorize index needs an upsert
+        id: index_gate
+        if: steps.deploy_gate_mode.outputs.gate == 'on'
+        env: &index-decision-env
+          INDEX_INPUTS: &index-inputs services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          GH_TOKEN: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && github.token || '' }}
+          BASE_SHA: ${{ github.event.before }}
+        run: &index-decision |
+          set -euo pipefail
+          read -ra inputs <<< "$INDEX_INPUTS"
+          emit() {
+            # Every write, including a full rebuild, must still match main.
+            if [[ "$2" == true && ( "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ) ]]; then
+              git fetch --no-tags --filter=blob:none origin main || exit 1
+              for input in "${inputs[@]}"; do
+                latest=$(git rev-parse --verify "FETCH_HEAD:$input") || exit 1
+                current=$(git rev-parse --verify "HEAD:$input") || exit 1
+                if [[ "$latest" != "$current" ]]; then
+                  set -- "Index input $input has changed on main; skipping stale upsert." false
+                  break
+                fi
+              done
+            fi
+            echo "::notice::$1"
+            echo "needs_upsert=$2" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+          base="${BASE_SHA:-}"
+          if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+            # A green workflow (or even a green writer) can have skipped the
+            # upsert. Only a completed write is a baseline. Bound the history
+            # scan; a missing receipt means rebuild, never assume up to date.
+            api="repos/$GITHUB_REPOSITORY/actions"
+            read_receipt() {
+              local attempt response
+              for attempt in 1 2 3; do
+                if response=$(gh api "$@"); then
+                  printf '%s\n' "$response"
+                  return 0
+                fi
+                if [[ "$attempt" == 3 ]]; then return 1; fi
+                sleep 1
+              done
+            }
+            runs=$(read_receipt "$api/workflows/kilo-mcp-catalog.yml/runs?event=push&branch=main&per_page=30" |
+              jq -r --arg repo "$GITHUB_REPOSITORY" '.workflow_runs | sort_by(.run_number) | reverse[] |
+                select(.event == "push" and .head_branch == "main" and .head_repository.full_name == $repo) |
+                [.id, .head_sha] | @tsv')
+            if ! grep -Fxq -- "$GITHUB_RUN_ID"$'\t'"$GITHUB_SHA" <<< "$runs"; then
+              emit "Run outside the 30-push receipt window; skipping upsert." false
+            fi
+            # Runs are newest first. An older rerun cannot write after a newer
+            # push or its receipt could leave the window first. Never fall back
+            # past a legacy or failed write to an earlier admitted receipt.
+            base=$(
+              newer=true
+              while read -r id sha; do
+                if [[ "$id" == "$GITHUB_RUN_ID" ]]; then newer=false; fi
+                read_receipt "$api/runs/$id/jobs?filter=all&per_page=100" --paginate |
+                  jq -sc --arg sha "$sha" --argjson newer "$newer" '
+                    [.[].jobs[]] as $jobs |
+                    if length == 0 or any(.[]; .total_count != ($jobs | length)) then {newer: $newer}
+                    else $jobs[] | select(.name == "catalog Vectorize index (main)") |
+                      (if .status == "completed" then .completed_at else null end) as $job_end |
+                      any(.steps[]?; .name == "Require deploy gate admission" and .conclusion == "success") as $admitted |
+                      .steps[]? |
+                      select(.name == "Upsert Vectorize index and prune removed procedures" and
+                        .conclusion != "skipped" and (.started_at != null or .conclusion != null)) |
+                      {sha: $sha, at: (.completed_at // $job_end), outcome: .conclusion, admitted: $admitted, newer: $newer}
+                    end' || exit 1
+              done <<< "$runs" | jq -sr '
+                if any(.[]; .newer) then "superseded"
+                elif any(.[]; .at == null) then empty
+                else group_by(.at) | last | select(length == 1) | .[0] |
+                  select(.admitted and .outcome == "success") | .sha // empty
+                end'
+            )
+            if [[ "$base" == superseded ]]; then
+              emit "A newer push already started an index write; skipping this run." false
+            elif [ -z "$base" ]; then
+              emit "No reliable admitted receipt; rebuilding the catalog index." true
+            elif [[ ! "$base" =~ ^[0-9a-f]{40}$ ]]; then
+              echo '::error::Invalid catalog writer SHA' >&2
+              exit 1
+            fi
+          fi
+          if [ -z "$base" ]; then
+            emit "No usable push base SHA; failing closed and upserting the catalog index." true
+          fi
+          case "$base" in
+            *[!0]*) ;;
+            *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
+          esac
+          # Resolving a missing SHA in a partial clone triggers an unbounded
+          # lazy fetch. Check the shallow chain before resolving the base.
+          if [[ "$GITHUB_JOB" == catalog-detect ]]; then
+            if ! git rev-list --first-parent --max-count=2 HEAD | grep -Fxq "$base"; then
+              git fetch --no-tags --filter=blob:none --depth=1 origin "$base" >/dev/null 2>&1 ||
+                emit "Could not fetch the index receipt; rebuilding." true
+            fi
+          elif ! git rev-parse --verify "${base}^{tree}" > /dev/null 2>&1; then
+            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
+              || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
+            git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
+              || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
+          fi
+          if ! changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"; then
+            emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
+          fi
+          if [ -z "$changed" ]; then
+            if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+              # Equal endpoints can hide a write followed by a revert if the
+              # intermediate run was deleted. Prove the whole receipt interval.
+              covers_base() {
+                local chain
+                chain=$(git rev-list --first-parent --max-count=31 HEAD) && grep -Fxq "$base" <<< "$chain"
+              }
+              if ! covers_base; then
+                if [[ "$GITHUB_JOB" != catalog-detect ]] ||
+                  ! git fetch --no-tags --filter=blob:none --depth=31 origin "$GITHUB_SHA" >/dev/null 2>&1 ||
+                  ! covers_base; then
+                  emit "Could not read the receipt interval; rebuilding." true
+                fi
+              fi
+              if ! touched=$(git rev-list --first-parent --max-count=1 "$base..HEAD" -- "${inputs[@]}") || [[ -n "$touched" ]]; then
+                emit "Index inputs changed or history is incomplete since the last write; rebuilding." true
+              fi
+            fi
+            emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
+          fi
+          if [[ "$CI_DEPLOY_GATE" != enforce && "$CI_DEPLOY_GATE" != hold ]]; then
+            if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
+              latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
+              current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
+              if [ "$latest" != "$current" ]; then
+                emit "main moved past this run's services/kilo-mcp/catalog.json; skipping STS mint and stale Vectorize upsert because the newer push owns the latest catalog." false
+              fi
+            else
+              echo "::warning::Could not fetch main for the stale-catalog check; failing closed and upserting."
+            fi
+          fi
+          emit "Index inputs changed and the catalog is latest on main; upserting the catalog index." true
+
+  # The single depth-1 PR job and the required `catalog (PR)` context. It
+  # detects catalog/tooling changes itself, so an unrelated PR pays only a
+  # warm checkout and a tree diff. Same-repo PRs run on the warm pool; forks
+  # fall back to GitHub-hosted ubuntu-latest and never touch warm caches with
+  # PR-controlled code beyond the checkout the dump already required.
   catalog-pr:
-    needs: catalog-detect
-    if: github.event_name == 'pull_request' && needs.catalog-detect.outputs.catalog == 'true'
-    # The dump compiles and runs the web catalog generators, which are
-    # CPU-bound; the mirrored checkout avoids the cold base history clone.
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    name: catalog (PR)
+    if: github.event_name == 'pull_request'
+    # Always the normal PR warm lane (21 GiB, full host pnpm seed store):
+    # the fast lane's 8 GiB cap and small store cannot hold the web/tRPC
+    # install and root-router dump. Forks and cold runs fall back to
+    # GitHub-hosted ubuntu-latest.
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 20
     permissions:
       contents: read
     steps:
-      # Shallow checkout (fetch-depth: 2) carries HEAD^1 and HEAD^2 for PR merge
-      # commits without cloning full history or using a shared mirror. No blob
-      # filter: this job writes the whole tree, and a blobless fetch makes the
-      # checkout download every file afterwards, which takes about twice as long
-      # as one pack that carries them.
+      # Fast warm checkout (depth 2 carries HEAD^1 and HEAD^2 for PR merge
+      # commits). Mirrors the extension-ci `changes` job. Forks and cold
+      # runners take the checkout action below at fetch-depth 2, with no
+      # blob filter: this job writes the whole tree when the dump runs, and a
+      # blobless fetch makes the checkout download every file afterwards.
+      - name: Fast warm checkout
+        if: ${{ startsWith(runner.name, 'kwf-spot-') }}
+        env:
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          CACHE="/home/runner/actions-runner/_work/.kwf-git-cache"
+          MIRROR="/run/kwf-warm/cloud.git"
+          URL="https://github.com/${REPO}.git"
+          mkdir -p "$CACHE/objects/info"
+          if [ ! -f "$CACHE/config" ]; then git init --bare -q "$CACHE"; fi
+          if [ -d "$MIRROR/objects" ] && mhead="$(git -c safe.directory="$MIRROR" -C "$MIRROR" rev-parse --verify HEAD 2>/dev/null)"; then
+            printf '%s/objects\n' "$MIRROR" > "$CACHE/objects/info/alternates"
+            git -C "$CACHE" update-ref refs/heads/kwf-mirror "$mhead" 2>/dev/null || true
+          else
+            MIRROR=""
+            rm -f "$CACHE/objects/info/alternates"
+          fi
+          have_depth2() {
+            if [ -f "$CACHE/shallow" ] && grep -qxF "$SHA" "$CACHE/shallow"; then return 1; fi
+            git -C "$CACHE" rev-list --objects --no-walk "$SHA" >/dev/null 2>&1 || return 1
+            for p in $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
+              git -C "$CACHE" rev-list --objects --no-walk "$p" >/dev/null 2>&1 || return 1
+            done
+          }
+          if ! have_depth2; then
+            if [ -n "$MIRROR" ] && [ ! -f "$MIRROR/shallow" ] && git -C "$CACHE" rev-parse --verify refs/heads/kwf-mirror >/dev/null 2>&1; then
+              git -C "$CACHE" update-ref -d refs/heads/kwf-cache 2>/dev/null || true
+              rm -f "$CACHE/shallow"
+              git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --negotiation-tip=refs/heads/kwf-mirror "$URL" "$REF" 2>/dev/null || true
+            else
+              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF" 2>/dev/null || true
+            fi
+            if ! have_depth2; then
+              MIRROR=""
+              find "$CACHE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              git init --bare -q "$CACHE"
+              git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$SHA" 2>/dev/null || \
+                git -C "$CACHE" fetch -q --no-tags --depth=2 "$URL" "$REF"
+            fi
+            have_depth2
+          fi
+          git -C "$CACHE" update-ref refs/heads/kwf-cache "$SHA"
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+          git init -q "$GITHUB_WORKSPACE"
+          git -C "$GITHUB_WORKSPACE" remote set-url origin "$URL" 2>/dev/null || \
+            git -C "$GITHUB_WORKSPACE" remote add origin "$URL"
+          git -C "$GITHUB_WORKSPACE" config --local gc.auto 0
+          mkdir -p "$GITHUB_WORKSPACE/.git/objects/info"
+          { printf '%s/objects\n' "$CACHE"; if [ -d "$MIRROR/objects" ]; then printf '%s/objects\n' "$MIRROR"; fi; } > "$GITHUB_WORKSPACE/.git/objects/info/alternates"
+          if [ -f "$CACHE/shallow" ]; then
+            for p in "$SHA" $(git -C "$CACHE" show -s --format=%P "$SHA" 2>/dev/null); do
+              if grep -qxF "$p" "$CACHE/shallow"; then printf '%s\n' "$p" >> "$GITHUB_WORKSPACE/.git/shallow"; fi
+            done
+          fi
+          GIT_LFS_SKIP_SMUDGE=1 git -C "$GITHUB_WORKSPACE" -c checkout.workers=8 checkout -q --force --detach "$SHA"
+          touch "$CACHE/.ready"
+
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        if: ${{ !startsWith(runner.name, 'kwf-spot-') }}
         env:
           BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 2
           persist-credentials: false
 
+      # Same narrowed pattern as catalog-detect, plus the tooling pattern that
+      # selects the wiring/runtime/publisher tests. Fail-closed: an
+      # unavailable base or a failed diff runs the full catalog work.
+      - name: Detect catalog and tooling changes
+        id: catalog_changes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # A pull-request checkout is normally a merge commit whose second
+          # parent is the PR head; use HEAD^1 only when HEAD^2 is that head.
+          # A non-merge or otherwise unexpected checkout diffs against the
+          # event's base SHA and fails closed when that base cannot be resolved.
+          if git rev-parse --verify HEAD^2 > /dev/null 2>&1 &&
+            [ "$(git rev-parse HEAD^2)" = "$PR_HEAD_SHA" ]; then
+            base=HEAD^1
+          else
+            base="$BASE_SHA"
+          fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] ||
+            ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+            if [ -n "$base" ] && [ "$base" != "0000000000000000000000000000000000000000" ]; then
+              git fetch --no-tags --filter=blob:none --depth=1 origin "$base" > /dev/null 2>&1 || true
+            fi
+          fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ] ||
+            ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
+            echo "catalog=true" >> "$GITHUB_OUTPUT"
+            echo "tooling=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed=$(git diff --no-renames --name-only "$base" HEAD); then
+            echo "catalog=true" >> "$GITHUB_OUTPUT"
+            echo "tooling=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if matches=$(printf '%s\n' "$changed" | { grep -E '^apps/web/src/(routers|lib|types|data)/|^apps/web/src/scripts/mcp-catalog/|^apps/web/src/scripts/lib/server-only-shim\.ts$|^apps/web/tsconfig\.scripts\.json$|^apps/web/src/app/\(app\)/claw/components/billing/billing-types\.ts$|^apps/web/src/app/\(app\)/claw/components/changelog-data\.ts$|^apps/web/src/app/\(app\)/data-exports/data-export-contract\.ts$|^apps/web/src/app/admin/api/cloud-agent-next/health-query-input\.ts$|^apps/web/src/app/admin/api/code-reviews/contracts\.ts$|^apps/web/src/app/s/\[sessionId\]/shared-transcript\.ts$|^apps/web/src/components/admin/step-up/step-up-error\.ts$|^apps/web/src/components/auth/(Anaconda|Apple|Claude|Discord|GitHub|GitLab|Google|LinkedIn|OpenAI)Logo\.tsx$|^apps/web/src/components/cloud-agent-next/(legacy-session-types|shared-transcript-presentation|stacked-workspace-preparation|types|workspace-stacks|worktree-meta)\.ts$|^apps/web/src/components/cloud-agent-next/utils/github-pr-link\.ts$|^apps/web/src/components/cloud-agent/(demo-config|types)\.ts$|^apps/web/src/components/models/util\.ts$|^apps/web/src/components/organizations/providers-and-models/(offeringDataPolicy|offeringPricing|providerIconUrl|providersAndModels\.types)\.ts$|^apps/web/src/components/subscriptions/seats/scheduled-seat-decrease\.ts$|^packages/web-shared/src/|^services/kilo-mcp/|^services/cloud-agent-next/src/shared/|^packages/(app-shared|auto-routing-contracts|cloud-agent-profile|cloud-agent-sdk|kiloclaw-instance-tiers|kiloclaw-secret-catalog|organization-entitlement|session-ingest-contracts|sts-contracts|usage-contracts|uts-contracts)/src/|^\.kilo/skills/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$' || [ $? -eq 1 ]; }); then
+            if [ -n "$matches" ]; then echo "catalog=true" >> "$GITHUB_OUTPUT"; else echo "catalog=false" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "catalog=true" >> "$GITHUB_OUTPUT"
+          fi
+          if matches=$(printf '%s\n' "$changed" | { grep -E '^apps/web/src/scripts/mcp-catalog/|^\.github/workflows/kilo-mcp-catalog\.yml$|^\.github/workflows/kilo-mcp-catalog-publish\.yml$|^scripts/kilo-mcp-catalog\.test\.mjs$|^scripts/kilo-mcp-catalog-runtime\.test\.mjs$|^scripts/catalog-pr-publish(_test)?\.py$' || [ $? -eq 1 ]; }); then
+            if [ -n "$matches" ]; then echo "tooling=true" >> "$GITHUB_OUTPUT"; else echo "tooling=false" >> "$GITHUB_OUTPUT"; fi
+          else
+            echo "tooling=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup pnpm
-        if: needs.catalog-detect.outputs.catalog == 'true'
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        if: steps.catalog_changes.outputs.catalog == 'true'
+        uses: ./.github/actions/ci-tools
+        with:
+          baked-tools: ${{ vars.KWF_BAKED_TOOLS }}
+
+      - name: Mount pnpm store
+        if: steps.catalog_changes.outputs.catalog == 'true'
+        uses: ./.github/actions/pnpm-store
 
       - name: Setup Node
-        if: needs.catalog-detect.outputs.catalog == 'true'
+        if: steps.catalog_changes.outputs.catalog == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
-          cache: 'pnpm'
 
       # One install pass serves both the wiring check and the dump: the root
       # project the check reads, the web closure the dump parses, and
@@ -175,44 +471,51 @@ jobs:
       # enabled, as they are for the merge job, so the web closure's postinstalls
       # run the way they do there.
       - name: Install dependencies
-        if: needs.catalog-detect.outputs.catalog == 'true'
+        if: steps.catalog_changes.outputs.catalog == 'true'
         run: pnpm install --frozen-lockfile --filter 'web...' --filter cloud-agent-next --filter kilocode-monorepo
 
+      # The wiring test carries the closure, pattern and static guards for the
+      # narrowed detection pattern, so it runs on every catalog-relevant PR (a
+      # router PR that adds a new import can otherwise escape the guard). Its
+      # shell-behavior temp-repo tests self-skip when CATALOG_TOOLING is false.
+      # Publisher and runtime tooling tests stay gated on tooling changes.
       - name: Check catalog workflow wiring
-        if: needs.catalog-detect.outputs.catalog == 'true'
+        if: steps.catalog_changes.outputs.catalog == 'true'
+        env:
+          CATALOG_TOOLING: ${{ steps.catalog_changes.outputs.tooling }}
         run: node --test scripts/kilo-mcp-catalog.test.mjs
 
       - name: Check trusted catalog publisher boundaries
-        if: needs.catalog-detect.outputs.catalog == 'true'
+        if: steps.catalog_changes.outputs.tooling == 'true'
         run: python3 scripts/catalog-pr-publish_test.py
 
       # Same dummies the jest suite already tolerates (ci.yml does the same for
       # the production build). The PR dump uses the repository's fixture env.
       - name: Setup dummy env
-        if: needs.catalog-detect.outputs.catalog == 'true'
+        if: steps.catalog_changes.outputs.catalog == 'true'
         working-directory: apps/web
         run: cp .env.test .env
 
       - name: Check failure before writing a catalog with a missing summary
-        if: needs.catalog-detect.outputs.catalog == 'true'
+        if: steps.catalog_changes.outputs.tooling == 'true'
         run: node --test scripts/kilo-mcp-catalog-runtime.test.mjs
 
       - name: Regenerate catalog.json
         id: dump
-        if: needs.catalog-detect.outputs.catalog == 'true'
+        if: steps.catalog_changes.outputs.catalog == 'true'
         continue-on-error: true
         run: pnpm --filter web script src/scripts/mcp-catalog/dump.ts -- --require-committed-summaries
 
       # A failed dump has already printed its error. Never regenerate from its output.
       - name: Regenerate kilo-mcp skill
-        if: needs.catalog-detect.outputs.catalog == 'true' && steps.dump.outcome == 'success'
+        if: steps.catalog_changes.outputs.catalog == 'true' && steps.dump.outcome == 'success'
         run: pnpm --filter web script src/scripts/mcp-catalog/skill.ts
 
       # Drift covers both generated artifacts: a hand-edited skill marks the PR
       # stale exactly like a stale catalog.
       - name: Detect catalog and skill drift
         id: drift
-        if: needs.catalog-detect.outputs.catalog == 'true' && steps.dump.outcome == 'success'
+        if: steps.catalog_changes.outputs.catalog == 'true' && steps.dump.outcome == 'success'
         run: |
           if git diff --exit-code -- services/kilo-mcp/catalog.json .kilo/skills/kilo-mcp/SKILL.md > /dev/null; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -225,14 +528,14 @@ jobs:
       # (requirement 6).
       - name: Export catalog and skill patch (fork PRs)
         if: >-
-          needs.catalog-detect.outputs.catalog == 'true' &&
+          steps.catalog_changes.outputs.catalog == 'true' &&
           steps.drift.outputs.changed == 'true' &&
           github.event.pull_request.head.repo.id != github.event.repository.id
         run: git diff -- services/kilo-mcp/catalog.json .kilo/skills/kilo-mcp/SKILL.md > catalog.patch
 
       - name: Upload catalog patch artifact
         if: >-
-          needs.catalog-detect.outputs.catalog == 'true' &&
+          steps.catalog_changes.outputs.catalog == 'true' &&
           steps.drift.outputs.changed == 'true' &&
           github.event.pull_request.head.repo.id != github.event.repository.id
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
@@ -243,7 +546,7 @@ jobs:
       # The publisher reads this result as bounded data from the exact completed run.
       - name: Prepare catalog result for the publisher
         if: >-
-          needs.catalog-detect.outputs.catalog == 'true' &&
+          steps.catalog_changes.outputs.catalog == 'true' &&
           (steps.drift.outputs.changed == 'true' ||
           (steps.dump.outcome == 'failure' && github.event.pull_request.head.repo.id != github.event.repository.id))
         env:
@@ -275,7 +578,7 @@ jobs:
 
       - name: Upload catalog publisher result
         if: >-
-          needs.catalog-detect.outputs.catalog == 'true' &&
+          steps.catalog_changes.outputs.catalog == 'true' &&
           (steps.drift.outputs.changed == 'true' ||
           (steps.dump.outcome == 'failure' && github.event.pull_request.head.repo.id != github.event.repository.id))
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
@@ -287,7 +590,7 @@ jobs:
 
       - name: Fail a missing or stale catalog
         if: >-
-          needs.catalog-detect.outputs.catalog == 'true' &&
+          steps.catalog_changes.outputs.catalog == 'true' &&
           (steps.dump.outcome == 'failure' || steps.drift.outputs.changed == 'true')
         env:
           DUMP_FAILED: ${{ steps.dump.outcome == 'failure' }}
@@ -299,44 +602,22 @@ jobs:
           fi
           exit 1
 
-  # The required `catalog (PR)` context always reports on a pull request. The
-  # heavy dump job above runs only when detection found catalog paths; a failed
-  # detection or dump fails this aggregator instead of vanishing as a skipped
-  # check.
-  catalog-pr-result:
-    name: catalog (PR)
-    needs: [catalog-detect, catalog-pr]
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || 'ubuntu-latest' }}
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - name: Check catalog PR results
-        env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: |
-          echo "$RESULTS"
-          if jq -e 'any(.[]; . == "failure" or . == "cancelled")' <<< "$RESULTS" > /dev/null; then
-            exit 1
-          fi
-
   catalog-prepare:
     # This job installs packages and the CLI but cannot read the STS bundle.
     needs: catalog-detect
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.catalog-detect.outputs.catalog == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 20
     permissions:
       contents: read
-    # Same-run handoff to the required catalog-merge check.
+    # Same-run handoff to catalog-verify.
     outputs:
       catalog: ${{ needs.catalog-detect.outputs.catalog }}
       artifact: ${{ steps.package.outputs.artifact }}
       checksum: ${{ steps.package.outputs.checksum }}
     steps:
       # Keep catalog-prepare mirror-free end to end: its artifact feeds the
-      # OIDC-holding catalog-merge job. Two commits carry HEAD and HEAD^1. No
+      # OIDC-holding catalog-verify job. Two commits carry HEAD and HEAD^1. No
       # blob filter, for the same reason as the PR job: the whole tree is written.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -487,12 +768,14 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  catalog-merge:
-    name: catalog + Vectorize (main)
+  catalog-verify:
+    name: Verify generated catalog and skill
     needs: [catalog-detect, catalog-prepare]
-    # The required check must report a preparation failure instead of skipping.
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.catalog-detect.result == 'success' && needs.catalog-prepare.result == 'success' &&
+      needs.catalog-prepare.outputs.catalog == 'true'
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 20
     environment:
       name: production-catalog-merge
@@ -500,15 +783,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    outputs:
-      catalog: ${{ needs.catalog-prepare.outputs.catalog }}
     steps:
-      - name: Require catalog workspace preparation
-        if: >-
-          needs.catalog-detect.result != 'success' ||
-          (needs.catalog-detect.outputs.catalog == 'true' && needs.catalog-prepare.result != 'success')
-        run: exit 1
-
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
@@ -584,14 +859,127 @@ jobs:
             exit 1
           fi
 
+  catalog-merge:
+    name: catalog + Vectorize (main)
+    needs: [catalog-detect, catalog-prepare, catalog-verify]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      catalog: ${{ needs.catalog-prepare.outputs.catalog }}
+      gate: ${{ needs.catalog-detect.outputs.gate }}
+      upsert: ${{ needs.catalog-detect.outputs.upsert }}
+    steps:
+      - name: Require catalog verification
+        if: >-
+          needs.catalog-detect.result != 'success' ||
+          (needs.catalog-detect.outputs.catalog == 'true' &&
+          (needs.catalog-prepare.result != 'success' || needs.catalog-verify.result != 'success'))
+        run: exit 1
+
+  # The writer repeats the receipt and input checks after taking its lock.
+  catalog-index-admission:
+    needs: catalog-merge
+    if: >-
+      !cancelled() && needs.catalog-merge.result == 'success' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.catalog-merge.outputs.gate == 'on' && needs.catalog-merge.outputs.upsert == 'true' &&
+      needs.catalog-merge.outputs.catalog == 'true'
+    # Non-preemptible KWF runner covers the 100m poll that exceeds the 60m spot maxRunDuration.
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud' && 'kwf-gcp-standard-4vcpu' || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
+    timeout-minutes: 100
+    outputs:
+      admitted: ${{ steps.poll.outputs.admitted }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Wait for this push to pass CI
+        id: poll
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: |
+          set -euo pipefail
+          timed_out() {
+            echo '::error::Timed out waiting for CI before the required catalog update' >&2
+            exit 1
+          }
+          # Only the full reader can admit. Between full checks (15 minutes),
+          # an active run can save a read of the entire newer main history.
+          still_pending() {
+            timeout 10s gh api "repos/$GITHUB_REPOSITORY/actions/runs/$pending" |
+              jq -e --arg sha "$GITHUB_SHA" --argjson id "$pending" '
+                .id == $id and .head_sha == $sha and .event == "push" and .head_branch == "main" and
+                .path == ".github/workflows/ci.yml" and .conclusion == null and
+                (.status == "in_progress" or .status == "queued")' >/dev/null
+          }
+          errors=0
+          pending=
+          SECONDS=0
+          for attempt in {1..61}; do
+            delay=$(( (attempt - 1) * 90 - SECONDS ))
+            if (( delay > 0 )); then sleep "$delay"; fi
+            if (( SECONDS > 5400 )); then timed_out; fi
+            if [[ -n "$pending" ]] && (( (attempt - 1) % 10 != 0 )) && still_pending; then
+              continue
+            fi
+            pending=
+            status=0
+            answer=$(node scripts/ci/deploy-candidate.mjs --entry require --sha "$GITHUB_SHA") || status=$?
+            if (( SECONDS >= 5400 )); then timed_out; fi
+            if [[ "$status" == 0 && "$answer" == "$GITHUB_SHA" ]]; then
+              echo 'admitted=true' >> "$GITHUB_OUTPUT"
+              exit 0
+            elif [[ "$status" == 2 ]]; then
+              errors=$((errors + 1))
+              if [[ "$errors" -gt 2 ]]; then exit 2; fi
+            elif [[ "$status" == 1 ]] && reason=$(jq -serf scripts/ci/deploy-hold.jq <<< "$answer"); then
+              if [[ "$reason" != verdict-pending ]]; then
+                echo 'admitted=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              if ! pending=$(jq -er --arg sha "$GITHUB_SHA" '
+                select(.sha == $sha) | .runId | select(type == "number" and . > 0 and . == floor)' <<< "$answer"); then
+                echo '::error::Invalid pending CI run identity' >&2
+                exit 2
+              fi
+              : > "$GITHUB_STEP_SUMMARY"
+              errors=0
+            else
+              echo '::error::Invalid deploy gate response' >&2
+              exit 1
+            fi
+          done
+          timed_out
+
   # The index mints a scoped token over GitHub OIDC (policy ci-deploy-cloud-mcp-catalog: Vectorize
   # and Workers AI Read / Write); it reads no stored CLOUDFLARE_API_TOKEN. It runs after
-  # catalog-merge passed on the same commit, so the index never takes a stale catalog.
+  # the required result confirms drift verification, including on recovery pushes.
   catalog-index-sts:
     name: catalog Vectorize index (main)
-    needs: catalog-merge
-    if: needs.catalog-merge.outputs.catalog == 'true'
-    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
+    needs: [catalog-merge, catalog-index-admission]
+    if: >-
+      !cancelled() && needs.catalog-merge.result == 'success' &&
+      needs.catalog-merge.outputs.catalog == 'true' &&
+      ((needs.catalog-merge.outputs.gate == 'legacy' && needs.catalog-index-admission.result == 'skipped') ||
+      (needs.catalog-merge.outputs.gate == 'on' && needs.catalog-index-admission.result == 'success' &&
+      needs.catalog-index-admission.outputs.admitted == 'true'))
+    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}
     concurrency:
       group: ${{ github.workflow }}-index-${{ github.ref }}
       cancel-in-progress: false
@@ -600,9 +988,42 @@ jobs:
     # The policy binds this GitHub environment, which admits main only.
     environment: production
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
+      - name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+        run: *classify-index-mode
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
+
       # Full commit history for the id walk, but blobless so checkout skips the
       # 50,000 unrelated file versions; the id collection fetches only the
       # historical catalog.json blobs in one batch.
@@ -621,46 +1042,8 @@ jobs:
       # STS mint and the upsert. An unusable push base fails closed (upsert).
       - name: Decide whether the Vectorize index needs an upsert
         id: index_gate
-        env:
-          BASE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          emit() {
-            echo "::notice::$1"
-            echo "needs_upsert=$2" >> "$GITHUB_OUTPUT"
-            exit 0
-          }
-          base="${BASE_SHA:-}"
-          if [ -z "$base" ]; then
-            emit "No usable push base SHA; failing closed and upserting the catalog index." true
-          fi
-          case "$base" in
-            *[!0]*) ;;
-            *) emit "Push base SHA is all zeros; failing closed and upserting the catalog index." true ;;
-          esac
-          if ! git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1; then
-            git fetch --no-tags --filter=blob:none origin "$base" > /dev/null 2>&1 \
-              || emit "Could not fetch push base $base; failing closed and upserting the catalog index." true
-            git rev-parse --verify "${base}^{commit}" > /dev/null 2>&1 \
-              || emit "Push base $base is unreachable; failing closed and upserting the catalog index." true
-          fi
-          inputs=(services/kilo-mcp/catalog.json services/kilo-mcp/scripts/embed-catalog.ts services/kilo-mcp/src/embedding.ts)
-          if ! changed="$(git diff --name-only "$base" HEAD -- "${inputs[@]}")"; then
-            emit "Could not diff index inputs against $base; failing closed and upserting the catalog index." true
-          fi
-          if [ -z "$changed" ]; then
-            emit "Index inputs unchanged since $base; skipping STS mint and Vectorize upsert." false
-          fi
-          if git fetch --no-tags --filter=blob:none origin main > /dev/null 2>&1; then
-            latest="$(git rev-parse FETCH_HEAD:services/kilo-mcp/catalog.json)"
-            current="$(git rev-parse HEAD:services/kilo-mcp/catalog.json)"
-            if [ "$latest" != "$current" ]; then
-              emit "main moved past this run's services/kilo-mcp/catalog.json; skipping STS mint and stale Vectorize upsert because the newer push owns the latest catalog." false
-            fi
-          else
-            echo "::warning::Could not fetch main for the stale-catalog check; failing closed and upserting."
-          fi
-          emit "Index inputs changed and the catalog is latest on main; upserting the catalog index." true
+        env: *index-decision-env
+        run: *index-decision
 
       - name: Setup Node
         if: steps.index_gate.outputs.needs_upsert == 'true'
@@ -784,10 +1167,52 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
         run: bash scripts/ci/check-catalog-workers-ai.sh
 
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && steps.index_gate.outputs.needs_upsert == 'true' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' && steps.index_gate.outputs.needs_upsert == 'true' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ github.sha }}
+
       - name: Upsert Vectorize index and prune removed procedures
         if: steps.index_gate.outputs.needs_upsert == 'true'
-        run: node services/kilo-mcp/scripts/embed-catalog.ts upsert
+        run: |
+          set -euo pipefail
+          if [[ "$CI_DEPLOY_GATE" == enforce || "$CI_DEPLOY_GATE" == hold ]]; then
+            timeout --signal=KILL 5s git fetch --no-tags --filter=blob:none origin main
+            read -ra inputs <<< "$INDEX_INPUTS"
+            for input in "${inputs[@]}"; do
+              latest=$(git rev-parse --verify "FETCH_HEAD:$input")
+              current=$(git hash-object --no-filters -- "$input")
+              if [[ "$latest" != "$current" ]]; then
+                echo "::error::Index input $input changed during preparation" >&2
+                exit 1
+              fi
+            done
+          fi
+          node services/kilo-mcp/scripts/embed-catalog.ts upsert
         env:
+          INDEX_INPUTS: *index-inputs
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: e115e769bcdd4c3d66af59d3332cb394
           VECTORIZE_INDEX_NAME: kilo-mcp-catalog

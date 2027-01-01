@@ -31,6 +31,7 @@ export type KiloChatTokenIssuance =
       status: 401 | 403 | 503;
       error:
         | 'uts_session_stale'
+        | 'uts_session_unscoped'
         | 'kilo_chat_token_denied'
         | 'kilo_chat_token_unavailable'
         | 'event_service_token_denied'
@@ -55,8 +56,16 @@ async function mintBrowserServiceToken(
   const unavailable = isChat ? 'kilo_chat_token_unavailable' : 'event_service_token_unavailable';
   const denied = isChat ? 'kilo_chat_token_denied' : 'event_service_token_denied';
   if (session.webSessionId === undefined) return refused(401, 'uts_session_stale');
+  // A standalone session signs the viewer in, but carries no scoped mint authority.
+  const browser = session.utsBrowserSession;
+  if (browser === undefined || browser.generation === null) {
+    return refused(401, 'uts_session_unscoped');
+  }
+  // Another tab is writing this authority. Never mint through the reservation, but don't
+  // permanently disable chat for the viewer if the write aborts.
+  if (browser.reservationLive) return refused(503, unavailable, 5);
   const mint = await mintFromRequestSession({
-    session: session.utsBrowserSession,
+    session: browser,
     userId: session.user.id,
     webSessionId: session.webSessionId,
     target: { scope },

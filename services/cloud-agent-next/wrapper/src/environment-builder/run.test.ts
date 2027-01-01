@@ -1011,6 +1011,38 @@ describe('builder process stop', () => {
     });
     expect(signals).toEqual(['-1:SIGTERM', '-1:SIGKILL']);
   });
+
+  it('returns without waiting or sending SIGKILL when no other process exists', async () => {
+    const signals: string[] = [];
+    let slept = false;
+    await stopOtherProcesses({
+      pid: 1,
+      kill: (target, signal) => {
+        signals.push(`${target}:${signal}`);
+        const error = new Error('no such process') as NodeJS.ErrnoException;
+        error.code = 'ESRCH';
+        if (signal === 'SIGTERM') throw error;
+      },
+      sleep: async () => {
+        slept = true;
+      },
+    });
+    expect(signals).toEqual(['-1:SIGTERM']);
+    expect(slept).toBe(false);
+  });
+
+  it('propagates non-ESRCH signal errors', async () => {
+    const error = new Error('operation not permitted') as NodeJS.ErrnoException;
+    error.code = 'EPERM';
+    const result = await stopOtherProcesses({
+      pid: 1,
+      kill: () => {
+        throw error;
+      },
+      sleep: async () => undefined,
+    }).catch((caught: unknown) => caught);
+    expect(result).toBe(error);
+  });
 });
 
 describe('build reporter', () => {

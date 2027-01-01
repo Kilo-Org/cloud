@@ -12,7 +12,7 @@ import type { SessionInput } from './types';
  */
 export function buildPrepareSessionInput(input: {
   sessionInput: SessionInput;
-  /** The prompt this attempt sends, with any skill cue prepended. */
+  /** The prompt this attempt sends, with any skill cue appended. */
   prompt: string;
   runtimeSkills?: CloudAgentPrepareSessionInput['runtimeSkills'];
   callbackTarget: CallbackTarget;

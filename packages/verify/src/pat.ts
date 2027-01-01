@@ -590,7 +590,9 @@ export function createCredentialResolver<R>(
         const read = sharedRead ?? options.shared?.read(hash, now, request.waitUntil) ?? null;
         sharedRead = null;
         const shared = await read;
-        if (shared !== null) store(hash, { ...shared, attemptStartedAt: now });
+        if (shared !== null && (shared.kind !== 'found' || options.cacheFound)) {
+          store(hash, { ...shared, attemptStartedAt: now });
+        }
         // Another request may have answered or started a lookup meanwhile: look again.
         continue;
       }

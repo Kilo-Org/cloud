@@ -7,6 +7,11 @@ const {
   withGradleProperties,
 } = require('expo/config-plugins');
 
+const {
+  renderBackupRulesXml,
+  renderDataExtractionRulesXml,
+} = require('./backup/shared-preference-exclusions');
+
 const BACKUP_RULES_RES = '@xml/kilo_backup_rules';
 const DATA_EXTRACTION_RULES_RES = '@xml/kilo_data_extraction_rules';
 
@@ -103,13 +108,10 @@ function withAndroidResources(config) {
       fs.mkdirSync(xmlDir, { recursive: true });
       fs.mkdirSync(rawDir, { recursive: true });
 
-      fs.copyFileSync(
-        path.join(__dirname, 'backup', 'kilo_backup_rules.xml'),
-        path.join(xmlDir, 'kilo_backup_rules.xml')
-      );
-      fs.copyFileSync(
-        path.join(__dirname, 'backup', 'kilo_data_extraction_rules.xml'),
-        path.join(xmlDir, 'kilo_data_extraction_rules.xml')
+      fs.writeFileSync(path.join(xmlDir, 'kilo_backup_rules.xml'), renderBackupRulesXml());
+      fs.writeFileSync(
+        path.join(xmlDir, 'kilo_data_extraction_rules.xml'),
+        renderDataExtractionRulesXml()
       );
       fs.writeFileSync(path.join(rawDir, SHRINK_SENTINEL_NAME), 'resource shrink sentinel');
       writeAlertTitleLayout(resDir);

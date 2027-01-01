@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { captureException } from '@sentry/nextjs';
+import { KILO_WEB_CALLBACK_PATH } from '@kilocode/uts-contracts';
 import {
   browserProblemResponse,
   browserSessionResponse,
@@ -16,13 +17,7 @@ import {
   cookieValues,
   isSecureBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  DBSC_REGISTRATION_HEADER,
-  dbscOriginSupported,
-  dbscRegistrationHeader,
-  dbscRegistrationScope,
-  mintDbscChallenge,
-} from '@kilocode/web-shared/lib/uts-bff/dbsc';
+import { dbscOriginSupported, dbscRegistrationCookie } from '@kilocode/web-shared/lib/uts-bff/dbsc';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import {
   consumeBrowserContinuation,
@@ -39,7 +34,7 @@ import {
   prepareBrowserSessionRetirement,
   reconcileBrowserSessionRetirements,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
-const ROUTE = '/api/auth/uts/callback';
+const ROUTE = KILO_WEB_CALLBACK_PATH;
 
 type CallbackOperation =
   | 'complete_sign_in'
@@ -55,20 +50,68 @@ const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 
 function sanitizedErrorName(error: unknown): string {
   if (!(error instanceof Error)) return 'NonError';
-  return ERROR_NAME_PATTERN.test(error.name) ? error.name : 'Error';
+  return typeof error.name === 'string' && ERROR_NAME_PATTERN.test(error.name)
+    ? error.name
+    : 'Error';
+}
+
+function extractStackFrames(error: Error): string[] {
+  const originalStack = error.stack;
+  if (typeof originalStack !== 'string') return [];
+  if (typeof error.name !== 'string' || typeof error.message !== 'string') return [];
+
+  // V8 stack strings start with `Name: message` (or just `Name` when the
+  // message is empty). The message may contain newlines and even lines shaped
+  // like stack frames, so strip the exact header verbatim before parsing
+  // frames. Unrecognized headers fail closed to no frames.
+  const headers: string[] = [];
+  if (error.name) {
+    if (!error.message) headers.push(`${error.name}: `);
+    headers.push(error.message ? `${error.name}: ${error.message}` : error.name);
+  }
+  if (error.message) headers.push(error.message);
+
+  const header = headers.find(candidate => originalStack.startsWith(candidate));
+  if (!header) return [];
+
+  const remainder = originalStack.slice(header.length);
+  if (!remainder.startsWith('\n')) return [];
+
+  return remainder
+    .split('\n')
+    .slice(1)
+    .filter(line => /^\s+at\s/.test(line));
+}
+
+function buildSanitizedCallbackError(
+  error: unknown,
+  errorName: string,
+  operation: CallbackOperation
+): Error {
+  const sanitizedError = new Error(`UTS callback failed during ${operation}`);
+  sanitizedError.name = errorName;
+
+  const frameLines = error instanceof Error ? extractStackFrames(error) : [];
+  const header = `${errorName}: ${sanitizedError.message}`;
+  sanitizedError.stack = frameLines.length > 0 ? `${header}\n${frameLines.join('\n')}` : header;
+
+  return sanitizedError;
 }
 
 /** One structured line per unexpected callback exception: bounded operation and error name only. */
 function reportCallbackError(operation: CallbackOperation, error: unknown): void {
+  const errorName = sanitizedErrorName(error);
   console.error(
     JSON.stringify({
       event: 'uts.callback.error',
       route: ROUTE,
       operation,
-      errorName: sanitizedErrorName(error),
+      errorName,
     })
   );
-  captureException(error, { tags: { route: ROUTE, operation } });
+  captureException(buildSanitizedCallbackError(error, errorName, operation), {
+    tags: { route: ROUTE, operation },
+  });
 }
 
 /** One structured line per retryable 503: a fixed reason code only, never request values. */
@@ -77,17 +120,13 @@ function warnCallbackRetry503(reason: string, retryAfterSeconds: number | null =
 }
 
 /**
- * Chrome carries the callback's initiator into its registration POST. A cross-site issuer
- * navigation can leave that POST without Lax cookies. Keep the existing cookie policy: this
- * attempt then gets 401 and the original sign-in still works.
+ * DBSC §8.8 copies the initiating request's origin and initiator into the POST. On this
+ * cross-site redirect Chrome can omit Lax cookies. Defer the offer to the app's session read.
  */
 async function dbscRegistration(appOrigin: string, generation: string): Promise<string | null> {
   if (!dbscOriginSupported(appOrigin)) return null;
   try {
-    const secret = await readNextAuthSecret();
-    return dbscRegistrationHeader(
-      mintDbscChallenge(secret, dbscRegistrationScope(appOrigin, generation))
-    );
+    return dbscRegistrationCookie(await readNextAuthSecret(), appOrigin, generation);
   } catch (error) {
     reportCallbackError('dbsc_registration', error);
     return null;
@@ -268,21 +307,20 @@ export async function GET(request: NextRequest): Promise<Response> {
         }),
         dbscRegistration(setup.appOrigin, generation),
       ]);
-      const response = browserSessionResponse({
+      return browserSessionResponse({
         status: 303,
         location: outcome.location,
         setCookies: [
           ...setCookies,
           ...outcome.setCookies,
           ...(attributionProofCookie === null ? [] : [attributionProofCookie]),
+          ...(registration === null ? [] : [registration]),
           ...(priorHandles.length > 0 &&
           cookieValues(cookieHeader, setup.cookies.session).length > 0
             ? [clearedCookie(setup, setup.cookies.session)]
             : []),
         ],
       });
-      if (registration !== null) response.headers.set(DBSC_REGISTRATION_HEADER, registration);
-      return response;
     }
     case 'retry':
       // The retry page tells the browser to reload, so the claim must be claimable again once the

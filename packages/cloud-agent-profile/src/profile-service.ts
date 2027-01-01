@@ -22,11 +22,13 @@ import type {
   ProfileMetadata,
   ProfileOverview,
   ProfileSummary,
+  ProfileSelectorSummary,
   ProfileResponse,
 } from './types';
 import {
   assertOwnerProfileLimit,
   buildOwnershipCondition,
+  buildProfileCollectionCondition,
   lockProfileCreation,
   lockProfileOwnership,
   verifyProfileOwnership,
@@ -202,6 +204,47 @@ const profileSummarySelection = {
   ),
 };
 
+const profileSelectorSummarySelection = {
+  id: agent_environment_profiles.id,
+  name: agent_environment_profiles.name,
+  description: agent_environment_profiles.description,
+  isDefault: agent_environment_profiles.is_default,
+  createdAt: agent_environment_profiles.created_at,
+  updatedAt: agent_environment_profiles.updated_at,
+  varCount: countForProfile(
+    agent_environment_profile_vars,
+    agent_environment_profile_vars.profile_id
+  ),
+  commandCount: countForProfile(
+    agent_environment_profile_commands,
+    agent_environment_profile_commands.profile_id
+  ),
+};
+
+type ProfileSelectorSummaryRow = {
+  id: string;
+  name: string;
+  description: string | null;
+  isDefault: boolean;
+  createdAt: string;
+  updatedAt: string;
+  varCount: number | string;
+  commandCount: number | string;
+};
+
+function toProfileSelectorSummary(profile: ProfileSelectorSummaryRow): ProfileSelectorSummary {
+  return {
+    id: profile.id,
+    name: profile.name,
+    description: profile.description,
+    isDefault: profile.isDefault,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+    varCount: Number(profile.varCount),
+    commandCount: Number(profile.commandCount),
+  };
+}
+
 type ProfileSummaryRow = {
   id: string;
   name: string;
@@ -277,6 +320,22 @@ export async function listProfileMetadata(
 }
 
 /**
+ * List an owner's profiles with only the counts the profile selector renders.
+ */
+export async function listProfileSelectorSummaries(
+  db: WorkerDb,
+  owner: ProfileOwner
+): Promise<ProfileSelectorSummary[]> {
+  const profiles = await db
+    .select(profileSelectorSummarySelection)
+    .from(agent_environment_profiles)
+    .where(buildOwnershipCondition(owner))
+    .orderBy(agent_environment_profiles.name);
+
+  return profiles.map(toProfileSelectorSummary);
+}
+
+/**
  * List all profiles for an owner with summary info.
  */
 export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
@@ -321,6 +380,12 @@ export async function getProfileOverview(
 
 /**
  * Get a single profile with all of its collections.
+ *
+ * Ownership and usage metadata are read together from the owner-filtered
+ * profile row before the collection reads start, so a missing or unowned
+ * profile resolves to NOT_FOUND without loading any child table. Each
+ * collection read is still constrained by the requested profile and owner so
+ * an ownership change between statements cannot expose another owner's rows.
  * Secret values are masked.
  */
 export async function getProfile(
@@ -328,42 +393,59 @@ export async function getProfile(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileResponse> {
-  const profile = await verifyProfileOwnership(db, profileId, owner);
+  const [profile] = await db
+    .select({
+      id: agent_environment_profiles.id,
+      name: agent_environment_profiles.name,
+      description: agent_environment_profiles.description,
+      isDefault: agent_environment_profiles.is_default,
+      createdAt: agent_environment_profiles.created_at,
+      updatedAt: agent_environment_profiles.updated_at,
+      lastUsedAt: lastUsedAtForProfile,
+    })
+    .from(agent_environment_profiles)
+    .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
+    .limit(1);
 
-  const [vars, commands, mcpServers, skills, agents, kiloCommands, instructions, [usage]] =
+  if (!profile) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Profile not found',
+    });
+  }
+
+  const [vars, commands, mcpServers, skills, agents, kiloCommands, instructions] =
     await Promise.all([
-      listVarsForProfile(db, profileId),
+      listVarsForProfile(db, profileId, owner),
       db
         .select({
           sequence: agent_environment_profile_commands.sequence,
           command: agent_environment_profile_commands.command,
         })
         .from(agent_environment_profile_commands)
-        .where(eq(agent_environment_profile_commands.profile_id, profileId))
+        .where(
+          buildProfileCollectionCondition(
+            agent_environment_profile_commands.profile_id,
+            profileId,
+            owner
+          )
+        )
         .orderBy(agent_environment_profile_commands.sequence),
-      listMcpServersForProfile(db, profileId),
-      listSkillsForProfile(db, profileId),
-      listAgentsForProfile(db, profileId),
-      listKiloCommandsForProfile(db, profileId),
-      listInstructionsForProfile(db, profileId),
-      db
-        .select({
-          lastUsedAt: sql<
-            string | null
-          >`max(coalesce(${cli_sessions_v2.last_activity_at}, ${cli_sessions_v2.created_at}))`,
-        })
-        .from(cli_sessions_v2)
-        .where(eq(cli_sessions_v2.profile_id, profileId)),
+      listMcpServersForProfile(db, profileId, owner),
+      listSkillsForProfile(db, profileId, owner),
+      listAgentsForProfile(db, profileId, owner),
+      listKiloCommandsForProfile(db, profileId, owner),
+      listInstructionsForProfile(db, profileId, owner),
     ]);
 
   return {
     id: profile.id,
     name: profile.name,
     description: profile.description,
-    isDefault: profile.is_default,
-    createdAt: profile.created_at,
-    updatedAt: profile.updated_at,
-    lastUsedAt: usage?.lastUsedAt ? new Date(usage.lastUsedAt).toISOString() : null,
+    isDefault: profile.isDefault,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+    lastUsedAt: profile.lastUsedAt ? new Date(profile.lastUsedAt).toISOString() : null,
     vars,
     commands,
     mcpServers,

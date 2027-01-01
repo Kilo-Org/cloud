@@ -4,7 +4,6 @@ import { ArrowRight, Check } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
 import { KILO_PASS_TIER_CONFIG } from '@kilocode/web-shared/lib/kilo-pass/constants';
 import { cn } from '@/lib/utils';
 
@@ -18,7 +17,10 @@ import {
 import type { KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { KiloPassCadence } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { getKiloPassTierDisplayName } from '@kilocode/app-shared/commerce';
-import { formatKiloPassCadenceLabel } from '@/components/subscriptions/helpers';
+import {
+  formatKiloPassCadenceLabel,
+  getKiloPassPriceParts,
+} from '@/components/subscriptions/helpers';
 import { CreditExpiryNotice } from '@/components/payment/CreditExpiryNotice';
 
 export function KiloPassTierCard(props: {
@@ -28,6 +30,8 @@ export function KiloPassTierCard(props: {
   showFirstMonthPromo?: boolean;
   subscriptionStartedAtIso: string;
   isRecommended: boolean;
+  isPrimary?: boolean;
+  badgeLabel?: string;
   onSelect: (tier: KiloPassTier) => void;
 }) {
   const {
@@ -37,8 +41,11 @@ export function KiloPassTierCard(props: {
     showFirstMonthPromo = false,
     subscriptionStartedAtIso,
     isRecommended,
+    isPrimary = isRecommended,
+    badgeLabel,
     onSelect,
   } = props;
+  const resolvedBadgeLabel = isRecommended ? 'Recommended' : badgeLabel;
   const config = KILO_PASS_TIER_CONFIG[tier];
   const { firstMonthPercent, secondMonthPercent } = getMonthlyBonusPreview({
     tier,
@@ -49,25 +56,22 @@ export function KiloPassTierCard(props: {
     if (pending) return;
     onSelect(tier);
   };
-  const priceLabel =
-    cadence === KiloPassCadence.Monthly
-      ? `$${config.monthlyPriceUsd}`
-      : `$${config.monthlyPriceUsd * 12}`;
-  const cadenceLabel = cadence === KiloPassCadence.Monthly ? '/month' : '/year';
+  const { amount: priceLabel, cadenceLabel } = getKiloPassPriceParts(tier, cadence);
 
   return (
-    <Card
+    <div
       className={cn(
-        'border-border/60 relative flex h-full flex-col p-4 text-left shadow-sm',
+        'bg-surface-inset relative flex h-full flex-col rounded-xl p-4 text-left',
+        isPrimary && 'ring-border-strong ring-1',
         pending ? 'cursor-not-allowed opacity-70' : 'cursor-default'
       )}
     >
-      {isRecommended && (
+      {resolvedBadgeLabel && (
         <Badge
           variant="secondary"
           className="absolute -top-2 left-1/2 -translate-x-1/2 rounded-full px-3"
         >
-          Recommended
+          {resolvedBadgeLabel}
         </Badge>
       )}
 
@@ -81,7 +85,7 @@ export function KiloPassTierCard(props: {
       </div>
 
       <div className="mt-3 flex items-baseline gap-1">
-        <div className="text-2xl font-semibold text-white">{priceLabel}</div>
+        <div className="text-foreground text-2xl font-semibold tabular-nums">{priceLabel}</div>
         <div className="text-muted-foreground text-xs">{cadenceLabel}</div>
       </div>
 
@@ -146,19 +150,15 @@ export function KiloPassTierCard(props: {
         </div>
         <Button
           type="button"
-          variant={isRecommended ? 'default' : 'secondary'}
+          variant={isPrimary ? 'default' : 'secondary'}
           onClick={handleSelect}
           disabled={pending}
-          className={cn(
-            'h-11 w-full sm:h-9',
-            isRecommended &&
-              'bg-brand-primary text-primary-foreground hover:bg-brand-primary/90 focus-visible:ring-brand-primary/50'
-          )}
+          className="h-11 w-full sm:h-9"
         >
           Buy now
           <ArrowRight />
         </Button>
       </div>
-    </Card>
+    </div>
   );
 }

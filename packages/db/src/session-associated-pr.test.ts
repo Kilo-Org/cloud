@@ -1,8 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 import {
+  compactPrObservationsSql,
+  createSessionAssociatedPr,
   displayablePullRequestCacheRowSql,
   isOpenOrDraftPullRequestSql,
   workspacePullRequestPriorityOrderSql,
@@ -63,5 +65,57 @@ describe('workspace pull request selection SQL', () => {
     expect(query.sql).toBe(
       '((g.owned_by_organization_id = eligible.organization_id AND g.owned_by_user_id IS NULL) OR (eligible.organization_id IS NULL AND g.owned_by_organization_id IS NULL AND g.owned_by_user_id = eligible.kilo_user_id))'
     );
+  });
+
+  it('joined tenant-specialized session PR queries avoid a worktree subquery and bind one parameter', () => {
+    const queries = [
+      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'user' }),
+      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'organization' }),
+      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'mixed' }),
+    ];
+    for (const query of queries) {
+      const compiled = dialect.sqlToQuery((query as unknown as { _: { sql: SQL } })._.sql);
+      expect(compiled.params).toEqual([1]);
+      expect(compiled.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
+      expect(compiled.sql.match(/"cloud_agent_worktrees"\./g)).toHaveLength(4);
+      expect(compiled.sql).toContain('"cloud_agent_worktrees"."git_url"');
+      expect(compiled.sql).toContain('"cloud_agent_worktrees"."git_branch"');
+    }
+  });
+
+  it('keeps raw observations for refresh callers on joined session PR queries', () => {
+    const refresh = dialect.sqlToQuery(
+      (
+        createSessionAssociatedPr({
+          workspaceMatch: 'joined',
+          tenant: 'mixed',
+          rawObservations: true,
+        }) as unknown as { _: { sql: SQL } }
+      )._.sql
+    );
+    expect(refresh.params).toEqual([1]);
+    expect(refresh.sql).toContain('"pr_head_sha", "pr_observations", "pr_last_synced_at"');
+    expect(refresh.sql).not.toContain("? 'summary'");
+    expect(refresh.sql).not.toContain("- ARRAY['checks', 'threads']");
+    expect(refresh.sql).not.toContain("- 'checks' - 'threads'");
+  });
+
+  it('compacts PR observations with a single-pass array subtraction and no bound parameters', () => {
+    const query = dialect.sqlToQuery(compactPrObservationsSql());
+    expect(query.sql).toBe(
+      `CASE WHEN "github_branch_pull_requests"."pr_observations" ? 'summary' THEN "github_branch_pull_requests"."pr_observations" - ARRAY['checks', 'threads'] ELSE "github_branch_pull_requests"."pr_observations" END`
+    );
+    expect(query.params).toEqual([]);
+
+    // One jsonb subtraction operator evaluates a single object rebuild pass.
+    expect(query.sql.match(/ - /g)).toHaveLength(1);
+    expect(query.sql).not.toContain("- 'checks' - 'threads'");
+
+    const customColumn = sql`observations`;
+    const custom = dialect.sqlToQuery(compactPrObservationsSql(customColumn));
+    expect(custom.sql).toBe(
+      `CASE WHEN observations ? 'summary' THEN observations - ARRAY['checks', 'threads'] ELSE observations END`
+    );
+    expect(custom.params).toEqual([]);
   });
 });

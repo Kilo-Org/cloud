@@ -4,10 +4,14 @@ import { testStsWorker } from '../sts/test/worker-bundle-fixture';
 
 const INTERNAL_API_SECRET = 'test-internal-secret';
 const CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
-const stsWorker = testStsWorker('kilo-code-review-worker', {
-  CODE_REVIEW_CALLBACK_TOKEN_SECRET: CALLBACK_TOKEN_SECRET,
-  INTERNAL_API_SECRET,
-});
+const stsWorker = testStsWorker(
+  'kilo-code-review-worker',
+  {
+    CODE_REVIEW_CALLBACK_TOKEN_SECRET: CALLBACK_TOKEN_SECRET,
+    INTERNAL_API_SECRET,
+  },
+  'fixture-status-token'
+);
 
 export default defineConfig({
   plugins: [

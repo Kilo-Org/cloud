@@ -5,13 +5,15 @@ import {
   UTS_ENDPOINTS,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import type { Minted } from '../../src/grants/store';
 import { SignableClaimsSchema } from '../../src/keys/claims';
 import {
   accessTokenClaims,
   accessTokenLifetimeSeconds,
+  logLegacyAlgUsed,
   tokenResponseBody,
 } from '../../src/token/mint';
 
@@ -143,20 +145,9 @@ describe('access-token claims', () => {
 describe('the sso_org claim', () => {
   const organization = 'org_01JA3F8W2X9YV6T5S4R3Q2P1N0';
 
-  it('is left out while the switch is off or unset, whatever the sign-in proved', () => {
+  it('carries the organization of an SSO sign-in', () => {
     const [claimSet] = accessTokenClaims(
       config,
-      'kilo-cli',
-      grantId,
-      minted({ ssoOrganizationId: organization }),
-      NOW
-    );
-    expect(claimSet).not.toHaveProperty('sso_org');
-  });
-
-  it('carries the organization of an SSO sign-in once the switch is on', () => {
-    const [claimSet] = accessTokenClaims(
-      { ...config, emitSsoOrgClaim: true },
       'kilo-cli',
       grantId,
       minted({ ssoOrganizationId: organization }),
@@ -166,9 +157,9 @@ describe('the sso_org claim', () => {
     expect(SignableClaimsSchema.safeParse(claimSet).success).toBe(true);
   });
 
-  it('stays absent when the switch is on but the grant has no SSO sign-in', () => {
+  it('stays absent when the grant has no SSO sign-in', () => {
     const [claimSet] = accessTokenClaims(
-      { ...config, emitSsoOrgClaim: true },
+      config,
       'kilo-cli',
       grantId,
       minted({ ssoOrganizationId: null }),
@@ -287,5 +278,89 @@ describe('token response', () => {
     expect(tokenResponseBody(claims, ['token-a', 'token-b'], null, NOW * 1000)).not.toHaveProperty(
       'authorization_details'
     );
+  });
+});
+
+describe('legacy algorithm telemetry', () => {
+  function clientRef(clientId: string): string {
+    return `sha256:${createHash('sha256').update(clientId).digest('base64url')}`;
+  }
+
+  function legacyLog(tokenKind: 'id_token' | 'logout_token', clientId: string) {
+    const logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      logLegacyAlgUsed(tokenKind, clientId);
+      expect(logs).toHaveBeenCalledTimes(1);
+      const line = String(logs.mock.calls[0]?.[0]);
+      return { line, event: JSON.parse(line) as Record<string, unknown> };
+    } finally {
+      logs.mockRestore();
+    }
+  }
+
+  it.each(['id_token', 'logout_token'] as const)(
+    'logs only the bounded host and hashed reference for a CIMD URL (%s)',
+    tokenKind => {
+      const clientId =
+        'https://client.example.com/oauth/client.json?tenant=secret&redirect_uri=https%3A%2F%2Fx.example';
+      const { line, event } = legacyLog(tokenKind, clientId);
+
+      expect(event).toEqual({
+        event: 'uts.oidc.legacy_alg_used',
+        tokenKind,
+        alg: 'ES384',
+        clientHost: 'client.example.com',
+        clientRef: clientRef(clientId),
+      });
+      expect(event).not.toHaveProperty('clientId');
+      expect(event.clientRef).toHaveLength(50);
+      expect(line).not.toContain('/oauth/client.json');
+      expect(line).not.toContain('tenant=secret');
+      expect(line).not.toContain(clientId);
+    }
+  );
+
+  it('bounds logs for unbounded HTTPS client URLs and dynamic client UUID paths', () => {
+    const longUrl = `https://client.example.com/${'a'.repeat(4000)}`;
+    const dcrUrl = 'https://client.example.com/oauth/dcr/00000000-0000-4000-8000-000000000001';
+    for (const clientId of [longUrl, dcrUrl]) {
+      const { line, event } = legacyLog('id_token', clientId);
+      expect(event).toEqual({
+        event: 'uts.oidc.legacy_alg_used',
+        tokenKind: 'id_token',
+        alg: 'ES384',
+        clientHost: 'client.example.com',
+        clientRef: clientRef(clientId),
+      });
+      expect(event.clientRef).toHaveLength(50);
+      expect(line.length).toBeLessThan(256);
+      expect(line).not.toContain(clientId);
+      expect(line).not.toContain('00000000-0000-4000-8000-000000000001');
+      expect(line).not.toContain('a'.repeat(100));
+    }
+  });
+
+  it('omits clientHost for hostnames over 253 characters, non-HTTPS URLs, and non-URL ids', () => {
+    const label = 'a'.repeat(60);
+    const oversizedHostname = `https://${label}.${label}.${label}.${label}.${'e'.repeat(20)}.com/client.json`;
+    expect(new URL(oversizedHostname).hostname.length).toBeGreaterThan(253);
+    const clientIds = [
+      oversizedHostname,
+      'http://rp.example.com/client.json',
+      'kilo-cli',
+      'not a url',
+    ];
+    for (const clientId of clientIds) {
+      const { line, event } = legacyLog('logout_token', clientId);
+      expect(event).toEqual({
+        event: 'uts.oidc.legacy_alg_used',
+        tokenKind: 'logout_token',
+        alg: 'ES384',
+        clientRef: clientRef(clientId),
+      });
+      expect(event).not.toHaveProperty('clientHost');
+      expect(event).not.toHaveProperty('clientId');
+      expect(line).not.toContain(clientId);
+    }
   });
 });

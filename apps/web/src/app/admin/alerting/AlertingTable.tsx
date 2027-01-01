@@ -84,6 +84,7 @@ export function AlertingTable({
                   <TableCell className="font-mono text-sm">{modelId}</TableCell>
                   <TableCell>
                     <Switch
+                      aria-label={`Enable alerting for ${modelId}`}
                       checked={draft?.enabled ?? false}
                       onCheckedChange={checked => onToggleEnabled(modelId, checked)}
                       disabled={isDisabled}
@@ -91,6 +92,7 @@ export function AlertingTable({
                   </TableCell>
                   <TableCell>
                     <Input
+                      aria-label={`Error rate (%) for ${modelId}`}
                       type="number"
                       step="0.01"
                       min="0.01"
@@ -103,6 +105,7 @@ export function AlertingTable({
                   </TableCell>
                   <TableCell>
                     <Input
+                      aria-label={`Min requests for ${modelId}`}
                       type="number"
                       step="1"
                       min="1"

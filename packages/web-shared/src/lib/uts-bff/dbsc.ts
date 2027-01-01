@@ -46,6 +46,8 @@ export const DBSC_COOKIE_MAX_AGE_SECONDS = 600;
 const ALGORITHMS = ['ES256', 'RS256'] as const;
 export type DbscAlgorithm = (typeof ALGORITHMS)[number];
 
+export const DBSC_PENDING_COOKIE = '__Host-kilo-web-dbsc-pending';
+const PENDING_ATTRIBUTES = 'Path=/; HttpOnly; Secure; SameSite=Strict';
 const COOKIE_NAME = '__Host-kilo-web-dbsc';
 const COOKIE_ATTRIBUTES = 'Path=/; HttpOnly; Secure; SameSite=Lax';
 const MAX_PROOF_LENGTH = 8192;
@@ -55,6 +57,7 @@ const MAX_RSA_BITS = 4096;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const MAC = '[A-Za-z0-9_-]{43}';
 const CHALLENGE = new RegExp(`^(\\d{1,12})\\.([A-Za-z0-9_-]{22})\\.(${MAC})$`);
+const BOUND_COOKIE = new RegExp(`^(\\d{1,12})\\.(${MAC})$`);
 const SEALED_SESSION = /^([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{100,1300})$/;
 const SESSION_BODY = /^([0-9a-f-]{36})\.(ES256|RS256)\.([A-Za-z0-9_-]{100,800})$/;
 
@@ -123,9 +126,46 @@ export function verifyDbscChallenge(
   );
 }
 
-/** `(ES256 RS256);path="…";challenge="…"`: the header the sign-in response carries. */
+/** Carry only the sign-in's short-lived, generation-bound challenge to the first-party check. */
+export function dbscRegistrationCookie(secret: string, origin: string, generation: string): string {
+  const challenge = mintDbscChallenge(secret, dbscRegistrationScope(origin, generation));
+  return `${DBSC_PENDING_COOKIE}=${challenge}; Max-Age=${DBSC_CHALLENGE_TTL_SECONDS}; ${PENDING_ATTRIBUTES}`;
+}
+
+/** `(ES256 RS256);path="…";challenge="…"`: the header the session response carries. */
 export function dbscRegistrationHeader(challenge: string): string {
   return `(${ALGORITHMS.join(' ')});path="${DBSC_REGISTER_PATH}";challenge="${challenge}"`;
+}
+
+/**
+ * Never turn an ordinary session read into permission to bind a new device key. Only the
+ * callback can start registration, and the bound cookie stops further offers for that sign-in.
+ */
+export function pendingDbscRegistration(
+  secret: string,
+  origin: string,
+  generation: string,
+  cookieHeader: string,
+  now = Date.now()
+): string | null {
+  const pending = cookieValues(cookieHeader, DBSC_PENDING_COOKIE);
+  if (pending.length !== 1) return null;
+  const [challenge] = pending;
+  if (!verifyDbscChallenge(secret, challenge, dbscRegistrationScope(origin, generation), now)) {
+    return null;
+  }
+  for (const cookie of cookieValues(cookieHeader, COOKIE_NAME)) {
+    const match = BOUND_COOKIE.exec(cookie);
+    if (match === null) continue;
+    const [, expires, tag] = match;
+    if (
+      Number(expires) * 1000 > now &&
+      sameMac(tag, mac(secret, 'cookie', [origin, expires, generation]))
+    ) {
+      return null;
+    }
+  }
+  return dbscRegistrationHeader(challenge);
 }
 
 /** `"<challenge>";id="<session identifier>"`: sent with a 403 to ask for a signed refresh. */
@@ -383,11 +423,16 @@ export function dbscCookie(
   return `${COOKIE_NAME}=${value}; Max-Age=${DBSC_COOKIE_MAX_AGE_SECONDS}; ${COOKIE_ATTRIBUTES}`;
 }
 
-/** An explicit sign-out retires the bound cookie only if that request presented it. */
+/** An explicit sign-out retires only the DBSC cookies that request presented. */
 export function expiredDbscCookies(cookieHeader: string | null): string[] {
-  return cookieValues(cookieHeader, COOKIE_NAME).length === 0
-    ? []
-    : [`${COOKIE_NAME}=; Max-Age=0; ${COOKIE_ATTRIBUTES}`];
+  const expired: string[] = [];
+  if (cookieValues(cookieHeader, COOKIE_NAME).length > 0) {
+    expired.push(`${COOKIE_NAME}=; Max-Age=0; ${COOKIE_ATTRIBUTES}`);
+  }
+  if (cookieValues(cookieHeader, DBSC_PENDING_COOKIE).length > 0) {
+    expired.push(`${DBSC_PENDING_COOKIE}=; Max-Age=0; ${PENDING_ATTRIBUTES}`);
+  }
+  return expired;
 }
 
 /** The JSON session instructions (spec 9.6) that register and refresh answer with. */

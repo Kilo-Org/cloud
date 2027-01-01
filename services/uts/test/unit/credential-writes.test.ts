@@ -45,7 +45,10 @@ vi.mock('../../src/subjects/selected-sso', async importOriginal => {
   return {
     ...actual,
     assertMembershipAuthorityFence: async () => {},
-    originalConnectionLive: () => sso.live,
+    originalConnectionLive: (
+      sessionSso: Parameters<typeof actual.originalConnectionLive>[0],
+      proof: Parameters<typeof actual.originalConnectionLive>[1]
+    ) => sso.live && actual.originalConnectionLive(sessionSso, proof),
   };
 });
 
@@ -603,6 +606,96 @@ describe('createPat', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('stamps held SSO provenance on a default observe-mode personal PAT and audits it', async () => {
+    state.holderRows = [ssoHolder()];
+
+    const result = await createPat(db, patInput, null, orgAuthority(), undefined);
+
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    expect(result.ssoOrg).toBe(SSO_ORG);
+    expect(state.patInserts).toHaveLength(1);
+    expect(state.patInserts[0].params.slice(1, 4)).toEqual([null, SSO_ORG, SSO_CONNECTION]);
+    expect(audit.events).toHaveLength(1);
+    expect(audit.events[0]).toMatchObject({
+      type: 'ai.kilo.uts.pat.created',
+      attributes: { ssoOrg: SSO_ORG },
+    });
+  });
+
+  it('stamps the held session SSO provenance on an observe-mode mismatch with a domain policy', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const domainOrganization = '44444444-4444-4444-8444-444444444444';
+      const domainConnection = '55555555-5555-4555-8555-555555555555';
+      const domainSso = {
+        ...orgAuthority(),
+        workosOrganizationId: domainOrganization,
+        workosConnectionId: domainConnection,
+        workosConnectionIds: [domainConnection],
+      };
+      state.holderRows = [ssoHolder()];
+
+      const result = await createPat(db, patInput, null, undefined, undefined, {
+        mode: 'observe',
+        sessionSso: orgAuthority(),
+        domainSso,
+      });
+
+      expect(result.outcome).toBe('created');
+      if (result.outcome !== 'created') return;
+      expect(result.ssoOrg).toBe(SSO_ORG);
+      expect(state.patInserts).toHaveLength(1);
+      expect(state.patInserts[0].params.slice(1, 4)).toEqual([null, SSO_ORG, SSO_CONNECTION]);
+      expect(audit.events).toHaveLength(1);
+      expect(audit.events[0]).toMatchObject({
+        type: 'ai.kilo.uts.pat.created',
+        attributes: { ssoOrg: SSO_ORG },
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+        event: 'uts.grant.personal_domain_sso_mismatch',
+        flow: 'pat_create',
+        mode: 'observe',
+        hasProof: true,
+        orgId: ORG,
+      });
+      expect(state.patInserts[0].params).not.toContain(domainOrganization);
+      expect(state.patInserts[0].params).not.toContain(domainConnection);
+      expect(audit.events[0].attributes.ssoOrg).not.toBe(domainOrganization);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('omits SSO provenance for an organization-only held SSO proof in default observe mode', async () => {
+    state.holderRows = [
+      { ...webHolder(), selectedSsoOrganization: SSO_ORG, selectedSsoConnection: null },
+    ];
+
+    const result = await createPat(db, patInput, null, orgAuthority(), undefined);
+
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    expect(result.ssoOrg).toBeNull();
+    expect(state.patInserts).toHaveLength(1);
+    expect(state.patInserts[0].params.slice(1, 4)).toEqual([null, null, null]);
+    expect(audit.events).toHaveLength(1);
+    expect(audit.events[0].attributes).not.toHaveProperty('ssoOrg');
+  });
+
+  it('refuses a connection-only held SSO proof in default observe mode', async () => {
+    state.holderRows = [
+      { ...webHolder(), selectedSsoOrganization: null, selectedSsoConnection: SSO_CONNECTION },
+    ];
+
+    const result = await createPat(db, patInput, null, orgAuthority(), undefined);
+
+    expect(result).toEqual({ outcome: 'invalid_session' });
+    expect(state.patInserts).toHaveLength(0);
+    expect(audit.events).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,5 @@
 import {
+  GITHUB_API_BASE,
   GITHUB_RELAY_AUTHORIZATION_HEADER,
   GITHUB_RELAY_ERROR_HEADER,
   STS_GITHUB_APP_RELAY_STS_MINT,
@@ -25,7 +26,7 @@ import {
  * Kilo-Org GitHub IP allow list. Holds no GitHub key and stores no token.
  */
 
-export const GITHUB_ORIGIN = 'https://api.github.com';
+export const GITHUB_ORIGIN = GITHUB_API_BASE;
 /** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const RELAY_AUTHORIZATION_HEADER = GITHUB_RELAY_AUTHORIZATION_HEADER;
 /** Under the caller's 30 s per GitHub call. */

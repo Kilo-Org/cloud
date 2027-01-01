@@ -7,7 +7,8 @@ import {
   type IntegrationProvider,
   visibleIntegrationProviders,
 } from '@/lib/integrations/provider-catalog';
-import { type SettingsPath, type SettingsSearchSource } from '@/lib/settings-search/definitions';
+import { CONNECTED_SERVICES_HREF } from '@/lib/profile-navigation';
+import { type SettingsSearchSource } from '@/lib/settings-search/definitions';
 import { integrationProviderSetting } from '@/lib/settings-search/integration-provider-settings';
 import { useTRPC } from '@/lib/trpc';
 
@@ -26,7 +27,7 @@ import { useTRPC } from '@/lib/trpc';
  */
 
 /** The personal integrations hub in the Profile tab. */
-const INTEGRATION_SETTINGS_PATH: SettingsPath = '/(app)/(tabs)/(3_profile)/integrations';
+const INTEGRATION_SETTINGS_PATH = CONNECTED_SERVICES_HREF;
 
 /** The hub's own name as the breadcrumb of every result below it. */
 const INTEGRATION_SETTINGS_CONTEXT = 'integrations.title';

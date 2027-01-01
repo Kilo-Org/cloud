@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- provider key screen keeps optimistic toggle tracking, key testing, and removal flows in one component */
+import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/app-shared/byok-credentials';
 import {
   hashKey,
   type QueryClient,
@@ -9,8 +10,7 @@ import {
 import { useRouter } from 'expo-router';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { View } from 'react-native';
-import { toast } from 'sonner-native';
+import { Alert, View } from 'react-native';
 
 import { ByokKiloCreditsFallbackCard } from '@/components/account/byok-kilo-credits-fallback-card';
 import { type ProviderKey, ProviderKeyRow } from '@/components/account/provider-key-row';
@@ -25,8 +25,8 @@ import { IconButton } from '@/components/ui/icon-button';
 import { KeyRound, Plus } from '@/components/ui/icons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import { announceForA11y } from '@/lib/a11y/announce';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
-import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import {
   canEditKiloCreditsFallback,
   providerKeyAddHref,
@@ -43,9 +43,11 @@ import {
   reconcileList,
 } from '@/lib/hooks/list-reconciliation';
 import {
-  assertCurrentMutationEpoch,
+  ensureMutationEpoch,
+  getMutationEpoch,
   isCurrentMutationEpoch,
-  settleCurrentMutation,
+  recordMutationEpoch,
+  withMutationAuthFence,
 } from '@/lib/hooks/mutation-auth-fence';
 import {
   isLatestMutationGeneration,
@@ -55,7 +57,7 @@ import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { useOrgBoundary } from '@/lib/hooks/use-organization-queries';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
-import { isRetryableTrpcError, trpcErrorVariant } from '@/lib/trpc-error';
+import { isRetryableTrpcError, readTrpcErrorField, trpcErrorVariant } from '@/lib/trpc-error';
 import { useTRPC } from '@/lib/trpc';
 
 const SKELETON_ROWS = [0, 1];
@@ -100,9 +102,62 @@ type ToggleTrack = {
   successfulGenerations: Set<number>;
 };
 
-// Keep the epoch beside the original variables, never in the mutation input.
-// Weak keys survive a hook render without retaining completed operations.
-const operationEpochs = new WeakMap<object, number>();
+// The screen-reader line for a reorder, announced only once the server accepts
+// the new order instead of before the request leaves the device.
+const reorderAnnouncements = new WeakMap<object, string>();
+
+/**
+ * Reorders the ranked rows in place, leaving every excluded row (such as the
+ * ChatGPT connection) at its current index so the optimistic list does not
+ * move a row the server will keep where it was.
+ */
+function reorderRankedRowsInPlace(
+  rows: readonly ProviderKey[],
+  rankedIds: readonly string[]
+): ProviderKey[] {
+  const rank = new Map(rankedIds.map((id, index) => [id, index]));
+  const ranked = rows
+    .filter(row => rank.has(row.id))
+    .sort((left, right) => (rank.get(left.id) ?? 0) - (rank.get(right.id) ?? 0));
+  let next = 0;
+  return rows.map(row => {
+    if (!rank.has(row.id)) {
+      return row;
+    }
+    const replacement = ranked[next] ?? row;
+    next += 1;
+    return replacement;
+  });
+}
+
+/**
+ * Applies an order to the rows currently cached without replacing their
+ * contents: a concurrent row mutation keeps its newer fields, and a deleted
+ * row is not resurrected by an older order snapshot.
+ */
+function applyRowOrderToCurrentRows(
+  rows: readonly ProviderKey[],
+  orderedRows: readonly ProviderKey[]
+): ProviderKey[] {
+  const rank = new Map(orderedRows.map((row, index) => [row.id, index]));
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((left, right) => {
+      const leftRank = rank.get(left.row.id);
+      const rightRank = rank.get(right.row.id);
+      if (leftRank !== undefined && rightRank !== undefined) {
+        return leftRank - rightRank;
+      }
+      if (leftRank !== undefined) {
+        return -1;
+      }
+      if (rightRank !== undefined) {
+        return 1;
+      }
+      return left.index - right.index;
+    })
+    .map(({ row }) => row);
+}
 
 /**
  * Tracks live per query client so a remounted screen shares pending and
@@ -370,8 +425,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const setEnabledOptions = trpc.byok.setEnabled.mutationOptions({
     onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -466,26 +520,187 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
           reconcileList(queryClient, listHash, listKey);
         }
       }
-      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
-        toast.error(error.message);
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
+        announcingToast.error(error.message);
       }
     },
   });
 
   const setEnabled = useMutation({
     ...setEnabledOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!setEnabledOptions.mutationFn) {
-        throw new Error('No mutationFn found');
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: setEnabledOptions.mutationFn }),
+  });
+
+  const setCatalogModeOptions = trpc.byok.setCatalogMode.mutationOptions({
+    onMutate: async input => {
+      const authEpoch = ensureMutationEpoch(input);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
       }
-      const result = await settleCurrentMutation(
-        epoch,
-        setEnabledOptions.mutationFn(input, context)
-      );
-      return result;
+      const reconciling = isListReconciling(queryClient, listHash);
+      const stale = reconciling || isListStale();
+      if (stale) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      if (!reconciling) {
+        await queryClient.cancelQueries({ queryKey: listKey });
+        if (!isCurrentMutationEpoch(authEpoch)) {
+          return undefined;
+        }
+      }
+      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
+      if (staleAfter) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      return { authEpoch, stale: staleAfter };
     },
+    onSuccess: async (updated, input, context) => {
+      if (!context || !isCurrentMutationEpoch(context.authEpoch)) {
+        return;
+      }
+      const needsReconcile =
+        context.stale || isListStale() || isListReconciling(queryClient, listHash);
+      if (needsReconcile) {
+        reconcileList(queryClient, listHash, listKey);
+      } else {
+        await queryClient.cancelQueries({ queryKey: listKey });
+        if (isCurrentMutationEpoch(context.authEpoch)) {
+          if (isListStale() || isListReconciling(queryClient, listHash)) {
+            reconcileList(queryClient, listHash, listKey);
+          } else {
+            queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+              rows?.map(row => (row.id === input.id ? updated : row))
+            );
+          }
+        }
+      }
+      if (isCurrentMutationEpoch(context.authEpoch)) {
+        announcingToast.success(
+          t(
+            updated.serve_catalog_models
+              ? 'profile.providerKeys.catalogMode.enabled'
+              : 'profile.providerKeys.catalogMode.disabled'
+          )
+        );
+      }
+    },
+    onError: (error, input, context) => {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
+        if (context?.stale || isListReconciling(queryClient, listHash)) {
+          reconcileList(queryClient, listHash, listKey);
+        }
+        announcingToast.error(error.message);
+      }
+    },
+  });
+
+  const setCatalogMode = useMutation({
+    ...setCatalogModeOptions,
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: setCatalogModeOptions.mutationFn }),
+  });
+
+  const reorderGenerationKey = `${listHash}:reorder`;
+  const reorderOptions = trpc.byok.reorder.mutationOptions({
+    onMutate: async input => {
+      const authEpoch = ensureMutationEpoch(input);
+      if (!isCurrentMutationEpoch(authEpoch)) {
+        return undefined;
+      }
+      const reconciling = isListReconciling(queryClient, listHash);
+      const stale = reconciling || isListStale();
+      if (stale) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      if (!reconciling) {
+        await queryClient.cancelQueries({ queryKey: listKey });
+        if (!isCurrentMutationEpoch(authEpoch)) {
+          return undefined;
+        }
+      }
+      const staleAfter = stale || isListStale() || isListReconciling(queryClient, listHash);
+      if (staleAfter) {
+        markListNeedsReconcile(queryClient, listHash);
+      }
+      const previousKeys = queryClient.getQueryData<ProviderKey[]>(listKey);
+      const generation = nextMutationGeneration(reorderGenerationKey);
+      if (!staleAfter) {
+        queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+          rows ? reorderRankedRowsInPlace(rows, input.keyIds) : rows
+        );
+      }
+      return { previousKeys, generation, authEpoch, stale: staleAfter };
+    },
+    onSuccess: async (updatedKeys, input, context) => {
+      if (!context || !isCurrentMutationEpoch(context.authEpoch)) {
+        return;
+      }
+      const superseded = !isLatestMutationGeneration(reorderGenerationKey, context.generation);
+      if (!superseded) {
+        const announcement = reorderAnnouncements.get(input);
+        if (announcement !== undefined) {
+          announceForA11y(announcement);
+        }
+      }
+      const needsReconcile =
+        context.stale || superseded || isListStale() || isListReconciling(queryClient, listHash);
+      if (needsReconcile) {
+        reconcileList(queryClient, listHash, listKey);
+        return;
+      }
+      await queryClient.cancelQueries({ queryKey: listKey });
+      if (!isCurrentMutationEpoch(context.authEpoch)) {
+        return;
+      }
+      if (
+        !isLatestMutationGeneration(reorderGenerationKey, context.generation) ||
+        isListStale() ||
+        isListReconciling(queryClient, listHash)
+      ) {
+        reconcileList(queryClient, listHash, listKey);
+      } else {
+        queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+          rows ? applyRowOrderToCurrentRows(rows, updatedKeys) : updatedKeys
+        );
+      }
+    },
+    onError: async (error, input, context) => {
+      if (context && isCurrentMutationEpoch(context.authEpoch)) {
+        const reconciling = isListReconciling(queryClient, listHash);
+        const stale = reconciling || context.stale || isListStale();
+        const conflict = readTrpcErrorField(error, 'code') === 'CONFLICT';
+        if (stale || conflict) {
+          markListNeedsReconcile(queryClient, listHash);
+          reconcileList(queryClient, listHash, listKey);
+        } else {
+          await queryClient.cancelQueries({ queryKey: listKey });
+          if (isCurrentMutationEpoch(context.authEpoch)) {
+            if (isListReconciling(queryClient, listHash) || isListStale()) {
+              reconcileList(queryClient, listHash, listKey);
+            } else if (
+              isLatestMutationGeneration(reorderGenerationKey, context.generation) &&
+              context.previousKeys !== undefined
+            ) {
+              queryClient.setQueryData<ProviderKey[]>(listKey, rows =>
+                rows === undefined
+                  ? context.previousKeys
+                  : applyRowOrderToCurrentRows(rows, context.previousKeys ?? [])
+              );
+            }
+          }
+        }
+      }
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
+        announcingToast.error(error.message);
+      }
+    },
+  });
+
+  const reorder = useMutation({
+    ...reorderOptions,
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: reorderOptions.mutationFn }),
   });
 
   const test = useMutation(
@@ -500,8 +715,7 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const removeOptions = trpc.byok.delete.mutationOptions({
     onMutate: async input => {
-      const authEpoch = operationEpochs.get(input) ?? currentAuthEpoch();
-      operationEpochs.set(input, authEpoch);
+      const authEpoch = ensureMutationEpoch(input);
       if (!isCurrentMutationEpoch(authEpoch)) {
         return undefined;
       }
@@ -546,11 +760,11 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       }
     },
     onError: (error, input, context) => {
-      if (isCurrentMutationEpoch(context?.authEpoch ?? operationEpochs.get(input))) {
+      if (isCurrentMutationEpoch(context?.authEpoch ?? getMutationEpoch(input))) {
         if (context?.stale || isListReconciling(queryClient, listHash)) {
           reconcileList(queryClient, listHash, listKey);
         }
-        toast.error(error.message);
+        announcingToast.error(error.message);
       }
     },
     onSettled: (_result, _error, input) => {
@@ -560,15 +774,8 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
 
   const remove = useMutation({
     ...removeOptions,
-    mutationFn: async (input, context) => {
-      const epoch = operationEpochs.get(input);
-      assertCurrentMutationEpoch(epoch);
-      if (!removeOptions.mutationFn) {
-        throw new Error('No mutationFn found');
-      }
-      const result = await settleCurrentMutation(epoch, removeOptions.mutationFn(input, context));
-      return result;
-    },
+    mutationFn: (input, context) =>
+      withMutationAuthFence(input, context, { mutationFn: removeOptions.mutationFn }),
   });
 
   const confirmRemove = (providerKey: ProviderKey) => {
@@ -580,9 +787,103 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
       confirmLabel: t('common.remove'),
       onConfirm: () => {
         setDeletingId(providerKey.id);
-        const input = { ...scopeInput, id: providerKey.id };
-        operationEpochs.set(input, currentAuthEpoch());
-        remove.mutate(input);
+        remove.mutate(recordMutationEpoch({ ...scopeInput, id: providerKey.id }));
+      },
+    });
+  };
+
+  const requestCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
+    setCatalogMode.mutate(
+      recordMutationEpoch({
+        ...scopeInput,
+        id: providerKey.id,
+        serve_catalog_models: serveCatalogModels,
+      })
+    );
+  };
+
+  const reorderableKeys = (keys.data ?? []).filter(
+    key => key.provider_id !== OPENAI_CHATGPT_PROVIDER_ID
+  );
+  const reorderableKeyIds = reorderableKeys.map(key => key.id);
+
+  const canMoveKey = (providerKey: ProviderKey, direction: 'up' | 'down') => {
+    if (!permissions.canReorder || providerKey.management_source === 'coding_plan') {
+      return false;
+    }
+    const index = reorderableKeyIds.indexOf(providerKey.id);
+    if (index === -1) {
+      return false;
+    }
+    const neighbor = reorderableKeys[direction === 'up' ? index - 1 : index + 1];
+    return neighbor !== undefined && neighbor.management_source !== 'coding_plan';
+  };
+
+  const moveKey = (providerKey: ProviderKey, direction: 'up' | 'down') => {
+    if (!canMoveKey(providerKey, direction) || reorder.isPending) {
+      return;
+    }
+    const index = reorderableKeyIds.indexOf(providerKey.id);
+    const target = direction === 'up' ? index - 1 : index + 1;
+    const swappedId = reorderableKeyIds[target];
+    if (index === -1 || swappedId === undefined) {
+      return;
+    }
+    const keyIds = [...reorderableKeyIds];
+    keyIds[index] = swappedId;
+    keyIds[target] = providerKey.id;
+    const input = { ...scopeInput, keyIds };
+    reorderAnnouncements.set(
+      input,
+      t('profile.providerKeys.reordered', {
+        provider: providerKeyName(providerKey.provider_id, providerKey.provider_name),
+        position: target + 1,
+        total: keyIds.length,
+      })
+    );
+    reorder.mutate(recordMutationEpoch(input));
+  };
+
+  const confirmCatalogMode = (providerKey: ProviderKey, serveCatalogModels: boolean) => {
+    const name = providerKeyName(providerKey.provider_id, providerKey.provider_name);
+    const prefix = `${providerKey.provider_id}/`;
+    if (serveCatalogModels || scope.kind !== 'organization') {
+      Alert.alert(
+        t(
+          serveCatalogModels
+            ? 'profile.providerKeys.catalogMode.enableTitle'
+            : 'profile.providerKeys.catalogMode.disableTitle',
+          { provider: name }
+        ),
+        t(
+          serveCatalogModels
+            ? 'profile.providerKeys.catalogMode.enableMessage'
+            : 'profile.providerKeys.catalogMode.disableMessage',
+          { prefix }
+        ),
+        [
+          { text: t('common.cancel'), style: 'cancel' },
+          {
+            text: t(
+              serveCatalogModels
+                ? 'profile.providerKeys.catalogMode.enableConfirm'
+                : 'profile.providerKeys.catalogMode.disableConfirm'
+            ),
+            onPress: () => {
+              requestCatalogMode(providerKey, serveCatalogModels);
+            },
+          },
+        ],
+        { cancelable: true }
+      );
+      return;
+    }
+    confirm({
+      title: t('profile.providerKeys.catalogMode.disableTitle', { provider: name }),
+      message: t('profile.providerKeys.catalogMode.disableOrgMessage', { prefix }),
+      confirmLabel: t('profile.providerKeys.catalogMode.disableConfirm'),
+      onConfirm: () => {
+        requestCatalogMode(providerKey, false);
       },
     });
   };
@@ -639,31 +940,57 @@ export function ProviderKeysScreen({ organizationId }: Readonly<{ organizationId
   } else {
     body = (
       <>
-        {keys.data.map(providerKey => (
-          <ProviderKeyRow
-            key={providerKey.id}
-            providerKey={providerKey}
-            testing={testingId === providerKey.id}
-            toggling={setEnabled.isPending && setEnabled.variables.id === providerKey.id}
-            deleting={deletingId === providerKey.id}
-            canEdit={permissions.canEdit}
-            onTest={() => {
-              setTestingId(providerKey.id);
-              test.mutate({ ...scopeInput, id: providerKey.id });
-            }}
-            onToggle={enabled => {
-              const input = { ...scopeInput, id: providerKey.id, is_enabled: enabled };
-              operationEpochs.set(input, currentAuthEpoch());
-              setEnabled.mutate(input);
-            }}
-            onEdit={() => {
-              router.push(providerKeyNewHref(scope, providerKey.provider_id, providerKey.id));
-            }}
-            onDelete={() => {
-              confirmRemove(providerKey);
-            }}
-          />
-        ))}
+        {keys.data.map(providerKey => {
+          const priorityIndex = reorderableKeyIds.indexOf(providerKey.id);
+          const priorityPosition = priorityIndex === -1 ? undefined : priorityIndex + 1;
+          return (
+            <ProviderKeyRow
+              key={providerKey.id}
+              providerKey={providerKey}
+              testing={testingId === providerKey.id}
+              toggling={setEnabled.isPending && setEnabled.variables.id === providerKey.id}
+              deleting={deletingId === providerKey.id}
+              changingCatalogMode={
+                setCatalogMode.isPending && setCatalogMode.variables.id === providerKey.id
+              }
+              canEdit={permissions.canEdit}
+              canReorder={permissions.canReorder}
+              {...(priorityPosition === undefined
+                ? {}
+                : {
+                    priorityPosition,
+                    priorityCount: reorderableKeyIds.length,
+                    reordering: reorder.isPending,
+                    canMoveUp: canMoveKey(providerKey, 'up'),
+                    canMoveDown: canMoveKey(providerKey, 'down'),
+                    onMoveUp: () => {
+                      moveKey(providerKey, 'up');
+                    },
+                    onMoveDown: () => {
+                      moveKey(providerKey, 'down');
+                    },
+                  })}
+              onTest={() => {
+                setTestingId(providerKey.id);
+                test.mutate({ ...scopeInput, id: providerKey.id });
+              }}
+              onToggle={enabled => {
+                setEnabled.mutate(
+                  recordMutationEpoch({ ...scopeInput, id: providerKey.id, is_enabled: enabled })
+                );
+              }}
+              onSetCatalogMode={serveCatalogModels => {
+                confirmCatalogMode(providerKey, serveCatalogModels);
+              }}
+              onEdit={() => {
+                router.push(providerKeyNewHref(scope, providerKey.provider_id, providerKey.id));
+              }}
+              onDelete={() => {
+                confirmRemove(providerKey);
+              }}
+            />
+          );
+        })}
       </>
     );
   }

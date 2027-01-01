@@ -16,6 +16,26 @@
 import { Buffer } from 'node:buffer';
 import { appendFileSync, readFileSync } from 'node:fs';
 
+const cloudflareCatalog = JSON.parse(
+  readFileSync(
+    new URL('../services/sts/src/policy/cloudflare-catalog.json', import.meta.url),
+    'utf8'
+  )
+);
+const catalogString = (record, key, label) => {
+  const value = record?.[key];
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new Error(`cloudflare-catalog.json has no ${label}`);
+  }
+  return value;
+};
+const stsReservedEntry = Object.entries(cloudflareCatalog.reservedScriptTags ?? {}).find(
+  ([, entry]) => entry?.ownerWorkload === 'ci-deploy-sts'
+);
+if (stsReservedEntry === undefined) {
+  throw new Error('cloudflare-catalog.json has no reserved script tag for ci-deploy-sts');
+}
+
 export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 
 /** The STS Worker script of each environment, as named in services/sts/wrangler.jsonc. */
@@ -30,12 +50,20 @@ export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
  * new tag. The route, Custom Domain, DNS, WAF and script-tag checks always run unconditionally.
  */
 export const STS_HOSTNAME = 'sts.kilo-sts.dev';
-export const KILO_STS_ZONE_ID = '9015982a6cbafaed20fc9ed84b5fdaca';
-const RETIRED_SHARED_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+export const KILO_STS_ZONE_ID = catalogString(
+  cloudflareCatalog.productionZones,
+  'kilo-sts.dev',
+  'kilo-sts.dev production zone'
+);
+const RETIRED_SHARED_ZONE_ID = catalogString(
+  cloudflareCatalog.productionZones,
+  'kiloapps.io',
+  'kiloapps.io production zone'
+);
 const DEDICATED_ZONE_APEX = 'kilo-sts.dev';
 const ALLOWED_APEX_CAA_CONTENTS = new Set(['0 issue "letsencrypt.org"', '0 issue "pki.goog"']);
 const SLACK_SECTION_MAX_CHARS = 2900;
-export const PINNED_STS_SCRIPT_TAG = '1c85818c62ee49379f27b2592db9330a';
+export const PINNED_STS_SCRIPT_TAG = stsReservedEntry[0];
 /**
  * Minted production STS deploy tokens are named `sts-production-<workload>-<runId>-<slot>`,
  * bound to a compiled production `cloudflare-deploy` policy's exact TTL, permission groups, zones,
@@ -45,8 +73,16 @@ const STS_PRODUCTION_TOKEN_NAME =
   /^sts-production-([a-z0-9][a-z0-9_-]*)-([0-9]{1,20})-([0-9]{1,10})$/;
 const DEFAULT_CLOUDFLARE_DEPLOY_TTL_SECONDS = 3600;
 const DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS = 2 * 60_000;
-const WORKERS_SCRIPTS_WRITE_GROUP_ID = 'e086da7e2179491d91ee5f35b3ca210a';
-const INDIVIDUAL_WORKERS_EDITOR_GROUP_ID = '7e79ec33834341f28dd431ab73884400';
+const WORKERS_SCRIPTS_WRITE_GROUP_ID = catalogString(
+  cloudflareCatalog.permissionGroups?.workersScriptsWrite,
+  'id',
+  'workersScriptsWrite permission group id'
+);
+const INDIVIDUAL_WORKERS_EDITOR_GROUP_ID = catalogString(
+  cloudflareCatalog.perWorkerScriptsGroup,
+  'id',
+  'perWorkerScriptsGroup id'
+);
 
 function buildEffectiveGrantScope(grant, hasScriptTags, scriptName = null) {
   const byScript = grant.permissionGroupsByScript;

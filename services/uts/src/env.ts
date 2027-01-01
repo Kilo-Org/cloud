@@ -53,9 +53,6 @@ const EnvVarsSchema = z
       .transform(value => value.split(','))
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
-    /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
-    UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
-    UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     /** Personal grants whose primary-email domain requires SSO they do not prove. */
     UTS_PERSONAL_DOMAIN_SSO_MODE: SsoMode.PersonalDomainSsoModeSchema.optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
@@ -94,11 +91,6 @@ const EnvVarsSchema = z
       .pipe(z.array(z.string().min(1).max(255)).max(100))
       .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
-    /**
-     * Emits the SSO sign-in's WorkOS organization as the `sso_org` access-token claim. Off unless
-     * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
-     */
-    UTS_EMIT_SSO_ORG_CLAIM: z.enum(['on', 'off']).optional(),
     /**
      * RFC 9449 section 8 server nonces. `expand` (the default) issues `DPoP-Nonce` and checks a
      * proof's nonce only when it carries one; `strict` also refuses a proof without one.
@@ -187,10 +179,6 @@ export type UtsConfig = {
   jurisdiction: 'eu' | 'none';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Serves the MCP organization pending-interactions scopes; absent keeps them unserved. */
-  mcpOrgPendingInteractions?: true;
-  /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
-  mobileOrgPendingInteractions?: true;
   /** Personal-grant domain-SSO handling; absent means `observe` (log only, never refuse). */
   personalDomainSsoMode?: SsoMode.PersonalDomainSsoMode;
   /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
@@ -200,11 +188,6 @@ export type UtsConfig = {
    * credential-recovery clear) and staff-only scope mints admit; absent refuses all.
    */
   staffAccountIds?: ReadonlySet<string>;
-  /**
-   * Emits an SSO sign-in's `sso_org` claim on interactive access tokens. Absent keeps it off, so
-   * the deploy order cannot hand an older verifier a claim it refuses.
-   */
-  emitSsoOrgClaim?: true;
   /**
    * Refuses a first-party DPoP proof without a server nonce (src/oauth/dpop-nonce.ts). Absent
    * issues nonces where the key is readable and checks only the nonces proofs carry.
@@ -255,16 +238,10 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
-  UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `strict` refuses a DPoP proof without a server nonce; absent or `expand` admits it. */
   UTS_DPOP_NONCE_MODE?: string;
   /** `on` emits `cnf.jkt` + `token_type: 'DPoP'` on DPoP-minted access tokens; absent or `off` emits Bearer. */
   UTS_BIND_DPOP_ACCESS_TOKENS?: string;
-  /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
-  UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
-  /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
-  UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `observe` (default) logs personal domain-SSO mismatches only; `enforce` refuses them. */
   UTS_PERSONAL_DOMAIN_SSO_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
@@ -390,19 +367,12 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
-    ...(vars.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on'
-      ? { mcpOrgPendingInteractions: true as const }
-      : {}),
-    ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
-      ? { mobileOrgPendingInteractions: true as const }
-      : {}),
     personalDomainSsoMode: SsoMode.resolvePersonalDomainSsoMode(vars.UTS_PERSONAL_DOMAIN_SSO_MODE),
     ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
       ? { accountImportBulkReceiver: true as const }
       : {}),
 
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
-    ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
     ...(vars.UTS_BIND_DPOP_ACCESS_TOKENS === 'on' ? { bindDpopAccessTokens: true as const } : {}),
 

@@ -17,7 +17,12 @@ import {
   KEY_SET_SHARD_COUNT,
 } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
-import { SIGNER_KEYS_COPY_MS, signerKeysRead, StoredFeedKeysSchema } from '../../src/signer-keys';
+import {
+  invalidateSignerKeysAuthCaches,
+  SIGNER_KEYS_COPY_MS,
+  signerKeysRead,
+  StoredFeedKeysSchema,
+} from '../../src/signer-keys';
 import {
   feedAnswer,
   keySet,
@@ -37,11 +42,13 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  invalidateSignerKeysAuthCaches();
   await resetKeySetShards();
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
+  invalidateSignerKeysAuthCaches();
 });
 
 async function answerAt(at: number) {

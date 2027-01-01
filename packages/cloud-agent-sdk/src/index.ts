@@ -48,6 +48,9 @@ export type {
   NativePendingQuestion,
 } from './native-conversation-source';
 
+export { parseRuntimeContinuation, RUNTIME_CONTINUATION_PROMPTS } from './runtime-continuation';
+export type { RuntimeContinuation, RuntimeContinuationReason } from './runtime-continuation';
+
 export { isStreamError, isValidCloudAgentEvent } from './schemas';
 export type { CloudAgentEvent, StreamError, StreamErrorCode } from './schemas';
 
@@ -55,6 +58,12 @@ export { formatError as formatSessionError } from './session-manager';
 export { createSessionManager, RETAINED_MESSAGE_WINDOW } from './session-manager';
 export type { SnapshotHistoryFailure } from './session-manager';
 export { sessionConfigFromFetchedSession } from './session-config';
+export {
+  FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS,
+  SPAWNED_NOT_FOUND_MAX_ATTEMPTS,
+  fetchSessionWithNotFoundRetry,
+  readFetchSessionErrorCode,
+} from './session-fetch';
 export { customerBillingFailureSchema, parseCustomerBillingFailure } from './schemas';
 export type { CustomerBillingFailure } from './schemas';
 export { CLI_MODEL_ID, cliModelLabel } from './cli-model';
@@ -214,13 +223,21 @@ export type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
 export type { SessionStorage, SessionSubscriptionKey } from './storage/types';
 
 export {
+  getStepFinishRoutedModel,
+  getTaskToolSessionId,
   isSnapshotProgressPart,
   shouldEmitToolAttachment,
   stripPartContentIfFile,
-  getStepFinishRoutedModel,
 } from './part-utils';
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
+
+export { getSessionUsageSummary } from './session-usage';
+export type {
+  SessionUsageSummary,
+  SessionUsageSummaryModel,
+  SessionUsageSummaryTokens,
+} from './session-usage';
 
 export {
   selectOlderMessagesHeaderState,
@@ -328,9 +345,16 @@ export type { CloudSessionMessagesWirePage } from './schemas';
 export {
   buildStreamTicketRequestBody,
   CLOUD_AGENT_STREAM_TICKET_PATH,
+  StreamTicketFetchError,
+  StreamTicketHttpError,
   parseStreamTicketResponse,
   readStreamTicketRefusalMessage,
+  requestCloudAgentStreamTicket,
   streamTicketRequestSchema,
   StreamTicketResponseSchema,
 } from './stream-ticket';
-export type { StreamTicketParseResult } from './stream-ticket';
+export type {
+  FetchStreamTicketOptions,
+  StreamTicketParseResult,
+  StreamTicketRequestOptions,
+} from './stream-ticket';

@@ -15,7 +15,7 @@ import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { modelPickerSlot } from '@/lib/route-registry';
 import { i18n } from '@/i18n';
 
-import { ModelSelector } from './model-selector';
+import { ModelPickerOptionRow, ModelSelector } from './model-selector';
 import {
   checkAccessories,
   cliCatalogOption,
@@ -106,6 +106,14 @@ function trailingIconTypes(root: TestRenderer.ReactTestInstance): string[] {
     .findAll(node => (node.type as string) === 'Check' || (node.type as string) === 'Star')
     .map(node => node.type as string);
 }
+
+describe('ModelPickerOptionRow memoization', () => {
+  it('exports a memoized row component with a stable identity', () => {
+    expect((ModelPickerOptionRow as { $$typeof?: unknown }).$$typeof).toBe(
+      Symbol.for('react.memo')
+    );
+  });
+});
 
 describe('ModelPickerOptionRow touch target', () => {
   it('carries the 44pt target on the row pressable instead of clipped hitSlop', () => {
@@ -857,6 +865,20 @@ describe('ModelSelector chip availability disclosure', () => {
 
     expect(textStrings(renderer.root)).toContain(i18n.t('agentChat.modelSelector.unavailable'));
     expect(renderer.root.findAll(node => (node.type as string) === 'Lock')).toHaveLength(0);
+  });
+
+  it('keeps a stored effort visible while the catalog options are deferred', () => {
+    const renderer = renderSelector({
+      value: 'saved-model',
+      variant: 'high',
+      options: [],
+      optionsDeferred: true,
+    });
+
+    expect(renderer.root.findAll(node => (node.type as string) === 'Brain')).toHaveLength(1);
+    expect(String(renderer.root.findAllByType('Pressable')[0]?.props.accessibilityLabel)).toContain(
+      'high'
+    );
   });
 
   it('speaks a pinned effort of a single-variant locked model, matching the drawn badge', () => {

@@ -2,16 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { policyIndex } from '../../src/policy';
 import { bundleFolder, policyFileProblems } from '../../src/policy/schema';
 
-// The kiloclaw Worker mints scoped STS tokens over its `STS` binding for its two web-app
-// internal calls (instance-ready, scheduled-action side effects) and reads no bundle secrets.
 describe('shipped kiloclaw policy', () => {
-  it('grants exactly the two web kiloclaw scopes and no secrets in production only', () => {
+  it('grants only the signing secret and scoped web and chat calls in production', () => {
     const policy = policyIndex.get('production', 'kiloclaw');
     expect(policy).toMatchObject({
       workload: 'kiloclaw',
       environments: ['production'],
       identity: { kind: 'worker-binding' },
-      secrets: [],
+      secrets: ['NEXTAUTH_SECRET'],
       audiences: ['web', 'kilo-chat'],
       scopes: [
         'web:kiloclaw.instance-ready.write',

@@ -1,3 +1,4 @@
+// @jest-needs-db
 process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';

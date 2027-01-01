@@ -1,41 +1,19 @@
 import {
-  buildStreamTicketRequestBody,
-  CLOUD_AGENT_STREAM_TICKET_PATH,
-  parseStreamTicketResponse,
-  readStreamTicketRefusalMessage,
-  StreamTicketResponseSchema,
+  type FetchStreamTicketOptions,
+  requestCloudAgentStreamTicket,
 } from '@kilocode/cloud-agent-sdk';
 
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { CLOUD_AGENT_SESSIONS_READ_SCOPE } from '@/lib/auth/uts-config';
 import { API_BASE_URL } from '@/lib/config';
 
-export { StreamTicketResponseSchema };
+export { StreamTicketHttpError, StreamTicketResponseSchema } from '@kilocode/cloud-agent-sdk';
+export type { FetchStreamTicketOptions };
 
 /**
- * The stream-ticket route refused the request with an HTTP status.
- *
- * The status is the difference a caller that only retries cannot otherwise see:
- * a client error names a session this caller may never stream (terminal — the
- * glanceable Approve drops its ask), while 5xx and transport failures are worth
- * another attempt. A bare `Failed to get stream ticket` collapses both.
- */
-export class StreamTicketHttpError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
-    super(message);
-    this.name = 'StreamTicketHttpError';
-    this.status = status;
-  }
-}
-
-/** Per-request knobs; `signal` lets a bounded caller cancel the POST. */
-export type FetchStreamTicketOptions = { signal?: AbortSignal };
-
-/**
- * POST the cloud-agent stream ticket. The route, headers, body, and response
- * contract come from the shared SDK; mobile adds its UTS bearer header.
+ * POST the cloud-agent stream ticket. The route, headers, body, response
+ * contract, and HTTP-status error come from the shared SDK; mobile adds its
+ * UTS bearer header.
  */
 export async function fetchCloudAgentStreamTicket(
   sessionId: string,
@@ -50,28 +28,11 @@ export async function fetchCloudAgentStreamTicket(
   } catch {
     token = null;
   }
-  const response = await fetch(`${API_BASE_URL}${CLOUD_AGENT_STREAM_TICKET_PATH}`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
-    },
-    body: JSON.stringify(buildStreamTicketRequestBody(sessionId, organizationId)),
-    ...(options?.signal ? { signal: options.signal } : {}),
+  return requestCloudAgentStreamTicket(sessionId, {
+    baseUrl: API_BASE_URL,
+    organizationId,
+    token,
+    signal: options?.signal,
+    timeoutMs: options?.timeoutMs,
   });
-  if (!response.ok) {
-    throw new StreamTicketHttpError(
-      response.status,
-      (await readStreamTicketRefusalMessage(response)) ?? 'Failed to get stream ticket'
-    );
-  }
-  const parsed = parseStreamTicketResponse(await response.json());
-  if (!parsed.ok) {
-    throw new Error(
-      parsed.reason === 'ticket'
-        ? 'Missing ticket in stream-ticket response'
-        : 'Missing expiresAt in stream-ticket response'
-    );
-  }
-  return { ticket: parsed.ticket, expiresAt: parsed.expiresAt };
 }

@@ -27,7 +27,7 @@ describe('createAndNavigateAgentSession', () => {
     expect(onError).not.toHaveBeenCalled();
     expect(result).toEqual({ success: true, sessionId: SESSION_ID });
     expect(router.replace).toHaveBeenCalledTimes(1);
-    expect(router.replace).toHaveBeenCalledWith(`/(app)/agent-chat/${SESSION_ID}`);
+    expect(router.replace).toHaveBeenCalledWith(`/(app)/agent-chat/${SESSION_ID}?spawned=1`);
   });
 
   it('preserves the organizationId when replacing on success', async () => {
@@ -48,7 +48,7 @@ describe('createAndNavigateAgentSession', () => {
     expect(result).toEqual({ success: true, sessionId: SESSION_ID });
     expect(router.replace).toHaveBeenCalledTimes(1);
     expect(router.replace).toHaveBeenCalledWith(
-      `/(app)/agent-chat/${SESSION_ID}?organizationId=${ORG_ID}`
+      `/(app)/agent-chat/${SESSION_ID}?organizationId=${ORG_ID}&spawned=1`
     );
   });
 

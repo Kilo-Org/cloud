@@ -13,10 +13,16 @@ permissions:
   contents: read
   actions: read
   deployments: read
+  checks: read
 
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+  # Queue every tick instead of cancelling the pending one: a tick that waits
+  # behind a long deploy re-runs check-changes afterwards and exits as a
+  # ~15s no-op when nothing new is deployable, so ticks drain instead of
+  # being cancelled by the next cron fire.
+  queue: max
 
 env:
   VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
@@ -61,10 +67,11 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
-    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_MEDIUM_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 45
     environment: production
     permissions:
+      actions: read
       contents: read
       id-token: write
 
@@ -72,12 +79,80 @@ jobs:
       DATABASE_CA: ${{ vars.DATABASE_CA }}
 
     steps:
+      - &classify-release
+        name: Classify deploy gate mode
+        id: deploy_gate_mode
+        shell: bash
+        env:
+          CI_DEPLOY_GATE: ${{ vars.CI_DEPLOY_GATE }}
+          ADMISSION: ${{ needs.check-changes.outputs.admission }}
+        run: |
+          if [[ -n "${ADMISSION:-}" && "$CI_DEPLOY_GATE" != enforce ]]; then
+            echo '::error::A release admission is only valid in enforce mode' >&2
+            exit 1
+          fi
+          case "$CI_DEPLOY_GATE" in
+            ''|off|shadow) echo 'gate=legacy' >> "$GITHUB_OUTPUT" ;;
+            enforce|hold) echo 'gate=on' >> "$GITHUB_OUTPUT" ;;
+            *) echo '::error::Invalid CI_DEPLOY_GATE' >&2; exit 1 ;;
+          esac
+
+      - &prepare-reader
+        name: Check reader destination
+        id: reader_tools
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          path="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+          if [[ -e "$path" || -L "$path" ]]; then
+            echo '::error::Reader destination must not exist' >&2
+            exit 1
+          fi
+          echo "git=$(type -P git)" >> "$GITHUB_OUTPUT"
+          echo "node=$(type -P node)" >> "$GITHUB_OUTPUT"
+          # Keep later commands on the filtered tree: an implicit reinstall
+          # would enable workspace hooks after authorization.
+          echo 'pnpm_config_ignore_pnpmfile=true' >> "$GITHUB_ENV"
+          echo 'pnpm_config_verify_deps_before_run=false' >> "$GITHUB_ENV"
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        env: &reader-tools
+          DEPLOY_GATE_GIT: ${{ steps.reader_tools.outputs.git }}
+          DEPLOY_GATE_NODE: ${{ steps.reader_tools.outputs.node }}
+        with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ needs.check-changes.outputs.target_sha }}
+
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ needs.check-changes.outputs.target_sha }}
+          persist-credentials: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -95,7 +170,52 @@ jobs:
       # its checkout skips LFS objects. Add `lfs: true` back before a step here
       # reads a path tracked by Git LFS.
       - name: Install dependencies
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
         run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo
+
+      - name: Install dependencies without candidate hooks
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        run: pnpm install --frozen-lockfile --filter '@kilocode/db...' --filter kilocode-monorepo --ignore-scripts --ignore-pnpmfile
+
+      - &check-reader
+        name: Check reader destination
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          path="$GITHUB_WORKSPACE/.deploy-gate-trusted"
+          if [[ -e "$path" || -L "$path" ]]; then
+            echo '::error::Reader destination must not exist' >&2
+            exit 1
+          fi
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        env: *reader-tools
+        with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ needs.check-changes.outputs.target_sha }}
 
       - name: Issue DB migration lease from STS
         id: db-lease
@@ -172,6 +292,7 @@ jobs:
       id-token: write
     uses: ./.github/workflows/reconcile-env-vars.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       mode: apply
       engine_ref: ${{ needs.check-changes.outputs.target_sha }}
       manifest_path: config/env
@@ -199,10 +320,12 @@ jobs:
       needs.decide-apps.outputs.app != 'false' &&
       (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       target_environment: production
       vercel_project: app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
@@ -220,10 +343,12 @@ jobs:
       needs.decide-apps.outputs.ai_gateway != 'false' &&
       (needs.sync-vercel-env.result == 'success' || needs.sync-vercel-env.result == 'skipped')
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       target_environment: production
       vercel_project: ai-gateway
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
@@ -231,7 +356,16 @@ jobs:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   promote-app:
-    needs: [stage-app, db-gate, firewall-gate, stage-ai-gateway, promote-ai-gateway, vercel-cli]
+    needs:
+      [
+        check-changes,
+        stage-app,
+        db-gate,
+        firewall-gate,
+        stage-ai-gateway,
+        promote-ai-gateway,
+        vercel-cli,
+      ]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       ${{
@@ -248,17 +382,21 @@ jobs:
         )
       }}
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       deployment_url: ${{ needs.stage-app.outputs.deployment_url }}
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      staged_sha: ${{ needs.stage-app.outputs.source_sha }}
       axiom_annotation_dataset: kilocode-app
       vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
 
   promote-ai-gateway:
-    needs: [stage-ai-gateway, db-gate, firewall-gate, vercel-cli]
+    needs: [check-changes, stage-ai-gateway, db-gate, firewall-gate, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     # Names `!cancelled()` and every direct dependency explicitly so a skipped
     # `sync-vercel-env` or failed advisory `decide-apps` upstream of
@@ -275,11 +413,15 @@ jobs:
         needs.vercel-cli.result == 'success'
       }}
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      staged_sha: ${{ needs.stage-ai-gateway.outputs.source_sha }}
       # The gateway has no dedicated Axiom dataset. Its logs reach Axiom through
       # the Axiom Vercel integration's drain, which feeds the shared `vercel`
       # dataset, so annotate promotes there.
@@ -301,6 +443,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
@@ -319,13 +462,45 @@ jobs:
       github.ref == 'refs/heads/main' &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.check-changes.outputs.github_app_relay_changed == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     environment: production-github-app-relay
     permissions:
+      actions: read
       contents: read
       id-token: write
     steps:
+      - *classify-release
+      - *prepare-reader
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        env: *reader-tools
+        with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ needs.check-changes.outputs.target_sha }}
+
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -344,7 +519,42 @@ jobs:
           cache: 'pnpm'
 
       - name: Install relay dependencies
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'legacy' }}
         run: pnpm install --frozen-lockfile --ignore-scripts --filter 'github-app-relay...' --filter kilocode-monorepo
+
+      - name: Install relay dependencies without candidate hooks
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter 'github-app-relay...' --filter kilocode-monorepo --ignore-pnpmfile
+
+      - *check-reader
+
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        env: *reader-tools
+        with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ needs.check-changes.outputs.target_sha }}
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
@@ -370,10 +580,12 @@ jobs:
       needs.check-changes.outputs.github_egress_changed == 'true'
     # Ceiling for the reusable workflow's deploy job (AWS OIDC role assumption).
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/deploy-github-egress.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   # The Worker deploy consumes the detected matrix and the SHAs, so it opens as
@@ -400,9 +612,11 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       worker_matrix: ${{ needs.detect-workers.outputs.matrix }}
       deploy_cloud_agent_after_session_ingest: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-ingest }}
       deploy_cloud_agent_after_session_sync: ${{ needs.detect-workers.outputs.deploy-cloud-agent-after-session-sync }}
@@ -423,12 +637,14 @@ jobs:
     # exceed the caller). The release job's tag and open-pr steps mint scoped
     # Kilo Maintainer App tokens from STS, so id-token must be granted here too.
     permissions:
+      actions: read
       contents: write
       pull-requests: write
       issues: write
       id-token: write
     uses: ./.github/workflows/kilo-mcp-release.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
   record-deployment:
     needs:
@@ -469,11 +685,42 @@ jobs:
         (needs.deploy-github-egress.result == 'success' || needs.deploy-github-egress.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ (github.event_name == 'merge_group' || ((github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run') && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
     timeout-minutes: 5
     permissions:
+      contents: read
+      actions: read
       deployments: write
     steps:
+      - *classify-release
+      - name: Checkout trusted deploy gate reader
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .deploy-gate-trusted
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/require-deploy-gate/
+            /scripts/ci/deploy-candidate.mjs
+            /scripts/ci/deploy-identical-inputs.mjs
+            /scripts/ci/deploy-hold.jq
+
+      - name: Require deploy gate admission
+        if: ${{ steps.deploy_gate_mode.outputs.gate == 'on' }}
+        uses: ./.deploy-gate-trusted/.github/actions/require-deploy-gate # zizmor: ignore[self-repository]
+        with:
+          admission: ${{ needs.check-changes.outputs.admission }}
+          bound-sha: ${{ needs.check-changes.outputs.target_sha }}
+          checkout-path: .deploy-gate-trusted
+          mode: ${{ vars.CI_DEPLOY_GATE }}
+          sha: ${{ needs.check-changes.outputs.target_sha }}
+
       - name: Record fully deployed production SHA
         env:
           GH_TOKEN: ${{ github.token }}
@@ -487,6 +734,80 @@ jobs:
             -f state=success > /dev/null
           echo "Production release completed: \`$SOURCE_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
+  # Records scheduled failures per target SHA in the Actions cache so the next
+  # scheduled tick's check-deployment-changes breaker can skip a target that
+  # already failed twice unchanged. One `-1` marker allows a retry for a
+  # transient fault; the `-2` marker trips the breaker. Manual dispatches never
+  # run this job and never write markers. The workflow conclusion stays
+  # failure, so notify-production-deploy-failure.yml still alerts on-call.
+  record-failed-target:
+    needs:
+      [
+        check-changes,
+        db-gate,
+        stage-app,
+        promote-app,
+        stage-ai-gateway,
+        promote-ai-gateway,
+        deploy-workers,
+        deploy-github-app-relay,
+        kilo-mcp-release,
+        record-deployment,
+        byoc-proxy-release,
+      ]
+    if: >-
+      ${{
+        failure() &&
+        !cancelled() &&
+        github.repository == 'Kilo-Org/cloud' &&
+        github.ref == 'refs/heads/main' &&
+        github.event_name == 'schedule' &&
+        needs.check-changes.outputs.should_deploy == 'true' &&
+        needs.check-changes.outputs.target_sha != ''
+      }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Check first scheduled failure marker
+        id: first_failure
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-1
+          lookup-only: true
+
+      - name: Check second scheduled failure marker
+        id: second_failure
+        if: steps.first_failure.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-2
+          lookup-only: true
+
+      - name: Write scheduled failure marker
+        if: >-
+          steps.first_failure.outputs.cache-hit != 'true' ||
+          steps.second_failure.outputs.cache-hit != 'true'
+        env:
+          TARGET_SHA: ${{ needs.check-changes.outputs.target_sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/deploy-prod-fail-marker"
+          printf '%s\n' "$TARGET_SHA" > "$RUNNER_TEMP/deploy-prod-fail-marker/marker"
+
+      - name: Save scheduled failure marker
+        if: >-
+          steps.first_failure.outputs.cache-hit != 'true' ||
+          steps.second_failure.outputs.cache-hit != 'true'
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/deploy-prod-fail-marker
+          key: deploy-prod-fail-v1-${{ needs.check-changes.outputs.target_sha }}-${{ steps.first_failure.outputs.cache-hit == 'true' && '2' || '1' }}
+
   byoc-proxy-release:
     needs: [check-changes, record-deployment]
     if: >-
@@ -494,10 +815,12 @@ jobs:
       github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' &&
       vars.BYOC_PROXY_RELEASE_ENABLED == 'true'
     permissions:
+      actions: read
       contents: read
       id-token: write
     uses: ./.github/workflows/byoc-proxy-release.yml
     with:
+      admission: ${{ needs.check-changes.outputs.admission }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
       PROXY_TARGETS: ${{ secrets.PROXY_TARGETS }}

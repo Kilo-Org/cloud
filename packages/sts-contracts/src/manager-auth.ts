@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Es384PublicJwkSchema } from './assertion-keys';
+import { Base64Url32Schema } from './service-names';
 
 /**
  * Secrets-manager (Infisical JWT Auth) contracts shared by STS and UTS: login endpoints, production
@@ -79,8 +80,8 @@ export const MANAGER_LOGIN_JWT_LIFETIME_SECONDS = 120;
 export const ManagerPublicJwkSchema = z.object({
   kty: z.literal('EC'),
   crv: z.literal('P-256'),
-  x: z.string().min(1),
-  y: z.string().min(1),
+  x: Base64Url32Schema,
+  y: Base64Url32Schema,
 });
 export type ManagerPublicJwk = z.infer<typeof ManagerPublicJwkSchema>;
 
@@ -89,17 +90,13 @@ export const ManagerPrivateJwkSchema = ManagerPublicJwkSchema.extend({ d: z.stri
 export type ManagerPrivateJwk = z.infer<typeof ManagerPrivateJwkSchema>;
 
 const managerKeyMetadata = { kid: z.string().min(1), use: z.literal('sig') };
-const P256Coordinate = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
 /** Public JWKS readers accept P-384 ahead of rotation. Stored keys and Infisical login stay ES256. */
 export const ManagerJwkSchema = z.discriminatedUnion('alg', [
   z.strictObject({
     ...managerKeyMetadata,
-    kty: z.literal('EC'),
-    crv: z.literal('P-256'),
+    ...ManagerPublicJwkSchema.shape,
     alg: z.literal(MANAGER_LOGIN_ALGORITHM),
-    x: P256Coordinate,
-    y: P256Coordinate,
   }),
   Es384PublicJwkSchema.extend(managerKeyMetadata),
 ]);

@@ -297,9 +297,18 @@ const WARN_WITHOUT_AUDIT: Readonly<Partial<Record<GrantErrorOutcome, true>>> = {
 };
 
 /**
- * One line for a refused grant: outcomes only, never a token, a code or a subject. A first-party
- * client id is a registered public id; a third-party one is a URL a caller supplied unverified,
- * so it stays out of the line.
+ * The client fields of a refusal line: a first-party client id is a registered public id; a
+ * third-party one is a URL a caller supplied unverified, so it stays out of the line.
+ */
+function clientLogFields(client: MintClient): { clientKind: MintClient['kind']; client?: string } {
+  return {
+    clientKind: client.kind,
+    ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
+  };
+}
+
+/**
+ * One line for a refused grant: outcomes only, never a token, a code or a subject.
  */
 function logGrantRefusal(
   grantType: string,
@@ -313,8 +322,7 @@ function logGrantRefusal(
     reason: outcome,
     ...(detail !== undefined ? { detail } : {}),
     grantType,
-    clientKind: client.kind,
-    ...(client.kind === 'first_party' ? { client: client.clientId } : {}),
+    ...clientLogFields(client),
   });
   if (WARN_WITHOUT_AUDIT[outcome] === true) {
     console.warn(line);
@@ -632,11 +640,15 @@ async function prepareAccessTokenClaims(
 ): Promise<PreparedMint | Response> {
   const clientId = client.clientId;
   if (clientScopeRefusal(minted.scopes, client, deps.scopes) !== null) {
-    console.error(JSON.stringify({ event: 'uts.token.client_scope_refused', client: clientId }));
+    console.error(
+      JSON.stringify({ event: 'uts.token.client_scope_refused', ...clientLogFields(client) })
+    );
     return oauthError('invalid_scope', 400, 'a granted scope is not registered for this client');
   }
   if (orgScopeRefusal(minted.scopes, minted.orgId, minted.orgRole, deps.scopes) !== null) {
-    console.error(JSON.stringify({ event: 'uts.token.org_scope_refused', client: clientId }));
+    console.error(
+      JSON.stringify({ event: 'uts.token.org_scope_refused', ...clientLogFields(client) })
+    );
     return oauthError(
       'invalid_grant',
       400,
@@ -644,7 +656,9 @@ async function prepareAccessTokenClaims(
     );
   }
   if (accountOnlyRefusal(minted.scopes, minted.orgId, deps.scopes) !== null) {
-    console.error(JSON.stringify({ event: 'uts.token.account_scope_refused', client: clientId }));
+    console.error(
+      JSON.stringify({ event: 'uts.token.account_scope_refused', ...clientLogFields(client) })
+    );
     return oauthError(
       'invalid_grant',
       400,

@@ -7,12 +7,6 @@ jest.mock('next/headers', () => ({
 
 const mockGetServerSession = jest.fn();
 
-jest.mock('next-auth', () => ({
-  __esModule: true,
-  ...jest.requireActual('next-auth'),
-  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
-}));
-
 const mockRedirect = jest.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });
@@ -57,9 +51,9 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
-import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
 import { acceptInviteAction } from './actions';
 import AcceptInvitePage from './page';
+import { buildAcceptInviteCallbackPath, buildAcceptInviteSignInUrl } from './paths';
 
 const TOKEN = 'invite-token';
 const SIGN_IN_URL = '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Finvite-token';
@@ -179,6 +173,23 @@ function acceptInvite() {
 function utsReads() {
   return uts.calls.filter(call => call.path === READ_PATH).length;
 }
+
+describe('invitation callback path and sign-in URL helpers', () => {
+  test('encode the token into a single accept-invite path segment', () => {
+    expect(buildAcceptInviteCallbackPath('a/b?c')).toBe('/users/accept-invite/a%2Fb%3Fc');
+    expect(buildAcceptInviteSignInUrl('/users/accept-invite/a%2Fb%3Fc')).toBe(
+      '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Fa%252Fb%253Fc'
+    );
+  });
+
+  test('match the redirect URLs emitted by the page and server action', async () => {
+    expect(buildAcceptInviteCallbackPath(TOKEN)).toBe('/users/accept-invite/invite-token');
+    expect(buildAcceptInviteSignInUrl(buildAcceptInviteCallbackPath(TOKEN))).toBe(SIGN_IN_URL);
+
+    requestWith({});
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+  });
+});
 
 describe('the invitation GET page is a read-only confirmation', () => {
   test('renders the signed-in account without accepting the invitation', async () => {
@@ -376,7 +387,6 @@ describe('a successful acceptance', () => {
   });
 
   test('accepts an HTTP custom host and Origin matching the configured app URL without x-forwarded-proto', async () => {
-    const user = await insertTestUser();
     const env = process.env as Record<string, string | undefined>;
     const previousOverride = env.APP_URL_OVERRIDE;
     const previousVercel = env.VERCEL;
@@ -387,23 +397,13 @@ describe('a successful acceptance', () => {
     env.VERCEL_ENV = 'preview';
     env.VERCEL_TARGET_ENV = 'preview';
     try {
-      legacySession(user, { authProvider: 'workos' });
       requestWith({
         host: 'app.example.test:8080',
         origin: 'http://app.example.test:8080',
         'sec-fetch-site': 'same-origin',
-        cookie: 'next-auth.session-token=x',
       });
-      jest.mocked(acceptOrganizationInvite).mockResolvedValue({
-        success: true,
-        organizationId: 'org-123',
-      } as never);
-
-      await expect(acceptInvite()).rejects.toThrow('NEXT_REDIRECT:/organizations/org-123');
-      expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-        provider: 'workos',
-        ssoSourceOrganizationId: undefined,
-      });
+      await expect(acceptInvite()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+      expect(acceptOrganizationInvite).not.toHaveBeenCalled();
     } finally {
       if (previousOverride === undefined) delete env.APP_URL_OVERRIDE;
       else env.APP_URL_OVERRIDE = previousOverride;
@@ -447,23 +447,9 @@ describe.each([
     { VERCEL: '1', VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' } as const,
   ],
   ['outside a serving deployment', { VERCEL_TARGET_ENV: 'preview' } as const],
-])('the NextAuth browser session %s', (_case, env) => {
+])('signed-out browsers %s', (_case, env) => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', { ...process.env, ...env });
-  });
-
-  test('gives its provenance as before and a UTS cookie is ignored', async () => {
-    const user = await insertTestUser();
-    sameOriginRequestWith('kilo-web-session=ignored; next-auth.session-token=x');
-    legacySession(user, { authProvider: 'workos', sso: 'org-1' });
-
-    await acceptInvite();
-    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
-    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-      provider: 'workos',
-      ssoSourceOrganizationId: 'org-1',
-    });
-    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   test('no session redirects to sign-in before any acceptance', async () => {
@@ -528,31 +514,7 @@ describe('UTS browser sessions on: one browser read decides account and provenan
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('an existing scoped NextAuth session supplies the account and its own provenance', async () => {
-    const user = await insertTestUser();
-    sameOriginRequestWith(await scopedNextAuthSessionCookie(user, 'workos', 'org-1'));
-
-    await acceptInvite();
-    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
-    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
-      provider: 'workos',
-      ssoSourceOrganizationId: 'org-1',
-    });
-    expect(mockGetServerSession).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
   test.each<[string, (bearer: User, browser: User) => Promise<Record<string, string>>]>([
-    [
-      'a bearer of one account with a NextAuth SSO session of another',
-      async (bearer, browser) => {
-        return {
-          ...SAME_ORIGIN_HEADERS,
-          authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
-          cookie: await scopedNextAuthSessionCookie(browser, 'workos', 'org-of-the-cookie'),
-        };
-      },
-    ],
     [
       'a bearer of one account with a UTS SSO session of another',
       async (bearer, browser) => {

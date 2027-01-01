@@ -11,6 +11,7 @@ type EmailColumnBackfillOptions = {
   candidates: SQL | undefined;
   targetColumn: typeof kilocode_users.normalized_email | typeof kilocode_users.email_domain;
   deriveValue: (email: string) => string | null;
+  deadlineAt?: number;
 };
 
 export async function countMissingEmailColumn(candidates: SQL | undefined): Promise<number> {
@@ -22,17 +23,26 @@ export async function backfillEmailColumnBatch({
   candidates,
   targetColumn,
   deriveValue,
+  deadlineAt = Number.POSITIVE_INFINITY,
 }: EmailColumnBackfillOptions): Promise<BackfillBatchResult> {
   let totalProcessed = 0;
+  let reachedEnd = false;
 
   for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
+    if (Date.now() >= deadlineAt) break;
+
     const rows = await db
       .select({ id: kilocode_users.id, google_user_email: kilocode_users.google_user_email })
       .from(kilocode_users)
       .where(candidates)
       .limit(BACKFILL_BATCH_SIZE);
 
-    if (rows.length === 0) break;
+    if (rows.length === 0) {
+      reachedEnd = true;
+      break;
+    }
+
+    if (Date.now() >= deadlineAt) break;
 
     const updates = rows.flatMap(row => {
       const value = deriveValue(row.google_user_email);
@@ -41,7 +51,10 @@ export async function backfillEmailColumnBatch({
         : [{ id: row.id, google_user_email: row.google_user_email, value }];
     });
 
-    if (updates.length === 0) break;
+    if (updates.length === 0) {
+      reachedEnd = true;
+      break;
+    }
 
     // Matching the email that was read skips rows a soft delete anonymized after the select.
     await db.execute(sql`
@@ -58,11 +71,11 @@ export async function backfillEmailColumnBatch({
 
     totalProcessed += updates.length;
 
-    if (rows.length < BACKFILL_BATCH_SIZE) break;
+    if (rows.length < BACKFILL_BATCH_SIZE) {
+      reachedEnd = true;
+      break;
+    }
   }
 
-  return {
-    processed: totalProcessed,
-    remaining: totalProcessed === BACKFILL_BATCH_SIZE * BACKFILL_BATCHES_PER_REQUEST,
-  };
+  return { processed: totalProcessed, remaining: !reachedEnd };
 }

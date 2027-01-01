@@ -1,6 +1,6 @@
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
-import { MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
+import { egressModeSchema, MAX_GIT_BRANCH_LENGTH } from '@kilocode/session-ingest-contracts';
 import { and, eq, ne } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
@@ -66,7 +66,7 @@ const workspacePlacementSchema = z
     byoc: z.unknown().optional(),
     configuration: z.unknown().optional(),
     locator: z.unknown().optional(),
-    egressMode: z.enum(['allowlist', 'unrestricted']).optional(),
+    egressMode: egressModeSchema.optional(),
     egressAllowlist: z.array(z.string().min(1).max(512)).max(100).optional(),
     egressAudit: z.boolean().optional(),
   })
@@ -227,7 +227,7 @@ export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecor
 
 export type WorkspaceSpecState = Pick<
   WorkspaceSpecRecord,
-  'contract' | 'desiredState' | 'allocationGeneration'
+  'contract' | 'harness' | 'desiredState' | 'allocationGeneration'
 >;
 
 /**
@@ -238,6 +238,7 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
   const row = db
     .select({
       contract: workspaceSpecTable.contract,
+      harness: workspaceSpecTable.harness,
       desiredState: workspaceSpecTable.desired_state,
       allocationGeneration: workspaceSpecTable.allocation_generation,
     })
@@ -247,6 +248,7 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
   if (row === undefined) return null;
   return {
     contract: row.contract as WorkspaceContract,
+    harness: row.harness,
     desiredState: row.desiredState as WorkspaceDesiredState,
     allocationGeneration: row.allocationGeneration,
   };

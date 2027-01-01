@@ -262,6 +262,26 @@ describe('Google service-account identity', () => {
         }),
     ],
     [
+      'a symmetric member on a signing key',
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, k: 'symmetric' })) }),
+    ],
+    [
+      'a private member on a signing key',
+      (provider: TestProvider) =>
+        Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, priv: 'private' })) }),
+    ],
+    [
+      'an RSA key declaring a non-RSA algorithm',
+      (provider: TestProvider) =>
+        Response.json({
+          keys: [
+            ...provider.jwks.keys,
+            { ...provider.jwks.keys[0], kid: `${provider.issuer}-es256`, alg: 'ES256' },
+          ],
+        }),
+    ],
+    [
       'a malformed matching key',
       (provider: TestProvider) =>
         Response.json({ keys: provider.jwks.keys.map(key => ({ ...key, n: undefined })) }),

@@ -97,8 +97,6 @@ export function createWebAutoRoutingSender(
         variable: receiver,
         label: 'auto-routing sender',
         request: AUTO_ROUTING_SENDER_SCOPES[route],
-        // Unreachable: both receivers admit only STS and have no legacy arm.
-        legacyHeaders: async () => ({}),
       });
       const headers = await (signal === undefined ? minted : untilAborted(minted, signal));
       return headers.Authorization === undefined

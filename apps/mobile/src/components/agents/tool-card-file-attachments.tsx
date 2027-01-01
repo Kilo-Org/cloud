@@ -2,13 +2,13 @@ import { type ToolPart } from '@kilocode/cloud-agent-sdk';
 import { FileIcon, Share2 } from '@/components/ui/icons';
 import { Pressable, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { toast } from 'sonner-native';
 
 import { Text } from '@/components/ui/text';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn } from '@/lib/utils';
 import { getShareFailureKind, shareLocalFile } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 
 import { getToolFileAttachments } from './tool-card-attachments';
 import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
@@ -43,8 +43,8 @@ function FileChip({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const uri = useToolCardImageUri(partId, !untrusted);
-  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId);
+  const uri = useToolCardImageUri(partId, !untrusted, 'file');
+  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId, 'file');
 
   // One row body for every cache state: the filename keeps its line, and the
   // subtitle names either the mime type or why the bytes are missing.
@@ -102,28 +102,7 @@ function FileChip({
     try {
       await shareLocalFile(fileUri, { mimeType: mime });
     } catch (error: unknown) {
-      const kind = getShareFailureKind(error);
-      switch (kind) {
-        case 'sharing-unavailable': {
-          toast.error(t('agentChat.filePart.sharingUnavailable'));
-          return;
-        }
-        case 'file-unavailable': {
-          toast.error(t('common.fileUnavailable'));
-          return;
-        }
-        case 'retry': {
-          toast.error(t('agentChat.filePart.shareFailedRetry'));
-          return;
-        }
-        case 'general': {
-          toast.error(t('agentChat.filePart.shareFailed'));
-          return;
-        }
-        default: {
-          assertSurfaceFailureHandled(kind);
-        }
-      }
+      announcingToast.error(selectFilePartShareFailureMessage(getShareFailureKind(error), t));
     }
   }
 
@@ -153,9 +132,10 @@ export function ToolCardFileAttachments({ part }: Readonly<{ part: ToolPart }>) 
   }
 
   // Render only the first non-image attachment: the cache keeps the first
-  // attachment's bytes per part id (see tool-card-image-cache.ts). A second
-  // chip would share the first file's bytes under the second file's name and
-  // would duplicate the unavailable row on a cache miss.
+  // file attachment's bytes per part id, independently of any image attachment
+  // (see tool-card-image-cache.ts). A second file chip would share the first
+  // file's bytes under the second file's name and would duplicate the
+  // unavailable row on a cache miss.
   const first = attachments[0];
   if (!first) {
     return null;

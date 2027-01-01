@@ -188,6 +188,18 @@ describe('memberMatchesRepository', () => {
   });
 
   it('matches GitHub and GitLab names as stored', () => {
+    expect(
+      memberMatchesRepository(
+        {
+          ...bitbucketMember,
+          platform: 'github',
+          repoFullName: '  Acme/Widgets  ',
+          bitbucketWorkspaceUuid: null,
+          bitbucketRepositoryUuid: null,
+        },
+        { platform: 'github', fullName: 'acme/widgets' }
+      )
+    ).toBe(true);
     const githubMember = {
       platform: 'github' as const,
       repoFullName: 'acme/widgets',
@@ -212,5 +224,20 @@ describe('memberMatchesRepository', () => {
     expect(
       memberMatchesRepository(githubMember, { platform: 'gitlab', projectPath: 'acme/widgets' })
     ).toBe(false);
+  });
+
+  it('derives the GitLab member path from its clone URL for comparison', () => {
+    expect(
+      memberMatchesRepository(
+        {
+          platform: 'gitlab',
+          repoFullName: '  group/stale-name  ',
+          gitlabCloneUrl: 'https://gitlab.com/Group/Project.git',
+          bitbucketWorkspaceUuid: null,
+          bitbucketRepositoryUuid: null,
+        },
+        { platform: 'gitlab', projectPath: '  group/project  ' }
+      )
+    ).toBe(true);
   });
 });

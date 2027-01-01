@@ -11,22 +11,15 @@ type CachedToken = {
 /**
  * One mint's lifecycle. `unauthenticated` is terminal: the session cannot mint
  * a token, so retrying only hammers the endpoint until `invalidate()`.
- * `staleRefusals` counts 401s in the current failure streak.
  */
 type TokenState =
   | { kind: 'idle' }
   | ({ kind: 'cached' } & CachedToken)
-  | { kind: 'backoff'; retryAt: number; failures: number; staleRefusals: number }
+  | { kind: 'backoff'; retryAt: number; failures: number }
   | { kind: 'unauthenticated'; error: KiloChatTokenUnauthenticatedError };
 
 const RETRY_BACKOFF_MS = 5_000;
 const MAX_RETRY_BACKOFF_MS = 5 * 60 * 1000;
-/**
- * The mint answers 401 `uts_session_stale` both for a dead session and while
- * another tab's authority write is in flight, which settles within seconds.
- * Retry a 401 this many times on the normal backoff before latching.
- */
-const MAX_STALE_SESSION_RETRIES = 2;
 const EARLY_REFRESH_FRACTION = 1 / 6;
 const MAX_EARLY_REFRESH_MS = 5 * 60 * 1000;
 
@@ -74,13 +67,7 @@ async function fetchToken(path: string, requireIssuer: boolean): Promise<CachedT
 }
 
 function nextState(previous: TokenState, error: unknown): TokenState {
-  const status = error instanceof TokenFetchError ? error.status : null;
-  const staleRefusals =
-    (previous.kind === 'backoff' ? previous.staleRefusals : 0) + (status === 401 ? 1 : 0);
-  if (
-    error instanceof TokenFetchError &&
-    (status === 403 || staleRefusals > MAX_STALE_SESSION_RETRIES)
-  ) {
+  if (error instanceof TokenFetchError && (error.status === 401 || error.status === 403)) {
     return { kind: 'unauthenticated', error: new KiloChatTokenUnauthenticatedError(error.message) };
   }
   const failures = previous.kind === 'backoff' ? previous.failures + 1 : 1;
@@ -89,7 +76,7 @@ function nextState(previous: TokenState, error: unknown): TokenState {
     Date.now() + delayMs,
     error instanceof TokenFetchError ? error.retryAt : 0
   );
-  return { kind: 'backoff', retryAt, failures, staleRefusals };
+  return { kind: 'backoff', retryAt, failures };
 }
 
 function createTokenCache(path: string, requireIssuer = false) {
@@ -134,7 +121,15 @@ function createTokenCache(path: string, requireIssuer = false) {
     }
   }
 
-  return { get, invalidate };
+  // The worker can reject a cached token. A refused browser mint, however, has no
+  // credential to replace: only the viewer's session change can lift that refusal.
+  function recover(): 'retry' | 'stop' {
+    if (state.kind === 'unauthenticated') return 'stop';
+    invalidate();
+    return 'retry';
+  }
+
+  return { get, invalidate, recover };
 }
 
 const chat = createTokenCache('/api/kilo-chat/token');
@@ -144,11 +139,7 @@ export function getKiloChatToken(): Promise<string> {
   return chat.get();
 }
 
-/**
- * A refused mint is an auth failure, not an outage: surface it as
- * `WebSocketAuthError` so `EventServiceClient` runs its single bounded recovery
- * and then stops, instead of reconnecting (and re-minting) forever.
- */
+/** Surface a permanent refusal as an auth failure, not a reconnectable outage. */
 export async function getKiloChatEventServiceToken(): Promise<string> {
   try {
     return await event.get();
@@ -160,13 +151,8 @@ export async function getKiloChatEventServiceToken(): Promise<string> {
   }
 }
 
-export function invalidateKiloChatToken(): void {
-  chat.invalidate();
-}
-
-export function invalidateKiloChatEventServiceToken(): void {
-  event.invalidate();
-}
+export const recoverKiloChatToken = chat.recover;
+export const recoverKiloChatEventServiceToken = event.recover;
 
 export function clearKiloChatToken(): void {
   chat.invalidate();

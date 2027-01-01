@@ -20,6 +20,7 @@ import {
   resetRequiredSsoHints,
   resolveOrgAuthority,
 } from '../../src/sso-authority/ports';
+import { parseTraceContext, runWithTraceContext } from '../../src/trace';
 import {
   assertAuthorityFence,
   assertMembershipAuthorityFence,
@@ -1344,6 +1345,153 @@ describe('stsSignInOrgAdmission', () => {
       });
     } finally {
       fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('sts authority log trace correlation', () => {
+  const config = { environment: 'production' } as Parameters<typeof stsSsoAuthority>[1];
+  const ctx = { waitUntil: () => undefined };
+  const TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+  const TRACESTATE = 'vendor=value';
+  const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
+
+  const binding = () => ({
+    mintTokens: vi.fn(async (request: { tokens: { audience: string; scope: string }[] }) => ({
+      status: 'ok' as const,
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'sts-test-token',
+        jti: `jti-${scope}`,
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    })),
+  });
+
+  const failAuthority = async () => {
+    const sts = binding();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('synthetic network failure'));
+    try {
+      const authority = stsSsoAuthority(
+        sts as unknown as Parameters<typeof stsSsoAuthority>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      await expect(authority({ kind: 'organization', appOrganizationId: ORG })).resolves.toEqual({
+        outcome: 'retry',
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  };
+
+  const failOrgsDirectory = async () => {
+    const sts = binding();
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('synthetic network failure'));
+    try {
+      const orgs = stsOrgsDirectory(
+        sts as unknown as Parameters<typeof stsOrgsDirectory>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      await expect(orgs({ appUserId: 'user-1' })).resolves.toEqual({ outcome: 'retry' });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  };
+
+  it('adds the ambient traceId to authority failure logs without leaking raw trace headers', async () => {
+    const trace = parseTraceContext(
+      new Headers({ traceparent: TRACEPARENT, tracestate: TRACESTATE })
+    );
+    expect(trace?.traceId).toBe(TRACE_ID);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await runWithTraceContext(trace, async () => {
+        await failAuthority();
+        await failOrgsDirectory();
+      });
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+      const entries = errorSpy.mock.calls.map(call => JSON.parse(String(call[0])));
+      expect(entries).toEqual([
+        expect.objectContaining({ event: 'uts.sso_authority.failed', traceId: TRACE_ID }),
+        expect.objectContaining({ event: 'uts.orgs_directory.failed', traceId: TRACE_ID }),
+      ]);
+      for (const call of errorSpy.mock.calls) {
+        const raw = String(call[0]);
+        expect(raw).not.toContain(TRACEPARENT);
+        expect(raw).not.toContain(TRACESTATE);
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('adds traceId to misconfigured warnings when traced and omits it when untraced', async () => {
+    const trace = parseTraceContext(new Headers({ traceparent: TRACEPARENT }));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const sts = binding();
+      const authority = stsSsoAuthority(
+        sts as unknown as Parameters<typeof stsSsoAuthority>[0],
+        config,
+        ctx,
+        BROKER_PROOF
+      );
+      const ask = () => authority({ kind: 'organization', appOrganizationId: ORG });
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'misconfigured', reason: 'ambiguous_domain' })
+      );
+      await runWithTraceContext(trace, ask);
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'misconfigured', reason: 'ambiguous_domain' })
+      );
+      await ask();
+
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      const traced = JSON.parse(String(warnSpy.mock.calls[0]?.[0]));
+      expect(traced).toMatchObject({
+        event: 'uts.sso_authority.misconfigured',
+        reason: 'ambiguous_domain',
+        traceId: TRACE_ID,
+      });
+      const untraced = JSON.parse(String(warnSpy.mock.calls[1]?.[0]));
+      expect(untraced).toMatchObject({
+        event: 'uts.sso_authority.misconfigured',
+        reason: 'ambiguous_domain',
+      });
+      expect(Object.prototype.hasOwnProperty.call(untraced, 'traceId')).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('omits traceId from authority failure logs when untraced or malformed', async () => {
+    const malformed = parseTraceContext(new Headers({ traceparent: 'malformed' }));
+    expect(malformed).toBeUndefined();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await failAuthority();
+      await runWithTraceContext(malformed, failAuthority);
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+      for (const call of errorSpy.mock.calls) {
+        const entry = JSON.parse(String(call[0]));
+        expect(entry.event).toBe('uts.sso_authority.failed');
+        expect(Object.prototype.hasOwnProperty.call(entry, 'traceId')).toBe(false);
+      }
+    } finally {
+      errorSpy.mockRestore();
     }
   });
 });

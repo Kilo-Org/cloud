@@ -8,6 +8,7 @@ import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spe
 import type { Env } from '../types.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
+import { logger } from '../logger.js';
 import {
   admitWorkspaceCompute,
   assertWorkspaceEntitled,
@@ -470,6 +471,113 @@ describe('the default provider of a new create', () => {
       code: 'unsupported_size',
     });
   });
+
+  function meterEnv(getBillingPolicy: ReturnType<typeof vi.fn>, managedIds = ''): Env {
+    return {
+      ...env,
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: managedIds,
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    } as unknown as Env;
+  }
+
+  it.each([
+    {
+      label: 'default',
+      requested: {},
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'small',
+      requested: { size: 'small' as const },
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'large',
+      requested: { size: 'large' as const },
+      allocation: 'cloudflare-containers-standard-4',
+      service: 'cloud-agent-next-sandbox-containers-standard4',
+    },
+  ])(
+    'evaluates managed entitlement once for the selected $label allocation',
+    async ({ label, requested, allocation, service }) => {
+      const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+      const owner = { userId: `user-default-meter-${label}`, orgId: null };
+      vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+        new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+      );
+
+      await expect(
+        resolvePlacement(meterEnv(getBillingPolicy), owner, requested)
+      ).resolves.toMatchObject({ provider: 'kilo-managed', allocation });
+      expect(getBillingPolicy).toHaveBeenCalledOnce();
+      expect(getBillingPolicy).toHaveBeenCalledWith({
+        service,
+        subject: { type: 'user', id: owner.userId },
+      });
+    }
+  );
+
+  it('bypasses the meter for an allowlisted default managed placement', async () => {
+    const getBillingPolicy = vi.fn();
+    const owner = { userId: 'user-default-allowlisted', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy, '*'), owner, { size: 'large' })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a denied default managed policy', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const owner = { userId: 'user-default-denied', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, { size: 'large' })
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+  });
+
+  it('answers a retryable meter failure for a default managed placement', async () => {
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('meter unavailable'));
+    const owner = { userId: 'user-default-meter-down', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(resolvePlacement(meterEnv(getBillingPolicy), owner, {})).rejects.toMatchObject({
+      status: 503,
+      code: 'billing_policy_unavailable',
+      options: { retryable: true },
+    });
+  });
+
+  it('keeps a single fresh meter check for an explicit managed provider', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const owner = { userId: 'user-explicit-managed', orgId: null };
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, {
+        provider: 'kilo-managed',
+        size: 'large',
+      })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
 });
 
 describe('entitled providers for the options catalog', () => {
@@ -588,5 +696,118 @@ describe('entitled providers for the options catalog', () => {
     await expect(entitledProviders(withBilling('shadow', false), principal)).resolves.toEqual([
       { provider: 'aws-ec2', persistence: 'durable' },
     ]);
+  });
+});
+
+describe('BYOC entitlement lookup diagnostics', () => {
+  const diagnosticFields = [
+    'diagnosticEvent',
+    'errorName',
+    'logTag',
+    'provider',
+    'reason',
+    'retryable',
+  ];
+  const optionsEnv = {
+    ...env,
+    BYOC_AWS_IDS: '*',
+    CONTAINER_USAGE_METER: {
+      getBillingPolicy: vi.fn(async () => ({ policy: 'charged', admitted: true })),
+    },
+  } as unknown as Env;
+
+  function captureDiagnostics() {
+    const warn = vi.fn();
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ warn } as never);
+    return { warn, withFields };
+  }
+
+  function lookupDiagnostics(withFields: ReturnType<typeof captureDiagnostics>['withFields']) {
+    return withFields.mock.calls
+      .map(([fields]) => fields as Record<string, unknown>)
+      .filter(fields => fields.diagnosticEvent === 'cloud_agent_byoc_entitlement_lookup_failed');
+  }
+
+  it.each([true, false])(
+    'emits one bounded diagnostic for a retryable=%s options-catalog lookup failure',
+    async retryable => {
+      const principal = { userId: `user-byoc-diag-options-${retryable}`, orgId: null };
+      vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+        new ByocAwsProviderError('byoc_aws_not_ready', { retryable })
+      );
+      const { warn, withFields } = captureDiagnostics();
+      try {
+        await expect(entitledProviders(optionsEnv, principal)).resolves.toEqual([
+          { provider: 'kilo-managed', persistence: 'durable' },
+        ]);
+        const diagnostics = lookupDiagnostics(withFields);
+        expect(diagnostics).toHaveLength(1);
+        expect(diagnostics[0]).toEqual({
+          diagnosticEvent: 'cloud_agent_byoc_entitlement_lookup_failed',
+          errorName: 'ByocAwsProviderError',
+          logTag: 'sandbox_control',
+          provider: 'aws-ec2',
+          reason: 'byoc_aws_not_ready',
+          retryable,
+        });
+        expect(Object.keys(diagnostics[0] ?? {}).every(key => diagnosticFields.includes(key))).toBe(
+          true
+        );
+        for (const value of Object.values(diagnostics[0] ?? {})) {
+          if (typeof value === 'string') expect(value.length).toBeLessThanOrEqual(128);
+        }
+        expect(warn).toHaveBeenCalledTimes(1);
+      } finally {
+        withFields.mockRestore();
+      }
+    }
+  );
+
+  it('emits one bounded diagnostic for a non-retryable explicit placement lookup failure', async () => {
+    const principal = { userId: 'user-byoc-diag-placement', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+    const { withFields } = captureDiagnostics();
+    try {
+      await expect(
+        resolvePlacement(optionsEnv, principal, { provider: 'aws-ec2' })
+      ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+      const diagnostics = lookupDiagnostics(withFields);
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0]).toEqual({
+        diagnosticEvent: 'cloud_agent_byoc_entitlement_lookup_failed',
+        errorName: 'ByocAwsProviderError',
+        logTag: 'sandbox_control',
+        provider: 'aws-ec2',
+        reason: 'byoc_aws_not_ready',
+        retryable: false,
+      });
+      expect(Object.keys(diagnostics[0] ?? {}).every(key => diagnosticFields.includes(key))).toBe(
+        true
+      );
+      for (const value of Object.values(diagnostics[0] ?? {})) {
+        if (typeof value === 'string') expect(value.length).toBeLessThanOrEqual(128);
+      }
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('does not log an absent BYOC connection as a lookup failure', async () => {
+    const principal = { userId: 'user-byoc-diag-missing', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_credential_missing')
+    );
+    const { warn, withFields } = captureDiagnostics();
+    try {
+      await expect(entitledProviders(optionsEnv, principal)).resolves.toEqual([
+        { provider: 'kilo-managed', persistence: 'durable' },
+      ]);
+      expect(lookupDiagnostics(withFields)).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      withFields.mockRestore();
+    }
   });
 });

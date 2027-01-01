@@ -4,6 +4,7 @@ import type { GitTokenReadService } from '@kilocode/worker-utils/github-authoriz
 import type {} from '../worker-configuration.d.ts';
 import type { SecurityAnalysisCallbackMessage } from './callbacks';
 import type { ManualAnalysisStartCommand } from './manual-analysis';
+import type { QueueTraceCarrier } from './trace';
 import type {
   ApplyAutoRemediationCommand,
   RemediationAttemptQueueMessage,
@@ -22,7 +23,7 @@ declare global {
   interface CloudflareEnv {
     OWNER_QUEUE: Queue<AutoAnalysisOwnerMessage>;
     CALLBACK_QUEUE: Queue<SecurityAnalysisCallbackMessage>;
-    MANUAL_ANALYSIS_QUEUE: Queue<ManualAnalysisStartCommand>;
+    MANUAL_ANALYSIS_QUEUE: Queue<ManualAnalysisStartCommand & QueueTraceCarrier>;
     REMEDIATION_ATTEMPT_QUEUE: Queue<RemediationAttemptQueueMessage>;
     REMEDIATION_COMMAND_QUEUE: Queue<ApplyAutoRemediationCommand>;
     REMEDIATION_CALLBACK_QUEUE: Queue<SecurityRemediationCallbackMessage>;

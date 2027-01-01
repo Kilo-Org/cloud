@@ -795,4 +795,147 @@ describe('GET /api/integrations/google/callback', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  test('does not copy frame-like lines embedded in a multiline error message into the sanitized stack', async () => {
+    const MESSAGE_CANARY = 'CANARY_SECRET_EMBEDDED_FRAME';
+    const FRAME_CANARY = 'at loadConnection (/workspace/src/db.ts:12:3)';
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const originalError = new Error(`raw failure\n    at ${MESSAGE_CANARY}`);
+      originalError.name = 'DatabaseConnectionError';
+      originalError.stack = [
+        `DatabaseConnectionError: raw failure\n    at ${MESSAGE_CANARY}`,
+        `    ${FRAME_CANARY}`,
+        '    at GET (/workspace/src/app/api/integrations/google/callback/route.ts:42:5)',
+      ].join('\n');
+      mockedGetInstanceById.mockRejectedValue(originalError);
+
+      const { GET } = await import('./route');
+      const response = await GET(
+        makeRequest('/api/integrations/google/callback?code=abc&state=state') as never
+      );
+
+      expect(response.status).toBe(307);
+      expectRedirectLocation(response, '/claw/settings?error=connection_failed');
+
+      const sentryOutput = serializeTelemetry(mockedCaptureException.mock.calls);
+      expect(sentryOutput).not.toContain(MESSAGE_CANARY);
+      expect(sentryOutput).not.toContain('raw failure');
+
+      const capturedError = mockedCaptureException.mock.calls[0]?.[0] as Error;
+      expect(capturedError.stack).toBe(
+        [
+          'DatabaseConnectionError: Google OAuth callback failed',
+          `    ${FRAME_CANARY}`,
+          '    at GET (/workspace/src/app/api/integrations/google/callback/route.ts:42:5)',
+        ].join('\n')
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test('logs structured bounded attribution and preserves original error name and stack frames', async () => {
+    const RAW_MESSAGE_CANARY = 'raw failure canary CANARY_RAW_MESSAGE';
+    const FRAME_CANARY = 'at loadConnection (/workspace/src/db.ts:12:3)';
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const originalError = new Error(RAW_MESSAGE_CANARY);
+      originalError.name = 'DatabaseConnectionError';
+      originalError.stack = [
+        `DatabaseConnectionError: ${RAW_MESSAGE_CANARY}`,
+        `    ${FRAME_CANARY}`,
+        '    at GET (/workspace/src/app/api/integrations/google/callback/route.ts:42:5)',
+      ].join('\n');
+      mockedGetInstanceById.mockRejectedValue(originalError);
+
+      const { GET } = await import('./route');
+      const response = await GET(
+        makeRequest('/api/integrations/google/callback?code=abc&state=state') as never
+      );
+
+      expect(response.status).toBe(307);
+      expectRedirectLocation(response, '/claw/settings?error=connection_failed');
+
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      const consoleOutput = serializeTelemetry(consoleErrorSpy.mock.calls);
+      expect(consoleOutput).not.toContain(RAW_MESSAGE_CANARY);
+      expect(consoleOutput).not.toContain('email=');
+      const logEntry = JSON.parse(String(consoleErrorSpy.mock.calls[0]?.[0])) as Record<
+        string,
+        unknown
+      >;
+      expect(logEntry).toEqual({
+        event: 'google_oauth_callback_failed',
+        errorName: 'DatabaseConnectionError',
+      });
+
+      const capturedError = mockedCaptureException.mock.calls[0]?.[0] as Error;
+      expect(capturedError).toBeInstanceOf(Error);
+      expect(capturedError).not.toBe(originalError);
+      expect(capturedError.name).toBe('DatabaseConnectionError');
+      expect(capturedError.message).toBe('Google OAuth callback failed');
+      expect(capturedError.stack).toBe(
+        [
+          'DatabaseConnectionError: Google OAuth callback failed',
+          `    ${FRAME_CANARY}`,
+          '    at GET (/workspace/src/app/api/integrations/google/callback/route.ts:42:5)',
+        ].join('\n')
+      );
+      expect(serializeTelemetry(mockedCaptureException.mock.calls)).not.toContain(
+        RAW_MESSAGE_CANARY
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  test.each([
+    {
+      label: 'malformed error name',
+      thrown: Object.assign(new Error('raw canary'), {
+        name: 'Bad Name: CANARY_EMAIL@example.com',
+      }),
+      expectedErrorName: 'Error',
+    },
+    {
+      label: 'non-Error throw',
+      thrown: 'raw non-error canary CANARY_STATE',
+      expectedErrorName: 'NonError',
+    },
+  ])('uses bounded error name for $label', async ({ thrown, expectedErrorName }) => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      mockedGetInstanceById.mockRejectedValue(thrown);
+
+      const { GET } = await import('./route');
+      const response = await GET(
+        makeRequest('/api/integrations/google/callback?code=abc&state=CANARY_STATE') as never
+      );
+
+      expect(response.status).toBe(307);
+      expectRedirectLocation(response, '/claw/settings?error=connection_failed');
+
+      expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+      const logEntry = JSON.parse(String(consoleErrorSpy.mock.calls[0]?.[0])) as Record<
+        string,
+        unknown
+      >;
+      expect(logEntry).toEqual({
+        event: 'google_oauth_callback_failed',
+        errorName: expectedErrorName,
+      });
+
+      const capturedError = mockedCaptureException.mock.calls[0]?.[0] as Error;
+      expect(capturedError.name).toBe(expectedErrorName);
+      expect(capturedError.message).toBe('Google OAuth callback failed');
+      expect(serializeTelemetry(consoleErrorSpy.mock.calls)).not.toContain('CANARY');
+      expect(serializeTelemetry(mockedCaptureException.mock.calls)).not.toContain('CANARY');
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

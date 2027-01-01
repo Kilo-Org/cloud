@@ -1,4 +1,5 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { makeOkBundle } from '@kilocode/secrets-client/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const invocation = vi.hoisted(() => ({ waitUntil: vi.fn() }));
@@ -30,20 +31,8 @@ const UNSUPPORTED_ENVIRONMENTS = ['staging', 'Production', '', undefined];
 
 type BundleResult = Awaited<ReturnType<BundleBinding['getBundle']>>;
 
-function okBundle(secrets: Record<string, string>, missing: string[] = []): BundleResult {
-  return {
-    status: 'ok',
-    workload: 'cloudflare-webhook-agent-ingest',
-    environment: 'production',
-    etag: '"0123456789abcdef"',
-    stale: false,
-    fetchedAt: '2026-11-27T00:00:00.000Z',
-    secrets: Object.fromEntries(
-      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
-    ),
-    missing,
-  };
-}
+const okBundle = (secrets: Record<string, string>, missing: string[] = []) =>
+  makeOkBundle('cloudflare-webhook-agent-ingest', secrets, missing);
 
 /** A fresh STS binding per call: the reader keeps one bundle per binding for the isolate. */
 function sourceEnv(

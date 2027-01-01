@@ -10,10 +10,11 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  activateClaudeBillingGrant,
   type ClaudeBillingShareError,
   claudeBillingEffectiveConnection,
   describeClaudeBillingSharing,
@@ -956,6 +957,177 @@ describe('Claude billing grants', () => {
     } finally {
       execute.mockRestore();
     }
+  });
+
+  it('activates grants with a single upsert and reactivates removed rows in place', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const organization = await createTestOrganization('Claude grant upsert', user.id, 0);
+    const payer = await connectedPayer(user.id);
+    const replacementPayer = await connectedPayer(otherUser.id);
+    const organizationPayer = await connectedPayer(null, organization.id);
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: user.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id,
+    };
+    const removedAt = new Date().toISOString();
+    const [personalGrant] = await db
+      .insert(claude_billing_connection_grants)
+      .values({
+        payer_connection_id: payer.id,
+        kilo_user_id: user.id,
+        organization_id: null,
+        created_by: otherUser.id,
+        removed_at: removedAt,
+      })
+      .returning();
+    const [organizationGrant] = await db
+      .insert(claude_billing_connection_grants)
+      .values({
+        payer_connection_id: organizationPayer.id,
+        kilo_user_id: null,
+        organization_id: organization.id,
+        created_by: otherUser.id,
+        removed_at: removedAt,
+      })
+      .returning();
+    if (!personalGrant || !organizationGrant) throw new Error('Missing grant fixtures');
+
+    const insert = jest.spyOn(db, 'insert');
+    const update = jest.spyOn(db, 'update');
+    try {
+      await activateClaudeBillingGrant(personal, replacementPayer.id, user.id);
+      await activateClaudeBillingGrant(organizationOwner, organizationPayer.id, user.id);
+      expect(insert).toHaveBeenCalledTimes(2);
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      insert.mockRestore();
+      update.mockRestore();
+    }
+
+    const [reactivatedPersonal] = await db
+      .select()
+      .from(claude_billing_connection_grants)
+      .where(eq(claude_billing_connection_grants.id, personalGrant.id));
+    expect(reactivatedPersonal).toMatchObject({
+      id: personalGrant.id,
+      created_at: personalGrant.created_at,
+      payer_connection_id: replacementPayer.id,
+      kilo_user_id: user.id,
+      organization_id: null,
+      created_by: user.id,
+      removed_at: null,
+    });
+    const [reactivatedOrganization] = await db
+      .select()
+      .from(claude_billing_connection_grants)
+      .where(eq(claude_billing_connection_grants.id, organizationGrant.id));
+    expect(reactivatedOrganization).toMatchObject({
+      id: organizationGrant.id,
+      created_at: organizationGrant.created_at,
+      payer_connection_id: organizationPayer.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: user.id,
+      removed_at: null,
+    });
+  });
+
+  it('leaves a legacy organization member grant untouched when activating owner grants', async () => {
+    const user = await insertTestUser();
+    const otherUser = await insertTestUser();
+    const organization = await createTestOrganization('Claude legacy grant upsert', user.id, 0);
+    const payer = await connectedPayer(user.id);
+    const [legacyGrant] = await db
+      .insert(claude_billing_connection_grants)
+      .values({
+        payer_connection_id: payer.id,
+        kilo_user_id: user.id,
+        organization_id: organization.id,
+        created_by: otherUser.id,
+      })
+      .returning();
+    if (!legacyGrant) throw new Error('Missing legacy grant fixture');
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: user.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id,
+    };
+
+    await activateClaudeBillingGrant(personal, payer.id, user.id);
+    await activateClaudeBillingGrant(organizationOwner, payer.id, user.id);
+
+    const [storedLegacy] = await db
+      .select()
+      .from(claude_billing_connection_grants)
+      .where(eq(claude_billing_connection_grants.id, legacyGrant.id));
+    expect(storedLegacy).toEqual(legacyGrant);
+    await expect(activeGrants(payer.id)).resolves.toHaveLength(3);
+  });
+
+  it('returns the shared connection without rereading the target grant', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization('Claude share no reread', user.id, 0);
+    const payer = await connectedPayer(user.id);
+    const personal: ClaudeBillingOwner = { kind: 'personal', kiloUserId: user.id };
+    const organizationOwner: ClaudeBillingOwner = {
+      kind: 'organization',
+      organizationId: organization.id.toUpperCase(),
+    };
+    const executeStatements: SQL[] = [];
+    const trackedDb = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === 'transaction') {
+          return (work: (tx: DrizzleTransaction) => Promise<unknown>) =>
+            target.transaction(async tx => {
+              const trackedTx = new Proxy(tx, {
+                get(txTarget, txProperty) {
+                  if (txProperty === 'execute') {
+                    return (query: SQL) => {
+                      executeStatements.push(query);
+                      return txTarget.execute(query);
+                    };
+                  }
+                  const value = Reflect.get(txTarget, txProperty, txTarget);
+                  return typeof value === 'function' ? value.bind(txTarget) : value;
+                },
+              });
+              return await work(trackedTx);
+            });
+        }
+        const value = Reflect.get(target, property, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const shared = await shareClaudeBillingConnection(
+      personal,
+      organizationOwner,
+      user.id,
+      trackedDb
+    );
+
+    const dialect = new PgDialect();
+    const statements = executeStatements.map(query => dialect.sqlToQuery(query).sql);
+    expect(statements.filter(query => query.includes('active_grant AS MATERIALIZED'))).toHaveLength(
+      3
+    );
+    expect(statements.filter(query => query.includes('pg_advisory_xact_lock'))).toHaveLength(1);
+    expect(statements).toHaveLength(4);
+    expect(shared).toMatchObject({
+      id: payer.id,
+      kilo_user_id: null,
+      organization_id: organization.id,
+      created_by: user.id,
+    });
+    await expect(activeGrants(payer.id)).resolves.toContainEqual(
+      expect.objectContaining({
+        payer_connection_id: payer.id,
+        kilo_user_id: null,
+        organization_id: organization.id,
+        created_by: user.id,
+      })
+    );
   });
 
   it('projects the legacy organization payer connector from the payer row creator', async () => {

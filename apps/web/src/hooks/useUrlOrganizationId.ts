@@ -1,8 +1,6 @@
 import { usePathname } from 'next/navigation';
 import { useMemo } from 'react';
-
-const ORG_PATH_REGEX =
-  /^\/organizations\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
+import { extractOrganizationIdFromPathname } from '@/lib/organizations/organization-pathname';
 
 /**
  * Hook to extract organization ID from the current URL pathname.
@@ -13,9 +11,5 @@ const ORG_PATH_REGEX =
  */
 export function useUrlOrganizationId(): string | null {
   const pathname = usePathname();
-  return useMemo(() => {
-    if (!pathname) return null;
-    const orgMatch = pathname.match(ORG_PATH_REGEX);
-    return orgMatch ? orgMatch[1] : null;
-  }, [pathname]);
+  return useMemo(() => extractOrganizationIdFromPathname(pathname), [pathname]);
 }

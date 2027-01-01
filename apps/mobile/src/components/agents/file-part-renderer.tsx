@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toast } from 'sonner-native';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { CenteredState } from '@/components/centered-state';
 import { SheetHeader } from '@/components/sheet-header';
@@ -32,7 +32,7 @@ import {
   getShareFailureKind,
   shareLocalFile,
 } from '@/lib/share-remote-file';
-import { assertSurfaceFailureHandled } from '@/lib/surface-feedback';
+import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 import { registerTempFile } from '@/lib/temp-file-registry';
 import { isAllowedArtifactUrl } from '@/lib/url-authority';
 
@@ -317,6 +317,27 @@ async function shareFilePart(url: string, part: FilePart, untrusted = false): Pr
   const fence = captureFilePartCacheFence(epoch);
   const attempt = nextShareTransferToken();
   const shared = await runFencedFilePartCacheShare({ fence }, async () => {
+    const cached = isAllowedArtifactUrl(url)
+      ? findPreviewCopy({ partId: part.id, url, epoch, untrusted })
+      : undefined;
+    if (cached !== undefined) {
+      try {
+        const outcome = await shareLocalFile(cached.file.uri, { mimeType: part.mime });
+        if (outcome === 'cancelled') {
+          return 'stale' as const;
+        }
+        registerTempFile(cached.file.uri);
+        if (!isFilePartCacheFenceCurrent(fence)) {
+          return 'stale' as const;
+        }
+        return 'shared' as const;
+      } catch (error) {
+        if (!isFilePartCacheFenceCurrent(fence)) {
+          return 'stale' as const;
+        }
+        throw error;
+      }
+    }
     const downloaded = await downloadFilePartCacheFile({
       fence,
       cacheFilename: generation =>
@@ -426,33 +447,11 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       if (!isCurrentAuthFence(epoch) || error instanceof AuthEpochChangedError) {
         return;
       }
-      const failureKind = getShareFailureKind(error);
-      let message = t('agentChat.filePart.shareFailed');
-      switch (failureKind) {
-        case 'sharing-unavailable': {
-          message = t('agentChat.filePart.sharingUnavailable');
-          break;
-        }
-        case 'file-unavailable': {
-          message = t('common.fileUnavailable');
-          break;
-        }
-        case 'retry': {
-          message = t('agentChat.filePart.shareFailedRetry');
-          break;
-        }
-        case 'general': {
-          // The generic copy is already set: this failure judged nothing else.
-          break;
-        }
-        default: {
-          assertSurfaceFailureHandled(failureKind);
-        }
-      }
+      const message = selectFilePartShareFailureMessage(getShareFailureKind(error), t);
       if (viewerVisibleRef.current || previewRef.current) {
         setShareError(message);
       } else {
-        toast.error(message);
+        announcingToast.error(message);
       }
     } finally {
       if (isCurrentAuthEpoch(epoch)) {
@@ -500,11 +499,11 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
       }
       if (outcome === 'unavailable') {
         setPreviewUnavailable(true);
-        toast.error(t('agentChat.filePart.previewUnavailable'));
+        announcingToast.error(t('agentChat.filePart.previewUnavailable'));
       } else if (outcome === 'file-unavailable') {
-        toast.error(t('common.fileUnavailable'));
+        announcingToast.error(t('common.fileUnavailable'));
       } else if (outcome === 'failed') {
-        toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+        announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       }
     } catch (error) {
       if (!isCurrentAuthFence(epoch)) {
@@ -578,17 +577,17 @@ export function FilePartRenderer({ part, onLongPress }: Readonly<FilePartRendere
     }
     if (resolved.status === 'error') {
       resolved.retry?.();
-      toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+      announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       return;
     }
-    toast.error(t('agentChat.filePart.previewUnavailable'));
+    announcingToast.error(t('agentChat.filePart.previewUnavailable'));
   }
 
   // A markdown tap during the presign sets `preview` before the URL lands.
   // If the presign then fails, surface the failure instead of a silent no-op.
   useEffect(() => {
     if (preview !== null && resolved.status === 'error') {
-      toast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
+      announcingToast.error(t('agentChat.filePart.couldNotLoadFileRetry'));
       closePreview();
     }
   }, [preview, resolved.status, t]);

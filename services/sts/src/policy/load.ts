@@ -18,7 +18,12 @@ import {
 } from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import { deployGrantSnapshotKey } from '../deploy-tokens/grant-coverage';
-import { resolveCloudflareCatalogReferences } from './resolve-cloudflare-catalog.mjs';
+import grantPresets from './grant-presets.json';
+import {
+  resolveCloudflareCatalogReferences,
+  resolveCloudflareDerivedScriptTags,
+  resolveGrantPresets,
+} from './resolve-cloudflare-catalog.mjs';
 import {
   BOUNCER_PLAN_WORKLOAD,
   CLOUDFLARE_DEPLOY_GRANT,
@@ -34,42 +39,27 @@ import {
   reservedScriptTagIndex,
   type DynamicGrant,
   type Policy,
+  type PolicySnapshotEntry,
 } from './schema';
 
 /**
- * One policy as `RefresherDO` stores it to diff the next policy change against, as STS applies it
- * in the refresher's environment: an environment's own grants appear merged into the lists, never
- * as a field, so a rollback's strict parser reads the entry. A policy without token grants leaves
- * out `audiences` and `scopes`, so its entry keeps the format of the version before token grants.
+ * One key per dynamic grant:
+ * - `db-migration-lease:<target>:<ttlSeconds>:run<maxPerRun>:hour<maxPerHour>`, followed by
+ *   `:defaultTimeout<ms>` and `:maxTimeout<ms>` when the grant sets them;
+ * - `github-app-token:<installation>:<maxPerHour>:<repositories>:<permissions>`, with
+ *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
+ *   followed by `:run<maxPerRun>` when the grant sets it;
+ * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
+ *   with `<groups>` as a JSON array of sorted `[id, scope, name]` tuples (sorted by id), then the
+ *   sorted zone ids, then the sorted
+ *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
+ *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
+ *   `scriptTags`, `:allScripts` when it allows all scripts, then
+ *   `:routesByScript:<json>` and `:groupsByScript:<json>` when those narrow routes or groups per
+ *   script. Every field that changes what the policy grants or reviews moves the hash.
+ * Absent when the policy has none, so the snapshot and its hash stay what a reader without
+ * dynamic grants expects (a rollback to it then parses the stored snapshot).
  */
-export type PolicySnapshotEntry = {
-  workload: string;
-  environments: string[];
-  identity: string;
-  secrets: string[];
-  audiences?: string[];
-  scopes?: string[];
-  /**
-   * One key per dynamic grant:
-   * - `db-migration-lease:<target>:<ttlSeconds>:run<maxPerRun>:hour<maxPerHour>`, followed by
-   *   `:defaultTimeout<ms>` and `:maxTimeout<ms>` when the grant sets them;
-   * - `github-app-token:<installation>:<maxPerHour>:<repositories>:<permissions>`, with
-   *   `+`-joined, sorted repository names and `+`-joined, sorted `name:level` permission pairs,
-   *   followed by `:run<maxPerRun>` when the grant sets it;
-   * - `cloudflare-deploy:<permissionSet>:<ttlSeconds>:<maxActive>:<maxPerHour>:<groups>:<zones>:<scripts>:<routes>`
-   *   with `<groups>` as a JSON array of sorted `[id, scope, name]` tuples (sorted by id), then the
-   *   sorted zone ids, then the sorted
-   *   `intendedScripts` and `intendedRoutes` as JSON arrays, followed by `:run<maxPerRun>` when the
-   *   grant sets it, `:tags:<json>` (`[worker, tag]` pairs sorted by worker) when it maps
-   *   `scriptTags`, `:allScripts` when it allows all scripts, then
-   *   `:routesByScript:<json>` and `:groupsByScript:<json>` when those narrow routes or groups per
-   *   script. Every field that changes what the policy grants or reviews moves the hash.
-   * Absent when the policy has none, so the snapshot and its hash stay what a reader without
-   * dynamic grants expects (a rollback to it then parses the stored snapshot).
-   */
-  dynamic?: string[];
-};
-
 function dynamicKey(entry: DynamicGrant): string {
   if (entry.grant === DB_MIGRATION_LEASE_GRANT) {
     const defaultTimeout =
@@ -228,7 +218,7 @@ export async function policyIdentityDigest(policy: Policy): Promise<string> {
 }
 
 /**
- * Service-token mint-fence digest: includes `requireRefProtected` so tightening protected-ref
+ * Service-token mint-fence digest: includes runner and protected-ref pins so tightening
  * enforcement immediately fences draining HTTP isolates on `TokenSignerDO.mint`, while leaving
  * `policyIdentityDigest` stable for live deploy-token / GitHub-app sweeps.
  */
@@ -240,7 +230,7 @@ export async function mintPolicyIdentityDigest(policy: Policy): Promise<string> 
   return digest;
 }
 
-function canonicalIdentity(policy: Policy, includeRequireRefProtected = false): string {
+function canonicalIdentity(policy: Policy, includeAttestationPins = false): string {
   const identity = policy.identity;
   switch (identity.kind) {
     case 'worker-binding':
@@ -269,8 +259,12 @@ function canonicalIdentity(policy: Policy, includeRequireRefProtected = false): 
       // revoke live deploy tokens on DeployTokenDO's sweep, but included in `mintPolicyIdentityDigest`
       // so TokenSignerDO fences draining isolates against a protected-ref tightening.
       const refProtected =
-        includeRequireRefProtected && identity.requireRefProtected === true ? '|ref-protected' : '';
-      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${refProtected}${repoContextRef}${callerWorkflowRefs}${overrides}`;
+        includeAttestationPins && identity.requireRefProtected === true ? '|ref-protected' : '';
+      const runners =
+        includeAttestationPins && identity.runnerEnvironments !== undefined
+          ? `|runners:${sortedList(identity.runnerEnvironments)}`
+          : '';
+      return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${refProtected}${runners}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':
       return `vercel-oidc|${identity.teamSlug}|${identity.teamId}|${identity.projectId}|${identity.projectName}|${sortedList(identity.environments)}`;
@@ -339,18 +333,27 @@ function bindingKeys(policy: Policy): string[] {
 export function parsePolicySources(sources: Record<string, string>): Record<string, unknown> {
   const documents: Record<string, unknown> = {};
   for (const [file, source] of Object.entries(sources)) {
+    let document: unknown;
     try {
-      const document = parse(source) as unknown;
-      resolveCloudflareCatalogReferences(document, {
-        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
-        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
-      });
-      documents[file] = document;
+      document = parse(source) as unknown;
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'unknown parse error';
       throw new Error(`${file} is not valid YAML: ${detail}`);
     }
+    resolveGrantPresets(document, grantPresets, file);
+    try {
+      resolveCloudflareCatalogReferences(document, {
+        permissionGroups: CLOUDFLARE_DEPLOY_PERMISSION_GROUPS,
+        productionZones: CLOUDFLARE_PRODUCTION_ZONES,
+        reservedScriptTags: CLOUDFLARE_DEPLOY_PINS.reservedScriptTags,
+      });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown policy error';
+      throw new Error(`${file}: ${detail}`);
+    }
+    documents[file] = document;
   }
+  resolveCloudflareDerivedScriptTags(documents);
   return documents;
 }
 
@@ -563,11 +566,14 @@ export function loadPolicyDocuments(
         // Even a lazy index must validate the read-only grant before sharing the owner's tags.
         policyForFile(`${BOUNCER_PLAN_WORKLOAD}.yaml`);
         const owner = ordered.find(other => other.workload === 'ci-deploy-bouncer');
-        for (const script of ['bouncer', 'bouncer-watch']) {
-          if (
-            !scriptTags[script] ||
-            scriptTags[script] !== owner?.deployGrant?.scriptTags?.[script]
-          ) {
+        const ownerTags = owner?.deployGrant?.scriptTags;
+        for (const [script, tag] of Object.entries(scriptTags)) {
+          if (!tag || tag !== ownerTags?.[script]) {
+            throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
+          }
+        }
+        for (const [script, tag] of Object.entries(ownerTags ?? {})) {
+          if (!scriptTags[script] || scriptTags[script] !== tag) {
             throw new Error(`${BOUNCER_PLAN_WORKLOAD} must read ci-deploy-bouncer's ${script} tag`);
           }
         }

@@ -1,21 +1,19 @@
 import { z } from 'zod';
-
-// RFC 7518: each P-384 coordinate is exactly 48 bytes (64 unpadded base64url characters).
-const P384Coordinate = z.string().regex(/^[A-Za-z0-9_-]{64}$/);
+import { Base64Url32Schema, Base64Url48Schema } from './service-names';
 
 export const Es384PublicJwkSchema = z.strictObject({
   kty: z.literal('EC'),
   crv: z.literal('P-384'),
   alg: z.literal('ES384'),
-  x: P384Coordinate,
-  y: P384Coordinate,
+  x: Base64Url48Schema,
+  y: Base64Url48Schema,
 });
 
 export const EdDsaPublicJwkSchema = z.strictObject({
   kty: z.literal('OKP'),
   crv: z.literal('Ed25519'),
   alg: z.literal('EdDSA'),
-  x: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  x: Base64Url32Schema,
 });
 
 export const WebAssertionAlgorithmSchema = z.enum([

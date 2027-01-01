@@ -1,4 +1,5 @@
 import type { AccountImportContinuityRead } from '@kilocode/uts-contracts';
+import type * as UtsSignupImport from '@/lib/auth/uts-signup-import';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
@@ -13,6 +14,8 @@ const mockLinkAccountToExistingUser = jest.fn();
 const mockSettleMirror = jest.fn();
 const mockCaptureException = jest.fn();
 const mockReadContinuity = jest.fn<Promise<AccountImportContinuityRead>, []>();
+const mockCreateContinuityReader = jest.fn(() => mockReadContinuity);
+const mockPlanLinkImport = jest.fn();
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
@@ -25,8 +28,16 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-config', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/account-import-provider-registration', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/account-import-provider-registration'),
-  createUtsImportContinuityReader: () => mockReadContinuity,
+  createUtsImportContinuityReader: () => mockCreateContinuityReader(),
 }));
+jest.mock('@/lib/auth/uts-signup-import', () => {
+  const actual = jest.requireActual<typeof UtsSignupImport>('@/lib/auth/uts-signup-import');
+  return {
+    ...actual,
+    planLinkImport: (...args: Parameters<typeof actual.planLinkImport>) =>
+      mockPlanLinkImport(...args),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUserById(...args),
 }));
@@ -56,6 +67,28 @@ function makeRequest(body: Record<string, unknown>) {
   });
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(res => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function drainMicrotasks() {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+}
+
+const LINK_BODY = {
+  accountId: USER.id,
+  provider: 'github',
+  subject: '998877',
+  email: 'octo@example.com',
+  emailVerified: true,
+  clientId: 'github-client-1',
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockWebAccountCopyEnabled.mockReturnValue(true);
@@ -68,6 +101,11 @@ beforeEach(() => {
   mockIsEmailBlacklisted.mockResolvedValue(false);
   mockLinkAccountToExistingUser.mockResolvedValue({ success: true, user: USER });
   mockSettleMirror.mockResolvedValue({ outcome: 'ready', accountId: USER.id });
+  mockCreateContinuityReader.mockImplementation(() => mockReadContinuity);
+  mockPlanLinkImport.mockImplementation((...args: unknown[]) => {
+    const actual = jest.requireActual<typeof UtsSignupImport>('@/lib/auth/uts-signup-import');
+    return actual.planLinkImport(...(args as Parameters<typeof actual.planLinkImport>));
+  });
   mockReadContinuity.mockResolvedValue({
     status: 'read',
     registrations: {
@@ -163,6 +201,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       undefined,
       expect.objectContaining({
         auditRequest: { route: '/api/internal/uts/sign-in/link', ip: '198.51.100.7' },
+        existingUser: USER,
         noticeRequest: expect.objectContaining({
           actor: 'owner',
           ip: '198.51.100.7',
@@ -213,6 +252,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
       }),
       undefined,
       expect.objectContaining({
+        existingUser: USER,
         utsImportProof: expect.objectContaining({
           verifiedEmail: null,
         }),
@@ -297,6 +337,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         }),
         undefined,
         expect.objectContaining({
+          existingUser: USER,
           utsImportProof: expect.objectContaining({
             provider: 'claude',
             issuer: CLAUDE_OIDC_ISSUER,
@@ -344,6 +385,7 @@ describe('POST /api/internal/uts/sign-in/link', () => {
         }),
         undefined,
         expect.objectContaining({
+          existingUser: USER,
           utsImportProof: expect.objectContaining({
             provider: 'openai',
             issuer: OPENAI_ISSUER,
@@ -613,6 +655,85 @@ describe('POST /api/internal/uts/sign-in/link', () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ outcome: 'retry' });
     expect(mockCaptureException).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts planLinkImport before preflight gates finish and reuses the shared continuity reader', async () => {
+    const pendingUser = deferred<typeof USER | null>();
+    mockFindUserById.mockReturnValueOnce(pendingUser.promise);
+
+    const responsePromise = POST(makeRequest({ ...LINK_BODY, observedAt: recentObservedAt() }));
+    await drainMicrotasks();
+
+    expect(mockPlanLinkImport).toHaveBeenCalledTimes(1);
+    expect(mockCreateContinuityReader).toHaveBeenCalledTimes(1);
+    expect(mockPlanLinkImport).toHaveBeenCalledWith(
+      expect.objectContaining({ subject: '998877' }),
+      { readContinuity: mockReadContinuity }
+    );
+    expect(mockAuthorizeSignInMethodChange).not.toHaveBeenCalled();
+
+    pendingUser.resolve(USER);
+    const response = await responsePromise;
+    expect(await response.json()).toEqual({ outcome: 'linked' });
+    expect(mockSettleMirror).toHaveBeenCalledWith(
+      expect.objectContaining({ readContinuity: mockReadContinuity })
+    );
+  });
+
+  it('handles an early planning rejection without unhandled rejections and preserves refusal precedence', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const pendingUser = deferred<typeof USER | null>();
+      mockFindUserById.mockReturnValueOnce(pendingUser.promise);
+      mockPlanLinkImport.mockRejectedValueOnce(new Error('early planning failure'));
+      mockAuthorizeSignInMethodChange.mockResolvedValue({
+        refusal: 'ssoLinkNotAllowed',
+        ssoAuthority: null,
+      });
+
+      const responsePromise = POST(makeRequest({ ...LINK_BODY, observedAt: recentObservedAt() }));
+      await drainMicrotasks();
+      expect(mockPlanLinkImport).toHaveBeenCalledTimes(1);
+
+      pendingUser.resolve(USER);
+      const response = await responsePromise;
+      expect(await response.json()).toEqual({ outcome: 'sso_required' });
+      await drainMicrotasks();
+
+      expect(unhandled).toEqual([]);
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('does not start import planning when observedAt is invalid and preserves earlier refusal precedence', async () => {
+    const stale = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+    mockFindUserById.mockResolvedValueOnce(null);
+    const missing = await POST(makeRequest({ ...LINK_BODY, observedAt: stale }));
+    expect(await missing.json()).toEqual({ outcome: 'refused', reason: 'account_not_found' });
+    expect(mockPlanLinkImport).not.toHaveBeenCalled();
+    expect(mockCreateContinuityReader).not.toHaveBeenCalled();
+
+    const unavailable = await POST(makeRequest({ ...LINK_BODY, observedAt: stale }));
+    expect(await unavailable.json()).toEqual({ outcome: 'refused', reason: 'proof_unavailable' });
+    expect(mockPlanLinkImport).not.toHaveBeenCalled();
+    expect(mockCreateContinuityReader).not.toHaveBeenCalled();
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+  });
+
+  it('propagates a planning rejection to the retry handler after all preflight gates pass', async () => {
+    mockPlanLinkImport.mockRejectedValueOnce(new Error('planning failed'));
+    const response = await POST(makeRequest({ ...LINK_BODY, observedAt: recentObservedAt() }));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ outcome: 'retry' });
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
   it('returns 413 when the POST body exceeds the byte bound', async () => {

@@ -10,7 +10,11 @@ import {
 } from '@/components/ui/breadcrumb';
 import { MobileWorkspaceIndicator } from './MobileWorkspaceIndicator';
 
-export function AppTopbar() {
+export function AppTopbar({
+  initialOrganizationId = null,
+}: {
+  initialOrganizationId?: string | null;
+}) {
   const { title, subtitle, icon, extras, actions, hideTopbar } = usePageTitle();
 
   if (hideTopbar) return null;
@@ -18,7 +22,7 @@ export function AppTopbar() {
   return (
     <header className="bg-background sticky top-0 z-10 h-14 shrink-0 border-b flex items-center">
       <div className="flex aspect-square h-14 items-center justify-center">
-        <SidebarTrigger className="-ml-1" />
+        <SidebarTrigger />
       </div>
 
       {title && (
@@ -39,7 +43,7 @@ export function AppTopbar() {
       )}
 
       <div className="ml-auto flex shrink-0 items-center">
-        <MobileWorkspaceIndicator />
+        <MobileWorkspaceIndicator initialOrganizationId={initialOrganizationId} />
         {actions && <div className="flex shrink-0 items-center gap-1 pr-3">{actions}</div>}
       </div>
     </header>

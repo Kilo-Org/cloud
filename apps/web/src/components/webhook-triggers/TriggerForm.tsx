@@ -100,6 +100,34 @@ const TRIGGER_MODE_OPTIONS = [
 
 type CloudAgentTarget = Exclude<WebhookTriggerTarget, 'kiloclaw_chat'>;
 
+function getInitialDataKey(initialData: TriggerFormProps['initialData']): string | null {
+  if (!initialData) return null;
+  return JSON.stringify({
+    triggerId: initialData.triggerId,
+    targetType: initialData.targetType,
+    cloudAgentSessionId: initialData.cloudAgentSessionId,
+    executionUserId: initialData.executionUserId,
+    activationMode: initialData.activationMode,
+    cronExpression: initialData.cronExpression,
+    cronTimezone: initialData.cronTimezone,
+    githubRepo: initialData.githubRepo,
+    mode: initialData.mode,
+    model: initialData.model,
+    variant: initialData.variant,
+    sandboxAllocation: initialData.sandboxAllocation,
+    promptTemplate: initialData.promptTemplate,
+    profileId: initialData.profileId,
+    environmentId: initialData.environmentId,
+    bodySchema: initialData.bodySchema,
+    autoCommit: initialData.autoCommit,
+    condenseOnComplete: initialData.condenseOnComplete,
+    skipIfRunning: initialData.skipIfRunning,
+    isActive: initialData.isActive,
+    webhookAuthHeader: initialData.webhookAuthHeader,
+    webhookAuthConfigured: initialData.webhookAuthConfigured,
+  });
+}
+
 export type TriggerFormData = {
   triggerId: string;
   targetType?: CloudAgentTarget;
@@ -306,15 +334,31 @@ export function TriggerForm({
       ? 'The saved sandbox is no longer offered. It is kept unless you choose another sandbox or Automatic.'
       : 'Selected sandbox is not available. Choose another sandbox or Automatic.';
   }
-  const modelVariants = models.find(option => option.id === model)?.variants ?? [];
+  const modelVariants = useMemo(
+    () => models.find(option => option.id === model)?.variants ?? [],
+    [model, models]
+  );
   const [showRepoDefaults, setShowRepoDefaults] = useState(false);
 
-  const handleModelChange = (nextModel: string) => {
-    if (nextModel === model) return;
-    setModel(nextModel);
-    const nextVariants = models.find(option => option.id === nextModel)?.variants ?? [];
-    setVariant(current => (current && nextVariants.includes(current) ? current : undefined));
-  };
+  const handleModelChange = useCallback(
+    (nextModel: string) => {
+      if (nextModel === model) return;
+      setModel(nextModel);
+      const nextVariants = models.find(option => option.id === nextModel)?.variants ?? [];
+      setVariant(current => (current && nextVariants.includes(current) ? current : undefined));
+    },
+    [model, models]
+  );
+  const handleRepositoryChange = useCallback(
+    (repository: string) => {
+      setGithubRepo(repository);
+      if (repository !== githubRepo) setEnvironmentId(null);
+      onRepositoryChange?.(repository);
+    },
+    [githubRepo, onRepositoryChange]
+  );
+  const handleVariantClear = useCallback(() => setVariant(undefined), []);
+  const handleRepoDefaultsClick = useCallback(() => setShowRepoDefaults(true), []);
   const WEBHOOK_DEFAULT_PROMPT = 'Describe this webhook request payload:\n\n{{body}}';
   const SCHEDULED_DEFAULT_PROMPT = 'Run the scheduled task. Triggered at {{scheduledTime}}.';
   const [promptTemplate, setPromptTemplate] = useState(
@@ -322,9 +366,6 @@ export function TriggerForm({
       (activationMode === 'scheduled' ? SCHEDULED_DEFAULT_PROMPT : WEBHOOK_DEFAULT_PROMPT)
   );
   const [profileId, setProfileId] = useState<string | null>(initialData?.profileId ?? null);
-  const [bodySchema, setBodySchema] = useState<WebhookBodySchema | null>(
-    initialData?.bodySchema ?? null
-  );
   const [bodySchemaValid, setBodySchemaValid] = useState(true);
   const [autoCommit, setAutoCommit] = useState(initialData?.autoCommit ?? false);
   const [condenseOnComplete, setCondenseOnComplete] = useState(
@@ -338,12 +379,19 @@ export function TriggerForm({
   const [webhookAuthSecret, setWebhookAuthSecret] = useState('');
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const deleteTriggerButtonRef = useRef<HTMLDivElement>(null);
   const submissionInFlightRef = useRef(false);
   const bodyValidationRef = useRef<BodyValidationFieldHandle>(null);
+  const [formResetKey, setFormResetKey] = useState(0);
   const [isSaveAndInvoking, setIsSaveAndInvoking] = useState(false);
+  const initialDataKey = useMemo(() => getInitialDataKey(initialData), [initialData]);
+  const previousInitialDataKeyRef = useRef<string | null | undefined>(undefined);
 
-  // Reset form when initialData changes (for edit mode)
+  // Reset form when initialData values change (for edit mode)
   useEffect(() => {
+    if (previousInitialDataKeyRef.current === initialDataKey) return;
+    previousInitialDataKeyRef.current = initialDataKey;
+    setFormResetKey(current => current + 1);
     if (initialData) {
       setRunAsCreator(!!initialData.executionUserId);
       setActivationMode(initialData.activationMode ?? 'webhook');
@@ -361,7 +409,6 @@ export function TriggerForm({
       setSandboxAllocation(initialData.sandboxAllocation ?? 'automatic');
       setPromptTemplate(initialData.promptTemplate);
       setProfileId(initialData.profileId ?? null);
-      setBodySchema(initialData.bodySchema ?? null);
       setBodySchemaValid(true);
       setAutoCommit(initialData.autoCommit ?? false);
       setCondenseOnComplete(initialData.condenseOnComplete ?? false);
@@ -378,7 +425,7 @@ export function TriggerForm({
       setSandboxAllocation('automatic');
     }
     setWebhookAuthSecret('');
-  }, [initialData]);
+  }, [initialData, initialDataKey]);
 
   // Update default prompt when activation mode toggles (create mode only)
   useEffect(() => {
@@ -442,12 +489,14 @@ export function TriggerForm({
 
   // Copy webhook URL to clipboard
   const handleCopyUrl = useCallback(async () => {
-    if (!inboundUrl) return;
+    if (!inboundUrl) return false;
     try {
       await navigator.clipboard.writeText(inboundUrl);
       toast.success('Webhook URL copied to clipboard');
+      return true;
     } catch {
       toast.error('Failed to copy URL');
+      return false;
     }
   }, [inboundUrl]);
 
@@ -536,7 +585,6 @@ export function TriggerForm({
     agentModeError,
     promptTemplate,
     profileId,
-    bodySchema,
     bodySchemaValid,
     webhookAuthHeaderError,
     webhookAuthSecretError,
@@ -612,9 +660,7 @@ export function TriggerForm({
         model,
         ...(submittedVariant !== undefined ? { variant: submittedVariant } : {}),
         promptTemplate: promptTemplate.trim(),
-        ...(!isScheduled
-          ? { bodySchema: bodyValidation ? bodyValidation.schema : bodySchema }
-          : {}),
+        ...(!isScheduled ? { bodySchema: bodyValidation?.schema ?? null } : {}),
         autoCommit,
         condenseOnComplete,
         skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
@@ -631,7 +677,6 @@ export function TriggerForm({
       profileId,
       environmentId,
       environmentIsUnchanged,
-      bodySchema,
       bodySchemaValid,
       triggerId,
       runAsCreator,
@@ -692,6 +737,13 @@ export function TriggerForm({
       void runSubmission(onSubmit, false, bodyValidation);
     },
     [isScheduled, onSubmit, runSubmission]
+  );
+
+  const handleBodySchemaChange = useCallback(
+    (_schema: WebhookBodySchema | null, valid: boolean) => {
+      setBodySchemaValid(valid);
+    },
+    []
   );
 
   const handleSaveAndInvoke = useCallback(() => {
@@ -859,11 +911,7 @@ export function TriggerForm({
                     <RepositoryCombobox
                       repositories={repositories}
                       value={githubRepo}
-                      onValueChange={repository => {
-                        setGithubRepo(repository);
-                        if (repository !== githubRepo) setEnvironmentId(null);
-                        onRepositoryChange?.(repository);
-                      }}
+                      onValueChange={handleRepositoryChange}
                       isLoading={isLoadingRepositories}
                       error={repositoriesError}
                       placeholder="Select a repository"
@@ -1014,7 +1062,7 @@ export function TriggerForm({
                       variants={modelVariants}
                       value={variant}
                       onValueChange={setVariant}
-                      onClear={() => setVariant(undefined)}
+                      onClear={handleVariantClear}
                       disabled={isLoading || isLoadingModels}
                       triggerAriaLabel="Reasoning Effort"
                       className="w-full"
@@ -1187,7 +1235,7 @@ export function TriggerForm({
                     onProfileSelect={setProfileId}
                     disabled={isLoading}
                     orgProfilesOnly={!!organizationId}
-                    onRepoDefaultsClick={() => setShowRepoDefaults(true)}
+                    onRepoDefaultsClick={handleRepoDefaultsClick}
                   />
                 )}
                 <RepoProfileBindingsDialog
@@ -1207,11 +1255,9 @@ export function TriggerForm({
               <BodyValidationField
                 ref={bodyValidationRef}
                 initialSchema={initialData?.bodySchema}
+                resetKey={formResetKey}
                 disabled={isLoading}
-                onChange={(schema, valid) => {
-                  setBodySchema(schema);
-                  setBodySchemaValid(valid);
-                }}
+                onChange={handleBodySchemaChange}
               />
             </div>
 
@@ -1439,12 +1485,14 @@ export function TriggerForm({
 
               {/* Delete Button (edit mode only) */}
               {isEditMode && onDelete && (
-                <InlineDeleteConfirmation
-                  onDelete={() => setShowDeleteDialog(true)}
-                  disabled={isLoading}
-                  showAsButton
-                  buttonText="Delete Trigger"
-                />
+                <div ref={deleteTriggerButtonRef} className="contents">
+                  <InlineDeleteConfirmation
+                    onDelete={() => setShowDeleteDialog(true)}
+                    disabled={isLoading}
+                    showAsButton
+                    buttonText="Delete Trigger"
+                  />
+                </div>
               )}
             </div>
           </form>
@@ -1453,7 +1501,15 @@ export function TriggerForm({
 
       {/* Delete Confirmation Dialog */}
       <Dialog open={showDeleteDialog} onOpenChange={setShowDeleteDialog}>
-        <DialogContent>
+        <DialogContent
+          onCloseAutoFocus={event => {
+            event.preventDefault();
+            const button = Array.from(
+              deleteTriggerButtonRef.current?.querySelectorAll('button') ?? []
+            ).find(candidate => candidate.textContent?.trim() === 'Delete Trigger');
+            if (button?.isConnected) button.focus();
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Delete Trigger</DialogTitle>
             <DialogDescription>
@@ -1534,17 +1590,46 @@ const TriggerIdField = memo(function TriggerIdField({
  */
 type WebhookUrlDisplayProps = {
   url: string;
-  onCopy: () => void;
+  onCopy: () => Promise<boolean>;
 };
 
 const WebhookUrlDisplay = memo(function WebhookUrlDisplay({ url, onCopy }: WebhookUrlDisplayProps) {
   const [copied, setCopied] = useState(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const mounted = useRef(true);
+  const copyRequest = useRef(0);
 
-  const handleCopy = useCallback(() => {
-    onCopy();
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (resetTimer.current !== undefined) {
+        clearTimeout(resetTimer.current);
+        resetTimer.current = undefined;
+      }
+    };
+  }, []);
+
+  const handleCopy = useCallback(async () => {
+    const request = ++copyRequest.current;
+    const succeeded = await onCopy();
+    if (!mounted.current || request !== copyRequest.current) return;
+    if (resetTimer.current !== undefined) {
+      clearTimeout(resetTimer.current);
+      resetTimer.current = undefined;
+    }
+    if (!succeeded) {
+      setCopied(false);
+      return;
+    }
     setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    resetTimer.current = setTimeout(() => {
+      resetTimer.current = undefined;
+      setCopied(false);
+    }, 2000);
   }, [onCopy]);
+
+  const copyLabel = copied ? 'Webhook URL copied' : 'Copy webhook URL';
 
   return (
     <div className="space-y-2">
@@ -1553,13 +1638,27 @@ const WebhookUrlDisplay = memo(function WebhookUrlDisplay({ url, onCopy }: Webho
         <div className="bg-muted flex-1 truncate rounded-md border px-3 py-2 font-mono text-sm">
           {url}
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={handleCopy}>
-          {copied ? <Check className="h-4 w-4 text-green-500" /> : <Copy className="h-4 w-4" />}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleCopy}
+          aria-label={copyLabel}
+          title={copyLabel}
+        >
+          {copied ? (
+            <Check className="h-4 w-4 text-green-500" aria-hidden="true" />
+          ) : (
+            <Copy className="h-4 w-4" aria-hidden="true" />
+          )}
         </Button>
       </div>
       <p className="text-muted-foreground text-xs">
         Send HTTP requests to this URL to invoke the trigger.
       </p>
+      <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {copied ? 'Webhook URL copied to clipboard' : ''}
+      </span>
     </div>
   );
 });

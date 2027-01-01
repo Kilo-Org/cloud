@@ -9,7 +9,7 @@ import {
   type GitTokenRpcMethod,
   type GitTokenRpcRoute,
 } from '@kilocode/sts-contracts';
-import { readStsToken } from './sts-sender.js';
+import { readStsToken } from './sts-sender';
 
 /** The bindings a `GIT_TOKEN_SERVICE` sender reads to mint its trailing RPC `auth` token. */
 export type GitTokenRpcAuthEnv = { STS?: unknown; STS_BROKER_CALLER_HMAC_KEY?: string };
@@ -51,7 +51,7 @@ function warnUnavailable(route: GitTokenRpcRoute, fields: Record<string, string 
  * deployment cannot mint (no `STS` binding or no broker key, as in unit tests and local
  * development) or the mint fails. `brokerProof` stays lazy so it is resolved inside the fail-open
  * boundary: a malformed broker key throws from the proof settings and the call goes out without a
- * token. The receiver decides whether an absent token is admitted, so a sender never fails here.
+ * token. The receiver rejects calls without a token.
  */
 export async function gitTokenRpcAuth(
   env: GitTokenRpcAuthEnv,

@@ -1,15 +1,82 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { logger } from '../../logger.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import { initialAllocationState, type AllocationState } from './allocation.js';
 import migrations from './drizzle/migrations.js';
+import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { createProviderRuntime } from './provider-runtime.js';
+import { createProviderRuntime, runProviderStop } from './provider-runtime.js';
 import { adoptWorkspaceSpec } from './workspace-spec.js';
 
 const SANDBOX_ID = 'ses-abcdef';
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function runFailureStop(
+  stop: () => Promise<'terminal' | 'retryable'>,
+  options: { timeoutMs?: number; advanceMs?: number } = {}
+) {
+  const f = await fixture();
+  const fields = vi.spyOn(logger, 'withFields');
+  const dispatch = vi.fn(async () => allocationState('stopping'));
+  const build = vi.fn(() => ({ ...adapter('containers'), stop }) as unknown as ProviderAdapter);
+  const provider = f.runtime(build);
+  const owners = {
+    allocation: { read: async () => allocationState('stopping') },
+    stop: {
+      read: async () => ({ epoch: 1, at: 0 }),
+      factory: () => undefined,
+    },
+    provider,
+    launch: { busy: () => false },
+  };
+  const platform = {
+    sandboxId: SANDBOX_ID,
+    timers: () => ({
+      ...CONTROL_PLANE_TIMERS.sandbox,
+      providerStopAttemptMs:
+        options.timeoutMs ?? CONTROL_PLANE_TIMERS.sandbox.providerStopAttemptMs,
+    }),
+    enqueue: <T>(task: () => Promise<T>) => task(),
+    dispatch,
+  } as unknown as Platform;
+  const running = runProviderStop(
+    platform,
+    { kv: f.kv } as unknown as DurableObjectStorage,
+    f.db,
+    owners,
+    'current',
+    1
+  );
+  if (options.advanceMs !== undefined) await vi.advanceTimersByTimeAsync(options.advanceMs);
+  await running;
+  return { fields, dispatch };
+}
+
+function allocationState(kind: AllocationState['kind']): AllocationState {
+  return {
+    ...initialAllocationState(),
+    kind,
+    allocationId: 'current',
+    providerRef: 'provider-ref',
+    stopAttempt: 1,
+    stopPending: false,
+  };
+}
+
+function stopOriginFields(fields: ReturnType<typeof vi.spyOn>) {
+  const calls = fields.mock.calls as unknown[][];
+  return calls
+    .map(([record]) => record as Record<string, unknown>)
+    .filter(record => record.diagnosticEvent === 'stop_origin');
+}
 
 function pin(provider: StoredProviderPin['provider'] = 'cloudflare-containers'): StoredProviderPin {
   return {
@@ -262,11 +329,120 @@ describe('provider runtime state', () => {
     await expect(provider.harness()).resolves.toBe('kilo2');
   });
 
+  it('reads the workspace harness without parsing spec_json', async () => {
+    const f = await fixture();
+    f.kv.set('runtime_harness', 'kilo');
+    adoptWorkspaceSpec(f.db, {
+      workspaceId: 'wrk-1',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: {
+        mode: 'blank',
+        directory: '/workspace',
+        owner: { userId: 'user-1', orgId: null },
+        provider: 'kilo-managed',
+        providerBinding: null,
+        allocation: SANDBOX_ID,
+        payer: { type: 'user', id: 'user-1' },
+        placement: {},
+        repositories: [],
+        environment: null,
+        environmentSetupCommandCount: 0,
+        environmentId: null,
+        profileId: null,
+        label: null,
+        idleTimeoutMs: null,
+      },
+    });
+    f.sqlite
+      .prepare("UPDATE workspace_spec SET spec_json = '{not-json' WHERE id = 'current'")
+      .run();
+    const parse = vi.spyOn(JSON, 'parse');
+    const provider = f.runtime(next => adapter(next.provider));
+
+    await expect(provider.harness()).resolves.toBe('kilo2');
+    expect(parse).not.toHaveBeenCalled();
+  });
+
   it('falls back to the stored runtime harness when the workspace spec has no pin', async () => {
     const f = await fixture();
     f.kv.set('runtime_harness', 'kilo');
     const provider = f.runtime(next => adapter(next.provider));
 
     await expect(provider.harness()).resolves.toBe('kilo');
+  });
+});
+
+describe('provider stop diagnostics', () => {
+  it('attributes a rejected provider stop with bounded sanitized fields', async () => {
+    const rawMessage = `provider stop rejected: ${'x'.repeat(200)}`;
+    const expectedCause = `provider_stop_rejected:_${'x'.repeat(200)}`.slice(0, 128);
+    const { fields, dispatch } = await runFailureStop(async () => {
+      throw new RangeError(rawMessage);
+    });
+
+    const records = stopOriginFields(fields);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      diagnosticEvent: 'stop_origin',
+      origin: 'ladder',
+      allocationName: SANDBOX_ID,
+      allocationId: 'current',
+      stopAttempt: 1,
+      confirmed: false,
+      errorName: 'RangeError',
+      cause: expectedCause,
+    });
+    expect(records[0]?.cause).toHaveLength(128);
+    expect(String(records[0]?.cause)).not.toBe(rawMessage);
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'stop-result',
+        allocationId: 'current',
+        stopAttempt: 1,
+        confirmed: false,
+      })
+    );
+  });
+
+  it('attributes a provider stop timeout and keeps the stop unconfirmed', async () => {
+    vi.useFakeTimers();
+    const { fields, dispatch } = await runFailureStop(() => new Promise<'terminal'>(() => {}), {
+      timeoutMs: 25,
+      advanceMs: 25,
+    });
+
+    const records = stopOriginFields(fields);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      diagnosticEvent: 'stop_origin',
+      origin: 'ladder',
+      allocationName: SANDBOX_ID,
+      allocationId: 'current',
+      stopAttempt: 1,
+      confirmed: false,
+      errorName: 'Error',
+      cause: 'Sandbox_stop_timed_out',
+    });
+    expect(dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'stop-result', confirmed: false })
+    );
+  });
+
+  it('keeps the successful stop diagnostic free of failure attribution', async () => {
+    const { fields } = await runFailureStop(async () => 'terminal' as const);
+
+    const records = stopOriginFields(fields);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      diagnosticEvent: 'stop_origin',
+      origin: 'ladder',
+      allocationName: SANDBOX_ID,
+      allocationId: 'current',
+      stopAttempt: 1,
+      confirmed: true,
+    });
+    expect(records[0]).not.toHaveProperty('errorName');
+    expect(records[0]).not.toHaveProperty('cause');
   });
 });

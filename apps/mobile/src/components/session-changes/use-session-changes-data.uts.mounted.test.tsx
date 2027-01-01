@@ -1,5 +1,5 @@
 import { createElement } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useSessionChangesData } from '@/components/session-changes/use-session-changes-data';
 import { SessionDiffReauthorizationRequiredError } from '@/lib/session-ingest-diff-errors';
@@ -9,6 +9,7 @@ import { renderWithProviders, waitFor } from '@/test/render-with-providers';
 // itself and never runs the Web procedure. The session read still runs to tell a personal
 // session from one with a Cloud Agent.
 const requests = vi.hoisted(() => ({
+  getWithRuntimeState: vi.fn(),
   fetchDiff: vi.fn(),
   webDiff: vi.fn(),
 }));
@@ -21,7 +22,7 @@ vi.mock('@/lib/auth/auth-context', () => ({
 vi.mock('@/lib/session-ingest-diff', () => ({
   personalSessionDiffQuery: (userId: string | undefined, sessionId: string) => ({
     queryKey: ['session-changes', 'session-ingest-diff', userId, sessionId],
-    queryFn: () => requests.fetchDiff(sessionId),
+    queryFn: (context?: { signal?: AbortSignal }) => requests.fetchDiff(sessionId, context?.signal),
   }),
 }));
 
@@ -32,12 +33,7 @@ vi.mock('@/lib/trpc', () => ({
       getWithRuntimeState: {
         queryOptions: () => ({
           queryKey: ['cliSessionsV2', 'getWithRuntimeState'],
-          queryFn: () =>
-            Promise.resolve({
-              cloud_agent_session_id: null,
-              organization_id: null,
-              runtimeState: null,
-            }),
+          queryFn: () => requests.getWithRuntimeState(),
         }),
       },
       getSessionDiff: {
@@ -55,26 +51,52 @@ vi.mock('react-i18next', () => ({
 }));
 
 type HookSnapshot = {
+  readOnly: boolean;
   legacyFiles: unknown[] | null;
   legacyDiffQuery: { isSuccess: boolean; isError: boolean; data: unknown };
   legacyReauthorizationRequired: boolean;
 };
 
-function Probe({ holder }: { holder: { current: HookSnapshot | null } }) {
-  holder.current = useSessionChangesData('ses-1');
+function Probe({
+  holder,
+  legacyScope,
+}: {
+  holder: { current: HookSnapshot | null };
+  legacyScope?: unknown;
+}) {
+  const use = useSessionChangesData as unknown as (
+    sessionId: string,
+    scope?: unknown
+  ) => HookSnapshot;
+  holder.current = use('ses-1', legacyScope);
   return null;
 }
 
 const FILE = { file: 'src/a.ts', additions: 2, deletions: 1, status: 'modified', patch: '@@' };
 
-async function renderChanges(): Promise<{ current: HookSnapshot | null }> {
+const unmounts: (() => void)[] = [];
+
+async function renderChanges(legacyScope?: unknown): Promise<{ current: HookSnapshot | null }> {
   const holder: { current: HookSnapshot | null } = { current: null };
-  await renderWithProviders(createElement(Probe, { holder }));
+  const rendered = await renderWithProviders(createElement(Probe, { holder, legacyScope }));
+  unmounts.push(rendered.unmount);
   return holder;
 }
 
+afterEach(() => {
+  while (unmounts.length > 0) {
+    unmounts.pop()?.();
+  }
+});
+
 beforeEach(() => {
   auth.utsUserId = 'fixture-user';
+  requests.getWithRuntimeState.mockReset();
+  requests.getWithRuntimeState.mockResolvedValue({
+    cloud_agent_session_id: null,
+    organization_id: null,
+    runtimeState: null,
+  });
   requests.fetchDiff.mockReset();
   requests.webDiff.mockReset();
 });
@@ -90,7 +112,7 @@ describe('the change view of a personal session', () => {
       throw new Error('probe did not render');
     }
 
-    expect(requests.fetchDiff).toHaveBeenCalledWith('ses-1');
+    expect(requests.fetchDiff.mock.calls[0]?.[0]).toBe('ses-1');
     expect(requests.webDiff).not.toHaveBeenCalled();
     expect(value.legacyFiles).toEqual([
       {
@@ -137,6 +159,30 @@ describe('the change view of a personal session', () => {
     await waitFor(() => holder.current?.legacyDiffQuery.isError === true);
 
     expect(holder.current?.legacyReauthorizationRequired).toBe(true);
+    expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for session metadata before reading the personal diff', async () => {
+    const metadata = Promise.withResolvers<{
+      cloud_agent_session_id: string | null;
+      organization_id: string | null;
+      runtimeState: null;
+    }>();
+    requests.getWithRuntimeState.mockReturnValue(metadata.promise);
+    requests.fetchDiff.mockResolvedValue({ kind: 'files', files: [FILE] });
+
+    const holder = await renderChanges({ initialReadOnly: true });
+    await Promise.resolve();
+    expect(requests.fetchDiff).not.toHaveBeenCalled();
+    expect(holder.current?.readOnly).toBe(false);
+
+    metadata.resolve({
+      cloud_agent_session_id: null,
+      organization_id: null,
+      runtimeState: null,
+    });
+    await waitFor(() => holder.current?.legacyFiles !== null);
+    expect(holder.current?.readOnly).toBe(true);
     expect(requests.fetchDiff).toHaveBeenCalledTimes(1);
   });
 

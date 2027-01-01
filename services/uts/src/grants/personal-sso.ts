@@ -110,12 +110,153 @@ export async function resolvePersonalGrantSso(
 /** Bounds background `observe`-mode domain-SSO telemetry probes so degraded Web lookups do not hold `waitUntil` or fallback callers for 18 s. */
 export const OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS = 500;
 
+/** How long a resolved observe-mode domain authority is reused for telemetry. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS = 60_000;
+
+/** How long an unavailable or timed-out observe-mode domain probe suppresses repeat live lookups. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS = 10_000;
+
+/** Upper bound for the exponential observe-mode failure backoff after consecutive probe failures. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_MAX_FAILURE_BACKOFF_MS = 5 * 60_000;
+
+/** Upper bound for each per-isolate observe-mode map so memory stays bounded. */
+export const OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_MAX_ENTRIES = 1024;
+
 const OBSERVE_TIMEOUT = Symbol('observe-personal-domain-sso-timeout');
+
+type ObserveDomainCacheEntry = { authority: OrgAuthority; expiresAt: number };
+type ObserveDomainBackoffEntry = {
+  expiresAt: number;
+  failures: number;
+  unavailableReported: boolean;
+  timeoutReported: boolean;
+};
+type ObserveGlobalBackoffEntry = {
+  expiresAt: number;
+  failures: number;
+  unavailableReported: boolean;
+  timeoutReported: boolean;
+};
+type ObserveDomainWaiter = {
+  sessionSso: OrgAuthority | null | undefined;
+  proof: PersonalProof;
+  meta: PersonalGrantSsoMeta;
+};
+type ObserveDomainInflightEntry = {
+  token: object;
+  expiresAt: number;
+  waiters: ObserveDomainWaiter[];
+};
+
+// Observe-mode telemetry state is plain data only: no Promises are retained across requests, so a
+// cancelled Cloudflare Workers request cannot leave a pending Promise blocking later requests.
+const observeDomainCache = new Map<string, ObserveDomainCacheEntry>();
+const observeDomainBackoff = new Map<string, ObserveDomainBackoffEntry>();
+const observeDomainInflight = new Map<string, ObserveDomainInflightEntry>();
+let observeGlobalBackoff: ObserveGlobalBackoffEntry | undefined;
+
+function observeDomainBackoffDelayMs(failures: number): number {
+  if (failures <= 2) return OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS;
+  return Math.min(
+    OBSERVE_PERSONAL_DOMAIN_SSO_FAILURE_BACKOFF_MS * 2 ** (failures - 2),
+    OBSERVE_PERSONAL_DOMAIN_SSO_MAX_FAILURE_BACKOFF_MS
+  );
+}
+
+function recordObserveDomainFailure(
+  domain: string,
+  now: number,
+  options: { unavailableReported?: boolean; timeoutReported?: boolean } = {}
+): ObserveDomainBackoffEntry {
+  const previous = observeDomainBackoff.get(domain);
+  const failures = (previous?.failures ?? 0) + 1;
+  const entry: ObserveDomainBackoffEntry = {
+    expiresAt: now + observeDomainBackoffDelayMs(failures),
+    failures,
+    unavailableReported: options.unavailableReported ?? false,
+    timeoutReported: options.timeoutReported ?? previous?.timeoutReported ?? false,
+  };
+  setBoundedObserveEntry(observeDomainBackoff, domain, entry);
+  observeDomainCache.delete(domain);
+  const previousGlobal = observeGlobalBackoff;
+  const globalFailures = (previousGlobal?.failures ?? 0) + 1;
+  observeGlobalBackoff = {
+    expiresAt: now + observeDomainBackoffDelayMs(globalFailures),
+    failures: globalFailures,
+    unavailableReported: options.unavailableReported ?? false,
+    timeoutReported: options.timeoutReported ?? previousGlobal?.timeoutReported ?? false,
+  };
+  return entry;
+}
+
+function setBoundedObserveEntry<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  if (map.size >= OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_MAX_ENTRIES) {
+    const oldest = map.keys().next();
+    if (!oldest.done) map.delete(oldest.value);
+  }
+  map.set(key, value);
+}
+
+/** Clears the observe-mode domain-SSO telemetry cache, backoff, and in-flight maps. */
+export function resetObservePersonalDomainSsoCache(): void {
+  observeDomainCache.clear();
+  observeDomainBackoff.clear();
+  observeDomainInflight.clear();
+  observeGlobalBackoff = undefined;
+}
+
+function runObservePersonalDomainSsoCheck(
+  domainSso: OrgAuthority,
+  input: {
+    sessionSso: OrgAuthority | null | undefined;
+    proof: PersonalProof;
+    meta: PersonalGrantSsoMeta;
+  }
+): boolean {
+  let reportedUnavailable = false;
+  try {
+    personalGrantSsoAllows(
+      { mode: 'observe', sessionSso: input.sessionSso, domainSso },
+      input.proof,
+      input.meta,
+      {
+        telemetry: event => {
+          if (event.event === 'uts.grant.personal_domain_sso_unavailable') {
+            reportedUnavailable = true;
+          }
+          console.warn(JSON.stringify(event));
+        },
+      }
+    );
+  } catch {
+    // Telemetry probes must never reject.
+  }
+  return reportedUnavailable;
+}
+
+function reportObservePersonalDomainSsoTimeout(
+  input: Pick<ObserveDomainWaiter, 'proof' | 'meta'>,
+  timeoutMs: number
+): void {
+  console.warn(
+    JSON.stringify({
+      event: 'uts.grant.personal_domain_sso_timeout',
+      flow: input.meta.flow,
+      mode: 'observe',
+      hasProof: input.proof.connection !== null,
+      clientKind: input.meta.clientKind,
+      timeoutMs,
+    })
+  );
+}
 
 /**
  * Observe-mode domain-SSO telemetry for a personal grant already issued: resolves the
  * primary-email domain's live authority under a short deadline and runs the mismatch check,
- * swallowing every error so a background probe can never reject.
+ * swallowing every error so a background probe can never reject. Strictly telemetry-only:
+ * resolved answers are cached for a bounded TTL, concurrent probes for the same domain share one
+ * in-flight lookup, and failures back off briefly. Enforce-mode reads never use this state.
  */
 export async function observePersonalDomainSso(
   ports: Pick<AuthorityPorts, 'sso'>,
@@ -129,63 +270,136 @@ export async function observePersonalDomainSso(
   }
 ): Promise<void> {
   const timeoutMs = input.timeoutMs ?? OBSERVE_PERSONAL_DOMAIN_SSO_TIMEOUT_MS;
-  const controller = new AbortController();
-  let domainSso: OrgAuthority;
-  let didTimeOut = false;
-  const timedOut = Promise.withResolvers<typeof OBSERVE_TIMEOUT>();
-  const triggerTimeout = () => {
-    if (didTimeOut) return;
-    didTimeOut = true;
-    const error = new Error('Observe-mode personal domain SSO probe timed out');
-    error.name = 'TimeoutError';
-    controller.abort(error);
-    timedOut.resolve(OBSERVE_TIMEOUT);
-  };
-  const timer = setTimeout(triggerTimeout, timeoutMs);
-  try {
-    const lookup = Promise.resolve()
-      .then(() =>
-        ssoAuthorityForDomain(ports.sso, mailboxDomain(input.primaryEmail), {
-          allowCachedDomainMiss: true,
-          signal: controller.signal,
-          timeoutMs,
-        })
-      )
-      .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {
-        if (error instanceof Error && error.name === 'TimeoutError') {
-          triggerTimeout();
-          return OBSERVE_TIMEOUT;
-        }
-        return { kind: 'unavailable' };
-      });
-    const raced = await Promise.race([lookup, timedOut.promise]);
-    if (raced === OBSERVE_TIMEOUT || didTimeOut) {
-      console.warn(
-        JSON.stringify({
-          event: 'uts.grant.personal_domain_sso_timeout',
-          flow: input.meta.flow,
-          mode: 'observe',
-          hasProof: input.proof.connection !== null,
-          clientKind: input.meta.clientKind,
-          timeoutMs,
-        })
-      );
+  const domain = mailboxDomain(input.primaryEmail).toLowerCase();
+  const now = Date.now();
+
+  const cached = observeDomainCache.get(domain);
+  if (cached !== undefined) {
+    if (cached.expiresAt > now) {
+      runObservePersonalDomainSsoCheck(cached.authority, input);
       return;
     }
-    domainSso = raced;
-  } catch {
-    domainSso = { kind: 'unavailable' };
-  } finally {
-    clearTimeout(timer);
+    observeDomainCache.delete(domain);
   }
-  try {
-    personalGrantSsoAllows(
-      { mode: 'observe', sessionSso: input.sessionSso, domainSso },
-      input.proof,
-      input.meta
-    );
-  } catch {
+
+  const backoff = observeDomainBackoff.get(domain);
+  if (backoff !== undefined && backoff.expiresAt > now) {
+    if (backoff.unavailableReported) return;
+    if (observeGlobalBackoff?.unavailableReported) {
+      backoff.unavailableReported = true;
+      return;
+    }
+    backoff.unavailableReported = true;
+    const reportedUnavailable = runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
+    if (reportedUnavailable && observeGlobalBackoff !== undefined) {
+      observeGlobalBackoff.unavailableReported = true;
+    }
     return;
+  }
+
+  if (observeGlobalBackoff !== undefined && observeGlobalBackoff.expiresAt > now) {
+    if (observeGlobalBackoff.unavailableReported) return;
+    observeGlobalBackoff.unavailableReported = true;
+    runObservePersonalDomainSsoCheck({ kind: 'unavailable' }, input);
+    return;
+  }
+
+  const inflight = observeDomainInflight.get(domain);
+  if (inflight !== undefined) {
+    if (inflight.expiresAt > now) {
+      if (inflight.waiters.length < OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_MAX_ENTRIES) {
+        inflight.waiters.push({
+          sessionSso: input.sessionSso,
+          proof: input.proof,
+          meta: input.meta,
+        });
+      }
+      return;
+    }
+    observeDomainInflight.delete(domain);
+  }
+
+  const token = {};
+  const entry: ObserveDomainInflightEntry = {
+    token,
+    expiresAt: now + timeoutMs,
+    waiters: [],
+  };
+  setBoundedObserveEntry(observeDomainInflight, domain, entry);
+  const ownsInFlight = () => observeDomainInflight.get(domain)?.token === token;
+
+  try {
+    const controller = new AbortController();
+    let domainSso: OrgAuthority;
+    let didTimeOut = false;
+    const timedOut = Promise.withResolvers<typeof OBSERVE_TIMEOUT>();
+    const triggerTimeout = () => {
+      if (didTimeOut) return;
+      didTimeOut = true;
+      const error = new Error('Observe-mode personal domain SSO probe timed out');
+      error.name = 'TimeoutError';
+      controller.abort(error);
+      timedOut.resolve(OBSERVE_TIMEOUT);
+    };
+    const timer = setTimeout(triggerTimeout, timeoutMs);
+    try {
+      const lookup = Promise.resolve()
+        .then(() =>
+          ssoAuthorityForDomain(ports.sso, domain, {
+            allowCachedDomainMiss: true,
+            signal: controller.signal,
+            timeoutMs,
+          })
+        )
+        .catch((error: unknown): OrgAuthority | typeof OBSERVE_TIMEOUT => {
+          if (error instanceof Error && error.name === 'TimeoutError') {
+            triggerTimeout();
+            return OBSERVE_TIMEOUT;
+          }
+          return { kind: 'unavailable' };
+        });
+      const raced = await Promise.race([lookup, timedOut.promise]);
+      if (raced === OBSERVE_TIMEOUT || didTimeOut) {
+        if (ownsInFlight()) {
+          const previous = observeDomainBackoff.get(domain);
+          const shouldReportTimeout = previous?.timeoutReported !== true;
+          recordObserveDomainFailure(domain, Date.now(), { timeoutReported: true });
+          if (shouldReportTimeout) reportObservePersonalDomainSsoTimeout(input, timeoutMs);
+        }
+        return;
+      }
+      domainSso = raced;
+    } catch {
+      domainSso = { kind: 'unavailable' };
+    } finally {
+      clearTimeout(timer);
+    }
+
+    let failureEntry: ObserveDomainBackoffEntry | undefined;
+    if (ownsInFlight()) {
+      if (domainSso.kind === 'unavailable') {
+        failureEntry = recordObserveDomainFailure(domain, Date.now());
+      } else {
+        setBoundedObserveEntry(observeDomainCache, domain, {
+          authority: domainSso,
+          expiresAt: Date.now() + OBSERVE_PERSONAL_DOMAIN_SSO_CACHE_TTL_MS,
+        });
+        observeDomainBackoff.delete(domain);
+        observeGlobalBackoff = undefined;
+      }
+      if (runObservePersonalDomainSsoCheck(domainSso, input) && failureEntry !== undefined) {
+        failureEntry.unavailableReported = true;
+        if (observeGlobalBackoff !== undefined) observeGlobalBackoff.unavailableReported = true;
+      }
+    }
+    for (const waiter of entry.waiters) {
+      if (runObservePersonalDomainSsoCheck(domainSso, waiter) && failureEntry !== undefined) {
+        failureEntry.unavailableReported = true;
+        if (observeGlobalBackoff !== undefined) observeGlobalBackoff.unavailableReported = true;
+      }
+    }
+  } finally {
+    if (observeDomainInflight.get(domain)?.token === token) observeDomainInflight.delete(domain);
   }
 }
 

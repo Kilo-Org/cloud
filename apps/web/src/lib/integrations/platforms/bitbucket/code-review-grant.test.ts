@@ -10,7 +10,7 @@ import {
 import { bitbucketCodeReviewerSubject } from '@kilocode/uts-contracts';
 import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import { createCallerForUser } from '@/routers/test-utils';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   addUserToOrganization,
   lockOrganizationMembershipMutation,
@@ -776,6 +776,210 @@ it('revokes a Code Reviewer grant bound during a retirement whose re-verificatio
 describe('resolveBitbucketCodeReviewGrant', () => {
   const repositoryUuid = 'c3f4c0f2-8c0b-4f7e-9d8f-2a6e1e0b5d11';
   const repository = { repositoryUuid, repositoryFullName: 'acme/widgets' };
+
+  type CapturedQuery = { text: string; params: unknown[] };
+  type PlanNode = {
+    'Node Type'?: string;
+    'Relation Name'?: string;
+    'Index Name'?: string;
+    'Actual Rows'?: number;
+    'Actual Loops'?: number;
+    'Rows Removed by Filter'?: number;
+    'Rows Removed by Index Recheck'?: number;
+    Plans?: PlanNode[];
+  };
+
+  function capturePoolQueries() {
+    const queries: CapturedQuery[] = [];
+    const original = pool.query.bind(pool);
+    const spy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
+      const [config, values] = args;
+      let text = '';
+      let params: unknown[] = [];
+      if (typeof config === 'string') {
+        text = config;
+        if (Array.isArray(values)) params = values;
+      } else {
+        const queryConfig = config as { text?: string; values?: unknown[] } | undefined;
+        text = queryConfig?.text ?? '';
+        params = Array.isArray(values) ? values : (queryConfig?.values ?? []);
+      }
+      queries.push({ text, params });
+      return (original as unknown as (...a: unknown[]) => unknown)(...args);
+    }) as unknown as typeof pool.query);
+    return { queries, restore: () => spy.mockRestore() };
+  }
+
+  function collectPlanNodes(node: PlanNode): PlanNode[] {
+    return [node, ...(node.Plans ?? []).flatMap(collectPlanNodes)];
+  }
+
+  async function explainWithDisabledSeqScan(query: CapturedQuery): Promise<PlanNode> {
+    const holder = await db.$client.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SET LOCAL enable_seqscan = off');
+      const result = await holder.query({
+        text: `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) ${query.text}`,
+        values: query.params,
+      });
+      await holder.query('ROLLBACK');
+      const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const plan = (parsed as [{ Plan: PlanNode }] | undefined)?.[0]?.Plan;
+      if (!plan) throw new Error('Missing EXPLAIN plan');
+      return plan;
+    } catch (error) {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      holder.release();
+    }
+  }
+
+  function grantScanRows(nodes: PlanNode[]): number {
+    return nodes
+      .filter(node => node['Relation Name'] === 'bitbucket_code_review_grants')
+      .reduce(
+        (total, node) =>
+          total +
+          ((node['Actual Rows'] ?? 0) +
+            (node['Rows Removed by Filter'] ?? 0) +
+            (node['Rows Removed by Index Recheck'] ?? 0)) *
+            (node['Actual Loops'] ?? 1),
+        0
+      );
+  }
+
+  function grantQueries(queries: CapturedQuery[]): CapturedQuery[] {
+    return queries.filter(query => /from\s+"?bitbucket_code_review_grants"?/i.test(query.text));
+  }
+
+  it('binds the live matching grant with revoked history and treats its later revocation as revoked', async () => {
+    const { manager, organization, workspace } = await setup();
+    const revokedAt = new Date().toISOString();
+    await db.insert(bitbucket_code_review_grants).values(
+      Array.from({ length: 3 }, () => ({
+        grant_id: crypto.randomUUID(),
+        organization_id: organization.id,
+        platform_integration_id: workspace.integrationId,
+        workspace_uuid: workspaceUuid,
+        kilo_user_id: manager.id,
+        revoked_at: revokedAt,
+      }))
+    );
+    const liveGrantId = crypto.randomUUID();
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: liveGrantId,
+      organization_id: organization.id,
+      platform_integration_id: workspace.integrationId,
+      workspace_uuid: workspaceUuid,
+      kilo_user_id: manager.id,
+    });
+
+    await expect(
+      resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ kind: 'bound', grantId: liveGrantId });
+
+    await db
+      .update(bitbucket_code_review_grants)
+      .set({ revoked_at: revokedAt })
+      .where(eq(bitbucket_code_review_grants.grant_id, liveGrantId));
+    await expect(
+      resolveBitbucketCodeReviewGrant({ organizationId: organization.id, workspace })
+    ).resolves.toEqual({ kind: 'revoked' });
+  });
+
+  it('keeps live and revoked lookups bounded by their indexes with long revoked history', async () => {
+    const { manager, organization, workspace } = await setup();
+    const revokedAt = new Date().toISOString();
+    await db.insert(bitbucket_code_review_grants).values(
+      Array.from({ length: 1000 }, () => ({
+        grant_id: crypto.randomUUID(),
+        organization_id: organization.id,
+        platform_integration_id: workspace.integrationId,
+        workspace_uuid: workspaceUuid,
+        kilo_user_id: manager.id,
+        revoked_at: revokedAt,
+      }))
+    );
+    const liveGrantId = crypto.randomUUID();
+    await db.insert(bitbucket_code_review_grants).values({
+      grant_id: liveGrantId,
+      organization_id: organization.id,
+      platform_integration_id: workspace.integrationId,
+      workspace_uuid: workspaceUuid,
+      kilo_user_id: manager.id,
+    });
+    await db.execute(sql`ANALYZE bitbucket_code_review_grants`);
+
+    const liveCapture = capturePoolQueries();
+    let liveResolution: Awaited<ReturnType<typeof resolveBitbucketCodeReviewGrant>>;
+    try {
+      liveResolution = await resolveBitbucketCodeReviewGrant({
+        organizationId: organization.id,
+        workspace,
+      });
+    } finally {
+      liveCapture.restore();
+    }
+    expect(liveResolution).toEqual({ kind: 'bound', grantId: liveGrantId });
+    const liveQueries = grantQueries(liveCapture.queries);
+    expect(liveQueries).toHaveLength(1);
+    const liveQuery = liveQueries[0];
+    if (!liveQuery) throw new Error('Missing live grant query');
+    expect(liveQuery.text).toMatch(/revoked_at.*is null/i);
+    expect(liveQuery.text).toMatch(/limit/i);
+
+    const liveNodes = collectPlanNodes(await explainWithDisabledSeqScan(liveQuery));
+    expect(liveNodes.some(node => node['Node Type'] === 'Seq Scan')).toBe(false);
+    expect(
+      liveNodes.some(
+        node =>
+          node['Relation Name'] === 'bitbucket_code_review_grants' &&
+          node['Index Name'] === 'UQ_bitbucket_code_review_grants_live_integration'
+      )
+    ).toBe(true);
+    expect(grantScanRows(liveNodes)).toBeLessThanOrEqual(1);
+
+    await db
+      .update(bitbucket_code_review_grants)
+      .set({ revoked_at: revokedAt })
+      .where(eq(bitbucket_code_review_grants.grant_id, liveGrantId));
+
+    const revokedCapture = capturePoolQueries();
+    let revokedResolution: Awaited<ReturnType<typeof resolveBitbucketCodeReviewGrant>>;
+    try {
+      revokedResolution = await resolveBitbucketCodeReviewGrant({
+        organizationId: organization.id,
+        workspace,
+      });
+    } finally {
+      revokedCapture.restore();
+    }
+    expect(revokedResolution).toEqual({ kind: 'revoked' });
+    const revokedQueries = grantQueries(revokedCapture.queries);
+    expect(revokedQueries).toHaveLength(2);
+    const liveLookup = revokedQueries.find(query => /revoked_at.*is null/i.test(query.text));
+    const existenceLookup = revokedQueries.find(query => query !== liveLookup);
+    expect(liveLookup).toBeDefined();
+    expect(existenceLookup).toBeDefined();
+    if (!liveLookup || !existenceLookup) throw new Error('Missing grant lookups');
+    expect(existenceLookup.text).not.toMatch(/revoked_at/i);
+    expect(existenceLookup.text).toMatch(/limit/i);
+
+    const liveLookupNodes = collectPlanNodes(await explainWithDisabledSeqScan(liveLookup));
+    expect(grantScanRows(liveLookupNodes)).toBeLessThanOrEqual(1);
+    const existenceNodes = collectPlanNodes(await explainWithDisabledSeqScan(existenceLookup));
+    expect(
+      existenceNodes.some(
+        node =>
+          node['Relation Name'] === 'bitbucket_code_review_grants' &&
+          node['Index Name'] === 'IDX_bitbucket_code_review_grants_platform_integration'
+      )
+    ).toBe(true);
+    expect(grantScanRows(existenceNodes)).toBeLessThanOrEqual(1);
+  });
 
   it('refuses an integration that carries a grant row for another workspace', async () => {
     const { manager, organization, workspace } = await setup();

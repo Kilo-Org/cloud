@@ -26,7 +26,7 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
   // Runtime-invisible DB migrations, partition provisioners, email templates, and
-  // ultra-high-fanout core hubs (>1,000 related suites) must run all 36 shards.
+  // ultra-high-fanout core hubs (>1,000 related suites) must run all 72 shards.
   'apps/web/src/lib/kfactory/migrations/**',
   'apps/web/src/lib/usage-partitions.ts',
   'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
@@ -63,15 +63,20 @@ const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
   'apps/web/src/routers/**',
   'packages/web-shared/src/**',
 ];
-const MAX_RELATED_WEB_SHARDS = 16;
+// Stays <= WEB_SOURCE_GUARD_TESTS.length (21) so every related shard runs at
+// least one test file even if --findRelatedTests adds zero extra files.
+const MAX_RELATED_WEB_SHARDS = 20;
 // Shard wall fits 11 + 1.06 * (summed file seconds) / 8 workers, with the
 // longest shard about 1.5x the balanced mean. Estimator inputs, in summed
 // related-file seconds: the guard tests below, a saturated high-fanout set
 // (about 220 files) plus a smaller increment per extra high-fanout file, and
 // a per-file increment for every other web source. One job must stay at or
-// under a 40 s test step; above that, add shards until the longest predicted
-// shard fits.
-const RELATED_WEB_TARGET_SECONDS = 40;
+// under a 30 s test step; above that, add shards until the longest predicted
+// shard fits, then double that count so the measured related job stays well
+// under the 50 s CI budget instead of landing near 30 s. Changes that touch at
+// most three low-fanout web files stay on one fast shard so tiny web PRs do
+// not spend extra runner slots.
+const RELATED_WEB_TARGET_SECONDS = 30;
 const RELATED_WEB_FIXED_SECONDS = 11;
 const RELATED_WEB_GUARD_SECONDS = 133;
 const RELATED_WEB_HIGH_FANOUT_SECONDS = 1300;
@@ -90,6 +95,7 @@ const relatedWebShardCount = webSourceFiles => {
       !RELATED_WEB_TEST_FILE_RE.test(file) &&
       HIGH_FANOUT_RELATED_WEB_PATTERNS.some(pattern => matchesFilterPattern(file, pattern))
   ).length;
+  if (highFanout === 0 && webSourceFiles.length <= 3) return 1;
   const summedSeconds =
     RELATED_WEB_GUARD_SECONDS +
     (highFanout > 0
@@ -97,17 +103,20 @@ const relatedWebShardCount = webSourceFiles => {
       : 0) +
     (webSourceFiles.length - highFanout) * RELATED_WEB_PER_SOURCE_SECONDS;
   const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / 8;
-  if (singleJobSeconds <= RELATED_WEB_TARGET_SECONDS) return 1;
-  return Math.min(
-    MAX_RELATED_WEB_SHARDS,
-    Math.max(
-      2,
-      Math.ceil(
-        (RELATED_WEB_IMBALANCE * (singleJobSeconds - RELATED_WEB_FIXED_SECONDS)) /
-          (RELATED_WEB_TARGET_SECONDS - RELATED_WEB_FIXED_SECONDS)
-      )
-    )
-  );
+  const baseShards =
+    singleJobSeconds <= RELATED_WEB_TARGET_SECONDS
+      ? 1
+      : Math.min(
+          MAX_RELATED_WEB_SHARDS,
+          Math.max(
+            2,
+            Math.ceil(
+              (RELATED_WEB_IMBALANCE * (singleJobSeconds - RELATED_WEB_FIXED_SECONDS)) /
+                (RELATED_WEB_TARGET_SECONDS - RELATED_WEB_FIXED_SECONDS)
+            )
+          )
+        );
+  return Math.min(MAX_RELATED_WEB_SHARDS, baseShards * 2);
 };
 
 const shardList = count => Array.from({ length: count }, (_, index) => index + 1);
@@ -139,7 +148,7 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
 const MAX_RELATED_FILES = 30;
-export const FULL_WEB_SHARDS = Array.from({ length: 36 }, (_, index) => index + 1);
+export const FULL_WEB_SHARDS = Array.from({ length: 72 }, (_, index) => index + 1);
 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
 // apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
@@ -179,7 +188,8 @@ export const WEB_DISJOINT_PREFIXES = [
   'services/security-sync/',
   'services/session-ingest/',
   'services/session-sync/',
-  'services/sts/',
+  // Exclude services/sts/sql/restrict-usage-view.sql, which apps/web/src/lib/usage-partitions.test.ts reads.
+  'services/sts/src/',
   'services/user-data-export/',
   'services/uts/',
   'services/web-health-check/',
@@ -265,7 +275,7 @@ const WEB_JEST_TEST_RE =
 // detector attributed to the web workspace. A change outside apps/web (for
 // example a mobile change) that a Playwright spec under apps/web/tests reads as
 // data selects `web` in test_only_packages with no Jest file, so the package
-// name alone must not fan out all 36 web-test shards. When the detector names
+// name alone must not fan out all 72 web-test shards. When the detector names
 // web with no apps/web test file at all, fail closed so a new attribution rule
 // cannot silently skip web-test.
 export function webTestFromTestOnly(affected) {
@@ -353,7 +363,7 @@ export function evaluateFilters({
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
   // web-relevant changed file is a web/web-shared/ai-gateway source file and no shared input
   // changed. Files in graph-verified disjoint workspaces (e.g. apps/mobile in a multi-PR
-  // merge_group batch) do not force a 36-shard full web-test fallback.
+  // merge_group batch) do not force a 72-shard full web-test fallback.
   const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
   const webSourceFiles = changedFiles.filter(file =>
     RELATED_WEB_ROOTS.some(pattern => pattern.test(file))
@@ -430,12 +440,14 @@ if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
   process.stdout.write(webTestFromTestOnly(JSON.parse(readFileSync(0, 'utf8'))));
 } else if (import.meta.main) {
   const baseSha = process.env.BASE_SHA ?? '';
-  const mainReused = process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true';
+  const full = process.argv.includes('--full');
+  const mainReused =
+    !full && (process.env.MAIN_REUSED === 'true' || process.env.SKIP_HEAVY === 'true');
   const eventName = process.env.GITHUB_EVENT_NAME ?? '';
 
   let baseValid = false;
   let changedFiles = [];
-  if (!mainReused && SHA_RE.test(baseSha)) {
+  if (!full && !mainReused && SHA_RE.test(baseSha)) {
     try {
       execFileSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], { stdio: 'ignore' });
       baseValid = true;
@@ -454,7 +466,7 @@ if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
     }
   }
 
-  const outputs = evaluateFilters({ changedFiles, baseValid, mainReused, eventName });
+  const outputs = evaluateFilters({ changedFiles, baseValid, mainReused, full, eventName });
   for (const [key, value] of Object.entries(outputs)) {
     process.stdout.write(`${key}=${value}\n`);
   }

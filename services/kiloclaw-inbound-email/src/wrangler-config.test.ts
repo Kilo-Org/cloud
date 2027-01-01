@@ -26,9 +26,9 @@ describe('kiloclaw-inbound-email wrangler.jsonc', () => {
     ]);
   });
 
-  // Scope: the environment that fixes the secret source (src/secrets.ts), every binding a secret
-  // read can reach, and the log export that carries its marker.
-  it('runs `production` with STS and the Secrets Store binding, without a source setting', () => {
+  // Scope: the environment that fixes the STS mint binding, every binding the senders reach, and
+  // the log export.
+  it('runs `production` with STS and the KiloClaw binding, without a secrets-store binding', () => {
     // Only the top level deploys; deploy-workers.yml refuses an environment the file lacks.
     expect(production.definedEnvironments).toEqual([]);
     expect(production.vars).toEqual({

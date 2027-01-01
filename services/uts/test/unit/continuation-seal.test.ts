@@ -47,25 +47,23 @@ describe('continuation seals', () => {
     ).rejects.toMatchObject({ name: 'OperationError' });
   });
 
-  it.each([0, 2])('opens an unversioned SHA-256 seal with IV first byte %i', async firstByte => {
+  it.each([0, 2])('rejects unversioned SHA-256 seals starting with %i', async firstByte => {
     const sealed = await legacySeal(firstByte);
-    expect(await openContinuation(key, purpose, sealed)).toBe(value);
+    expect(await openContinuation(key, purpose, sealed)).toBeNull();
     const tagged = Buffer.concat([Uint8Array.of(2), Buffer.from(sealed, 'base64url')]);
     expect(await openContinuation(key, purpose, tagged.toString('base64url'))).toBeNull();
   });
 
-  it('rejects altered envelopes, wrong keys and wrong purposes in both formats', async () => {
-    const v2 = await sealContinuation(key, purpose, value);
-    for (const sealed of [v2, await legacySeal(2)]) {
-      expect(await openContinuation(new Uint8Array(32), purpose, sealed)).toBeNull();
-      expect(await openContinuation(key, 'uts.oidc.reauth.v1', sealed)).toBeNull();
-      expect(await openContinuation(key, purpose, `${sealed}*`)).toBeNull();
-      const bytes = Buffer.from(sealed, 'base64url');
-      for (const offset of [0, 1, 13, bytes.length - 1]) {
-        const altered = Buffer.from(bytes);
-        altered[offset] ^= 1;
-        expect(await openContinuation(key, purpose, altered.toString('base64url'))).toBeNull();
-      }
+  it('rejects altered envelopes, wrong keys and wrong purposes', async () => {
+    const sealed = await sealContinuation(key, purpose, value);
+    expect(await openContinuation(new Uint8Array(32), purpose, sealed)).toBeNull();
+    expect(await openContinuation(key, 'uts.oidc.reauth.v1', sealed)).toBeNull();
+    expect(await openContinuation(key, purpose, `${sealed}*`)).toBeNull();
+    const bytes = Buffer.from(sealed, 'base64url');
+    for (const offset of [0, 1, 13, bytes.length - 1]) {
+      const altered = Buffer.from(bytes);
+      altered[offset] ^= 1;
+      expect(await openContinuation(key, purpose, altered.toString('base64url'))).toBeNull();
     }
   });
 });

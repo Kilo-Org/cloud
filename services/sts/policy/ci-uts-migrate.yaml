@@ -1,8 +1,7 @@
-# The UTS production migration run: the migrate job of uts-production-migrations.yml, which ci.yml
-# runs on every push to main (and which is dispatchable by hand on main), in GitHub environment
-# uts-production-migrations, which admits main only (services/uts/README.md, "Production
-# migrations from CI"). It reads no secret: the run issues a short-lived migration login through
-# the db-migration-lease grant below.
+# CI runs UTS migrations on main pushes except under hold. Under enforce, the same
+# attempt must first produce a complete green verdict. Manual dispatches also use
+# the main-only uts-production-migrations environment (services/uts/README.md).
+# The migrate job obtains a short-lived login through the db-migration-lease grant.
 workload: ci-uts-migrate
 environments: [production]
 identity:

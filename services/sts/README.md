@@ -85,6 +85,22 @@ signed key-set snapshot), `GET /.well-known/oauth-authorization-server` (RFC 841
 (Infisical `secrets.modified`). Production is `https://sts.kilo-sts.dev`; a local run is
 `http://localhost:8825`.
 
+## Moving ingest and code review off workers.dev
+
+The three Workers already declare both hostnames. Keep `workers_dev: true` during expansion.
+
+1. **Expand and migrate callers.** Verify TLS and authenticated delivery on `code-review.kiloapps.io`,
+   `model-eval-ingest.kiloapps.io` and `usage-ingest.kiloapps.io` before moving traffic. Deploy
+   receiver support for both exact resource origins first if required. Keep token audiences and
+   scopes unchanged. Move publishers in `config/env/vercel.yaml` and `config/env/workers.yaml`,
+   retaining `/usage`, only after the receivers are live. Verify challenges and retries on both
+   names. Roll callers back first if a probe fails.
+2. **Contract after drain.** Confirm no old traffic, queued retries or rollback releases depend on
+   the old names. Set the three production origins in `packages/sts-contracts/src/scopes.ts` and
+   model-eval-ingest's `STS_RESOURCE_ORIGIN` to the custom names, remove old-origin acceptance and
+   disable `workers_dev` in `services/{code-review-infra,model-eval-ingest,usage-ingest}/wrangler.jsonc`.
+   Verify authenticated requests on the custom domains and that the old endpoints are closed.
+
 ## Service tokens
 
 A workload asks for up to 8 tokens in one call, one per audience, each with exactly one scope of
@@ -868,8 +884,7 @@ Webhook Agent Ingest posts the same way (`postMessageAsUser`), and KiloClaw call
 
 The `kilo-mcp` policy is live: `services/kilo-mcp/wrangler.jsonc` binds `STS` as caller `kilo-mcp`
 in production only, for the RFC 8693 broker exchange at UTS, and it reads no secret over the
-binding. `KILO_MCP_AUTHORIZATION_SERVER=uts` selects the exchange, and the `dev` block binds no
-STS.
+binding. The `dev` block binds no STS.
 
 These grants each serve one receiver that accepts the scope from exactly these workloads:
 `web:usage.record` from `usage-ingest` (the web app's usage record routes),
@@ -923,7 +938,7 @@ Workloads with a policy, all over `worker-binding`:
 | `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; production reads the STS bundle only; the retained `INTERNAL_API_SECRET_PROD` and `BOT_TOKEN_MINT_SECRET` bindings are rollback copies and serve no read. The non-production legacy gateway arm reads `INTERNAL_API_SECRET` and the non-production legacy Web mint reads `BOT_TOKEN_MINT_SECRET` from their local STS bundle, and a shared-key rollback must restore and deploy the grants first |
 | `cloudflare-scim-sync` | production | `services/scim-sync/wrangler.jsonc`; production reads the STS bundle only |
 | `kiloclaw-billing` | production | `services/kiloclaw-billing/wrangler.jsonc`; reads the STS bundle only |
-| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; binds STS `SecretsBroker` (`services/sts/policy/kiloclaw.yaml`, `secrets: []`) only to mint its web internal scopes; provider credentials still come from its own deployed Worker secrets |
+| `kiloclaw` | production | `services/kiloclaw/wrangler.jsonc`; mints web and chat tokens and reads `/shared/NEXTAUTH_SECRET` over STS. Keep the Worker secret through rollout for older bundles and rollback. Provider credentials remain Worker secrets. |
 | `cloudflare-gmail-push` | production | `services/gmail-push/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `kiloclaw-inbound-email` | production | `services/kiloclaw-inbound-email/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
 | `event-service` | production | `services/event-service/wrangler.jsonc`; production reads the STS bundle only; local development reads the Secrets Store binding |
@@ -1031,13 +1046,14 @@ Infrastructure plan and daily drift jobs (STS environment `production` only, on 
 
 | Workload | Repository | Workflow file | GitHub environment | Events | Cloudflare token | Secrets |
 |---|---|---|---|---|---|---|
-| `ci-infra-cloud-apply` | `Kilo-Org/cloud` | `infra-apply.yml` | `production` | `schedule`, `workflow_dispatch` | read-only | none |
-| `ci-infra-bouncer-apply` | `Kilo-Org/bouncer` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
-| `ci-infra-byok-apply` | `Kilo-Org/byok_lambda` | `infra-apply.yml` | `production` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
-| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-cloud-apply` | `Kilo-Org/infra` | `infra-apply.yml` | `production-infra-cloud` | `workflow_dispatch` | read-only | none |
+| `ci-infra-bouncer-apply` | `Kilo-Org/infra` | `infra-apply.yml` | `production-infra-apply` | `workflow_dispatch` | read-only | `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN` (own `/ci` folder only) |
+| `ci-infra-bouncer-drift` | `Kilo-Org/bouncer` | `watch-image-pins.yml` | `infra-drift` | `schedule` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
+| `ci-infra-cloud-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `production` | `schedule` | read-only | none |
+| `ci-infra-private-drift` | `Kilo-Org/infra` | `infra-drift.yml` | `infra-drift` | `schedule` | read-only | `KWF_SLACK_ALERT_WEBHOOK_URL`; `BOUNCER_INFRA_AXIOM_TOKEN`, `BOUNCER_INFRA_INFISICAL_TOKEN`, `BOUNCER_INFRA_STRIPE_KEY`, `BOUNCER_INFRA_SUPABASE_TOKEN`. The four provider keys come only from `/ci/ci-infra-bouncer-drift`. |
 | `ci-kwf-infra-drift` | `Kilo-Org/kilo-workflow` | `infra-drift.yml` | `production` | `schedule`, `workflow_dispatch` | none | `KWF_SLACK_ALERT_WEBHOOK_URL` |
 
-Only the two bouncer infra jobs can request `kilo-infra-github` installation tokens for
+Only the bouncer infra apply job and `ci-infra-private-drift` can request `kilo-infra-github` installation tokens for
 `cloud`, `bouncer`, `byok_lambda` and `kilo-workflow`. The grant allows repository Administration
 and Actions read and organization Members read. Actions read also grants access to the workflow
 logs and artifacts of all four repositories.
@@ -1317,6 +1333,9 @@ How a token finds its policy, in this order:
 
 Rules the loader enforces:
 
+- `runnerEnvironments`, when present, requires the signed `runner_environment` claim to
+  match a listed value (`github-hosted` or `self-hosted`). Omit the list to leave runners
+  unrestricted. Check all jobs, including rollback jobs, before adding a pin.
 - `jobWorkflowRefs` lists every workflow file whose jobs may use the policy, each as
   `<owner>/<repo>/.github/workflows/<file>@<ref>` with a ref from `refs`, all in the policy's own
   repository, with no wildcard. A token's `job_workflow_ref` must equal an entry whose ref equals the
@@ -1461,8 +1480,10 @@ Rules the loader enforces:
   every STS environment. `workflow_run` is refused except for the pinned `ci-kilo-mcp-release`
   exception (which also pins `callerWorkflowRefs` to `deploy-production.yml@refs/heads/main`), and
   `issue_comment` is refused except for the pinned `ci-meta-janitor-approve` exception. A policy
-  may list up to 4 `github-app-token` entries with disjoint repositories; each request matches at
-  most one entry and never unions repositories or permissions across entries.
+  can list up to 4 `github-app-token` entries. Repositories must be disjoint except for the pinned
+  production `kwf-publisher` workload, whose separate `checks: write`-only grant shares
+  `Kilo-Org/cloud` with its default PR grant. Each request selects one entry and never combines
+  repositories or permissions across entries.
 - A `vercel-oidc` policy holds the grant in `environmentGrants.production` alone, with every
   permission at `read`: any pull request builds a preview deployment, so no preview
   target may hold an installation token, and its caller names no run (`maxPerRun` is refused and
@@ -2063,8 +2084,7 @@ identity:
   requireRefProtected: true
   directWorkflow: true
   events: [push, schedule]
-secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
-localOnlySecrets: [BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL, BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN]
 dynamic:
   - grant: cloudflare-deploy
     permissionSet: bouncer-deploy
@@ -2086,7 +2106,7 @@ dynamic:
 
 Bouncer's `deploy.yml` can run on push while the scheduled controller rolls out. Both events
 require the same direct workflow on protected `main` in `production`. The health check reads
-`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` only from `/ci/ci-deploy-bouncer`; alerts use
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN` from `/shared`; alerts use
 `KWF_SLACK_ALERT_WEBHOOK_URL` from `/shared`. The scheduled `bouncer-alarm` job uses
 `ci-bouncer-alarm` to read only that webhook, without a deploy grant or service-token scope.
 
@@ -2107,8 +2127,8 @@ gate when adding `schedule`, removing `push` or rolling STS back across either c
 **Bouncer look-only job.** Create the GitHub environment `bouncer-plan` on `Kilo-Org/bouncer`
 for `main` only, without required reviewers. Only a scheduled, direct `deploy.yml` job on
 protected `main` in that environment matches `ci-deploy-bouncer-plan`. Its only secret is
-`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, a query-only token in `/ci/ci-deploy-bouncer-plan` with
-no shared fallback. The plan accepts only `{}` and grants no alert webhook, account-wide
+`BOUNCER_DEPLOY_AXIOM_QUERY_TOKEN`, the same query-only token in `/shared` used by deploy.
+The plan accepts only `{}` and grants no alert webhook, account-wide
 permission or zone permission.
 
 The plan gets `Individual Workers Content Read-Only` on exactly the two script tags held by
@@ -2226,9 +2246,9 @@ workflow; changing a credential selector does not affect them.
 | `ci-deploy-audit-relay` | production | `production` | `deploy-audit-relay.yml` | `schedule`, `workflow_dispatch` | Individual Workers Editor on `audit-relay`; Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-internal-read-proxy` | production | `production` | `deploy-internal-read-proxy.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `internal-read-proxy`; Queues Write; Workers Routes Write and Zone Read on `kiloapps.io` | 1 h, 1 active, 12/h, 2 per run |
 | `ci-deploy-cloud-agent-next` | production | `production` | `deploy-cloud-agent-next.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Individual Workers Editor on `cloud-agent-next`; Containers, Queues, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.ai` and `kilosessions.ai` | 1 h, 1 active, 12/h, 4 per run |
-| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 30/h |
+| `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 45 min, 1 active, 30/h |
 | `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
-| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
+| `ci-cloud-self-serve-create` | production | `production-infra-apply` | `Kilo-Org/infra` → `infra-self-serve-apply.yml` | `workflow_dispatch` | D1, Queues, Workers KV Storage and Workers R2 Storage Write | 15 min, 1 active, 6/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
@@ -2253,9 +2273,10 @@ workflow; changing a credential selector does not affect them.
 - **R2.** The Cloud Agent runtime jobs take temporary S3 credentials for the runtime bucket from
   the token (`scripts/ci/r2-temp-credentials.sh`, `POST /accounts/<account>/r2/temp-access-credentials`,
   prefix `runtime-artifacts/v1/`, 1 hour), derived from the R2 API token whose access key id is
-  the repository variable `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID`. R2 Storage Write reaches
-  every bucket for the token's hour, as a Worker binding deployed with Workers Scripts Write already
-  does (Q65).
+  the repository variable `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID`. The publisher token itself
+  lives 45 minutes (the `publish-sts` job timeout), while the derived temporary S3 credentials keep
+  their independent 1-hour lifetime. R2 Storage Write reaches every bucket for the token's lifetime,
+  as a Worker binding deployed with Workers Scripts Write already does (Q65).
 - **Before a switch becomes `sts`:** the repository variable
   `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID` is set, and the `cloud-agent-runtime-publication`
   GitHub environment admits `main` only. Done 2026-11-27: the five new group ids match Cloudflare's
@@ -2278,11 +2299,10 @@ workflow; changing a credential selector does not affect them.
   credentials, and the job mints its deploy token after the wait. Both mints run under
   `ci-deploy-cloud-agent-next` in sequence, so that policy holds one active token at a time.
   Only the runtime publisher's credentials can write.
-- **The catalog index, for Igor.** The Vectorize upsert moved out of `catalog-merge` into
-  `catalog-index-sts`, which runs after `catalog-merge` passed, so a failed upsert fails
-  `catalog-index-sts`, not the required `catalog-merge` check. `catalog-index-sts` binds
-  the GitHub environment `production`, so each main push that changes the catalog records a
-  deployment there.
+- **The catalog index.** On main, `catalog-verify` mints the catalog token for regeneration.
+  `catalog-merge` reports the result without token permissions. The required check is
+  `catalog (PR)`. The separate `catalog-index-sts` job binds the `production` environment and
+  mints the index token only when an upsert is needed. A failed upsert fails that job.
   The [Workers AI REST setup guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/#1-get-api-token-and-account-id)
   calls for Workers AI Read and Edit for the embedding requests. Vectorize Write covers upsert
   and pruning. The catalog grant matches the dedicated legacy catalog policy, including Vectorize

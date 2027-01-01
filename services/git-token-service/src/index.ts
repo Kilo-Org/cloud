@@ -43,6 +43,7 @@ import {
   getTokenForIntegrationParamsSchema as GetTokenForIntegrationParamsSchema,
   type GetTokenForIntegrationParams,
   type GetTokenForIntegrationResult,
+  type GitHubAppType,
   type GetTokenForRepoParams,
   type GetTokenForRepoResult,
   type GetTokenForRepositoryIdParams,
@@ -151,7 +152,6 @@ import {
   GitHubTokenGenerationError,
   GitHubTokenService,
   narrowSessionRepositoryPermissions,
-  type GitHubAppType,
 } from './github-token-service.js';
 import { GitLabLookupService, type GitLabLookupSuccess } from './gitlab-lookup-service.js';
 import { resolveGitLabRuntimeToken } from './gitlab-runtime-token-resolver.js';
@@ -163,10 +163,10 @@ import {
   GitLabSessionCapabilityCodec,
   GitLabSessionCapabilityError,
   validateGitLabSessionCapabilityPath,
-  type GitLabAuthType,
   type GitLabCapabilityCredentialSource,
   type GitLabSessionIdentity,
 } from './gitlab-session-capability.js';
+import { type GitLabAuthType } from '@kilocode/worker-utils/gitlab-credential';
 import {
   normalizeGitLabInstanceUrl,
   parseGitLabBaseUrl,
@@ -673,7 +673,6 @@ export class GitTokenRPCEntrypoint
     const { data } = gitTokenRpcPropsSchema.safeParse(this.secretsCtx.props);
     const admission = await gitTokenRpcReceiver.admit(auth, this.env, route, {
       waitUntil: promise => this.ctx.waitUntil(promise),
-      mode: 'enforce',
       expectedCaller: data?.caller,
     });
     if (admission.status !== 'admitted') return admission.status;
@@ -2275,10 +2274,9 @@ export class GitTokenRPCEntrypoint
   }
 
   #getGitLabAuthType(integration: GitLabLookupSuccess): GitLabAuthType | null {
-    if (integration.integrationType === 'oauth' || integration.integrationType === 'pat') {
-      return integration.integrationType;
-    }
-    return integration.metadata.auth_type ?? null;
+    return integration.integrationType === 'oauth' || integration.integrationType === 'pat'
+      ? integration.integrationType
+      : null;
   }
 
   #getGitLabSessionIdentity(integration: GitLabLookupSuccess): GitLabSessionIdentity | null {

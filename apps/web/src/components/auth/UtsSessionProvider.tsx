@@ -11,10 +11,8 @@ import {
   type PropsWithChildren,
 } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { SessionContext, type SessionContextValue } from 'next-auth/react';
 import { useUser } from '@/hooks/useUser';
 import type { ClientUser } from '@/lib/user/client-user';
-import { z } from 'zod';
 import {
   BrowserSessionModeContext,
   isPeerSignOutNotice,
@@ -24,7 +22,10 @@ import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
 import {
   BROWSER_SESSION_CHECK_HEADER,
+  browserSessionAnswerSchema,
+  browserSessionViewerAnswerSchema,
   type BrowserSessionCheckReason,
+  type BrowserSessionSignedIn,
 } from '@/lib/auth/browser-session-check';
 import {
   UtsBrowserStatusContext,
@@ -35,20 +36,12 @@ import {
 export { UtsBrowserStatusContext, useUtsBrowserStatus };
 
 const SESSION_PATH = '/api/auth/uts/session';
+const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
 const QUERY_KEY = ['browser-session'] as const;
-const ScopedMarkerSchema = z.strictObject({ browserAuthority: z.literal('scoped') });
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
 
-const SignedInSchema = z.object({
-  status: z.literal('signed_in'),
-  family: z.enum(['uts', 'nextauth']),
-  expires: z.iso.datetime(),
-  isNewUser: z.boolean(),
-});
-
-type SignedInStatus = z.infer<typeof SignedInSchema>;
 type BrowserStatusAttempt = {
   check: BrowserSessionCheck;
   attempt: string;
@@ -66,48 +59,26 @@ type BrowserViewerState =
   | { kind: 'unavailable' };
 
 const UtsBrowserViewerContext = createContext<BrowserViewerState>({ kind: 'waiting' });
-/**
- * NextAuth publishes its client context through an optional `React.createContext` call, so a test
- * that replaces `next-auth/react` with a bare `signOut` leaves `SessionContext` undefined, and
- * `useContext(undefined)` throws while reading `$$typeof`. This empty context keeps such a test
- * renderable: it reports loading, exactly like a NextAuth client that has not answered yet.
- */
-const FALLBACK_SESSION_CONTEXT = createContext<SessionContextValue | undefined>(undefined);
 
 export function useBrowserStatus() {
-  const uts = useUtsBrowserStatus();
-  const legacy = useContext(SessionContext ?? FALLBACK_SESSION_CONTEXT);
-  return uts?.status ?? legacy?.status ?? 'loading';
+  return useUtsBrowserStatus()?.status ?? 'loading';
 }
 
 export function useBrowserViewer() {
   const uts = useUtsBrowserStatus();
   const viewer = useContext(UtsBrowserViewerContext);
-  const legacy = useContext(SessionContext ?? FALLBACK_SESSION_CONTEXT);
-  if (uts !== null) {
-    const user = viewer.kind === 'resolved' ? viewer.user : undefined;
-    return {
-      status: uts.status,
-      identityPending: user === undefined,
-      id: user?.id,
-      kiloUserId: user?.id,
-      name: user?.google_user_name,
-      email: user?.google_user_email,
-      // Staff admission is the server's, for either session family: the role is the account's
-      // own, and the server still checks network, session and step-up on every staff request.
-      isAdmin: user?.is_admin === true,
-      isNewUser: uts.isNewUser,
-    };
-  }
+  const user = viewer.kind === 'resolved' ? viewer.user : undefined;
   return {
-    status: legacy?.status ?? 'loading',
-    identityPending: false,
-    id: legacy?.data?.user?.id,
-    kiloUserId: legacy?.data?.kiloUserId,
-    name: legacy?.data?.user?.name,
-    email: legacy?.data?.user?.email,
-    isAdmin: legacy?.data?.isAdmin === true,
-    isNewUser: legacy?.data?.isNewUser === true,
+    status: uts?.status ?? 'loading',
+    identityPending: user === undefined,
+    id: user?.id,
+    kiloUserId: user?.id,
+    name: user?.google_user_name,
+    email: user?.google_user_email,
+    // Staff admission is the server's: the role is the account's own, and the server still checks
+    // network, session, and step-up on every staff request.
+    isAdmin: user?.is_admin === true,
+    isNewUser: uts?.isNewUser === true,
   };
 }
 
@@ -135,15 +106,14 @@ export function usePinnedViewerUserId(expectedUserId: string | undefined): {
   };
 }
 
-const AnswerSchema = z.discriminatedUnion('status', [
-  SignedInSchema,
-  z.object({ status: z.enum(['signed_out', 'ended', 'refused']) }),
-]);
-
 export type BrowserSessionCheck =
-  | { kind: 'signed_in'; signedIn: SignedInStatus }
+  | { kind: 'signed_in'; signedIn: BrowserSessionSignedIn; user?: ClientUser }
   | { kind: 'signed_out' }
-  | { kind: 'unavailable'; retryAfterSeconds: number | null; signedIn: SignedInStatus | null };
+  | {
+      kind: 'unavailable';
+      retryAfterSeconds: number | null;
+      signedIn: BrowserSessionSignedIn | null;
+    };
 
 /**
  * One check of the browser's session. Only an answer the server gave for the session itself moves
@@ -173,10 +143,52 @@ export async function checkBrowserSession(
   if (response.status !== 200 && response.status !== 401 && response.status !== 403) {
     return unavailable(null);
   }
-  const answer = AnswerSchema.safeParse(await response.json().catch(() => null));
+  const answer = browserSessionAnswerSchema.safeParse(await response.json().catch(() => null));
   if (!answer.success) return unavailable(null);
   if (answer.data.status !== 'signed_in') return { kind: 'signed_out' };
   return response.status === 200 ? { kind: 'signed_in', signedIn: answer.data } : unavailable(null);
+}
+
+/**
+ * One check of the browser's session that also carries the sanitized client user when the
+ * server resolved it from the same session read. A signed-in answer without a user keeps the
+ * status and falls back to the account request.
+ */
+export async function checkBrowserSessionWithViewer(
+  previous: BrowserSessionCheck | undefined,
+  fetchImpl: typeof fetch = fetch,
+  reason?: BrowserSessionCheckReason
+): Promise<BrowserSessionCheck> {
+  const unavailable = (seconds: number | null): BrowserSessionCheck => ({
+    kind: 'unavailable',
+    retryAfterSeconds: seconds,
+    signedIn: previous === undefined || previous.kind === 'signed_out' ? null : previous.signedIn,
+  });
+  let response: Response;
+  try {
+    response = await fetchImpl(SESSION_VIEWER_PATH, {
+      cache: 'no-store',
+      ...(reason === undefined ? {} : { headers: { [BROWSER_SESSION_CHECK_HEADER]: reason } }),
+    });
+  } catch {
+    return unavailable(null);
+  }
+  if (response.status === 503) return unavailable(retryAfterSeconds(response));
+  if (response.status !== 200 && response.status !== 401 && response.status !== 403) {
+    return unavailable(null);
+  }
+  const answer = browserSessionViewerAnswerSchema.safeParse(
+    await response.json().catch(() => null)
+  );
+  if (!answer.success) return unavailable(null);
+  if (answer.data.status !== 'signed_in') return { kind: 'signed_out' };
+  if (response.status !== 200) return unavailable(null);
+  const { user, ...signedIn } = answer.data;
+  return {
+    kind: 'signed_in',
+    signedIn,
+    ...(user === undefined ? {} : { user: user as unknown as ClientUser }),
+  };
 }
 
 function retryDelayMs(check: BrowserSessionCheck | undefined): number | false {
@@ -185,30 +197,15 @@ function retryDelayMs(check: BrowserSessionCheck | undefined): number | false {
   return Math.min(Math.max(seconds, 1), MAX_RETRY_SECONDS) * 1000;
 }
 
-export function UtsSessionProvider({
-  children,
-  discoverLegacy = false,
-}: PropsWithChildren<{ discoverLegacy?: boolean }>) {
-  const legacy = useContext(SessionContext ?? FALLBACK_SESSION_CONTEXT);
-  const scopedMarker = ScopedMarkerSchema.safeParse(legacy?.data).success;
-  const LegacySessionContext = SessionContext ?? FALLBACK_SESSION_CONTEXT;
-  const [scopedSeen, setScopedSeen] = useState(false);
-  if (scopedMarker && !scopedSeen) setScopedSeen(true);
-  // NextAuth reports both a failed fetch and an empty reply as null. Neither is evidence that
-  // a legacy sign-out is safe, and a later failed fetch cannot undo scoped discovery.
-  const mode =
-    !discoverLegacy || scopedMarker || scopedSeen
-      ? 'uts'
-      : legacy?.status === 'authenticated'
-        ? 'nextauth'
-        : 'unresolved';
-  const enabled = mode === 'uts';
+export function UtsSessionProvider({ children }: PropsWithChildren) {
+  const mode = 'uts' as const;
+  const enabled = true;
   const queryClient = useQueryClient();
   const { data, fetchStatus, refetch } = useQuery({
     queryKey: QUERY_KEY,
     enabled,
     queryFn: async ({ signal }): Promise<BrowserStatusAttempt> => ({
-      check: await checkBrowserSession(
+      check: await checkBrowserSessionWithViewer(
         queryClient.getQueryData<BrowserStatusAttempt>(QUERY_KEY)?.check,
         (input, init) => fetch(input, { ...init, signal })
       ),
@@ -283,19 +280,33 @@ export function UtsSessionProvider({
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
+  const bundledViewer = check?.kind === 'signed_in' ? check.user : undefined;
+  const bundledViewerSettled =
+    enabled && bundledViewer !== undefined && check?.kind === 'signed_in' && fetchStatus === 'idle';
+  const resolvedBundledViewer = bundledViewerSettled ? bundledViewer : undefined;
   const viewerAttempt =
-    check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null;
+    check?.kind === 'signed_in' && bundledViewer === undefined && fetchStatus === 'idle'
+      ? (data?.attempt ?? null)
+      : null;
   const viewer = useUser(enabled ? viewerAttempt : null);
   const viewerPending =
-    viewerAttempt !== null && (viewer.isPending || viewer.fetchStatus === 'fetching');
+    bundledViewer === undefined &&
+    viewerAttempt !== null &&
+    (viewer.isPending || viewer.fetchStatus === 'fetching');
   // A fresh sign-in for another account gets a new verified expiry, so binding retention to it
   // keeps the previous session's viewer identity from surfacing across the account change.
   const viewerSession =
     check?.kind === 'signed_in' ? `${check.signedIn.family}:${check.signedIn.expires}` : null;
   const viewerSettled =
-    enabled && viewerAttempt !== null && !viewer.isPending && viewer.fetchStatus !== 'fetching';
+    enabled &&
+    (bundledViewerSettled ||
+      (viewerAttempt !== null && !viewer.isPending && viewer.fetchStatus !== 'fetching'));
   const resolvedViewerUser =
-    enabled && viewerAttempt !== null && !viewerPending ? (viewer.data ?? undefined) : undefined;
+    enabled && resolvedBundledViewer !== undefined
+      ? resolvedBundledViewer
+      : enabled && viewerAttempt !== null && !viewerPending
+        ? (viewer.data ?? undefined)
+        : undefined;
   const retained = lastViewerUserRef.current;
   const retainedViewerUser =
     enabled &&
@@ -353,7 +364,12 @@ export function UtsSessionProvider({
       lastViewerUserRef.current = null;
       return;
     }
-    if (viewerAttempt === null || viewerSession === null) return;
+    if (viewerSession === null) return;
+    if (resolvedBundledViewer !== undefined) {
+      lastViewerUserRef.current = { user: resolvedBundledViewer, identityReset, viewerSession };
+      return;
+    }
+    if (viewerAttempt === null) return;
     if (viewer.data !== undefined) {
       lastViewerUserRef.current =
         viewer.data === null ? null : { user: viewer.data, identityReset, viewerSession };
@@ -364,6 +380,7 @@ export function UtsSessionProvider({
     enabled,
     signedIn,
     check,
+    resolvedBundledViewer,
     viewer.data,
     viewerAttempt,
     viewerSettled,
@@ -407,39 +424,37 @@ export function UtsSessionProvider({
 
   return (
     <BrowserSessionModeContext.Provider value={mode}>
-      <LegacySessionContext.Provider value={enabled ? undefined : legacy}>
-        <UtsBrowserStatusContext.Provider value={enabled ? value : null}>
-          {enabled && check?.kind === 'unavailable' && (
-            <div
-              role="status"
-              className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
+      <UtsBrowserStatusContext.Provider value={value}>
+        {check?.kind === 'unavailable' && (
+          <div
+            role="status"
+            className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
+          >
+            <span>We couldn&apos;t check your sign-in. Nothing was signed out.</span>
+            <button type="button" className="underline" onClick={() => void refetch()}>
+              Try again
+            </button>
+          </div>
+        )}
+        {viewerState.kind === 'unavailable' && (
+          <div
+            role="status"
+            className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
+          >
+            <span>We couldn&apos;t load your account. Nothing was signed out.</span>
+            <button
+              type="button"
+              className="underline"
+              onClick={() => void (viewer.isError ? viewer.refetch() : refetch())}
             >
-              <span>We couldn&apos;t check your sign-in. Nothing was signed out.</span>
-              <button type="button" className="underline" onClick={() => void refetch()}>
-                Try again
-              </button>
-            </div>
-          )}
-          {viewerState.kind === 'unavailable' && (
-            <div
-              role="status"
-              className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
-            >
-              <span>We couldn&apos;t load your account. Nothing was signed out.</span>
-              <button
-                type="button"
-                className="underline"
-                onClick={() => void (viewer.isError ? viewer.refetch() : refetch())}
-              >
-                Try again
-              </button>
-            </div>
-          )}
-          <UtsBrowserViewerContext.Provider value={viewerState}>
-            {children}
-          </UtsBrowserViewerContext.Provider>
-        </UtsBrowserStatusContext.Provider>
-      </LegacySessionContext.Provider>
+              Try again
+            </button>
+          </div>
+        )}
+        <UtsBrowserViewerContext.Provider value={viewerState}>
+          {children}
+        </UtsBrowserViewerContext.Provider>
+      </UtsBrowserStatusContext.Provider>
     </BrowserSessionModeContext.Provider>
   );
 }

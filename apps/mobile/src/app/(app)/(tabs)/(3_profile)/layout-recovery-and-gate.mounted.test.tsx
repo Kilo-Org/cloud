@@ -1,4 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from '@tanstack/react-query';
 import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -10,6 +15,17 @@ import ProfileLayout from './_layout';
 
 // A route the real contract does not name. The layout must register whatever
 // `TRIGGER_ROUTE_NAMES` exports, not a duplicated literal list.
+const invoicesQueryKeysSentinel = vi.hoisted(() => ({
+  ORGANIZATION_INVOICES_QUERY_KEY: [['organizations', 'invoicesPageSentinel']] as const,
+  PERSONAL_INVOICES_QUERY_KEY: [['user', 'invoicesPageSentinel']] as const,
+}));
+vi.mock('@/lib/invoices-query-key', () => invoicesQueryKeysSentinel);
+const creditTransactionsQueryKeySentinel = vi.hoisted(
+  () => [['organizations', 'creditTransactionsPageSentinel']] as const
+);
+vi.mock('@/lib/credit-transactions-query-key', () => ({
+  CREDIT_TRANSACTIONS_QUERY_KEY: creditTransactionsQueryKeySentinel,
+}));
 const triggerRouteSentinel = vi.hoisted(() => 'triggers/sentinel-route');
 vi.mock('@/lib/profile-route-stack', async importOriginal => {
   const actual = (await importOriginal()) as typeof ProfileRouteStackModule;
@@ -19,12 +35,25 @@ vi.mock('@/lib/profile-route-stack', async importOriginal => {
   };
 });
 
+const capturedQueryPrefixes = vi.hoisted(() => ({
+  queryPrefixes: undefined as readonly (readonly unknown[])[] | undefined,
+}));
+
 // The tab's recovery boundary owns the error surface and its reads, which its
-// own suite covers. Here it must only still wrap the navigator: a screen throw
-// has to reach it while the scene gate under the Stack hides covered scenes.
+// own suite covers. Here it must only capture them and still wrap the
+// navigator: a screen throw has to reach it while the scene gate under the
+// Stack hides covered scenes.
 vi.mock('@/components/tab-stack-error-boundary', () => ({
-  TabStackErrorBoundary: ({ children }: { children: ReactElement }) =>
-    createElement('TabStackErrorBoundary', null, children),
+  TabStackErrorBoundary: ({
+    children,
+    queryPrefixes,
+  }: {
+    children: ReactElement;
+    queryPrefixes: readonly (readonly unknown[])[];
+  }) => {
+    capturedQueryPrefixes.queryPrefixes = queryPrefixes;
+    return createElement('TabStackErrorBoundary', null, children);
+  },
 }));
 vi.mock('@/components/app-unlock-screen', () => ({
   appUnlockScreenLayout: ({ children }: { children: ReactElement }) => children,
@@ -142,24 +171,36 @@ function gate(renderer: TestRenderer.ReactTestRenderer) {
 beforeEach(() => {
   scene.setFocused(true);
   appState.clear();
+  capturedQueryPrefixes.queryPrefixes = undefined;
 });
 
-it('foreground-refreshes its prefixes except security-owned and credit-activity page reads', () => {
+it('foreground-refreshes its prefixes except infinite and security-owned reads', () => {
   const queryClient = new QueryClient();
   const trpcQueryKey = (path: string[]) => [path, { input: {}, type: 'query' }] as const;
   const refreshedKeys: readonly (readonly unknown[])[] = [
     trpcQueryKey(['user', 'getMe']),
+    trpcQueryKey(['user', 'getCreditGrantHistory']),
     trpcQueryKey(['organizations', 'list']),
+    trpcQueryKey(['organizations', 'groups', 'list']),
     trpcQueryKey(['personalReviewAgent', 'list']),
     trpcQueryKey(['kiloPass', 'summary']),
     trpcQueryKey(['agentProfiles', 'list']),
   ];
+  const excludedKeys: readonly (readonly unknown[])[] = [
+    trpcQueryKey(['user', 'getNotificationHistory']),
+    trpcQueryKey(['user', 'getCreditDeductionHistory']),
+    trpcQueryKey(['user', 'getCreditPurchaseHistory']),
+    trpcQueryKey(['user', 'invoicesPageSentinel']),
+    trpcQueryKey(['organizations', 'creditTransactionsPageSentinel']),
+    trpcQueryKey(['organizations', 'invoicesPageSentinel']),
+    trpcQueryKey(['organizations', 'groups', 'searchMembers']),
+    trpcQueryKey(['organizations', 'securityAgent']),
+    trpcQueryKey(['kiloPass', 'getBillingHistory']),
+    trpcQueryKey(['kiloPass', 'getCreditHistory']),
+    trpcQueryKey(['kiloPass', 'getState']),
+  ];
   const securityKey = trpcQueryKey(['securityAgent', 'list']);
-  const creditKey = [
-    ['organizations', 'creditTransactionsPage'],
-    { input: { organizationId: 'org-1' }, type: 'query' },
-  ] as const;
-  for (const key of [...refreshedKeys, securityKey, creditKey]) {
+  for (const key of [...refreshedKeys, ...excludedKeys, securityKey]) {
     queryClient.setQueryData(key, { marker: true });
   }
   const renderer = mount(queryClient);
@@ -172,12 +213,100 @@ it('foreground-refreshes its prefixes except security-owned and credit-activity 
   for (const key of refreshedKeys) {
     expect(queryClient.getQueryState(key)?.isInvalidated, String(key[0])).toBe(true);
   }
-  expect(queryClient.getQueryState(securityKey)?.isInvalidated).not.toBe(true);
-  expect(queryClient.getQueryState(creditKey)?.isInvalidated).not.toBe(true);
+  for (const key of [...excludedKeys, securityKey]) {
+    expect(queryClient.getQueryState(key)?.isInvalidated, String(key[0])).not.toBe(true);
+  }
   act(() => {
     renderer.unmount();
   });
 });
+
+it('performs zero refetches for an active multi-page infinite query under an excluded prefix', async () => {
+  const queryClient = new QueryClient();
+  const infiniteKey = [['user', 'getNotificationHistory'], { input: {}, type: 'query' }] as const;
+  const queryFn = vi.fn(({ pageParam }: { pageParam: number }) =>
+    Promise.resolve({ page: pageParam })
+  );
+  const observer = new InfiniteQueryObserver(queryClient, {
+    queryKey: infiniteKey,
+    queryFn,
+    initialPageParam: 0,
+    getNextPageParam: (lastPage: { page: number }) =>
+      lastPage.page < 2 ? lastPage.page + 1 : undefined,
+    staleTime: Infinity,
+  });
+  await observer.refetch();
+  await observer.fetchNextPage();
+  await observer.fetchNextPage();
+  expect(queryFn).toHaveBeenCalledTimes(3);
+  expect(observer.getCurrentResult().data?.pages).toHaveLength(3);
+  const unsubscribe = observer.subscribe(() => undefined);
+  queryFn.mockClear();
+
+  const renderer = mount(queryClient);
+  act(() => {
+    appState.emit('background');
+  });
+  act(() => {
+    appState.emit('active');
+  });
+  await act(async () => {
+    await new Promise<void>(resolve => {
+      setTimeout(resolve, 0);
+    });
+  });
+
+  expect(queryFn).not.toHaveBeenCalled();
+  expect(queryClient.getQueryState(infiniteKey)?.isInvalidated).not.toBe(true);
+
+  unsubscribe();
+  act(() => {
+    renderer.unmount();
+  });
+});
+
+it.each([
+  { name: 'fresh', staleTime: 5 * 60 * 1000, refetches: 0 },
+  { name: 'stale', staleTime: 0, refetches: 1 },
+])(
+  'refetches an active kiloPass.getState observer only while stale ($name)',
+  async ({ staleTime, refetches }) => {
+    const queryClient = new QueryClient();
+    const stateKey = [['kiloPass', 'getState'], { input: {}, type: 'query' }] as const;
+    const queryFn = vi.fn(() => Promise.resolve({ marker: true }));
+    const observer = new QueryObserver(queryClient, {
+      queryKey: stateKey,
+      queryFn,
+      staleTime,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await act(async () => {
+      await observer.refetch();
+    });
+    queryFn.mockClear();
+
+    const renderer = mount(queryClient);
+    act(() => {
+      appState.emit('background');
+    });
+    act(() => {
+      appState.emit('active');
+    });
+    await act(async () => {
+      await new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+    });
+
+    expect(queryFn).toHaveBeenCalledTimes(refetches);
+    expect(queryClient.getQueryState(stateKey)?.isInvalidated).not.toBe(true);
+
+    unsubscribe();
+    act(() => {
+      renderer.unmount();
+    });
+  }
+);
 
 it('registers every canonical trigger route with the stack-repair screen options', () => {
   const renderer = mount();
@@ -189,6 +318,38 @@ it('registers every canonical trigger route with the stack-repair screen options
   for (const screen of triggerScreens) {
     expect(screen.props.options).toBe(profileStackRepairScreenOptions);
   }
+  act(() => {
+    renderer.unmount();
+  });
+});
+
+it('includes every profile root in the recovery boundary query prefixes', () => {
+  const renderer = mount();
+  const roots = (capturedQueryPrefixes.queryPrefixes ?? []).flatMap(prefix =>
+    prefix.flatMap(part => (Array.isArray(part) ? String(part[0]) : String(part)))
+  );
+  expect(new Set(roots)).toEqual(
+    new Set([
+      'user',
+      'organizations',
+      'personalReviewAgent',
+      'kiloPass',
+      'agentProfiles',
+      'platformIntegrations',
+      'githubApps',
+      'codingPlans',
+      'securityAgent',
+      'codeReviews',
+      'reviewMemory',
+      'spendAlerts',
+      'cloudAgentNext',
+      'cloudEnvironments',
+      'webhookTriggers',
+      'moderation',
+      'userExports',
+      'byok',
+    ])
+  );
   act(() => {
     renderer.unmount();
   });

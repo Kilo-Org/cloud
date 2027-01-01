@@ -5,6 +5,7 @@ import {
   internalMetadataUrl,
   webStsDeployment,
 } from '@/lib/internal-api-auth';
+import { captureException } from '@sentry/nextjs';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
@@ -27,13 +28,12 @@ import {
   dispatchSecurityLifecyclePush,
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { securityFindingTemplateVars } from '@/lib/security-notification-email-vars';
+import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { securityLifecyclePayloadShape } from '@kilocode/notifications/schemas';
-import { hasSupersededFindingIgnoredReason } from '@kilocode/worker-utils/security-finding-audit';
 import {
-  SecurityNotificationPolicySchema,
-  getEligibleSlaNotificationKind,
+  classifySecurityNotificationEligibility,
   getSecurityNotificationDispatchStatus,
-  meetsSecurityNotificationSeverityMinimum,
+  parseSecurityNotificationConfigState,
   type SecurityNotificationDispatchResponse,
 } from '@kilocode/worker-utils/security-notification-policy';
 
@@ -195,59 +195,6 @@ async function authorizedLifecycleAudience(
   return { scope: 'personal', recipientUserIds: rows.map(row => row.id) };
 }
 
-// The dispatch query LEFT JOINs the GitHub security-scan config onto the
-// notification row. The UQ_agent_configs_org_agent_platform and
-// UQ_agent_configs_user_agent_platform unique constraints allow at most one
-// config per owner/agent_type/platform, so the join cannot multiply rows.
-// A null isEnabled means no config matched (absent or ownerless finding).
-function currentConfig(row: {
-  configIsEnabled: boolean | null;
-  configConfig: (typeof agent_configs.$inferSelect)['config'] | null;
-}) {
-  if (!row.configIsEnabled) return { kind: 'disabled' as const };
-  const parsed = SecurityNotificationPolicySchema.safeParse(row.configConfig ?? {});
-  if (!parsed.success) return { kind: 'malformed' as const };
-  return { kind: 'enabled' as const, policy: parsed.data };
-}
-
-function isNotificationStillEligible(
-  row: {
-    kind: SecurityFindingNotificationKind;
-    findingStatus: string;
-    severity: string;
-    slaDueAt: string | null;
-    ignoredReason: string | null;
-  },
-  policy: z.infer<typeof SecurityNotificationPolicySchema>
-): boolean {
-  if (row.findingStatus !== 'open') return false;
-  if (hasSupersededFindingIgnoredReason(row.ignoredReason)) return false;
-  if (row.kind === 'new_finding') {
-    return (
-      policy.new_finding_notifications_enabled &&
-      meetsSecurityNotificationSeverityMinimum(
-        row.severity,
-        policy.new_finding_notification_min_severity
-      )
-    );
-  }
-
-  const kind = getEligibleSlaNotificationKind({
-    status: row.findingStatus,
-    isAgentEnabled: true,
-    slaEnabled: policy.sla_enabled,
-    slaNotificationsEnabled: policy.sla_notifications_enabled,
-    severity: row.severity,
-    minimumSeverity: policy.sla_notification_min_severity,
-    slaDueAt: row.slaDueAt,
-    warningDays: policy.sla_notification_warning_days,
-    now: new Date(),
-    isSuperseded: false,
-  });
-
-  return kind === row.kind;
-}
-
 export async function POST(req: NextRequest) {
   const auth = await authorizeInternalRouteRequest(
     req,
@@ -377,20 +324,26 @@ export async function POST(req: NextRequest) {
     return dispatchResponse({ outcome: 'cancelled', reason: 'not_sending' });
   }
 
-  const config = currentConfig(row);
-  if (config.kind === 'malformed') {
-    return dispatchResponse({ outcome: 'deferred', reason: 'invalid_notification_config' });
-  }
-  if (config.kind !== 'enabled') {
-    return dispatchResponse({ outcome: 'cancelled', reason: 'security_agent_disabled' });
-  }
-
-  if (!(await recipientStillAuthorized(row))) {
-    return dispatchResponse({ outcome: 'cancelled', reason: 'recipient_not_authorized' });
-  }
-
-  if (!isNotificationStillEligible(row, config.policy)) {
-    return dispatchResponse({ outcome: 'cancelled', reason: 'finding_ineligible' });
+  // The dispatch query LEFT JOINs the GitHub security-scan config onto the
+  // notification row. The UQ_agent_configs_org_agent_platform and
+  // UQ_agent_configs_user_agent_platform unique constraints allow at most one
+  // config per owner/agent_type/platform, so the join cannot multiply rows.
+  // A null isEnabled means no config matched (absent or ownerless finding).
+  const configState = parseSecurityNotificationConfigState(row);
+  const recipientAuthorized =
+    configState.state === 'enabled' ? await recipientStillAuthorized(row) : false;
+  const decision = classifySecurityNotificationEligibility({
+    configState,
+    recipientAuthorized,
+    kind: row.kind,
+    findingStatus: row.findingStatus,
+    severity: row.severity,
+    slaDueAt: row.slaDueAt,
+    ignoredReason: row.ignoredReason,
+    now: new Date(),
+  });
+  if (decision.outcome !== 'eligible') {
+    return dispatchResponse(decision);
   }
 
   if (!row.recipientEmail) {
@@ -398,8 +351,9 @@ export async function POST(req: NextRequest) {
   }
 
   const templateName = notificationKindToTemplate[row.kind];
+  const recipientEmail = row.recipientEmail;
   const result = await sendEmail({
-    to: row.recipientEmail,
+    to: recipientEmail,
     templateName,
     templateVars: securityFindingTemplateVars({
       severity: row.severity,
@@ -413,7 +367,34 @@ export async function POST(req: NextRequest) {
       actionUrl: actionUrl(row),
       manageNotificationsUrl: manageNotificationsUrl(row),
     }),
-  }).catch(() => null);
+  }).catch(error => {
+    const sanitizedError = sanitizeErrorForTelemetry(error, [recipientEmail]);
+    console.error(
+      JSON.stringify({
+        event: 'security_notification_email_send_failed',
+        route: 'security_agent_notifications',
+        notificationId: row.notificationId,
+        findingId: row.findingId,
+        notificationKind: row.kind,
+        templateName,
+        errorName: sanitizedError.name,
+        error: sanitizedError.message,
+      })
+    );
+    captureException(sanitizedError, {
+      tags: {
+        source: 'security-agent-notifications-api',
+        operation: 'security_notification_email_send',
+        notificationKind: row.kind,
+        templateName,
+      },
+      extra: {
+        notificationId: row.notificationId,
+        findingId: row.findingId,
+      },
+    });
+    return null;
+  });
 
   if (!result) {
     return dispatchResponse({ outcome: 'retryable_failure', reason: 'provider_unavailable' });

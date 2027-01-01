@@ -2,13 +2,17 @@ import {
   type GlanceableAgentsSnapshot,
   glanceableAgentsSnapshotSchema,
   isEligibleGlanceableWork,
+  isTerminalGlanceableStatus,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { type AndroidNotificationChannelId } from '@kilocode/notifications/schemas';
 import { requireOptionalNativeModule } from 'expo';
 
+import { getHomeWidgetDataForSnapshot } from '@/lib/glanceable/home-widget-data';
 import { type WaitingAsk } from '@/lib/glanceable/waiting-ask';
 import { LAUNCHER_SESSION_URL_PREFIX, launcherSessionUrl } from '@/lib/launcher-surfaces';
 import { parseTimestamp } from '@/lib/utils';
+
+import { widgetRedrawBoundaries } from './widget-boundaries';
 
 /**
  * JS wrapper over the local `ActiveAgentsLiveUpdate` native module. The native
@@ -23,11 +27,14 @@ import { parseTimestamp } from '@/lib/utils';
  * One card: the system-template content plus its actions. A single record keeps
  * both native entry points within Expo's eight-argument `Function` limit.
  * `approveLabel` and `newAgentLabel` are null when the card omits that action.
+ * `needsInput` carries the canonical notification kind so native does not infer
+ * it from the channel id alone.
  */
 export type LiveUpdateCard = {
   title: string;
   text: string;
   textIsError: boolean;
+  needsInput: boolean;
   subText: string | null;
   compactText: string | null;
   openLabel: string;
@@ -57,6 +64,7 @@ type LiveUpdateNativeModule = {
   ): void;
   end(): void;
   setWidgetSnapshot(snapshot: string, expiresAt: number): void;
+  setWidgetSnapshotWithRedraw?(snapshot: string, expiresAt: number, redrawTimes: string): void;
   getWidgetSnapshot(): string | null;
   getPostedChannel(): string | null;
 };
@@ -166,17 +174,53 @@ export function end(): void {
 let widgetSnapshotWriteEpoch = 0;
 let lastWrittenWidgetSnapshot: GlanceableAgentsSnapshot | null = null;
 
-/** Persist before rendering; the native receiver owns the single future expiry. */
+/**
+ * Local instants where the placed widget's copy changes without new data. The
+ * native expiry already redraws at `expiresAt`, so that instant is left to the
+ * expiry alarm; later boundaries still matter because the Home widget retains
+ * its counts and dynamic wake/footer copy past activity expiry.
+ */
+function widgetRedrawTimes(
+  snapshot: GlanceableAgentsSnapshot,
+  expiresAt: number,
+  now: number
+): number[] {
+  if (isTerminalGlanceableStatus(snapshot.status)) {
+    return [];
+  }
+  const homeData = getHomeWidgetDataForSnapshot(snapshot);
+  const presented = homeData.snapshot;
+  const showsClock =
+    presented.status === 'empty' ||
+    ((presented.status === 'happy' || presented.status === 'stale') &&
+      isEligibleGlanceableWork(presented));
+  if (!showsClock) {
+    return [];
+  }
+  return widgetRedrawBoundaries(snapshot, homeData, now).filter(
+    at => expiresAt <= 0 || at !== expiresAt
+  );
+}
+
+/** Persist before rendering; the native receiver owns the expiry and local redraw boundaries. */
 export function setWidgetSnapshot(snapshot: GlanceableAgentsSnapshot): void {
   widgetSnapshotWriteEpoch += 1;
   lastWrittenWidgetSnapshot = snapshot;
+  const now = Date.now();
   const expiresAt = parseTimestamp(snapshot.expiresAt).getTime();
   const needsExpiry =
     (snapshot.status === 'happy' || snapshot.status === 'stale') &&
     isEligibleGlanceableWork(snapshot) &&
     Number.isFinite(expiresAt) &&
-    expiresAt > Date.now();
-  nativeModule?.setWidgetSnapshot(JSON.stringify(snapshot), needsExpiry ? expiresAt : 0);
+    expiresAt > now;
+  const serialized = JSON.stringify(snapshot);
+  const deadline = needsExpiry ? expiresAt : 0;
+  if (nativeModule?.setWidgetSnapshotWithRedraw !== undefined) {
+    const redrawTimes = widgetRedrawTimes(snapshot, deadline, now);
+    nativeModule.setWidgetSnapshotWithRedraw(serialized, deadline, JSON.stringify(redrawTimes));
+  } else {
+    nativeModule?.setWidgetSnapshot(serialized, deadline);
+  }
 }
 
 /** Monotonic write counter: every snapshot write invalidates cached widget props. */

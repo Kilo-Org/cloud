@@ -35,7 +35,7 @@ const SAA_URL =
 const WEB_REMEDIATION_URL =
   'https://app.kilo.ai/api/internal/security-remediation-callback/attempt-1?attempt=a';
 const SAA_REMEDIATION_URL =
-  'https://security-auto-analysis.kilosessions.ai/internal/security-remediation-callback/attempt-1?attempt=a';
+  'https://security-auto-analysis.kilosessions.ai/internal/security-remediation-callback/0f0e-1?attempt=a';
 
 const payload: ExecutionCallbackPayload = {
   sessionId: 'session-1',
@@ -118,11 +118,23 @@ describe('callbackAuth', () => {
   it.each([
     'https://example.com/api/internal/bot-session-callback/bot-1',
     'https://app.kilo.ai/api/internal/bot-session-callback/bot-1/extra',
-  ])('keeps the stored headers of unlisted target %s and never mints', async url => {
+    WEB_REMEDIATION_URL,
+    SAA_URL.replace('https://', 'https://user@'),
+    SAA_URL.replace('0f0e-1', '0f0e-1/extra'),
+    'not a URL',
+  ])('blocks unlisted production target %s before minting or sending', async url => {
     const STS = mintBinding();
     const headers = { Authorization: 'theirs', 'X-Bot-Callback-Proof': 'proof' };
-
-    expect(await callbackAuth({ STS, ...PRODUCTION }, { url, headers })).toEqual({
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    await expect(
+      deliverCallbackJob({ url, headers }, payload, 1, { env: { STS, ...PRODUCTION } })
+    ).resolves.toEqual({
+      type: 'failed',
+      error: 'callback credential unavailable: unlisted_callback_route',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await callbackAuth({ STS }, { url, headers })).toEqual({
       kind: 'headers',
       headers: { 'Content-Type': 'application/json', ...headers },
     });
@@ -451,6 +463,68 @@ describe('callbackAuth', () => {
         Authorization: `Bearer ${MINTED}`,
       },
     });
+  });
+
+  it.each([
+    ['the configured origin', 'http://localhost:3000', 'http://localhost:3000'],
+    [
+      'a configured URL with a path',
+      'https://backend.trycloudflare.com/base/',
+      'https://backend.trycloudflare.com',
+    ],
+    [
+      'loopback while a tunnel is configured',
+      'https://backend.trycloudflare.com',
+      'http://localhost:3000',
+    ],
+  ])('mints for %s only in development', async (_label, configured, origin) => {
+    const STS = mintBinding();
+    const env = {
+      STS,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      KILOCODE_BACKEND_BASE_URL: configured,
+    };
+    const target = {
+      url: `${origin}${new URL(REVIEW_URL).pathname}`,
+      headers: { 'X-Code-Review-Attempt-Proof': 'proof' },
+    };
+    expect(await callbackAuth({ ...env, ENVIRONMENT: 'production' }, target)).toEqual({
+      kind: 'unavailable',
+      reason: 'unlisted_callback_route',
+      terminal: true,
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
+    expect(await callbackAuth({ ...env, ENVIRONMENT: 'development' }, target)).toEqual({
+      kind: 'headers',
+      headers: {
+        'Content-Type': 'application/json',
+        ...target.headers,
+        Authorization: `Bearer ${MINTED}`,
+      },
+    });
+  });
+
+  it('mints nothing for another origin in development', async () => {
+    const STS = mintBinding();
+    const target = {
+      url: `https://other.trycloudflare.com${new URL(REVIEW_URL).pathname}`,
+      headers: { 'X-Code-Review-Attempt-Proof': 'proof' },
+    };
+    expect(
+      await callbackAuth(
+        {
+          STS,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+          ENVIRONMENT: 'development',
+          KILOCODE_BACKEND_BASE_URL: 'https://backend.trycloudflare.com',
+        },
+        target
+      )
+    ).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json', ...target.headers },
+    });
+    expect(STS.mintTokens).not.toHaveBeenCalled();
   });
 
   it('reports a missing binding and a denial without a token', async () => {

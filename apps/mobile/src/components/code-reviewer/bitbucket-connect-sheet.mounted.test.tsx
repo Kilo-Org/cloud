@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite pins the sheet's connect, OAuth attention, denial and authority states together over one harness */
 // The sheet's two entry answers: a workspace the token form can connect, and an
 // organization already connected through Bitbucket OAuth. `connect` refuses a
 // second integration, so the second case names that connection and says where
@@ -18,6 +19,7 @@ import {
   FORM,
   HEADER,
   leave,
+  MANAGEMENT,
   mount,
   mountForm,
   mountWithoutScope,
@@ -89,6 +91,99 @@ describe('BitbucketConnectSheet', () => {
     // The connection page is not a place this sheet sends the reader: the note
     // is text, and the sheet offers nothing to press.
     expect(root.findAll(node => Object.is(node.type, BUTTON))).toHaveLength(0);
+  });
+
+  it('renders the native management surface inline for OAuth attention states', async () => {
+    state.status.data = {
+      method: 'oauth',
+      integrationId: 'bitbucket-4',
+      status: 'workspace_selection_required',
+      canManage: true,
+      canSelectWorkspace: true,
+      availableWorkspaces: [],
+    };
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, FORM))).toHaveLength(0);
+    expect(rendersText(root, MANAGED_ON_WEB)).toBe(false);
+    const [management] = root.findAll(node => Object.is(node.type, MANAGEMENT));
+    expect(management?.props.scope).toBe('org-1');
+    expect(management?.props.status).toMatchObject({
+      status: 'workspace_selection_required',
+    });
+  });
+
+  it('keeps the OAuth management surface while token readiness is pending', async () => {
+    state.readinessPending = true;
+    state.status.data = {
+      method: 'oauth',
+      integrationId: 'bitbucket-4',
+      status: 'workspace_selection_required',
+      canManage: true,
+      canSelectWorkspace: true,
+      availableWorkspaces: [],
+    };
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, SKELETON))).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, MANAGEMENT))).toHaveLength(1);
+  });
+
+  it('keeps the OAuth management surface when token readiness fails', async () => {
+    state.readinessError = new Error('readiness unavailable');
+    state.status.data = {
+      method: 'oauth',
+      integrationId: 'bitbucket-4',
+      status: 'reconnect_required',
+      canManage: true,
+    };
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, QUERY_ERROR))).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, MANAGEMENT))).toHaveLength(1);
+  });
+
+  it('lets a connected workspace token outrank a stale OAuth attention status', async () => {
+    state.readiness.connected = true;
+    state.status.data = {
+      method: 'oauth',
+      integrationId: 'bitbucket-4',
+      status: 'workspace_selection_required',
+      canManage: true,
+      canSelectWorkspace: true,
+      availableWorkspaces: [],
+    };
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, MANAGEMENT))).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, FORM))).toHaveLength(1);
+  });
+
+  it('keeps the managed-on-web note for a connected OAuth authorization', async () => {
+    state.status.data = {
+      method: 'oauth',
+      integrationId: 'bitbucket-4',
+      status: 'connected',
+    };
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, MANAGEMENT))).toHaveLength(0);
+    expect(rendersText(root, MANAGED_ON_WEB)).toBe(true);
+  });
+
+  it('keeps the non-manager denial for an OAuth attention connection', async () => {
+    state.role = 'member';
+    state.status.data = {
+      method: 'oauth',
+      integrationId: 'bitbucket-4',
+      status: 'reconnect_required',
+      canManage: false,
+    };
+    const root = await mount();
+
+    expect(root.findAll(node => Object.is(node.type, MANAGEMENT))).toHaveLength(0);
+    expect(root.findAll(node => Object.is(node.type, PERMISSION_DENIED))).toHaveLength(1);
+    expect(root.findAll(node => Object.is(node.type, FORM))).toHaveLength(0);
   });
 
   it('keeps the token form for a workspace with no integration', async () => {

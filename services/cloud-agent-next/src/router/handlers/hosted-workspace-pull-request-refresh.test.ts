@@ -4,11 +4,12 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import type { MintRequest } from '@kilocode/sts-contracts';
 import * as stsSender from '@kilocode/worker-utils/sts-sender';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env, TRPCContext } from '../../types.js';
 import type * as workspacePullRequestModule from '../../session/workspace-pull-request.js';
 import { STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH } from '@kilocode/sts-contracts';
 import { router } from '../auth.js';
+import { logger } from '../../logger.js';
 import { refreshHostedWorkspacePullRequest } from './hosted-workspace-pull-request-refresh.js';
 import {
   workspacePullRequestKey,
@@ -382,6 +383,119 @@ describe('refreshHostedWorkspacePullRequest', () => {
     expect(result.refresh).toEqual({ status: 'unavailable', retryAt: null });
     expect(result.pullRequest).toMatchObject({ number: 142 });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('failure log telemetry', () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const traceId = '4'.repeat(32);
+    let restoreWithFields: (() => void) | undefined;
+
+    afterEach(() => {
+      restoreWithFields?.();
+      restoreWithFields = undefined;
+    });
+
+    function captureFailureLogs() {
+      const error = vi.fn();
+      const withFields = vi.spyOn(logger, 'withFields').mockReturnValue({ error } as never);
+      restoreWithFields = () => withFields.mockRestore();
+      return { withFields, error };
+    }
+
+    function loggedFields(withFields: ReturnType<typeof captureFailureLogs>['withFields']) {
+      return withFields.mock.calls.map(([fields]) => fields);
+    }
+
+    it('correlates fetch failures with the parsed trace id and logs bounded error attribution', async () => {
+      const rawMessage = `network down ${'x'.repeat(10_000)}`;
+      fetchMock.mockRejectedValueOnce(new Error(rawMessage));
+      const logs = captureFailureLogs();
+      const test = fixture({
+        summary: pullRequest(),
+        requestHeaders: { traceparent },
+      });
+
+      const result = await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(result.refresh).toEqual({ status: 'failed', retryAt: null });
+      expect(logs.error).toHaveBeenCalledWith('hosted workspace PR refresh request failed');
+      expect(loggedFields(logs.withFields)).toEqual([
+        {
+          traceId,
+          errorClass: 'Error',
+          error: expect.any(String),
+        },
+      ]);
+      const logged = loggedFields(logs.withFields)[0] as { error: string };
+      expect(logged.error.length).toBeLessThan(rawMessage.length);
+      expect(logged.error.length).toBeLessThanOrEqual(4 * 1024);
+    });
+
+    it('omits traceId from failure logs when traceparent is malformed', async () => {
+      fetchMock.mockRejectedValueOnce(new Error('network down'));
+      const logs = captureFailureLogs();
+      const test = fixture({
+        summary: pullRequest(),
+        requestHeaders: {
+          traceparent: `ff-${'4'.repeat(32)}-${'5'.repeat(16)}-01`,
+        },
+      });
+
+      await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(logs.error).toHaveBeenCalledWith('hosted workspace PR refresh request failed');
+      expect(loggedFields(logs.withFields)).toEqual([
+        {
+          errorClass: 'Error',
+          error: 'network down',
+        },
+      ]);
+    });
+
+    it.each([
+      {
+        name: 'backend rejection',
+        setup: () => fetchMock.mockResolvedValueOnce(backendResponse({ error: 'no' }, 403)),
+      },
+      {
+        name: 'backend failure status',
+        setup: () => fetchMock.mockResolvedValueOnce(backendResponse({ error: 'boom' }, 500)),
+      },
+      {
+        name: 'invalid result',
+        setup: () => fetchMock.mockResolvedValueOnce(backendResponse({ status: 'surprise' })),
+      },
+    ])('includes the parsed trace id on %s failure logs', async ({ setup }) => {
+      setup();
+      const logs = captureFailureLogs();
+      const test = fixture({
+        summary: pullRequest(),
+        requestHeaders: { traceparent },
+      });
+
+      await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(logs.error).toHaveBeenCalledOnce();
+      for (const fields of loggedFields(logs.withFields)) {
+        expect(fields).toMatchObject({ traceId });
+      }
+    });
+
+    it('includes the parsed trace id when no credential is available', async () => {
+      const logs = captureFailureLogs();
+      const test = fixture({
+        summary: pullRequest(),
+        env: { INTERNAL_API_SECRET: undefined },
+        requestHeaders: { traceparent },
+      });
+
+      await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
+
+      expect(logs.error).toHaveBeenCalledOnce();
+      for (const fields of loggedFields(logs.withFields)) {
+        expect(fields).toMatchObject({ traceId });
+      }
+    });
   });
 
   describe('production STS', () => {

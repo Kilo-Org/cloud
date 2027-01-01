@@ -23,7 +23,7 @@ import {
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { MessageSquare, RotateCcw } from '@/components/ui/icons';
 import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { Platform, type TextInstance, View } from 'react-native';
@@ -201,6 +201,7 @@ import {
   releaseChildSessionSheet,
 } from '@/components/agents/child-session-sheet-state';
 import { PartDetailSheetHost } from '@/components/agents/part-detail-sheet-host';
+import { ToolDetailScopeContext } from '@/components/agents/tool-detail-scope-context';
 import { PartRenderer } from '@/components/agents/part-renderer';
 import { CondensedToolRunRow } from '@/components/agents/tool-run-rows';
 import { ToolRunSheetHost } from '@/components/agents/tool-run-sheet-host';
@@ -277,6 +278,8 @@ import {
 import { trpcClient } from '@/lib/trpc';
 import { cn } from '@/lib/utils';
 import { SessionHandoffAdvertiser } from '@/lib/session-handoff';
+
+const MemoizedChatComposer = memo(ChatComposer);
 
 const GOAL_ACTION_LABEL_KEY = {
   edit: 'agentChat.goal.edit',
@@ -384,6 +387,11 @@ export function SessionDetailContent({
   // Session-route navigation only: `replace` in one native-stack commit crashes
   // Android Fabric (KILO-APP-25). Other `router` uses here are unaffected.
   const sessionRouter = useStackSafeReplace();
+  // Like `routerRef`, read the navigation object at call time so callbacks the
+  // memoized composer receives keep their identity when the navigator returns a
+  // fresh wrapper on an unrelated render.
+  const sessionRouterRef = useRef(sessionRouter);
+  sessionRouterRef.current = sessionRouter;
   // A Back that lands while one of the composer's pickers is still opening is
   // delivered to this screen by the native stack; it closes the picker instead.
   usePickerAboveLeaveGuard();
@@ -899,11 +907,27 @@ export function SessionDetailContent({
       ? { sessionId, ownerConnectionId: remoteModelState.ownerConnectionId }
       : null
   );
-  const { profileAgents: effectiveProfileAgents } = useEffectiveProfileCustomModes(
+  const { profileAgents: reportedProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
     activeSessionProfileId,
     { enabled: sessionDataLoaded }
   );
+  // The profile hook rebuilds its projection array on every render even when
+  // the same agents come back. Hold the previous reference while the members
+  // are unchanged so the role view (and the composer's mode control) keeps its
+  // identity across transcript-only publishes.
+  const effectiveProfileAgentsRef = useRef(reportedProfileAgents);
+  const effectiveProfileAgents = useMemo(() => {
+    const previous = effectiveProfileAgentsRef.current;
+    if (
+      previous.length === reportedProfileAgents.length &&
+      previous.every((agent, index) => agent === reportedProfileAgents[index])
+    ) {
+      return previous;
+    }
+    effectiveProfileAgentsRef.current = reportedProfileAgents;
+    return reportedProfileAgents;
+  }, [reportedProfileAgents]);
   const roleView = useMemo(
     () =>
       resolveSessionRoleView({
@@ -973,6 +997,22 @@ export function SessionDetailContent({
       applyCloudAgentModelOverride(mode);
     },
     [setCurrentMode, sessionConfig, setSessionConfig, applyCloudAgentModelOverride]
+  );
+  const composerModeControl = useMemo(
+    () => ({ mode: currentMode, onModeChange: handleModeChange, customOptions }),
+    [currentMode, handleModeChange, customOptions]
+  );
+  const handleAcceptSuggestion = useCallback(
+    async (requestId: string, index: number) => {
+      await manager.acceptSuggestion(requestId, index);
+    },
+    [manager]
+  );
+  const handleDismissSuggestion = useCallback(
+    async (requestId: string) => {
+      await manager.dismissSuggestion(requestId);
+    },
+    [manager]
   );
 
   const viewTrackedRef = useRef<string | null>(null);
@@ -2013,6 +2053,11 @@ export function SessionDetailContent({
     }
   }, [manager, refetchCatalog, sessionModels.source]);
 
+  // Persisting the picked model reads the active organization through the
+  // preference hook. Read the latest setter at call time so a wrapper the hook
+  // rebuilds on an unrelated render does not churn the composer's callback.
+  const savePersistedModelRef = useRef(savePersistedModel);
+  savePersistedModelRef.current = savePersistedModel;
   const handleModelSelect = useCallback(
     (value: string, variant: string, pickerSelection?: ModelPickerSelection) => {
       if (activeSessionType === 'remote') {
@@ -2036,9 +2081,9 @@ export function SessionDetailContent({
         model: value,
         ...(variant ? { variant } : {}),
       });
-      savePersistedModel({ model: value, ...(variant ? { variant } : {}) });
+      savePersistedModelRef.current({ model: value, ...(variant ? { variant } : {}) });
     },
-    [activeSessionType, manager, modelOptions, savePersistedModel]
+    [activeSessionType, manager, modelOptions]
   );
 
   const shouldShowLoading =
@@ -2441,6 +2486,13 @@ export function SessionDetailContent({
     contextInfo === undefined &&
     terminalError === null &&
     !isSessionChromePending;
+  const handleOpenContextSheet = useCallback(() => {
+    setOpenContextSheetIdentity({
+      sessionId,
+      providerID: contextInfo?.providerID,
+      modelID: contextInfo?.modelID,
+    });
+  }, [sessionId, contextInfo?.providerID, contextInfo?.modelID]);
   const headerRight = (
     // The pill leads and the Follow control takes the trailing edge. The pill
     // reserves the width of both readings, so a session that starts reporting
@@ -2464,17 +2516,7 @@ export function SessionDetailContent({
         // transcript is still loading and after a failed open. A state that
         // hides the control locks the user out of the settings behind it; the
         // one state with neither settings nor usage to open is excluded above.
-        onPress={
-          contextPillHasNothingToReport
-            ? undefined
-            : () => {
-                setOpenContextSheetIdentity({
-                  sessionId,
-                  providerID: contextInfo?.providerID,
-                  modelID: contextInfo?.modelID,
-                });
-              }
-        }
+        onPress={contextPillHasNothingToReport ? undefined : handleOpenContextSheet}
       />
       <SessionFollowButton sessionId={sessionId} />
     </View>
@@ -2787,14 +2829,14 @@ export function SessionDetailContent({
     // tick, and the agents tab refetches on focus.
     const result = await createAndNavigateAgentSession({
       create: manager.createRemoteSession.bind(manager),
-      router: sessionRouter,
+      router: sessionRouterRef.current,
       organizationId,
       onError: message => {
         toast.error(message);
       },
     });
     return result.success;
-  }, [manager, sessionRouter, organizationId, sessionDataLoaded]);
+  }, [manager, organizationId, sessionDataLoaded]);
 
   const handleRestartSession = useCallback(async () => {
     // Restart opens a replacement session in the same organization, so it waits
@@ -2805,14 +2847,14 @@ export function SessionDetailContent({
     const result = await restartAgentSession({
       create: manager.createRemoteSession.bind(manager),
       exit: manager.exitRemoteSession.bind(manager),
-      router: sessionRouter,
+      router: sessionRouterRef.current,
       organizationId,
       onError: message => {
         toast.error(message);
       },
     });
     return result.success;
-  }, [manager, sessionRouter, organizationId, sessionDataLoaded]);
+  }, [manager, organizationId, sessionDataLoaded]);
 
   const handleExitSession = useCallback(
     async (
@@ -2829,7 +2871,7 @@ export function SessionDetailContent({
           setExitFailure(null);
           onAccepted();
         },
-        router,
+        router: routerRef.current,
         lock,
         settleVoiceInput,
         onRetryableFailure: setExitFailure,
@@ -2838,7 +2880,7 @@ export function SessionDetailContent({
         },
       });
     },
-    [manager, router]
+    [manager]
   );
 
   const handleRetryExit = useCallback(() => {
@@ -3066,236 +3108,245 @@ export function SessionDetailContent({
     openChildHydrationState?.status === 'ready' ? openChildHydrationState.olderError : null;
   const childOlderMessagesOmittedItemCount =
     openChildHydrationState?.status === 'ready' ? openChildHydrationState.omittedItemCount : 0;
+  const toolDetailScope = useMemo(
+    () =>
+      userId !== undefined && cloudAgentSessionId !== null
+        ? { userId, organizationId: organizationId ?? null, cloudAgentSessionId }
+        : null,
+    [userId, organizationId, cloudAgentSessionId]
+  );
 
   return (
-    <PartDetailSheetHost messages={messages}>
-      <ToolRunSheetHost messages={messages}>
-        <View className="flex-1 bg-background">
-          {/* Advertise the session and its position to the OS (iOS Handoff,
+    <ToolDetailScopeContext.Provider value={toolDetailScope}>
+      <PartDetailSheetHost messages={messages}>
+        <ToolRunSheetHost messages={messages}>
+          <View className="flex-1 bg-background">
+            {/* Advertise the session and its position to the OS (iOS Handoff,
               Android launcher entry point). Only once the session is loaded:
               before that there is no title to advertise and the route is still
               the skeleton. */}
-          {isSessionLoaded ? (
-            <SessionHandoffAdvertiser
-              sessionId={sessionId}
-              anchorMessageId={anchor ?? resumeAnchor}
-              title={rename.title}
-            />
-          ) : null}
-          <ScreenHeader
-            title={rename.title}
-            // The loaded header, the route's loading header and its error state
-            // all share one cap (`SESSION_HEADER_TITLE_LINES`), and
-            // `reserveTitleSpace` holds exactly that many lines, so a long title
-            // wraps at a word boundary instead of being cut to one tail-ellipsized
-            // line ("Moving-average empty windo…").
-            reserveTitleSpace
-            titleNumberOfLines={SESSION_HEADER_TITLE_LINES}
-            backFallback={AGENTS_SESSIONS_HREF}
-            onBack={sessionHeaderBack}
-            headerRight={headerRight}
-            headerRightShrinks
-            {...(rename.isTitleInteractive
-              ? {
-                  onTitlePress: rename.openModal,
-                  onTitlePressAccessibilityHint: t('agentChat.session.renameSession'),
-                }
-              : {})}
-          />
-          {sessionProfileIndicatorState ? (
-            <Animated.View
-              entering={FadeIn.duration(200)}
-              exiting={FadeOut.duration(150)}
-              layout={reducedMotion ? undefined : LinearTransition.duration(150)}
-              style={sideInsetStyle}
-            >
-              <View className="px-4 pb-3">
-                <ActiveProfileIndicator
-                  state={sessionProfileIndicatorState}
-                  onPress={openSessionProfileEditor}
-                />
-              </View>
-            </Animated.View>
-          ) : null}
-          {sessionGoal !== null ? (
-            <Animated.View
-              entering={FadeIn.duration(200)}
-              exiting={FadeOut.duration(150)}
-              layout={reducedMotion ? undefined : LinearTransition.duration(150)}
-            >
-              <SessionGoalSection
-                goal={sessionGoal}
-                collapsed={goalCollapsed}
-                trailing={goalTrailing}
-                onToggleCollapsed={() => {
-                  toggleSessionGoalCollapsed(sessionId);
-                }}
-                onPress={handleOpenGoalActions}
+            {isSessionLoaded ? (
+              <SessionHandoffAdvertiser
+                sessionId={sessionId}
+                anchorMessageId={anchor ?? resumeAnchor}
+                title={rename.title}
               />
-            </Animated.View>
-          ) : null}
-          <SessionTodoChip sessionId={sessionId} />
-          {sessionGoal === null && todoSummary ? (
-            <Animated.View
-              entering={FadeIn.duration(200)}
-              exiting={FadeOut.duration(150)}
-              layout={reducedMotion ? undefined : LinearTransition.duration(150)}
-            >
-              <SessionTasksRow summary={todoSummary} />
-            </Animated.View>
-          ) : null}
-          {keepScreenAwake ? <ActiveSessionKeepAwake sessionId={sessionId} /> : null}
-          <VisibleSessionPublisher sessionId={sessionId} />
+            ) : null}
+            <ScreenHeader
+              title={rename.title}
+              // The loaded header, the route's loading header and its error state
+              // all share one cap (`SESSION_HEADER_TITLE_LINES`), and
+              // `reserveTitleSpace` holds exactly that many lines, so a long title
+              // wraps at a word boundary instead of being cut to one tail-ellipsized
+              // line ("Moving-average empty windo…").
+              reserveTitleSpace
+              titleNumberOfLines={SESSION_HEADER_TITLE_LINES}
+              backFallback={AGENTS_SESSIONS_HREF}
+              onBack={sessionHeaderBack}
+              headerRight={headerRight}
+              headerRightShrinks
+              {...(rename.isTitleInteractive
+                ? {
+                    onTitlePress: rename.openModal,
+                    onTitlePressAccessibilityHint: t('agentChat.session.renameSession'),
+                  }
+                : {})}
+            />
+            {sessionProfileIndicatorState ? (
+              <Animated.View
+                entering={FadeIn.duration(200)}
+                exiting={FadeOut.duration(150)}
+                layout={reducedMotion ? undefined : LinearTransition.duration(150)}
+                style={sideInsetStyle}
+              >
+                <View className="px-4 pb-3">
+                  <ActiveProfileIndicator
+                    state={sessionProfileIndicatorState}
+                    onPress={openSessionProfileEditor}
+                  />
+                </View>
+              </Animated.View>
+            ) : null}
+            {sessionGoal !== null ? (
+              <Animated.View
+                entering={FadeIn.duration(200)}
+                exiting={FadeOut.duration(150)}
+                layout={reducedMotion ? undefined : LinearTransition.duration(150)}
+              >
+                <SessionGoalSection
+                  goal={sessionGoal}
+                  collapsed={goalCollapsed}
+                  trailing={goalTrailing}
+                  onToggleCollapsed={() => {
+                    toggleSessionGoalCollapsed(sessionId);
+                  }}
+                  onPress={handleOpenGoalActions}
+                />
+              </Animated.View>
+            ) : null}
+            <SessionTodoChip sessionId={sessionId} />
+            {sessionGoal === null && todoSummary ? (
+              <Animated.View
+                entering={FadeIn.duration(200)}
+                exiting={FadeOut.duration(150)}
+                layout={reducedMotion ? undefined : LinearTransition.duration(150)}
+              >
+                <SessionTasksRow summary={todoSummary} />
+              </Animated.View>
+            ) : null}
+            {keepScreenAwake ? <ActiveSessionKeepAwake sessionId={sessionId} /> : null}
+            <VisibleSessionPublisher sessionId={sessionId} />
 
-          {/* The transcript and composer keep their layout while the keyboard
+            {/* The transcript and composer keep their layout while the keyboard
               moves: the pane translates them with the keyboard on the UI
               thread, so the list is not resized frame by frame and does not
               re-pin its tail from those layout events. The trailing spacer
               below still reserves the navigation-bar inset. */}
-          <KeyboardFollowPane>{renderKeyboardBody()}</KeyboardFollowPane>
+            <KeyboardFollowPane>{renderKeyboardBody()}</KeyboardFollowPane>
 
-          {isComposerVisible ? (
-            <BlurBar className="border-t-0">
-              <View style={{ height: bottom }} />
-            </BlurBar>
-          ) : (
-            <View
-              style={{ height: bottom }}
-              className={
-                isReadOnlyContinueVisible || isReadOnlyFooterPlaceholderVisible
-                  ? 'bg-secondary'
-                  : 'bg-background'
+            {isComposerVisible ? (
+              <BlurBar className="border-t-0">
+                <View style={{ height: bottom }} />
+              </BlurBar>
+            ) : (
+              <View
+                style={{ height: bottom }}
+                className={
+                  isReadOnlyContinueVisible || isReadOnlyFooterPlaceholderVisible
+                    ? 'bg-secondary'
+                    : 'bg-background'
+                }
+              />
+            )}
+
+            {sheetMountState.mounted ? (
+              <SessionContextSheet
+                visible={sheetMountState.visible}
+                info={sheetMountState.info}
+                sessionId={sessionId}
+                cloudAgentSessionId={sessionDataLoaded ? cloudAgentSessionId : undefined}
+                organizationId={organizationId}
+                anchorMessageId={anchor ?? resumeAnchor}
+                sessionTitle={rename.title}
+                activeSessionType={activeSessionType}
+                ownerConnectionId={remoteModelState.ownerConnectionId}
+                modelDisplay={contextModelAndProvider.model}
+                providerDisplay={contextModelAndProvider.provider}
+                totalCostMicrodollars={totalMicrodollars}
+                breakdownCostUsd={breakdownCostUsd}
+                messages={messages}
+                modelOptions={modelOptions}
+                connectionDisplay={connectionDisplay}
+                onRetryConnection={retrySessionConnection}
+                cloudStatusType={cloudStatus?.type ?? null}
+                isReadOnly={isReadOnly}
+                autoApproveState={autoApproveState}
+                onAutoApproveChange={enabled => {
+                  setSessionAutoApproveEnabled(sessionId, enabled);
+                }}
+                onClose={() => {
+                  setOpenContextSheetIdentity(null);
+                }}
+              />
+            ) : null}
+
+            <MessageDetailsSheet
+              visible={detailsMessageId !== null}
+              message={detailsMessage ?? null}
+              modelOptions={modelOptions}
+              deliveryState={detailsDelivery}
+              onClose={handleCloseDetails}
+              canCancelQueued={canCancelSelected}
+              isCancelingQueued={isCancelingSelected}
+              onCancelQueued={handleCancelQueued}
+              cancelQueuedFeedback={
+                cancelQueuedSheetStatus?.messageId === detailsMessageId
+                  ? cancelQueuedSheetStatus
+                  : null
+              }
+              cancelQueuedGuidance={
+                isQueuedCancellationUnsupported() &&
+                detailsMessage?.info.role === 'user' &&
+                detailsDelivery?.status === 'queued'
+                  ? t('agentChat.session.cancelQueuedUpgradeRequired')
+                  : null
+              }
+              onForkFromHere={
+                detailsForkCut !== null && sessionDataLoaded ? handleForkFromHere : undefined
               }
             />
-          )}
 
-          {sheetMountState.mounted ? (
-            <SessionContextSheet
-              visible={sheetMountState.visible}
-              info={sheetMountState.info}
-              sessionId={sessionId}
-              cloudAgentSessionId={cloudAgentSessionId}
-              organizationId={organizationId}
-              anchorMessageId={anchor ?? resumeAnchor}
-              sessionTitle={rename.title}
-              activeSessionType={activeSessionType}
-              ownerConnectionId={remoteModelState.ownerConnectionId}
-              modelDisplay={contextModelAndProvider.model}
-              providerDisplay={contextModelAndProvider.provider}
-              totalCostMicrodollars={totalMicrodollars}
-              breakdownCostUsd={breakdownCostUsd}
-              messages={messages}
-              modelOptions={modelOptions}
-              connectionDisplay={connectionDisplay}
-              onRetryConnection={retrySessionConnection}
-              cloudStatusType={cloudStatus?.type ?? null}
-              isReadOnly={isReadOnly}
-              autoApproveState={autoApproveState}
-              onAutoApproveChange={enabled => {
-                setSessionAutoApproveEnabled(sessionId, enabled);
-              }}
-              onClose={() => {
-                setOpenContextSheetIdentity(null);
-              }}
-            />
-          ) : null}
+            {childSessionSheet.sheet ? (
+              <ChildSessionSheet
+                visible={childSessionSheet.visible}
+                sessionId={childSessionSheet.sheet.sessionId}
+                title={childSessionSheet.sheet.title}
+                getChildMessages={getDisplayedChildMessages}
+                getIndicatorMessages={getChildMessages}
+                hydrationState={getChildSessionHydrationState(childSessionSheet.sheet.sessionId)}
+                sessionError={getChildSessionError(childSessionSheet.sheet.sessionId)}
+                isStreaming={openChildSessionStreaming}
+                hasOlderMessages={childHasOlderMessages}
+                isLoadingOlderMessages={childIsLoadingOlderMessages}
+                olderMessagesError={childOlderMessagesError}
+                olderMessagesOmittedItemCount={childOlderMessagesOmittedItemCount}
+                onLoadOlderMessages={() => {
+                  if (openChildSessionId !== null) {
+                    void manager.loadOlderChildMessages(openChildSessionId);
+                  }
+                }}
+                renderPart={props => <PartRenderer {...props} />}
+                onOpenChildSession={handleOpenChildSession}
+                onRetry={() => {
+                  const openSheet = childSessionSheet.sheet;
+                  if (!openSheet) {
+                    return;
+                  }
+                  void manager.hydrateChildSession(openSheet.sessionId);
+                }}
+                onClose={handleCloseChildSession}
+                onDismiss={handleChildSheetDismiss}
+                modelOptions={modelOptions}
+              />
+            ) : null}
 
-          <MessageDetailsSheet
-            visible={detailsMessageId !== null}
-            message={detailsMessage ?? null}
-            modelOptions={modelOptions}
-            deliveryState={detailsDelivery}
-            onClose={handleCloseDetails}
-            canCancelQueued={canCancelSelected}
-            isCancelingQueued={isCancelingSelected}
-            onCancelQueued={handleCancelQueued}
-            cancelQueuedFeedback={
-              cancelQueuedSheetStatus?.messageId === detailsMessageId
-                ? cancelQueuedSheetStatus
-                : null
-            }
-            cancelQueuedGuidance={
-              isQueuedCancellationUnsupported() &&
-              detailsMessage?.info.role === 'user' &&
-              detailsDelivery?.status === 'queued'
-                ? t('agentChat.session.cancelQueuedUpgradeRequired')
-                : null
-            }
-            onForkFromHere={
-              detailsForkCut !== null && sessionDataLoaded ? handleForkFromHere : undefined
-            }
-          />
+            {rename.isTitleInteractive && rename.isModalOpen ? (
+              <RenameModal
+                title={t('agentChat.session.renameSession')}
+                placeholder={t('agentChat.session.renamePlaceholder')}
+                initialValue={rename.modalInitialValue}
+                // The server accepts a title this long; the modal's 50-character
+                // default would cut a longer title mid-word and the header would
+                // then show the fragment.
+                maxLength={SESSION_TITLE_MAX_LENGTH}
+                onSave={handleRenameSave}
+                onClose={handleRenameClose}
+                // The shared rename mutation toasts and announces the failure;
+                // the inline copy stays visible without a second announcement.
+                announceError={false}
+              />
+            ) : null}
 
-          {childSessionSheet.sheet ? (
-            <ChildSessionSheet
-              visible={childSessionSheet.visible}
-              sessionId={childSessionSheet.sheet.sessionId}
-              title={childSessionSheet.sheet.title}
-              getChildMessages={getDisplayedChildMessages}
-              getIndicatorMessages={getChildMessages}
-              hydrationState={getChildSessionHydrationState(childSessionSheet.sheet.sessionId)}
-              sessionError={getChildSessionError(childSessionSheet.sheet.sessionId)}
-              isStreaming={openChildSessionStreaming}
-              hasOlderMessages={childHasOlderMessages}
-              isLoadingOlderMessages={childIsLoadingOlderMessages}
-              olderMessagesError={childOlderMessagesError}
-              olderMessagesOmittedItemCount={childOlderMessagesOmittedItemCount}
-              onLoadOlderMessages={() => {
-                if (openChildSessionId !== null) {
-                  void manager.loadOlderChildMessages(openChildSessionId);
-                }
-              }}
-              renderPart={props => <PartRenderer {...props} />}
-              onOpenChildSession={handleOpenChildSession}
-              onRetry={() => {
-                const openSheet = childSessionSheet.sheet;
-                if (!openSheet) {
-                  return;
-                }
-                void manager.hydrateChildSession(openSheet.sessionId);
-              }}
-              onClose={handleCloseChildSession}
-              onDismiss={handleChildSheetDismiss}
-              modelOptions={modelOptions}
-            />
-          ) : null}
-
-          {rename.isTitleInteractive && rename.isModalOpen ? (
-            <RenameModal
-              title={t('agentChat.session.renameSession')}
-              placeholder={t('agentChat.session.renamePlaceholder')}
-              initialValue={rename.modalInitialValue}
-              // The server accepts a title this long; the modal's 50-character
-              // default would cut a longer title mid-word and the header would
-              // then show the fragment.
-              maxLength={SESSION_TITLE_MAX_LENGTH}
-              onSave={handleRenameSave}
-              onClose={handleRenameClose}
-              // The shared rename mutation toasts and announces the failure;
-              // the inline copy stays visible without a second announcement.
-              announceError={false}
-            />
-          ) : null}
-
-          {sessionGoal && isGoalEditOpen ? (
-            <RenameModal
-              title={t('agentChat.goal.edit')}
-              placeholder={t('agentChat.goal.editPlaceholder')}
-              initialValue={sessionGoal.text}
-              maxLength={500}
-              // Goal text is prose and can hold a long unbroken line; the dialog
-              // must wrap it instead of clipping its start.
-              multiline
-              onSave={handleGoalEditSave}
-              onClose={() => {
-                setIsGoalEditOpen(false);
-              }}
-            />
-          ) : null}
-        </View>
-      </ToolRunSheetHost>
-      {dialog}
-    </PartDetailSheetHost>
+            {sessionGoal && isGoalEditOpen ? (
+              <RenameModal
+                title={t('agentChat.goal.edit')}
+                placeholder={t('agentChat.goal.editPlaceholder')}
+                initialValue={sessionGoal.text}
+                maxLength={500}
+                // Goal text is prose and can hold a long unbroken line; the dialog
+                // must wrap it instead of clipping its start.
+                multiline
+                onSave={handleGoalEditSave}
+                onClose={() => {
+                  setIsGoalEditOpen(false);
+                }}
+              />
+            ) : null}
+          </View>
+        </ToolRunSheetHost>
+        {dialog}
+      </PartDetailSheetHost>
+    </ToolDetailScopeContext.Provider>
   );
 
   function renderKeyboardBody() {
@@ -3506,7 +3557,7 @@ export function SessionDetailContent({
               selectionScope={modelPickerSelectionScope}
               isSelectionCurrent={isModelPickerSelectionCurrent}
             >
-              <ChatComposer
+              <MemoizedChatComposer
                 key={`${composerAccount.epoch}:${sessionId}`}
                 onSend={handleSend}
                 onSendCommand={handleSendCommand}
@@ -3522,11 +3573,7 @@ export function SessionDetailContent({
                   canInterrupt && statusIndicator?.message === WORKSPACE_STOP_RETRY_MESSAGE
                 }
                 placeholder={composerPlaceholder}
-                modeControl={{
-                  mode: currentMode,
-                  onModeChange: handleModeChange,
-                  customOptions,
-                }}
+                modeControl={composerModeControl}
                 model={displayModel}
                 variant={displayVariant}
                 modelOptions={modelOptionsForToolbar}
@@ -3549,12 +3596,8 @@ export function SessionDetailContent({
                 onDeliveredDraftConsumed={consumeDeliveredDraft}
                 sessionId={sessionId}
                 suggestion={activeSuggestion}
-                onAcceptSuggestion={async (requestId, index) => {
-                  await manager.acceptSuggestion(requestId, index);
-                }}
-                onDismissSuggestion={async requestId => {
-                  await manager.dismissSuggestion(requestId);
-                }}
+                onAcceptSuggestion={handleAcceptSuggestion}
+                onDismissSuggestion={handleDismissSuggestion}
                 controlRef={composerControlRef}
                 onInputBottomInsetChange={handleComposerBottomInsetChange}
               />

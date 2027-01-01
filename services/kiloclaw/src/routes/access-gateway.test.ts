@@ -108,6 +108,31 @@ describe('access-gateway cookie scoping', () => {
     vi.clearAllMocks();
   });
 
+  it.each(['GET', 'POST'])(
+    'returns a retryable %s failure before consuming a code',
+    async method => {
+      const getBundle = vi.fn(async () => ({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 30,
+      }));
+      const response = await buildApp().fetch(
+        new Request(`https://claw.kilosessions.ai/kilo-access-gateway?userId=${USER_ID}`, {
+          method,
+          body: method === 'POST' ? new URLSearchParams({ userId: USER_ID, code: 'ABC123' }) : null,
+        }),
+        envBindings({
+          STS: { getBundle },
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-kiloclaw-test-broker-key',
+        })
+      );
+      expect(getBundle).toHaveBeenCalled();
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('30');
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects a wrong-audience cookie without an access-code lookup', async () => {
     const app = buildApp();
     const token = await signedAudienceAuthCookie('another-resource');

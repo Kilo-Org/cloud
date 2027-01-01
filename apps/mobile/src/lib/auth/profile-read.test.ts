@@ -2,6 +2,7 @@ import { CONTROL_PLANE_DEADLINE_MS, RequestDeadlineError } from '@kilocode/event
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { bumpAuthEpoch, currentAuthEpoch } from './auth-epoch';
+import { buildAuthHeaders } from './auth-header';
 import { readProfileDisplayName } from './profile-read';
 import { setSignOutActive } from './sign-out-state';
 
@@ -22,6 +23,7 @@ vi.mock('@/lib/client-metadata', () => ({
 }));
 
 const PROFILE_SCOPE = 'kilo-api:profile.read';
+const PROFILE_TOKEN = 'profile-token';
 const originalFetch = globalThis.fetch;
 
 function profileResponse(name = 'Ada Lovelace'): Response {
@@ -38,7 +40,7 @@ function profileResponse(name = 'Ada Lovelace'): Response {
 
 beforeEach(() => {
   setSignOutActive(false);
-  mocks.kiloApiAccessToken.mockReset().mockResolvedValue('profile-token');
+  mocks.kiloApiAccessToken.mockReset().mockResolvedValue(PROFILE_TOKEN);
 });
 
 afterEach(() => {
@@ -62,7 +64,7 @@ describe('readProfileDisplayName', () => {
       redirect: 'error',
       headers: {
         Accept: 'application/json',
-        Authorization: 'Bearer profile-token',
+        ...buildAuthHeaders(PROFILE_TOKEN),
         'User-Agent': 'Kilo-Code/test',
       },
       signal: expect.any(AbortSignal),
@@ -108,7 +110,7 @@ describe('readProfileDisplayName', () => {
   it('rejects when the auth epoch changes while the token is minted', async () => {
     mocks.kiloApiAccessToken.mockImplementation(() => {
       bumpAuthEpoch();
-      return Promise.resolve('profile-token');
+      return Promise.resolve(PROFILE_TOKEN);
     });
     const fetchMock = vi.fn();
     globalThis.fetch = fetchMock;
@@ -132,7 +134,7 @@ describe('readProfileDisplayName', () => {
     const outcome = expect(pending).rejects.toBe(aborted);
     await entered.promise;
     controller.abort(aborted);
-    token.resolve('profile-token');
+    token.resolve(PROFILE_TOKEN);
     await outcome;
     expect(fetchMock).not.toHaveBeenCalled();
   });

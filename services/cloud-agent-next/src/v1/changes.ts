@@ -6,6 +6,8 @@ import type {
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { SessionStub } from '../sandbox-session/session-stub.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
+import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-control/diagnostics.js';
+import { errorDetails } from '../telemetry/error-diagnostics.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure, notFound, unavailable } from './errors.js';
@@ -53,6 +55,24 @@ function changesUnavailable(): V1Failure {
   return unavailable('changes_unavailable', 'The workspace changes are unavailable', 2);
 }
 
+type ChangesOperation = 'changes_capture' | 'changes_file';
+type ChangesStorage = 'sandbox_control' | 'session';
+
+function logChangesUnavailable(
+  operation: ChangesOperation,
+  storage: ChangesStorage,
+  worktreeId: string,
+  error: unknown
+): void {
+  logControlDiagnostic('cloud_agent_sandbox_v1_changes_unavailable', {
+    operation,
+    storage,
+    worktreeId,
+    errorName: sanitizeDiagnosticToken(errorDetails(error).errorName),
+    cause: error instanceof Error ? sanitizeDiagnosticToken(error.message) : 'unknown',
+  });
+}
+
 /** One entity-tag's opaque value, or null when it is not a valid quoted entity-tag. */
 function opaqueEntityTag(value: string): string | null {
   if (value.length < 2 || value[0] !== '"' || value[value.length - 1] !== '"') return null;
@@ -98,33 +118,105 @@ function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
   return candidates.includes(target);
 }
 
+/** Subsequent fallback probes run in fixed concurrent batches of at most this many sessions. */
+const SESSION_PROBE_BATCH_SIZE = 6;
+
+type SessionProbe = {
+  stub: SessionStub;
+  states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
+};
+
+type SessionProbeOutcome = ({ ok: true } & SessionProbe) | { ok: false; error: unknown };
+
+/** Starts one probe and attaches its rejection handler immediately, never leaving it unhandled. */
+function startSessionProbe(
+  env: Env,
+  auth: V1Auth,
+  sessionId: string,
+  seedLegacy: boolean
+): Promise<SessionProbeOutcome> {
+  try {
+    const stub = getSandboxSessionStub(env, auth.principal.userId, sessionId);
+    let pending: ReturnType<SessionStub['getWorktreeChangeStates']>;
+    try {
+      pending = seedLegacy
+        ? stub.getWorktreeChangeStates()
+        : stub.getWorktreeChangeStates({ seedLegacy: false });
+    } catch (error) {
+      return Promise.resolve({ ok: false, error });
+    }
+    return Promise.resolve(pending).then(
+      (states): SessionProbeOutcome => ({ ok: true, stub, states }),
+      (error: unknown): SessionProbeOutcome => ({ ok: false, error })
+    );
+  } catch (error) {
+    return Promise.resolve({ ok: false, error });
+  }
+}
+
 /**
  * The first root session of the worktree whose shared capture exists. The Sandbox DO owns the
  * shared capture, but a worktree that has not migrated yet can still hold its only capture in
  * Session DO storage; reading one of those sessions seeds the Sandbox DO before serving it. A
- * root without a cloud session id cannot serve a capture and is never asked. A Durable Object
- * failure is kept and rethrown, so an outage stays a retryable 5xx instead of "not captured".
+ * root without a cloud session id cannot serve a capture and is never asked. The first eligible
+ * session is probed alone and may seed the shared Sandbox DO capture. After a miss or failure,
+ * later sessions are probed passively in fixed batches, so only the earliest chat hit seeds the
+ * shared capture once its outcome is consumed in chat order. A Durable Object failure is kept
+ * and rethrown once no capture is found, so an outage stays a retryable 5xx instead of "not
+ * captured".
  */
 async function captureSession(
   env: Env,
   auth: V1Auth,
-  worktreeId: string
-): Promise<{
-  stub: SessionStub;
-  states: Awaited<ReturnType<SessionStub['getWorktreeChangeStates']>>;
-} | null> {
+  worktreeId: string,
+  operation: ChangesOperation
+): Promise<SessionProbe | null> {
+  const sessions = (await listWorkspaceChats(env, auth, worktreeId))
+    .map(chat => chat.cloudAgentSessionId)
+    .filter(sessionId => sessionId !== '');
+  if (sessions.length === 0) return null;
+
   let lastError: unknown;
-  for (const chat of await listWorkspaceChats(env, auth, worktreeId)) {
-    if (chat.cloudAgentSessionId === '') continue;
-    try {
-      const stub = getSandboxSessionStub(env, auth.principal.userId, chat.cloudAgentSessionId);
-      const states = await stub.getWorktreeChangeStates();
-      if (states.snapshot != null) return { stub, states };
-    } catch (error) {
-      lastError = error;
+  let failed = false;
+
+  const consumeBatch = async (
+    batch: string[],
+    seedLegacy: boolean
+  ): Promise<SessionProbe | null> => {
+    const probes = batch.map(sessionId => startSessionProbe(env, auth, sessionId, seedLegacy));
+    for (const probe of probes) {
+      const outcome = await probe;
+      if (!outcome.ok) {
+        failed = true;
+        lastError = outcome.error;
+        continue;
+      }
+      if (outcome.states.snapshot == null) continue;
+      if (seedLegacy) return { stub: outcome.stub, states: outcome.states };
+      try {
+        const states = await outcome.stub.getWorktreeChangeStates();
+        if (states.snapshot != null) return { stub: outcome.stub, states };
+      } catch (error) {
+        failed = true;
+        lastError = error;
+      }
     }
+    return null;
+  };
+
+  const first = await consumeBatch(sessions.slice(0, 1), true);
+  if (first !== null) return first;
+  for (let start = 1; start < sessions.length; start += SESSION_PROBE_BATCH_SIZE) {
+    const capture = await consumeBatch(
+      sessions.slice(start, start + SESSION_PROBE_BATCH_SIZE),
+      false
+    );
+    if (capture !== null) return capture;
   }
-  if (lastError !== undefined) throw changesUnavailable();
+  if (failed) {
+    logChangesUnavailable(operation, 'session', worktreeId, lastError);
+    throw changesUnavailable();
+  }
   return null;
 }
 
@@ -143,11 +235,13 @@ export async function readChangesCapture(
   let snapshot: GetWorktreeChangesOutput['snapshot'];
   try {
     snapshot = (await control.getSavedWorktreeChanges(worktreeId)).snapshot;
-  } catch {
+  } catch (error) {
+    logChangesUnavailable('changes_capture', 'sandbox_control', worktreeId, error);
     throw changesUnavailable();
   }
   if (snapshot === null) {
-    snapshot = (await captureSession(env, auth, worktreeId))?.states.snapshot ?? null;
+    snapshot =
+      (await captureSession(env, auth, worktreeId, 'changes_capture'))?.states.snapshot ?? null;
   }
   if (snapshot === null) throw notCaptured();
   return {
@@ -184,15 +278,17 @@ export async function readChangeFile(
   let result: GetWorktreeFileOutput;
   try {
     result = await control.getSavedWorktreeFile(worktreeId, fileQuery);
-  } catch {
+  } catch (error) {
+    logChangesUnavailable('changes_file', 'sandbox_control', worktreeId, error);
     throw changesUnavailable();
   }
   if (result.status === 'not_captured') {
-    const capture = await captureSession(env, auth, worktreeId);
+    const capture = await captureSession(env, auth, worktreeId, 'changes_file');
     if (capture === null) throw notCaptured();
     try {
       result = await capture.stub.getWorktreeFile(fileQuery);
-    } catch {
+    } catch (error) {
+      logChangesUnavailable('changes_file', 'session', worktreeId, error);
       throw changesUnavailable();
     }
   }

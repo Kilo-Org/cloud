@@ -1,5 +1,6 @@
 import { signKiloToken, withTimeout } from '@kilocode/worker-utils';
 import type { KiloClawEnv } from '../../types';
+import { readNextAuthSecret } from '../../secrets';
 import { buildEnvVars } from '../../gateway/env';
 import { ENCRYPTED_ENV_PREFIX, encryptEnvValue } from '../../utils/env-encryption';
 import { findPepperByUserId, getWorkerDb } from '../../db';
@@ -97,7 +98,7 @@ export async function mintFreshApiKey(
     return null;
   }
 
-  const secret = env.NEXTAUTH_SECRET;
+  const secret = await readNextAuthSecret(env);
   if (!secret) {
     return null;
   }
@@ -143,7 +144,7 @@ export async function buildUserEnvVars(
   if (!state.userId) {
     throw new Error('Cannot build env vars: userId missing');
   }
-  if (!env.NEXTAUTH_SECRET) {
+  if (!env.STS && !env.NEXTAUTH_SECRET) {
     throw new Error('Cannot build env vars: NEXTAUTH_SECRET missing');
   }
 

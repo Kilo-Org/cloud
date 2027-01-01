@@ -4,19 +4,16 @@ import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { OpenInExtensionButton } from '@/components/auth/OpenInExtensionButton';
-import { CopyTokenButton } from '@/components/auth/CopyTokenButton';
-import { ResetAPITokenDialog } from '@/components/profile/ResetAPITokenDialog';
 import { MessageCircleQuestion, Monitor, Terminal } from 'lucide-react';
 import Image from 'next/image';
 import Link from 'next/link';
 
 type SupportCardProps = {
   forOrganization?: boolean;
-  kiloToken?: string;
   ideName?: string;
   logoSrc?: string;
   isProminent?: boolean;
-  legacyApiKey?: boolean;
+  downloadActionVariant?: 'primary' | 'secondary';
 };
 
 function normalizeIdeName(name: string): string {
@@ -38,11 +35,10 @@ function LastUsedBadge() {
 
 export function SupportCard({
   forOrganization = false,
-  kiloToken,
   ideName,
   logoSrc,
   isProminent = false,
-  legacyApiKey = false,
+  downloadActionVariant = 'primary',
 }: SupportCardProps) {
   const normalizedLastUsed = ideName ? normalizeIdeName(ideName) : null;
   const isKnownIde =
@@ -76,7 +72,7 @@ export function SupportCard({
         <div className="border-muted-foreground/20 space-y-3 border-t pt-4">
           <p className="text-muted-foreground text-sm">{installLead}</p>
           <div className="space-y-2">
-            <Button asChild className="h-9 w-full sm:w-auto">
+            <Button asChild variant={downloadActionVariant} className="h-9 w-full sm:w-auto">
               <Link
                 href="https://kilo.ai/install#desktop-downloads"
                 target="_blank"
@@ -155,28 +151,6 @@ export function SupportCard({
             View all install options
           </Link>
         </div>
-        {kiloToken && (
-          <div className="border-muted-foreground/20 space-y-3 border-t pt-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-medium">{legacyApiKey ? 'Legacy API key' : 'API Key'}</h3>
-              <ResetAPITokenDialog />
-            </div>
-            {legacyApiKey && (
-              <p className="text-muted-foreground text-sm">
-                Your legacy API key is a 30-day compatibility JWT for older Kilo clients. For CLI,
-                scripts, third-party tools, and new integrations,{' '}
-                <Link
-                  href="#personal-access-tokens"
-                  className="text-primary font-medium hover:underline"
-                >
-                  create a Personal Access Token
-                </Link>{' '}
-                in the Personal access tokens section.
-              </p>
-            )}
-            <CopyTokenButton kiloToken={kiloToken} />
-          </div>
-        )}
       </CardContent>
     </Card>
   );

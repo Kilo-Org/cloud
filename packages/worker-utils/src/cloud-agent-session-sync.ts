@@ -22,7 +22,7 @@ export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 60;
 
 /**
  * The header that carries the transcript claims beside an STS `Bearer` token, base64url JSON of
- * `SessionTranscriptClaims`. The STS token proves the `session-ingest` workload and the
+ * `SessionTranscriptClaims`. The STS token proves the `session-ingest` or `web` workload and the
  * `session-sync:transcript.read` scope; this header proves nothing on its own, so Session Sync
  * bounds-checks it exactly as it bounds-checks the legacy credential's payload.
  */

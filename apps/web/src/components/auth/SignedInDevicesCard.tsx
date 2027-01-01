@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
 import {
@@ -31,6 +31,7 @@ import {
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 import {
   SIGNED_IN_DEVICES_GC_TIME_MS,
+  removeSignedInDevice,
   signedInDevicesQueryKey,
   signedInDevicesStaleTime,
   type SignedInDevicesLoad,
@@ -74,6 +75,9 @@ export function SignedInDevicesCard({
 }) {
   const [disconnect, setDisconnect] = useState<DisconnectState>({ status: 'idle' });
   const busy = useRef(false);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const redirectFocusToContainerRef = useRef(false);
 
   const orgNames = useMemo(
     () => new Map(organizations.map(org => [org.id, org.name])),
@@ -84,6 +88,7 @@ export function SignedInDevicesCard({
   }
 
   const queryKey = useMemo(() => signedInDevicesQueryKey(sessionRef), [sessionRef]);
+  const queryClient = useQueryClient();
 
   const reset = useCallback(() => {
     busy.current = false;
@@ -94,6 +99,7 @@ export function SignedInDevicesCard({
   const query = useQuery<DevicesLoad>({
     queryKey,
     enabled: !retired && sessionRef !== null,
+    refetchOnWindowFocus: false,
     staleTime: query => signedInDevicesStaleTime(query.state.data),
     gcTime: SIGNED_IN_DEVICES_GC_TIME_MS,
     retry: false,
@@ -170,8 +176,13 @@ export function SignedInDevicesCard({
         return;
       }
       if (response.status === 204) {
-        await query.refetch();
-        if (!signal?.aborted) setDisconnect({ status: 'idle' });
+        if (signal?.aborted) return;
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (signal?.aborted) return;
+        queryClient.setQueryData<DevicesLoad>(queryKey, current =>
+          removeSignedInDevice(current, sid)
+        );
+        setDisconnect({ status: 'idle' });
         return;
       }
       if (response.status === 429 || response.status === 503) {
@@ -215,7 +226,7 @@ export function SignedInDevicesCard({
       : null;
   const blockNewDisconnect = pending || (disconnect.status === 'failed' && disconnect.retryable);
   return (
-    <Card className="w-full text-left">
+    <Card ref={cardRef} tabIndex={-1} className="w-full text-left outline-none">
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <Laptop className="h-5 w-5" />
@@ -335,7 +346,10 @@ export function SignedInDevicesCard({
                       variant="outline"
                       disabled={blockNewDisconnect}
                       aria-label={`${isRowPending ? 'Disconnecting' : 'Disconnect'} ${clientDisplayName(device.client_id)} ${device.device_label} · ${orgLabel}`}
-                      onClick={() => setDisconnect({ status: 'confirming', device })}
+                      onClick={event => {
+                        openerRef.current = event.currentTarget;
+                        setDisconnect({ status: 'confirming', device });
+                      }}
                     >
                       <LogOut className="mr-1.5 h-3.5 w-3.5" aria-hidden />
                       {isRowPending ? 'Disconnecting…' : 'Disconnect'}
@@ -372,7 +386,22 @@ export function SignedInDevicesCard({
             }
           }}
         >
-          <AlertDialogContent>
+          <AlertDialogContent
+            onCloseAutoFocus={event => {
+              event.preventDefault();
+              const opener = openerRef.current;
+              const redirect = redirectFocusToContainerRef.current;
+              openerRef.current = null;
+              redirectFocusToContainerRef.current = false;
+              const openerFocusable =
+                opener?.isConnected && !(opener as HTMLButtonElement).disabled;
+              if (!redirect && openerFocusable) {
+                opener?.focus();
+              } else {
+                cardRef.current?.focus();
+              }
+            }}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>Disconnect sign-in?</AlertDialogTitle>
               <AlertDialogDescription>
@@ -386,6 +415,7 @@ export function SignedInDevicesCard({
               <AlertDialogAction
                 onClick={() => {
                   if (disconnect.status === 'confirming') {
+                    redirectFocusToContainerRef.current = true;
                     void runDisconnect(disconnect.device.sid);
                   }
                 }}

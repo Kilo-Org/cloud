@@ -2,18 +2,20 @@ import { sql, type SQL } from 'drizzle-orm';
 
 import type { TaxonomyRouteKey } from '@kilocode/auto-routing-contracts';
 import { SUBTYPES_BY_TASK_TYPE } from '@kilocode/auto-routing-contracts';
-import { auto_model, auto_routing_usage_hourly } from '@kilocode/db/schema';
+import { auto_model, auto_routing_usage_hourly, mode, usage_model } from '@kilocode/db/schema';
 import { SUBTASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import {
   AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
   autoRoutingSavingsStart,
 } from '@/lib/auto-routing-usage-hourly-rollup';
+import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { getAutoRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
 import type { HourWindow, UsageRowSource, UsageSource } from '@/lib/usage-analytics/query';
 import { toSafeNumber } from '@/lib/usage-analytics/read';
 import { verifiedRoutingHoursSql } from './task-row-source';
 import type { SavingsAnswerRow, SavingsDayCoverage } from './savings-estimate';
+import type { ClassifierChargeRow } from './savings-period';
 
 const HOUR_MS = 3_600_000;
 
@@ -75,20 +77,52 @@ export function savingsRowSource(savingsStart: string | null): UsageRowSource {
   };
 }
 
-/** Confirmed Auto answers per UTC day, subtask code and alias of a `savingsRowSource`. */
-export function savingsAnswersSql(source: UsageSource): SQL {
+/**
+ * A dimension a savings read can also group answers by: the agent mode, or the
+ * raw served model id (`model_id`), which for Auto rows is the model Usage reports.
+ */
+export type SavingsSplit = 'mode' | 'servedModel';
+
+const SPLIT_LABELS: Record<SavingsSplit, { label: SQL; join: SQL }> = {
+  mode: {
+    label: sql`sd.mode`,
+    join: sql`LEFT JOIN ${mode} sd ON sd.mode_id = u.mode_id`,
+  },
+  servedModel: {
+    label: sql`sd.usage_model`,
+    join: sql`LEFT JOIN ${usage_model} sd ON sd.usage_model_id = u.model_id`,
+  },
+};
+
+/**
+ * Confirmed Auto answers per UTC day, subtask code and alias of a
+ * `savingsRowSource`, and per value of `split` as a `label` column, null when
+ * the row has none.
+ */
+export function savingsAnswersSql(source: UsageSource, split?: SavingsSplit): SQL {
+  // Without a split the statement is unchanged, byte for byte.
+  const splitLabel = split ? SPLIT_LABELS[split] : null;
+  const label = splitLabel
+    ? sql`
+      ${splitLabel.label} AS label,`
+    : sql``;
+  const join = splitLabel
+    ? sql`
+    ${splitLabel.join}`
+    : sql``;
+  const groups = splitLabel ? sql`, 4` : sql``;
   return sql`
     SELECT
       to_char(u.hour AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
       u.subtask_type,
-      am.auto_model,
+      am.auto_model,${label}
       SUM(u.auto_answer_count)::bigint AS answer_count,
       SUM(u.auto_answer_cost_microdollars)::bigint AS answer_cost_microdollars
     FROM ${source.from}
-    LEFT JOIN ${auto_model} am ON am.auto_model_id = u.auto_model_id
+    LEFT JOIN ${auto_model} am ON am.auto_model_id = u.auto_model_id${join}
     WHERE u.auto_answer_count > 0
-    GROUP BY 1, 2, 3
-    ORDER BY 1, 2, 3`;
+    GROUP BY 1, 2, 3${groups}
+    ORDER BY 1, 2, 3${groups}`;
 }
 
 /** Rows of `savingsAnswersSql`. An unrecognized subtask code reads as unknown. */
@@ -104,6 +138,41 @@ export function toSavingsAnswerRows(rows: readonly Record<string, unknown>[]): S
     answerCostMicrodollars: toSafeNumber(row.answer_cost_microdollars),
   }));
 }
+
+const IS_CLASSIFIER = sql`u.model_id = (
+  SELECT ${usage_model.usage_model_id} FROM ${usage_model}
+  WHERE ${usage_model.usage_model} = ${ROUTING_CLASSIFIER_MODEL}
+)`;
+
+/**
+ * Classifier charges per alias of a `savingsRowSource`: the billed cost of rows whose served model
+ * is the routing classifier, with the part of it missing a task or subtask label.
+ */
+export function savingsClassifierChargesSql(source: UsageSource): SQL {
+  return sql`
+    SELECT
+      am.auto_model,
+      SUM(u.cost_microdollars)::bigint AS charges_microdollars,
+      COALESCE(
+        SUM(u.cost_microdollars) FILTER (WHERE u.task_type IS NULL OR u.subtask_type IS NULL),
+        0
+      )::bigint AS unlabelled_charges_microdollars
+    FROM ${source.from}
+    LEFT JOIN ${auto_model} am ON am.auto_model_id = u.auto_model_id
+    WHERE ${IS_CLASSIFIER}
+    GROUP BY 1`;
+}
+
+function toClassifierChargeRows(rows: readonly Record<string, unknown>[]): ClassifierChargeRow[] {
+  return rows.map(row => ({
+    autoModel: typeof row.auto_model === 'string' ? row.auto_model : null,
+    chargesMicrodollars: toSafeNumber(row.charges_microdollars),
+    unlabelledChargesMicrodollars: toSafeNumber(row.unlabelled_charges_microdollars),
+  }));
+}
+
+/** A savings answer row, with the value of the read's split when it has one. */
+export type SplitAnswerRow = SavingsAnswerRow & { value?: string | null };
 
 /** The covered hours of `window` per UTC day, as `day` and `hours` columns. */
 function coveredHoursSql(window: HourWindow, savingsStart: string | null): SQL | null {
@@ -154,40 +223,79 @@ export async function readSavingsCoverage(
  * enters or leaves `verifiedRoutingHoursSql` while it runs is counted in the
  * coverage exactly when its answers are read.
  *
+ * With `classifierCharges`, the same statement also reads the classifier
+ * charges, as `savingsClassifierChargesSql`, so they cover the same hours.
+ *
  * `statement` is passed to `queryUsage`. `result` splits its rows, and returns
  * null when the statement never ran, which is how `queryUsage` reads a scope
- * that matches nothing.
+ * that matches nothing. With `split`, each answer row also carries its `value`.
  */
-export function savingsRead(window: HourWindow, savingsStart: string | null) {
+export function savingsRead(
+  window: HourWindow,
+  savingsStart: string | null,
+  { split, classifierCharges = false }: { split?: SavingsSplit; classifierCharges?: boolean } = {}
+) {
   let ran = false;
   return {
     statement(source: UsageSource): SQL {
       ran = true;
       const coverage = coveredHoursSql(window, savingsStart);
-      return sql`
-        SELECT 'answer' AS kind, a.day, a.subtask_type, a.auto_model,
-          a.answer_count, a.answer_cost_microdollars, NULL::integer AS covered_hours
-        FROM (${savingsAnswersSql(source)}) a
+      const rows = classifierCharges ? { ...source, from: sql`savings_rows u` } : source;
+      const chargeColumns = classifierCharges
+        ? sql`, NULL::bigint AS charges_microdollars, NULL::bigint AS unlabelled_charges_microdollars`
+        : sql``;
+      const chargeNulls = classifierCharges ? sql`, NULL, NULL` : sql``;
+      const charges = classifierCharges
+        ? sql`
+        UNION ALL
+        SELECT 'classifier', NULL, NULL, k.auto_model,${split ? sql` NULL,` : sql``} NULL, NULL, NULL,
+          k.charges_microdollars, k.unlabelled_charges_microdollars
+        FROM (${savingsClassifierChargesSql(rows)}) k`
+        : sql``;
+      const statement = sql`
+        SELECT 'answer' AS kind, a.day, a.subtask_type, a.auto_model,${split ? sql` a.label,` : sql``}
+          a.answer_count, a.answer_cost_microdollars, NULL::integer AS covered_hours${chargeColumns}
+        FROM (${savingsAnswersSql(rows, split)}) a
         ${
           coverage
             ? sql`UNION ALL
-        SELECT 'coverage', c.day, NULL, NULL, NULL, NULL, c.hours
+        SELECT 'coverage', c.day, NULL, NULL,${split ? sql` NULL,` : sql``} NULL, NULL, c.hours${chargeNulls}
         FROM (${coverage}) c`
             : sql``
-        }
+        }${charges}
         ORDER BY 1, 2, 3, 4`;
+      if (!classifierCharges) return statement;
+
+      // Share one scoped scan across both aggregates. Coverage still counts verified hours
+      // independently, including hours with no matching usage.
+      return sql`WITH savings_rows AS MATERIALIZED (
+        SELECT u.hour, u.task_type, u.subtask_type, u.auto_model_id, u.model_id, u.mode_id,
+          u.auto_answer_count, u.auto_answer_cost_microdollars, u.cost_microdollars
+        FROM ${source.from}
+        WHERE u.auto_answer_count > 0 OR ${IS_CLASSIFIER}
+      )${statement}`;
     },
-    result(
-      rows: readonly Record<string, unknown>[]
-    ): { answers: SavingsAnswerRow[]; coverage: SavingsDayCoverage[] } | null {
+    result(rows: readonly Record<string, unknown>[]): {
+      answers: SplitAnswerRow[];
+      coverage: SavingsDayCoverage[];
+      classifierCharges: ClassifierChargeRow[];
+    } | null {
       if (!ran) return null;
       const covered = new Map<string, number>();
       for (const row of rows) {
         if (row.kind === 'coverage') covered.set(String(row.day), toSafeNumber(row.covered_hours));
       }
+      const answerRows = rows.filter(row => row.kind === 'answer');
+      const answers = toSavingsAnswerRows(answerRows);
       return {
-        answers: toSavingsAnswerRows(rows.filter(row => row.kind === 'answer')),
+        answers: split
+          ? answers.map((answer, index) => {
+              const label = answerRows[index]?.label;
+              return { ...answer, value: typeof label === 'string' ? label : null };
+            })
+          : answers,
         coverage: dayCoverage(window, covered),
+        classifierCharges: toClassifierChargeRows(rows.filter(row => row.kind === 'classifier')),
       };
     },
   };

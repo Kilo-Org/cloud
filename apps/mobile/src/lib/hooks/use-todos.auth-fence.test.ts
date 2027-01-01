@@ -10,29 +10,37 @@ import { type TodoItem, type TodoList } from '@/lib/todos/todo-types';
 
 import { useTodoItemMutations, useTodoListMutations } from './use-todos';
 
-const { LIST_ID, PATH_FILTER, LISTS_KEY, ITEMS_KEY, errors, toastMock } = vi.hoisted(() => {
-  const listId = 'list-1';
-  const errorLog: string[] = [];
-  const toast = Object.assign(() => undefined, {
-    error: (message: string) => {
-      errorLog.push(message);
-    },
-  });
-  return {
-    LIST_ID: listId,
-    PATH_FILTER: { queryKey: [['todos']] },
-    LISTS_KEY: [['todos', 'lists', 'list'], { organizationId: null, includeArchived: true }],
-    ITEMS_KEY: [['todos', 'items', 'list'], { listId }],
-    errors: errorLog,
-    toastMock: toast,
-  };
-});
+const { LIST_ID, PATH_FILTER, LISTS_KEY, ITEMS_KEY, errors, announcements, toastMock } = vi.hoisted(
+  () => {
+    const listId = 'list-1';
+    const errorLog: string[] = [];
+    const announcementLog: string[] = [];
+    const toast = Object.assign(() => undefined, {
+      error: (message: string) => {
+        errorLog.push(message);
+      },
+    });
+    return {
+      LIST_ID: listId,
+      PATH_FILTER: { queryKey: [['todos']] },
+      LISTS_KEY: [['todos', 'lists', 'list'], { organizationId: null, includeArchived: true }],
+      ITEMS_KEY: [['todos', 'items', 'list'], { listId }],
+      errors: errorLog,
+      announcements: announcementLog,
+      toastMock: toast,
+    };
+  }
+);
 
 let client = new QueryClient();
 
 vi.mock('react', async () => {
   const actual = await vi.importActual<typeof React>('react');
-  return { ...actual, useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn };
+  return {
+    ...actual,
+    useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
+    useMemo: <T>(factory: () => T) => factory(),
+  };
 });
 vi.mock('@tanstack/react-query', async importOriginal => {
   const actual = await importOriginal<typeof ReactQuery>();
@@ -90,6 +98,13 @@ vi.mock('@/lib/trpc', () => {
   };
 });
 vi.mock('sonner-native', () => ({ toast: toastMock }));
+vi.mock('react-native', () => ({
+  AccessibilityInfo: {
+    announceForAccessibility: (message: string) => {
+      announcements.push(message);
+    },
+  },
+}));
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
 
 type MutationLifecycle = {
@@ -146,6 +161,7 @@ beforeEach(() => {
   setSignOutActive(false);
   client = new QueryClient();
   errors.length = 0;
+  announcements.length = 0;
 });
 afterEach(() => {
   client.clear();
@@ -169,6 +185,7 @@ describe('todo mutation auth-session fence', () => {
 
     expect(client.getQueryData(ITEMS_KEY)).toBeUndefined();
     expect(errors).toEqual([]);
+    expect(announcements).toEqual([]);
   });
 
   it('does not roll the list cache back into a cleared cache after sign-out', async () => {
@@ -356,6 +373,7 @@ describe('todo mutation auth-session fence', () => {
     await mutation.onError?.({ message: 'failed' }, input, context);
     expect(client.getQueryData<TodoItem[]>(ITEMS_KEY)?.[0]?.title).toBe('todo-7');
     expect(errors).toEqual(['common.somethingWentWrong']);
+    expect(announcements).toEqual(['common.somethingWentWrong']);
 
     await mutation.onSettled?.(undefined, new Error('failed'), input, context);
     expect(isInvalidated(ITEMS_KEY)).toBe(true);

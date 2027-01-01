@@ -5,7 +5,8 @@ import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { extractRepoName, normalizeGithubUrl, parseCsv, type CsvRow, type SkippedRow } from './csv';
-import { downloadCsv } from '@/lib/admin-csv';
+import { downloadCsv, parseCsvRecords } from '@/lib/admin-csv';
+import { adminFetch } from '@/lib/admin/admin-fetch';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -30,13 +31,17 @@ import {
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
-import { getTierName, skippedRowsCsv, sponsorshipsCsv } from './export-csv';
+import { getTierName, skippedRowsCsv } from './export-csv';
 import {
   OSS_TIERS,
   OSS_TIER_CONFIG,
   getOssTierName,
   normalizeOssCreditsForTier,
   ossTierAllowsCredits,
+  serializeOssSponsorshipListFilters,
+  type OssSponsorshipListFilters,
+  type OssSponsorshipSortDirection,
+  type OssSponsorshipSortField,
   type OssTier,
 } from '@/lib/oss-sponsorship/constants';
 import {
@@ -178,6 +183,7 @@ function CsvUploadSection() {
           <Input
             type="file"
             accept=".csv,text/csv"
+            aria-label="Upload OSS CSV file"
             onChange={handleInputChange}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           />
@@ -578,39 +584,24 @@ function AddExistingOrgSection() {
   );
 }
 
-type SortField =
-  | 'organizationName'
-  | 'email'
+type BooleanFilterKey =
   | 'hasKiloAccount'
   | 'hasGitHubIntegration'
   | 'hasCodeReviewsEnabled'
-  | 'isOnboardingComplete'
-  | 'hasCompletedCodeReview'
-  | 'hasKiloClawInstance'
-  | 'lastCodeReviewDate'
-  | 'tier'
-  | 'monthlyCreditsUsd'
-  | 'createdAt';
-
-type SortDirection = 'asc' | 'desc';
+  | 'isOnboardingComplete';
 
 type Filters = {
   search: string;
-  hasKiloAccount: 'all' | 'yes' | 'no';
-  hasGitHubIntegration: 'all' | 'yes' | 'no';
-  hasCodeReviewsEnabled: 'all' | 'yes' | 'no';
-  isOnboardingComplete: 'all' | 'yes' | 'no';
   tier: 'all' | OssTier;
-};
+} & { [K in BooleanFilterKey]: 'all' | NonNullable<OssSponsorshipListFilters[K]> };
 
 const PAGE_SIZE = 50;
-const EXPORT_PAGE_SIZE = 200;
 
 function SponsorshipsTable() {
   const trpc = useTRPC();
 
-  const [sortField, setSortField] = useState<SortField>('createdAt');
-  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+  const [sortField, setSortField] = useState<OssSponsorshipSortField>('createdAt');
+  const [sortDirection, setSortDirection] = useState<OssSponsorshipSortDirection>('desc');
   const [filters, setFilters] = useState<Filters>({
     search: '',
     hasKiloAccount: 'all',
@@ -619,7 +610,6 @@ function SponsorshipsTable() {
     isOnboardingComplete: 'all',
     tier: 'all',
   });
-  const queryClient = useQueryClient();
   const [isExporting, setIsExporting] = useState(false);
   const debouncedSearchQuery = useDebouncedValue(filters.search.trim(), 300);
   const filterKey = [
@@ -642,7 +632,7 @@ function SponsorshipsTable() {
     [filterKey]
   );
 
-  const listFilters = {
+  const listFilters: OssSponsorshipListFilters = {
     search: debouncedSearchQuery || undefined,
     tier: filters.tier === 'all' ? undefined : filters.tier,
     hasKiloAccount: filters.hasKiloAccount === 'all' ? undefined : filters.hasKiloAccount,
@@ -667,7 +657,7 @@ function SponsorshipsTable() {
   const sponsorships = useMemo(() => data?.items ?? [], [data]);
   const total = data?.total ?? 0;
 
-  const handleSort = (field: SortField) => {
+  const handleSort = (field: OssSponsorshipSortField) => {
     if (sortField === field) {
       setSortDirection(prev => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
@@ -676,7 +666,7 @@ function SponsorshipsTable() {
     }
   };
 
-  const getSortIcon = (field: SortField) => {
+  const getSortIcon = (field: OssSponsorshipSortField) => {
     if (sortField !== field) {
       return <ArrowUpDown className="ml-1 h-4 w-4 opacity-50" />;
     }
@@ -690,30 +680,29 @@ function SponsorshipsTable() {
   const handleExportCsv = async () => {
     setIsExporting(true);
     try {
-      const rows: NonNullable<typeof data>['items'] = [];
-      let offset = 0;
-      let exportTotal = 0;
-      do {
-        const result = await queryClient.fetchQuery(
-          trpc.admin.ossSponsorship.listOssSponsorships.queryOptions(
-            {
-              ...listFilters,
-              limit: EXPORT_PAGE_SIZE,
-              offset,
-            },
-            { staleTime: 0 }
-          )
-        );
-        rows.push(...result.items);
-        exportTotal = result.total;
-        offset += result.items.length;
-        if (result.items.length === 0) break;
-      } while (offset < exportTotal);
-      downloadCsv(
-        sponsorshipsCsv(rows),
-        `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`
-      );
-      toast.success(`Exported ${rows.length} sponsorships`);
+      const params = serializeOssSponsorshipListFilters(listFilters);
+      const response = await adminFetch(`/admin/api/oss-sponsorships/export?${params.toString()}`);
+      if (!response.ok) {
+        let message = `Failed to export CSV (${response.status})`;
+        try {
+          const body: unknown = await response.json();
+          if (
+            body &&
+            typeof body === 'object' &&
+            'error' in body &&
+            typeof body.error === 'string'
+          ) {
+            message = body.error;
+          }
+        } catch {
+          // Keep the status-based message when the error body is not JSON.
+        }
+        throw new Error(message);
+      }
+      const csv = await response.text();
+      downloadCsv(csv, `oss-sponsorships-${new Date().toISOString().split('T')[0]}.csv`);
+      const rowCount = Math.max(0, parseCsvRecords(csv).length - 1);
+      toast.success(`Exported ${rowCount} sponsorships`);
     } catch (exportError) {
       toast.error(exportError instanceof Error ? exportError.message : 'Failed to export CSV');
     } finally {

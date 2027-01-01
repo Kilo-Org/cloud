@@ -359,6 +359,10 @@ describe('authentication contract', () => {
       body: '{}',
     });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('refuses the retired shared key without reading a secret', async () => {
     const sts = testSts({ INTERNAL_API_SECRET: 'stored-value', NEXTAUTH_SECRET: 'assertion-key' });
     const getBundle = vi.fn(sts.getBundle);
@@ -399,6 +403,131 @@ describe('authentication contract', () => {
 
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('30');
+  });
+
+  it('attributes an STS admission failure without leaking the raw error', async () => {
+    const rawMessage = 'raw admission failure detail';
+    const failing = request('/internal/exports/dispatch', {
+      authorization: 'Bearer synthetic-service',
+    });
+    Object.defineProperty(failing, 'headers', {
+      value: {
+        has() {
+          throw new Error(rawMessage);
+        },
+        get() {
+          throw new Error(rawMessage);
+        },
+      } as unknown as Headers,
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const response = await worker.fetch(failing, stsEnv(), invocationContext());
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(await response.json()).toEqual({ error: 'Authentication unavailable' });
+    const lines = errorLog.mock.calls.map(([line]) => String(line));
+    expect(lines).toHaveLength(1);
+    const record = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+    expect(record).toMatchObject({
+      event: 'export_http_auth_unavailable',
+      service: 'user-data-export',
+      method: 'POST',
+      path: '/internal/exports/dispatch',
+      reason: 'sts_admission_failed',
+      errorName: 'Error',
+    });
+    expect(record).not.toHaveProperty('secretReason');
+    expect(record).not.toHaveProperty('failureCode');
+    expect(record).not.toHaveProperty('retryable');
+    expect(lines[0]).not.toContain(rawMessage);
+  });
+
+  it('attributes a missing legacy secret with bounded secret metadata', async () => {
+    const service = await serviceToken(STS_USER_DATA_EXPORT_DISPATCH.scope);
+    const sts = testSts({});
+    const env = stsEnv({
+      STS: {
+        ...sts,
+        getBundle: vi.fn<BundleBinding['getBundle']>().mockResolvedValue({
+          status: 'ok',
+          workload: 'user-data-export',
+          environment: 'production',
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: {},
+          missing: ['NEXTAUTH_SECRET'],
+        }),
+      },
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const response = await worker.fetch(
+      request('/internal/exports/dispatch', {
+        [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${service}`,
+        authorization: 'Bearer synthetic-legacy-assertion',
+      }),
+      env,
+      invocationContext()
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(await response.json()).toEqual({ error: 'Authentication unavailable' });
+    const lines = errorLog.mock.calls.map(([line]) => String(line));
+    expect(lines).toHaveLength(1);
+    const record = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+    expect(record).toMatchObject({
+      event: 'export_http_auth_unavailable',
+      service: 'user-data-export',
+      method: 'POST',
+      path: '/internal/exports/dispatch',
+      reason: 'legacy_secret_read_failed',
+      errorName: 'SecretUnavailableError',
+      secretReason: 'missing',
+      failureCode: 'configuration',
+      retryable: false,
+    });
+    expect(lines[0]).not.toContain('is missing from the bundle');
+  });
+
+  it('attributes a missing STS binding in the legacy secret read', async () => {
+    const service = await serviceToken(STS_USER_DATA_EXPORT_DISPATCH.scope);
+    const env = exportEnv({
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: origin,
+    });
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const response = await worker.fetch(
+      request('/internal/exports/dispatch', {
+        [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${service}`,
+        authorization: 'Bearer synthetic-legacy-assertion',
+      }),
+      env,
+      invocationContext()
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(await response.json()).toEqual({ error: 'Authentication unavailable' });
+    const lines = errorLog.mock.calls.map(([line]) => String(line));
+    expect(lines).toHaveLength(1);
+    const record = JSON.parse(lines[0] ?? '{}') as Record<string, unknown>;
+    expect(record).toMatchObject({
+      event: 'export_http_auth_unavailable',
+      service: 'user-data-export',
+      method: 'POST',
+      path: '/internal/exports/dispatch',
+      reason: 'legacy_secret_read_failed',
+      errorName: 'Error',
+    });
+    expect(record).not.toHaveProperty('secretReason');
+    expect(record).not.toHaveProperty('failureCode');
+    expect(record).not.toHaveProperty('retryable');
+    expect(lines[0]).not.toContain('the STS service binding is missing');
   });
 });
 
@@ -458,7 +587,12 @@ describe('export service and user credentials', () => {
       });
       return token;
     }
-    const dispatchTarget = (bearer: string, exportId: string, generation: number) => {
+    const dispatchTarget = (
+      bearer: string,
+      exportId: string,
+      generation: number,
+      secret = nextAuth
+    ) => {
       const { sub: kiloUserId, jti: utsJti } = decodeJwt(bearer);
       if (!kiloUserId || !utsJti) throw new Error('Fixture bearer is missing its subject or jti');
       return mintExportDispatchTarget({
@@ -466,13 +600,17 @@ describe('export service and user credentials', () => {
         utsJti,
         exportId,
         generation,
-        secret: nextAuth,
+        secret,
       });
     };
     const sharedKey = 'synthetic-shared-key';
     const legacyRead = vi.fn().mockResolvedValue(sharedKey);
     const retiredBinding = { INTERNAL_API_SECRET: { get: legacyRead } };
-    const sts = testSts({ INTERNAL_API_SECRET: sharedKey, NEXTAUTH_SECRET: nextAuth });
+    const sts = testSts({
+      INTERNAL_API_SECRET: sharedKey,
+      NEXTAUTH_SECRET: nextAuth,
+      USER_DATA_EXPORT_DISPATCH_SECRET: 'synthetic-dedicated-dispatch-secret',
+    });
     const bundleRead = vi.spyOn(sts, 'getBundle');
     const env = exportEnv({
       ...retiredBinding,
@@ -758,10 +896,12 @@ describe('export service and user credentials', () => {
     expect(enqueue).not.toHaveBeenCalled();
 
     const ownerBearer = await token('uts-owner');
+    const dedicated = 'synthetic-dedicated-dispatch-secret';
     const right = await send('dispatch', webDispatch, ownerBearer, {
       ...options,
+      env: { ...options.env, STS: testSts({ USER_DATA_EXPORT_DISPATCH_SECRET: dedicated }) },
       headers: {
-        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget(ownerBearer, exportId, 0),
+        [EXPORT_DISPATCH_TARGET_HEADER]: await dispatchTarget(ownerBearer, exportId, 0, dedicated),
       },
     });
     expect(right.status).toBe(202);

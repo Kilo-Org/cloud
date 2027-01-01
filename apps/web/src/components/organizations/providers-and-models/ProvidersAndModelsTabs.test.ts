@@ -1,6 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import type * as ModelAccessModule from '@kilocode/app-shared/organizations/model-access';
 import { OrganizationGroupModelAccessPolicySchema } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.schema';
+import type * as InferenceProviderIdModule from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { OrganizationGroupModelAccessPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies';
 import React, { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -11,7 +13,35 @@ import type { ModelAccessPolicyEditor as ModelAccessPolicyEditorComponent } from
 import { buildProviderRows } from './providerRows';
 import { NO_POLICY_FILTERS } from './policyFilters';
 import type { ModelRow, ProviderRow } from './providersAndModels.types';
+import type * as PolicyFiltersModule from './policyFilters';
 
+jest.mock('./policyFilters', () => {
+  const actual = jest.requireActual<typeof PolicyFiltersModule>('./policyFilters');
+  return {
+    ...actual,
+    filterModelRows: jest.fn(actual.filterModelRows),
+  };
+});
+jest.mock('@kilocode/app-shared/organizations/model-access', () => {
+  const actual = jest.requireActual<typeof ModelAccessModule>(
+    '@kilocode/app-shared/organizations/model-access'
+  );
+  return {
+    ...actual,
+    normalizeModelId: jest.fn((modelId: string) => actual.normalizeModelId(modelId)),
+  };
+});
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id', () => {
+  const actual = jest.requireActual<typeof InferenceProviderIdModule>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id'
+  );
+  return {
+    ...actual,
+    normalizeInferenceProviderId: jest.fn((providerId: string) =>
+      actual.normalizeInferenceProviderId(providerId)
+    ),
+  };
+});
 jest.mock('@/components/organizations/LockableContainer', () => ({
   LockableContainer: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -43,23 +73,46 @@ jest.mock('@/components/ui/tabs', () => ({
   TabsList: ({ children }: { children: React.ReactNode }) => children,
   TabsTrigger: ({ children }: { children: React.ReactNode }) => children,
 }));
-jest.mock('@tanstack/react-query', () => ({
-  useQuery: ({ query }: { query: string }) => ({
-    isLoading: false,
-    isFetching: false,
-    isError: query === 'editor' && mockCatalogError !== null,
-    error: query === 'editor' ? mockCatalogError : null,
-    refetch: mockRefetch,
-    data: {
-      preferred: mockPreferredModels,
-      editor: mockCatalogError
-        ? undefined
-        : { policyType: 'model_access', catalog: { providers: mockProviders } },
-      gateway: { available: true },
-      byokRules: mockByokRules && { rules: mockByokRules },
-    }[query],
-  }),
-}));
+jest.mock('@tanstack/react-query', () => {
+  const cache = new Map<string, { deps: readonly unknown[]; result: unknown }>();
+  return {
+    useQuery: ({ query }: { query: string }) => {
+      const deps =
+        query === 'preferred'
+          ? [mockPreferredModels]
+          : query === 'editor'
+            ? [mockCatalogError, mockProviders]
+            : query === 'byokRules'
+              ? [mockByokRules]
+              : [];
+      const cached = cache.get(query);
+      if (
+        cached &&
+        cached.deps.length === deps.length &&
+        cached.deps.every((dep, index) => Object.is(dep, deps[index]))
+      ) {
+        return cached.result;
+      }
+      const result = {
+        isLoading: false,
+        isFetching: false,
+        isError: query === 'editor' && mockCatalogError !== null,
+        error: query === 'editor' ? mockCatalogError : null,
+        refetch: mockRefetch,
+        data: {
+          preferred: mockPreferredModels,
+          editor: mockCatalogError
+            ? undefined
+            : { policyType: 'model_access', catalog: { providers: mockProviders } },
+          gateway: { available: true },
+          byokRules: mockByokRules && { rules: mockByokRules },
+        }[query],
+      };
+      cache.set(query, { deps, result });
+      return result;
+    },
+  };
+});
 
 const defaultProviders = [
   {
@@ -116,8 +169,6 @@ function installDom() {
   ]) {
     previous.set(name, globals[name]);
   }
-  // linkedom has no layout or page scrolling.
-  window.scrollBy = () => undefined;
   Object.assign(globals, {
     React,
     window,
@@ -144,6 +195,33 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
   );
   if (!result) throw new Error(`Button not found: ${text}`);
   return result;
+}
+
+/** Gives the list the layout linkedom lacks: its sticky header stays at the viewport top. */
+function scrollableList(container: HTMLElement) {
+  const list = container.querySelector('table')?.parentElement;
+  const header = list?.querySelector('thead');
+  if (!list || !header) throw new Error('List missing');
+  let scrollTop = 0;
+  const scrollIntoView = jest.fn(() => {
+    scrollTop = 0;
+  });
+  Object.defineProperties(list, {
+    getBoundingClientRect: { value: () => ({ top: -scrollTop }) },
+    scrollIntoView: { value: scrollIntoView },
+  });
+  Object.defineProperty(header, 'getBoundingClientRect', {
+    value: () => ({ top: Math.max(0, -scrollTop) }),
+  });
+  return {
+    scrollIntoView,
+    scrollTo(value: number) {
+      scrollTop = value;
+      act(() => {
+        window.dispatchEvent(new Event('scroll'));
+      });
+    },
+  };
 }
 
 function click(element: HTMLElement) {
@@ -605,9 +683,7 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const container = mount(
-      createElement(ModelsTab, modelProps({ scope: 'group', filteredModelRows: rows }))
-    );
+    const container = mount(createElement(ModelsTab, modelProps({ filteredModelRows: rows })));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
     const dataRows = () =>
@@ -616,21 +692,13 @@ describe('providers and models tabs', () => {
     expect(dataRows().length).toBeLessThan(40);
     expect(table.getAttribute('aria-rowcount')).toBe('605');
 
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
-    Object.defineProperty(scroller, 'scrollTop', {
-      value: 604 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT,
-      writable: true,
-      configurable: true,
-    });
-    act(() => {
-      scroller.dispatchEvent(new Event('scroll'));
-    });
+    const list = scrollableList(container);
+    list.scrollTo(604 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
     expect(dataRows().length).toBeLessThan(40);
     expect(dataRows().at(-1)?.textContent).toContain('Model 603');
   });
 
-  it('windows organization models against the page instead of a nested scroll area', () => {
+  it('windows models against the page instead of a nested scroll area', () => {
     const rows: ModelRow[] = Array.from({ length: 604 }, (_, index) => ({
       modelId: `vendor/model-${index}`,
       modelName: `Model ${index}`,
@@ -677,33 +745,41 @@ describe('providers and models tabs', () => {
   });
 
   it.each(['models', 'providers'] as const)(
-    'returns the page to the first row when the %s search changes mid-list',
+    'returns to the first row when the %s search changes mid-list',
     kind => {
       const element = (search: string) =>
         kind === 'models'
           ? createElement(ModelsTab, modelProps({ search }))
           : createElement(ProvidersTab, providerProps({ search }));
       const container = mount(element(''));
-      const wrapper = container.querySelector('table')?.parentElement;
-      if (!wrapper) throw new Error('Table missing');
-      let top = -1000;
-      Object.defineProperty(wrapper, 'getBoundingClientRect', { value: () => ({ top }) });
-      const scrollBy = jest.fn();
-      Object.defineProperty(window, 'scrollBy', { configurable: true, value: scrollBy });
-      const restoreDom = cleanup;
-      cleanup = () => {
-        Reflect.deleteProperty(window, 'scrollBy');
-        restoreDom?.();
-      };
+      const list = scrollableList(container);
+      list.scrollTo(1000);
       act(() => root?.render(element('')));
-      expect(scrollBy).not.toHaveBeenCalled();
+      expect(list.scrollIntoView).not.toHaveBeenCalled();
       act(() => root?.render(element('a')));
-      expect(scrollBy).toHaveBeenCalledWith({ top: -1116, behavior: 'instant' });
-      top = 300;
+      expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
+      // Already at the first row.
       act(() => root?.render(element('ab')));
-      expect(scrollBy).toHaveBeenCalledTimes(1);
+      expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
     }
   );
+
+  it('captures scroll events so scrolling the drawer body updates the visible models', () => {
+    const container = mount(createElement(ModelsTab, modelProps()));
+    expect(container.querySelector('[aria-label="Models"]')).not.toBeNull();
+    // linkedom does not deliver non-bubbling events to capturing listeners, so check the option.
+    const addEventListener = jest.spyOn(window, 'addEventListener');
+    try {
+      act(() => root?.render(createElement(ModelsTab, modelProps({ search: 'model' }))));
+      expect(addEventListener).toHaveBeenCalledWith(
+        'scroll',
+        expect.any(Function),
+        expect.objectContaining({ capture: true })
+      );
+    } finally {
+      addEventListener.mockRestore();
+    }
+  });
 
   it('collapses the policy help until it is requested', () => {
     const container = mount(createElement(ProvidersTab, providerProps()));
@@ -789,12 +865,11 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const props = modelProps({ scope: 'group', filteredModelRows: rows });
+    const props = modelProps({ filteredModelRows: rows });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
+    const list = scrollableList(container);
     const firstRenderedModelId = () =>
       table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
     const spacerHeights = () =>
@@ -803,14 +878,7 @@ describe('providers and models tabs', () => {
       );
 
     const scrollTop = 30 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT;
-    Object.defineProperty(scroller, 'scrollTop', {
-      value: scrollTop,
-      writable: true,
-      configurable: true,
-    });
-    act(() => {
-      scroller.dispatchEvent(new Event('scroll'));
-    });
+    list.scrollTo(scrollTop);
     // Scrolled to row 30 with 8 rows of overscan above it.
     expect(firstRenderedModelId()).toBe('vendor/model-22');
     expect(spacerHeights()).toEqual(['1056px', '2400px']);
@@ -819,13 +887,13 @@ describe('providers and models tabs', () => {
     act(() => root?.render(createElement(ModelsTab, { ...props, showDetails: true })));
     expect(firstRenderedModelId()).toBe('vendor/model-22');
     expect(spacerHeights()).toEqual(['1056px', '2400px']);
-    expect(scroller.scrollTop).toBe(scrollTop);
+    expect(list.scrollIntoView).not.toHaveBeenCalled();
 
     // Changing a filter prop still resets the scroll position to the top.
     act(() => root?.render(createElement(ModelsTab, { ...props, search: 'model' })));
     expect(firstRenderedModelId()).toBe('vendor/model-0');
     expect(spacerHeights()).toEqual(['3840px']);
-    expect(scroller.scrollTop).toBe(0);
+    expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   it('resets the rendered window to the top after scrolling within a small result set', () => {
@@ -836,26 +904,18 @@ describe('providers and models tabs', () => {
         providerSlugs: ['one'],
         preferredIndex: undefined,
       }));
-    const props = modelProps({ scope: 'group', filteredModelRows: rowsFor(28) });
+    const props = modelProps({ filteredModelRows: rowsFor(28) });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
+    const list = scrollableList(container);
     const firstRenderedModelId = () =>
       table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
 
     // 28 rows render in one continuous window, so scrolling does not change start/end.
     const maxScrollTop =
       28 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT - modelsTabModule.MODELS_TABLE_VIEWPORT_HEIGHT;
-    Object.defineProperty(scroller, 'scrollTop', {
-      value: maxScrollTop,
-      writable: true,
-      configurable: true,
-    });
-    act(() => {
-      scroller.dispatchEvent(new Event('scroll'));
-    });
+    list.scrollTo(maxScrollTop);
     expect(firstRenderedModelId()).toBe('vendor/model-8');
 
     // Expanding the result set must reset the window to the first row at scroll position 0.
@@ -873,7 +933,7 @@ describe('providers and models tabs', () => {
       cell => (cell as HTMLElement).style.height
     );
     expect(spacerHeights).toEqual(['3840px']);
-    expect(scroller.scrollTop).toBe(0);
+    expect(list.scrollIntoView).toHaveBeenCalledTimes(1);
   });
 
   it('recomputes the window from the current scroll position after height changes', () => {
@@ -883,28 +943,17 @@ describe('providers and models tabs', () => {
       providerSlugs: ['one'],
       preferredIndex: undefined,
     }));
-    const props = modelProps({ scope: 'group', filteredModelRows: rows });
+    const props = modelProps({ filteredModelRows: rows });
     const container = mount(createElement(ModelsTab, props));
     const table = container.querySelector('[aria-label="Models"]');
     if (!table) throw new Error('Models table missing');
-    const scroller = table.parentElement;
-    if (!scroller) throw new Error('Models scroller missing');
+    const list = scrollableList(container);
     const firstRenderedModelId = () =>
       table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
-    const scrollTo = (scrollTop: number) => {
-      Object.defineProperty(scroller, 'scrollTop', {
-        value: scrollTop,
-        writable: true,
-        configurable: true,
-      });
-      act(() => {
-        scroller.dispatchEvent(new Event('scroll'));
-      });
-    };
     // Both positions render the same window under uniform 48px rows.
-    scrollTo(500);
+    list.scrollTo(500);
     expect(firstRenderedModelId()).toBe('vendor/model-2');
-    scrollTo(505);
+    list.scrollTo(505);
     expect(firstRenderedModelId()).toBe('vendor/model-2');
 
     // A taller rendered row shifts later offsets and changes the window at 505.
@@ -926,7 +975,7 @@ describe('providers and models tabs', () => {
     expect(firstRenderedModelId()).toBe('vendor/model-2');
 
     // Scrolling back to 500 must use 500's window rather than staying on 505's.
-    scrollTo(500);
+    list.scrollTo(500);
     expect(firstRenderedModelId()).toBe('vendor/model-1');
   });
 
@@ -939,7 +988,9 @@ describe('providers and models tabs', () => {
       bottomSpacerHeight: 288,
       totalHeight: 528,
     });
-    expect(modelsTabModule.computeModelsTableWindow(100, 1000)).toEqual({ start: 12, end: 41 });
+    expect(
+      modelsTabModule.computeModelsTableLayout(Array<number>(100).fill(48), 1000)
+    ).toMatchObject({ start: 12, end: 41 });
 
     const ttl = modelsTabModule.MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS;
     const cache: Map<string, { height: number; measuredAt: number }> = new Map();
@@ -969,6 +1020,239 @@ describe('providers and models tabs', () => {
       3
     );
     expect([...bounded.keys()]).toEqual(['m1', 'm2', 'm3']);
+  });
+
+  it('coalesces scroll and resize events into one animation frame and cancels pending work on cleanup', () => {
+    const rows: ModelRow[] = Array.from({ length: 100 }, (_, index) => ({
+      modelId: `vendor/model-${index}`,
+      modelName: `Model ${index}`,
+      providerSlugs: ['one'],
+      preferredIndex: undefined,
+    }));
+    const frames = new Map<number, (timestamp: number) => void>();
+    let nextFrameId = 0;
+    const requestAnimationFrameMock = jest.fn((callback: (timestamp: number) => void) => {
+      const id = ++nextFrameId;
+      frames.set(id, callback);
+      return id;
+    });
+    const cancelAnimationFrameMock = jest.fn((id: number) => {
+      frames.delete(id);
+    });
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previousRequestAnimationFrame = globals.requestAnimationFrame;
+    const previousCancelAnimationFrame = globals.cancelAnimationFrame;
+    globals.requestAnimationFrame = requestAnimationFrameMock;
+    globals.cancelAnimationFrame = cancelAnimationFrameMock;
+    try {
+      const props = modelProps({ filteredModelRows: rows });
+      const container = mount(createElement(ModelsTab, props));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const list = scrollableList(container);
+      const firstRenderedModelId = () =>
+        table.querySelector('tbody tr[data-model-id]')?.getAttribute('data-model-id');
+
+      expect(firstRenderedModelId()).toBe('vendor/model-0');
+      expect(requestAnimationFrameMock).not.toHaveBeenCalled();
+
+      const step = 30 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT;
+      list.scrollTo(step);
+      list.scrollTo(step + 10);
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(requestAnimationFrameMock).toHaveBeenCalledTimes(1);
+      expect(firstRenderedModelId()).toBe('vendor/model-0');
+
+      const firstFrame = [...frames.entries()][0];
+      if (!firstFrame) throw new Error('Frame missing');
+      const [frameId, callback] = firstFrame;
+      frames.delete(frameId);
+      act(() => callback(16));
+      expect(firstRenderedModelId()).toBe('vendor/model-22');
+
+      list.scrollTo(70 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+      expect(frames.has(2)).toBe(true);
+      act(() => root?.render(createElement(ModelsTab, { ...props, search: 'model' })));
+      expect(cancelAnimationFrameMock).toHaveBeenCalledWith(2);
+      expect(frames.has(2)).toBe(false);
+      expect(firstRenderedModelId()).toBe('vendor/model-0');
+    } finally {
+      globals.requestAnimationFrame = previousRequestAnimationFrame;
+      globals.cancelAnimationFrame = previousCancelAnimationFrame;
+    }
+  });
+
+  it('keeps one ResizeObserver while the window changes and measures from observer entries', () => {
+    type FakeEntry = { target: Element; contentRect?: { height: number } };
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      observed = new Set<Element>();
+      observe = jest.fn((target: Element) => {
+        this.observed.add(target);
+      });
+      unobserve = jest.fn((target: Element) => {
+        this.observed.delete(target);
+      });
+      disconnect = jest.fn(() => {
+        this.observed.clear();
+      });
+      constructor(public callback: (entries: FakeEntry[]) => void) {
+        FakeResizeObserver.instances.push(this);
+      }
+    }
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previousResizeObserver = globals.ResizeObserver;
+    globals.ResizeObserver = FakeResizeObserver;
+    try {
+      const rows: ModelRow[] = Array.from({ length: 30 }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+      const props = modelProps({ filteredModelRows: rows });
+      const container = mount(createElement(ModelsTab, props));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const list = scrollableList(container);
+      const renderedRows = () => Array.from(table.querySelectorAll('tbody tr[data-model-id]'));
+      const spacerHeights = () =>
+        Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+          cell => (cell as HTMLElement).style.height
+        );
+
+      expect(FakeResizeObserver.instances).toHaveLength(1);
+      const observer = FakeResizeObserver.instances[0];
+      if (!observer) throw new Error('ResizeObserver missing');
+      const initialObserved = new Set(observer.observed);
+      expect(initialObserved.size).toBe(renderedRows().length);
+      expect(initialObserved.size).toBeGreaterThan(0);
+
+      const tallRow = table.querySelector('tbody tr[data-model-id="vendor/model-0"]');
+      if (!tallRow) throw new Error('First model row missing');
+      const getBoundingClientRect = jest.fn(() => ({ height: 96, width: 0 }));
+      Object.defineProperty(tallRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: getBoundingClientRect,
+      });
+      act(() => observer.callback([{ target: tallRow, contentRect: { height: 96 } }]));
+      expect(getBoundingClientRect).not.toHaveBeenCalled();
+      // 29 remaining rows of 48px plus the 96px first row leave a 528px bottom spacer.
+      expect(spacerHeights()).toEqual(['528px']);
+
+      list.scrollTo(30 * modelsTabModule.MODELS_TABLE_ROW_HEIGHT);
+      expect(FakeResizeObserver.instances).toHaveLength(1);
+      const currentRows = new Set(renderedRows());
+      for (const row of observer.observed) expect(currentRows.has(row)).toBe(true);
+      expect(observer.observed.has(tallRow)).toBe(false);
+      expect(observer.unobserve.mock.calls.some(call => call[0] === tallRow)).toBe(true);
+      expect(observer.observe.mock.calls.length).toBeGreaterThan(initialObserved.size);
+
+      act(() => root?.render(createElement(ModelsTab, { ...props, isLoading: true })));
+      expect(observer.disconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      globals.ResizeObserver = previousResizeObserver;
+    }
+  });
+
+  it('re-measures rendered rows after their cached height expires and is pruned', () => {
+    type FakeEntry = { target: Element; contentRect?: { height: number } };
+    class FakeResizeObserver {
+      static instances: FakeResizeObserver[] = [];
+      observed = new Set<Element>();
+      observe = jest.fn((target: Element) => {
+        this.observed.add(target);
+      });
+      unobserve = jest.fn((target: Element) => {
+        this.observed.delete(target);
+      });
+      disconnect = jest.fn(() => {
+        this.observed.clear();
+      });
+      constructor(public callback: (entries: FakeEntry[]) => void) {
+        FakeResizeObserver.instances.push(this);
+      }
+    }
+    let now = 1_000_000;
+    const dateNow = jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const globals = globalThis as unknown as Record<string, unknown>;
+    const previousResizeObserver = globals.ResizeObserver;
+    globals.ResizeObserver = FakeResizeObserver;
+    try {
+      const rows: ModelRow[] = Array.from({ length: 30 }, (_, index) => ({
+        modelId: `vendor/model-${index}`,
+        modelName: `Model ${index}`,
+        providerSlugs: ['one'],
+        preferredIndex: undefined,
+      }));
+      const props = modelProps({ filteredModelRows: rows });
+      const container = mount(createElement(ModelsTab, props));
+      const table = container.querySelector('[aria-label="Models"]');
+      if (!table) throw new Error('Models table missing');
+      const renderedRows = () => Array.from(table.querySelectorAll('tbody tr[data-model-id]'));
+      const spacerHeights = () =>
+        Array.from(table.querySelectorAll('tbody tr[aria-hidden="true"] td')).map(
+          cell => (cell as HTMLElement).style.height
+        );
+
+      const observer = FakeResizeObserver.instances[0];
+      if (!observer) throw new Error('ResizeObserver missing');
+      const tallRow = table.querySelector('tbody tr[data-model-id="vendor/model-0"]');
+      const otherRow = renderedRows().find(row => row !== tallRow);
+      if (!tallRow || !otherRow) throw new Error('Model rows missing');
+      const tallRowHeight = jest.fn(() => ({ height: 96, width: 0 }));
+      Object.defineProperty(tallRow, 'getBoundingClientRect', {
+        configurable: true,
+        value: tallRowHeight,
+      });
+
+      act(() => observer.callback([{ target: tallRow, contentRect: { height: 96 } }]));
+      expect(spacerHeights()).toEqual(['528px']);
+      expect(tallRowHeight).not.toHaveBeenCalled();
+
+      now += modelsTabModule.MODELS_TABLE_ROW_HEIGHT_CACHE_TTL_MS + 1;
+      act(() => observer.callback([{ target: otherRow, contentRect: { height: 48 } }]));
+      expect(tallRowHeight).toHaveBeenCalled();
+      expect(spacerHeights()).toEqual(['528px']);
+    } finally {
+      globals.ResizeObserver = previousResizeObserver;
+      dateNow.mockRestore();
+    }
+  });
+
+  it('uses precomputed row offsets without rescanning row heights', () => {
+    const rows = Array.from({ length: 120 }, (_, index) => 48 + (index % 5) * 12);
+    let heightReads = 0;
+    const countedRows = new Proxy(rows, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) heightReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const offsets = modelsTabModule.buildModelsTableRowOffsets(countedRows);
+    const readsAfterBuild = heightReads;
+    expect(readsAfterBuild).toBeGreaterThan(0);
+
+    const totalHeight = rows.reduce((sum, height) => sum + height, 0);
+    for (const scrollTop of [-100, 0, 60, 500, totalHeight / 2, totalHeight, totalHeight + 100]) {
+      expect(
+        modelsTabModule.computeModelsTableLayoutFromOffsets(offsets, scrollTop, 560, 8)
+      ).toEqual(modelsTabModule.computeModelsTableLayout(rows, scrollTop, 560, 8));
+      expect(
+        modelsTabModule.computeModelsTableLayoutFromOffsets(offsets, scrollTop, 100, 0)
+      ).toEqual(modelsTabModule.computeModelsTableLayout(rows, scrollTop, 100, 0));
+    }
+    expect(modelsTabModule.computeModelsTableLayoutFromOffsets(offsets, totalHeight, 0, 0)).toEqual(
+      modelsTabModule.computeModelsTableLayout(rows, totalHeight, 0, 0)
+    );
+    expect(heightReads).toBe(readsAfterBuild);
+
+    const emptyOffsets = modelsTabModule.buildModelsTableRowOffsets([]);
+    expect(modelsTabModule.computeModelsTableLayoutFromOffsets(emptyOffsets, 100)).toEqual(
+      modelsTabModule.computeModelsTableLayout([], 100)
+    );
   });
 
   it('omits organization-only model columns in group scope', () => {
@@ -1394,6 +1678,171 @@ describe('providers and models tabs', () => {
       const both = mountEditor({ model_allow_list: [], provider_allow_list: ['one', 'virtual'] });
       expect(enabledCount(both.container)).toBe('1');
       expect(both.container.textContent).not.toContain(warning);
+    });
+
+    it('counts selected, granted, duplicate, and endpoint models per provider', () => {
+      mockProviders = [
+        {
+          ...storedProviders[0],
+          slug: 'one',
+          displayName: 'Provider One',
+          models: [
+            { slug: 'vendor/selected', name: 'Selected', endpoint: {} },
+            { slug: 'vendor/selected', name: 'Selected duplicate', endpoint: {} },
+            { slug: 'vendor/granted', name: 'Granted', endpoint: {} },
+            {
+              slug: 'vendor/non-endpoint',
+              name: 'Non endpoint',
+              endpoint: undefined as unknown as {},
+            },
+          ],
+        },
+        {
+          ...storedProviders[0],
+          slug: 'two',
+          displayName: 'Provider Two',
+          models: [
+            { slug: 'vendor/granted', name: 'Granted', endpoint: {} },
+            { slug: 'vendor/ignored', name: 'Ignored', endpoint: undefined as unknown as {} },
+          ],
+        },
+      ];
+      const { container } = mountEditor({
+        model_allow_list: ['vendor/selected', 'vendor/non-endpoint'],
+        provider_allow_list: ['two'],
+      });
+      const rows = container.querySelectorAll('[aria-label="Providers"] tbody tr');
+      const counts = Array.from(rows, row => row.querySelector('td:last-child')?.textContent);
+      expect(counts).toEqual(['2', '1']);
+    });
+
+    it('keeps the first provider when normalized slugs repeat, even without endpoints', () => {
+      mockProviders = [
+        {
+          ...storedProviders[0],
+          slug: 'Shown-Provider',
+          displayName: 'Earlier provider',
+          models: [
+            {
+              slug: 'vendor/shown-model',
+              name: 'Shown model',
+              endpoint: undefined as unknown as {},
+            },
+          ],
+        },
+        {
+          ...storedProviders[0],
+          slug: 'shown-provider',
+          displayName: 'Later provider',
+          models: [{ slug: 'vendor/shown-model', name: 'Shown model', endpoint: {} }],
+        },
+      ];
+      const { container } = mountEditor({
+        model_allow_list: ['vendor/shown-model'],
+        provider_allow_list: ['shown-provider'],
+      });
+      const rows = Array.from(container.querySelectorAll('[aria-label="Providers"] tbody tr'));
+      expect(rows).toHaveLength(1);
+      expect(rows[0].textContent).toContain('Later provider');
+      expect(rows[0].querySelector('td:last-child')?.textContent).toBe('0');
+    });
+
+    it('keeps filtered models stable on selection toggles while enabled-only is off', async () => {
+      mockProviders = catalog;
+      const { container } = mountEditor({
+        model_allow_list: [],
+        provider_allow_list: [],
+      });
+      const filterSpy = jest.mocked((await import('./policyFilters')).filterModelRows);
+      filterSpy.mockClear();
+
+      const modelCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Models"] tbody input[type="checkbox"]'
+      );
+      if (!modelCheckbox) throw new Error('Model checkbox missing');
+      Object.defineProperty(modelCheckbox, 'checked', { value: true, writable: true });
+      click(modelCheckbox);
+      expect(filterSpy).not.toHaveBeenCalled();
+
+      const providerCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Providers"] tbody input[type="checkbox"]'
+      );
+      if (!providerCheckbox) throw new Error('Provider checkbox missing');
+      Object.defineProperty(providerCheckbox, 'checked', { value: true, writable: true });
+      click(providerCheckbox);
+      expect(filterSpy).not.toHaveBeenCalled();
+
+      showEnabledModelsOnly(container);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta']);
+
+      filterSpy.mockClear();
+      const selectedModelCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Models"] tbody input[type="checkbox"]'
+      );
+      if (!selectedModelCheckbox) throw new Error('Selected model checkbox missing');
+      Object.defineProperty(selectedModelCheckbox, 'checked', { value: false, writable: true });
+      click(selectedModelCheckbox);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual(['alpha', 'beta']);
+
+      filterSpy.mockClear();
+      const selectedProviderCheckbox = container.querySelector<HTMLInputElement>(
+        '[aria-label="Providers"] tbody input[type="checkbox"]'
+      );
+      if (!selectedProviderCheckbox) throw new Error('Selected provider checkbox missing');
+      Object.defineProperty(selectedProviderCheckbox, 'checked', { value: false, writable: true });
+      click(selectedProviderCheckbox);
+      expect(filterSpy).toHaveBeenCalledTimes(1);
+      expect(modelTable(container).map(row => row.name)).toEqual([]);
+    });
+
+    it('normalizes provider and model IDs linearly and not again on selection toggles', async () => {
+      const providerCount = 40;
+      const modelsPerProvider = 3;
+      mockProviders = Array.from({ length: providerCount }, (_, providerIndex) =>
+        catalogProvider(
+          `provider-${providerIndex}`,
+          `Provider ${providerIndex}`,
+          Array.from(
+            { length: modelsPerProvider },
+            (_, modelIndex) => `model-${providerIndex}-${modelIndex}`
+          )
+        )
+      );
+      const totalModels = providerCount * modelsPerProvider;
+      const modelAccessModule = await import('@kilocode/app-shared/organizations/model-access');
+      const inferenceProviderIdModule =
+        await import('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id');
+      const modelSpy = jest.mocked(modelAccessModule.normalizeModelId);
+      const providerSpy = jest.mocked(inferenceProviderIdModule.normalizeInferenceProviderId);
+      modelSpy.mockClear();
+      providerSpy.mockClear();
+      try {
+        const { container } = mountEditor({
+          model_allow_list: ['vendor/model-0-0'],
+          provider_allow_list: ['provider-0'],
+        });
+        expect(providerSpy.mock.calls.length).toBeLessThanOrEqual(
+          3 * totalModels + 6 * providerCount
+        );
+        expect(modelSpy.mock.calls.length).toBeLessThanOrEqual(3 * totalModels + 30);
+
+        providerSpy.mockClear();
+        modelSpy.mockClear();
+        const checkbox = container.querySelector<HTMLInputElement>(
+          '[aria-label="Models"] tbody input[type="checkbox"]'
+        );
+        if (!checkbox) throw new Error('Model checkbox missing');
+        Object.defineProperty(checkbox, 'checked', { value: true, writable: true });
+        click(checkbox);
+
+        expect(providerSpy).not.toHaveBeenCalled();
+        expect(modelSpy.mock.calls.length).toBeLessThanOrEqual(2);
+      } finally {
+        modelSpy.mockClear();
+        providerSpy.mockClear();
+      }
     });
 
     it('counts only catalog selections and keeps the others in the saved policy', () => {

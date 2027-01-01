@@ -62,6 +62,7 @@ import {
   clearStandaloneOpenAiConnectCookie,
   exchangeOpenAiConnectCode,
   findStandaloneOpenAiConnectCookie,
+  OpenAiConnectOAuthError,
   openAiConnectCorrelationKey,
   standaloneOpenAiConnectFactsSchema,
   type OpenAiConnectExchangeResult,
@@ -339,7 +340,8 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       expectedNonce: nonce,
       redirectUri: redirectUri ?? OPENAI_REDIRECT_URI,
     });
-  } catch {
+  } catch (error) {
+    const errorCode = error instanceof OpenAiConnectOAuthError ? error.code : DEFAULT_ERROR_CODE;
     await auditConnectFailure(
       request,
       'oauth_callback_error',
@@ -350,7 +352,7 @@ async function handleStandaloneOpenAiConnectCallbackInner(
       request,
       returnPath,
       secure,
-      DEFAULT_ERROR_CODE,
+      errorCode,
       scope,
       matchedCookie.cookieName
     );

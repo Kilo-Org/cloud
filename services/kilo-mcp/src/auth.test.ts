@@ -168,6 +168,55 @@ describe('verifyKiloSessionToken (apps/web is the trust anchor)', () => {
     );
   });
 
+  it('forwards validated W3C trace headers to /api/user and omits them when absent', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const tracestate = 'vendor=value';
+    const baggage = 'tenant=abc';
+    const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
+
+    await verifyKiloSessionToken({
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'traced-token',
+      fetchImpl,
+      trace: {
+        traceparent,
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+        tracestate,
+        baggage,
+      },
+    });
+    const tracedHeaders = calls[0]!.init.headers as Record<string, string>;
+    expect(tracedHeaders['traceparent']).toBe(traceparent);
+    expect(tracedHeaders['tracestate']).toBe(tracestate);
+    expect(tracedHeaders['baggage']).toBe(baggage);
+
+    await verifyKiloSessionToken({
+      webBaseUrl: 'https://app.kilo.ai',
+      token: 'untraced-token',
+      fetchImpl,
+    });
+    const untracedHeaders = calls[1]!.init.headers as Record<string, string>;
+    expect(untracedHeaders).not.toHaveProperty('traceparent');
+    expect(untracedHeaders).not.toHaveProperty('tracestate');
+    expect(untracedHeaders).not.toHaveProperty('baggage');
+  });
+
+  it('does not include trace context in the verification cache key', async () => {
+    const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
+    const base = { webBaseUrl: 'https://app.kilo.ai', token: 'cache-trace-token', fetchImpl };
+    await verifyKiloSessionToken({
+      ...base,
+      trace: {
+        traceparent,
+        traceId: '4bf92f3577b34da6a3ce929d0e0e4736',
+        spanId: '00f067aa0ba902b7',
+      },
+    });
+    await verifyKiloSessionToken(base);
+    expect(calls).toHaveLength(1);
+  });
   it('reuses a positive verification for the same base URL and token', async () => {
     const { calls, fetchImpl } = fetchStub(async () => Response.json({ id: 'user-7' }));
     const options = {

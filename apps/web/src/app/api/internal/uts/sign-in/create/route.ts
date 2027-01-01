@@ -1,7 +1,9 @@
 import type { UUID } from 'node:crypto';
+import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { errorDetails } from '@/lib/auth/uts-error-details';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import {
   SsoRequiredDomainError,
@@ -349,7 +351,19 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json(await create(parsed.data, admission.deployment.environment), {
       headers,
     });
-  } catch {
+  } catch (error) {
+    const details = errorDetails(error);
+    console.error(
+      JSON.stringify({
+        event: 'uts.sign_in_create.error',
+        provider: parsed.data.provider,
+        error: details,
+      })
+    );
+    captureException(new Error('UTS sign-in create failed'), {
+      tags: { operation: 'uts_sign_in_create', provider: parsed.data.provider },
+      extra: { error: details },
+    });
     return Response.json({ outcome: 'retry' }, { status: 503, headers });
   }
 }

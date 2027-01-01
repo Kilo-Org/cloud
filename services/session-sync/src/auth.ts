@@ -261,7 +261,7 @@ async function missingCredential(
   // `metadata` reads configuration only: 200 with the resource while it is served, else 404.
   const metadata = gate.metadata(bearerEnv);
   if (metadata.ok) {
-    const { resource } = (await metadata.json()) as { resource: string };
+    const { resource } = await metadata.json<{ resource: string }>();
     response.headers.set(
       'WWW-Authenticate',
       `Bearer resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`
@@ -993,7 +993,7 @@ function transcriptPrincipal(
 /**
  * A transcript read carries one of two credentials: the legacy `SessionTranscript <HS256 JWT>`
  * signed with the shared `NEXTAUTH_SECRET`, or an STS `Bearer` service token of the
- * `session-ingest` workload (`session-sync:transcript.read`) beside the claims header. The
+ * `session-ingest` or `web` workload (`session-sync:transcript.read`) beside the claims header. The
  * claims header is the STS arm's marker: a `Bearer` without it is a human credential for the
  * next check, never a transcript read. Both arms run the same claims bounds.
  */
@@ -1017,7 +1017,7 @@ export async function authorizeTranscript(
   if (pathSession === undefined) return invalidCredential();
 
   if (!legacy) {
-    // Trust boundary: session-ingest is a trusted same-system workload granted `session-sync:transcript.read`, so its bearer must stay unlogged and never leave session-ingest.
+    // Both trusted workloads supply the principal; their bearers must stay server-side and unlogged.
     // SessionSyncDO still enforces session creator/tenant ownership on the declared principal below.
     // A claims header without an STS bearer proves nothing: refuse it here instead of letting a
     // later credential check answer for a header it never reads.

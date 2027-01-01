@@ -78,4 +78,23 @@ describe('createPartSubscriptions', () => {
     expect(first).not.toHaveBeenCalled();
     expect(late).toHaveBeenCalledTimes(1);
   });
+
+  it('reports subscriber presence per part and across all parts', () => {
+    const subscriptions = createPartSubscriptions();
+    const first = subscriptions.subscribe('part-a', () => undefined);
+    const second = subscriptions.subscribe('part-a', () => undefined);
+    const other = subscriptions.subscribe('part-b', () => undefined);
+
+    expect(subscriptions.hasSubscribers('part-a')).toBe(true);
+    expect(subscriptions.hasSubscribers('part-missing')).toBe(false);
+    expect(subscriptions.hasAnySubscribers()).toBe(true);
+
+    first();
+    expect(subscriptions.hasSubscribers('part-a')).toBe(true);
+    second();
+    expect(subscriptions.hasSubscribers('part-a')).toBe(false);
+    expect(subscriptions.hasAnySubscribers()).toBe(true);
+    other();
+    expect(subscriptions.hasAnySubscribers()).toBe(false);
+  });
 });

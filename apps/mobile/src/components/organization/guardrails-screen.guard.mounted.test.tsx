@@ -4,7 +4,7 @@
 // shared leave guard through the form's own edit paths — a detector edit,
 // Cancel, a settled save — against a real `useMetadataLeaveGuard` with the
 // navigator's removal request mocked the way
-// `profile-overview-screen.guard.mounted.test.tsx` drives it. The sections are
+// `profile-overview-screen.mounted.test.tsx` drives it. The sections are
 // stubs that forward their `onChange`, so the suite exercises the form's dirty
 // accounting, not the sections' internal editors (they have their own suites).
 import { createElement, useState } from 'react';
@@ -29,6 +29,8 @@ const h = vi.hoisted(() => ({
       | undefined,
   },
   mutateAsync: vi.fn(),
+  /** Whether the screen still holds the focused route; a granted pop clears it. */
+  routeFocused: true,
   /** Assigned by the harness; feeds the form the payload a settled save would deliver. */
   setData: null as ((next: OrgGuardrails) => void) | null,
   /** The edit callback the stubbed input section forwards to the form. */
@@ -50,6 +52,11 @@ vi.mock('expo-router', () => ({
     h.guard.enabled = enabled;
     h.guard.handler = handler;
   },
+}));
+vi.mock('@/lib/navigation/route-focus', () => ({
+  useNavigationFocusRead: () => () => h.routeFocused,
+  // No dispatch queue exists outside the Expo root, so it always reports drained.
+  useNavigationQueueSettled: () => true,
 }));
 vi.mock('react-native', () => ({
   View: 'View',
@@ -178,6 +185,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   resetLeaveSettle();
   h.repeatSawEnabled = [];
+  h.routeFocused = true;
   h.guard.enabled = false;
   h.guard.handler = undefined;
   h.mutateAsync.mockReset();
@@ -232,6 +240,8 @@ describe('GuardrailsForm leave guard', () => {
 
     editInputToggle();
     pressBack();
+    // The navigator granted the removal, so the screen no longer holds focus.
+    h.routeFocused = false;
 
     await act(async () => {
       discardRequest().onConfirm?.();
@@ -241,6 +251,27 @@ describe('GuardrailsForm leave guard', () => {
     expect(h.repeat).toHaveBeenCalledTimes(1);
     expect(h.repeatSawEnabled).toEqual([false]);
     expect(h.guard.enabled).toBe(false);
+  });
+
+  it('re-arms the guard when a Discard replay is refused and edits remain', async () => {
+    await mountForm();
+
+    editInputToggle();
+    expect(h.guard.enabled).toBe(true);
+    pressBack();
+
+    // The replay was refused, so the route still holds focus and the form still
+    // holds the unsaved draft.
+    await act(async () => {
+      discardRequest().onConfirm?.();
+      await Promise.resolve();
+    });
+
+    expect(h.repeat).toHaveBeenCalledTimes(1);
+    expect(h.guard.enabled).toBe(true);
+
+    pressBack();
+    expect(h.confirm).toHaveBeenCalledTimes(2);
   });
 
   it('Cancel disarms the guard', async () => {

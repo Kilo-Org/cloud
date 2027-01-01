@@ -260,7 +260,7 @@ export function RedeemPromoCode() {
       <CardContent className="space-y-4">
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-2">
-            <div className="flex gap-3">
+            <div className="flex flex-col gap-3 sm:flex-row">
               <Input
                 type="text"
                 placeholder="Enter promotional code"
@@ -271,15 +271,16 @@ export function RedeemPromoCode() {
                 aria-describedby={validationError ? 'code-error' : undefined}
                 aria-invalid={!!validationError || undefined}
                 className={cn(
-                  'flex-1',
+                  'min-w-0 flex-1',
                   validationError && 'border-destructive focus-visible:ring-destructive/20'
                 )}
               />
               <Button
                 type="submit"
+                variant="secondary"
                 disabled={redeemMutation.isPending || !code.trim()}
                 aria-describedby={redeemMutation.isPending ? 'loading-status' : undefined}
-                className="min-w-[120px]"
+                className="w-full sm:w-auto sm:min-w-[120px]"
               >
                 {redeemMutation.isPending ? (
                   <>

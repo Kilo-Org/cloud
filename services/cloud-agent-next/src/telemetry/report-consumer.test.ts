@@ -347,12 +347,69 @@ describe('Cloud Agent report consumer', () => {
 
       expect(saveReport).toHaveBeenCalledExactlyOnceWith(report);
       expect(warn).toHaveBeenCalledExactlyOnceWith(
-        'Dropping invalid Cloud Agent report diagnostic'
+        'Dropping invalid Cloud Agent report diagnostic',
+        {
+          cloudAgentSessionId: report.session.cloudAgentSessionId,
+          messageId: report.run.messageId,
+          issueCount: expect.any(Number),
+          validationReasons: expect.any(Array),
+        }
       );
+      expect(warn.mock.calls[0]?.[1]).toMatchObject({
+        cloudAgentSessionId: report.session.cloudAgentSessionId,
+        messageId: report.run.messageId,
+      });
       expect(message.ack).toHaveBeenCalledOnce();
       expect(message.retry).not.toHaveBeenCalled();
     }
   );
+
+  it('logs bounded diagnostic validation attribution without payload fields or values', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    const message = makeMessage({
+      ...report,
+      run: {
+        ...report.run,
+        diagnostic: {
+          ...diagnostic,
+          facts: retiredFacts,
+          firstUnknownField: 'private fixture value one',
+          secondUnknownField: 'private fixture value two',
+          thirdUnknownField: 'private fixture value three',
+        },
+      },
+    });
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      env
+    );
+
+    expect(saveReport).toHaveBeenCalledExactlyOnceWith(report);
+    expect(warn).toHaveBeenCalledOnce();
+    const [eventName, attributes] = warn.mock.calls[0] ?? [];
+    expect(eventName).toBe('Dropping invalid Cloud Agent report diagnostic');
+    expect(attributes).toEqual({
+      cloudAgentSessionId: report.session.cloudAgentSessionId,
+      messageId: report.run.messageId,
+      issueCount: expect.any(Number),
+      validationReasons: ['unrecognized_keys'],
+    });
+    expect(attributes.issueCount).toBeGreaterThanOrEqual(1);
+    const serialized = JSON.stringify(warn.mock.calls);
+    for (const forbidden of [
+      'firstUnknownField',
+      'secondUnknownField',
+      'thirdUnknownField',
+      'private fixture value',
+    ]) {
+      expect(serialized).not.toContain(forbidden);
+    }
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+  });
 
   it.each([
     {

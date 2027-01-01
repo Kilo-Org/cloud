@@ -41,8 +41,10 @@ import {
   type KFactoryBrowser,
 } from './approval-authority';
 import {
+  APPROVAL_RETENTION_MS,
   APPROVAL_WINDOW_MS,
   approvalKey,
+  insertApproval,
   type Approval,
   type ApprovalBinding,
   type DispatchVerification,
@@ -73,39 +75,61 @@ jest.mock('./approval-authority', () => ({
 }));
 
 const mockRedisData = new Map<string, string>();
+const mockRedisExpiries = new Map<string, number>();
+const mockEvalScripts: string[] = [];
+function mockRedisEntry(key: string): string | undefined {
+  const expiry = mockRedisExpiries.get(key);
+  if (expiry !== undefined && Date.now() >= expiry) {
+    mockRedisData.delete(key);
+    mockRedisExpiries.delete(key);
+    return undefined;
+  }
+  return mockRedisData.get(key);
+}
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   getRedisClient: async () => ({
-    get: async (key: string) => mockRedisData.get(key) ?? null,
-    set: async (key: string, value: string) => {
-      if (mockRedisData.has(key)) return null;
+    get: async (key: string) => mockRedisEntry(key) ?? null,
+    set: async (key: string, value: string, options?: { nx?: boolean; px?: number }) => {
+      if (options?.nx && mockRedisEntry(key) !== undefined) return null;
       mockRedisData.set(key, value);
+      if (options?.px === undefined) mockRedisExpiries.delete(key);
+      else mockRedisExpiries.set(key, Date.now() + options.px);
       return 'OK';
     },
-    eval: async (
-      _script: string,
-      [key]: [string],
-      [revision, fromPhase, expiry, idempotencyKey, toPhase, after]: [
-        string,
-        string,
-        string,
-        string,
-        string,
-        string,
-      ]
-    ) => {
-      const stored = mockRedisData.get(key);
+    eval: async (script: string, [key]: [string], args: string[]) => {
+      mockEvalScripts.push(script);
+      const stored = mockRedisEntry(key);
+      if (script.includes('PTTL')) {
+        if (stored === undefined) return null;
+        const current = JSON.parse(stored) as Approval;
+        const now = Date.now();
+        const retentionDeadline = current.expiresAt + Number(args[0]);
+        if (now >= retentionDeadline) {
+          mockRedisData.delete(key);
+          mockRedisExpiries.delete(key);
+          return null;
+        }
+        if (!mockRedisExpiries.has(key)) mockRedisExpiries.set(key, retentionDeadline);
+        return stored;
+      }
+      const [revision, fromPhase, expiry, idempotencyKey, toPhase, after, retentionMs] = args;
       if (stored === undefined) return 0;
       const current = JSON.parse(stored) as Approval;
       if (
         (current.revision ?? '') !== revision ||
         current.phase !== fromPhase ||
         current.expiresAt !== Number(expiry) ||
-        current.idempotencyKey !== idempotencyKey ||
-        (toPhase === 'issuing' && Date.now() >= current.expiresAt)
+        current.idempotencyKey !== idempotencyKey
       ) {
         return 0;
       }
+      const now = Date.now();
+      const retentionDeadline = current.expiresAt + Number(retentionMs);
+      if (now >= retentionDeadline) return 0;
+      if (toPhase === 'issuing' && now >= current.expiresAt) return 0;
       mockRedisData.set(key, after);
+      if (script.includes("'PX'")) mockRedisExpiries.set(key, retentionDeadline);
+      else mockRedisExpiries.delete(key);
       return 1;
     },
   }),
@@ -235,6 +259,8 @@ beforeEach(async () => {
   delete env.FACTORY_IDENTITY_DEV_SECRET;
   jest.replaceProperty(process, 'env', env);
   mockRedisData.clear();
+  mockRedisExpiries.clear();
+  mockEvalScripts.length = 0;
   const user = await insertTestUser({ id: `oauth/${crypto.randomUUID()}` });
   const org = await createTestOrganization('Synthetic KFactory Team', user.id, 0);
   session = makeSession(user);
@@ -1121,6 +1147,88 @@ it('settles an existing revocation that was saved without a Redis revision', asy
   });
 });
 
+it('applies bounded retention on initial writes and every transition, including revoked', async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const initial = await insertApproval(key, binding, {
+    associationId: crypto.randomUUID(),
+    installationId: crypto.randomUUID(),
+    repositoryId: '123',
+  });
+  const deadline = initial.expiresAt + APPROVAL_RETENTION_MS;
+  expect(initial.expiresAt).toBe(start + APPROVAL_WINDOW_MS);
+  expect(mockRedisExpiries.get(key)).toBe(deadline);
+
+  clock.mockReturnValue(start + 60_000);
+  for (const phase of [
+    'denied',
+    'refused',
+    'issuing',
+    'approved',
+    'revoking',
+    'revoked',
+  ] as const) {
+    const current = await readApproval(key);
+    if (!current) throw new Error('Expected a current approval');
+    await expect(transitionApproval(key, current, phase)).resolves.toMatchObject({ phase });
+    expect(mockRedisExpiries.get(key)).toBe(deadline);
+  }
+  expect(mockEvalScripts).not.toHaveLength(0);
+  for (const script of mockEvalScripts.filter(s => !s.includes('PTTL')))
+    expect(script).toContain("'PX'");
+
+  clock.mockReturnValue(deadline - 1);
+  await expect(readApproval(key)).resolves.toMatchObject({ phase: 'revoked' });
+  clock.mockReturnValue(deadline);
+  await expect(readApproval(key)).resolves.toBeNull();
+});
+
+it('refuses transitions and removes legacy records once the retention deadline is reached', async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const record = await insertApproval(key, binding, null);
+  const deadline = record.expiresAt + APPROVAL_RETENTION_MS;
+  clock.mockReturnValue(deadline);
+  mockRedisExpiries.delete(key);
+
+  await expect(transitionApproval(key, record, 'revoked')).resolves.toBeNull();
+  await expect(readApproval(key)).resolves.toBeNull();
+  expect(mockRedisData.has(key)).toBe(false);
+});
+
+it('anchors the retention expiry when reading a legacy record without a Redis TTL', async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const record = await insertApproval(key, binding, null);
+  const deadline = record.expiresAt + APPROVAL_RETENTION_MS;
+  mockRedisExpiries.delete(key);
+
+  clock.mockReturnValue(start + 60_000);
+  await expect(readApproval(key)).resolves.toMatchObject({ phase: 'revoking' });
+  expect(mockRedisExpiries.get(key)).toBe(deadline);
+
+  clock.mockReturnValue(deadline);
+  await expect(readApproval(key)).resolves.toBeNull();
+  expect(mockRedisData.has(key)).toBe(false);
+});
+
+it('replaces an expired legacy record without a Redis TTL on insert', async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const initial = await insertApproval(key, binding, null);
+  mockRedisExpiries.delete(key);
+
+  const replacedAt = initial.expiresAt + APPROVAL_RETENTION_MS;
+  clock.mockReturnValue(replacedAt);
+  const replacement = await insertApproval(key, binding, null);
+  expect(replacement.expiresAt).toBe(replacedAt + APPROVAL_WINDOW_MS);
+  expect(mockRedisExpiries.get(key)).toBe(replacement.expiresAt + APPROVAL_RETENTION_MS);
+});
+
 it('fails closed outside development or when the development handoff is unavailable', async () => {
   expect(
     jest
@@ -1138,7 +1246,7 @@ it.each([
   ['a remote primary', 'shared.example'],
   ['an unavailable primary target', null],
 ] as const)('disables the development handoff for %s', async (_description, host) => {
-  const env = { ...process.env, NODE_ENV: 'development' as const };
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'development' };
   delete env.VERCEL;
   jest.replaceProperty(process, 'env', env);
   jest.mocked(primaryDatabaseHost).mockImplementation(() => {

@@ -9,7 +9,6 @@ import com.termux.terminal.TerminalBuffer;
 import com.termux.terminal.TerminalEmulator;
 import com.termux.terminal.TerminalRow;
 import com.termux.terminal.TextStyle;
-import com.termux.terminal.WcWidth;
 
 /**
  * Renderer of a {@link TerminalEmulator} into a {@link Canvas}.
@@ -46,9 +45,12 @@ public final class TerminalRenderer {
     private final int[] mGlyphWidthCacheKeys = new int[GLYPH_WIDTH_CACHE_TABLE_SIZE];
     private final float[] mGlyphWidthCacheValues = new float[GLYPH_WIDTH_CACHE_TABLE_SIZE];
     private final long[] mGlyphWidthCacheTimestamps = new long[GLYPH_WIDTH_CACHE_TABLE_SIZE];
-    private final long[] mGlyphWidthCacheAccess = new long[GLYPH_WIDTH_CACHE_TABLE_SIZE];
+    // Intrusive doubly-linked LRU list over table slots: head is most recent, tail is least recent.
+    private final int[] mGlyphWidthCachePrev = new int[GLYPH_WIDTH_CACHE_TABLE_SIZE];
+    private final int[] mGlyphWidthCacheNext = new int[GLYPH_WIDTH_CACHE_TABLE_SIZE];
     private int mGlyphWidthCacheSize;
-    private long mGlyphWidthCacheAccessClock;
+    private int mGlyphWidthCacheHead = -1;
+    private int mGlyphWidthCacheTail = -1;
 
     public TerminalRenderer(int textSize, Typeface typeface) {
         mTextSize = textSize;
@@ -84,8 +86,9 @@ public final class TerminalRenderer {
         final int cursorShape = mEmulator.getCursorStyle();
         final long nowNanos = System.nanoTime();
 
-        if (reverseVideo)
-            canvas.drawColor(palette[TextStyle.COLOR_INDEX_FOREGROUND], PorterDuff.Mode.SRC);
+        // The emulator palette is the single source of truth for the default
+        // background, including OSC 11/111 palette updates.
+        canvas.drawColor(palette[reverseVideo ? TextStyle.COLOR_INDEX_FOREGROUND : TextStyle.COLOR_INDEX_BACKGROUND], PorterDuff.Mode.SRC);
 
         float heightOffset = mFontLineSpacingAndAscent;
         for (int row = topRow; row < endRow; row++) {
@@ -100,7 +103,7 @@ public final class TerminalRenderer {
 
             TerminalRow lineObject = screen.allocateFullLineIfNecessary(screen.externalToInternalRow(row));
             final char[] line = lineObject.mText;
-            final int charsUsedInLine = lineObject.getSpaceUsed();
+            final boolean fastPathRow = !lineObject.hasNonOneWidthOrSurrogateChars();
 
             long lastRunStyle = 0;
             boolean lastRunInsideCursor = false;
@@ -112,11 +115,22 @@ public final class TerminalRenderer {
             float measuredWidthForRun = 0.f;
 
             for (int column = 0; column < columns; ) {
-                final char charAtIndex = line[currentCharIndex];
-                final boolean charIsHighsurrogate = Character.isHighSurrogate(charAtIndex);
-                final int charsForCodePoint = charIsHighsurrogate ? 2 : 1;
-                final int codePoint = charIsHighsurrogate ? Character.toCodePoint(charAtIndex, line[currentCharIndex + 1]) : charAtIndex;
-                final int codePointWcWidth = WcWidth.width(codePoint);
+                final int codePoint;
+                final int codePointWcWidth;
+                final int charsForCodePoint;
+                if (fastPathRow) {
+                    currentCharIndex = column;
+                    codePoint = line[column];
+                    codePointWcWidth = 1;
+                    charsForCodePoint = 1;
+                } else {
+                    currentCharIndex = lineObject.findStartOfColumn(column);
+                    codePointWcWidth = lineObject.getCellWidth(column);
+                    final char charAtIndex = line[currentCharIndex];
+                    final boolean charIsHighsurrogate = Character.isHighSurrogate(charAtIndex);
+                    charsForCodePoint = charIsHighsurrogate ? 2 : 1;
+                    codePoint = charIsHighsurrogate ? Character.toCodePoint(charAtIndex, line[currentCharIndex + 1]) : charAtIndex;
+                }
                 final boolean insideCursor = (cursorX == column || (codePointWcWidth == 2 && cursorX == column + 1));
                 final boolean insideSelection = column >= selx1 && column <= selx2;
                 final long style = lineObject.getStyle(column);
@@ -154,11 +168,11 @@ public final class TerminalRenderer {
                 }
                 measuredWidthForRun += measuredCodePointWidth;
                 column += codePointWcWidth;
-                currentCharIndex += charsForCodePoint;
-                while (currentCharIndex < charsUsedInLine && WcWidth.width(line, currentCharIndex) <= 0) {
-                    // Eat combining chars so that they are treated as part of the last non-combining code point,
-                    // instead of e.g. being considered inside the cursor in the next run.
-                    currentCharIndex += Character.isHighSurrogate(line[currentCharIndex]) ? 2 : 1;
+                if (fastPathRow) {
+                    currentCharIndex = column;
+                } else {
+                    // Cached column starts skip trailing combining marks so they stay part of this cell's run.
+                    currentCharIndex = lineObject.findStartOfColumn(column);
                 }
             }
 
@@ -182,7 +196,7 @@ public final class TerminalRenderer {
 
         final int slot = findGlyphWidthSlot(codePoint);
         if (slot >= 0 && isGlyphWidthCacheFresh(mGlyphWidthCacheTimestamps[slot], nowNanos)) {
-            mGlyphWidthCacheAccess[slot] = ++mGlyphWidthCacheAccessClock;
+            touchGlyphWidthSlot(slot);
             return mGlyphWidthCacheValues[slot];
         }
 
@@ -193,7 +207,7 @@ public final class TerminalRenderer {
         if (slot >= 0) {
             mGlyphWidthCacheValues[slot] = width;
             mGlyphWidthCacheTimestamps[slot] = nowNanos;
-            mGlyphWidthCacheAccess[slot] = ++mGlyphWidthCacheAccessClock;
+            touchGlyphWidthSlot(slot);
         } else {
             putGlyphWidth(codePoint, width, nowNanos);
         }
@@ -235,27 +249,66 @@ public final class TerminalRenderer {
         mGlyphWidthCacheKeys[slot] = codePoint;
         mGlyphWidthCacheValues[slot] = width;
         mGlyphWidthCacheTimestamps[slot] = nowNanos;
-        mGlyphWidthCacheAccess[slot] = ++mGlyphWidthCacheAccessClock;
+        mGlyphWidthCachePrev[slot] = -1;
+        mGlyphWidthCacheNext[slot] = mGlyphWidthCacheHead;
+        if (mGlyphWidthCacheHead != -1) {
+            mGlyphWidthCachePrev[mGlyphWidthCacheHead] = slot;
+        } else {
+            mGlyphWidthCacheTail = slot;
+        }
+        mGlyphWidthCacheHead = slot;
         mGlyphWidthCacheSize++;
     }
 
-    private void evictLeastRecentlyUsedGlyphWidth() {
-        int oldestSlot = -1;
-        long oldestAccess = 0;
-        for (int slot = 0; slot < GLYPH_WIDTH_CACHE_TABLE_SIZE; slot++) {
-            if (mGlyphWidthCacheKeys[slot] != 0
-                && (oldestSlot < 0 || mGlyphWidthCacheAccess[slot] < oldestAccess)) {
-                oldestSlot = slot;
-                oldestAccess = mGlyphWidthCacheAccess[slot];
-            }
+    private void touchGlyphWidthSlot(int slot) {
+        if (slot == mGlyphWidthCacheHead) {
+            return;
         }
-        if (oldestSlot >= 0) {
-            removeGlyphWidthSlot(oldestSlot);
+        final int prev = mGlyphWidthCachePrev[slot];
+        final int next = mGlyphWidthCacheNext[slot];
+        if (prev != -1) {
+            mGlyphWidthCacheNext[prev] = next;
+        } else {
+            mGlyphWidthCacheHead = next;
+        }
+        if (next != -1) {
+            mGlyphWidthCachePrev[next] = prev;
+        } else {
+            mGlyphWidthCacheTail = prev;
+        }
+        mGlyphWidthCachePrev[slot] = -1;
+        mGlyphWidthCacheNext[slot] = mGlyphWidthCacheHead;
+        if (mGlyphWidthCacheHead != -1) {
+            mGlyphWidthCachePrev[mGlyphWidthCacheHead] = slot;
+        } else {
+            mGlyphWidthCacheTail = slot;
+        }
+        mGlyphWidthCacheHead = slot;
+    }
+
+    private void evictLeastRecentlyUsedGlyphWidth() {
+        if (mGlyphWidthCacheTail >= 0) {
+            removeGlyphWidthSlot(mGlyphWidthCacheTail);
             mGlyphWidthCacheSize--;
         }
     }
 
     private void removeGlyphWidthSlot(int slot) {
+        final int lruPrev = mGlyphWidthCachePrev[slot];
+        final int lruNext = mGlyphWidthCacheNext[slot];
+        if (lruPrev != -1) {
+            mGlyphWidthCacheNext[lruPrev] = lruNext;
+        } else {
+            mGlyphWidthCacheHead = lruNext;
+        }
+        if (lruNext != -1) {
+            mGlyphWidthCachePrev[lruNext] = lruPrev;
+        } else {
+            mGlyphWidthCacheTail = lruPrev;
+        }
+        mGlyphWidthCachePrev[slot] = -1;
+        mGlyphWidthCacheNext[slot] = -1;
+
         int hole = slot;
         int next = (hole + 1) & GLYPH_WIDTH_CACHE_TABLE_MASK;
         while (mGlyphWidthCacheKeys[next] != 0) {
@@ -266,12 +319,27 @@ public final class TerminalRenderer {
                 mGlyphWidthCacheKeys[hole] = key;
                 mGlyphWidthCacheValues[hole] = mGlyphWidthCacheValues[next];
                 mGlyphWidthCacheTimestamps[hole] = mGlyphWidthCacheTimestamps[next];
-                mGlyphWidthCacheAccess[hole] = mGlyphWidthCacheAccess[next];
+                final int movedPrev = mGlyphWidthCachePrev[next];
+                final int movedNext = mGlyphWidthCacheNext[next];
+                mGlyphWidthCachePrev[hole] = movedPrev;
+                mGlyphWidthCacheNext[hole] = movedNext;
+                if (movedPrev != -1) {
+                    mGlyphWidthCacheNext[movedPrev] = hole;
+                } else {
+                    mGlyphWidthCacheHead = hole;
+                }
+                if (movedNext != -1) {
+                    mGlyphWidthCachePrev[movedNext] = hole;
+                } else {
+                    mGlyphWidthCacheTail = hole;
+                }
                 hole = next;
             }
             next = (next + 1) & GLYPH_WIDTH_CACHE_TABLE_MASK;
         }
         mGlyphWidthCacheKeys[hole] = 0;
+        mGlyphWidthCachePrev[hole] = -1;
+        mGlyphWidthCacheNext[hole] = -1;
     }
 
     /** Drop all cached non-ASCII code point widths. */
@@ -280,7 +348,8 @@ public final class TerminalRenderer {
             mGlyphWidthCacheKeys[slot] = 0;
         }
         mGlyphWidthCacheSize = 0;
-        mGlyphWidthCacheAccessClock = 0;
+        mGlyphWidthCacheHead = -1;
+        mGlyphWidthCacheTail = -1;
     }
 
     private void drawTextRun(Canvas canvas, char[] text, int[] palette, float y, int startColumn, int runWidthColumns,

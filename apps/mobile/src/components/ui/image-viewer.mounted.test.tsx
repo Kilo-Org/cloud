@@ -234,6 +234,21 @@ describe('ImageViewer mounted', () => {
     renderer.unmount();
   });
 
+  it('pads the Android header by the window top inset and tells the sheet its content owns it', async () => {
+    safeArea.top = 24;
+    const renderer = await mountViewer({ onShare: () => undefined });
+
+    const header = findHeaderContainer(renderer.root);
+    expect(header.props.style).toEqual({ paddingTop: 24, height: 80 });
+    const sheet = findByType(renderer.root, 'BottomSheet')[0];
+    if (!sheet) {
+      throw new Error('BottomSheet missing');
+    }
+    expect(sheet.props.contentOwnsTopInset).toBe(true);
+
+    renderer.unmount();
+  });
+
   it('keeps the header geometry keys and a styleless row wrapper at zero side insets', async () => {
     const renderer = await mountViewer({ onShare: () => undefined });
 
@@ -272,6 +287,22 @@ describe('ImageViewer mounted', () => {
       onSwipe('down');
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+
+    renderer.unmount();
+  });
+
+  it('exposes the viewed image to screen readers with its filename', async () => {
+    const renderer = await mountViewer({ filename: 'holiday-photo.png' });
+
+    const images = findByType(renderer.root, 'Image');
+    expect(images).toHaveLength(1);
+    const image = images[0];
+    if (!image) {
+      throw new Error('viewer Image missing');
+    }
+    expect(image.props.accessible).toBe(true);
+    expect(image.props.accessibilityRole).toBe('image');
+    expect(image.props.accessibilityLabel).toBe('holiday-photo.png');
 
     renderer.unmount();
   });

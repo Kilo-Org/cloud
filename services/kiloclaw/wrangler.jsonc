@@ -127,9 +127,8 @@
       "entrypoint": "KiloClawBillingService",
     },
     { "binding": "KILO_CHAT", "service": "kilo-chat", "entrypoint": "KiloChatService" },
-    // STS mints scoped tokens over the account-internal binding. `props.caller` is what STS
-    // authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kiloclaw.yaml grants the two web kiloclaw scopes and no secrets.
+    // `props.caller` must match this Worker's name. services/sts/policy/kiloclaw.yaml
+    // grants web and chat scopes and the shared NEXTAUTH_SECRET bundle entry.
     {
       "binding": "STS",
       "service": "sts",

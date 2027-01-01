@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- The dashboard sections share one data contract and navigation scope. */
 import {
   DEFAULT_SECURITY_FINDING_FILTERS,
+  getActionPostureCounts,
   getAnalysisIncompleteCount,
   type SecurityFindingFilters,
   toSecurityFindingParams,
@@ -160,6 +161,7 @@ function PriorityFindingSection({ scope, data, slaEnabled, nothingRecorded }: Se
       <SectionCard title={t('securityAgent.dashboard.actFirst')}>
         <RowGroup>
           <Pressable
+            accessibilityRole="button"
             className={cn(
               // The row's own node carries the touch target: its `py-3` frame
               // alone renders under the design target, and `hitSlop` would not
@@ -189,6 +191,7 @@ function PriorityFindingSection({ scope, data, slaEnabled, nothingRecorded }: Se
     <SectionCard title={t('securityAgent.dashboard.actFirst')}>
       <RowGroup>
         <Pressable
+          accessibilityRole="button"
           className={cn(ROW_TARGET_CLASS, 'gap-1 px-4 py-3 active:opacity-70')}
           onPress={() => {
             pushOnce(getSecurityAgentPath(scope, `findings/${finding.id}`));
@@ -227,11 +230,7 @@ function PostureSection({ data, slaEnabled, nothingRecorded }: SectionProps) {
     return null;
   }
 
-  const analysisIncomplete = getAnalysisIncompleteCount(data.analysis);
-  const noImmediateAction = Math.max(
-    0,
-    data.analysis.total - data.analysis.exploitable - data.analysis.needsReview - analysisIncomplete
-  );
+  const { analysisIncomplete, noImmediateAction } = getActionPostureCounts(data.analysis);
 
   return (
     <SectionCard title={t('securityAgent.dashboard.actionPosture')}>
@@ -312,6 +311,7 @@ function CoverageSection({ scope, data, repoFullName, nothingRecorded }: Section
         {rows.map(row => (
           <Pressable
             key={row.label}
+            accessibilityRole="button"
             onPress={() => {
               pushOnce(row.href);
             }}
@@ -387,6 +387,7 @@ function RepoHealthSection({
         {data.repoHealth.map(repo => (
           <Pressable
             key={repo.repoFullName}
+            accessibilityRole="button"
             className={cn(
               // The row's own node carries the touch target. A row sized by its
               // content reports only what its lines need, so a repository row

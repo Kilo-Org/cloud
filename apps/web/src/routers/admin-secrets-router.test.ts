@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
+  SECRET_CRUD_ROUTE_TIMEOUT_MS,
   STS_SECRET_CRUD_DEV_EXPORT_PATH,
   STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
@@ -102,7 +103,7 @@ describe('adminSecretsRouter', () => {
       acknowledgeDuplicateOfShared: false,
     });
     expect(mockCall.mock.calls[0]?.[2]).toMatchObject({
-      timeoutMs: 25_000,
+      timeoutMs: SECRET_CRUD_ROUTE_TIMEOUT_MS.executeWrite,
       ctx: {
         user: { id: admin.id },
         utsBrowserSession: { handle: 'handle-1', generation: 'generation-1' },

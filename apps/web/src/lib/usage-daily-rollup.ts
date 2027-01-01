@@ -1,11 +1,10 @@
 import { sql } from 'drizzle-orm';
 
-import { invalidateLeaderboardWindowUsageCache } from '@/lib/leaderboard-window-usage';
 import {
   USAGE_HOURLY_START,
   USAGE_HOURS_PER_DAY,
+  buildLeaderboardUsageRebuildQuery,
   buildUsageDailyDaysToBuildQuery,
-  buildUsageDailyDeleteQuery,
   buildUsageDailyLockQuery,
   buildUsageDailyRebuildQuery,
 } from '@kilocode/db';
@@ -24,8 +23,8 @@ export const MIN_DAY_START_BUDGET_MS = 15_000;
 /**
  * The UTC days to build, newest first, as `YYYY-MM-DD`: the days from
  * `USAGE_HOURLY_START` with all 24 hours recorded in `usage_hourly_hours` that
- * are either not built yet, or were built before one of their hours was
- * rebuilt.
+ * are not built yet, were built before one of their hours was rebuilt, or whose
+ * `leaderboard_usage_daily` rows are missing or from another build.
  */
 export async function usageDailyDaysToBuild(db: DrizzleDatabase): Promise<string[]> {
   const result = await db.execute<{ day: string }>(
@@ -38,8 +37,8 @@ export type UsageDailyDayBuild = { rows: number; durationMs: number };
 
 /**
  * Replaces one UTC day of `usage_daily` with the sums of its `usage_hourly`
- * rows and records the day in `usage_daily_days`, in one transaction. `day` is
- * `YYYY-MM-DD`. The rows, the row count and the `hours_built_at` the day is
+ * rows, records the day in `usage_daily_days` and replaces the day of
+ * `leaderboard_usage_daily`, in one transaction. `day` is `YYYY-MM-DD`. The rows, the row count and the `hours_built_at` the day is
  * recorded with come from one statement, so they read the same snapshot of
  * `usage_hourly`. Throws, writing nothing, when the day does not have all 24
  * hours recorded. A failure is logged with the day, then rethrown.
@@ -59,14 +58,11 @@ export async function rebuildUsageDailyDay(
       // flight and none of the day's hours is recorded while the day is read.
       // The key is the day number since the epoch.
       await tx.execute(buildUsageDailyLockQuery(day));
-      // The delete always runs, even for a day without a `usage_daily_days`
-      // row, so a missing row cannot make a rebuild duplicate the day. On a
-      // first build it matches nothing and, through the BRIN index on `day`,
-      // only scans the partition's not yet summarized tail.
-      await tx.execute(buildUsageDailyDeleteQuery(day));
-      // Reads are scoped by organization or user. Inserting in that order keeps
-      // a scope's rows from one day on few heap pages, instead of scattered
-      // among every other scope's.
+      // The rebuild folds the day's delete into the same statement, even for a
+      // day without a `usage_daily_days` row, so a missing row cannot make a
+      // rebuild duplicate the day. Reads are scoped by organization or user;
+      // inserting in that order keeps a scope's rows from one day on few heap
+      // pages, instead of scattered among every other scope's.
       const result = await tx.execute<{ rows: number }>(buildUsageDailyRebuildQuery(day));
       const [recordedDay] = result.rows;
       if (!recordedDay) {
@@ -75,6 +71,7 @@ export async function rebuildUsageDailyDay(
           `usage_hourly_hours does not have all ${USAGE_HOURS_PER_DAY} hours of ${day}`
         );
       }
+      await tx.execute(buildLeaderboardUsageRebuildQuery(day));
       return Number(recordedDay.rows);
     });
     const build = { rows, durationMs: Date.now() - startedAt };
@@ -145,10 +142,6 @@ export async function buildUsageDailyDays({
       // Already logged with the day.
       failed.push(day);
     }
-  }
-
-  if (built.length > 0) {
-    await invalidateLeaderboardWindowUsageCache();
   }
 
   return {

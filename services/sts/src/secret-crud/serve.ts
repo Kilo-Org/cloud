@@ -2,6 +2,10 @@ import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import {
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
+  SECRET_CRUD_LEDGER_DEADLINE_MS,
+  SECRET_CRUD_ROUTE_DEADLINE_MS,
+  SECRET_CRUD_SETTLEMENT_RESERVE_MS,
+  SECRET_CRUD_SETTLE_RETRY_DELAYS_MS,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
@@ -35,6 +39,7 @@ import {
   SecretCrudRejectRequestSchema,
   SecretCrudSubmitRequestSchema,
   SecretCrudValidateCreateRequestSchema,
+  SHARED_SECRET_FOLDER_PATH,
   isMintingFolder,
   type SecretChangeRequestView,
   type SecretCrudPath,
@@ -42,11 +47,12 @@ import {
   type SecretCrudResult,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
+import { SECRET_CRUD_APPROVAL_ACTIONS } from '@kilocode/sts-contracts/service-names';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { z } from 'zod';
-import { SECRET_CRUD_LEDGER_DEADLINE_MS } from '../constants';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
+import { errorName } from '../dos/common';
 import type { ManagerConfig } from '../env';
 import type { InfisicalClient } from '../infisical/client';
 import { hasSecretReferenceSyntax } from '../infisical/reference';
@@ -285,33 +291,6 @@ function disposingLedger(
 const DEV_ENVIRONMENT_SLUG = 'dev';
 /** Settlement attempts for the `executed` transition; only the ledger RPC is ever retried. */
 const SETTLE_ATTEMPTS = 3;
-/** Bounded increasing backoff around settlement readback retries. */
-const SETTLE_RETRY_DELAYS_MS = [100, 250] as const;
-/**
- * Reserved tail of each mutating route's budget for settling an applied mutation. Covers one
- * full ledger RPC timeout plus the bounded backoff and a retry/readback RPC, so an ambiguous
- * commit can still be resolved inside the route budget. Pre-mutation work and the Infisical
- * call are bounded by the route deadline minus this window.
- */
-const SETTLEMENT_RESERVE_MS = SECRET_CRUD_LEDGER_DEADLINE_MS * 2 + SETTLE_RETRY_DELAYS_MS[1];
-/**
- * Execute-write's whole-route budget — claim, shared read, write and settlement — inside
- * the BFF's 25 s execute-write allowance. Pre-mutation work keeps its 13 s budget and the
- * remainder reserves settlement time.
- */
-const EXECUTE_WRITE_DEADLINE_MS = 13_000 + SETTLEMENT_RESERVE_MS;
-/**
- * The whole delete gate's budget — claim, scan, Axiom, every local tail, the final DELETE
- * and settlement — inside the BFF's 35 s delete-route allowance. Pre-mutation work keeps
- * its 23 s budget and the remainder reserves settlement time.
- */
-const DELETE_GATE_DEADLINE_MS = 23_000 + SETTLEMENT_RESERVE_MS;
-/**
- * Metadata listing's whole-route budget — login, recursive read, folder-enumeration fallback
- * and per-folder reads — inside the BFF's 20 s listing allowance, leaving headroom for ledger
- * auth and audit RPCs.
- */
-const LIST_METADATA_DEADLINE_MS = 15_000;
 /** BundleDO tails are proven in bounded parallel waves, never one unbounded serial walk. */
 const DELETE_TAIL_CONCURRENCY = 8;
 /**
@@ -327,7 +306,9 @@ const UNAVAILABLE: SecretCrudResult = { status: 'unavailable', retryAfterSeconds
 const INVALID: SecretCrudResult = { status: 'invalid_request' };
 
 function settleRetryDelay(attempt: number): number {
-  return SETTLE_RETRY_DELAYS_MS[Math.min(attempt, SETTLE_RETRY_DELAYS_MS.length - 1)];
+  return SECRET_CRUD_SETTLE_RETRY_DELAYS_MS[
+    Math.min(attempt, SECRET_CRUD_SETTLE_RETRY_DELAYS_MS.length - 1)
+  ];
 }
 
 async function sleepBeforeSettleRetry(deps: SecretCrudDeps, attempt: number): Promise<void> {
@@ -368,7 +349,7 @@ async function settleExecuted(
   const clock = deps.now ?? Date.now;
   // Settling an already-applied mutation must get a bounded window even when upstream work
   // consumed the route budget: never strand an applied change in `executing`.
-  const settlementDeadlineMs = Math.max(deadlineMs, clock() + SETTLEMENT_RESERVE_MS);
+  const settlementDeadlineMs = Math.max(deadlineMs, clock() + SECRET_CRUD_SETTLEMENT_RESERVE_MS);
   const deadlineExhausted = () => settlementDeadlineMs - clock() <= 0;
   const waitBeforeRetry = async (attempt: number): Promise<boolean> => {
     if (deadlineExhausted()) return false;
@@ -379,7 +360,13 @@ async function settleExecuted(
   let ledger = deps.ledger;
   try {
     for (let attempt = 0; attempt < SETTLE_ATTEMPTS; attempt += 1) {
-      if (deadlineExhausted()) return { kind: 'unavailable' };
+      if (deadlineExhausted()) {
+        console.error('sts: secret-crud executed settlement unavailable', {
+          requestId: params.requestId,
+          outcome: 'deadline_exhausted',
+        });
+        return { kind: 'unavailable' };
+      }
       try {
         const done = await withDeadline(
           Promise.resolve(ledger.markExecuted(settleParams)),
@@ -389,11 +376,23 @@ async function settleExecuted(
         return done.ok
           ? { kind: 'executed', request: done.request }
           : { kind: 'refused', reason: done.reason };
-      } catch {
+      } catch (error) {
+        console.warn('sts: secret-crud markExecuted retry failed', {
+          requestId: settleParams.requestId,
+          stage: 'mark_executed',
+          attempt: attempt + 1,
+          reason: errorName(error),
+        });
         // Recreate the stub after a transport exception: the cached one may keep failing.
         ledger = freshLedger();
         auditCtx.ledger = ledger;
-        if (!(await waitBeforeRetry(attempt))) return { kind: 'unavailable' };
+        if (!(await waitBeforeRetry(attempt))) {
+          console.error('sts: secret-crud executed settlement unavailable', {
+            requestId: params.requestId,
+            outcome: 'deadline_exhausted',
+          });
+          return { kind: 'unavailable' };
+        }
         let row: Awaited<ReturnType<SecretCrudLedger['target']>>;
         try {
           row = await withDeadline(
@@ -407,29 +406,63 @@ async function settleExecuted(
             settlementDeadlineMs,
             clock
           );
-        } catch {
+        } catch (error) {
+          console.warn('sts: secret-crud target readback retry failed', {
+            requestId: settleParams.requestId,
+            stage: 'target_readback',
+            attempt: attempt + 1,
+            reason: errorName(error),
+          });
           // Readback transport failure: refresh the stub, back off, and continue retrying.
           ledger = freshLedger();
           auditCtx.ledger = ledger;
           if (attempt + 1 < SETTLE_ATTEMPTS) {
-            if (!(await waitBeforeRetry(attempt + 1))) return { kind: 'unavailable' };
+            if (!(await waitBeforeRetry(attempt + 1))) {
+              console.error('sts: secret-crud executed settlement unavailable', {
+                requestId: params.requestId,
+                outcome: 'deadline_exhausted',
+              });
+              return { kind: 'unavailable' };
+            }
           }
           continue;
         }
-        if (row === null) return { kind: 'unavailable' };
+        if (row === null) {
+          console.error('sts: secret-crud executed settlement unavailable', {
+            requestId: params.requestId,
+            outcome: 'readback_missing',
+          });
+          return { kind: 'unavailable' };
+        }
         // A live access refusal only blocks readback, not settling an already-applied mutation:
         // retry markExecuted on the remaining attempts.
         if ('reason' in row) continue;
         if (row.status === 'executed') return { kind: 'executed', request: toView(row) };
         // Only `executing` is retryable: another status means this claim cannot be moved to
         // `executed` by repeating the RPC.
-        if (row.status !== 'executing') return { kind: 'unavailable' };
+        if (row.status !== 'executing') {
+          console.error('sts: secret-crud executed settlement unavailable', {
+            requestId: params.requestId,
+            outcome: 'unexpected_status',
+            status: row.status,
+          });
+          return { kind: 'unavailable' };
+        }
       }
     }
-  } catch {
+  } catch (error) {
+    console.error('sts: secret-crud executed settlement unavailable', {
+      requestId: params.requestId,
+      outcome: 'error',
+      reason: errorName(error),
+    });
     // Settlement must never throw into the outer route catch, which would call markFailed.
     return { kind: 'unavailable' };
   }
+  console.error('sts: secret-crud executed settlement unavailable', {
+    requestId: params.requestId,
+    outcome: 'attempts_exhausted',
+  });
   return { kind: 'unavailable' };
 }
 
@@ -782,7 +815,12 @@ export async function serveSecretCrud(
   let result: SecretCrudResult;
   try {
     result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
-  } catch {
+  } catch (error) {
+    console.error('sts: secret-crud route failed', {
+      action: secretCrudAttemptedAction(path),
+      targetEnvironment: secretCrudTargetEnvironment(path),
+      reason: errorName(error),
+    });
     // An uncaught ledger Durable Object RPC failure is an availability error, never HTTP 500.
     // Keep flowing through the audit pass so dev attempts still leave their failure record.
     result = UNAVAILABLE;
@@ -790,14 +828,26 @@ export async function serveSecretCrud(
   let auditRefusal: void | { reason: 'not_configured' | 'not_staff' };
   try {
     auditRefusal = await auditServeOutcome(path, validated, staff, ledgerDeps, result, auditCtx);
-  } catch {
+  } catch (error) {
+    console.error('sts: secret-crud audit failed', {
+      action: secretCrudAttemptedAction(path),
+      targetEnvironment: secretCrudTargetEnvironment(path),
+      reason: errorName(error),
+      outcome: result.status,
+    });
     return UNAVAILABLE;
   }
   if (auditRefusal === undefined) return result;
   const denied = refused(auditRefusal.reason);
   try {
     await auditServeOutcome(path, validated, staff, ledgerDeps, denied, auditCtx);
-  } catch {
+  } catch (error) {
+    console.error('sts: secret-crud denial audit failed', {
+      action: secretCrudAttemptedAction(path),
+      targetEnvironment: secretCrudTargetEnvironment(path),
+      reason: errorName(error),
+      refusalReason: auditRefusal.reason,
+    });
     return UNAVAILABLE;
   }
   return denied;
@@ -844,7 +894,7 @@ async function serveSecretCrudRoutes(
   switch (parsedBody.path) {
     case STS_SECRET_CRUD_LIST_METADATA_PATH: {
       if (!parsedBody.result.success) return INVALID;
-      const deadlineMs = now() + LIST_METADATA_DEADLINE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.listMetadata;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub });
       if (!auth.ok) return refused(auth.reason);
       const read = await client.listMetadataForCrud(prodSlug, deadlineMs);
@@ -939,7 +989,9 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       const expectedAction =
-        path === STS_SECRET_CRUD_APPROVE_PATH ? 'secret_crud_approve' : 'secret_crud_reject';
+        path === STS_SECRET_CRUD_APPROVE_PATH
+          ? SECRET_CRUD_APPROVAL_ACTIONS[0]
+          : SECRET_CRUD_APPROVAL_ACTIONS[1];
       if (
         staff.decisionBinding === undefined ||
         staff.decisionBinding.action === SECRET_CRUD_EXECUTE_WRITE_ACTION ||
@@ -991,8 +1043,8 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_EXECUTE_WRITE_PATH: {
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
-      const deadlineMs = now() + EXECUTE_WRITE_DEADLINE_MS;
-      const mutationDeadlineMs = deadlineMs - SETTLEMENT_RESERVE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.executeWrite;
+      const mutationDeadlineMs = deadlineMs - SECRET_CRUD_SETTLEMENT_RESERVE_MS;
       const attemptId = crypto.randomUUID();
       // Every blind-write token must carry a decision binding to the exact request and secret
       // value digest it authorizes; verify with constant-time comparison before claiming the
@@ -1045,7 +1097,12 @@ async function serveSecretCrudRoutes(
           mutationDeadlineMs,
           now
         );
-      } catch {
+      } catch (error) {
+        console.warn('sts: secret-crud consumeSlot failed; attempting cleanup', {
+          requestId: parsed.data.requestId,
+          stage: 'consume_slot',
+          reason: errorName(error),
+        });
         // The claim may have committed `executing` after this RPC timed out: mark only this
         // attempt failed through a fresh stub so its per-key lock and quota are released.
         try {
@@ -1063,7 +1120,12 @@ async function serveSecretCrudRoutes(
             now() + 5_000,
             now
           );
-        } catch {
+        } catch (error) {
+          console.warn('sts: secret-crud claim timeout cleanup failed', {
+            requestId: parsed.data.requestId,
+            stage: 'consume_slot_mark_failed',
+            reason: errorName(error),
+          });
           // Best effort: a stuck claim still fails once the executing grace passes.
         }
         return UNAVAILABLE;
@@ -1088,7 +1150,11 @@ async function serveSecretCrudRoutes(
         const gate = checkProductionWriteTarget(deps.policies, target.folder, target.key);
         if (!gate.ok) return await settleFailed(settlement, refused(gate.reason));
         if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
-        const shared = await client.readFolderForCrud(prodSlug, '/shared', mutationDeadlineMs);
+        const shared = await client.readFolderForCrud(
+          prodSlug,
+          SHARED_SECRET_FOLDER_PATH,
+          mutationDeadlineMs
+        );
         if (shared.status !== 'fresh') return await settleFailed(settlement, UNAVAILABLE);
         if (mutationDeadlineExceeded()) return await settleFailed(settlement, UNAVAILABLE);
         const valueCheck = checkProductionValue(deps.policies, {
@@ -1189,8 +1255,8 @@ async function serveSecretCrudRoutes(
       // One deadline and one settlement boundary for the whole gate: claim, scan,
       // Axiom, every local tail and the DELETE all run inside the reserved pre-mutation
       // budget, leaving settlement a bounded window after the mutation.
-      const deadlineMs = now() + DELETE_GATE_DEADLINE_MS;
-      const mutationDeadlineMs = deadlineMs - SETTLEMENT_RESERVE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.executeDelete;
+      const mutationDeadlineMs = deadlineMs - SECRET_CRUD_SETTLEMENT_RESERVE_MS;
       const attemptId = crypto.randomUUID();
       let claimed: Awaited<ReturnType<typeof deps.ledger.claimDelete>>;
       try {
@@ -1208,7 +1274,12 @@ async function serveSecretCrudRoutes(
           mutationDeadlineMs,
           now
         );
-      } catch {
+      } catch (error) {
+        console.warn('sts: secret-crud claimDelete failed; attempting cleanup', {
+          requestId: parsed.data.requestId,
+          stage: 'claim_delete',
+          reason: errorName(error),
+        });
         // The claim may have committed `executing` after this call timed out: release
         // it best-effort (bounded) so the approved request is not stranded. Only this
         // attempt can release it, and no Infisical DELETE was ever sent.
@@ -1229,7 +1300,12 @@ async function serveSecretCrudRoutes(
           if (released?.reason === 'not_staff' || released?.reason === 'not_configured') {
             return refused(released.reason);
           }
-        } catch {
+        } catch (error) {
+          console.warn('sts: secret-crud claim timeout cleanup failed', {
+            requestId: parsed.data.requestId,
+            stage: 'claim_delete_release',
+            reason: errorName(error),
+          });
           // Best effort: a stuck claim still fails once the executing grace passes.
         }
         return UNAVAILABLE;
@@ -1306,7 +1382,7 @@ async function serveSecretCrudRoutes(
         if (known === null) return await release(refused('axiom_unavailable'));
         const indexedSinceMs = known.indexedSinceMs > 0 ? known.indexedSinceMs : null;
         let historical: string[] = [];
-        if (target.folder === '/shared') {
+        if (target.folder === SHARED_SECRET_FOLDER_PATH) {
           // The index only proves removed workloads' tails once it has watched a whole
           // local-tail window: before that, a workload removed earlier may be missing.
           if (now() - known.indexedSinceMs < LOCAL_DELIVERY_TAIL_WINDOW_MS) {
@@ -1324,9 +1400,6 @@ async function serveSecretCrudRoutes(
           auditDataset: deps.axiomAuditDataset,
           relayScript: deps.axiomRelayScript,
           workloads: tailWorkloads,
-          // An own-folder folder has exactly one reader workload (readerWorkloads above);
-          // /shared scans every workload.
-          ...(target.folder === '/shared' ? {} : { ownerWorkload: tailWorkloads[0] }),
           now: now(),
           deadlineMs: mutationDeadlineMs,
         });
@@ -1347,7 +1420,12 @@ async function serveSecretCrudRoutes(
           const tails = await withDeadline(
             Promise.all(
               wave.map(workload =>
-                deps.deliveryTail(workload, target.key, tailSinceMs, target.folder !== '/shared')
+                deps.deliveryTail(
+                  workload,
+                  target.key,
+                  tailSinceMs,
+                  target.folder !== SHARED_SECRET_FOLDER_PATH
+                )
               )
             ),
             mutationDeadlineMs,
@@ -1464,7 +1542,7 @@ async function serveSecretCrudRoutes(
 
     case STS_SECRET_CRUD_DEV_LIST_PATH: {
       if (!parsedBody.result.success) return INVALID;
-      const deadlineMs = now() + LIST_METADATA_DEADLINE_MS;
+      const deadlineMs = now() + SECRET_CRUD_ROUTE_DEADLINE_MS.listMetadata;
       const auth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_read' });
       if (!auth.ok) return refused(auth.reason);
       if (deps.devClient === null) return { status: 'not_configured' };
@@ -1627,7 +1705,13 @@ async function settleFailedFresh(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
-    } catch {
+    } catch (error) {
+      console.warn('sts: secret-crud cleanup stub refresh failed', {
+        requestId: settlement.requestId,
+        stage: 'settle_failed_fresh',
+        attempt: attempt + 1,
+        reason: errorName(error),
+      });
       // Stub refresh failed: still try cleanup through the current stub.
     }
     try {
@@ -1637,10 +1721,21 @@ async function settleFailedFresh(
         failureCode,
         mutationOutcome
       );
-    } catch {
+    } catch (error) {
+      console.warn('sts: secret-crud failed settlement retry failed', {
+        requestId: settlement.requestId,
+        stage: 'mark_failed',
+        attempt: attempt + 1,
+        reason: errorName(error),
+      });
       // Retry once on another fresh stub; cleanup must not throw out of the route.
     }
   }
+  console.error('sts: secret-crud failed settlement exhausted', {
+    requestId: settlement.requestId,
+    outcome: 'cleanup_exhausted',
+    mutationOutcome,
+  });
   return UNAVAILABLE;
 }
 
@@ -1663,7 +1758,13 @@ async function releaseFailedFresh(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       auditCtx.ledger = deps.freshLedger?.() ?? auditCtx.ledger;
-    } catch {
+    } catch (error) {
+      console.warn('sts: secret-crud release stub refresh failed', {
+        requestId: settlement.requestId,
+        stage: 'release_failed_fresh',
+        attempt: attempt + 1,
+        reason: errorName(error),
+      });
       // Stub refresh failed: still try the release through the current stub.
     }
     try {
@@ -1677,10 +1778,20 @@ async function releaseFailedFresh(
         return refused(settled.reason);
       }
       return result;
-    } catch {
+    } catch (error) {
+      console.warn('sts: secret-crud release retry failed', {
+        requestId: settlement.requestId,
+        stage: 'release_execution',
+        attempt: attempt + 1,
+        reason: errorName(error),
+      });
       // Retry once on another fresh stub; cleanup must not throw out of the route.
     }
   }
+  console.error('sts: secret-crud release cleanup exhausted', {
+    requestId: settlement.requestId,
+    outcome: 'cleanup_exhausted',
+  });
   return UNAVAILABLE;
 }
 

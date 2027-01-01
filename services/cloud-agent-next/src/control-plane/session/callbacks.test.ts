@@ -8,6 +8,13 @@ import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import type { AssistantAnswer, TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import type { SessionMessage } from './messages.js';
 import { CALLBACK_QUEUE_MAX_SERIALIZED_BYTES } from '../../callbacks/queue-payload.js';
+import { CALLBACK_PROVENANCE_QUEUE, type CallbackQueueMessage } from '../../callbacks/types.js';
+import {
+  signQueueMessage,
+  verifyQueueMessage,
+  type WorkerCapabilityEnv,
+} from '../../do-capability.js';
+import { storeMessageCallbackTrace } from './message-callback-trace.js';
 import {
   CALLBACK_ENQUEUE_RETRY_MS,
   CALLBACK_OUTBOX_CACHE_MAX_ENTRIES,
@@ -153,6 +160,224 @@ describe('control-plane callback recent activity', () => {
       expect(stored.size).toBe(0);
     }
   );
+
+  it('attaches the message trace carrier before signing the callback queue job', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const tracestate = 'kilo=test';
+    const stored = new Map<string, unknown>();
+    const sent: CallbackQueueMessage[] = [];
+    const env = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) } as WorkerCapabilityEnv;
+    const storage = {
+      kv: {
+        get: <T>(key: string) => stored.get(key) as T | undefined,
+        put: (key: string, value: unknown) => stored.set(key, value),
+        delete: (key: string) => stored.delete(key),
+        list: () => stored,
+      } as DurableObjectStorage['kv'],
+    };
+    const callbacks = createMessageCallbacks({
+      storage,
+      getMetadata: () => metadata,
+      getCallbackQueue: () => ({
+        send: async message => {
+          sent.push(structuredClone(message));
+          return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+        },
+      }),
+      signJob: job => signQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, job),
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    const message = {
+      messageId: 'trace_user',
+      intent: { agent: {} },
+      state: 'completed',
+      createdAt: 1,
+      acceptedAt: 2,
+      settledAt: 3,
+      reason: null,
+    } as SessionMessage;
+    storeMessageCallbackTrace(storage, message.messageId, {
+      traceparent,
+      tracestate,
+    });
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+    await callbacks.repair();
+
+    expect(sent).toHaveLength(1);
+    const delivered = sent[0]!;
+    expect(delivered.trace_context).toEqual({ traceparent, tracestate });
+    const { provenance, ...signed } = delivered;
+    expect(verifyQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, signed, provenance)).toBe('verified');
+    expect(
+      verifyQueueMessage(
+        env,
+        CALLBACK_PROVENANCE_QUEUE,
+        { ...signed, trace_context: { traceparent: `00-${'5'.repeat(32)}-${'5'.repeat(16)}-01` } },
+        provenance
+      )
+    ).toBe('refused');
+    const traceKey = `callback_message_trace:${message.messageId}`;
+    expect(stored.has(traceKey)).toBe(false);
+    expect(stored.size).toBe(0);
+  });
+
+  it('reserves the escaped trace carrier and provenance when fitting near-limit callbacks', async () => {
+    const traceparent = `00-${'4'.repeat(32)}-${'5'.repeat(16)}-01`;
+    const tracestate = '"\\'.repeat(256);
+    const stored = new Map<string, unknown>();
+    const sent: CallbackQueueMessage[] = [];
+    const env = { CLOUD_AGENT_DO_CAPABILITY_KEY: 'k'.repeat(32) } as WorkerCapabilityEnv;
+    const storage = {
+      kv: {
+        get: <T>(key: string) => stored.get(key) as T | undefined,
+        put: (key: string, value: unknown) => {
+          stored.set(key, value);
+        },
+        delete: (key: string) => stored.delete(key),
+        list: () => stored,
+      } as DurableObjectStorage['kv'],
+    };
+    const finalText = 'x'.repeat(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES - 800);
+    const callbacks = createMessageCallbacks({
+      storage,
+      getMetadata: () => metadata,
+      getCallbackQueue: () => ({
+        send: async message => {
+          sent.push(structuredClone(message));
+          return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+        },
+      }),
+      signJob: job => signQueueMessage(env, CALLBACK_PROVENANCE_QUEUE, job),
+      getTurnAssistantAnswersForUserMessage: () => ({
+        finalAnswer: { text: finalText, tools: [] },
+        recentAnswers: [],
+      }),
+    });
+    const untraced = {
+      messageId: 'msg_untraced',
+      intent: { agent: {} },
+      state: 'completed',
+      createdAt: 1,
+      acceptedAt: 2,
+      settledAt: 3,
+      reason: null,
+    } as SessionMessage;
+    const traced = { ...untraced, messageId: 'msg_traced_x' };
+    expect(callbacks.persistDrainedBatchCallback([untraced], new Set([untraced.messageId]))).toBe(
+      true
+    );
+    const untracedJob = JSON.parse(
+      JSON.stringify(stored.get(`${CALLBACK_OUTBOX_PREFIX}${untraced.messageId}`))
+    ).job;
+    expect(untracedJob.payload.lastAssistantMessageText).toBe(finalText);
+    expect(new TextEncoder().encode(JSON.stringify(untracedJob)).byteLength).toBeGreaterThan(
+      CALLBACK_QUEUE_MAX_SERIALIZED_BYTES - 1_200
+    );
+    storeMessageCallbackTrace(storage, traced.messageId, { traceparent, tracestate });
+    expect(callbacks.persistDrainedBatchCallback([traced], new Set([traced.messageId]))).toBe(true);
+    await callbacks.repair();
+    const delivered = sent.find(
+      message => !('type' in message) && message.payload.messageId === traced.messageId
+    );
+    expect(delivered).toBeDefined();
+    expect(delivered?.trace_context).toEqual({ traceparent, tracestate });
+    expect(new TextEncoder().encode(JSON.stringify(delivered)).byteLength).toBeLessThanOrEqual(
+      CALLBACK_QUEUE_MAX_SERIALIZED_BYTES
+    );
+  });
+
+  it('drops superseded terminal message traces while open messages keep the session from draining', async () => {
+    const stored = new Map<string, unknown>();
+    const storage = {
+      kv: {
+        get: <T>(key: string) => stored.get(key) as T | undefined,
+        put: (key: string, value: unknown) => {
+          stored.set(key, value);
+        },
+        delete: (key: string) => stored.delete(key),
+        list: () => stored,
+      } as DurableObjectStorage['kv'],
+    };
+    const callbacks = createMessageCallbacks({
+      storage,
+      getMetadata: () => metadata,
+      getCallbackQueue: () => undefined,
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
+    });
+    const trace = (traceparent: string) => ({
+      traceparent: `00-${traceparent.repeat(32)}-${'5'.repeat(16)}-01`,
+    });
+    const open = {
+      messageId: 'msg_open',
+      intent: { agent: {} },
+      state: 'accepted',
+      createdAt: 1,
+      acceptedAt: 2,
+      settledAt: null,
+      reason: null,
+    } as SessionMessage;
+    const first = {
+      ...open,
+      messageId: 'msg_cancel_1',
+      state: 'cancelled',
+      settledAt: 3,
+      reason: 'interrupted',
+    } as SessionMessage;
+    const second = {
+      ...open,
+      messageId: 'msg_cancel_2',
+      state: 'cancelled',
+      settledAt: 4,
+      reason: 'interrupted',
+    } as SessionMessage;
+    storeMessageCallbackTrace(storage, open.messageId, trace('1'));
+    storeMessageCallbackTrace(storage, first.messageId, trace('2'));
+    storeMessageCallbackTrace(storage, second.messageId, trace('3'));
+
+    expect(
+      callbacks.persistDrainedBatchCallback(
+        [open, first, second],
+        new Set([first.messageId, second.messageId])
+      )
+    ).toBe(false);
+    expect(stored.has(`callback_message_trace:${first.messageId}`)).toBe(false);
+    expect(stored.has(`callback_message_trace:${second.messageId}`)).toBe(true);
+    expect(stored.has(`callback_message_trace:${open.messageId}`)).toBe(true);
+
+    const third = {
+      ...open,
+      messageId: 'msg_cancel_3',
+      state: 'cancelled',
+      settledAt: 5,
+      reason: 'interrupted',
+    } as SessionMessage;
+    storeMessageCallbackTrace(storage, third.messageId, trace('4'));
+    expect(
+      callbacks.persistDrainedBatchCallback(
+        [open, first, second, third],
+        new Set([third.messageId])
+      )
+    ).toBe(false);
+    expect(stored.has(`callback_message_trace:${second.messageId}`)).toBe(false);
+    expect(stored.has(`callback_message_trace:${third.messageId}`)).toBe(true);
+    expect(stored.has(`callback_message_trace:${open.messageId}`)).toBe(true);
+
+    const completedOpen = { ...open, state: 'completed', settledAt: 6 } as SessionMessage;
+    expect(
+      callbacks.persistDrainedBatchCallback(
+        [completedOpen, first, second, third],
+        new Set([completedOpen.messageId])
+      )
+    ).toBe(true);
+    expect([...stored.keys()].filter(key => key.startsWith('callback_message_trace:'))).toEqual([]);
+    const pending = stored.get(`${CALLBACK_OUTBOX_PREFIX}${third.messageId}`) as
+      | PendingCallbackJob
+      | undefined;
+    expect(pending?.traceContext).toEqual(trace('4'));
+  });
+
   it.each([
     { state: 'completed', finalText: '' },
     { state: 'completed', finalText: 'Complete answer' },
@@ -347,13 +572,13 @@ describe('control-plane callback outbox cache', () => {
     );
     expect(callbacks.pendingCallbackCount()).toBe(1);
     expect(callbacks.nextCallbackDueAt()).toBeTypeOf('number');
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(2);
 
     await callbacks.repair();
     expect(sent).toHaveLength(1);
     expect(callbacks.pendingCallbackCount()).toBe(0);
     expect(callbacks.nextCallbackDueAt()).toBeUndefined();
-    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(3);
   });
 
   it('reads storage fresh before repair despite the cached outbox', async () => {
@@ -452,9 +677,9 @@ describe('control-plane callback outbox cache', () => {
       true
     );
     expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES + 1);
-    expect(list).toHaveBeenCalledTimes(2);
-    expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES + 1);
     expect(list).toHaveBeenCalledTimes(3);
+    expect(callbacks.pendingCallbackCount()).toBe(CALLBACK_OUTBOX_CACHE_MAX_ENTRIES + 1);
+    expect(list).toHaveBeenCalledTimes(4);
   });
 
   it('derives final assistant text and recent activity from one turn-answer query', () => {

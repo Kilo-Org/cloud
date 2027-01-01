@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
 import { createBuilderPreparation } from './builder-preparation.js';
@@ -71,14 +72,52 @@ import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
-import { resolveBuilderNetworkSecret } from './network-secrets.js';
-import type { NetworkSecretResolution } from '../network-secrets/contract.js';
+import { parseQueueTraceContext } from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
+import { resolveBuilderNetworkSecret, resolveBuilderNetworkSecrets } from './network-secrets.js';
+import { networkSecretBatchFailure } from '../network-secrets/admission.js';
+import {
+  beginNetworkSecretBatch,
+  expandNetworkSecretBatchOutcomes,
+} from '../network-secrets/batch.js';
+import type {
+  NetworkSecretBatchResolution,
+  NetworkSecretResolution,
+} from '../network-secrets/contract.js';
 
 /**
  * One coordinator per environment id (`idFromName(environmentId)`). The DO is a
  * thin host: it migrates its SQLite, builds the coordinator's dependencies from
  * the Worker environment and forwards each RPC and the alarm.
  */
+
+export type EnvironmentBuildTraceCarrier = {
+  traceparent: string;
+  tracestate?: string;
+};
+
+type EnvironmentBuildTraceScope = { traceId: string };
+
+const environmentBuildTraceScope = new AsyncLocalStorage<EnvironmentBuildTraceScope | undefined>();
+
+function currentEnvironmentBuildTraceId(): string | undefined {
+  return environmentBuildTraceScope.getStore()?.traceId;
+}
+
+function withEnvironmentBuildTrace<T>(carrier: unknown, run: () => T): T {
+  const trace = parseQueueTraceContext(carrier);
+  return environmentBuildTraceScope.run(
+    trace === undefined ? undefined : { traceId: trace.traceId },
+    run
+  );
+}
+
+export function logEnvironmentBuildCoordinator(
+  message: string,
+  fields: Record<string, string | number | boolean | null | undefined>
+): void {
+  const traceId = currentEnvironmentBuildTraceId();
+  logger.withFields(traceId === undefined ? fields : { ...fields, traceId }).info(message);
+}
 
 /** The derived runner credential: an HMAC over the build and allocation, never stored. */
 async function deriveRunnerCredential(
@@ -306,7 +345,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       },
       builderSandboxId: sandboxId,
       unsupportedReason: () => snapshotsRuntimeUnsupportedReason(env),
-      log: (message, fields) => logger.withFields(fields).info(message),
+      log: logEnvironmentBuildCoordinator,
     };
   }
 
@@ -427,8 +466,14 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   // --- builder callbacks (authenticated Worker routes) ------------------------
 
-  async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+  async runnerStartupFailure(
+    auth: RunnerAuth,
+    code: StartupFailureCode,
+    trace?: EnvironmentBuildTraceCarrier
+  ) {
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+    });
   }
   async recordAwsBuildEgressAudit(
     environmentId: string,
@@ -447,12 +492,22 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return (await this.awsFor(environmentId)).admitScm(buildId, proof, request);
   }
 
-  async runnerRetireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerRetireScm(auth);
+  async runnerRetireScm(
+    auth: RunnerAuth,
+    trace?: EnvironmentBuildTraceCarrier
+  ): Promise<'ok' | RunnerRefusal> {
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerRetireScm(auth);
+    });
   }
 
-  async runnerInput(auth: RunnerAuth): Promise<EnvironmentBuildInput | RunnerRefusal> {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+  async runnerInput(
+    auth: RunnerAuth,
+    trace?: EnvironmentBuildTraceCarrier
+  ): Promise<EnvironmentBuildInput | RunnerRefusal> {
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerInput(auth);
+    });
   }
 
   async resolveCredential(input: {
@@ -501,18 +556,93 @@ export class EnvironmentBuild extends DurableObject<Env> {
     }
   }
 
+  async resolveNetworkSecrets(input: {
+    credentials: readonly string[];
+    outboundContainerId: string;
+    url: string;
+    method: string;
+  }): Promise<NetworkSecretBatchResolution[]> {
+    await this.initialized;
+    const batch = beginNetworkSecretBatch(input.credentials);
+    if (Array.isArray(batch)) return batch;
+    const { plan, credentials, outcomes } = batch;
+    const storeEnvironmentId = this.store.environment()?.environmentId ?? null;
+    const candidates: { index: number; credential: string; environmentId: string }[] = [];
+    for (const [index, credential] of credentials.entries()) {
+      const alias = parseControlPlaneCredential(credential);
+      const environmentId = alias ? builderCredentialEnvironmentId(alias.sandboxId) : null;
+      if (
+        !alias ||
+        environmentId === null ||
+        storeEnvironmentId !== environmentId ||
+        alias.purpose !== 'secret'
+      ) {
+        outcomes[index] = { ok: true, result: null };
+        continue;
+      }
+      candidates.push({ index, credential, environmentId });
+    }
+    const environmentId = candidates[0]?.environmentId;
+    if (environmentId === undefined) {
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
+    let results: NetworkSecretBatchResolution[];
+    try {
+      results = await resolveBuilderNetworkSecrets({
+        env: this.env,
+        store: this.store,
+        environmentId,
+        physicalSandboxId: await builderSandboxId(environmentId),
+        request: {
+          credentials: candidates.map(candidate => candidate.credential),
+          outboundContainerId: input.outboundContainerId,
+          url: input.url,
+          method: input.method,
+        },
+        authority: (subject, options) => this.authorityFor().authority(subject, options),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
+      });
+    } catch (error) {
+      const failure = networkSecretBatchFailure(error);
+      for (const candidate of candidates) outcomes[candidate.index] = failure;
+      return expandNetworkSecretBatchOutcomes(
+        plan.sources,
+        outcomes as NetworkSecretBatchResolution[],
+        input.credentials.length
+      );
+    }
+    for (const [offset, candidate] of candidates.entries()) {
+      outcomes[candidate.index] = results[offset] ?? { ok: false, retryable: false };
+    }
+    return expandNetworkSecretBatchOutcomes(
+      plan.sources,
+      outcomes as NetworkSecretBatchResolution[],
+      input.credentials.length
+    );
+  }
+
   async runnerEvents(
     auth: RunnerAuth,
-    events: EnvironmentBuildEvents
+    events: EnvironmentBuildEvents,
+    trace?: EnvironmentBuildTraceCarrier
   ): Promise<EnvironmentBuildEventsReply | RunnerRefusal> {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerEvents(auth, events);
+    });
   }
 
   async runnerResult(
     auth: RunnerAuth,
-    result: EnvironmentBuildResult
+    result: EnvironmentBuildResult,
+    trace?: EnvironmentBuildTraceCarrier
   ): Promise<'ok' | RunnerRefusal> {
-    return await (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    return await withEnvironmentBuildTrace(trace, async () => {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    });
   }
 
   async alarm(): Promise<void> {

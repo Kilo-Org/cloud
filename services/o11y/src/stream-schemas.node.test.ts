@@ -145,7 +145,6 @@ describe('metrics stream schema contracts', () => {
     const [record] = records[0] as [Record<string, unknown>];
     assertConformsToSchema(record, API_METRICS_STREAM_SCHEMA);
     expect(record).toMatchObject({
-      organization_id: 'org-1',
       requested_model: 'claude',
       mode: 'build',
       is_streaming: false,
@@ -161,9 +160,14 @@ describe('metrics stream schema contracts', () => {
       cache_hit_tokens: 3,
       total_tokens: 30,
     });
+    expect(record.organization_id).toBeUndefined();
+    expect(record.kilo_user_id).toBe('');
+    const serialized = JSON.stringify(record);
+    expect(serialized).not.toContain('org-1');
+    expect(serialized).not.toContain('user-1');
   });
 
-  it('hashes the API metrics user ID in AE blob7 while preserving the stream value', async () => {
+  it('hashes the API metrics user ID in AE blob7 while redacting it from the stream', async () => {
     const makeParams = (kiloUserId: string) => ({
       ...ApiMetricsParamsSchema.parse({
         kiloUserId: 'user-1',
@@ -198,7 +202,8 @@ describe('metrics stream schema contracts', () => {
     const first = await write('user-1');
     expect(first.blob7).toBe('c6c289e49e9c05b2145860387b73bcb18df43fb09a1e4a4a9713c76c88bb541b');
     expect(first.blob7).toMatch(/^[0-9a-f]{64}$/);
-    expect(first.record.kilo_user_id).toBe('user-1');
+    expect(first.record.kilo_user_id).toBe('');
+    expect(JSON.stringify(first.record)).not.toContain('user-1');
     expect(JSON.stringify(first.aeDataPoint)).not.toContain('user-1');
 
     const second = await write('user-2');
@@ -211,6 +216,100 @@ describe('metrics stream schema contracts', () => {
     const empty = await write('');
     expect(empty.blob7).toBe('');
     expect(empty.record.kilo_user_id).toBe('');
+  });
+
+  it('bounds the API metrics organization label in AE blob9 and redacts it from the stream', async () => {
+    const baseParams = ApiMetricsParamsSchema.parse({
+      kiloUserId: 'user-1',
+      isAnonymous: false,
+      isStreaming: false,
+      userByok: false,
+      provider: 'anthropic',
+      requestedModel: 'claude',
+      resolvedModel: 'claude-sonnet',
+      toolsAvailable: [],
+      toolsUsed: [],
+      ttfbMs: 10,
+      completeRequestMs: 20,
+      statusCode: 200,
+    });
+    const write = async (organizationId: string | undefined) => {
+      const params = { ...baseParams, organizationId };
+      const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
+        writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+      );
+      await Promise.all(waitUntilPromises);
+      expect(aeDataPoints).toHaveLength(1);
+      expect(records).toHaveLength(1);
+      return {
+        blob9: aeDataPoints[0].blobs?.[8],
+        aeDataPoint: aeDataPoints[0],
+        record: records[0][0] as Record<string, unknown>,
+      };
+    };
+
+    const distinctIds = ['org-1', 'org-2', 'org-3'];
+    const outcomes = await Promise.all(distinctIds.map(write));
+    for (const outcome of outcomes) {
+      expect(outcome.blob9).toBe('organization');
+    }
+    for (const [index, organizationId] of distinctIds.entries()) {
+      expect(JSON.stringify(outcomes[index].aeDataPoint)).not.toContain(organizationId);
+      expect(outcomes[index].record.organization_id).toBeUndefined();
+      expect(JSON.stringify(outcomes[index].record)).not.toContain(organizationId);
+    }
+
+    const padded = await write('  org-4  ');
+    expect(padded.blob9).toBe('organization');
+    expect(JSON.stringify(padded.aeDataPoint)).not.toContain('org-4');
+    expect(padded.record.organization_id).toBeUndefined();
+    expect(JSON.stringify(padded.record)).not.toContain('org-4');
+
+    for (const empty of ['', '   ', undefined]) {
+      const outcome = await write(empty);
+      expect(outcome.blob9).toBe('');
+      expect(outcome.record.organization_id).toBeUndefined();
+    }
+
+    const observedLabels = new Set(
+      [...outcomes, padded, await write(''), await write('   '), await write(undefined)].map(
+        outcome => outcome.blob9
+      )
+    );
+    expect([...observedLabels].sort()).toEqual(['', 'organization']);
+  });
+
+  it('redacts synthetic canary user and organization markers from the API metrics stream', async () => {
+    const params = ApiMetricsParamsSchema.parse({
+      kiloUserId: 'canary-user-marker',
+      organizationId: 'canary-org-marker',
+      isAnonymous: false,
+      isStreaming: false,
+      userByok: false,
+      provider: 'anthropic',
+      requestedModel: 'claude',
+      resolvedModel: 'claude-sonnet',
+      toolsAvailable: [],
+      toolsUsed: [],
+      ttfbMs: 10,
+      completeRequestMs: 20,
+      statusCode: 200,
+    });
+    const { records, waitUntilPromises, aeDataPoints } = captureStreamRecord((env, waitUntil) =>
+      writeApiMetricsDataPoint(params, 'kilo-gateway', env, waitUntil)
+    );
+    await Promise.all(waitUntilPromises);
+
+    expect(records).toHaveLength(1);
+    const [record] = records[0] as [Record<string, unknown>];
+    expect(record.kilo_user_id).toBe('');
+    expect(record.organization_id).toBeUndefined();
+    const serializedRecord = JSON.stringify(record);
+    expect(serializedRecord).not.toContain('canary-user-marker');
+    expect(serializedRecord).not.toContain('canary-org-marker');
+    const serializedAe = JSON.stringify(aeDataPoints);
+    expect(serializedAe).not.toContain('canary-user-marker');
+    expect(serializedAe).not.toContain('canary-org-marker');
   });
 
   it('bounds oversized tool lists while preserving full counts in both outputs', async () => {

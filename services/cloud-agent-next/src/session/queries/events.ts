@@ -1,19 +1,5 @@
-import {
-  max,
-  eq,
-  or,
-  and,
-  getTableColumns,
-  gte,
-  lt,
-  inArray,
-  asc,
-  desc,
-  isNull,
-  sql,
-} from 'drizzle-orm';
+import { eq, and, gte, lt, desc, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { alias } from 'drizzle-orm/sqlite-core';
 import * as z from 'zod';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { EventId } from '../../types/ids.js';
@@ -24,7 +10,6 @@ import {
   getMessageItemIdentity,
 } from '@kilocode/session-ingest-contracts';
 import { events } from '../../control-plane/session/sqlite-schema.js';
-import type { SQL } from 'drizzle-orm';
 import { CALLBACK_ACTIVITY_MESSAGE_LIMIT } from '../../callbacks/recent-activity.js';
 import {
   readKilo2Answer,
@@ -49,19 +34,32 @@ const storedEventRowSchema = z.object({
   payload: z.string(),
   timestamp: z.number(),
 });
+const storedMessageRowSchema = storedEventRowSchema.extend({
+  entity_id: z.string().nullable(),
+});
+type StoredMessageRow = z.infer<typeof storedMessageRowSchema>;
+const storedTurnAnswerRowSchema = storedMessageRowSchema.extend({
+  removed_message_id: z.string().nullable(),
+});
+type StoredTurnAnswerRow = z.infer<typeof storedTurnAnswerRowSchema>;
 
 // v1 rows store `message.updated` with `info`; native v2 rows store
 // `conversation.message.updated` with the native `message` and row-level identity.
-const assistantRowSql = (payload: string) =>
-  `json_extract(${payload}, '$.event') IN ('message.updated', 'conversation.message.updated')
+// Keep each event shape as a separate literal equality disjunct so SQLite can
+// match the partial v1 and native message indexes.
+const assistantEventRowSql = (event: string, payload: string) =>
+  `json_extract(${payload}, '$.event') = '${event}'
   AND COALESCE(json_extract(${payload}, '$.properties.info.role'), json_extract(${payload}, '$.properties.message.type')) = 'assistant'`;
+const assistantRowSql = (payload: string) =>
+  `(${assistantEventRowSql('message.updated', payload)}
+  OR ${assistantEventRowSql('conversation.message.updated', payload)})`;
 const messageFieldSql = (v1: string, v2: string, payload: string) =>
   `COALESCE(
     CASE WHEN json_type(${payload}, '$.properties.info.${v1}') = 'text'
       THEN json_extract(${payload}, '$.properties.info.${v1}') END,
     json_extract(${payload}, '$.properties.${v2}')
   )`;
-const messageCreatedAt = (payload: typeof events.payload | SQL) => sql<number | null>`coalesce(
+const messageCreatedAtSql = (payload: string) => `coalesce(
   json_extract(${payload}, '$.properties.info.time.created'),
   json_extract(${payload}, '$.properties.message.time.created')
 )`;
@@ -294,6 +292,55 @@ export function prefixUpperBound(prefix: string): string | null {
 }
 
 export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStorage) {
+  type SqlParam = string | number;
+  type MessageShapeBranch = {
+    from: string;
+    where: string;
+    params: SqlParam[];
+  };
+
+  const messageScopeSql = (alias: string) =>
+    `${alias}.session_id = ? AND ${alias}.stream_event_type = 'kilocode' AND ${alias}.entity_id >= '${MESSAGE_ITEM_ID_RANGE.start}' AND ${alias}.entity_id < '${MESSAGE_ITEM_ID_RANGE.end}' AND json_valid(${alias}.payload)`;
+
+  /**
+   * Builds one indexed scan per event shape. Each branch keeps the partial
+   * index predicate literal and pins the matching message index so SQLite does
+   * not fall back to the broad message-range index. Session-ID handling keeps
+   * the legacy v1 COALESCE fallback in a single branch to avoid scanning the
+   * same shape twice.
+   */
+  function messageShapeBranches(
+    sessionId: string,
+    kiloSessionId: string,
+    extra?: { sql: string; params: SqlParam[] }
+  ): MessageShapeBranch[] {
+    const aliasName = 'e';
+    const payload = `${aliasName}.payload`;
+    const shapes = [
+      { event: 'message.updated', index: 'idx_events_v1_messages' },
+      { event: 'conversation.message.updated', index: 'idx_events_kilo2_messages' },
+    ];
+    return shapes.map(shape => ({
+      from: `events AS ${aliasName} INDEXED BY ${shape.index}`,
+      where: [
+        messageScopeSql(aliasName),
+        assistantEventRowSql(shape.event, payload),
+        `${messageFieldSql('sessionID', 'sessionID', payload)} = ?`,
+        ...(extra ? [extra.sql] : []),
+      ].join(' AND '),
+      params: [sessionId, kiloSessionId, ...(extra ? extra.params : [])],
+    }));
+  }
+
+  function execRows<T>(query: string, params: readonly SqlParam[], schema: z.ZodType<T>): T[] {
+    const rows: T[] = [];
+    for (const rawRow of rawSql.exec(query, ...params)) {
+      const parsed = schema.safeParse(rawRow);
+      if (parsed.success) rows.push(parsed.data);
+    }
+    return rows;
+  }
+
   /**
    * Root assistant rows of the Cloud turn that `promptMessageId` started. Kilo
    * parents each assistant message to the last user or synthetic message before
@@ -301,85 +348,92 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
    * the final answer. Read at settlement, before another turn starts. Native
    * creation time excludes older history inserted after the first turn row.
    */
-  function turnAssistantRows(sessionId: string, kiloSessionId: string, promptMessageId: string) {
-    const starts = alias(events, 'turn_starts');
-    const startPayload = '"turn_starts"."payload"';
-    const turnStart = db
-      .select({ id: starts.id, createdAt: messageCreatedAt(sql`${starts.payload}`) })
-      .from(starts)
-      .where(
-        and(
-          eq(starts.session_id, sessionId),
-          sql`+${starts.stream_event_type} = 'kilocode'`,
-          sql`${starts.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
-          sql`${starts.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
-          sql`json_valid(${starts.payload})`,
-          eq(sql.raw(messageFieldSql('sessionID', 'sessionID', startPayload)), kiloSessionId),
-          or(
-            eq(starts.entity_id, getMessageItemIdentity(promptMessageId)),
-            and(
-              sql.raw(assistantRowSql(startPayload)),
-              eq(sql.raw(messageFieldSql('parentID', 'parentID', startPayload)), promptMessageId)
-            )
-          )
-        )
-      )
-      .orderBy(asc(starts.id))
-      .limit(1)
-      .get();
-    if (!turnStart) return sql`false`;
-    const createdAt = messageCreatedAt(events.payload);
-    return and(
-      eq(events.session_id, sessionId),
-      sql`+${events.stream_event_type} = 'kilocode'`,
-      sql`${events.entity_id} >= ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.start}'`)}`,
-      sql`${events.entity_id} < ${sql.raw(`'${MESSAGE_ITEM_ID_RANGE.end}'`)}`,
-      sql`json_valid(${events.payload})`,
-      sql.raw(assistantRowSql('"events"."payload"')),
-      eq(sql.raw(messageFieldSql('sessionID', 'sessionID', '"events"."payload"')), kiloSessionId),
-      gte(events.id, turnStart.id),
-      turnStart.createdAt === null
-        ? undefined
-        : or(isNull(createdAt), gte(createdAt, turnStart.createdAt))
+  function findTurnStart(
+    sessionId: string,
+    kiloSessionId: string,
+    promptMessageId: string
+  ): { id: number; createdAt: number | null } | null {
+    const payload = 'e.payload';
+    const rows = execRows(
+      `SELECT e.id AS id, ${messageCreatedAtSql(payload)} AS created_at
+       FROM events AS e
+       WHERE ${messageScopeSql('e')}
+         AND ${messageFieldSql('sessionID', 'sessionID', payload)} = ?
+         AND (
+           e.entity_id = ?
+           OR (
+             ${assistantRowSql(payload)}
+             AND ${messageFieldSql('parentID', 'parentID', payload)} = ?
+           )
+         )
+       ORDER BY e.id ASC
+       LIMIT 1`,
+      [sessionId, kiloSessionId, getMessageItemIdentity(promptMessageId), promptMessageId],
+      z.object({ id: z.number(), created_at: z.number().nullable() })
     );
+    const row = rows[0];
+    return row ? { id: row.id, createdAt: row.created_at } : null;
+  }
+
+  function turnAnswerUnion(
+    sessionId: string,
+    kiloSessionId: string,
+    turnStart: { id: number; createdAt: number | null }
+  ): { sql: string; params: SqlParam[] } {
+    const boundaryParams: SqlParam[] = [turnStart.id];
+    let boundarySql = 'e.id >= ?';
+    if (turnStart.createdAt !== null) {
+      const createdAt = messageCreatedAtSql('e.payload');
+      boundarySql += ` AND (${createdAt} IS NULL OR ${createdAt} >= ?)`;
+      boundaryParams.push(turnStart.createdAt);
+    }
+    const branches = messageShapeBranches(sessionId, kiloSessionId, {
+      sql: boundarySql,
+      params: boundaryParams,
+    });
+    const sqlText = branches
+      .map(
+        branch =>
+          `SELECT e.id AS id, e.execution_id AS execution_id, e.session_id AS session_id, e.stream_event_type AS stream_event_type, e.payload AS payload, e.timestamp AS timestamp, e.entity_id AS entity_id FROM ${branch.from} WHERE ${branch.where}`
+      )
+      .join(' UNION ALL ');
+    return { sql: sqlText, params: branches.flatMap(branch => branch.params) };
+  }
+
+  function removalJoinSql() {
+    return `LEFT JOIN (
+      SELECT json_extract(e.payload, '$.properties.messageID') AS message_id,
+             MAX(e.timestamp) AS removed_at
+      FROM events AS e
+      WHERE e.session_id = ?
+        AND e.stream_event_type = 'kilocode'
+        AND json_valid(e.payload)
+        AND json_extract(e.payload, '$.event') = 'message.removed'
+        AND json_extract(e.payload, '$.properties.sessionID') = ?
+      GROUP BY json_extract(e.payload, '$.properties.messageID')
+    ) AS message_removals
+    ON message_removals.message_id = json_extract(turn_rows.payload, '$.properties.info.id')
+    AND message_removals.removed_at >= turn_rows.timestamp`;
   }
 
   function finalTurnAssistantRow(
     sessionId: string,
     kiloSessionId: string,
     promptMessageId: string
-  ) {
-    return db
-      .select()
-      .from(events)
-      .where(turnAssistantRows(sessionId, kiloSessionId, promptMessageId))
-      .orderBy(desc(events.entity_id))
-      .limit(1)
-      .get();
-  }
-
-  function turnMessageRemovals(sessionId: string, kiloSessionId: string) {
-    const removedMessageId = sql<
-      string | null
-    >`json_extract(${events.payload}, '$.properties.messageID')`;
-    return db
-      .select({
-        messageId: removedMessageId.as('message_id'),
-        timestamp: max(events.timestamp).as('removed_at'),
-      })
-      .from(events)
-      .where(
-        and(
-          eq(events.session_id, sessionId),
-          // Literal SQL lets SQLite match the partial idx_events_kilocode_removals index.
-          sql`${events.stream_event_type} = 'kilocode'`,
-          sql`json_valid(${events.payload})`,
-          sql`json_extract(${events.payload}, '$.event') = 'message.removed'`,
-          eq(sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`, kiloSessionId)
-        )
-      )
-      .groupBy(removedMessageId)
-      .as('message_removals');
+  ): StoredMessageRow | null {
+    const turnStart = findTurnStart(sessionId, kiloSessionId, promptMessageId);
+    if (!turnStart) return null;
+    const union = turnAnswerUnion(sessionId, kiloSessionId, turnStart);
+    const rows = execRows(
+      `WITH turn_rows AS MATERIALIZED (${union.sql})
+       SELECT id, execution_id, session_id, stream_event_type, payload, timestamp, entity_id
+       FROM turn_rows
+       ORDER BY entity_id DESC
+       LIMIT 1`,
+      union.params,
+      storedMessageRowSchema
+    );
+    return rows[0] ?? null;
   }
 
   return {
@@ -451,30 +505,23 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
       kiloSessionId: string,
       promptMessageId: string
     ): AssistantAnswer[] {
-      const removals = turnMessageRemovals(sessionId, kiloSessionId);
-      const rows = db
-        .select(getTableColumns(events))
-        .from(events)
-        .leftJoin(
-          removals,
-          and(
-            eq(
-              removals.messageId,
-              sql<string>`json_extract(${events.payload}, '$.properties.info.id')`
-            ),
-            // Upserts preserve row IDs, so ambiguous timestamp ties favor removal.
-            gte(removals.timestamp, events.timestamp)
-          )
-        )
-        .where(
-          and(
-            turnAssistantRows(sessionId, kiloSessionId, promptMessageId),
-            isNull(removals.messageId)
-          )
-        )
-        .orderBy(desc(events.entity_id))
-        .limit(CALLBACK_ACTIVITY_MESSAGE_LIMIT)
-        .all();
+      const turnStart = findTurnStart(sessionId, kiloSessionId, promptMessageId);
+      if (!turnStart) return [];
+      const union = turnAnswerUnion(sessionId, kiloSessionId, turnStart);
+      const rows = execRows(
+        `WITH turn_rows AS MATERIALIZED (${union.sql})
+         SELECT turn_rows.id AS id, turn_rows.execution_id AS execution_id,
+                turn_rows.session_id AS session_id, turn_rows.stream_event_type AS stream_event_type,
+                turn_rows.payload AS payload, turn_rows.timestamp AS timestamp,
+                turn_rows.entity_id AS entity_id
+         FROM turn_rows
+         ${removalJoinSql()}
+         WHERE message_removals.message_id IS NULL
+         ORDER BY turn_rows.entity_id DESC
+         LIMIT ?`,
+        [...union.params, sessionId, kiloSessionId, CALLBACK_ACTIVITY_MESSAGE_LIMIT],
+        storedMessageRowSchema
+      );
       return readAssistantAnswers(sessionId, rawSql, rows.reverse());
     },
 
@@ -487,43 +534,32 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
       kiloSessionId: string,
       promptMessageId: string
     ): TurnAssistantAnswers {
-      const removals = turnMessageRemovals(sessionId, kiloSessionId);
-      const turnRows = turnAssistantRows(sessionId, kiloSessionId, promptMessageId);
-      const finalEntityId = db
-        .select({ entityId: events.entity_id })
-        .from(events)
-        .where(turnRows)
-        .orderBy(desc(events.entity_id))
-        .limit(1);
-      const rows = db
-        .select({
-          ...getTableColumns(events),
-          removedMessageId: removals.messageId,
-        })
-        .from(events)
-        .leftJoin(
-          removals,
-          and(
-            eq(
-              removals.messageId,
-              sql<string>`json_extract(${events.payload}, '$.properties.info.id')`
-            ),
-            // Upserts preserve row IDs, so ambiguous timestamp ties favor removal.
-            gte(removals.timestamp, events.timestamp)
-          )
-        )
-        .where(
-          and(turnRows, or(isNull(removals.messageId), inArray(events.entity_id, finalEntityId)))
-        )
-        .orderBy(desc(events.entity_id))
-        .limit(CALLBACK_ACTIVITY_MESSAGE_LIMIT + 1)
-        .all();
+      const turnStart = findTurnStart(sessionId, kiloSessionId, promptMessageId);
+      if (!turnStart) return { finalAnswer: null, recentAnswers: [] };
+      const union = turnAnswerUnion(sessionId, kiloSessionId, turnStart);
+      const rows = execRows(
+        `WITH turn_rows AS MATERIALIZED (${union.sql})
+         SELECT turn_rows.id AS id, turn_rows.execution_id AS execution_id,
+                turn_rows.session_id AS session_id,
+                turn_rows.stream_event_type AS stream_event_type,
+                turn_rows.payload AS payload, turn_rows.timestamp AS timestamp,
+                turn_rows.entity_id AS entity_id,
+                message_removals.message_id AS removed_message_id
+         FROM turn_rows
+         ${removalJoinSql()}
+         WHERE message_removals.message_id IS NULL
+            OR turn_rows.entity_id = (SELECT max(entity_id) FROM turn_rows)
+         ORDER BY turn_rows.entity_id DESC
+         LIMIT ?`,
+        [...union.params, sessionId, kiloSessionId, CALLBACK_ACTIVITY_MESSAGE_LIMIT + 1],
+        storedTurnAnswerRowSchema
+      );
       const finalRow = rows.at(0);
       const recentRows = rows
-        .filter(row => row.removedMessageId === null)
+        .filter(row => row.removed_message_id === null)
         .slice(0, CALLBACK_ACTIVITY_MESSAGE_LIMIT)
         .reverse();
-      const readRows: typeof rows = [];
+      const readRows: StoredTurnAnswerRow[] = [];
       if (finalRow !== undefined) readRows.push(finalRow);
       for (const row of recentRows) {
         if (row.id !== finalRow?.id) readRows.push(row);

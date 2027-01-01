@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useMemo, useRef, type ComponentProps } from 'react';
 import type { OpenRouterPricing } from '@kilocode/db/schema-types';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { getUndiscountedDisplayRates } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
@@ -23,14 +23,17 @@ import { formatModelPrices } from '@/components/models/util';
 type AvailableModelsDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onCloseAutoFocus?: ComponentProps<typeof DialogContent>['onCloseAutoFocus'];
   organizationId: string;
 };
 
 export function AvailableModelsDialog({
   open,
   onOpenChange,
+  onCloseAutoFocus,
   organizationId,
 }: AvailableModelsDialogProps) {
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const {
     data: modelsData,
     isLoading,
@@ -60,7 +63,23 @@ export function AvailableModelsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent
+        className="sm:max-w-2xl"
+        onOpenAutoFocus={() => {
+          const activeElement = document.activeElement;
+          previouslyFocusedRef.current =
+            activeElement instanceof HTMLElement ? activeElement : null;
+        }}
+        onCloseAutoFocus={event => {
+          onCloseAutoFocus?.(event);
+          const previouslyFocused = previouslyFocusedRef.current;
+          previouslyFocusedRef.current = null;
+          if (event.defaultPrevented) return;
+          if (!previouslyFocused?.isConnected) return;
+          event.preventDefault();
+          previouslyFocused.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center space-x-2">
             <List className="h-5 w-5" />

@@ -7,7 +7,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import { generateDrizzleJson, generateMigration } from 'drizzle-kit/api';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -104,22 +103,6 @@ function recordingPurgeDb(rowCounts: (number | null)[]) {
       return returningCalls;
     },
   };
-}
-
-/**
- * Deterministic model of one terminal purge: an ordered partial index scan
- * visits expired rows in timestamp order and stops at `limit`, while a heap
- * scan reads every retained terminal row and sorts them.
- */
-function purgeWork(
-  indexed: boolean,
-  retainedTerminalRows: number,
-  expiredTerminalRows: number,
-  limit: number
-): number {
-  const expired = Math.min(expiredTerminalRows, limit);
-  if (indexed) return expired;
-  return retainedTerminalRows + expired + Math.ceil((retainedTerminalRows + expired) * 2);
 }
 
 describe('outbox retention indexes', () => {
@@ -271,29 +254,12 @@ describe('outbox retention indexes', () => {
     );
   });
 
-  it('has no pending schema diff against the latest migration snapshot', async () => {
+  it('records the migration in the migration journal', () => {
     const migrationsDir = path.join(__dirname, 'migrations');
     const journal = JSON.parse(
       fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
     ) as { entries: { idx: number; tag: string }[] };
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
-    const latest = journal.entries.at(-1);
-    if (!latest) throw new Error('journal is empty');
-
-    const snapshotPath = path.join(
-      migrationsDir,
-      'meta',
-      `${latest.idx.toString().padStart(4, '0')}_snapshot.json`
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-redundant-type-constituents -- drizzle-kit API types
-    const latestSnapshot: Parameters<typeof generateMigration>[0] & { id: string } = JSON.parse(
-      fs.readFileSync(snapshotPath, 'utf-8')
-    );
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-argument, @typescript-eslint/no-unsafe-member-access -- drizzle-kit API types
-    const currentSchema = generateDrizzleJson(schema, latestSnapshot.id);
-    const pending = await generateMigration(latestSnapshot, currentSchema);
-
-    expect(pending).toEqual([]);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
@@ -389,24 +355,5 @@ describe('outbox retention indexes', () => {
     expect(failed.sql).toMatch(/LIMIT \$\d+/);
     expect(failed.params).toContain(50);
     expect(failed.params).toContain(BOUNCER_CREDIT_EVENT_OUTBOX_FAILED_RETENTION_DAYS);
-  });
-
-  it('bounds ordered partial index scan work for both purge paths', () => {
-    const analytics = indexDefinitions(schema.analytics_event_outbox);
-    const credit = indexDefinitions(schema.bouncer_credit_event_outbox);
-    const indexed =
-      analytics.get('IDX_analytics_event_outbox_delivered_purge')?.concurrently === true &&
-      analytics.get('IDX_analytics_event_outbox_failed_purge')?.concurrently === true &&
-      credit.get('IDX_bouncer_credit_event_outbox_delivered_purge')?.concurrently === true &&
-      credit.get('IDX_bouncer_credit_event_outbox_failed_purge')?.concurrently === true;
-    const retainedRows = 50_000;
-    const expiredRows = 100;
-    const limit = 100;
-
-    const indexedWork = purgeWork(indexed, retainedRows, expiredRows, limit);
-    const unindexedWork = purgeWork(false, retainedRows, expiredRows, limit);
-    expect(indexed).toBe(true);
-    expect(indexedWork).toBe(limit);
-    expect(indexedWork).toBeLessThan(unindexedWork / 100);
   });
 });

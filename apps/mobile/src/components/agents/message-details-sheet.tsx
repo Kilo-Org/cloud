@@ -1,6 +1,6 @@
 import { type StoredMessage } from '@kilocode/cloud-agent-sdk';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
-import { Pressable, ScrollView, View } from 'react-native';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Pressable, ScrollView, type TextInstance, View, type ViewInstance } from 'react-native';
 import { ActivityIndicator } from '@/components/ui/activity-indicator';
 import { useTranslation } from 'react-i18next';
 
@@ -16,6 +16,7 @@ import { Text } from '@/components/ui/text';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { useConfirmDialog } from '@/components/ui/dialog';
 import { useSheetHost } from '@/components/ui/use-sheet-host';
+import { requestA11yFocus } from '@/lib/a11y/announce';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { cn } from '@/lib/utils';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -89,6 +90,9 @@ function MessageDetailsSheetBody({
   const { t } = useTranslation();
   const { showReport, handleReport } = report;
   const [selectVisible, setSelectVisible] = useState(false);
+  const selectButtonRef = useRef<ViewInstance | null>(null);
+  const selectTitleRef = useRef<TextInstance | null>(null);
+  const hadSelectVisibleRef = useRef(false);
   // The session hides the sheet without unmounting it, so a reopen must start
   // from Details rather than the Select text view left open last time.
   useEffect(() => {
@@ -96,6 +100,20 @@ function MessageDetailsSheetBody({
       setSelectVisible(false);
     }
   }, [visible]);
+  // Opening the subview unmounts the focused Select text button, and closing it
+  // unmounts the heading. Move assistive focus to the node that replaced the
+  // focused one; a hide-driven reset must not target the hidden Details button.
+  useEffect(() => {
+    const wasSelectVisible = hadSelectVisibleRef.current;
+    hadSelectVisibleRef.current = selectVisible;
+    if (selectVisible) {
+      if (!wasSelectVisible && visible) {
+        requestA11yFocus(selectTitleRef);
+      }
+    } else if (wasSelectVisible && visible) {
+      requestA11yFocus(selectButtonRef);
+    }
+  }, [selectVisible, visible]);
   const content = useMemo(
     () => (message ? getMessageDetailsContent(message, modelOptions, deliveryState) : null),
     // `getLanguageSnapshot()` re-resolves the captured copy (role labels,
@@ -133,6 +151,7 @@ function MessageDetailsSheetBody({
       {selectVisible ? (
         <MessageTextSelectSheet
           text={content?.copyableText ?? ''}
+          titleRef={selectTitleRef}
           onClose={() => {
             setSelectVisible(false);
           }}
@@ -169,6 +188,7 @@ function MessageDetailsSheetBody({
 
                   {content.canSelectText ? (
                     <Pressable
+                      ref={selectButtonRef}
                       onPress={() => {
                         setSelectVisible(true);
                       }}

@@ -124,6 +124,144 @@ describe('resumeAnchorForTranscript', () => {
       resumeAnchorForTranscript([first, second], preparationByMessageId, new Map(), 'assistant-2')
     ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
   });
+
+  it('returns null without grouping the transcript when the anchor id is empty', () => {
+    let indexedReads = 0;
+    const messages = new Proxy([assistantMessage('assistant-1')], {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) indexedReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+    expect(resumeAnchorForTranscript(messages, noPreparations, new Map(), null)).toBeNull();
+    expect(resumeAnchorForTranscript(messages, noPreparations, new Map(), undefined)).toBeNull();
+    expect(resumeAnchorForTranscript(messages, noPreparations, new Map(), '')).toBeNull();
+    expect(indexedReads).toBe(0);
+  });
+
+  it('reuses cached grouping for the same transcript array and maps', () => {
+    let indexedReads = 0;
+    const transcript = [assistantMessage('assistant-1'), assistantMessage('assistant-2')];
+    const messages = new Proxy(transcript, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) indexedReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const emptyCommits = new Map<string, readonly SessionCommit[]>();
+
+    const first = resumeAnchorForTranscript(messages, noPreparations, emptyCommits, 'assistant-2');
+    const readsAfterFirst = indexedReads;
+    expect(readsAfterFirst).toBeGreaterThan(0);
+
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, emptyCommits, 'assistant-2')
+    ).toEqual(first);
+    expect(indexedReads).toBe(readsAfterFirst);
+  });
+
+  it('invalidates cached grouping when commit anchors change', () => {
+    const first = assistantMessage('assistant-1');
+    const second = assistantMessage('assistant-2');
+    const messages = [first, second];
+    const emptyCommits = new Map<string, readonly SessionCommit[]>();
+    const commit = {
+      commitHash: 'a'.repeat(40),
+      commitMessage: 'Actual commit',
+      messageId: 'assistant-1',
+      userMessageId: 'user-1',
+      committedAt: '2026-09-01T10:00:00Z',
+      pushStatus: 'unknown',
+    } satisfies SessionCommit;
+    const commitsAfterMessage = commitsByMessageAnchor(messages, [commit]);
+
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, emptyCommits, 'assistant-2')
+    ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1'] });
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-2')
+    ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
+  });
+
+  it('invalidates cached grouping when preparation rows change alone', () => {
+    const first = assistantMessage('assistant-1');
+    const second = assistantMessage('assistant-2');
+    const messages = [first, second];
+    const emptyCommits = new Map<string, readonly SessionCommit[]>();
+    const preparation: PreparationAttempt = {
+      id: 'prep-1',
+      triggerMessageId: 'assistant-1',
+      status: 'completed',
+      startedAt: 1,
+      completedAt: 2,
+      revision: 1,
+      steps: [],
+    };
+    const preparationByMessageId = new Map([['assistant-1', [preparation]]]);
+
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, emptyCommits, 'assistant-2')
+    ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1'] });
+    expect(
+      resumeAnchorForTranscript(messages, preparationByMessageId, emptyCommits, 'assistant-2')
+    ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
+  });
+
+  it('invalidates cached anchor when the anchor id changes', () => {
+    const first = assistantMessage('assistant-1');
+    const second = assistantMessage('assistant-2');
+    const messages = [first, second];
+    const commit = {
+      commitHash: 'a'.repeat(40),
+      commitMessage: 'Actual commit',
+      messageId: 'assistant-1',
+      userMessageId: 'user-1',
+      committedAt: '2026-09-01T10:00:00Z',
+      pushStatus: 'unknown',
+    } satisfies SessionCommit;
+    const commitsAfterMessage = commitsByMessageAnchor(messages, [commit]);
+
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-2')
+    ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-1')
+    ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1', 'assistant-2'] });
+    expect(
+      resumeAnchorForTranscript(messages, noPreparations, commitsAfterMessage, 'assistant-2')
+    ).toEqual({ groupIndex: 1, selectorIds: ['assistant-2'] });
+  });
+
+  it('does not share grouping across distinct transcript array identities', () => {
+    const first = assistantMessage('assistant-1');
+    const second = assistantMessage('assistant-2');
+    const emptyCommits = new Map<string, readonly SessionCommit[]>();
+    let firstReads = 0;
+    let secondReads = 0;
+    const firstMessages = new Proxy([first, second], {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) firstReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const secondMessages = new Proxy([first, second], {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) secondReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+    expect(
+      resumeAnchorForTranscript(firstMessages, noPreparations, emptyCommits, 'assistant-2')
+    ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1'] });
+    expect(firstReads).toBeGreaterThan(0);
+
+    expect(
+      resumeAnchorForTranscript(secondMessages, noPreparations, emptyCommits, 'assistant-2')
+    ).toEqual({ groupIndex: 0, selectorIds: ['assistant-1'] });
+    expect(secondReads).toBeGreaterThan(0);
+  });
 });
 
 describe('planResumeAttempt', () => {

@@ -114,6 +114,9 @@ vi.mock('react-native', () => ({
   View: 'View',
   Pressable: 'Pressable',
   RefreshControl: 'RefreshControl',
+  Platform: { OS: 'ios' },
+  I18nManager: { isRTL: false },
+  AccessibilityInfo: { announceForAccessibility: vi.fn() },
   useColorScheme: () => 'light',
 }));
 vi.mock('@shopify/flash-list', () => ({ FlashList: 'FlashList' }));

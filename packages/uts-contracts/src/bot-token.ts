@@ -13,7 +13,7 @@ import {
   internalBotUserId,
   UTS_BOT_ACCOUNT_PATTERN,
 } from './bot-identities';
-import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
+import { GATEWAY_CI_BOTS, GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
 import {
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
@@ -94,6 +94,26 @@ export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
     maxLifetimeSeconds: KWF_INFERENCE_GRANT_LIFETIME_SECONDS,
   })),
 ];
+
+/**
+ * Gateway CI bot workloads whose STS mint policy is retired. The accounts stay in
+ * `GATEWAY_CI_BOTS` for historical records, admin listings and provisioning, but they are
+ * excluded from the active `uts:bot-token.mint` allowlist.
+ */
+export const RETIRED_GATEWAY_CI_BOT_WORKLOADS = ['ci-kilocode-docs-sync'] as const;
+
+/**
+ * The one canonical allowlist of workloads that may hold the STS `uts:bot-token.mint` scope.
+ * STS policy validation and the UTS production bot-token policies both enforce this list.
+ */
+export const UTS_BOT_TOKEN_MINT_WORKLOADS: readonly string[] = [
+  BENCHMARK_BOT.workload,
+  BOUNCER_WATCH_BOT.workload,
+  ...Object.keys(GATEWAY_CI_BOTS).filter(
+    workload => !(RETIRED_GATEWAY_CI_BOT_WORKLOADS as readonly string[]).includes(workload)
+  ),
+  ...KWF_INFERENCE_GRANTS.map(grant => grant.workload),
+].sort();
 
 export function ensurableInternalBotAccount(bot: EnsurableInternalBot) {
   return {

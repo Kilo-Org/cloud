@@ -33,7 +33,16 @@ type Selection = {
 };
 
 const state = vi.hoisted(() => ({
+  sessionId: 's1',
   status: 'opening' as 'opening' | 'idle' | 'working',
+  summary: null as {
+    sessionId: string;
+    model: string;
+    title: string;
+    preview: string;
+    updatedAt: number;
+  } | null,
+  rename: vi.fn<(title: string) => Promise<void>>(),
   messages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
   asked: null as string | null,
   askedFrom: null as string | null,
@@ -52,11 +61,17 @@ const state = vi.hoisted(() => ({
   failureKey: null as string | null,
   retry: vi.fn(),
   send: vi.fn(),
+  stop: vi.fn(),
   model: 'm1',
   effort: null as 'low' | 'medium' | 'high' | null,
   selection: null as Selection | null,
   version: 0,
   listeners: new Set<() => void>(),
+  answering: [] as { id: string; type: string; text?: string }[],
+  answerVersion: 0,
+  answerListeners: new Set<() => void>(),
+  waitingMessages: [] as { info: { id: string; role?: string }; parts?: unknown[] }[],
+  chatHookCalls: 0,
   selectTarget: (_selection: Selection | null): undefined => undefined,
   images: false,
   record: {
@@ -66,6 +81,12 @@ const state = vi.hoisted(() => ({
     prompted: 0,
     effort: null,
   },
+}));
+
+const turnsWork = vi.hoisted(() => ({
+  asMessagesCalls: 0,
+  asTranscriptCalls: 0,
+  liveAnswerMessageCalls: 0,
 }));
 
 type AlertAction = { onPress?: () => void };
@@ -131,6 +152,19 @@ type TestPlace = {
 /** A chat the person pays for, and the organization's own that a test switches to. */
 const PERSONAL_PLACE: TestPlace = { chatScope: 'u1:personal', org: { kind: 'personal' } };
 const chatPlace = vi.hoisted(() => ({ value: null as TestPlace | null }));
+const summaryUi = vi.hoisted(() => ({
+  summary: null as {
+    sessionId: string;
+    model: string;
+    title: string;
+    preview: string;
+    updatedAt: number;
+  } | null,
+  rename: vi.fn<(sessionId: string, title: string) => Promise<void>>(),
+  summaryCalls: 0,
+  listCalls: 0,
+  lastSessionId: '',
+}));
 
 /** The platform the screen reads. */
 const platform = vi.hoisted(() => ({ OS: 'ios' as 'ios' | 'android' }));
@@ -155,13 +189,20 @@ vi.mock('@/lib/chat/use-chat', async () => {
       state.listeners.delete(listener);
     };
   };
+  const answerSubscribe = (listener: () => void) => {
+    state.answerListeners.add(listener);
+    return () => {
+      state.answerListeners.delete(listener);
+    };
+  };
   return {
     useChatPlace: () => chatPlace.value,
     useChat: () => {
+      state.chatHookCalls += 1;
       useSyncExternalStore(subscribe, () => state.version);
       return {
         state: {
-          sessionId: 's1',
+          sessionId: state.sessionId,
           model: state.model,
           effort: state.effort,
           selection: state.selection,
@@ -178,16 +219,51 @@ vi.mock('@/lib/chat/use-chat', async () => {
           record: state.record,
         },
         send: state.send,
-        stop: vi.fn(),
+        stop: state.stop,
         retry: state.retry,
         selectTarget: state.selectTarget,
       };
     },
-    useChatList: () => ({ chats: [], rename: vi.fn() }),
+    useChatAnswer: () => {
+      useSyncExternalStore(answerSubscribe, () => state.answerVersion);
+      return state.answering;
+    },
+    useChatSummary: (_place: unknown, sessionId: string) => {
+      summaryUi.summaryCalls += 1;
+      summaryUi.lastSessionId = sessionId;
+      const summary = state.summary === null ? summaryUi.summary : { ...state.summary, sessionId };
+      return {
+        summary,
+        rename: async (targetSessionId: string, title: string) => {
+          await Promise.all([state.rename(title), summaryUi.rename(targetSessionId, title)]);
+        },
+      };
+    },
+    useChatList: () => {
+      summaryUi.listCalls += 1;
+      return { chats: [], rename: vi.fn() };
+    },
   };
 });
 vi.mock('@/lib/chat/turns', () => ({
-  asMessages: () => state.messages,
+  asMessages: () => {
+    turnsWork.asMessagesCalls += 1;
+    return state.messages;
+  },
+  asTranscript: () => {
+    turnsWork.asTranscriptCalls += 1;
+    return { base: state.messages, answering: null, waiting: state.waitingMessages };
+  },
+  liveAnswerMessage: (sessionId: string, answering: { id: string; type: string }[]) => {
+    turnsWork.liveAnswerMessageCalls += 1;
+    if (!answering.some(part => part.type !== 'reasoning')) {
+      return null;
+    }
+    return {
+      info: { id: `${sessionId}:answering`, role: 'assistant' },
+      parts: answering,
+    };
+  },
   askedMessageId: (sessionId: string) => `${sessionId}:asked`,
   displacedMessageId: (sessionId: string, id: string) => `${sessionId}:displaced:${id}`,
   partialAnswerMessageId: (questionId: string) => `${questionId}:partial`,
@@ -207,16 +283,26 @@ const modelUi = vi.hoisted(() => ({
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: () => modelUi,
 }));
-vi.mock('@/lib/hooks/use-session-model-options', () => ({
-  useSessionModelOptions: () => ({
-    options: modelUi.models.map(model => ({
-      ...model,
-      displayId: model.id,
-      showGatewayMetadata: true,
-    })),
-    isLoading: modelUi.isLoading,
-  }),
-}));
+vi.mock('@/lib/hooks/use-session-model-options', () => {
+  type SessionOption = (typeof modelUi.models)[number] & {
+    displayId: string;
+    showGatewayMetadata: boolean;
+  };
+  let cachedModels: typeof modelUi.models | undefined = undefined;
+  let cachedOptions: SessionOption[] = [];
+  function useSessionModelOptions() {
+    if (modelUi.models !== cachedModels) {
+      cachedModels = modelUi.models;
+      cachedOptions = modelUi.models.map(model => ({
+        ...model,
+        displayId: model.id,
+        showGatewayMetadata: true,
+      }));
+    }
+    return { options: cachedOptions, isLoading: modelUi.isLoading };
+  }
+  return { useSessionModelOptions };
+});
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: 'black', mutedForeground: 'grey' }),
 }));
@@ -228,15 +314,29 @@ vi.mock('@/lib/chat/backend-capabilities', () => ({
   useTargetSupportsImages: () => state.images,
 }));
 vi.mock('@/lib/chat/layers', () => ({ rememberModelFacts: () => undefined }));
-vi.mock('@/lib/chat/local-models', () => ({ useLocalModels: () => [] }));
-vi.mock('@/lib/chat/gguf-models', () => ({
-  useGgufModelRecords: () => [],
-  ggufModelOptions: () => [],
-}));
+vi.mock('@/lib/chat/local-models', () => {
+  const localModels: never[] = [];
+  return { useLocalModels: () => localModels };
+});
+vi.mock('@/lib/chat/gguf-models', () => {
+  const records: never[] = [];
+  return {
+    useGgufModelRecords: () => records,
+    ggufModelOptions: () => records,
+  };
+});
 vi.mock('@/components/chat/backend-settings-sheet', () => ({
   BackendSettingsControl: 'BackendSettingsControl',
 }));
-vi.mock('@/components/agents/chat-composer', () => ({ ChatComposer: 'ChatComposer' }));
+const composerRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/components/agents/chat-composer', async () => {
+  const { createElement: createMockElement } = await import('react');
+  function ChatComposer(props: Record<string, unknown>) {
+    composerRenders.count += 1;
+    return createMockElement('ChatComposer', props);
+  }
+  return { ChatComposer };
+});
 vi.mock('@/components/agents/message-bubble', () => ({ MessageBubble: 'MessageBubble' }));
 vi.mock('@/components/agents/message-details-sheet', () => ({
   MessageDetailsSheet: 'MessageDetailsSheet',
@@ -244,9 +344,28 @@ vi.mock('@/components/agents/message-details-sheet', () => ({
 vi.mock('@/components/agents/part-detail-sheet-host', () => ({
   PartDetailSheetHost: 'PartDetailSheetHost',
 }));
-vi.mock('@/components/agents/session-message-list', () => ({
-  SessionMessageList: 'SessionMessageList',
-}));
+vi.mock('@/components/agents/session-message-list', async () => {
+  const React = await import('react');
+  return {
+    SessionMessageList: function SessionMessageList(props: {
+      items?: unknown[];
+      keyExtractor?: (item: unknown, index: number) => string;
+      renderItem?: (info: { item: unknown; index: number }) => unknown;
+    }) {
+      return React.createElement(
+        'SessionMessageList',
+        props,
+        ...(props.items ?? []).map((item, index) =>
+          React.createElement(
+            React.Fragment,
+            { key: props.keyExtractor?.(item, index) ?? String(index) },
+            (props.renderItem?.({ item, index }) ?? null) as React.ReactNode
+          )
+        )
+      );
+    },
+  };
+});
 vi.mock('@/components/empty-state', () => ({
   EmptyState: (props: { action?: ReactElement }) =>
     createElement('EmptyState', props, props.action),
@@ -339,7 +458,11 @@ vi.mock('react-native-safe-area-context', () => ({
 let view: Awaited<ReturnType<typeof renderWithProviders>> | undefined = undefined;
 
 beforeEach(() => {
+  state.sessionId = 's1';
   state.status = 'opening';
+  state.summary = null;
+  state.rename.mockReset();
+  state.rename.mockResolvedValue(undefined);
   state.messages = [];
   state.asked = null;
   state.askedFrom = null;
@@ -348,6 +471,8 @@ beforeEach(() => {
   state.failed = null;
   state.failureKey = null;
   state.retry.mockClear();
+  state.stop.mockClear();
+  composerRenders.count = 0;
   router.push.mockClear();
   router.dismissTo.mockClear();
   backendUi.profiles = [];
@@ -362,6 +487,14 @@ beforeEach(() => {
   state.selection = null;
   state.version = 0;
   state.listeners.clear();
+  state.answering = [];
+  state.answerVersion = 0;
+  state.answerListeners.clear();
+  state.waitingMessages = [];
+  state.chatHookCalls = 0;
+  turnsWork.asMessagesCalls = 0;
+  turnsWork.asTranscriptCalls = 0;
+  turnsWork.liveAnswerMessageCalls = 0;
   state.selectTarget = selection => {
     state.selection = selection;
     state.version += 1;
@@ -373,6 +506,11 @@ beforeEach(() => {
   keyboard.progress = 0;
   device.fontScale = 1;
   state.send.mockClear();
+  summaryUi.summary = null;
+  summaryUi.rename.mockClear();
+  summaryUi.summaryCalls = 0;
+  summaryUi.listCalls = 0;
+  summaryUi.lastSessionId = '';
   chatPlace.value = PERSONAL_PLACE;
   platform.OS = 'ios';
   storefrontRule.linkAllowed = false;
@@ -595,6 +733,65 @@ describe('the chat header', () => {
     expect(cluster.props.children).toHaveLength(3);
   });
 
+  it('shows and renames one conversation summary without depending on the list page', async () => {
+    state.summary = {
+      sessionId: 's1',
+      model: 'm1',
+      title: 'Recovered title',
+      preview: '',
+      updatedAt: 1,
+    };
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const title = header.props.titleContent as {
+      props: {
+        initialValue: string;
+        canRename: boolean;
+        onRename: (name: string) => Promise<void>;
+      };
+    };
+
+    expect(header.props.title).toBe('Recovered title');
+    expect(title.props.initialValue).toBe('Recovered title');
+    expect(title.props.canRename).toBe(true);
+    await act(async () => {
+      await title.props.onRename('Renamed from header');
+    });
+    expect(state.rename).toHaveBeenCalledWith('Renamed from header');
+  });
+
+  it('falls back to the generic title without a summary and follows a session move', async () => {
+    const opening = await mount();
+    const before = opening.root.find(node => (node.type as string) === 'ScreenHeader');
+    const beforeTitle = before.props.titleContent as {
+      props: { canRename: boolean };
+    };
+    expect(before.props.title).toBe(i18n.t('common.chat'));
+    expect(beforeTitle.props.canRename).toBe(false);
+
+    await act(async () => {
+      state.sessionId = 's2';
+      state.summary = {
+        sessionId: 's2',
+        model: 'm1',
+        title: 'Moved chat',
+        preview: '',
+        updatedAt: 2,
+      };
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+      await Promise.resolve();
+    });
+    const after = opening.root.find(node => (node.type as string) === 'ScreenHeader');
+    const afterTitle = after.props.titleContent as {
+      props: { initialValue: string };
+    };
+    expect(after.props.title).toBe('Moved chat');
+    expect(afterTitle.props.initialValue).toBe('Moved chat');
+  });
+
   it('marks the pill as loading while the chat still opens, and settles it after', async () => {
     const opening = metricOf(await mount());
     // A reopened chat resolves before it can report any usage. The pill paints
@@ -672,6 +869,68 @@ function details(tree: ReactTestRenderer) {
     readonly onClose: () => void;
   };
 }
+
+describe('the chat title', () => {
+  it('reads only the open chat summary instead of the full chat list', async () => {
+    state.status = 'idle';
+    summaryUi.summary = {
+      sessionId: 's1',
+      model: state.model,
+      title: 'Stored chat name',
+      preview: 'ok',
+      updatedAt: 10,
+    };
+    const tree = await mount();
+
+    expect(summaryUi.listCalls).toBe(0);
+    expect(summaryUi.summaryCalls).toBeGreaterThan(0);
+    expect(summaryUi.lastSessionId).toBe('s1');
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    expect(header.props.title).toBe('Stored chat name');
+    const titleContent = header.props.titleContent as ReactElement<{
+      initialValue?: string;
+      canRename?: boolean;
+    }>;
+    expect(titleContent.props.initialValue).toBe('Stored chat name');
+    expect(titleContent.props.canRename).toBe(true);
+  });
+
+  it('renames through the summary hook with the current session id', async () => {
+    state.status = 'idle';
+    summaryUi.summary = {
+      sessionId: 's1',
+      model: state.model,
+      title: 'Old name',
+      preview: 'ok',
+      updatedAt: 10,
+    };
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const titleContent = header.props.titleContent as ReactElement<{
+      readonly onRename: (name: string) => Promise<void>;
+    }>;
+
+    await act(async () => {
+      await titleContent.props.onRename('New name');
+    });
+
+    expect(summaryUi.rename).toHaveBeenCalledWith('s1', 'New name');
+  });
+
+  it('shows the generic title and disables rename before the summary row exists', async () => {
+    state.status = 'idle';
+    const tree = await mount();
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+
+    expect(header.props.title).toBe(i18n.t('common.chat'));
+    const titleContent = header.props.titleContent as ReactElement<{
+      initialValue?: string;
+      canRename?: boolean;
+    }>;
+    expect(titleContent.props.initialValue).toBe('');
+    expect(titleContent.props.canRename).toBe(false);
+  });
+});
 
 describe('the chat details', () => {
   it('opens from the header metric onto the chat the screen shows', async () => {
@@ -1261,6 +1520,13 @@ type BubbleProps = {
 type RenderItem = (info: { item: unknown; index: number }) => { props: BubbleProps };
 
 /** The props the transcript hands the bubble of one message. */
+function bubbleForLive(node: ReactTestInstance | undefined): BubbleProps {
+  if (node === undefined) {
+    throw new TypeError('No live answer bubble');
+  }
+  return node.props as BubbleProps;
+}
+
 function bubbleFor(tree: ReactTestRenderer, id: string): BubbleProps {
   const list = tree.root.find(node => (node.type as string) === 'SessionMessageList');
   const renderItem = list.props.renderItem as RenderItem;
@@ -1320,6 +1586,50 @@ describe('message actions', () => {
       });
       expect(sheetOf(tree).visible).toBe(false);
     }
+  });
+
+  it('closes live-answer details when the answer ends and does not reopen them on the next send', async () => {
+    state.status = 'working';
+    state.messages = [{ info: { id: 's1:asked', role: 'user' } }];
+    state.answering = [{ id: 's1:answering:0', type: 'text', text: 'hi' }];
+    const tree = await mount();
+    const liveBubble = tree.root
+      .findAll(node => (node.type as string) === 'MessageBubble')
+      .find(
+        node =>
+          (node.props as { message?: { info?: { id?: string } } }).message?.info?.id ===
+          's1:answering'
+      );
+    const liveMessage = (liveBubble?.props as { message?: unknown } | undefined)?.message;
+    expect(liveMessage).toBeDefined();
+    act(() => {
+      bubbleForLive(liveBubble).onLongPressDetails?.(liveMessage);
+    });
+    expect(sheetOf(tree)).toMatchObject({
+      visible: true,
+      message: { info: { id: 's1:answering' } },
+    });
+
+    act(() => {
+      state.status = 'idle';
+      state.answering = [];
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+    expect(sheetOf(tree).visible).toBe(false);
+
+    act(() => {
+      state.status = 'working';
+      state.answering = [{ id: 's1:answering:1', type: 'reasoning', text: 'thinking' }];
+      state.version += 1;
+      state.answerVersion += 1;
+      for (const listener of [...state.listeners, ...state.answerListeners]) {
+        listener();
+      }
+    });
+    expect(sheetOf(tree)).toMatchObject({ visible: false, message: null });
   });
 
   it('puts Retry, Copy to composer and the cause on the failed question, and nothing above the composer', async () => {
@@ -1603,5 +1913,243 @@ describe('message actions', () => {
     const tree = await mount();
 
     expect(bubbleFor(tree, 's1:asked').onRetryMessage).toBeUndefined();
+  });
+});
+
+describe('streaming answer isolation', () => {
+  it('renders queued questions after the live answer and keeps settled work bounded across one frame', async () => {
+    state.status = 'working';
+    state.asked = 'question';
+    state.messages = Array.from({ length: 200 }, (_, index) => ({
+      info: { id: `m-${index}`, role: index % 2 === 0 ? 'user' : 'assistant' },
+      parts: [],
+    }));
+    state.waitingMessages = [{ info: { id: 's1:waiting:0', role: 'user' }, parts: [] }];
+    const tree = await mount();
+    const list = tree.root.find(node => (node.type as string) === 'SessionMessageList');
+    const items = list.props.items as {
+      info?: { id?: string };
+      chatLiveAnswerSessionId?: string;
+    }[];
+    const liveIndex = items.findIndex(item => 'chatLiveAnswerSessionId' in item);
+    const waitingIndex = items.findIndex(item => item.info?.id === 's1:waiting:0');
+    expect(liveIndex).toBeGreaterThan(0);
+    expect(liveIndex).toBeLessThan(waitingIndex);
+
+    const chatRendersBefore = state.chatHookCalls;
+    const transcriptCallsBefore = turnsWork.asTranscriptCalls;
+    const messageCallsBefore = turnsWork.asMessagesCalls;
+    act(() => {
+      for (const text of ['a', 'ab', 'abc', 'abcd']) {
+        state.answering = [{ id: 's1:answering:0', type: 'text', text }];
+        state.answerVersion += 1;
+      }
+      for (const listener of state.answerListeners) {
+        listener();
+      }
+    });
+
+    expect(state.chatHookCalls).toBe(chatRendersBefore);
+    expect(turnsWork.asTranscriptCalls).toBe(transcriptCallsBefore);
+    expect(turnsWork.asMessagesCalls).toBe(messageCallsBefore);
+    const liveBubble = tree.root
+      .findAll(node => (node.type as string) === 'MessageBubble')
+      .find(
+        node =>
+          (node.props as { message?: { info?: { id?: string } } }).message?.info?.id ===
+          's1:answering'
+      );
+    expect(
+      (
+        liveBubble?.props as
+          | { message?: { parts?: { id: string; type: string; text: string }[] } }
+          | undefined
+      )?.message?.parts
+    ).toEqual([{ id: 's1:answering:0', type: 'text', text: 'abcd' }]);
+    const detailHost = tree.root.find(node => (node.type as string) === 'PartDetailSheetHost');
+    expect(
+      (detailHost.props as { liveMessage?: { info: { id: string } } }).liveMessage?.info.id
+    ).toBe('s1:answering');
+  });
+});
+
+describe('streaming render boundaries', () => {
+  function notify(patch: () => void = () => undefined): void {
+    act(() => {
+      patch();
+      state.version += 1;
+      for (const listener of state.listeners) {
+        listener();
+      }
+    });
+  }
+
+  const composerProps = (tree: ReactTestRenderer) =>
+    tree.root.find(node => (node.type as string) === 'ChatComposer').props as {
+      model: string;
+      variant: string;
+      isStreaming: boolean;
+      disabled: boolean;
+      attachmentsEnabled: boolean;
+      onSend: (text: string, options?: { images?: { media: string; data: string }[] }) => void;
+      onStop: () => void;
+      onModelSelect: (model: string, variant: string) => void;
+      onRetryModels?: () => void;
+    };
+
+  function providerSelect(tree: ReactTestRenderer): (model: string) => void {
+    const header = tree.root.find(node => (node.type as string) === 'ScreenHeader');
+    const right = header.props.headerRight as ReactElement<{
+      children: readonly ReactElement<{ onSelectModel?: (model: string) => void }>[];
+    }>;
+    const pick = right.props.children.find(child => typeof child.props.onSelectModel === 'function')
+      ?.props.onSelectModel;
+    if (pick === undefined) {
+      throw new TypeError('the header has no provider control');
+    }
+    return pick;
+  }
+
+  it('skips re-rendering the composer for streamed deltas but still updates the working row', async () => {
+    state.status = 'working';
+    state.messages = [{ info: { id: 't1', role: 'assistant' }, parts: [] }];
+    const tree = await mount();
+    const rendersAfterMount = composerRenders.count;
+    expect(rendersAfterMount).toBeGreaterThan(0);
+    const nextMessages = [...state.messages, { info: { id: 't2', role: 'assistant' }, parts: [] }];
+
+    notify(() => {
+      state.messages = nextMessages;
+    });
+
+    expect(composerRenders.count).toBe(rendersAfterMount);
+    const working = tree.root.findAllByType(WorkingIndicator);
+    expect(working).toHaveLength(1);
+    expect(working[0]?.props.messages).toBe(nextMessages);
+    expect(composerProps(tree).model).toBe('m1');
+  });
+
+  it('keeps action callbacks stable across streamed deltas and reads current values', async () => {
+    state.status = 'working';
+    state.messages = [{ info: { id: 't1', role: 'assistant' }, parts: [] }];
+    const tree = await mount();
+    const composer = composerProps(tree);
+    const pickProviderModel = providerSelect(tree);
+    const { onSend, onStop, onModelSelect, onRetryModels } = composer;
+    if (onRetryModels === undefined) {
+      throw new TypeError('the composer has no model refetch handler');
+    }
+
+    notify(() => {
+      state.messages = [...state.messages, { info: { id: 't2', role: 'assistant' }, parts: [] }];
+    });
+
+    const afterDelta = composerProps(tree);
+    expect(afterDelta.onSend).toBe(onSend);
+    expect(afterDelta.onStop).toBe(onStop);
+    expect(afterDelta.onModelSelect).toBe(onModelSelect);
+    expect(afterDelta.onRetryModels).toBe(onRetryModels);
+    expect(providerSelect(tree)).toBe(pickProviderModel);
+
+    const nextStop = vi.fn();
+    const nextRetryModels = vi.fn();
+    state.stop = nextStop;
+    modelUi.refetch = nextRetryModels;
+    notify(() => {
+      state.model = 'm2';
+      state.effort = 'high';
+    });
+
+    act(() => {
+      onSend('Question');
+    });
+    expect(state.send).toHaveBeenCalledWith('Question', { model: 'm2', effort: 'high' }, []);
+    act(() => {
+      onStop();
+    });
+    expect(nextStop).toHaveBeenCalledOnce();
+    act(() => {
+      onRetryModels();
+    });
+    expect(nextRetryModels).toHaveBeenCalledOnce();
+    act(() => {
+      pickProviderModel('m3');
+    });
+    expect(state.selection).toEqual({ model: 'm3', effort: 'high', variant: null });
+  });
+
+  it('reads the current retry action through the latest ref', async () => {
+    state.status = 'idle';
+    state.failureKey = 'modelChat.connectionLost';
+    state.messages = [{ info: { id: 't1', role: 'assistant' }, parts: [] }];
+    const tree = await mount();
+    const retryPress = buttonOf(tree, i18n.t('common.retry')).props.onPress;
+    if (!isHandler(retryPress)) {
+      throw new TypeError('Retry has no press handler');
+    }
+    const nextRetry = vi.fn();
+    state.retry = nextRetry;
+    notify();
+
+    act(() => {
+      retryPress();
+    });
+    expect(nextRetry).toHaveBeenCalledOnce();
+  });
+
+  it('re-renders the composer when its own props change', async () => {
+    state.status = 'idle';
+    const tree = await mount();
+    const initial = composerRenders.count;
+
+    notify(() => {
+      state.model = 'm2';
+    });
+    expect(composerRenders.count).toBeGreaterThan(initial);
+    expect(composerProps(tree).model).toBe('m2');
+
+    const afterModel = composerRenders.count;
+    notify(() => {
+      state.status = 'working';
+    });
+    expect(composerRenders.count).toBeGreaterThan(afterModel);
+    expect(composerProps(tree).isStreaming).toBe(true);
+
+    const afterStatus = composerRenders.count;
+    notify(() => {
+      modelUi.isLoading = true;
+    });
+    expect(composerRenders.count).toBeGreaterThan(afterStatus);
+
+    const afterLoading = composerRenders.count;
+    notify(() => {
+      state.images = true;
+    });
+    expect(composerRenders.count).toBeGreaterThan(afterLoading);
+    expect(composerProps(tree).attachmentsEnabled).toBe(true);
+
+    const afterImages = composerRenders.count;
+    notify(() => {
+      modelUi.models = [
+        {
+          id: 'm2',
+          name: 'M2',
+          variants: ['deep'],
+          variantEfforts: { deep: 'high' },
+          isPreferred: false,
+        },
+      ];
+      state.effort = 'high';
+    });
+    expect(composerRenders.count).toBeGreaterThan(afterImages);
+    expect(composerProps(tree).variant).toBe('deep');
+
+    const afterVariant = composerRenders.count;
+    notify(() => {
+      modelUi.isError = true;
+      modelUi.models = [];
+    });
+    expect(composerRenders.count).toBeGreaterThan(afterVariant);
+    expect(composerProps(tree).disabled).toBe(true);
   });
 });

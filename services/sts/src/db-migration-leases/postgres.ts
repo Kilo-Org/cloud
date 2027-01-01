@@ -7,7 +7,14 @@ import {
   isValidDbOperatorStatementTimeoutForTarget,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
-import { SCRAM_VERIFIER_PATTERN } from '@kilocode/worker-utils';
+import {
+  NotScramError,
+  POSTGRES_AUTH_SQLSTATE_PATTERN,
+  SCRAM_VERIFIER_PATTERN,
+  createScramOnlyAuth,
+  postgresErrnoCode,
+  postgresSqlState,
+} from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
@@ -210,11 +217,8 @@ export interface DbMigrationPostgresClient {
   ): Promise<DropLeaseOutcome>;
 }
 
-const AUTH_SQLSTATE = /^(28P01|28000)$/;
 const TRANSIENT_SQLSTATE = /^(08|53|57)/;
 const ERROR_CLASS_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
-const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
-const ERRNO_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
 const DropRowSchema = z.object({ outcome: z.enum(['dropped', 'gone', 'kept']) });
 
 /**
@@ -237,33 +241,6 @@ const SAFE_DIAGNOSTIC_PHRASES: readonly (readonly [RegExp, string])[] = [
   [/getaddrinfo|enotfound/i, 'DNS lookup failed'],
   [/network is unreachable|ehostunreach|enetunreach/i, 'network unreachable'],
 ];
-
-class NotScramError extends Error {
-  override readonly name = 'NotScramError';
-}
-
-/**
- * A Node or socket error names its `code` as an errno (`EPIPE`), a Postgres server error as a
- * SQLSTATE; `EPIPE` is five uppercase letters and would otherwise read as a SQLSTATE. A Postgres
- * error always carries the server's severity, so a real server error keeps its code.
- */
-function isErrnoCode(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null) return false;
-  const code = errnoCode(error);
-  if (code === null || 'severity' in error) return false;
-  return code.startsWith('E') || 'errno' in error || 'syscall' in error;
-}
-
-function sqlState(error: unknown): string | null {
-  if (isErrnoCode(error)) return null;
-  if (typeof error !== 'object' || error === null || !('code' in error)) return null;
-  return typeof error.code === 'string' && SQLSTATE_PATTERN.test(error.code) ? error.code : null;
-}
-
-function errnoCode(error: unknown): string | null {
-  if (typeof error !== 'object' || error === null || !('code' in error)) return null;
-  return typeof error.code === 'string' && ERRNO_PATTERN.test(error.code) ? error.code : null;
-}
 
 function errorClassOf(error: unknown): string {
   if (error instanceof Error) {
@@ -297,8 +274,8 @@ function causeSuffix(error: unknown): string {
   const cause = error.cause;
   if (cause === undefined || cause === null) return '';
   const causeClass = errorClassOf(cause);
-  const causeState = sqlState(cause);
-  const causeErrno = causeState === null ? errnoCode(cause) : null;
+  const causeState = postgresSqlState(cause);
+  const causeErrno = causeState === null ? postgresErrnoCode(cause) : null;
   const summary =
     causeState !== null
       ? `${causeClass} SQLSTATE ${causeState}`
@@ -418,7 +395,6 @@ async function createClient(
   const { default: pgModule } = await import('pg');
   // A cold import can spend part of the budget: the connect timeout is what is left after it.
   const connectTimeout = stepBudget(deadlineMs);
-  let notScram = false;
   let client: pg.Client;
   if (connection.mode === 'hyperdrive') {
     client = new pgModule.Client({
@@ -429,29 +405,22 @@ async function createClient(
     });
   } else {
     const loopback = isLoopbackHost(connection.host);
+    const auth = createScramOnlyAuth(connection.password, {
+      destroyStreamOnRefusal: !loopback,
+    });
     client = new pgModule.Client({
       host: connection.host,
       port: connection.port,
       database: connection.database,
       user: connection.user,
-      password: async () => {
-        if (notScram) throw new NotScramError('server did not ask for SCRAM-SHA-256');
-        return connection.password;
-      },
+      password: auth.password,
       ssl: loopback ? false : { rejectUnauthorized: true },
       connectionTimeoutMillis: connectTimeout,
       query_timeout: connectTimeout,
       statement_timeout: DB_LEASE_QUERY_TIMEOUT_MS,
       application_name: 'sts-db-migration-lease',
     });
-    if (!loopback) {
-      const refuse = () => {
-        notScram = true;
-        client.connection.stream.destroy(new NotScramError('server did not ask for SCRAM-SHA-256'));
-      };
-      client.connection.once('authenticationCleartextPassword', refuse);
-      client.connection.once('authenticationMD5Password', refuse);
-    }
+    if (!loopback) auth.guard(client.connection);
   }
   return client;
 }
@@ -499,8 +468,8 @@ export function classifyDbError(error: unknown): {
       detail: 'NotScramError: server did not request SCRAM-SHA-256',
     };
   }
-  const state = sqlState(error);
-  const errno = state === null ? errnoCode(error) : null;
+  const state = postgresSqlState(error);
+  const errno = state === null ? postgresErrnoCode(error) : null;
   const phrases = matchedSafePhrases(error, errno);
   const header =
     state !== null
@@ -514,7 +483,7 @@ export function classifyDbError(error: unknown): {
       256
     );
 
-  if (state !== null && AUTH_SQLSTATE.test(state)) {
+  if (state !== null && POSTGRES_AUTH_SQLSTATE_PATTERN.test(state)) {
     return { status: 'auth_failed', errorClass, sqlState: state, detail };
   }
   if (state === null || TRANSIENT_SQLSTATE.test(state)) {

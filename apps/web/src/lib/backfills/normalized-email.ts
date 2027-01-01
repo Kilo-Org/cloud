@@ -11,10 +11,13 @@ export async function countMissingNormalizedEmails(): Promise<number> {
   return countMissingEmailColumn(normalizedEmailBackfillCandidates);
 }
 
-export async function backfillNormalizedEmailBatch(): Promise<BackfillBatchResult> {
+export async function backfillNormalizedEmailBatch(
+  deadlineAt = Number.POSITIVE_INFINITY
+): Promise<BackfillBatchResult> {
   return backfillEmailColumnBatch({
     candidates: normalizedEmailBackfillCandidates,
     targetColumn: kilocode_users.normalized_email,
     deriveValue: normalizeEmail,
+    deadlineAt,
   });
 }

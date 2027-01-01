@@ -85,6 +85,7 @@ function bitbucketSessionInput(): SessionInput {
 function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
   return {
     reviewId: `review-${crypto.randomUUID()}`,
+    attemptId: crypto.randomUUID(),
     authToken: 'test-auth-token',
     sessionInput: sessionInput(),
     owner: {
@@ -199,13 +200,15 @@ async function fetchReviewWithOrchestrator(
 function postReview(
   sessionInput: SessionInput,
   owner: Owner,
-  reviewId = crypto.randomUUID()
+  reviewId = crypto.randomUUID(),
+  attemptId = crypto.randomUUID()
 ): Promise<Response> {
   return fetchReview('dispatch', '/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       reviewId,
+      attemptId,
       authToken: 'test-auth-token',
       sessionInput,
       owner,
@@ -534,26 +537,24 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
-    const expectedCallbackToken = await deriveCallbackToken({
+    const proof = await deriveCallbackToken({
       secret: env.CALLBACK_TOKEN_SECRET,
-      scope: 'code-review-status-callback',
+      scope: 'code-review-attempt-proof',
       resourceParts: [reviewId, attemptId],
     });
     const statusUpdateCall = getFetchCall(fetchMock, '/api/internal/code-review-status/');
     const statusUpdateInit = statusUpdateCall?.[1] as RequestInit | undefined;
-    expect(statusUpdateInit?.headers).toMatchObject({ 'X-Callback-Token': expectedCallbackToken });
+    expect(statusUpdateInit?.headers).toMatchObject({
+      Authorization: 'Bearer fixture-status-token',
+      'X-Code-Review-Attempt-Proof': proof,
+    });
+    expect(statusUpdateInit?.headers).not.toHaveProperty('X-Callback-Token');
     expect(statusUpdateInit?.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody.callbackTarget).toMatchObject({
       url: expect.stringContaining(`attemptId=${attemptId}`),
-      headers: {
-        'X-Callback-Token': expectedCallbackToken,
-        'X-Code-Review-Attempt-Proof': await deriveCallbackToken({
-          secret: env.CALLBACK_TOKEN_SECRET,
-          scope: 'code-review-attempt-proof',
-          resourceParts: [reviewId, attemptId],
-        }),
-      },
+      headers: { 'X-Code-Review-Attempt-Proof': proof },
     });
+    expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody).not.toHaveProperty('repositorySize');
     expect(consoleLogSpy).toHaveBeenCalledWith(
@@ -723,11 +724,6 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(prepareBody.callbackTarget).toEqual({
       url: callbackUrl,
       headers: {
-        'X-Callback-Token': await deriveCallbackToken({
-          secret: env.CALLBACK_TOKEN_SECRET,
-          scope: 'code-review-status-callback',
-          resourceParts,
-        }),
         'X-Code-Review-Attempt-Proof': proof,
       },
     });
@@ -788,7 +784,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(rawMarkdown).toContain('trusted existing Kilo summary ID');
     expect(rawMarkdown).toContain('fix link and verify it ends with the current review ID');
 
-    expect(prepareBody.prompt).toBe(`${expectedCue}\n\n${originalPrompt}`);
+    expect(prepareBody.prompt).toBe(`${originalPrompt}\n\n${expectedCue}`);
     expect(prepareBody.prompt).toContain(`The current review ID is ${reviewId}`);
     expect(prepareBody.prompt).not.toContain('untrusted caller skill');
   });
@@ -829,11 +825,19 @@ describe('CodeReviewOrchestrator recovery', () => {
   it('POST /review accepts valid organization-owned Bitbucket context', async () => {
     const fetchMock = mockSuccessfulCloudAgentNextRun();
     const reviewId = crypto.randomUUID();
+    const attemptId = crypto.randomUUID();
 
-    const response = await postReview(bitbucketSessionInput(), organizationOwner(), reviewId);
+    const response = await postReview(
+      bitbucketSessionInput(),
+      organizationOwner(),
+      reviewId,
+      attemptId
+    );
 
     expect(response.status).toBe(202);
-    await expect(runDurableObjectAlarm(getReviewStub(reviewId))).resolves.toBe(true);
+    await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+      true
+    );
     expect(fetchCalls(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toHaveLength(1);
   });
 
@@ -932,7 +936,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(rawMarkdown).not.toContain('include the stable summary marker');
 
     const scratchPath = `/tmp/bb-${reviewId}/input.json`;
-    expect(prepareBody.prompt).toBe(`${expectedCue}\n\n${originalPrompt}`);
+    expect(prepareBody.prompt).toBe(`${originalPrompt}\n\n${expectedCue}`);
     expect(prepareBody.prompt).toContain(`Review ID: ${reviewId}`);
     expect(prepareBody.prompt).toContain(
       `Pull request ID: ${bitbucketInput.bitbucketPullRequestId}`
@@ -956,6 +960,83 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(prepareBody.prompt).not.toContain('Finding marker inputs:');
     expect(prepareBody.prompt).not.toContain('BITBUCKET_TOKEN');
     expect(prepareBody.prompt).not.toContain('untrusted caller skill');
+  });
+
+  it('keeps the stable review prompt prefix identical across reviews with different identifiers', async () => {
+    const fetchMock = mockSuccessfulCloudAgentNextRun();
+    const originalPrompt = 'Review this pull request';
+    const githubIds = [crypto.randomUUID(), crypto.randomUUID()] as const;
+    for (const reviewId of githubIds) {
+      const attemptId = crypto.randomUUID();
+      const response = await fetchReview('dispatch', '/review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewId,
+          attemptId,
+          authToken: 'test-auth-token',
+          sessionInput: { ...githubSessionInput(), prompt: originalPrompt },
+          owner: { type: 'user', id: 'user-id', userId: 'user-id' },
+          agentVersion: 'v2',
+        }),
+      });
+      expect(response.status).toBe(202);
+      await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+        true
+      );
+      await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
+    }
+    const githubPrompts = fetchCalls(fetchMock, '/trpc/prepareSession').map(([, init]) =>
+      String(JSON.parse(String(init?.body)).prompt)
+    );
+    expect(githubPrompts).toHaveLength(2);
+    expect(githubPrompts[0]).toBe(
+      `${originalPrompt}\n\n${buildGitHubCloudReviewSkillCue(githubIds[0])}`
+    );
+    expect(githubPrompts[1]).toBe(
+      `${originalPrompt}\n\n${buildGitHubCloudReviewSkillCue(githubIds[1])}`
+    );
+    expect(githubPrompts[0]?.startsWith(`${originalPrompt}\n\n`)).toBe(true);
+    expect(githubPrompts[1]?.startsWith(`${originalPrompt}\n\n`)).toBe(true);
+    expect(githubPrompts[0]?.slice(0, originalPrompt.length)).toBe(
+      githubPrompts[1]?.slice(0, originalPrompt.length)
+    );
+
+    fetchMock.mockClear();
+    const bitbucketInput = bitbucketSessionInput();
+    const bitbucketIds = [crypto.randomUUID(), crypto.randomUUID()] as const;
+    for (const reviewId of bitbucketIds) {
+      const attemptId = crypto.randomUUID();
+      const response = await postReview(
+        { ...bitbucketInput, prompt: originalPrompt },
+        organizationOwner(),
+        reviewId,
+        attemptId
+      );
+      expect(response.status).toBe(202);
+      await expect(runDurableObjectAlarm(getReviewStub(`${reviewId}:${attemptId}`))).resolves.toBe(
+        true
+      );
+    }
+    const bitbucketPrompts = fetchCalls(fetchMock, '/trpc/prepareSession').map(([, init]) =>
+      String(JSON.parse(String(init?.body)).prompt)
+    );
+    if (!bitbucketInput.bitbucketPullRequestId || !bitbucketInput.bitbucketExpectedHeadSha) {
+      throw new Error('Expected complete Bitbucket review context');
+    }
+    expect(bitbucketPrompts).toHaveLength(2);
+    for (const [index, reviewId] of bitbucketIds.entries()) {
+      const expectedCue = buildBitbucketCloudReviewSkillCue(
+        reviewId,
+        bitbucketInput.bitbucketPullRequestId,
+        bitbucketInput.bitbucketExpectedHeadSha
+      );
+      expect(bitbucketPrompts[index]).toBe(`${originalPrompt}\n\n${expectedCue}`);
+      expect(bitbucketPrompts[index]?.split(expectedCue)).toHaveLength(2);
+    }
+    expect(bitbucketPrompts[0]?.slice(0, originalPrompt.length)).toBe(
+      bitbucketPrompts[1]?.slice(0, originalPrompt.length)
+    );
   });
 
   it('prepares fresh GitLab code-review sessions without selector transport', async () => {
@@ -3763,6 +3844,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('falls back to a fresh session when sendMessageV2 fails after healthy preflight', async () => {
     const stub = getReviewStub();
+    const attemptId = crypto.randomUUID();
     const previousSessionId = 'agent_previous_send_failure';
     const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
       const url = String(request);
@@ -3799,6 +3881,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       await state.storage.put(
         'state',
         codeReview({
+          attemptId,
           previousCloudAgentSessionId: previousSessionId,
         })
       );
@@ -3824,10 +3907,13 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(updateBody).toMatchObject({
       cloudAgentSessionId: previousSessionId,
       callbackTarget: {
-        url: expect.stringContaining('/api/internal/code-review-status/'),
-        headers: { 'X-Callback-Token': expect.stringMatching(/^v2\.[0-9a-f]{96}$/) },
+        url: expect.stringContaining(`?attemptId=${attemptId}`),
+        headers: {
+          'X-Code-Review-Attempt-Proof': expect.stringMatching(/^v2\.[0-9a-f]{96}$/),
+        },
       },
     });
+    expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Callback-Token');
     expect(updateBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
   });
 

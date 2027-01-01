@@ -376,7 +376,9 @@
       "linkAnother": "Vincular outro provedor",
       "linkAnotherSubtitle": "Abre a páxina de contas conectadas en kilo.ai",
       "emptyTitle": "Non hai métodos de inicio de sesión",
-      "emptyDescription": "Vincula un provedor para iniciar sesión con el."
+      "emptyDescription": "Vincula un provedor para iniciar sesión con el.",
+      "manageConnectedApps": "Xestionar aplicacións conectadas",
+      "manageConnectedAppsSubtitle": "Revisa as aplicacións de terceiros conectadas á túa conta"
     },
     "providerKeys": {
       "title": "Claves de provedor",
@@ -457,7 +459,23 @@
         "loadFailed": "Non se puido cargar esta configuración.",
         "personalDescriptionEnabled": "As solicitudes que as túas chaves BYOK, a conexión de ChatGPT ou o vínculo de Claude non poden atender (por limitación de frecuencia, falta de cota ou fallo) continúan nos provedores propios de Kilo e cóbranse cos teus créditos de Kilo.",
         "personalDescriptionDisabled": "As solicitudes que as túas chaves BYOK, a conexión de ChatGPT ou o vínculo de Claude non poden atender (por limitación de frecuencia, falta de cota ou fallo), en vez diso, fallan cun erro. Os teus créditos de Kilo nunca se usan para elas."
-      }
+      },
+      "catalogMode": {
+        "title": "Usar os ID de modelo do catálogo de Kilo",
+        "enableTitle": "Usar os ID de modelo do catálogo de Kilo para a chave de {{provider}}?",
+        "enableMessage": "A chave servirá modelos do catálogo de Kilo como moonshotai/kimi-k2.6, e os ID de modelo que comezan por {{prefix}} deixarán de funcionar con ela. Os modelos sen ID de catálogo xa non están dispoñibles a través desta chave.",
+        "enableConfirm": "Usar ID de modelo do catálogo",
+        "disableTitle": "Usar os ID de modelo do provedor para a chave de {{provider}}?",
+        "disableMessage": "A chave deixará de servir modelos do catálogo de Kilo e servirá no seu lugar ID de modelo que comezan por {{prefix}}.",
+        "disableOrgMessage": "A chave deixará de servir modelos do catálogo de Kilo e servirá no seu lugar ID de modelo que comezan por {{prefix}}. As restricións de modelos e provedores da organización xa non se aplican ás solicitudes feitas con esta chave.",
+        "disableConfirm": "Usar ID de modelo do provedor",
+        "enabled": "A chave xa serve ID de modelo do catálogo de Kilo",
+        "disabled": "A chave xa serve ID de modelo do provedor"
+      },
+      "priority": "Prioridade {{position}}",
+      "moveUp": "Mover {{provider}} arriba",
+      "moveDown": "Mover {{provider}} abaixo",
+      "reordered": "{{provider}} pasou á prioridade {{position}} de {{total}}."
     },
     "dataExport": {
       "title": "Os teus datos",
@@ -1373,7 +1391,10 @@
       "cancelReasonBitbucketReviewerDisabled": "Code Reviewer foi desactivado para Bitbucket, polo que esta revisión foi cancelada. Actívao de novo e executa de novo a revisión.",
       "cancelReasonBitbucketPullRequestChanged": "O pull request de Bitbucket cambiou, polo que esta revisión foi substituída.",
       "cancelReasonCancelled": "Esta revisión foi cancelada.",
-      "cancelReasonInterrupted": "Esta revisión foi interrompida."
+      "cancelReasonInterrupted": "Esta revisión foi interrompida.",
+      "gitlabCredentialRejected": "GitLab rexeitou a credencial conectada ao preparar esta revisión.",
+      "selectAttempt": "Seleccionar intento",
+      "attemptNumber": "Intento {{number}}"
     },
     "reviewMemory": {
       "title": "Memoria das revisións",
@@ -1634,6 +1655,88 @@
         "majority": "Por maioría",
         "majorityDescription": "Bloquea a fusión só cando a maioría dos especialistas informa dun problema crítico."
       }
+    },
+    "autoResolveFixedThreads": {
+      "title": "Resolver os fíos de revisión corrixidos",
+      "githubSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Isto inclúe unha revisión manual que se publica no PR. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos.",
+      "gitlabSubtitle": "Cando unha revisión posterior confirma que un achado anterior de Kilo está corrixido, resolve ese fío de revisión. Só as revisións automáticas resolven os fíos; unha revisión manual déixaos abertos. Os fíos con respostas, os fíos doutros autores e os achados sen evidencias concluíntes permanecen abertos."
+    },
+    "excludedBranches": {
+      "title": "Ramas base omitidas",
+      "hint": "O Revisor de código non revisará automaticamente as solicitudes de extracción destas ramas en ningún repositorio. Os nomes son exactos e distinguen maiúsculas de minúsculas.",
+      "fieldLabel": "Nome da rama",
+      "placeholder": "nome-da-rama",
+      "listLabel": "Ramas omitidas",
+      "add": "Engadir",
+      "remove": "Quitar {{branch}}",
+      "emptyTitle": "Non hai ramas omitidas",
+      "invalid": "Usa un nome de rama de 1-255 caracteres sen espazos nin caracteres de control.",
+      "limit": "Podes omitir ata {{max}} ramas en todos os repositorios.",
+      "count_one": "{{displayCount}} rama",
+      "count_other": "{{displayCount}} ramas"
+    },
+    "bitbucketOAuth": {
+      "title": "Conexión con Bitbucket",
+      "attentionTitle": "O acceso a Bitbucket precisa atención",
+      "attentionOverviewDescription": "Esta conexión con Bitbucket precisa atención antes de que os repositorios estean dispoñibles.",
+      "reconnectDescription": "A conexión OAuth de Bitbucket non pode usar a súa credencial actual. Desconecta Bitbucket de Kilo e volve conectalo con OAuth.",
+      "readOnlyTitle": "Integración de organización de só lectura",
+      "readOnlyWorkspaceSelection": "Podes ver a conexión con Bitbucket. Un propietario da organización ou un xestor de facturación debe escoller un espazo de traballo antes de que estea dispoñible o acceso aos repositorios.",
+      "readOnlyReconnect": "Podes ver a conexión con Bitbucket. Un propietario da organización ou un xestor de facturación debe desconectar Bitbucket e volvelo conectar con OAuth.",
+      "waitingOtherUserTitle": "A selección do espazo de traballo está á espera doutro usuario",
+      "waitingOtherUserDescription": "Só o usuario que conectou Bitbucket pode escoller o espazo de traballo. Pídelle que o seleccione antes de que estea dispoñible o acceso aos repositorios.",
+      "noWorkspacesTitle": "Non hai espazos de traballo de Bitbucket dispoñibles",
+      "noWorkspacesDescription": "Desconecta Bitbucket e volve conectar OAuth cunha conta que poida acceder ao espazo de traballo.",
+      "chooseWorkspaceTitle": "Escoller espazo de traballo",
+      "chooseWorkspaceDescription": "Selecciona o espazo de traballo de Bitbucket que debe usar esta organización de Kilo.",
+      "workspaceGroupLabel": "Espazo de traballo de Bitbucket",
+      "selectWorkspace": "Seleccionar espazo de traballo",
+      "selectFailed": "Non se puido seleccionar o espazo de traballo de Bitbucket. Téntao de novo.",
+      "manageConnection": "Xestionar a conexión",
+      "disconnectTitle": "Desconectar Bitbucket?",
+      "disconnectMessage": "Kilo deixará de revisar as solicitudes de extracción de Bitbucket para esta organización. Podes volver conectar en calquera momento.",
+      "disconnectFailed": "Non se puido desconectar Bitbucket. Téntao de novo."
+    },
+    "gitlabPartialEnable": {
+      "webhookCleanupFailed": "Non se puido eliminar automaticamente o webhook xestionado; elimínao en GitLab ou volve sincronizar os webhooks.",
+      "followUp": "Corrixe o acceso ou a configuración do proxecto en GitLab, despois selecciónaos de novo e garda.",
+      "toast_other": "Revisor de código activado; {{count}} repositorios foron desactivados. Revisa os detalles a continuación.",
+      "title_other": "{{count}} repositorios desactiváronse ao activar o Revisor de código",
+      "description_one": "O Revisor de código está activado para os teus outros repositorios seleccionados. O repositorio de abaixo non se puido configurar e eliminouse da túa selección:",
+      "description_other": "O Revisor de código está activado para os teus outros repositorios seleccionados. Os repositorios de abaixo non se puideron configurar e elimináronse da túa selección:",
+      "toast_one": "Revisor de código activado; {{count}} repositorio quedou desactivado. Revisa os detalles a continuación.",
+      "title_one": "{{count}} repositorio quedou desactivado ao activar o Revisor de código"
+    },
+    "compute": {
+      "description": "Escolle a máquina na que se executa cada revisión de código. $t(organization.auditLog.detail.dataCollection.followSetting) usa o recurso de computación dedicado ás revisións.",
+      "kiloDefaultDescription": "Computación dedicada para revisións",
+      "rowTitle": "Asignación",
+      "rowLabel": "Computación: {{value}}",
+      "savedUnavailable": "A asignación de cómputo gardada non está dispoñible. Escolle a predeterminada de Kilo ou outra opción.",
+      "loadFailed": "Non se puideron cargar as opcións de computación.",
+      "reason": {
+        "kiloHosted": "Os tamaños de contedor aloxados por Kilo non están dispoñibles para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC.",
+        "unsupportedProvider": "Este provedor de computación non está dispoñible para as revisións de código. Escolle o valor predeterminado de Kilo ou unha asignación BYOC compatible.",
+        "disabled": "A selección de computación non está activada para esta organización.",
+        "notOffered": "Esta asignación de computación xa non se ofrece."
+      }
+    },
+    "computeNotice": {
+      "fallbackTitle": "A computación seleccionada non está dispoñible",
+      "fallbackDefaultReason": "A asignación de computación seleccionada non está dispoñible.",
+      "fallbackRunsOnDefault": "As revisións de código execútanse na computación predeterminada de Kilo.",
+      "byocTitle": "As revisións de código usan a túa computación na nube",
+      "byocDescription": "Cada revisión de código execútase en {{compute}}. O teu provedor de nube factura esa computación na túa conta; os créditos de Kilo cobren só o uso do modelo.",
+      "errorTitle": "Os prezos de Cloud Agent non están dispoñibles",
+      "errorDescription": "As revisións de código usan Cloud Agents. Non puidemos verificar a facturación da computación para esta conta.",
+      "policyTitle": "Computación das revisións de código",
+      "policyIncluded": "Incluída",
+      "policyRollout": "Sen cargo (lanzamento)",
+      "policyUnavailable": "Non dispoñible para revisións de código",
+      "paidTitle": "As revisións de código usan Cloud Agents de pago",
+      "paidDescription": "Cada revisión de código usa computación de Cloud Agent, un recurso de pago.",
+      "paidUsage": "Uso de computación: {{rate}}. Os custos de computación cárganse nos teus créditos de Kilo, por separado do uso do modelo.",
+      "priceUnavailable": "Prezo non dispoñible"
     }
   },
   "securityAgent": {
@@ -2395,7 +2498,14 @@
       "manualOverrides": "Anulacións manuais",
       "openSettingsToReview": "Abre Configuración para revisar",
       "profileSelection": "Selección de perfil",
-      "profileLayerAccessibility": "{{label}}: {{detail}}"
+      "profileLayerAccessibility": "{{label}}: {{detail}}",
+      "eligibilityLimitedTitle": "Modelos gratuítos dispoñibles",
+      "eligibilityLimitedDescription": "O teu saldo é {{balance}}. Cloud Agent necesita un mínimo de {{minimum}} para usar todos os modelos; os modelos gratuítos e os modelos BYOK seguen dispoñibles.",
+      "limitedAccessModelBlocked": "O modelo seleccionado necesita créditos. Escolle un modelo gratuíto ou BYOK para comezar.",
+      "limitedAccessPinnedModelBlocked": "Este axente usa un modelo de pago. Escolle un modelo gratuíto ou BYOK, ou outro axente, para comezar.",
+      "githubIdentityHintBody": "Confirma como ti mesmo en vez de como o bot de Kilo.",
+      "githubIdentityHintConnect": "Configurar identidade",
+      "githubIdentityHintDismiss": "Descartar o aviso de identidade"
     },
     "environment": {
       "loadingEnvironments": "Cargando contornos",
@@ -2483,7 +2593,9 @@
     "partRenderer": {
       "updatedFileCount_one": "Actualizouse {{displayCount}} ficheiro.",
       "updatedFileCount": "Actualizáronse {{displayCount}} ficheiros.",
-      "updatedFileCount_other": "Actualizáronse {{displayCount}} ficheiros."
+      "updatedFileCount_other": "Actualizáronse {{displayCount}} ficheiros.",
+      "subtask": "Subtarefa",
+      "subtaskPrompt": "Indicación: {{prompt}}"
     },
     "toolCard": {
       "accessibility": "Ferramenta {{label}}, {{status}}",
@@ -2630,7 +2742,13 @@
         "header": "Encabezamento",
         "question": "Pregunta",
         "options": "Opcións"
-      }
+      },
+      "fileDiagnostics": "Diagnósticos do ficheiro",
+      "diagnosticError": "Erro",
+      "loadingFullOutput": "Mostrando unha vista previa. Cargando a saída completa…",
+      "fullOutputUnavailable": "A saída completa xa non está dispoñible. Mostrando unha vista previa.",
+      "fullOutputTooLarge": "A saída completa é demasiado grande para mostrala aquí. Mostrando unha vista previa.",
+      "fullOutputFailed": "Non se puido cargar a saída completa. Mostrando unha vista previa."
     },
     "messageErrorBoundary": {
       "failedToRender": "Non se puido mostrar o contido."
@@ -3097,6 +3215,12 @@
     },
     "childSessionCallback": {
       "resultTruncated": "Resultado truncado."
+    },
+    "runtimeContinuation": {
+      "title": "Continuada automaticamente",
+      "interrupted": "A resposta anterior foi interrompida.",
+      "restarted": "O servidor reiniciouse mentres o agente estaba a traballar.",
+      "output-limit": "A resposta acadou o límite de tokens de saída."
     }
   },
   "bootstrap": {
@@ -3313,7 +3437,51 @@
     "productsUnavailablePlay": "Produtos de Google Play non dispoñibles",
     "purchaseDifferentAccountPlay": "Esta compra de Google Play non está ligada á túa conta de Kilo. Inicia sesión na conta de Google usada para a compra e tenta de novo.",
     "purchaseMissingPurchaseToken": "A compra de Google Play non incluíu un token de compra.",
-    "shareReferral": "Compartir referido"
+    "shareReferral": "Compartir referido",
+    "referrals": {
+      "appliedBonusValue": "Valor do bono aplicado",
+      "appliedRewards": "Recompensas aplicadas",
+      "eligibilityActiveDescription": "Podes compartir agora. As recompensas gañadas quedan pendentes ata a próxima emisión base mensual elixible do teu Kilo Pass persoal, cando se aplica automaticamente a recompensa pendente máis antiga.",
+      "eligibilityActiveTitle": "Listo para a túa próxima emisión mensual elixible.",
+      "eligibilityInactiveDescription": "Podes seguir compartindo. As recompensas gañadas quedan pendentes ata que se cree unha emisión base mensual elixible do Kilo Pass persoal, cando se aplica automaticamente a recompensa pendente máis antiga.",
+      "eligibilityInactiveTitle": "As recompensas quedan pendentes ata que se active o teu pase mensual.",
+      "eligibilityLabel": "Elixibilidade",
+      "eligibilityNoPassDescription": "Cada recompensa aplícase automaticamente ao teu próximo bono de crédito mensual elixible cando tes un Kilo Pass mensual activo.",
+      "eligibilityNoPassTitle": "Calquera usuario de Kilo pode referir — unha recompensa necesita un Kilo Pass activo.",
+      "eligibilityPausedDescription": "Os plans cancelados ou en pausa manteñen as recompensas gañadas pendentes ata que o pase mensual se retome ou se renove cunha emisión base elixible, e entón a recompensa pendente máis antiga aplícase automaticamente.",
+      "eligibilityPausedTitle": "As recompensas agardan pola túa próxima emisión mensual elixible.",
+      "eligibilityYearlyDescription": "Podes seguir compartindo e gañando. As recompensas pendentes só se aplican automaticamente a unha futura emisión mensual elixible do Kilo Pass.",
+      "eligibilityYearlyTitle": "Os plans anuais aínda non poden aplicar recompensas por referencia.",
+      "errorTitle": "Non se puideron cargar as recompensas por referencia",
+      "historyLabel": "Historial de recompensas",
+      "loadingLabel": "Cargando as recompensas por referencia de Kilo Pass",
+      "noRewardsDescription": "Comparte a túa ligazón de referencia de Kilo Pass para gañar un futuro bono mensual que queda pendente ata que se aplique automaticamente.",
+      "noRewardsTitle": "Aínda non hai recompensas por referencia",
+      "pendingBonusValue": "Valor do bono pendente",
+      "pendingRewards": "Recompensas pendentes",
+      "referrerCapReachedDescription": "{{granted}} de {{limit}} recompensas por referente concedidas. Podes seguir compartindo — os referidos elixibles aínda poden gañar a súa recompensa, pero ti non gañarás outra recompensa por referente.",
+      "referrerCapReachedTitle": "Acadouse o límite de recompensas por referencia",
+      "referrerRewardsGranted": "Recompensas por referente concedidas",
+      "referrerRewardsGrantedValue": "{{granted}} de {{limit}}",
+      "rewardApplied": "Aplicada o {{date}}",
+      "rewardEarned": "Gañada o {{date}}",
+      "rewardExpires": "Caduca o {{date}}",
+      "rewardReviewRequired": "É necesaria unha revisión de soporte antes de que cambie esta recompensa.",
+      "roleReferee": "Referencia que usaches",
+      "roleReferrer": "Referencia que compartes",
+      "rowTitle": "Recompensas por referencia",
+      "statusApplied": "Aplicada",
+      "statusCanceled": "Recompensa cancelada",
+      "statusExpired": "Recompensa caducada",
+      "statusPending": "Agardando emisión",
+      "statusReviewRequired": "Revisión necesaria",
+      "statusReversed": "Revertida",
+      "summaryLabel": "Resumo de recompensas",
+      "tierUnknown": "Plan de Kilo Pass",
+      "title": "Referencias de Kilo Pass",
+      "totalBonusValue": "Valor total do bono",
+      "totalRewards": "Total de recompensas"
+    }
   },
   "consent": {
     "kilo": "Kilo",
@@ -3818,7 +3986,15 @@
         "mcp": "Usar MCP",
         "read": "Ler ficheiros"
       },
-      "whenToUseLabel": "Cando usar este modo"
+      "whenToUseLabel": "Cando usar este modo",
+      "builtInLockedHint": "Os modos integrados conservan o seu nome e identificador.",
+      "builtInSection": "Modos integrados",
+      "customSection": "Modos personalizados da organización",
+      "revertAction": "Reverter ao predeterminado",
+      "revertMessage": "A configuración integrada volve para todos nesta organización. A ruta personalizada consérvase.",
+      "revertTitle": "Reverter este modo?",
+      "statusDefault": "Predeterminado integrado",
+      "statusOverridden": "Substituído"
     },
     "groups": {
       "create": "Novo grupo",
@@ -4966,7 +5142,8 @@
     "metadataFailureProvider": "erro do provedor",
     "metadataFailureTool": "erro da ferramenta",
     "metadataStopped": "O último turno detívose",
-    "metadataFailureOther": "erro non especificado"
+    "metadataFailureOther": "erro non especificado",
+    "capped": "Mostrando os informes máis recentes."
   },
   "systemSearch": {
     "couldNotOpenResult": "Non se puido abrir este resultado da busca"
@@ -5055,7 +5232,28 @@
     },
     "topProjects": "Proxectos principais",
     "topUsers": "Usuarios principais",
-    "unattributed": "Sen asignar"
+    "unattributed": "Sen asignar",
+    "activeUsers": "Usuarios activos",
+    "activeBots": "Bots activos",
+    "activeBotsCount_one": "+ {{displayCount}} bot activo",
+    "activeBotsCount_other": "+ {{displayCount}} bots activos",
+    "featureAdoption": {
+      "title": "Adopción de funcións",
+      "description": "Vexa que funcións da organización están configuradas ou se usaron.",
+      "featuresAdopted": "funcións adoptadas",
+      "progressA11y": "{{percent}}% das funcións adoptadas",
+      "emptyTitle": "Aínda non hai datos de adopción de funcións",
+      "emptyDescription": "Os detalles da adopción aparecen cando a organización configura ou usa unha función Enterprise.",
+      "notEnabled": "Non activada",
+      "notUsed": "Non usada",
+      "sourceControlTitle": "Control de código fonte",
+      "sourceControlDescription": "Conecta GitHub ou GitLab para incorporar repositorios e fluxos de traballo de desenvolvemento a Kilo.",
+      "codeReviewerDescription": "Executa revisións asistidas por IA nas solicitudes de extracción ou de fusión.",
+      "securityAgentDescription": "Supervisa os repositorios para detectar achados de seguridade e oportunidades de remediación.",
+      "teamWorkflowTitle": "Fluxo de traballo do equipo",
+      "teamWorkflowDescription": "Conecta Slack, Discord ou Linear para incorporar Kilo ao fluxo de traballo do teu equipo.",
+      "cloudAgentDescription": "Inicia unha sesión do Axente na nube para o traballo de desenvolvemento da organización."
+    }
   },
   "integrations": {
     "title": "Integracións",
@@ -5111,6 +5309,7 @@
     "triggers": {
       "title": "Disparadores e webhooks",
       "subtitle": "Automatiza execucións de Cloud Agent a partir dunha chamada de webhook ou dunha programación.",
+      "capped": "Mostrando os disparadores máis recentes.",
       "new": "Novo disparador",
       "create": "Crear disparador",
       "emptyTitle": "Aínda non hai disparadores",
@@ -5188,7 +5387,31 @@
         "authHeaderRequired": "Introduce o nome da cabeceira.",
         "authSecretRequired": "Introduce o segredo compartido.",
         "authSecretTooShort": "Usa polo menos 16 caracteres."
-      }
+      },
+      "skipIfRunning": "Omitir se unha execución anterior aínda está en curso",
+      "skipIfRunningDescriptionWebhook": "As solicitudes de webhook confírmase e omítense mentres hai unha execución en curso.",
+      "skipIfRunningDescriptionScheduled": "As execucións programadas omítense ata que remate a execución actual.",
+      "sandboxHelp": "Automático usa os valores predeterminados do teu repositorio de Cloud Agent e da túa organización. A selección de sandbox pode afectar os cargos de Compute.",
+      "sandboxLoading": "Cargando opcións de sandbox...",
+      "sandboxLoadFailed": "Non se puideron cargar as opcións de sandbox. Volve tentalo para cambiar a sandbox ou escolle Automático.",
+      "sandboxUnavailableSaved": "A sandbox gardada xa non se ofrece. Mantense a menos que escollas outra sandbox ou Automático.",
+      "sandboxUnavailableSelected": "A sandbox seleccionada non está dispoñible. Escolle outra sandbox ou Automático.",
+      "sandboxRetry": "Tentar de novo as opcións de sandbox",
+      "sandboxDedicatedLegacy": "Estándar dedicado (legado)",
+      "sandboxUnavailableSuffix": "(non dispoñible)"
+    },
+    "environments": {
+      "title": "Contornos de Cloud Agent",
+      "subtitle": "Xestiona os contornos dos repositorios para as sesións de Cloud Agent.",
+      "new": "Novo contorno",
+      "create": "Crear contorno",
+      "editA11y": "Editar {{name}}",
+      "deleteA11y": "Eliminar {{name}}",
+      "emptyTitle": "Aínda non hai contornos",
+      "emptyDescription": "Crea un contorno para reutilizar a configuración, as variables e os segredos nas sesións de Cloud Agent.",
+      "deleteMessage": "As sesións de Cloud Agent xa non usarán {{name}}. Isto non se pode desfacer.",
+      "webTitle": "Editor de contorno",
+      "webDescription": "Crea e edita contornos na configuración de Cloud Agent na web."
     }
   },
   "sessionShare": {
@@ -5317,7 +5540,28 @@
     "autoRoutingModeDescription": "Escolle Mellor precisión por dólar, Mellor precisión ou Máis barato, ou herda o modo de cada membro.",
     "customRoutersTitle": "Encamiñadores personalizados",
     "customRoutersDescription": "Encamiña solicitudes entre un conxunto de modelos que escollas, con estado da entrada e progreso do benchmark.",
-    "openAutoRouting": "Abrir encamiñamento automático"
+    "openAutoRouting": "Abrir encamiñamento automático",
+    "enableNewModels": "Activar os modelos novos por defecto",
+    "enableNewModelsNote": "Os membros poden usar os modelos novos en canto un provedor activado os ofreza.",
+    "disableNewModelsNote": "Os modelos novos permanecen desactivados ata que un administrador os active na pestana Modelos. Cada modelo novo aparece no rexistro de auditoría.",
+    "newModelsAutoTierRefusal": "Substitúe calquera nivel Auto da organización usado como ruta ou alternativa antes de desactivar os modelos novos por defecto.",
+    "providersFilteredEmpty": "Ningún provedor coincide con estes filtros.",
+    "providerFiltersTitle": "Filtros de provedores",
+    "providerFiltersOpen": "Filtros",
+    "providerFilterNoTraining": "Sen adestramento",
+    "providerFilterZdr": "Retención cero de datos (ZDR)",
+    "providerFilterReported": "Comunicado",
+    "providerFilterNotGuaranteed": "Non garantido",
+    "providerFilterLocation": "Sede central",
+    "providerFilterLocationEmpty": "Non hai información dispoñible sobre a sede central.",
+    "providerFilterChipNoTraining": "Sen adestramento: {{value}}",
+    "providerFilterChipZdr": "ZDR: {{value}}",
+    "providerFilterChipLocation": "Localización: {{value}}",
+    "providerFilterRemove": "Quitar {{filter}}",
+    "providerMetadataError": "Non se puideron cargar os detalles do provedor.",
+    "providerMetadataErrorDescription": "Téntao de novo para ver os distintivos de política e os filtros de sede central.",
+    "providerBadgeSafetyOnly": "Só seguridade",
+    "providerBadgeByokRequired": "BYOK obrigatorio"
   },
   "settingsSearch": {
     "placeholder": "Buscar preferencias",
@@ -5350,7 +5594,14 @@
     "billingDateRenewsAt": "Renóvase o",
     "attentionPastDue": "Cómpre recuperar o pagamento antes de {{date}}.",
     "attentionPendingCancellation": "O acceso permanece activo ata {{date}}.",
-    "staleRefresh": "Non se puideron actualizar os teus plans de programación."
+    "staleRefresh": "Non se puideron actualizar os teus plans de programación.",
+    "cancelDialogTitle": "Cancelar {{plan}}?",
+    "cancelDialogMessage": "A túa subscrición a {{plan}} segue activa ata {{date}}. Nese momento, détese a facturación, Kilo elimina a chave de {{provider}} instalada se non a substituíches e revoga a credencial emitida para esta subscrición.",
+    "cancelAtPeriodEnd": "Cancelar ao final do período",
+    "keepSubscription": "Manter subscrición",
+    "cancelled": "A subscrición ao plan de programación cancelarase ao final do período",
+    "detailEmptyTitle": "Subscrición non atopada",
+    "detailEmptyDescription": "Esta subscrición ao plan de programación xa non está dispoñible."
   },
   "ssh": {
     "title": "SSH",
@@ -5724,5 +5975,20 @@
     "jetbrainsSubtitle": "Instala o complemento Kilo Code para os IDE de JetBrains.",
     "cliSubtitle": "Instala a CLI de Kilo.",
     "allOptions": "Ver todas as opcións de instalación"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Non foi posible cargar os rexistros de solicitudes.",
+    "entrySubtitle": "As túas solicitudes persoais á pasarela",
+    "loadErrorTitle": "Non se puideron cargar os rexistros de solicitudes",
+    "permissionDenied": "Non tes permiso para ler os rexistros das túas solicitudes.",
+    "detailTitle": "Detalles da solicitude",
+    "detail": {
+      "cacheHitTokens": "Tokens de lectura da caché",
+      "latency": "Latencia",
+      "generationTime": "Tempo de xeración",
+      "userAgent": "Axente de usuario",
+      "timestamp": "Marca de tempo",
+      "requestId": "ID da solicitude"
+    }
   }
 }

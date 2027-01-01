@@ -9,7 +9,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import Link from 'next/link';
 
 type MetricDetailDrawerProps = {
@@ -17,6 +17,7 @@ type MetricDetailDrawerProps = {
   onOpenChange: (open: boolean) => void;
   metric: 'frequency' | 'depth' | 'coverage' | null;
   organizationId: string;
+  onCloseAutoFocus?: ComponentProps<typeof SheetContent>['onCloseAutoFocus'];
   chartData: Array<{
     date: string;
     timestamp: number;
@@ -163,28 +164,57 @@ export function MetricDetailDrawer({
   onOpenChange,
   metric,
   organizationId,
+  onCloseAutoFocus,
   chartData,
 }: MetricDetailDrawerProps) {
   const metricInfo = useMemo(() => getMetricInfo(organizationId), [organizationId]);
+  // Keep the last selected metric while the sheet closes so Radix can run its
+  // close auto-focus handling instead of the sheet unmounting synchronously.
+  const [retainedMetric, setRetainedMetric] = useState(metric);
+  useEffect(() => {
+    if (metric) setRetainedMetric(metric);
+  }, [metric]);
+  const activeMetric = metric ?? retainedMetric;
+
+  const openerRef = useRef<HTMLElement | null>(null);
+  const handleOpenAutoFocus: ComponentProps<typeof SheetContent>['onOpenAutoFocus'] = () => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) {
+      openerRef.current = active;
+    }
+  };
+  const handleCloseAutoFocus: ComponentProps<typeof SheetContent>['onCloseAutoFocus'] = event => {
+    const opener = openerRef.current;
+    openerRef.current = null;
+    onCloseAutoFocus?.(event);
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    if (opener?.isConnected) opener.focus();
+  };
 
   // Filter chart data to only show the selected metric
   const metricChartData = useMemo(() => {
-    if (!metric) return [];
-    const info = metricInfo[metric];
+    if (!activeMetric) return [];
+    const info = metricInfo[activeMetric];
     return chartData.map(d => ({
       date: d.date,
       value: d[info.dataKey],
     }));
-  }, [chartData, metric, metricInfo]);
+  }, [chartData, activeMetric, metricInfo]);
 
-  if (!metric) return null;
+  if (!activeMetric) return null;
 
-  const info = metricInfo[metric];
+  const info = metricInfo[activeMetric];
   const IconComponent = info.icon;
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent side="right" className="w-full gap-0 p-0 sm:max-w-2xl">
+      <SheetContent
+        side="right"
+        className="w-full gap-0 p-0 sm:max-w-2xl"
+        onOpenAutoFocus={handleOpenAutoFocus}
+        onCloseAutoFocus={handleCloseAutoFocus}
+      >
         {/* Header */}
         <SheetHeader className="border-border flex-row items-center gap-3 space-y-0 border-b px-6 py-4">
           <div

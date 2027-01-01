@@ -5,7 +5,7 @@ import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader'
 import { z } from 'zod';
 import type { HonoContext } from '../types';
 import { verifyOidcToken } from '../auth/oidc';
-import { parseTraceContext, toQueueTraceCarrier, traceHeaders } from '../trace';
+import { parseTraceContext, toQueueTraceCarrier, traceHeaders, traceLogFields } from '../trace';
 import {
   PlatformCredentialError,
   kiloclawPlatformCredential,
@@ -54,20 +54,23 @@ function requestContext(c: {
 const MAX_PUBSUB_BODY_BYTES = 65_536;
 
 pushRoute.post('/user/:userId', async c => {
+  const trace = parseTraceContext(c.req.raw.headers);
   const parsedUserId = UserIdSchema.safeParse(c.req.param('userId'));
   if (!parsedUserId.success) {
-    console.warn('[gmail-push] Invalid userId parameter, ignoring delivery');
+    console.warn('[gmail-push] Invalid userId parameter, ignoring delivery', traceLogFields(trace));
     return c.json({ ok: true }, 200);
   }
   const userId = parsedUserId.data;
-  const trace = parseTraceContext(c.req.raw.headers);
 
   // Validate Google OIDC token (issuer, per-user audience) before any platform credential or
   // lookup so unauthenticated requests cannot trigger STS, Postgres, or Durable Object work.
   const perUserAudience = `${c.env.OIDC_AUDIENCE_BASE}/push/user/${encodeURIComponent(userId)}`;
   const oidcResult = await verifyOidcToken(c.req.header('authorization'), perUserAudience);
   if (!oidcResult.valid) {
-    console.warn(`[gmail-push] OIDC validation failed for user ${userId}: ${oidcResult.error}`);
+    console.warn(
+      `[gmail-push] OIDC validation failed for user ${userId}: ${oidcResult.error}`,
+      traceLogFields(trace)
+    );
     return c.json({ ok: true }, 200);
   }
 
@@ -85,7 +88,8 @@ pushRoute.post('/user/:userId', async c => {
   } catch (error) {
     if (error instanceof PlatformCredentialError) {
       console.error(
-        `[gmail-push] Platform credential unavailable for user ${userId}: ${error.reason}`
+        `[gmail-push] Platform credential unavailable for user ${userId}: ${error.reason}`,
+        traceLogFields(trace)
       );
       return c.json({ ok: false }, 503);
     }
@@ -99,17 +103,21 @@ pushRoute.post('/user/:userId', async c => {
   );
   let gmailPushOidcEmail: string | null;
   if (!emailRes.ok) {
-    console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
+    console.error(
+      `[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`,
+      traceLogFields(trace)
+    );
     gmailPushOidcEmail = null;
   } else {
-    ({ gmailPushOidcEmail } = (await emailRes.json()) as {
+    ({ gmailPushOidcEmail } = await emailRes.json<{
       gmailPushOidcEmail: string | null;
-    });
+    }>());
     if (!gmailPushOidcEmail) {
       // User has disconnected Gmail — acknowledge so Pub/Sub stops retrying.
       // The watch will expire on its own; no point building a retry backlog.
       console.warn(
-        `[gmail-push] No OIDC email configured for user ${userId}, acking stale delivery`
+        `[gmail-push] No OIDC email configured for user ${userId}, acking stale delivery`,
+        traceLogFields(trace)
       );
     }
   }
@@ -121,13 +129,19 @@ pushRoute.post('/user/:userId', async c => {
   // Prevent cross-project forgery: the verified JWT email must match the
   // victim's stored service-account email.
   if (oidcResult.email !== gmailPushOidcEmail) {
-    console.warn(`[gmail-push] OIDC validation failed for user ${userId}: Unexpected email`);
+    console.warn(
+      `[gmail-push] OIDC validation failed for user ${userId}: Unexpected email`,
+      traceLogFields(trace)
+    );
     return c.json({ ok: true }, 200);
   }
 
   const declaredLength = Number(c.req.header('content-length') ?? '');
   if (Number.isFinite(declaredLength) && declaredLength > MAX_PUBSUB_BODY_BYTES) {
-    console.warn(`[gmail-push] Oversized message for user ${userId}: ${declaredLength} bytes`);
+    console.warn(
+      `[gmail-push] Oversized message for user ${userId}: ${declaredLength} bytes`,
+      traceLogFields(trace)
+    );
     return c.json({ ok: true }, 200);
   }
 
@@ -136,7 +150,8 @@ pushRoute.post('/user/:userId', async c => {
     const bounded = await readBoundedStream(c.req.raw.body, MAX_PUBSUB_BODY_BYTES);
     if (!bounded.ok) {
       console.warn(
-        `[gmail-push] Oversized message for user ${userId}: over ${MAX_PUBSUB_BODY_BYTES} bytes`
+        `[gmail-push] Oversized message for user ${userId}: over ${MAX_PUBSUB_BODY_BYTES} bytes`,
+        traceLogFields(trace)
       );
       return c.json({ ok: true }, 200);
     }

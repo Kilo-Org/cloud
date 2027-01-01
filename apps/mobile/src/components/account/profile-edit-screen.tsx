@@ -364,7 +364,9 @@ export function ProfileEditScreen() {
       onRetry: () => {
         refetchIdentity();
         void links.refetch();
-        void displayName.refetch();
+        if (userId !== undefined) {
+          void displayName.refetch();
+        }
       },
     };
   } else if (identityLoading || links.isPending || displayName.isPending) {

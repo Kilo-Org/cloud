@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { load } from 'js-yaml';
 
-import { wiringCommand } from '../ci-wiring-suites.mjs';
+import { wiringShardCommand, wiringSuites } from '../ci-wiring-suites.mjs';
 
 const workflow = load(
   readFileSync(
@@ -58,12 +58,16 @@ test('cancel-destroyed-merge-group workflow contract and ci-wiring registration'
   const job = workflow.jobs.cancel;
   assert.equal(job.if, undefined);
   assert.equal(job['timeout-minutes'], 5);
-  assert.match(job['runs-on'], /blacksmith-2vcpu-ubuntu-2404/);
+  assert.equal(
+    job['runs-on'],
+    "${{ github.event_name == 'merge_group' && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}"
+  );
   assert.equal(job.steps.length, 1);
   const step = job.steps[0];
   assert.equal(step.env.HEAD_SHA, '${{ github.event.merge_group.head_sha }}');
   assert.doesNotMatch(step.run, /\$\{\{/);
-  assert.ok(ciWorkflow.jobs['ci-wiring'].steps.some(item => item.run === wiringCommand));
+  assert.ok(ciWorkflow.jobs['ci-wiring'].steps.some(item => item.run === wiringShardCommand));
+  assert.ok(wiringSuites.includes('scripts/ci/cancel-destroyed-merge-group.test.mjs'));
 });
 
 test('cancels active merge_group runs, skips self and completed runs, and tolerates HTTP 409', () => {

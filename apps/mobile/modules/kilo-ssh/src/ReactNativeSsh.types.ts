@@ -129,6 +129,16 @@ export type SessionInfo = {
   forwardIds: string[];
 };
 
+/** Where a forward listens and where it delivers connections. */
+export type ForwardConfig = {
+  /** Interface the forward listens on: the device locally, the server remotely. */
+  bindHost?: string;
+  /** `0` asks the operating system or the server for a free port. */
+  bindPort?: number;
+  destHost: string;
+  destPort: number;
+};
+
 /** A forward that is still listening on a live session. */
 export type ForwardInfo = {
   forwardId: string;
@@ -217,50 +227,22 @@ export type SshEvents = {
 };
 
 /** The record shapes the native module exchanges; the public API maps to them. */
-export type NativeAuth =
-  | { type: 'password'; password: string }
-  | { type: 'key'; privateKeyOpenssh: string; passphrase: string | null }
-  | { type: 'keyboardInteractive' };
+type NativeAuthVariant<A> = A extends { type: 'key' }
+  ? Omit<A, 'passphrase'> & { passphrase: string | null }
+  : A;
 
-export type NativeConnectConfig = {
-  /**
-   * The JavaScript session this connection belongs to. The registry keeps it, so
-   * a runtime that starts after a reload adopts the row the open screen names
-   * instead of minting a second id for one connection.
-   */
-  appSessionId: string;
-  attemptId: string;
-  host: string;
-  port: number;
-  username: string;
+export type NativeAuth = NativeAuthVariant<SshAuth>;
+
+export type NativeConnectConfig = Omit<Required<ConnectOptions>, 'auth'> & {
   auth: NativeAuth;
-  connectTimeoutMs: number;
-  keepaliveIntervalS: number;
 };
 
-export type NativeExecOutput = {
-  stdout: string;
-  stderr: string;
-  exitStatus: number | null;
-};
+export type NativeExecOutput = ExecOutput;
 
-export type NativeShellOptions = {
-  term: string;
-  cols: number;
-  rows: number;
-};
+export type NativeShellOptions = Required<ShellOptions>;
 
 export type NativeParsedKey = ParsedKey;
 
-export type NativeForwardConfig = {
-  bindHost: string;
-  bindPort: number;
-  destHost: string;
-  destPort: number;
-};
+export type NativeForwardConfig = Required<ForwardConfig>;
 
-export type NativeForwardStart = {
-  forwardId: string;
-  /** The port the forward listens on. */
-  port: number;
-};
+export type NativeForwardStart = Pick<ForwardInfo, 'forwardId' | 'port'>;

@@ -111,35 +111,34 @@ it('refuses a token carrying another audience or session', async () => {
   }
 });
 
-it('refuses a bearer subject that carries no live UTS browser session', async () => {
-  const result = await issueKiloChatToken({
-    user,
-    webSessionId: SID,
-  });
-  expect(result).toEqual({
-    kind: 'refused',
-    status: 401,
-    error: 'uts_session_stale',
-    retryAfterSeconds: null,
-  });
-  expect(mockMint).not.toHaveBeenCalled();
-});
-
-it('refuses a standalone authenticated session with no browser-session facts', async () => {
-  // A NextAuth session resolved from its own cookie alone: authenticated, but not the scoped
-  // browser authority this mint requires. It is refused, and nothing is minted in its place.
-  for (const standalone of [{ user }, { user, webSessionId: SID }]) {
-    expect(await issueKiloChatToken(standalone)).toEqual({
+it.each([issueKiloChatToken, issueKiloChatEventServiceToken])(
+  'distinguishes unscoped authority from an absent session without minting',
+  async issue => {
+    expect(await issue({ user })).toMatchObject({ status: 401, error: 'uts_session_stale' });
+    const unscoped = { user, webSessionId: SID };
+    expect(await issue(unscoped)).toEqual({
       kind: 'refused',
       status: 401,
-      error: 'uts_session_stale',
+      error: 'uts_session_unscoped',
       retryAfterSeconds: null,
     });
+    expect(
+      await issue({
+        ...unscoped,
+        utsBrowserSession: {
+          handle: HANDLE,
+          generation: null,
+          expiresAt: sessionDeadline,
+          reservationLive: false,
+          sso: null,
+        },
+      })
+    ).toMatchObject({ status: 401, error: 'uts_session_unscoped' });
+    expect(mockMint).not.toHaveBeenCalled();
   }
-  expect(mockMint).not.toHaveBeenCalled();
-});
+);
 
-it('refuses a session with an authority reservation without minting', async () => {
+it('keeps a live authority reservation retryable without minting', async () => {
   const reserved = {
     ...session,
     utsBrowserSession: {
@@ -150,11 +149,20 @@ it('refuses a session with an authority reservation without minting', async () =
       sso: null,
     },
   };
-  expect(await issueKiloChatToken(reserved)).toMatchObject({ status: 401 });
+  expect(await issueKiloChatToken(reserved)).toMatchObject({
+    status: 503,
+    error: 'kilo_chat_token_unavailable',
+    retryAfterSeconds: 5,
+  });
+  expect(await issueKiloChatEventServiceToken(reserved)).toMatchObject({
+    status: 503,
+    error: 'event_service_token_unavailable',
+    retryAfterSeconds: 5,
+  });
   expect(mockMint).not.toHaveBeenCalled();
 });
 
-it('maps an ended session and a retryable mint as terminal refusals', async () => {
+it('distinguishes an ended session from a retryable mint failure', async () => {
   mockMint.mockResolvedValueOnce({ kind: 'invalid_session' });
   expect(await issueKiloChatToken(session)).toMatchObject({
     status: 401,

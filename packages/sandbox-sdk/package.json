@@ -23,8 +23,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsgo -p tsconfig.build.json",
-    "typecheck": "tsgo --noEmit",
+    "build": "tsrs -p tsconfig.build.json",
+    "typecheck": "tsrs --noEmit",
     "test": "pnpm run build && node --import tsx --test test/*.test.ts",
     "prepack": "pnpm build"
   },
@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@typescript/native-preview": "catalog:",
+    "tsrs": "catalog:",
     "tsx": "catalog:",
     "typescript": "catalog:"
   },

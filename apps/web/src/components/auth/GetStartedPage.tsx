@@ -1,10 +1,9 @@
 import Link from 'next/link';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
-import { SignInForm } from '@/components/auth/SignInForm';
 import { SsoAccountMismatchNotice } from '@/components/auth/SsoAccountMismatchNotice';
 import { Button } from '@/components/ui/button';
-import { allow_fake_login, FIRST_TOPUP_BONUS_AMOUNT } from '@kilocode/web-shared/lib/constants';
+import { FIRST_TOPUP_BONUS_AMOUNT } from '@kilocode/web-shared/lib/constants';
 import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 
 type GetStartedPageProps = {
@@ -14,12 +13,7 @@ type GetStartedPageProps = {
   error?: string;
   signUpText?: string;
   accountMismatch?: SsoAccountMismatch & { currentUserId?: string };
-  /**
-   * The UTS sign-up entry, set by the server page where the deployment serves UTS browser
-   * sign-in. Without it the page keeps the NextAuth create form of the fallback surface.
-   */
-  utsSignUpPath?: string;
-  claudeSignInConfigured?: boolean;
+  utsSignUpPath: string;
 };
 
 const DEFAULT_SIGN_UP_TEXT =
@@ -36,28 +30,8 @@ export function GetStartedPage({
   signUpText = DEFAULT_SIGN_UP_TEXT,
   accountMismatch,
   utsSignUpPath,
-  claudeSignInConfigured = false,
 }: GetStartedPageProps) {
   const searchParamsWithCallback = { ...searchParams, callbackPath };
-
-  if (utsSignUpPath === undefined) {
-    return (
-      <AuthPageLayout>
-        <div className="mt-4 flex flex-col items-center">
-          <SignInForm
-            searchParams={searchParamsWithCallback}
-            error={error}
-            isSignUp={true}
-            allowFakeLogin={allow_fake_login}
-            title={title}
-            accountMismatch={accountMismatch}
-            subtitle={signUpText}
-            claudeSignInConfigured={claudeSignInConfigured}
-          />
-        </div>
-      </AuthPageLayout>
-    );
-  }
 
   return (
     <AuthPageLayout>

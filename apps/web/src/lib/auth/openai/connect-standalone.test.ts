@@ -167,6 +167,8 @@ let nextIdTokenNonceOverride: string | undefined;
 let lastTokenRequestBody: URLSearchParams | undefined;
 
 const originalFetch = global.fetch;
+const originalAppUrlOverride = process.env.APP_URL_OVERRIDE;
+const originalVercel = process.env.VERCEL;
 
 beforeAll(async () => {
   const { publicKey, privateKey } = await generateKeyPair('RS256');
@@ -197,10 +199,16 @@ beforeAll(async () => {
 
 afterAll(() => {
   global.fetch = originalFetch;
+  if (originalAppUrlOverride === undefined) delete process.env.APP_URL_OVERRIDE;
+  else process.env.APP_URL_OVERRIDE = originalAppUrlOverride;
+  if (originalVercel === undefined) delete process.env.VERCEL;
+  else process.env.VERCEL = originalVercel;
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env.APP_URL_OVERRIDE = APP_ORIGIN;
+  delete process.env.VERCEL;
   resetDiscoveryCache();
   cookieStore.clear();
   continuations.clear();
@@ -374,14 +382,24 @@ async function authorizeConnect(
 describe('standalone OpenAI BYOK connect flow', () => {
   it('completes a personal BYOK connect end-to-end without NextAuth', async () => {
     await authorizeConnect();
+    const authorityRead = {
+      kind: 'current' as const,
+      authority: AUTHORITY,
+      credential: 'uts-cred',
+    };
+    browser.readBrowserAuthority.mockResolvedValue(authorityRead);
 
-    const startRes = await startRoute(
-      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
-        method: 'POST',
-        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
-      })
-    );
+    const request = new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+      method: 'POST',
+      headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+    });
+    const startRes = await startRoute(request);
     expect(startRes.status).toBe(200);
+    expect(browser.readBrowserAuthority).toHaveBeenCalledTimes(1);
+    expect(sessions.getUserFromSessionForCredentialIssuance).toHaveBeenCalledWith({
+      requestHeaders: request.headers,
+      authorityRead,
+    });
     const { url } = (await startRes.json()) as { url: string };
     const authUrl = new URL(url);
     expect(authUrl.origin).toBe(OPENAI_ISSUER);
@@ -599,13 +617,14 @@ describe('standalone OpenAI BYOK connect flow', () => {
     const binder = extractBinderCookie(startRes);
     const binderName = binderCookieName(binder);
 
-    // 1. Mismatched state cookie vs query falls through to legacy handler without clearing binder
+    // 1. Mismatched state cookie vs query is refused without clearing another flow's binder cookie
     const badState = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=c&state=wrong-state-value`, {
         headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
       }),
       {}
     );
+    expect(badState.status).toBe(302);
     expect(badState.headers.get('set-cookie') ?? '').not.toContain(`${binderName}=;`);
 
     // 2. Provider error returns to the organization BYOK page with the provider error code
@@ -805,7 +824,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(errorRes.headers.get('set-cookie')).toContain(`${binderName}=;`);
   });
 
-  it('forwards verifiedExpiresAt on an initial browser authority and falls through when no standalone binder cookie is present', async () => {
+  it('forwards verifiedExpiresAt on an initial browser authority and refuses when no standalone binder cookie is present', async () => {
     const initialAuthority = {
       ...AUTHORITY,
       state: 'initial',
@@ -847,7 +866,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       expect.objectContaining({ verifiedExpiresAt: '2099-01-01T00:00:00.000Z' })
     );
 
-    // Without the standalone cookie, the route must not touch standalone connect or clear it.
+    // Without the standalone binder cookie, the callback refuses without consuming any intent or clearing any cookie.
     browser.consumeOpenAiConnectIntent.mockClear();
     const noCookieRes = await callbackRoute(
       new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=legacy-code&state=${state}`, {
@@ -856,6 +875,7 @@ describe('standalone OpenAI BYOK connect flow', () => {
       {}
     );
     expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+    expect(noCookieRes.status).toBe(302);
     expect(noCookieRes.headers.get('set-cookie') ?? '').not.toContain('kilo-openai-connect');
   });
 
@@ -1059,5 +1079,212 @@ describe('standalone OpenAI BYOK connect flow', () => {
     expect(malformedRes.status).toBe(302);
     expect(malformedRes.headers.get('location')).toContain('openai_error=OAuthCallback');
     expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+  });
+
+  it('forwards bounded provider error codes from non-OK token responses without leaking descriptions or side effects', async () => {
+    const defaultFetch = global.fetch;
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/oauth/token')) {
+        return new Response(
+          JSON.stringify({
+            error: 'invalid_grant',
+            error_description: 'sensitive-provider-description',
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return defaultFetch(input, init);
+    }) as typeof fetch;
+
+    await authorizeConnect();
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binder = extractBinderCookie(startRes);
+    const binderName = binderCookieName(binder);
+
+    const callbackRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=expired-code&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+
+    expect(callbackRes.status).toBe(302);
+    const location = callbackRes.headers.get('location') ?? '';
+    expect(location).toBe(`${APP_ORIGIN}/byok?openai_error=invalid_grant`);
+    expect(location).not.toContain('sensitive-provider-description');
+    expect(callbackRes.headers.get('set-cookie')).toContain(`${binderName}=;`);
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+    expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
+    expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
+  });
+
+  it('preserves the shared-services error parameter for retryable provider token failures', async () => {
+    const defaultFetch = global.fetch;
+    global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith('/oauth/token')) {
+        return new Response(JSON.stringify({ error: 'temporarily_unavailable' }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return defaultFetch(input, init);
+    }) as typeof fetch;
+
+    await authorizeConnect({ organizationId: ORG_ID, chatGptScope: 'shared_services' });
+    const startRes = await startRoute(
+      new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+        method: 'POST',
+        headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+      })
+    );
+    const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+      'state'
+    )!;
+    const binder = extractBinderCookie(startRes);
+    const binderName = binderCookieName(binder);
+
+    const callbackRes = await callbackRoute(
+      new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=busy-code&state=${state}`, {
+        headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+      }),
+      {}
+    );
+
+    expect(callbackRes.status).toBe(302);
+    expect(callbackRes.headers.get('location')).toBe(
+      `${APP_ORIGIN}/organizations/${ORG_ID}/byok?openai_shared_services_error=temporarily_unavailable`
+    );
+    expect(callbackRes.headers.get('set-cookie')).toContain(`${binderName}=;`);
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+    expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
+    expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, number, string]>([
+    ['non-JSON body', 400, 'not-json'],
+    ['missing error field', 400, JSON.stringify({ error_description: 'only description' })],
+    ['non-string error field', 400, JSON.stringify({ error: 42 })],
+    ['unsafe error code', 400, JSON.stringify({ error: 'invalid.grant/with spaces' })],
+    ['oversized error code', 400, JSON.stringify({ error: 'a'.repeat(65) })],
+    [
+      'oversized response body',
+      502,
+      JSON.stringify({ error: 'invalid_grant', padding: 'x'.repeat(70 * 1024) }),
+    ],
+  ])(
+    'falls back to OAuthCallback for %s from the token endpoint without side effects',
+    async (_label, status, body) => {
+      const defaultFetch = global.fetch;
+      global.fetch = jest.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.endsWith('/oauth/token')) {
+          return new Response(body, { status });
+        }
+        return defaultFetch(input, init);
+      }) as typeof fetch;
+
+      await authorizeConnect();
+      const startRes = await startRoute(
+        new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+          method: 'POST',
+          headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+        })
+      );
+      const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+        'state'
+      )!;
+      const binder = extractBinderCookie(startRes);
+
+      const callbackRes = await callbackRoute(
+        new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=odd-code&state=${state}`, {
+          headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+        }),
+        {}
+      );
+
+      expect(callbackRes.status).toBe(302);
+      expect(callbackRes.headers.get('location')).toBe(
+        `${APP_ORIGIN}/byok?openai_error=OAuthCallback`
+      );
+      expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+      expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
+      expect(connections.saveOpenAiChatGptConnection).not.toHaveBeenCalled();
+    }
+  );
+
+  it('derives OpenAI connect cookie security from isSecureBrowserAuthority rather than NEXTAUTH_URL', async () => {
+    const priorOverride = process.env.APP_URL_OVERRIDE;
+    const priorVercel = process.env.VERCEL;
+    try {
+      process.env.APP_URL_OVERRIDE = 'http://app.example.test:3000';
+      delete process.env.VERCEL;
+
+      await authorizeConnect();
+      const startRes = await startRoute(
+        new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+          method: 'POST',
+          headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+        })
+      );
+      expect(startRes.status).toBe(200);
+      expect(browser.readBrowserAuthority).toHaveBeenLastCalledWith(expect.any(String), false);
+      const startCookie = startRes.headers
+        .getSetCookie()
+        .find(c => c.includes('kilo-openai-connect-'));
+      expect(startCookie).toBeDefined();
+      expect(startCookie).not.toMatch(/^__Host-/);
+      expect(startCookie).not.toContain('Secure');
+      const state = new URL(((await startRes.json()) as { url: string }).url).searchParams.get(
+        'state'
+      )!;
+      const binder = startCookie!.split(';')[0];
+
+      browser.readBrowserAuthority.mockResolvedValueOnce({ kind: 'unavailable' } as never);
+      const callbackRes = await callbackRoute(
+        new NextRequest(`${APP_ORIGIN}/auth/openai/callback?code=code-http&state=${state}`, {
+          headers: { cookie: `${BINDING_COOKIE}; ${binder}` },
+        }),
+        {}
+      );
+      expect(browser.readBrowserAuthority).toHaveBeenLastCalledWith(expect.any(String), false);
+      expect(callbackRes.headers.get('set-cookie')).toContain(`${binder.split('=')[0]}=;`);
+      expect(callbackRes.headers.get('set-cookie')).not.toContain('__Host-');
+      expect(callbackRes.headers.get('set-cookie')).not.toContain('Secure');
+
+      process.env.APP_URL_OVERRIDE = 'http://app.example.test:3000';
+      process.env.VERCEL = '1';
+      await authorizeConnect();
+      const vercelRes = await startRoute(
+        new NextRequest(`${APP_ORIGIN}/api/auth/openai/connect/start`, {
+          method: 'POST',
+          headers: { origin: APP_ORIGIN, host: 'app.kilo.ai', cookie: BINDING_COOKIE },
+        })
+      );
+      expect(vercelRes.status).toBe(200);
+      expect(browser.readBrowserAuthority).toHaveBeenLastCalledWith(expect.any(String), true);
+      const vercelCookie = vercelRes.headers
+        .getSetCookie()
+        .find(c => c.includes('kilo-openai-connect-'));
+      expect(vercelCookie).toMatch(/^__Host-kilo-openai-connect-/);
+      expect(vercelCookie).toContain('Secure');
+    } finally {
+      if (priorOverride === undefined) delete process.env.APP_URL_OVERRIDE;
+      else process.env.APP_URL_OVERRIDE = priorOverride;
+      if (priorVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = priorVercel;
+    }
   });
 });

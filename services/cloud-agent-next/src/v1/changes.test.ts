@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import { logger } from '../logger.js';
+import {
+  CONTROL_DIAGNOSTIC_STRING_CHARSET,
+  CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH,
+} from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
@@ -75,6 +80,22 @@ function controlStub(overrides: { changes?: unknown; file?: unknown } = {}): {
   };
 }
 
+function captureDiagnostics() {
+  const lines: Array<{ level: string; fields: Record<string, unknown> }> = [];
+  vi.spyOn(logger, 'withFields').mockImplementation(((fields: Record<string, unknown>) => ({
+    info: () => lines.push({ level: 'info', fields }),
+    warn: () => lines.push({ level: 'warn', fields }),
+    error: () => lines.push({ level: 'error', fields }),
+  })) as unknown as typeof logger.withFields);
+  return lines;
+}
+
+function unavailableDiagnostics(lines: Array<{ fields: Record<string, unknown> }>) {
+  return lines.filter(
+    line => line.fields.diagnosticEvent === 'cloud_agent_sandbox_v1_changes_unavailable'
+  );
+}
+
 async function failure(promise: Promise<unknown>): Promise<V1Failure> {
   try {
     await promise;
@@ -83,6 +104,16 @@ async function failure(promise: Promise<unknown>): Promise<V1Failure> {
     throw error;
   }
   throw new Error('Expected a refusal');
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
 }
 
 beforeEach(() => {
@@ -366,12 +397,390 @@ describe('the legacy session capture fallback', () => {
     comparison: snapshot.comparison,
   };
 
+  type SessionSnapshot = typeof snapshot | null;
+  type SessionStates = { snapshot: SessionSnapshot; states: never[] };
+
   function legacySession() {
     return {
-      getWorktreeChangeStates: vi.fn(async () => ({ snapshot, states: [] })),
+      getWorktreeChangeStates: vi.fn<() => Promise<SessionStates>>(async () => ({
+        snapshot,
+        states: [],
+      })),
       getWorktreeFile: vi.fn(async () => fileResult),
     };
   }
+
+  function chats(...ids: string[]) {
+    return ids.map((id, index) => ({
+      sessionId: `chat_${index}`,
+      cloudAgentSessionId: id,
+    }));
+  }
+
+  function snapshotAt(revision: number) {
+    return {
+      ...snapshot,
+      revision,
+      files: snapshot.files.map(file => ({ ...file, revision })),
+    };
+  }
+
+  it('probes the first eligible session alone and later sessions in batches of six', async () => {
+    const ids = Array.from({ length: 14 }, (_, index) => `session_${index + 1}`);
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'chat_empty_a', cloudAgentSessionId: '' },
+      ...chats(...ids),
+      { sessionId: 'chat_empty_b', cloudAgentSessionId: '' },
+    ]);
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const started: string[] = [];
+    const calls: Array<{ id: string; options: unknown }> = [];
+    let active = 0;
+    let maxActive = 0;
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => ({
+      getWorktreeChangeStates: vi.fn((options?: { seedLegacy?: boolean }) => {
+        calls.push({ id, options });
+        if (started.includes(id)) return Promise.resolve({ snapshot, states: [] });
+        started.push(id);
+        active++;
+        maxActive = Math.max(maxActive, active);
+        const gate = deferred<SessionStates>();
+        gates.set(id, gate);
+        return gate.promise.finally(() => {
+          active--;
+        });
+      }),
+    }));
+
+    const pending = readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace);
+    await vi.waitFor(() => expect(started).toEqual(['session_1']));
+    expect(maxActive).toBe(1);
+
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(ids.slice(0, 7)));
+    expect(maxActive).toBe(6);
+
+    for (const id of ids.slice(1, 7)) gates.get(id)!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(ids.slice(0, 13)));
+    expect(maxActive).toBe(6);
+
+    for (const id of ids.slice(7, 13)) gates.get(id)!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(ids));
+    expect(maxActive).toBe(6);
+
+    gates.get('session_14')!.resolve({ snapshot, states: [] });
+    await expect(pending).resolves.toMatchObject({ revision: 101 });
+    expect(mocks.getSandboxSessionStub).not.toHaveBeenCalledWith(env, 'user_test', '');
+    expect(calls.filter(call => call.options !== undefined).map(call => call.id)).toEqual(
+      ids.slice(1)
+    );
+    expect(calls.filter(call => call.options === undefined).map(call => call.id)).toEqual([
+      'session_1',
+      'session_14',
+    ]);
+  });
+
+  it('returns the earliest chat hit even when a later probe settles first', async () => {
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const started: string[] = [];
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      return {
+        getWorktreeChangeStates: vi.fn(() => {
+          if (!started.includes(id)) started.push(id);
+          return gate.promise;
+        }),
+      };
+    });
+
+    const pending = readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace);
+    await vi.waitFor(() => expect(started).toEqual(['session_1']));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(['session_1', 'session_2', 'session_3']));
+
+    gates.get('session_3')!.resolve({ snapshot: snapshotAt(202), states: [] });
+    const winner = await Promise.race([
+      pending.then(value => ({ done: true as const, value })),
+      new Promise<{ done: false }>(resolve => setImmediate(() => resolve({ done: false }))),
+    ]);
+    expect(winner.done).toBe(false);
+
+    gates.get('session_2')!.resolve({ snapshot, states: [] });
+    await expect(pending).resolves.toMatchObject({ revision: 101 });
+  });
+
+  it('returns on an early hit without waiting for later in-flight probes', async () => {
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const started: string[] = [];
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      return {
+        getWorktreeChangeStates: vi.fn(() => {
+          started.push(id);
+          return gate.promise;
+        }),
+      };
+    });
+
+    const pending = readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace);
+    await vi.waitFor(() => expect(started).toEqual(['session_1']));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(['session_1', 'session_2', 'session_3']));
+
+    gates.get('session_2')!.resolve({ snapshot, states: [] });
+    await expect(pending).resolves.toMatchObject({ revision: 101 });
+    gates.get('session_3')!.reject(new Error('late probe failure'));
+    await new Promise(resolve => setImmediate(resolve));
+  });
+
+  it('does not start another batch after a hit', async () => {
+    const ids = Array.from({ length: 8 }, (_, index) => `session_${index + 1}`);
+    mocks.listWorkspaceChats.mockResolvedValue(chats(...ids));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const started: string[] = [];
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      return {
+        getWorktreeChangeStates: vi.fn(() => {
+          if (!started.includes(id)) started.push(id);
+          return gate.promise;
+        }),
+      };
+    });
+
+    const pending = readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace);
+    await vi.waitFor(() => expect(started).toEqual(['session_1']));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(ids.slice(0, 7)));
+
+    gates.get('session_2')!.resolve({ snapshot, states: [] });
+    await expect(pending).resolves.toMatchObject({ revision: 101 });
+    expect(started).toEqual(ids.slice(0, 7));
+    for (const id of ids.slice(2, 7)) gates.get(id)!.reject(new Error('late probe failure'));
+    await new Promise(resolve => setImmediate(resolve));
+  });
+
+  it('answers not captured when every eligible session misses', async () => {
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2'));
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, _id: string) => ({
+      getWorktreeChangeStates: vi.fn(async () => ({ snapshot: null, states: [] })),
+      getWorktreeFile: vi.fn(),
+    }));
+
+    const error = await failure(
+      readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace)
+    );
+    expect(error).toMatchObject({ status: 409, code: 'changes_not_captured' });
+    expect(mocks.getSandboxSessionStub).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs the last failure in chat order when later probes reject first', async () => {
+    const lines = captureDiagnostics();
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const started: string[] = [];
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      return {
+        getWorktreeChangeStates: vi.fn(() => {
+          started.push(id);
+          return gate.promise;
+        }),
+      };
+    });
+
+    const pending = readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace);
+    await vi.waitFor(() => expect(started).toEqual(['session_1']));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(['session_1', 'session_2', 'session_3']));
+
+    gates.get('session_3')!.reject(new Error('later chat failure'));
+    gates.get('session_2')!.reject(new Error('earlier chat failure'));
+    await expect(pending).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+    });
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      operation: 'changes_capture',
+      storage: 'session',
+      cause: 'later_chat_failure',
+    });
+  });
+
+  it('reports unavailable and logs an unknown cause when a probe rejects without a reason', async () => {
+    const lines = captureDiagnostics();
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1'));
+    const gate = deferred<SessionStates>();
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(() => gate.promise),
+    });
+
+    const pending = readChangesCapture(env, auth, controlStub(), worktreeId, repositoryWorkspace);
+    await vi.waitFor(() => expect(mocks.getSandboxSessionStub).toHaveBeenCalledTimes(1));
+    gate.reject(undefined);
+    await expect(pending).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+    });
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      operation: 'changes_capture',
+      storage: 'session',
+      cause: 'unknown',
+    });
+  });
+
+  it('reads a fallback file from the earliest chat hit with the exact query tuple', async () => {
+    const control = controlStub({ file: { status: 'not_captured' } });
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const stubs = new Map<string, ReturnType<typeof legacySession>>();
+    const started: string[] = [];
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      const stub = legacySession();
+      stub.getWorktreeChangeStates.mockImplementation(() => {
+        if (!started.includes(id)) started.push(id);
+        return gate.promise;
+      });
+      stubs.set(id, stub);
+      return stub;
+    });
+
+    const pending = readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+    await vi.waitFor(() => expect(started).toEqual(['session_1']));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(['session_1', 'session_2', 'session_3']));
+
+    gates.get('session_3')!.resolve({ snapshot: snapshotAt(202), states: [] });
+    gates.get('session_2')!.resolve({ snapshot, states: [] });
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(response.headers.get('etag')).toBe('"9"');
+    expect(await response.text()).toBe('export const a = 1;\n');
+    expect(stubs.get('session_2')?.getWorktreeFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      expectedRevision: 9,
+    });
+    expect(stubs.get('session_3')?.getWorktreeFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stale tuple as revision_mismatch from the winning session', async () => {
+    const control = controlStub({ file: { status: 'not_captured' } });
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const started: string[] = [];
+    const selectedFile = vi.fn(async () => ({ status: 'stale', currentRevision: 202 }));
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      return {
+        getWorktreeChangeStates: vi.fn(() => {
+          if (!started.includes(id)) started.push(id);
+          return gate.promise;
+        }),
+        getWorktreeFile: selectedFile,
+      };
+    });
+
+    const pending = failure(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        scope: 'uncommitted',
+        revision: 9,
+      })
+    );
+    await vi.waitFor(() => expect(started).toEqual(['session_1']));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() => expect(started).toEqual(['session_1', 'session_2', 'session_3']));
+
+    gates.get('session_2')!.resolve({ snapshot, states: [] });
+    const error = await pending;
+    expect(error).toMatchObject({
+      status: 409,
+      code: 'revision_mismatch',
+      options: { details: { currentRevision: 202 } },
+    });
+    expect(selectedFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      expectedRevision: 9,
+    });
+    gates.get('session_3')!.reject(new Error('late probe failure'));
+    await new Promise(resolve => setImmediate(resolve));
+  });
+
+  it('promotes only the earliest chat hit even when a later sibling settled first', async () => {
+    const control = controlStub({ file: { status: 'not_captured' } });
+    mocks.listWorkspaceChats.mockResolvedValue(chats('session_1', 'session_2', 'session_3'));
+    const gates = new Map<string, ReturnType<typeof deferred<SessionStates>>>();
+    const calls: Array<{ id: string; options: unknown }> = [];
+    const stubs = new Map<
+      string,
+      {
+        getWorktreeChangeStates: ReturnType<typeof vi.fn>;
+        getWorktreeFile: ReturnType<typeof vi.fn>;
+      }
+    >();
+    mocks.getSandboxSessionStub.mockImplementation((_env: Env, _owner: string, id: string) => {
+      const gate = deferred<SessionStates>();
+      gates.set(id, gate);
+      const getWorktreeChangeStates = vi.fn((options?: { seedLegacy?: boolean }) => {
+        calls.push({ id, options });
+        return gate.promise;
+      });
+      const stub = {
+        getWorktreeChangeStates,
+        getWorktreeFile: vi.fn(async () => fileResult),
+      };
+      stubs.set(id, stub);
+      return stub;
+    });
+
+    const pending = readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      revision: 9,
+    });
+    await vi.waitFor(() => expect(calls).toEqual([{ id: 'session_1', options: undefined }]));
+    gates.get('session_1')!.resolve({ snapshot: null, states: [] });
+    await vi.waitFor(() =>
+      expect(calls.map(call => call.id)).toEqual(['session_1', 'session_2', 'session_3'])
+    );
+
+    gates.get('session_3')!.resolve({ snapshot: snapshotAt(202), states: [] });
+    gates.get('session_2')!.resolve({ snapshot, states: [] });
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('export const a = 1;\n');
+    expect(calls).toEqual([
+      { id: 'session_1', options: undefined },
+      { id: 'session_2', options: { seedLegacy: false } },
+      { id: 'session_3', options: { seedLegacy: false } },
+      { id: 'session_2', options: undefined },
+    ]);
+    expect(stubs.get('session_2')?.getWorktreeFile).toHaveBeenCalledExactlyOnceWith({
+      path: 'src/a.ts',
+      scope: 'uncommitted',
+      expectedRevision: 9,
+    });
+    expect(stubs.get('session_3')?.getWorktreeFile).not.toHaveBeenCalled();
+  });
 
   it('seeds a session-local capture when the Sandbox object has none', async () => {
     const control = controlStub();
@@ -443,6 +852,141 @@ describe('the legacy session capture fallback', () => {
       code: 'changes_unavailable',
       options: { retryable: true, retryAfterSeconds: 2 },
     });
+  });
+});
+
+describe('changes_unavailable diagnostics', () => {
+  function assertBoundedCause(fields: Record<string, unknown>, expected: string) {
+    expect(fields.cause).toBe(expected);
+    expect(String(fields.cause)).toMatch(CONTROL_DIAGNOSTIC_STRING_CHARSET);
+    expect(String(fields.cause).length).toBeLessThanOrEqual(CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH);
+  }
+
+  it('attributes a Sandbox DO capture failure with bounded structured fields', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub();
+    control.getSavedWorktreeChanges.mockRejectedValue(
+      new Error(`DO unavailable\n${'x'.repeat(200)}`)
+    );
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_capture',
+      storage: 'sandbox_control',
+      worktreeId,
+      errorName: 'Error',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, `DO_unavailable_${'x'.repeat(113)}`);
+  });
+
+  it('attributes a Sandbox DO file read failure with the file operation', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub();
+    control.getSavedWorktreeFile.mockRejectedValue(new TypeError('DO file read failed'));
+
+    await expect(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        revision: 9,
+      })
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_file',
+      storage: 'sandbox_control',
+      worktreeId,
+      errorName: 'TypeError',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, 'DO_file_read_failed');
+  });
+
+  it('logs the retained legacy Session DO error when it turns capture into unavailable', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub();
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'ses_1', cloudAgentSessionId: 'workspace_session' },
+    ]);
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(async () => {
+        throw new Error('Session DO unavailable\nwith details');
+      }),
+    });
+
+    await expect(
+      readChangesCapture(env, auth, control, worktreeId, repositoryWorkspace)
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_capture',
+      storage: 'session',
+      worktreeId,
+      errorName: 'Error',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, 'Session_DO_unavailable_with_details');
+  });
+
+  it('attributes a legacy Session DO file read failure to the session storage', async () => {
+    const lines = captureDiagnostics();
+    const control = controlStub({ file: { status: 'not_captured' } });
+    mocks.listWorkspaceChats.mockResolvedValue([
+      { sessionId: 'ses_1', cloudAgentSessionId: 'workspace_session' },
+    ]);
+    mocks.getSandboxSessionStub.mockReturnValue({
+      getWorktreeChangeStates: vi.fn(async () => ({ snapshot, states: [] })),
+      getWorktreeFile: vi.fn(async () => {
+        throw new RangeError('Session file unavailable');
+      }),
+    });
+
+    await expect(
+      readChangeFile(env, auth, control, worktreeId, repositoryWorkspace, {
+        path: 'src/a.ts',
+        revision: 9,
+      })
+    ).rejects.toMatchObject({
+      status: 503,
+      code: 'changes_unavailable',
+      options: { retryable: true, retryAfterSeconds: 2 },
+    });
+
+    const diagnostics = unavailableDiagnostics(lines);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.fields).toMatchObject({
+      logTag: 'sandbox_control',
+      diagnosticEvent: 'cloud_agent_sandbox_v1_changes_unavailable',
+      operation: 'changes_file',
+      storage: 'session',
+      worktreeId,
+      errorName: 'RangeError',
+    });
+    assertBoundedCause(diagnostics[0]?.fields ?? {}, 'Session_file_unavailable');
   });
 });
 

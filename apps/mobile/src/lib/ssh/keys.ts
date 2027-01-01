@@ -1,39 +1,39 @@
 import { z } from 'zod';
 
-import { SSH_KEY_ALGORITHMS, SSH_KEY_SOURCES } from '@/lib/persist/schema';
+import { SSH_KEY_ALGORITHMS, SSH_KEY_SOURCES, sshKeys } from '@/lib/persist/schema';
 
-import { readRow, readRows, requireAccountId, type SshDatabase, updateRow } from './database';
+import {
+  readRow,
+  readRows,
+  requireAccountId,
+  type SshDatabase,
+  sshRowSchema,
+  sshSelectColumns,
+  updateRow,
+} from './database';
 import { newId } from './id';
 
-const METADATA_COLUMNS = `
-  id, label, algorithm, source,
-  public_key_openssh as publicKeyOpenssh,
-  fingerprint_sha256 as fingerprintSha256,
-  created_at as createdAt
-`;
+// Keep this an allowlist: any new sensitive column on ssh_keys stays out of
+// metadata projections unless it is deliberately added here.
+const KEY_METADATA_FIELDS = {
+  id: true,
+  label: true,
+  algorithm: true,
+  source: true,
+  publicKeyOpenssh: true,
+  fingerprintSha256: true,
+  createdAt: true,
+} as const;
 
-const COLUMNS = `
-  ${METADATA_COLUMNS},
-  private_key_openssh as privateKeyOpenssh,
-  passphrase
-`;
+const METADATA_COLUMNS = sshSelectColumns(sshKeys, [], Object.keys(KEY_METADATA_FIELDS));
 
-const keyMetadataSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  algorithm: z.enum(SSH_KEY_ALGORITHMS),
-  source: z.enum(SSH_KEY_SOURCES),
-  publicKeyOpenssh: z.string(),
-  fingerprintSha256: z.string(),
-  createdAt: z.number(),
-});
+const COLUMNS = sshSelectColumns(sshKeys);
+
+const keyRowSchema = sshRowSchema(sshKeys);
+
+const keyMetadataSchema = keyRowSchema.pick(KEY_METADATA_FIELDS);
 
 export type SshKeyMetadata = z.infer<typeof keyMetadataSchema>;
-
-const keyRowSchema = keyMetadataSchema.extend({
-  privateKeyOpenssh: z.string(),
-  passphrase: z.string().nullable(),
-});
 
 export type SshKey = z.infer<typeof keyRowSchema>;
 

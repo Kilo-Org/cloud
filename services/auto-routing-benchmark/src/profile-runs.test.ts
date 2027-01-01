@@ -209,6 +209,7 @@ import {
   processJob,
   publishPlatformRoutingTable,
   startRun,
+  sweepStaleRuns,
   sweepStaleRunsAndDrain,
 } from './run';
 import { settleProfileRunAttempts } from './profile-failure-history';
@@ -2270,6 +2271,72 @@ describe('sweepStaleRunsAndDrain', () => {
     expect(markProfilesReadyForRun).toHaveBeenCalledWith(env.BENCH_DB, runId);
     // The run completed with partial results rather than being failed wholesale.
     expect(markRunCompleted).toHaveBeenCalledWith(env.BENCH_DB, runId);
+  });
+
+  it('reports a stale-run read failure without bulk-failing runs', async () => {
+    const dbError = new Error(
+      'Failed query: select "id" from "benchmark_runs" where params: secret-run-token'
+    );
+    vi.mocked(listStaleRunningDeciderRuns).mockRejectedValueOnce(dbError);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(sweepStaleRunsAndDrain(env)).rejects.toBe(dbError);
+
+      expect(markStaleRunsFailed).not.toHaveBeenCalled();
+      expect(markProfilesFailedForRun).not.toHaveBeenCalled();
+      expect(recordLaneFailure).not.toHaveBeenCalled();
+      const logged = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(logged).toContainEqual({
+        event: 'benchmark_stale_runs_read_error',
+        error: 'Database query failed',
+      });
+      expect(warn.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        'secret-run-token'
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('logs a per-run profile cleanup failure and continues with later runs', async () => {
+    const firstRunId = 'decider-cleanup-1';
+    const secondRunId = 'decider-cleanup-2';
+    vi.mocked(listStaleRunningDeciderRuns).mockResolvedValue([
+      { id: firstRunId, purpose: 'platform' },
+      { id: secondRunId, purpose: 'platform' },
+    ]);
+    vi.mocked(getRunWithModels).mockImplementation(async (_db, id) => ({
+      run: { ...runningRun(id, 'platform'), status: 'completed' },
+      models: [],
+    }));
+    const cleanupError = new Error(
+      'Failed query: update "benchmark_profiles" set status = ? params: secret-profile-token'
+    );
+    vi.mocked(markProfilesFailedForRun)
+      .mockRejectedValueOnce(cleanupError)
+      .mockResolvedValueOnce(undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const staleRunIds = await sweepStaleRuns(env);
+
+      expect(staleRunIds).toEqual([firstRunId, secondRunId]);
+      expect(markProfilesFailedForRun).toHaveBeenCalledTimes(2);
+      expect(markProfilesFailedForRun).toHaveBeenNthCalledWith(2, env.BENCH_DB, secondRunId, {
+        failureClass: 'run_timed_out',
+        reason: 'timed out',
+      });
+      const logged = warn.mock.calls.map(([line]) => JSON.parse(String(line)));
+      expect(logged).toContainEqual({
+        event: 'benchmark_profile_fail_transition_error',
+        runId: firstRunId,
+        error: 'Database query failed',
+      });
+      expect(warn.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(
+        'secret-profile-token'
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('sends pending output recoveries in a single queue batch', async () => {

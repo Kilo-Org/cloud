@@ -95,12 +95,12 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 - `START_CALL_AMBIGUOUS` — ambiguous launch result; retry or fail on max attempts
 - `REQUEUE_TEMPORARY_PRECONDITION` — generic retryable precondition gate
 - `ACTOR_RESOLUTION_FAILED` — no eligible actor; owner blocked
-- `GITHUB_TOKEN_UNAVAILABLE` — actor resolved but no GitHub token
+- `GITHUB_TOKEN_UNAVAILABLE` — actor resolved but no GitHub token; permanent owner/integration failures requeue at the 6h owner cooldown, while per-finding orphans settle terminally as failed
 - `INVALID_CONFIG` — non-retryable config validation issue
 - `MISSING_OWNERSHIP` — invalid owner linkage
 - `PERMISSION_DENIED_PERMANENT` — non-retryable 403/forbidden
 - `UNSUPPORTED_SEVERITY` — unsupported finding severity
-- `INSUFFICIENT_CREDITS` — owner credit block, requeue with cooldown
+- `INSUFFICIENT_CREDITS` — owner credit block; claimed rows settle terminally as failed (no requeue)
 - `STATE_GUARD_REJECTED` — state guard failure (missing finding/session/user/context)
 - `SKIPPED_ALREADY_IN_PROGRESS` — analysis already running elsewhere
 - `SKIPPED_NO_LONGER_ELIGIBLE` — finding/config no longer eligible at launch time
@@ -111,6 +111,7 @@ pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 
 - `INSUFFICIENT_CREDITS`
 - `ACTOR_RESOLUTION_FAILED`
+- `GITHUB_TOKEN_UNAVAILABLE` (6h pause)
 - `OPERATOR_PAUSE`
 
 ### Log fields for correlation
@@ -209,13 +210,21 @@ WHERE s.block_reason = 'INSUFFICIENT_CREDITS'
 GROUP BY s.owned_by_organization_id, s.owned_by_user_id, s.block_reason, s.blocked_until;
 ```
 
-Do not clear the block until credits are restored. After top-up, clear the block; the next cron run retries.
+Do not clear the block until credits are restored. Credit-gated claimed rows settle terminally as `failed`
+with `INSUFFICIENT_CREDITS` and are not requeued; the block only pauses new findings during the cooldown.
+After top-up, clear the block so new work can launch.
+
+Permanent owner/integration GitHub token failures pause discovery for 6 hours with
+`block_reason = 'GITHUB_TOKEN_UNAVAILABLE'`; a successful token resolution clears the pause. Per-finding
+orphans (missing `platform_integration_id`) fail terminally without pausing the owner.
 
 ### Rollback and kill-switch
 
 **Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
-binding (caller `security-auto-analysis`); `CALLBACK_TOKEN_SECRET` and `NEXTAUTH_SECRET` resolve
-from production `/shared`. `ENVIRONMENT` fixes the source: `production` reads the bundle only and
+binding (caller `security-auto-analysis`); `NEXTAUTH_SECRET` resolves from production `/shared`.
+Production authenticates callbacks over the service binding, so `CALLBACK_TOKEN_SECRET` is not
+granted to the bundle and only the development `_DEV` binding serves the legacy callback HMAC.
+`ENVIRONMENT` fixes the source: `production` reads the bundle only and
 never falls back to the Secrets Store, `development` reads its own `_DEV` bindings, and any other
 value refuses every read. `INTERNAL_API_SECRET` is not in the bundle: production pins the
 lifecycle push to STS, and only the development binding serves the legacy push.

@@ -2,13 +2,18 @@ import { shouldShowCustomerSourceSurvey } from './CustomerSourceSurvey';
 
 describe('shouldShowCustomerSourceSurvey', () => {
   it('shows for a user without a saved source on app pages', () => {
-    expect(shouldShowCustomerSourceSurvey(null, '/profile')).toBe(true);
+    expect(shouldShowCustomerSourceSurvey(null, '/dashboard')).toBe(true);
+  });
+
+  it('does not cover the profile surface', () => {
+    expect(shouldShowCustomerSourceSurvey(null, '/profile')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(null, '/profile/')).toBe(false);
   });
 
   it('does not show after a user answers or dismisses the survey', () => {
-    expect(shouldShowCustomerSourceSurvey('GitHub', '/profile')).toBe(false);
-    expect(shouldShowCustomerSourceSurvey('', '/profile')).toBe(false);
-    expect(shouldShowCustomerSourceSurvey(undefined, '/profile')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey('GitHub', '/dashboard')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey('', '/dashboard')).toBe(false);
+    expect(shouldShowCustomerSourceSurvey(undefined, '/dashboard')).toBe(false);
   });
 
   it('does not show during product setup flows', () => {

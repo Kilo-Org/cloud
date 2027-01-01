@@ -2,7 +2,6 @@
 
 import { useEffect } from 'react';
 import { ErrorCode, type Purchase } from 'expo-iap';
-import { toast } from 'sonner-native';
 import { z } from 'zod';
 
 import {
@@ -15,6 +14,7 @@ import {
   STORE_PURCHASE_REFUNDED_MESSAGE,
   STORE_PURCHASE_VERIFICATION_FAILED_MESSAGE,
 } from '@kilocode/app-shared/commerce';
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { isStoreDeadlineError, withStoreDeadline } from '@/lib/iap/store-call-deadline';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 import { type CreditStorefront } from './storefront';
@@ -406,7 +406,7 @@ export function showDedupedPurchaseError(message: string) {
   }
 
   lastPurchaseErrorToast = { message, shownAt: now };
-  toast.error(message);
+  announcingToast.error(message);
 }
 
 export function getPurchaseCompletionId(purchase: Purchase): string {

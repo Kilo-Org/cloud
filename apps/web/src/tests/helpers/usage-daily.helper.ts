@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 
-import { usage_daily } from '@kilocode/db/schema';
+import { buildLeaderboardUsageRebuildQuery } from '@kilocode/db';
+import { usage_daily, usage_daily_days } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { usageFixtureValues, type UsageFixtureFields } from '@/tests/helpers/usage-hourly.helper';
 
@@ -27,4 +28,12 @@ export async function recordUsageDays(from: string, to: string): Promise<void> {
     FROM generate_series(${from}::date::timestamp, ${to}::date::timestamp - interval '1 day', interval '1 day') AS day
     ON CONFLICT (day) DO NOTHING
   `);
+}
+
+/** Builds `leaderboard_usage_daily` for every day recorded in `usage_daily_days`. */
+export async function buildLeaderboardUsage(): Promise<void> {
+  const days = await db.select({ day: usage_daily_days.day }).from(usage_daily_days);
+  for (const { day } of days) {
+    await db.execute(buildLeaderboardUsageRebuildQuery(day));
+  }
 }

@@ -120,6 +120,120 @@ describe('disconnectNativeSessions ordering', () => {
   });
 });
 
+describe('disconnectNativeSessions concurrency and failure handling', () => {
+  it('starts independent sessions in the same layer before releasing either', async () => {
+    const sessions = [session('target-a'), session('target-b')];
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
+    const registry = new Map(sessions.map(entry => [entry.sessionId, entry]));
+    const ssh = {
+      closeShell: () => undefined,
+      closeSftp: () => Promise.resolve(),
+      stopForwardById: () => Promise.resolve(),
+      listForwards: () => Promise.resolve([]),
+      disconnect: (sessionId: string) => {
+        started.push(sessionId);
+        const gate = deferred();
+        releases.set(sessionId, gate.resolve);
+        registry.delete(sessionId);
+        return gate.promise;
+      },
+      listSessions: () => Promise.resolve([...registry.values()]),
+    } as unknown as Parameters<typeof disconnectNativeSessions>[2];
+
+    const teardown = disconnectNativeSessions(sessions, [], ssh);
+    await flushMicrotasks();
+
+    expect([...started].sort()).toEqual(['target-a', 'target-b']);
+    for (const release of releases.values()) {
+      release();
+    }
+    await expect(teardown).resolves.toBe(true);
+  });
+
+  it('starts a shared jump hop only after all of its dependents settle', async () => {
+    const sessions = [session('target-a', 'hop'), session('target-b', 'hop'), session('hop')];
+    const started: string[] = [];
+    const releases = new Map<string, () => void>();
+    const registry = new Map(sessions.map(entry => [entry.sessionId, entry]));
+    const ssh = {
+      closeShell: () => undefined,
+      closeSftp: () => Promise.resolve(),
+      stopForwardById: () => Promise.resolve(),
+      listForwards: () => Promise.resolve([]),
+      disconnect: (sessionId: string) => {
+        started.push(sessionId);
+        const gate = deferred();
+        releases.set(sessionId, gate.resolve);
+        registry.delete(sessionId);
+        return gate.promise;
+      },
+      listSessions: () => Promise.resolve([...registry.values()]),
+    } as unknown as Parameters<typeof disconnectNativeSessions>[2];
+
+    const teardown = disconnectNativeSessions(sessions, [], ssh);
+    await flushMicrotasks();
+
+    expect([...started].sort()).toEqual(['target-a', 'target-b']);
+    releases.get('target-a')?.();
+    await flushMicrotasks();
+    expect(started).not.toContain('hop');
+    releases.get('target-b')?.();
+    await flushMicrotasks();
+    expect(started).toContain('hop');
+    releases.get('hop')?.();
+    await expect(teardown).resolves.toBe(true);
+  });
+
+  it('attempts each unique session once across duplicates, self-references, missing parents, and cycles', async () => {
+    const sessions = [
+      session('dup'),
+      session('dup'),
+      session('self', 'self'),
+      session('orphan', 'missing'),
+      session('a', 'b'),
+      session('b', 'a'),
+    ];
+    const { ssh, order, registry } = fakeSsh();
+    for (const entry of sessions) {
+      registry.set(entry.sessionId, entry);
+    }
+
+    const result = await disconnectNativeSessions(sessions, [], ssh);
+
+    expect(result).toBe(true);
+    expect(order).toHaveLength(5);
+    expect([...order].sort()).toEqual(['a', 'b', 'dup', 'orphan', 'self']);
+  });
+
+  it('continues after synchronous throws and rejections and fails verification', async () => {
+    const sessions = [session('target-a', 'hop'), session('target-b', 'hop'), session('hop')];
+    const calls: string[] = [];
+    const ssh = {
+      closeShell: () => undefined,
+      closeSftp: () => Promise.resolve(),
+      stopForwardById: () => Promise.resolve(),
+      listForwards: () => Promise.resolve([]),
+      disconnect: (sessionId: string) => {
+        calls.push(sessionId);
+        if (sessionId === 'target-a') {
+          throw new Error('synchronous disconnect failure');
+        }
+        if (sessionId === 'target-b') {
+          return Promise.reject(new Error('asynchronous disconnect failure'));
+        }
+        return Promise.resolve();
+      },
+      listSessions: () => Promise.resolve(sessions),
+    } as unknown as Parameters<typeof disconnectNativeSessions>[2];
+
+    const result = await disconnectNativeSessions(sessions, [], ssh);
+
+    expect(result).toBe(false);
+    expect([...calls].sort()).toEqual(['hop', 'target-a', 'target-b']);
+  });
+});
+
 describe('disconnectNativeSessions post-disconnect verification', () => {
   it('fails closed when a targeted session remains listed after disconnect resolves', async () => {
     const target = session('target');

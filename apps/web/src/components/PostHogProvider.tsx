@@ -52,11 +52,6 @@ type DeferredPostHogClient = {
   setRestricted: (restricted: boolean) => void;
 };
 
-function getEagerPostHogClient(): PostHogClient | undefined {
-  return (globalThis as typeof globalThis & { __KILO_EAGER_POSTHOG__?: PostHogClient })
-    .__KILO_EAGER_POSTHOG__;
-}
-
 function subscribeToWindowLocation(onStoreChange: () => void): () => void {
   window.addEventListener('popstate', onStoreChange);
   return () => window.removeEventListener('popstate', onStoreChange);
@@ -228,11 +223,8 @@ export function PostHogProvider({ children }: { children: React.ReactNode }) {
 
     const initialize = async () => {
       try {
-        let ph = getEagerPostHogClient();
-        if (!ph) {
-          const sdk = await import('posthog-js');
-          ph = sdk.default;
-        }
+        const sdk = await import('posthog-js');
+        const ph = sdk.default;
         if (!mountedRef.current) {
           loadingRef.current = false;
           return;

@@ -111,6 +111,20 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
 });
 export const CLOUD_AGENT_DEFAULT_PART_SECONDS = 45;
 export const CLOUD_AGENT_ROW_CAP_SECONDS = 75;
+// Wrapper-other parts are light enough to pack under a higher target
+// without approaching the 66s workers-47 critical path. At 35s the 42s
+// wrapper-other-2 runs solo while the lighter shards still pack cleanly.
+export const CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS = 35;
+
+// Planner pairing target in measured seconds. At the 75s row cap a paired
+// row (e.g. workers-2 32s + workers-44 43s) ran a 68-75s step plus ~20s of
+// setup, so one physical job took 86-89s. At 22s no two measured worker or
+// unit shards pair (the lightest sums exceed it), so each part runs in its
+// own parallel job bounded by its own seconds; a single part over the
+// target still runs alone, and wrapper-other uses its own higher target.
+// With CI_PACK_AGENT_LANES on, warm pull-request and merge-group rows give
+// worker shards two concurrent lanes instead.
+export const CLOUD_AGENT_PACK_TARGET_SECONDS = 22;
 
 export function cloudAgentPartSeconds(part) {
   return CLOUD_AGENT_PART_SECONDS[part] ?? CLOUD_AGENT_DEFAULT_PART_SECONDS;
@@ -118,7 +132,12 @@ export function cloudAgentPartSeconds(part) {
 
 export function cloudAgentRowSeconds(row) {
   if (!isValidCloudAgentRows([row])) return Number.POSITIVE_INFINITY;
-  return row.split('+').reduce((total, part) => total + cloudAgentPartSeconds(part), 0);
+  // A laned row's wall time is its longest lane, not the sum of its parts.
+  return Math.max(
+    ...row
+      .split('|')
+      .map(lane => lane.split('+').reduce((total, part) => total + cloudAgentPartSeconds(part), 0))
+  );
 }
 
 const ALL_CLOUD_AGENT_PARTS = new Set([...CLOUD_AGENT_FULL_PARTS, ...CLOUD_AGENT_TARGETED_PARTS]);
@@ -145,10 +164,7 @@ export function isValidCloudAgentParts(parts) {
   );
 }
 
-function isValidCloudAgentRow(row) {
-  if (typeof row !== 'string') return false;
-  const members = row.split('+');
-  if (!isValidCloudAgentParts(members)) return false;
+function isValidCloudAgentLane(members) {
   const indices = members.map(part => CANONICAL_PART_INDEX.get(part));
   if (indices.some((index, position) => position > 0 && index <= indices[position - 1])) {
     return false;
@@ -160,6 +176,21 @@ function isValidCloudAgentRow(row) {
   return seconds <= CLOUD_AGENT_ROW_CAP_SECONDS;
 }
 
+function isValidCloudAgentRow(row) {
+  if (typeof row !== 'string' || row === '') return false;
+  const lanes = row.split('|');
+  if (lanes.length > 2 || lanes.some(lane => lane === '')) return false;
+  // Only worker rows may carry lanes, and every part must be a worker shard.
+  if (
+    lanes.length === 2 &&
+    lanes.some(lane => lane.split('+').some(part => packableFamily(part) !== 'workers'))
+  )
+    return false;
+  const members = lanes.flatMap(lane => lane.split('+'));
+  if (!isValidCloudAgentParts(members)) return false;
+  return lanes.every(lane => isValidCloudAgentLane(lane.split('+')));
+}
+
 export function isValidCloudAgentRows(rows) {
   if (!Array.isArray(rows)) return false;
   if (rows.length === 0) return true;
@@ -168,7 +199,7 @@ export function isValidCloudAgentRows(rows) {
   const covered = new Set();
   for (const row of rows) {
     if (!isValidCloudAgentRow(row)) return false;
-    for (const member of row.split('+')) {
+    for (const member of row.split(/[+|]/)) {
       if (covered.has(member)) return false;
       covered.add(member);
     }
@@ -176,21 +207,76 @@ export function isValidCloudAgentRows(rows) {
   return true;
 }
 
+// Worker rows only: two execution lanes in one physical job. Each lane is
+// capped like a sequential row, so a laned row's wall time is its longest
+// lane. Longest first into the fullest lane that stays under the cap; a
+// single part over the cap gets a lane alone.
+function packWorkerLanes(members) {
+  const longestFirst = [...members].sort(
+    (a, b) =>
+      cloudAgentPartSeconds(b) - cloudAgentPartSeconds(a) ||
+      CANONICAL_PART_INDEX.get(a) - CANONICAL_PART_INDEX.get(b)
+  );
+  const bins = [];
+  for (const part of longestFirst) {
+    const seconds = cloudAgentPartSeconds(part);
+    let fullest = null;
+    for (const bin of bins) {
+      for (let lane = 0; lane < 2; lane++) {
+        if (bin.totals[lane] > 0 && bin.totals[lane] + seconds > CLOUD_AGENT_PACK_TARGET_SECONDS)
+          continue;
+        if (fullest === null || bin.totals[lane] > fullest.total)
+          fullest = { bin, lane, total: bin.totals[lane] };
+      }
+    }
+    if (fullest === null) {
+      bins.push({ lanes: [[part], []], totals: [seconds, 0] });
+    } else {
+      fullest.bin.lanes[fullest.lane].push(part);
+      fullest.bin.totals[fullest.lane] += seconds;
+    }
+  }
+  return bins.map(bin =>
+    bin.lanes
+      .filter(lane => lane.length > 0)
+      .map(lane =>
+        lane.sort((a, b) => CANONICAL_PART_INDEX.get(a) - CANONICAL_PART_INDEX.get(b)).join('+')
+      )
+      .join('|')
+  );
+}
+
 // Keep the selected logical parts as the source of truth and pack them only
 // for execution. Numeric shards of one family share the runner's per-row
 // setup and services, so packing stays inside a family. Longest first, each
-// part joins the fullest row that stays at or under the cap, which keeps the
-// longest row near the cap with as few rows as the cap allows. A single part
-// over the cap runs alone. Packing covers exactly the selected parts, so it
-// never widens a partial selection.
-export function packCloudAgentParts(parts) {
+// part joins the fullest row that stays at or under the planner's pairing
+// target, which keeps the longest row near the target with as few rows as
+// the target allows. A single part over the target runs alone. Packing
+// covers exactly the selected parts, so it never widens a partial selection.
+export function packCloudAgentParts(parts, { lanes = false } = {}) {
   if (!isValidCloudAgentParts(parts)) return [];
   const selected = new Set(parts);
-  const groups = [];
+  const rowsOut = [];
+  const pushRow = (firstPart, row) =>
+    rowsOut.push({ sortKey: CANONICAL_PART_INDEX.get(firstPart), row });
   for (const family of ['unit', 'workers', 'wrapper-other']) {
     const members = CANONICAL_CLOUD_AGENT_PARTS.filter(
       part => selected.has(part) && packableFamily(part) === family
     );
+    const packTarget =
+      family === 'wrapper-other'
+        ? CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS
+        : CLOUD_AGENT_PACK_TARGET_SECONDS;
+    if (lanes && family === 'workers') {
+      for (const row of packWorkerLanes(members))
+        pushRow(
+          row
+            .split(/[+|]/)
+            .reduce((a, b) => (CANONICAL_PART_INDEX.get(a) <= CANONICAL_PART_INDEX.get(b) ? a : b)),
+          row
+        );
+      continue;
+    }
     const longestFirst = [...members].sort(
       (a, b) =>
         cloudAgentPartSeconds(b) - cloudAgentPartSeconds(a) ||
@@ -201,7 +287,7 @@ export function packCloudAgentParts(parts) {
       const seconds = cloudAgentPartSeconds(part);
       let fullest = null;
       for (const bin of bins) {
-        if (bin.total + seconds > CLOUD_AGENT_ROW_CAP_SECONDS) continue;
+        if (bin.total + seconds > packTarget) continue;
         if (fullest === null || bin.total > fullest.total) fullest = bin;
       }
       if (fullest === null) {
@@ -211,21 +297,21 @@ export function packCloudAgentParts(parts) {
         fullest.total += seconds;
       }
     }
-    groups.push(...bins.map(bin => bin.parts));
+    for (const bin of bins) {
+      bin.parts.sort((a, b) => CANONICAL_PART_INDEX.get(a) - CANONICAL_PART_INDEX.get(b));
+      pushRow(bin.parts[0], bin.parts.join('+'));
+    }
   }
   for (const part of CANONICAL_CLOUD_AGENT_PARTS) {
-    if (selected.has(part) && packableFamily(part) === null) groups.push([part]);
+    if (selected.has(part) && packableFamily(part) === null) pushRow(part, part);
   }
-  for (const group of groups) {
-    group.sort((a, b) => CANONICAL_PART_INDEX.get(a) - CANONICAL_PART_INDEX.get(b));
-  }
-  groups.sort((a, b) => CANONICAL_PART_INDEX.get(a[0]) - CANONICAL_PART_INDEX.get(b[0]));
-  return groups.map(group => group.join('+'));
+  rowsOut.sort((a, b) => a.sortKey - b.sortKey);
+  return rowsOut.map(entry => entry.row);
 }
 
 export function cloudAgentLogicalPartsOfRows(rows) {
   if (!isValidCloudAgentRows(rows)) return [];
-  return rows.flatMap(row => row.split('+'));
+  return rows.flatMap(row => row.split(/[+|]/));
 }
 
 export const CLOUD_AGENT_FULL_ROWS = Object.freeze(packCloudAgentParts(CLOUD_AGENT_FULL_PARTS));
@@ -258,10 +344,12 @@ export function selectCloudAgentDependencyParts({ affected = {}, changed = false
   return [];
 }
 
-function fullPlan() {
+function fullPlan(laned = false) {
   return {
     parts: [...CLOUD_AGENT_FULL_PARTS],
-    rows: [...CLOUD_AGENT_FULL_ROWS],
+    rows: laned
+      ? packCloudAgentParts(CLOUD_AGENT_FULL_PARTS, { lanes: true })
+      : [...CLOUD_AGENT_FULL_ROWS],
     targetedFiles: [],
     targetedFromTestOnly: false,
   };
@@ -271,12 +359,12 @@ function emptyPlan() {
   return { parts: [], rows: [], targetedFiles: [], targetedFromTestOnly: false };
 }
 
-function targetedPlan(targetedParts, targetedFiles) {
-  if (!isValidCloudAgentParts(targetedParts)) return fullPlan();
+function targetedPlan(targetedParts, targetedFiles, laned = false) {
+  if (!isValidCloudAgentParts(targetedParts)) return fullPlan(laned);
   const parts = [...targetedParts];
   return {
     parts,
-    rows: packCloudAgentParts(parts),
+    rows: packCloudAgentParts(parts, { lanes: laned }),
     targetedFiles: Array.isArray(targetedFiles) ? [...targetedFiles] : [],
     targetedFromTestOnly: false,
   };
@@ -293,23 +381,30 @@ export function planCloudAgentParts({
   targetedFiles = [],
   affected = {},
   labels = [],
+  full = false,
+  laned = false,
 } = {}) {
-  if (!baseValid) return fullPlan();
+  if (full) return fullPlan(false);
+  // Lanes only ever apply to selected warm pull-request and merge-group
+  // jobs: push and full mode keep the sequential rows the verdict names.
+  const applyLanes = laned && (eventName === 'pull_request' || eventName === 'merge_group');
+  if (!baseValid) return fullPlan(applyLanes);
 
   if (eventName === 'pull_request') {
-    if (Array.isArray(labels) && labels.includes(CLOUD_AGENT_FULL_LABEL)) return fullPlan();
+    if (Array.isArray(labels) && labels.includes(CLOUD_AGENT_FULL_LABEL))
+      return fullPlan(applyLanes);
     if (!own) return emptyPlan();
-    if (targetedParts.length > 0) return targetedPlan(targetedParts, targetedFiles);
-    return fullPlan();
+    if (targetedParts.length > 0) return targetedPlan(targetedParts, targetedFiles, applyLanes);
+    return fullPlan(applyLanes);
   }
 
-  if (targetedParts.length > 0) return targetedPlan(targetedParts, targetedFiles);
+  if (targetedParts.length > 0) return targetedPlan(targetedParts, targetedFiles, applyLanes);
   const parts = selectCloudAgentDependencyParts({ affected, changed });
-  if (!isValidCloudAgentParts(parts)) return fullPlan();
+  if (!isValidCloudAgentParts(parts)) return fullPlan(applyLanes);
   const targetedFromTestOnly = parts.length === 1 && parts[0] === 'unit-targeted';
   return {
     parts,
-    rows: packCloudAgentParts(parts),
+    rows: packCloudAgentParts(parts, { lanes: applyLanes }),
     targetedFiles: targetedFromTestOnly ? targetedUnitFiles(affected) : [],
     targetedFromTestOnly,
   };
@@ -368,6 +463,7 @@ if (isMainModule(import.meta.url, process.argv[1]) && process.argv[2] === '--val
   }
 } else if (isMainModule(import.meta.url, process.argv[1])) {
   try {
+    const full = process.argv.includes('--full');
     const own = requireLiteralBoolean('CLOUD_AGENT_OWN', process.env.CLOUD_AGENT_OWN);
     const changed = requireLiteralBoolean(
       'CLOUD_AGENT_NEXT_CHANGED',
@@ -381,10 +477,16 @@ if (isMainModule(import.meta.url, process.argv[1]) && process.argv[2] === '--val
         }`
       );
     }
+    const laned =
+      process.env.CLOUD_AGENT_LANES === undefined
+        ? false
+        : requireLiteralBoolean('CLOUD_AGENT_LANES', process.env.CLOUD_AGENT_LANES);
     const plan = planCloudAgentParts({
       eventName,
       own,
       changed,
+      full,
+      laned,
       targetedParts: parseArray(process.env.CLOUD_AGENT_TARGETED_PARTS),
       targetedFiles: parseArray(process.env.CLOUD_AGENT_TARGETED_FILES),
       affected: readStdinJson(),

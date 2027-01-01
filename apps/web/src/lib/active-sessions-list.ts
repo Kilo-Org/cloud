@@ -9,7 +9,12 @@ import {
   resolveActiveSessionStatus,
 } from '@kilocode/app-shared/cloud-agent';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
-import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
+import {
+  ACTIVE_SESSIONS_PATH,
+  ACTIVE_SESSIONS_REFUSAL_ID_HEADER,
+  SCOPED_ACTIVE_SESSIONS_PATH,
+  scopedRosterResponseSchema,
+} from '@kilocode/session-ingest-contracts';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import {
   ActiveSessionsReadError,
@@ -22,6 +27,7 @@ import {
   type WorkerConnectProcedureOutcome,
 } from '@kilocode/web-shared/lib/worker-connect-retry';
 import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
   ServiceFetchTimeoutError,
   fetchWithinBudget,
   readJsonWithinBudget,
@@ -201,6 +207,7 @@ const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
 
 type EnrichmentRow = {
   session_id: string;
+  cloud_agent_session_id: string | null;
   cloud_agent_worktree_id: string | null;
   created_on_platform: string | null;
   created_at: string;
@@ -243,7 +250,6 @@ type EnrichmentRow = {
 type CloudCandidateRow = EnrichmentRow & {
   git_url: string | null;
   git_branch: string | null;
-  cloud_agent_session_id: string | null;
   /**
    * The tray's own liveness proof, selected alongside the candidate columns
    * with the same EXISTS clause the WHERE liveness predicate uses: true when
@@ -344,6 +350,9 @@ function mapEnrichedHeartbeatSession(
   }
   if (row.total_cost_microdollars != null) {
     mapped.totalCostMicrodollars = row.total_cost_microdollars;
+  }
+  if (row.cloud_agent_session_id != null) {
+    mapped.cloudAgentSessionId = row.cloud_agent_session_id;
   }
   const associatedPr = associatedPrFromRow(row);
   if (associatedPr) {
@@ -825,13 +834,159 @@ function startCandidateReads({
   return { cloudRead, hostedRead };
 }
 
+/** Mint for Session Ingest only, never forward an incoming Kilo API bearer. */
+type MintRosterToken = (organizationId: string | null, signal: AbortSignal) => Promise<string>;
+
+export async function listScopedRoster(
+  mint: MintRosterToken,
+  organizationId: string | null,
+  signal: AbortSignal
+) {
+  const token = await mint(organizationId, signal);
+  const url = new URL(`${SESSION_INGEST_WORKER_URL}${SCOPED_ACTIVE_SESSIONS_PATH}`);
+  if (organizationId !== null) url.searchParams.set('organizationId', organizationId);
+
+  let raw: unknown;
+  try {
+    const response = await fetchWithinBudget(
+      url.toString(),
+      { headers: { Authorization: `Bearer ${token}` }, signal, redirect: 'error' },
+      { budgetMs: CONTROL_PLANE_UPSTREAM_BUDGET_MS }
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (response.status === 503 || response.status === 504) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Session ingest is unavailable',
+        });
+      }
+      throw new TRPCError({
+        code: 'BAD_GATEWAY',
+        message: `Session ingest worker returned ${response.status}`,
+      });
+    }
+    raw = await readJsonWithinBudget(
+      response,
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+      CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+      signal
+    );
+  } catch (error) {
+    if (error instanceof TRPCError) throw error;
+    if (error instanceof ServiceFetchTimeoutError) {
+      console.warn({
+        event: 'active_sessions_upstream_timeout',
+        operation: 'instances',
+        stage: error.stage,
+        budget: 'control_plane_upstream',
+      });
+    }
+    if (error instanceof SyntaxError) {
+      throw new TRPCError({
+        code: 'BAD_GATEWAY',
+        message: 'Invalid scoped roster response from session ingest',
+        cause: error,
+      });
+    }
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session ingest is unavailable',
+      cause: error,
+    });
+  }
+  const parsed = scopedRosterResponseSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: 'Invalid scoped roster response from session ingest',
+      cause: parsed.error,
+    });
+  }
+  if (parsed.data.sessions.some(row => row.organizationId !== organizationId)) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: 'Invalid scoped roster response from session ingest',
+      cause: new Error('Cross-tenant session row returned by session ingest'),
+    });
+  }
+  return parsed.data;
+}
+
 /**
  * Fetch + parse + enrich the active sessions list for a user. This is the
  * extracted core of the tRPC `activeSessions.list` procedure: it takes no
  * tRPC context so the snapshot builder and other server-side callers can use
  * it directly. The router owns `ensureOrganizationAccess` before calling.
  */
-export async function listActiveSessions({
+export async function listActiveSessions(
+  input: ListActiveSessionsInput,
+  mintRosterToken?: MintRosterToken
+): Promise<{ sessions: ActiveSession[] }> {
+  if (!mintRosterToken) return listHeartbeatAndCloudSessions(input);
+
+  // Only a Session Ingest UTS credential can read /api/sessions/active/scoped.
+  // Never widen an omitted tenant or substitute the heartbeat result on a scoped refusal.
+  const organizationId = input.organizationId?.toLowerCase() ?? null;
+  const remaining = (input.deadlineAt ?? Infinity) - Date.now();
+  const timeout =
+    remaining <= 0
+      ? AbortSignal.abort(new DOMException('Scoped roster deadline exceeded', 'TimeoutError'))
+      : AbortSignal.timeout(Math.ceil(Math.min(CONTROL_PLANE_UPSTREAM_BUDGET_MS, remaining)));
+  const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+  const [roster, compatibility] = await Promise.all([
+    listScopedRoster(mintRosterToken, organizationId, signal),
+    // VS Code and CLI hosts still on /api/user/cli publish only to UserConnectionDO.
+    listHeartbeatAndCloudSessions({ ...input, organizationId }).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    ),
+  ]);
+  const sessions: ActiveSession[] = [];
+  for (const row of roster.sessions) {
+    if (row.parentSessionId !== null) continue;
+    if (input.sessionId !== undefined && row.sessionId !== input.sessionId) continue;
+    sessions.push({
+      id: row.sessionId,
+      organizationId,
+      title: row.title ?? 'Untitled session',
+      status: row.status ?? 'idle',
+      connectionId: row.connectionId,
+      scopedRosterWorktreeId: row.worktreeId,
+      scopedRosterFence: row.fence,
+      createdOnPlatform: row.createdOnPlatform ?? undefined,
+      lastActivityAt: row.lastActivityAt ?? undefined,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    });
+  }
+  if (!compatibility.ok) {
+    const { error } = compatibility;
+    if (sessions.length > 0 && !input.requireCompleteSnapshot) {
+      console.warn({
+        event: 'active_sessions_legacy_merge_failed',
+        scopedCount: sessions.length,
+        errorClass: error instanceof Error ? error.name : 'UnknownError',
+      });
+      return { sessions };
+    }
+    if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') throw error;
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Active sessions are temporarily unavailable',
+      cause: error,
+    });
+  }
+  // Prefer the scoped interrupt fence over a duplicate heartbeat.
+  if (!sessions.length) return compatibility.value;
+  const scopedIds = new Set(sessions.map(session => session.id));
+  for (const session of compatibility.value.sessions) {
+    if (!scopedIds.has(session.id)) sessions.push(session);
+  }
+  return { sessions };
+}
+
+async function listHeartbeatAndCloudSessions({
   userId,
   organizationId,
   includeCloudAgentSessions,
@@ -938,8 +1093,8 @@ export async function listActiveSessions({
       // shared mint the process keeps for later answers.
       const credential = sessionIngestWebRequest(
         sessionId === undefined
-          ? '/api/sessions/active'
-          : `/api/sessions/active?sessionId=${encodeURIComponent(sessionId)}`,
+          ? ACTIVE_SESSIONS_PATH
+          : `${ACTIVE_SESSIONS_PATH}?sessionId=${encodeURIComponent(sessionId)}`,
         userId,
         STS_SESSION_INGEST_ACTIVE_SESSIONS_READ
       );
@@ -1102,6 +1257,7 @@ export async function listActiveSessions({
             db
               .select({
                 session_id: cli_sessions_v2.session_id,
+                cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
                 cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
                 created_on_platform: cli_sessions_v2.created_on_platform,
                 created_at: cli_sessions_v2.created_at,

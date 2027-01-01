@@ -1,6 +1,6 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type { ManagerFolder } from '../infisical/client';
-import type { PolicySnapshotEntry } from '../policy/load';
+import type { PolicySnapshotEntry } from '../policy/schema';
 
 export { auditEvent, auditPrune, auditWatermark } from './audit-tables';
 

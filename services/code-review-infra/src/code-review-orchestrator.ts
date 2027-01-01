@@ -37,11 +37,7 @@ import {
   createCloudAgentNextCaller,
   type CloudAgentNextCaller,
 } from './cloud-agent-next-caller-auth';
-import {
-  derivedCallbackHeaders,
-  deriveReviewAttemptProof,
-  statusCallbackCredential,
-} from './status-callback-auth';
+import { deriveReviewAttemptProof, statusCallbackCredential } from './status-callback-auth';
 import {
   buildGitHubCloudReviewSkillCue,
   GITHUB_CLOUD_REVIEW_SKILL,
@@ -110,8 +106,7 @@ function callbackUrlForAttempt(apiUrl: string, reviewId: string, attemptId?: str
 }
 
 /**
- * The private callback target for Cloud Agent Next. Store authorization for both delivery modes
- * independently of the orchestrator's own status sender selector.
+ * The private proof-bearing target for Cloud Agent Next, independent of status writes.
  */
 async function callbackTargetForAttempt(
   apiUrl: string,
@@ -123,7 +118,6 @@ async function callbackTargetForAttempt(
   return {
     url: callbackUrlForAttempt(apiUrl, reviewId, attemptId),
     headers: {
-      ...(await derivedCallbackHeaders(callbackTokenSecret, reviewId, attemptId)),
       ...(attemptId
         ? {
             [CODE_REVIEW_ATTEMPT_PROOF_HEADER]: await deriveReviewAttemptProof(
@@ -1646,7 +1640,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
           : undefined;
       const prepareInput = buildPrepareSessionInput({
         sessionInput,
-        prompt: skillCue ? `${skillCue}\n\n${sessionInput.prompt}` : sessionInput.prompt,
+        prompt: skillCue ? `${sessionInput.prompt}\n\n${skillCue}` : sessionInput.prompt,
         ...(runtimeSkills === undefined ? {} : { runtimeSkills }),
         callbackTarget,
       });

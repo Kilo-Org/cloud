@@ -1,7 +1,9 @@
 /* eslint-disable max-lines -- the toggle consent-gating suite shares the createVoiceInputActions harness. */
+import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { act, TestRenderer } from '@/test/renderer';
 
 import {
   type VoiceInputControllerSnapshot,
@@ -9,6 +11,7 @@ import {
 } from './voice-input-controller';
 import { createVoiceInputActions, shouldAbortVoiceInputForOwner } from './use-voice-input-actions';
 import { __resetVoiceInputLanguageTagCacheForTests } from './voice-input-language';
+import { useVoiceRecognitionLanguages } from './use-voice-recognition-languages';
 
 const hapticsMock = vi.hoisted(() => ({
   impactAsync: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
@@ -140,7 +143,7 @@ type ActionHarness = {
   };
   disabled: ReturnType<typeof vi.fn>;
   draft: ReturnType<typeof vi.fn>;
-  onDraftChange: ReturnType<typeof vi.fn>;
+  onTranscript: ReturnType<typeof vi.fn>;
   openTranscriptionModelPicker: ReturnType<typeof vi.fn>;
   owner: string;
   setOwnerAlive: (alive: boolean) => void;
@@ -158,7 +161,7 @@ function buildActions(
 ): ActionHarness {
   const owner = overrides.owner ?? 'owner-A';
   const draft = vi.fn<() => string>(() => overrides.draft ?? 'draft text');
-  const onDraftChange = vi.fn<(nextDraft: string) => void>();
+  const onTranscript = vi.fn<(nextTranscript: string) => void>();
   const disabled = vi.fn<() => boolean>(() => overrides.disabled ?? false);
   // Mutable so a test can change the account while an alert is open.
   const account = { current: overrides.userId };
@@ -172,7 +175,7 @@ function buildActions(
     getDisabled: disabled,
     getDraft: draft,
     getLanguageTag: languageTag === undefined ? undefined : () => languageTag,
-    getOnDraftChange: () => onDraftChange,
+    getOnTranscript: () => onTranscript,
     getOwner: () => owner,
     getUserId: userId,
     isOwnerAlive: () => ownerAlive.current,
@@ -183,7 +186,7 @@ function buildActions(
     actions,
     disabled,
     draft,
-    onDraftChange,
+    onTranscript,
     openTranscriptionModelPicker,
     owner,
     setOwnerAlive: (alive: boolean) => {
@@ -201,6 +204,25 @@ async function flushPendingTasks(): Promise<void> {
     resolve(undefined);
   });
   await promise;
+}
+
+function VoiceRecognitionLanguagesConsumer() {
+  useVoiceRecognitionLanguages();
+  return null;
+}
+
+async function mountVoiceRecognitionLanguagesConsumer(): Promise<TestRenderer.ReactTestRenderer> {
+  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
+  await act(async () => {
+    ref.current = TestRenderer.create(createElement(VoiceRecognitionLanguagesConsumer));
+    await Promise.resolve();
+  });
+  const renderer = ref.current;
+  if (!renderer) {
+    throw new Error('renderer was not created');
+  }
+  await flushPendingTasks();
+  return renderer;
 }
 
 function idleSnapshot(): VoiceInputControllerSnapshot {
@@ -263,8 +285,8 @@ describe('useVoiceInput integration', () => {
     });
 
     describe('toggle', () => {
-      it('starts when idle, using the app language and passing draft/feedback callbacks', async () => {
-        const { actions, onDraftChange, openTranscriptionModelPicker, owner } = buildActions({
+      it('starts when idle, preparing the draft and passing transcript callbacks', async () => {
+        const { actions, draft, onTranscript, openTranscriptionModelPicker, owner } = buildActions({
           draft: 'hello',
         });
         mockController.setSnapshot(idleSnapshot());
@@ -277,10 +299,10 @@ describe('useVoiceInput integration', () => {
         if (!startOptions) {
           throw new Error('controller.start was not called');
         }
-        expect(startOptions.baseDraft).toBe('hello');
+        expect(draft).toHaveBeenCalledTimes(1);
         expect(startOptions.languageTag).toBe('en-US');
         expect(startOptions.owner).toBe(owner);
-        expect(startOptions.onDraftChange).toBe(onDraftChange);
+        expect(startOptions.onDraftChange).toBe(onTranscript);
         // The engine's feedback is delivered through the owner's bound
         // navigation, so an alert raised long after this render still knows
         // which root owns it.
@@ -1031,26 +1053,78 @@ describe('useVoiceInput integration', () => {
           status: 'download_scheduled',
           message: '',
         });
+        const consumer = await mountVoiceRecognitionLanguagesConsumer();
+        try {
+          await actions.toggle();
 
-        await actions.toggle();
+          const buttons = alertMock.alert.mock.calls[0]?.[2] as
+            | { text: string; onPress?: () => void }[]
+            | undefined;
+          const download = buttons?.find(
+            button => button.text === i18n.t('voiceInput.downloadOfflineModel')
+          );
+          download?.onPress?.();
+          await flushPendingTasks();
 
-        const buttons = alertMock.alert.mock.calls[0]?.[2] as
-          | { text: string; onPress?: () => void }[]
-          | undefined;
-        const download = buttons?.find(
-          button => button.text === i18n.t('voiceInput.downloadOfflineModel')
-        );
-        download?.onPress?.();
-        await flushPendingTasks();
+          expect(toastMock.success).toHaveBeenCalledWith(
+            i18n.t('voiceInput.offlineModelDownloadScheduled'),
+            undefined
+          );
+          expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
+            i18n.t('voiceInput.offlineModelDownloadScheduled')
+          );
+          expect(mockController.start).not.toHaveBeenCalled();
+          // Scheduling must not eagerly re-probe and cache the pre-download
+          // installed list for the session even with a mounted consumer.
+          expect(getSupportedLocalesMock).toHaveBeenCalledTimes(1);
+        } finally {
+          consumer.unmount();
+        }
+      });
 
-        expect(toastMock.success).toHaveBeenCalledWith(
-          i18n.t('voiceInput.offlineModelDownloadScheduled'),
-          undefined
-        );
-        expect(accessibilityMock.announceForAccessibility).toHaveBeenCalledWith(
-          i18n.t('voiceInput.offlineModelDownloadScheduled')
-        );
-        expect(mockController.start).not.toHaveBeenCalled();
+      it('re-queries the installed list after a scheduled download completes', async () => {
+        const { actions } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        mockController.supportsOnDevice.mockReturnValue(true);
+        voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('declined');
+        platformMock.OS = 'android';
+        localizationMock.getLocales.mockReturnValue([{ languageTag: 'de-DE' }]);
+        getSupportedLocalesMock.mockResolvedValue({
+          locales: ['de-DE', 'en-US'],
+          installedLocales: ['en-US'],
+        });
+        await i18n.changeLanguage('de');
+        triggerOfflineModelDownloadMock.mockResolvedValueOnce({
+          status: 'download_scheduled',
+          message: '',
+        });
+        const consumer = await mountVoiceRecognitionLanguagesConsumer();
+        try {
+          await actions.toggle();
+
+          const buttons = alertMock.alert.mock.calls[0]?.[2] as
+            | { text: string; onPress?: () => void }[]
+            | undefined;
+          const download = buttons?.find(
+            button => button.text === i18n.t('voiceInput.downloadOfflineModel')
+          );
+          download?.onPress?.();
+          await flushPendingTasks();
+
+          getSupportedLocalesMock.mockResolvedValueOnce({
+            locales: ['de-DE', 'en-US'],
+            installedLocales: ['de-DE', 'en-US'],
+          });
+          alertMock.alert.mockClear();
+
+          await actions.toggle();
+
+          expect(alertMock.alert).not.toHaveBeenCalled();
+          expect(mockController.start).toHaveBeenCalledTimes(1);
+          expect(mockController.start.mock.calls[0]?.[0]?.requiresOnDeviceRecognition).toBe(true);
+        } finally {
+          consumer.unmount();
+        }
       });
 
       it('reaches on-device recognition on the next tap after a completed model download', async () => {

@@ -55,13 +55,31 @@ vi.mock('@/components/ui/text', () => ({
 // The shared row is a host element here; its trailing cell is the only control
 // the row renders, so the suite reads the cell rather than the row.
 vi.mock('@/components/ui/configure-row', () => ({
-  ConfigureRow: (props: { title?: string; trailing?: ReactNode; trailingIsTarget?: boolean }) =>
+  ConfigureRow: (props: {
+    title?: string;
+    trailing?: ReactNode;
+    titleBadge?: ReactNode;
+    trailingIsTarget?: boolean;
+    pressTarget?: 'row' | 'content';
+    contentAccessibilityLabel?: string;
+    accessibilityLabel?: string;
+    onPress?: () => void;
+  }) =>
     createElement(
       'RowMock',
-      { title: props.title, trailingIsTarget: props.trailingIsTarget },
+      {
+        title: props.title,
+        trailingIsTarget: props.trailingIsTarget,
+        pressTarget: props.pressTarget,
+        contentAccessibilityLabel: props.contentAccessibilityLabel,
+        accessibilityLabel: props.accessibilityLabel,
+        onPress: props.onPress,
+      },
+      props.titleBadge ?? null,
       props.trailing ?? null
     ),
 }));
+vi.mock('@/components/ui/row-chevron', () => ({ RowChevron: 'RowChevron' }));
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   Check: 'Check',
@@ -259,20 +277,119 @@ describe('IntegrationProviderRow action cell', () => {
     expect(root.findAllByType('TextMock').map(node => node.props.children)).toContain('Connect');
   });
 
-  it('leaves an installed row inert so a stray press cannot disconnect', () => {
-    const root = renderRow({
+  it.each<[IntegrationScope, string | undefined]>([
+    ['personal', undefined],
+    ['organization', 'owner'],
+  ])(
+    'opens GitHub management from the installed $scope row body while keeping Disconnect separate',
+    (scope, role) => {
+      const root = renderRow({
+        row: integrationRow({
+          installed: true,
+          accountLabel: 'octocat',
+          disconnectIntegrationId: 'gh-1',
+          canDisconnectNatively: true,
+        }),
+        scope,
+        role,
+      });
+      const row = sharedRow(root);
+      expect(row.props.pressTarget).toBe('content');
+      expect(row.props.onPress).toBeTypeOf('function');
+      expect(row.props.contentAccessibilityLabel).toBe(
+        [i18n.t('common.manageOnWeb'), 'GitHub', 'Connected to octocat'].join(
+          i18n.t('common.sentenceJoiner')
+        )
+      );
+      expect(root.findAllByType('RowChevron')).toHaveLength(1);
+
+      const [disconnect] = root.findAll(node => Object.is(node.type, 'Button'));
+      if (!disconnect) {
+        throw new Error('the installed row rendered no Disconnect control');
+      }
+      expect(disconnect.props.accessibilityLabel).toBe('GitHub, Disconnect');
+      // The chevron sits beside the title, inside the tappable content, never
+      // in the trailing control cell.
+      expect(disconnect.findAllByType('RowChevron')).toHaveLength(0);
+      press(disconnect);
+      expect(calls.disconnect).toHaveBeenCalledOnce();
+      expect(calls.manageOnWeb).not.toHaveBeenCalled();
+
+      press(row);
+      expect(calls.manageOnWeb).toHaveBeenCalledOnce();
+      expect(calls.disconnect).toHaveBeenCalledOnce();
+      expect(calls.connect).not.toHaveBeenCalled();
+    }
+  );
+
+  it('keeps non-managed installed rows without a row-body press or chevron', () => {
+    const managedOnWeb = renderRow({
+      row: integrationRow({
+        installed: true,
+        accountLabel: 'octocat',
+        webManaged: true,
+      }),
+      scope: 'personal',
+    });
+    expect(sharedRow(managedOnWeb).props.pressTarget).toBeUndefined();
+    expect(sharedRow(managedOnWeb).props.onPress).toBeUndefined();
+    expect(managedOnWeb.findAllByType('RowChevron')).toHaveLength(0);
+    act(() => {
+      renderer?.unmount();
+    });
+
+    const nonGitHub = renderRow({
+      row: integrationRow({
+        provider: 'bitbucket',
+        installed: true,
+        accountLabel: 'workspace',
+        disconnectIntegrationId: 'bitbucket-1',
+        canDisconnectNatively: true,
+      }),
+      scope: 'organization',
+      role: 'owner',
+    });
+    expect(sharedRow(nonGitHub).props.pressTarget).toBeUndefined();
+    expect(sharedRow(nonGitHub).props.onPress).toBeUndefined();
+    expect(nonGitHub.findAllByType('RowChevron')).toHaveLength(0);
+    act(() => {
+      renderer?.unmount();
+    });
+
+    const pending = renderRow({
+      row: integrationRow({
+        installed: true,
+        accountLabel: 'octocat',
+        actionPending: true,
+      }),
+      scope: 'personal',
+    });
+    expect(sharedRow(pending).props.pressTarget).toBeUndefined();
+    expect(sharedRow(pending).props.onPress).toBeUndefined();
+    expect(pending.findAllByType('RowChevron')).toHaveLength(0);
+    act(() => {
+      renderer?.unmount();
+    });
+
+    const blocked = renderRow({
       row: integrationRow({
         installed: true,
         accountLabel: 'octocat',
         disconnectIntegrationId: 'gh-1',
         canDisconnectNatively: true,
       }),
-      scope: 'personal',
+      scope: 'organization',
+      role: 'member',
     });
-
-    const [disconnect] = controls(root);
-    expect(disconnect?.props.accessibilityLabel).toBe('GitHub, Disconnect');
-    expect(calls.connect).not.toHaveBeenCalled();
+    expect(sharedRow(blocked).props.pressTarget).toBeUndefined();
+    expect(sharedRow(blocked).props.onPress).toBeTypeOf('function');
+    expect(sharedRow(blocked).props.accessibilityLabel).toBe(
+      ['Open in browser', 'GitHub', 'Connected to octocat'].join(i18n.t('common.sentenceJoiner'))
+    );
+    expect(blocked.findAllByType('RowChevron')).toHaveLength(0);
+    press(sharedRow(blocked));
+    expect(calls.manageOnWeb).toHaveBeenCalledOnce();
+    expect(calls.disconnect).not.toHaveBeenCalled();
   });
 
   it.each<[IntegrationScope, string | undefined, boolean]>([

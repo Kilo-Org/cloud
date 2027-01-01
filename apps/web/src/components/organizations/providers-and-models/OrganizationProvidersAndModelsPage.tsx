@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
@@ -19,7 +19,7 @@ import {
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { OrganizationAdminContextProvider } from '../OrganizationContextWrapper';
 import { useUserOrganizationRole } from '../OrganizationContext';
-import { OrganizationPageHeader } from '../OrganizationPageHeader';
+import { SetPageTitle } from '@/components/SetPageTitle';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { headquartersOptions } from './ProviderCountry';
@@ -50,7 +50,10 @@ import { CustomRoutersCard } from '@/components/auto-routing/CustomRoutersCard';
 import { ClassifierBlockNotice } from '@/components/auto-routing/ClassifierBlockNotice';
 import { AutoRoutingModeCard } from '@/components/auto-routing/AutoRoutingModeCard';
 import { getOfferingDataPolicy } from '@/components/organizations/providers-and-models/offeringDataPolicy';
-import { getOfferingPricing } from '@/components/organizations/providers-and-models/offeringPricing';
+import {
+  getOfferingPricing,
+  getOfferingRegionalPrices,
+} from '@/components/organizations/providers-and-models/offeringPricing';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
   kiloByokOnlyOfferings,
@@ -106,11 +109,7 @@ export function OrganizationProvidersAndModelsPage({
   return (
     <OrganizationAdminContextProvider role={role}>
       <div className="flex w-full flex-col gap-y-8">
-        <OrganizationPageHeader
-          organizationId={organizationId}
-          title={isEnterprise ? 'Providers & Models' : 'Auto routing'}
-          showBackButton={false}
-        />
+        <SetPageTitle title={isEnterprise ? 'Providers & Models' : 'Auto routing'} />
         {isEnterprise ? (
           <EnterpriseModelAccess organizationId={organizationId} settings={organization.settings} />
         ) : (
@@ -172,6 +171,8 @@ function EnterpriseModelAccess({
     [kiloByokOnlyProviderRules]
   );
   const showGatewayAvailability = gatewaySettings !== undefined;
+  // Once loaded, gateway settings win even when null: the organization may be stale after a change.
+  const dataRegion = (gateway ? gatewaySettings?.data_region : settings.data_region) ?? null;
   const disableNewModels =
     gatewaySettings?.disable_new_models ?? settings.disable_new_models ?? false;
   const {
@@ -185,6 +186,28 @@ function EnterpriseModelAccess({
     openRouterModels,
     openRouterProviders,
   });
+
+  const modelDetailsTriggerRef = useRef<HTMLElement | null>(null);
+  const providerDetailsTriggerRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const captureActiveElement = useCallback((): HTMLElement | null => {
+    const activeElement = document.activeElement;
+    return activeElement instanceof HTMLElement ? activeElement : null;
+  }, []);
+  const handleOpenModelDetails = useCallback(
+    (modelId: string) => {
+      modelDetailsTriggerRef.current = captureActiveElement();
+      actions.setInfoModelId(modelId);
+    },
+    [actions, captureActiveElement]
+  );
+  const handleOpenProviderDetails = useCallback(
+    (providerSlug: string) => {
+      providerDetailsTriggerRef.current = captureActiveElement();
+      actions.setInfoProviderSlug(providerSlug);
+    },
+    [actions, captureActiveElement]
+  );
 
   const preferredModels = usePreferredModels();
   const preferredIndexByModelId = useMemo(() => {
@@ -396,6 +419,7 @@ function EnterpriseModelAccess({
         openRouterRequired: model.endpoint.openrouter_required === true,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
+        regionalPrices: getOfferingRegionalPrices(model.endpoint, model.output_modalities),
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
       });
     }
@@ -465,10 +489,11 @@ function EnterpriseModelAccess({
     return row ?? null;
   }, [providerRows, state.infoProviderSlug]);
 
+  const infoProviderSlug = infoProvider?.providerSlug ?? null;
   const infoProviderModels = useMemo((): ProviderModelRow[] => {
-    if (!infoProvider) return [];
+    if (!infoProviderSlug) return [];
     const provider = openRouterProviders.find(
-      p => normalizeInferenceProviderId(p.slug) === infoProvider.providerSlug
+      p => normalizeInferenceProviderId(p.slug) === infoProviderSlug
     );
     if (!provider) return [];
 
@@ -483,8 +508,9 @@ function EnterpriseModelAccess({
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         openRouterRequired: model.endpoint.openrouter_required === true,
-        kiloByokOnly: isKiloByokOnlyOffering(variantId, infoProvider.providerSlug),
+        kiloByokOnly: isKiloByokOnlyOffering(variantId, infoProviderSlug),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
+        regionalPrices: getOfferingRegionalPrices(model.endpoint, model.output_modalities),
         ...getOfferingPricing(model.endpoint.pricing, model.output_modalities),
         ...getOfferingDataPolicy(provider, model),
       });
@@ -493,7 +519,7 @@ function EnterpriseModelAccess({
     rows.sort(compareModelRows);
 
     return rows;
-  }, [infoProvider, isKiloByokOnlyOffering, openRouterProviders, preferredIndexByModelId]);
+  }, [infoProviderSlug, isKiloByokOnlyOffering, openRouterProviders, preferredIndexByModelId]);
 
   const changeActions = {
     isSaving: updateOrganizationSettings.isPending,
@@ -516,7 +542,7 @@ function EnterpriseModelAccess({
     ) : null;
 
   return (
-    <>
+    <div ref={contentRef} tabIndex={-1} className="flex w-full flex-col gap-y-8 outline-none">
       {isByokRulesError && !kiloByokOnlyProviderRules && (
         <div className="flex flex-wrap items-center gap-3 text-sm" role="alert">
           Unable to load which models need your own API key (BYOK). Privacy details are hidden and
@@ -529,13 +555,14 @@ function EnterpriseModelAccess({
       <Tabs
         defaultValue="models"
         // Lets the end of the page scroll clear of the fixed status bar.
-        className={hasUnsavedChanges ? 'pb-32' : undefined}
+        className={hasUnsavedChanges ? 'pb-40' : undefined}
         onValueChange={value => {
           setActiveTab(value);
           if (value === 'auto-routing') setAutoRoutingTabMounted(true);
         }}
       >
-        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:min-h-11">
+        {/* Each row's touch target extends outward, to at least 44px, without overlapping the other row. */}
+        <TabsList className="w-fit max-sm:grid max-sm:h-auto max-sm:w-full max-sm:grid-cols-2 max-sm:*:relative max-sm:*:min-h-9 max-sm:*:after:absolute max-sm:*:after:inset-x-0 max-sm:*:after:-top-2.25 max-sm:*:after:bottom-0 max-sm:*:nth-[n+3]:after:top-0 max-sm:*:nth-[n+3]:after:-bottom-2.25">
           <TabsTrigger value="models">Models</TabsTrigger>
           <TabsTrigger value="providers">Providers</TabsTrigger>
           <TabsTrigger value="auto-routing">Auto routing</TabsTrigger>
@@ -565,7 +592,7 @@ function EnterpriseModelAccess({
               showOpenRouterRequired={showGatewayAvailability}
               onToggleModelAllowed={handleToggleModelAllowed}
               onSetModelsAllowed={handleSetModelsAllowed}
-              onOpenModelDetails={actions.setInfoModelId}
+              onOpenModelDetails={handleOpenModelDetails}
               newModelsDisabledByDefault={disableNewModels}
             />
           )}
@@ -595,7 +622,7 @@ function EnterpriseModelAccess({
                 if (canEditLists)
                   dispatch({ type: 'SET_PROVIDERS_ENABLED', providerSlugs, nextEnabled });
               }}
-              onOpenProviderDetails={actions.setInfoProviderSlug}
+              onOpenProviderDetails={handleOpenProviderDetails}
             />
           )}
         </TabsContent>
@@ -625,6 +652,7 @@ function EnterpriseModelAccess({
 
       <ModelDetailsDialog
         showGatewayAvailability={showGatewayAvailability}
+        dataRegion={dataRegion}
         open={state.infoModelId !== null}
         canEdit={canEditLists}
         infoModel={infoModel}
@@ -645,11 +673,24 @@ function EnterpriseModelAccess({
         onToggleModelAllowed={handleToggleModelAllowed}
         onToggleProviderEnabled={handleToggleProviderEnabled}
         onClose={() => actions.setInfoModelId(null)}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const trigger = modelDetailsTriggerRef.current;
+          modelDetailsTriggerRef.current = null;
+          // Toggling Enabled with "Show enabled only" active can unmount the row
+          // that opened the dialog, so fall back to the stable page container.
+          if (trigger?.isConnected) {
+            trigger.focus();
+          } else {
+            contentRef.current?.focus();
+          }
+        }}
         footer={dialogFooter}
       />
 
       <ProviderDetailsDialog
         showGatewayAvailability={showGatewayAvailability}
+        dataRegion={dataRegion}
         open={state.infoProviderSlug !== null}
         canEdit={canEditLists}
         infoProvider={infoProvider}
@@ -661,6 +702,16 @@ function EnterpriseModelAccess({
         onToggleModelAllowed={handleToggleModelAllowed}
         onSetModelsAllowed={handleSetModelsAllowed}
         onClose={() => actions.setInfoProviderSlug(null)}
+        onCloseAutoFocus={event => {
+          event.preventDefault();
+          const trigger = providerDetailsTriggerRef.current;
+          providerDetailsTriggerRef.current = null;
+          if (trigger?.isConnected) {
+            trigger.focus();
+          } else {
+            contentRef.current?.focus();
+          }
+        }}
         footer={dialogFooter}
       />
 
@@ -670,6 +721,6 @@ function EnterpriseModelAccess({
         }
         {...changeActions}
       />
-    </>
+    </div>
   );
 }

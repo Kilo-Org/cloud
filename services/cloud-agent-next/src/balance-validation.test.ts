@@ -308,6 +308,82 @@ describe('balance-validation', () => {
       });
     });
 
+    describe('balance fetch failure logging', () => {
+      function fetchFailureRecords(records: Record<string, unknown>[]) {
+        return records.filter(record => Object.values(record).includes('Failed to fetch balance'));
+      }
+
+      it('redacts credentials and bounds oversized transport errors', async () => {
+        const logs = captureLogs();
+        const token = jwt.sign(
+          {
+            version: 3,
+            kiloUserId: 'user_123',
+            apiTokenPepper: 'current-pepper',
+            aud: ['kilo-api'],
+            tokenPurpose: 'delegated-workload',
+            credentialExchange: false,
+          },
+          'test-secret',
+          { expiresIn: 3600 }
+        );
+        const oversizedSuffix = `${'x'.repeat(5_000)}OVERSIZED_SUFFIX`;
+        fetchMock.mockRejectedValue(
+          new Error(`balance request failed for ${token} ${oversizedSuffix}`)
+        );
+
+        await expect(validateBalanceOnly(token, undefined, mockEnv)).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Failed to verify balance',
+        });
+
+        const failures = fetchFailureRecords(logs.records);
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toMatchObject({ errorClass: 'Error' });
+        const loggedError = failures[0].error;
+        expect(typeof loggedError).toBe('string');
+        const errorText = loggedError as string;
+        expect(new TextEncoder().encode(errorText).byteLength).toBeLessThanOrEqual(4096);
+        expect(errorText).toContain('[redacted]');
+        expect(errorText).not.toContain(token);
+        expect(errorText).not.toContain('OVERSIZED_SUFFIX');
+      });
+
+      it('redacts runtime secrets and issued attestation headers from oversized transport errors', async () => {
+        const logs = captureLogs();
+        const runtimeSecret = 'test-secret';
+        const token = runtimeAuthorizationToken();
+        let attestingHeader = '';
+        fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+          attestingHeader = new Headers(init.headers).get(RUNTIME_PROXY_ATTESTATION_HEADER) ?? '';
+          throw new Error(
+            `balance request failed for ${token} ${runtimeSecret} ${attestingHeader} ${'y'.repeat(5_000)}OVERSIZED_SUFFIX`
+          );
+        });
+
+        await expect(validateBalanceOnly(token, undefined, mockEnv)).resolves.toEqual({
+          success: false,
+          status: 500,
+          message: 'Failed to verify balance',
+        });
+        expect(attestingHeader.length).toBeGreaterThan(0);
+
+        const failures = fetchFailureRecords(logs.records);
+        expect(failures).toHaveLength(1);
+        expect(failures[0]).toMatchObject({ errorClass: 'Error' });
+        const loggedError = failures[0].error;
+        expect(typeof loggedError).toBe('string');
+        const errorText = loggedError as string;
+        expect(new TextEncoder().encode(errorText).byteLength).toBeLessThanOrEqual(4096);
+        expect(errorText).toContain('[redacted]');
+        expect(errorText).not.toContain(token);
+        expect(errorText).not.toContain(runtimeSecret);
+        expect(errorText).not.toContain(attestingHeader);
+        expect(errorText).not.toContain('OVERSIZED_SUFFIX');
+      });
+    });
+
     it('fails closed if bearer classification throws', async () => {
       const decode = vi.spyOn(jwt, 'decode').mockImplementationOnce(() => {
         throw new Error('Malformed token');

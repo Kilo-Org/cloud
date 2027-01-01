@@ -1,3 +1,4 @@
+// oxlint-disable max-lines
 import * as React from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 
@@ -170,6 +171,24 @@ describe('ToolDiffPreview', () => {
       throw new Error('truncatedLabel not found');
     }
     expect((truncatedLabel.props as { children?: string }).children).toBe('common.truncated');
+  });
+
+  it('keeps the Truncated label outside the LTR diff grid', () => {
+    const renderer = mountFirstCommit(makeModel({ truncated: true, language: null }));
+    const ltrView = findByType(renderer.root, 'View').find(
+      node => (node.props as { style?: { direction?: string } }).style?.direction === 'ltr'
+    );
+    const truncatedLabel = truncatedLabelOf(renderer.root);
+    expect(ltrView).toBeDefined();
+    expect(truncatedLabel).toBeDefined();
+    if (!ltrView || !truncatedLabel) {
+      throw new Error('expected LTR view and truncated label');
+    }
+    let ancestor = truncatedLabel.parent;
+    while (ancestor) {
+      expect(ancestor).not.toBe(ltrView);
+      ancestor = ancestor.parent;
+    }
   });
 
   it('does not show the Truncated label when the model is not truncated', () => {

@@ -28,6 +28,8 @@ import { autoRoutingAnalyticsRouter } from './auto-routing-analytics-router';
 import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingTableInputSchema,
+  AutoRoutingTableOutputSchema,
+  AutoRoutingTimeseriesOutputSchema,
   DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT,
   type AutoRoutingDimension,
 } from './auto-routing-analytics-schemas';
@@ -1346,6 +1348,8 @@ describe('scopes', () => {
         callerFor(as).getTable({ ...baseInput, groupBy: ['taskType', 'subtaskType'], ...input }),
       getDailySavings: (input: Record<string, unknown>, as: TestUser = user) =>
         callerFor(as).getDailySavings({ ...baseInput, ...input }),
+      getSavingsBreakdown: (input: Record<string, unknown>, as: TestUser = user) =>
+        callerFor(as).getSavingsBreakdown({ ...baseInput, splitBy: 'mode', ...input }),
     };
 
     beforeEach(() => {
@@ -1408,18 +1412,20 @@ describe('scopes', () => {
           signedOrganizationId: orgA.id,
         });
         const call = (input: Record<string, unknown>) =>
-          _name === 'getDailySavings'
-            ? signed.getDailySavings({ ...baseInput, ...input })
-            : _name === 'getTable'
-              ? signed.getTable({ ...baseInput, groupBy: ['taskType'], ...input })
-              : _name === 'getBreakdown'
-                ? signed.getBreakdown({
-                    ...baseInput,
-                    dimension: 'taskType',
-                    metric: 'cost',
-                    ...input,
-                  })
-                : signed.getTimeseries({ ...baseInput, metric: 'cost', ...input });
+          _name === 'getSavingsBreakdown'
+            ? signed.getSavingsBreakdown({ ...baseInput, splitBy: 'servedModel', ...input })
+            : _name === 'getDailySavings'
+              ? signed.getDailySavings({ ...baseInput, ...input })
+              : _name === 'getTable'
+                ? signed.getTable({ ...baseInput, groupBy: ['taskType'], ...input })
+                : _name === 'getBreakdown'
+                  ? signed.getBreakdown({
+                      ...baseInput,
+                      dimension: 'taskType',
+                      metric: 'cost',
+                      ...input,
+                    })
+                  : signed.getTimeseries({ ...baseInput, metric: 'cost', ...input });
         await expect(call({ organizationId: orgB.id })).rejects.toMatchObject({
           code: 'FORBIDDEN',
         });
@@ -1459,6 +1465,11 @@ describe('scopes', () => {
 });
 
 describe('input validation', () => {
+  test('auto-routing outputs do not advertise the Usage-only inline user labels', () => {
+    expect(Object.keys(AutoRoutingTimeseriesOutputSchema.shape)).not.toContain('users');
+    expect(Object.keys(AutoRoutingTableOutputSchema.shape)).not.toContain('users');
+  });
+
   test('caps groupBy at three dimensions', () => {
     expect(
       AutoRoutingTableInputSchema.safeParse({
@@ -1535,5 +1546,8 @@ describe('input validation', () => {
     await expect(callerFor().getDailySavings(unordered)).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
+    await expect(
+      callerFor().getSavingsBreakdown({ ...unordered, splitBy: 'mode' })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 });

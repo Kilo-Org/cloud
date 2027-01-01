@@ -1,3 +1,5 @@
+import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
+import { useComputeRatePresentation } from './useComputeRatePresentation';
 import { useComputePrice } from './useComputePrice';
 
 let mockStatus:
@@ -7,16 +9,19 @@ let mockStatus:
       billingMode?: 'paid' | 'shadow';
     }
   | undefined;
+const mockUseComputePolicy = jest.fn((_instance: unknown, _organizationId?: string) => mockStatus);
 jest.mock('./useComputePolicy', () => ({
-  useComputePolicy: () => mockStatus,
+  useComputePolicy: (instance: unknown, organizationId?: string) =>
+    mockUseComputePolicy(instance, organizationId),
 }));
 let mockRates: { instance: string; hourlyUsd: number | null; available: boolean }[] | undefined;
+const mockQueryOptions = jest.fn(() => ({}));
 
 jest.mock('@tanstack/react-query', () => ({
   useQuery: () => ({ data: mockRates }),
 }));
 jest.mock('@/lib/trpc/utils', () => ({
-  useTRPC: () => ({ computeBilling: { rates: { queryOptions: () => ({}) } } }),
+  useTRPC: () => ({ computeBilling: { rates: { queryOptions: mockQueryOptions } } }),
 }));
 
 const destination = {
@@ -28,6 +33,8 @@ describe('useComputePrice', () => {
   beforeEach(() => {
     mockRates = [{ instance: 'standard-3', hourlyUsd: 0.18, available: true }];
     mockStatus = { policy: 'charged', admitted: true, billingMode: 'paid' };
+    mockUseComputePolicy.mockClear();
+    mockQueryOptions.mockClear();
   });
 
   it('distinguishes an unavailable price from an unavailable sandbox', () => {
@@ -80,5 +87,29 @@ describe('useComputePrice', () => {
     expect(
       useComputePrice()({ provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' })
     ).toBeUndefined();
+  });
+
+  it('uses the default staleTime and enables compute queries by default', () => {
+    expect(useComputeRatePresentation('org-1')(destination)).toEqual({
+      kind: 'price',
+      billingMode: 'paid',
+      label: 'Compute price',
+      price: '~$0.18/hr',
+    });
+    expect(mockQueryOptions).toHaveBeenCalledWith(undefined, {
+      enabled: true,
+      staleTime: 300_000,
+    });
+    expect(mockUseComputePolicy).toHaveBeenCalledWith(CLOUDFLARE_CONTAINERS_INSTANCES[0], 'org-1');
+  });
+
+  it('disables compute queries and omits prices when disabled', () => {
+    const priceOf = useComputePrice('org-1', false);
+    expect(mockQueryOptions).toHaveBeenCalledWith(undefined, {
+      enabled: false,
+      staleTime: 300_000,
+    });
+    expect(mockUseComputePolicy).toHaveBeenCalledWith(null, 'org-1');
+    expect(priceOf(destination)).toBeUndefined();
   });
 });

@@ -60,8 +60,8 @@ jest.mock('@/app/(app)/claw/kilo-chat/token', () => ({
   clearKiloChatToken: () => mockClearKiloChatToken(),
   getKiloChatEventServiceToken: jest.fn(async () => 'event-token'),
   getKiloChatToken: jest.fn(async () => 'chat-token'),
-  invalidateKiloChatEventServiceToken: jest.fn(),
-  invalidateKiloChatToken: jest.fn(),
+  recoverKiloChatEventServiceToken: jest.fn(),
+  recoverKiloChatToken: jest.fn(),
 }));
 
 jest.mock('@/lib/service-urls', () => ({

@@ -1,8 +1,6 @@
 import type { Metadata } from 'next';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
-import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
-import { CLAUDE_SIGN_IN_CLIENT_ID } from '@kilocode/web-shared/lib/auth/claude/config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
@@ -10,8 +8,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { isSpeculativeHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
-import { SignInForm } from '@/components/auth/SignInForm';
 import { UtsSignInButton } from '@/components/auth/UtsSignInButton';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
@@ -74,25 +70,6 @@ export default async function AppShellSignInPage({ searchParams }: PageProps) {
     }
     // A signed-in browser returns to the app; `?uts=1` is a reauth opt-in, not a new identity.
     if (state.status === 'signed_in') redirect(callbackPath);
-  }
-  const surface = servesUtsBrowserSignIn();
-  if (!surface) {
-    return (
-      <div className="flex flex-col items-center">
-        <SignInForm
-          searchParams={params}
-          error={params.error}
-          isSignUp={false}
-          allowFakeLogin={allow_fake_login}
-          title="Enterprise SSO"
-          subtitle="Enter your work email address to sign in with your organization's Single Sign-On"
-          ssoMode
-          emailOnly
-          shell
-          claudeSignInConfigured={Boolean(CLAUDE_SIGN_IN_CLIENT_ID)}
-        />
-      </div>
-    );
   }
 
   const reconnect = hasNextAuthSessionCookie(headersList.get('cookie'));

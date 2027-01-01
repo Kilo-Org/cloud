@@ -6,13 +6,16 @@ import {
 import { EdDsaPublicJwkSchema, Es384PublicJwkSchema } from '@kilocode/sts-contracts/assertion-keys';
 import {
   APPROVER_STEP_UP_MAX_AGE_SECONDS,
+  INTERNAL_READ_PROXY_MINT_ACTION,
   SECRET_CRUD_EXECUTE_WRITE_ACTION,
   SECRET_CRUD_VALUE_SHA256_PATTERN,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
-import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema } from './token';
+import { KILO_WEB_CLIENT_ID } from './client-ids';
+import { PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS } from './scopes';
+import { UTS_MAX_TOKENS_PER_CALL, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
 import { IssuedTokenSchema, UTS_CLIENT_ASSERTION_TYPE_JWT_BEARER } from './oauth';
 import { TicketResponseSchema } from './signin';
 import { SubjectSchema } from './subjects';
@@ -126,7 +129,7 @@ export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembersh
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
 export const STS_SECRET_CRUD_SCOPE = STS_SECRET_CRUD.scope;
 export const STS_SECRET_CRUD_APPROVE_SCOPE = STS_SECRET_CRUD_APPROVE.scope;
-export { SECRET_CRUD_EXECUTE_WRITE_ACTION };
+export { INTERNAL_READ_PROXY_MINT_ACTION, SECRET_CRUD_EXECUTE_WRITE_ACTION };
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 /** The staff-mint step-up window: a passkey proof this recent, bound to the staff purpose. */
@@ -190,6 +193,36 @@ export function hasInteractiveBrowserSignIn(amr: readonly string[] | undefined):
     amr !== undefined &&
     !amr.includes(LEGACY_SESSION_AMR) &&
     amr.some(method => Object.hasOwn(INTERACTIVE_BROWSER_AMR, method))
+  );
+}
+
+export type PersonalRuntimeControlAdmissionInput = {
+  clientId: string;
+  org: string | null | undefined;
+  actor: unknown;
+  claims: Pick<UtsAccessTokenClaims, 'req' | 'bot_user' | 'cloud_session' | 'exp' | 'iat' | 'amr'>;
+  expectedCloudSession?: string;
+  hasOrganizationHeader: boolean;
+};
+
+/** One canonical admission predicate for a personal-runtime-control token. */
+export function isPersonalRuntimeControlAdmitted(
+  input: PersonalRuntimeControlAdmissionInput
+): boolean {
+  const { clientId, org, actor, claims, expectedCloudSession, hasOrganizationHeader } = input;
+  return (
+    clientId === KILO_WEB_CLIENT_ID &&
+    org == null &&
+    actor == null &&
+    claims.req === undefined &&
+    claims.bot_user === undefined &&
+    typeof claims.cloud_session === 'string' &&
+    claims.cloud_session.length > 0 &&
+    (expectedCloudSession === undefined || claims.cloud_session === expectedCloudSession) &&
+    claims.exp > claims.iat &&
+    claims.exp - claims.iat <= PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS &&
+    hasInteractiveBrowserSignIn(claims.amr) &&
+    !hasOrganizationHeader
   );
 }
 

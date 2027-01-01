@@ -13,11 +13,15 @@ import { CF_ACCOUNT_ID, readConfig, tokenLedgerStub, type Env } from '../../src/
 import { handleRequest } from '../../src/index';
 import {
   invalidateSentryProjectIdCache,
+  readSentryResponse,
   SentryProjectIdCache,
-} from '../../src/perf-profile/client';
+} from '../../src/sentry/client';
+import { MAX_RAW_STRING_CHARS, normalizeRepositoryFile } from '../../src/perf-profile/paths';
 import { projectSentrySpans } from '../../src/perf-profile/traces';
+import { redactSensitive } from '../../src/upstream';
 import { queryAuditEvents } from './audit-events';
 import { fakeAuthDeps } from './fake-auth';
+import { createStsVerifier } from './workload-harness';
 
 const CONFIG = readConfig(env);
 const PPROF_TOKEN_NAME = 'IRP_CF_PPROF_READ_TOKEN';
@@ -37,41 +41,8 @@ const ENCODER = new TextEncoder();
 
 let JTI = crypto.randomUUID();
 
-type StsOverrides = {
-  workload?: string;
-  jti?: string;
-  expOffsetSeconds?: number;
-};
-
-function stsVerifier(overrides: StsOverrides = {}) {
-  const workload = overrides.workload ?? 'kwf-scanner';
-  const verify = vi.fn(async (_input: string, route: { scope: string }) => {
-    const now = Math.floor(Date.now() / 1000);
-    return {
-      ok: true as const,
-      issuerKind: 'sts',
-      credential: 'access_token',
-      caller: { kind: 'service' as const, workload },
-      claims: {
-        iss: 'http://localhost:8825',
-        aud: 'internal-read-proxy',
-        sub: `service:${workload}`,
-        client_id: workload,
-        jti: overrides.jti ?? JTI,
-        iat: now,
-        exp: now + (overrides.expOffsetSeconds ?? 300),
-        env: 'development' as const,
-        scope: route.scope,
-      },
-    };
-  });
-  return {
-    verify,
-    warm: vi.fn(),
-    checkBrowserSession: vi.fn(async () => ({ ok: true as const })),
-    checkUtsTokenRecord: vi.fn(async () => ({ ok: true as const })),
-    checkUtsPatRecord: vi.fn(async () => ({ ok: true as const })),
-  } as unknown as AuthDeps['verifier'];
+function stsVerifier(workload = 'kwf-scanner') {
+  return createStsVerifier({ workload, jti: () => JTI });
 }
 
 async function setup(
@@ -285,19 +256,24 @@ function projectLookupFetch(
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     );
-    expect(url.pathname.endsWith('/projects/')).toBe(true);
-    return Response.json(projects);
+    const prefix = '/api/0/projects/anaconda-nq/';
+    expect(url.pathname.startsWith(prefix)).toBe(true);
+    const slug = decodeURIComponent(url.pathname.slice(prefix.length, -1));
+    const project = projects.find(candidate => candidate.slug === slug);
+    return project === undefined ? new Response(null, { status: 404 }) : Response.json(project);
   });
 }
 
 function sentryProjectCacheArgs(args: {
   allowed?: readonly string[];
+  cacheNegative?: boolean;
   deadlineMs?: number;
   fetchImpl: typeof fetch;
   outerSignal?: AbortSignal;
 }) {
   return {
     allowedProjects: new Set(args.allowed ?? ['a']),
+    cacheNegative: args.cacheNegative,
     deadlineMs: args.deadlineMs ?? Date.now() + 10_000,
     fetchImpl: args.fetchImpl,
     outerSignal: args.outerSignal ?? new AbortController().signal,
@@ -422,12 +398,14 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       );
       urls.push(url);
       expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${SENTRY_TOKEN}`);
-      if (url.pathname.endsWith('/projects/')) {
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) {
         expect(url.searchParams.get('dataset')).toBeNull();
-        return Response.json([
-          { id: '5', slug: 'kilocode-web' },
-          { id: '6', slug: 'kilo-cloud-agent' },
-        ]);
+        const slug = url.pathname.split('/').at(-2);
+        return Response.json(
+          slug === 'kilocode-web'
+            ? { id: '5', slug: 'kilocode-web' }
+            : { id: '6', slug: 'kilo-cloud-agent' }
+        );
       }
       expect(url.pathname).toBe('/api/0/organizations/anaconda-nq/events/');
       expect(url.searchParams.get('dataset')).toBe('spans');
@@ -452,9 +430,12 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const parsed = InternalReadProxyTraceWaterfallResultSchema.parse(result.body);
     expect(parsed.status).toBe('ok');
     if (parsed.status !== 'ok') throw new Error('expected ok');
-    expect(urls).toHaveLength(3);
-    expect(urls[0]?.pathname).toBe('/api/0/organizations/anaconda-nq/projects/');
-    const spanUrls = urls.slice(1);
+    expect(urls).toHaveLength(4);
+    expect(urls.slice(0, 2).map(url => url.pathname)).toEqual([
+      '/api/0/projects/anaconda-nq/kilo-cloud-agent/',
+      '/api/0/projects/anaconda-nq/kilocode-web/',
+    ]);
+    const spanUrls = urls.slice(2);
     expect(spanUrls).toHaveLength(2);
     for (const url of spanUrls) {
       expect(url.pathname).toBe('/api/0/organizations/anaconda-nq/events/');
@@ -519,11 +500,12 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
-      if (url.pathname.endsWith('/projects/')) {
-        return streamResponse([
-          { id: '101', slug: 'kilocode-web' },
-          { id: '102', slug: 'kilo-cloud-agent' },
-        ]);
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) {
+        const slug = url.pathname.split('/').at(-2);
+        return streamResponse({
+          id: slug === 'kilocode-web' ? '101' : '102',
+          slug,
+        });
       }
       const project = url.searchParams.get('project');
       return streamResponse({
@@ -559,12 +541,14 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
-      if (url.pathname.endsWith('/projects/')) {
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) {
         projectCalls += 1;
-        return Response.json([
-          { id: '5', slug: 'kilocode-web' },
-          { id: '6', slug: 'kilo-cloud-agent' },
-        ]);
+        const slug = url.pathname.split('/').at(-2);
+        return Response.json(
+          slug === 'kilocode-web'
+            ? { id: '5', slug: 'kilocode-web' }
+            : { id: '6', slug: 'kilo-cloud-agent' }
+        );
       }
       const projectId = url.searchParams.get('project');
       if (failMode === '500') return new Response(null, { status: 500 });
@@ -579,11 +563,11 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
 
     const first = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(first.status).toBe(200);
-    expect(projectCalls).toBe(1);
+    expect(projectCalls).toBe(2);
 
     const cached = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(cached.status).toBe(200);
-    expect(projectCalls).toBe(1);
+    expect(projectCalls).toBe(2);
 
     for (const [mode, expectedStatus] of [
       ['500', 503],
@@ -595,7 +579,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       failMode = null;
       const recovered = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
       expect(recovered.status).toBe(200);
-      expect(projectCalls).toBe(1);
+      expect(projectCalls).toBe(2);
     }
 
     failMode = '400';
@@ -604,7 +588,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     failMode = null;
     const refetchedAfter400 = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(refetchedAfter400.status).toBe(200);
-    expect(projectCalls).toBe(2);
+    expect(projectCalls).toBe(4);
 
     failMode = '404';
     const missing = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
@@ -612,7 +596,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     failMode = null;
     const refetched = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(refetched.status).toBe(200);
-    expect(projectCalls).toBe(3);
+    expect(projectCalls).toBe(6);
 
     failMode = 'malformed';
     const malformed = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
@@ -620,7 +604,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     failMode = null;
     const recoveredAfterParse = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
     expect(recoveredAfterParse.status).toBe(200);
-    expect(projectCalls).toBe(4);
+    expect(projectCalls).toBe(8);
   });
 
   it('forwards Durable Object namespace_id and actor_id in the Cloudflare profile body', async () => {
@@ -648,11 +632,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
-      if (url.pathname.endsWith('/projects/')) {
-        return Response.json([
-          { id: '5', slug: 'kilocode-web' },
-          { id: '6', slug: 'kilo-cloud-agent' },
-        ]);
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) {
+        const slug = url.pathname.split('/').at(-2);
+        return Response.json({ id: slug === 'kilocode-web' ? '5' : '6', slug });
       }
       return Response.json({
         data: [
@@ -677,25 +659,116 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(parsed.traces[0]?.spans.map(span => span.spanId)).toEqual(['span-good']);
   });
 
-  it('returns retryable unavailable when project pagination is truncated before resolving a slug', async () => {
-    let projectCalls = 0;
+  it('treats a direct project lookup 404 as not_found without caching misses', async () => {
+    let lookupCalls = 0;
+    let missing = true;
     const fetchUpstream = vi.fn<typeof fetch>(async input => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
-      expect(url.pathname.endsWith('/projects/')).toBe(true);
-      projectCalls += 1;
-      return Response.json([{ id: '5', slug: 'kilocode-web' }], {
-        headers: {
-          Link: `<https://ignored.test/next>; rel="next"; results="true"; cursor="0:${projectCalls}:0"`,
-        },
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) {
+        lookupCalls += 1;
+        expect(url.pathname).not.toBe('/api/0/organizations/anaconda-nq/projects/');
+        const slug = url.pathname.split('/').at(-2);
+        if (slug === 'kilo-cloud-agent' && missing) {
+          return new Response(null, { status: 404 });
+        }
+        return Response.json({ id: slug === 'kilocode-web' ? '5' : '6', slug });
+      }
+      const project = url.searchParams.get('project') === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
+      return Response.json(sentrySpansPayload(project));
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const first = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(first.status).toBe(404);
+    expect(first.body).toEqual({ status: 'not_found' });
+    expect(lookupCalls).toBe(2);
+
+    missing = false;
+    const retried = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    expect(retried.status).toBe(200);
+    expect(lookupCalls).toBe(3);
+  });
+
+  it('issues concurrent direct project lookups only for allowlisted slugs', async () => {
+    let activeLookups = 0;
+    let peakLookups = 0;
+    let lookupCalls = 0;
+    const lookupGate = deferred<void>();
+    const fetchUpstream = vi.fn<typeof fetch>(async input => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) {
+        lookupCalls += 1;
+        activeLookups += 1;
+        peakLookups = Math.max(peakLookups, activeLookups);
+        try {
+          await lookupGate.promise;
+          const slug = url.pathname.split('/').at(-2);
+          return Response.json({ id: slug === 'kilocode-web' ? '5' : '6', slug });
+        } finally {
+          activeLookups -= 1;
+        }
+      }
+      expect(url.pathname).toBe('/api/0/organizations/anaconda-nq/events/');
+      return Response.json(sentrySpansPayload('kilocode-web'));
+    });
+    const proxy = await setup(fetchUpstream, stsVerifier());
+    const pending = proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
+    await vi.waitFor(() => expect(lookupCalls).toBe(2), { interval: 5, timeout: 2_000 });
+    expect(peakLookups).toBe(2);
+    lookupGate.resolve();
+    const result = await pending;
+    expect(result.status).toBe(200);
+    expect(lookupCalls).toBe(2);
+    const projectUrls = fetchUpstream.mock.calls.map(([input]) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      return url.pathname;
+    });
+    expect(projectUrls.filter(path => path.includes('/projects/'))).toEqual([
+      '/api/0/projects/anaconda-nq/kilo-cloud-agent/',
+      '/api/0/projects/anaconda-nq/kilocode-web/',
+    ]);
+    expect(projectUrls).not.toContain('/api/0/organizations/anaconda-nq/projects/');
+  });
+
+  it('fails closed and aborts sibling lookups when a direct project response mismatches its slug', async () => {
+    let siblingAborted = false;
+    const fetchUpstream = vi.fn<typeof fetch>(async (input, init) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      const slug = url.pathname.split('/').at(-2);
+      if (slug === 'kilocode-web') {
+        return Response.json({ id: '6', slug: 'kilo-cloud-agent' });
+      }
+      await new Promise<void>((resolve, reject) => {
+        const signal = init?.signal;
+        const timer = setTimeout(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        }, 100);
+        const onAbort = () => {
+          clearTimeout(timer);
+          siblingAborted = true;
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+        if (signal?.aborted) {
+          onAbort();
+          return;
+        }
+        signal?.addEventListener('abort', onAbort, { once: true });
       });
+      return Response.json({ id: '5', slug: 'kilocode-web' });
     });
     const proxy = await setup(fetchUpstream, stsVerifier());
     const result = await proxy.post(PATHS.tracesWaterfall, REQUEST_BODY);
-    expect(projectCalls).toBe(10);
     expect(result.status).toBe(503);
     expect(result.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+    expect(siblingAborted).toBe(true);
   });
 
   it.each([PATHS.cloudflarePprof, PATHS.tracesWaterfall])(
@@ -723,7 +796,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
 
   it('refuses other workloads, missing bearers, and invalid bodies before upstream execution', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json({}));
-    const wrongWorkload = await setup(fetchUpstream, stsVerifier({ workload: 'web' }));
+    const wrongWorkload = await setup(fetchUpstream, stsVerifier('web'));
     const refused = await wrongWorkload.post(PATHS.cloudflarePprof, REQUEST_BODY);
     expect(refused.status).toBe(401);
     expect(refused.body).toEqual({ status: 'unauthorized' });
@@ -810,11 +883,9 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       );
       fetchStarted.resolve();
       await releaseFetch.promise;
-      if (url.pathname.endsWith('/projects/')) {
-        return Response.json([
-          { id: '5', slug: 'kilocode-web' },
-          { id: '6', slug: 'kilo-cloud-agent' },
-        ]);
+      if (url.pathname.startsWith('/api/0/projects/anaconda-nq/')) {
+        const slug = url.pathname.split('/').at(-2);
+        return Response.json({ id: slug === 'kilocode-web' ? '5' : '6', slug });
       }
       expect(url.searchParams.get('project')).toMatch(/^\d+$/);
       const project = url.searchParams.get('project') === '5' ? 'kilocode-web' : 'kilo-cloud-agent';
@@ -928,7 +999,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     expect(truncatedResult.body).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
   });
 
-  it('advances queued pprof captures past a stalled capture without exceeding concurrency four', async () => {
+  it('advances queued pprof captures past a stalled capture without exceeding concurrency five', async () => {
     let started = 0;
     let active = 0;
     let peakActive = 0;
@@ -957,18 +1028,18 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
     const proxy = await setup(fetchUpstream, stsVerifier());
     const pending = proxy.post(PATHS.cloudflarePprof, REQUEST_BODY);
     try {
-      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(5), {
+      await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(6), {
         interval: 5,
         timeout: 2_000,
       });
-      expect(peakActive).toBeLessThanOrEqual(4);
+      expect(peakActive).toBe(5);
     } finally {
       releaseStall();
     }
     const result = await pending;
     expect(result.status).toBe(200);
     expect(started).toBe(PERF_PROFILE_MAX_PROFILES);
-    expect(peakActive).toBeLessThanOrEqual(4);
+    expect(peakActive).toBe(5);
     const parsed = InternalReadProxyPprofResultSchema.parse(result.body);
     expect(parsed.status).toBe('ok');
     if (parsed.status !== 'ok') throw new Error('expected ok');
@@ -1011,7 +1082,7 @@ describe('perf-profile IRP routes for kwf-scanner', () => {
       message: 'upstream refused the read credential',
     });
     expect(siblingAborted).toBe(true);
-    expect(started).toBe(4);
+    expect(started).toBe(5);
   });
 });
 
@@ -1093,6 +1164,86 @@ describe('SentryProjectIdCache', () => {
     expect(calls).toBe(4);
   });
 
+  it('does not leak negative cache entries or flights across negative-caching policies', async () => {
+    let present = false;
+    let calls = 0;
+    const fetchImpl = vi.fn<typeof fetch>(async () => {
+      calls += 1;
+      return present ? Response.json({ id: '5', slug: 'a' }) : new Response(null, { status: 404 });
+    });
+    const cache = new SentryProjectIdCache({ now: () => Date.now(), ttlMs: 60_000 });
+
+    const negativeMiss = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl })
+    );
+    expect(negativeMiss.ok && negativeMiss.idsBySlug.size).toBe(0);
+    expect(calls).toBe(1);
+
+    const cachedMiss = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl })
+    );
+    expect(cachedMiss.ok && cachedMiss.idsBySlug.size).toBe(0);
+    expect(calls).toBe(1);
+
+    present = true;
+    const nonNegative = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl })
+    );
+    expect(nonNegative.ok && nonNegative.idsBySlug.get('a')).toBe('5');
+    expect(calls).toBe(2);
+
+    cache.invalidate();
+    const pendingLookup = deferred<Response>();
+    const sharedFetch = vi.fn<typeof fetch>(() => pendingLookup.promise);
+    const positivePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl: sharedFetch })
+    );
+    const negativePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: sharedFetch })
+    );
+    expect(sharedFetch).toHaveBeenCalledTimes(2);
+    pendingLookup.resolve(new Response(null, { status: 404 }));
+    const [positiveFlight, negativeFlight] = await Promise.all([positivePending, negativePending]);
+    expect(positiveFlight.ok && positiveFlight.idsBySlug.size).toBe(0);
+    expect(negativeFlight.ok && negativeFlight.idsBySlug.size).toBe(0);
+
+    const cachedMissAfterFlights = await cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: sharedFetch })
+    );
+    expect(cachedMissAfterFlights.ok && cachedMissAfterFlights.idsBySlug.size).toBe(0);
+    expect(sharedFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not let a concurrent negative 404 flight overwrite a newer positive entry', async () => {
+    const positiveLookup = deferred<Response>();
+    const negativeLookup = deferred<Response>();
+    const positiveFetch = vi.fn<typeof fetch>(() => positiveLookup.promise);
+    const negativeFetch = vi.fn<typeof fetch>(() => negativeLookup.promise);
+    const cache = new SentryProjectIdCache({ now: () => Date.now(), ttlMs: 60_000 });
+
+    const positivePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: false, fetchImpl: positiveFetch })
+    );
+    const negativePending = cache.resolve(
+      sentryProjectCacheArgs({ cacheNegative: true, fetchImpl: negativeFetch })
+    );
+    expect(positiveFetch).toHaveBeenCalledTimes(1);
+    expect(negativeFetch).toHaveBeenCalledTimes(1);
+
+    positiveLookup.resolve(Response.json({ id: '5', slug: 'a' }));
+    const positiveResult = await positivePending;
+    expect(positiveResult.ok && positiveResult.idsBySlug.get('a')).toBe('5');
+
+    negativeLookup.resolve(new Response(null, { status: 404 }));
+    const negativeResult = await negativePending;
+    expect(negativeResult.ok && negativeResult.idsBySlug.size).toBe(0);
+
+    const retryFetch = vi.fn<typeof fetch>();
+    const cached = await cache.resolve(sentryProjectCacheArgs({ fetchImpl: retryFetch }));
+    expect(cached.ok && cached.idsBySlug.get('a')).toBe('5');
+    expect(retryFetch).not.toHaveBeenCalled();
+  });
+
   it('does not cache project lookup failures and allows a later retry', async () => {
     let calls = 0;
     const failing = vi.fn<typeof fetch>(async () => {
@@ -1136,7 +1287,7 @@ describe('SentryProjectIdCache', () => {
     await expect(first).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
     expect(signalSeen?.aborted).toBe(false);
 
-    lookup.resolve(Response.json([{ id: '5', slug: 'a' }]));
+    lookup.resolve(Response.json({ id: '5', slug: 'a' }));
     const result = await second;
     expect(result.ok && result.idsBySlug.get('a')).toBe('5');
     expect(fetchImpl).toHaveBeenCalledTimes(1);
@@ -1181,7 +1332,7 @@ describe('SentryProjectIdCache', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     cache.invalidate('a');
 
-    lookup.resolve(Response.json([{ id: '5', slug: 'a' }]));
+    lookup.resolve(Response.json({ id: '5', slug: 'a' }));
     await expect(pending).resolves.toMatchObject({ ok: true });
 
     const retryFetch = projectLookupFetch([{ id: '6', slug: 'a' }]);
@@ -1221,7 +1372,7 @@ describe('SentryProjectIdCache', () => {
     expect(signalSeen?.aborted).toBe(false);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
 
-    lookup.resolve(Response.json([{ id: '5', slug: 'a' }]));
+    lookup.resolve(Response.json({ id: '5', slug: 'a' }));
     const result = await long;
     expect(result.ok && result.idsBySlug.get('a')).toBe('5');
   });
@@ -1251,6 +1402,32 @@ describe('SentryProjectIdCache', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(pending).resolves.toEqual({ error: { status: 'timeout' }, ok: false });
     expect(signalSeen?.aborted).toBe(true);
+  });
+
+  it('re-evaluates a provider deadline instead of snapshotting it before the body streams', async () => {
+    const encoder = new TextEncoder();
+    let deadlineMs = Date.now() + 100;
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              setTimeout(() => {
+                deadlineMs = Date.now() + 2_000;
+                controller.enqueue(encoder.encode('{"id":"5"}'));
+                controller.close();
+              }, 250);
+            },
+          })
+        )
+    );
+    const raw = await readSentryResponse(
+      { fetchImpl, token: 'synthetic-token', url: new URL('https://example.test/') },
+      1024,
+      () => deadlineMs
+    );
+    expect(raw.ok).toBe(true);
+    if (raw.ok) expect(new TextDecoder().decode(raw.bytes)).toBe('{"id":"5"}');
   });
 });
 
@@ -1431,5 +1608,105 @@ describe('projectSentrySpans redaction memoization', () => {
     expect(secondResult?.traces[0]?.traceId).toBe('second');
     expect(first.counts.get('abc')).toBeGreaterThan(0);
     expect(second.counts.get('abc')).toBeGreaterThan(0);
+  });
+
+  it('normalizes URL and delimited repository paths before segment splitting', () => {
+    const normalize = (raw: string) =>
+      normalizeRepositoryFile(raw, redactSensitive, { maxChars: 256 });
+    const slashUserinfo = ['acct', ':part', '/seg@example.test'].join('');
+    expect(normalize(`https://${slashUserinfo}/route.ts`)).toBe(
+      'https://[secret]@example.test/route.ts'
+    );
+    const delimitedUserinfo = ['acct', ':part', '?seg', '#word@example.test'].join('');
+    expect(normalize(`https://${delimitedUserinfo}/route.ts`)).toBe(
+      'https://[secret]@example.test/route.ts'
+    );
+    const dsn = ['https://', 'a1b2c3', '@o123.ingest.sentry.io', '/456'].join('');
+    expect(normalize(dsn)).toBe('[secret]');
+    const postgres = ['post', 'gres://', 'acct:part', '/seg@db.example.test:5432/app'].join('');
+    expect(normalize(postgres)).toBe('[secret]');
+    for (const input of [
+      ['Author', 'ization', ': Bea', 'rer abc', '/def'].join(''),
+      ['{"tok', 'en":"abc', '/def"}'].join(''),
+      ['{"tok', 'en":"abc/apps/def"}'].join(''),
+      ['Author', 'ization', ': Bea', 'rer /packages/abc'].join(''),
+    ]) {
+      const output = normalize(input);
+      expect(output).not.toContain('/def');
+      expect(output).not.toContain('/packages/abc');
+    }
+    for (const input of [
+      ['pass', 'word=/super', '/value'].join(''),
+      ['pass', 'word=/apps/super', '/value'].join(''),
+    ]) {
+      expect(normalize(input)).toBe('password=[secret]');
+    }
+  });
+
+  it('preserves per-segment email normalization for ordinary repository paths', () => {
+    const normalize = (raw: string) =>
+      normalizeRepositoryFile(raw, redactSensitive, { maxChars: 256 });
+    expect(normalize('apps/example/src/user@example.test/route.ts')).toBe(
+      'apps/example/src/[email]/route.ts'
+    );
+    expect(normalize('apps/example/src/user@example.test/route.ts:12')).toBe(
+      'apps/example/src/[email]/route.ts:12'
+    );
+    expect(normalize('file:///apps/example/src/user@example.test/route.ts')).toBe(
+      'apps/example/src/[email]/route.ts'
+    );
+    expect(normalize('https://example.com/apps/user@example.test/route.ts')).toBe(
+      'apps/[email]/route.ts'
+    );
+  });
+
+  it('strips query strings and fragments from span file paths', () => {
+    const payload = {
+      data: [
+        row({
+          'code.filepath': 'apps/example/src/route.ts?view=compact#part',
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, redactSensitive);
+    expect(result?.traces[0]?.spans[0]?.file).toBe('apps/example/src/route.ts');
+  });
+
+  it('bounds raw span strings and drops oversized identifiers', () => {
+    const oversizedIdPayload = {
+      data: [row({ trace: 't'.repeat(MAX_RAW_STRING_CHARS + 1), span_id: 'span-1' })],
+    };
+    expect(projectSentrySpans([oversizedIdPayload], allowed, redactSensitive)).toBeNull();
+
+    const oversizedSpanIdPayload = {
+      data: [row({ trace: 'trace-1', span_id: 's'.repeat(MAX_RAW_STRING_CHARS + 1) })],
+    };
+    expect(projectSentrySpans([oversizedSpanIdPayload], allowed, redactSensitive)).toBeNull();
+
+    const { redact, counts } = trackedRedactor(value => value);
+    const oversizedName = `op-${'x'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const oversizedParent = `parent-${'p'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const oversizedFile = `apps/example/src/${'x'.repeat(MAX_RAW_STRING_CHARS)}`;
+    const payload = {
+      data: [
+        row({
+          description: oversizedName,
+          parent_span: oversizedParent,
+          'code.filepath': oversizedFile,
+        }),
+      ],
+    };
+    const result = projectSentrySpans([payload], allowed, redact);
+    const span = result?.traces[0]?.spans[0];
+    expect(span?.name).toBe('[truncated]');
+    expect(span?.parentSpanId).toBeUndefined();
+    expect(span?.file).toBe('[truncated]');
+    expect(oversizedName.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(oversizedParent.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(oversizedFile.length).toBeGreaterThan(MAX_RAW_STRING_CHARS);
+    expect(counts.has(oversizedName)).toBe(false);
+    expect(counts.has(oversizedParent)).toBe(false);
+    expect(counts.has(oversizedFile)).toBe(false);
+    expect([...counts.keys()].every(value => value.length <= MAX_RAW_STRING_CHARS)).toBe(true);
   });
 });

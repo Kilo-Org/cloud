@@ -631,7 +631,11 @@ describe('authorization server switch', () => {
       resource_name: 'Kilo MCP',
       resource_documentation: 'https://kilo.ai/docs/gateway/oauth',
       authorization_servers: ['http://localhost:8800'],
-      scopes_supported: ['kilo-mcp:catalog.read', 'kilo-mcp:catalog.invoke'],
+      scopes_supported: [
+        KILO_MCP_CATALOG_READ_SCOPE,
+        KILO_MCP_CATALOG_INVOKE_SCOPE,
+        KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+      ],
       bearer_methods_supported: ['header'],
     });
     const dcr = mcpAuthorizationRoute(
@@ -640,19 +644,6 @@ describe('authorization server switch', () => {
     );
     expect(dcr?.status).toBe(404);
     expect(unavailable).not.toHaveBeenCalled();
-  });
-
-  it('offers the separate organization consent only with its selector on', async () => {
-    const request = new Request(`http://localhost:8815${metadataPath}`);
-    const env = { ...fixture, KILO_MCP_ORG_PENDING_INTERACTIONS: 'on' };
-    const response = mcpAuthorizationRoute(request, env);
-    expect(await response?.json()).toMatchObject({
-      scopes_supported: [
-        KILO_MCP_CATALOG_READ_SCOPE,
-        KILO_MCP_CATALOG_INVOKE_SCOPE,
-        KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-      ],
-    });
   });
 });
 
@@ -850,6 +841,7 @@ describe('UTS /mcp handler wiring', () => {
       headers: {
         Accept: 'application/json',
         Authorization: 'Bearer delegated',
+        traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/),
         ...(method === 'POST' && { 'Content-Type': 'application/json' }),
         ...(org !== undefined && { [ORGANIZATION_ID_HEADER]: org }),
       },

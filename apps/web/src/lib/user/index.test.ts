@@ -178,6 +178,10 @@ import {
 } from '@/lib/user';
 import * as impactReferral from '@/lib/impact/referral';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import {
+  clearProfileRedirectPathCache,
+  readCachedProfileRedirectPath,
+} from '@kilocode/web-shared/lib/organizations/profile-redirect-path-cache';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
@@ -322,6 +326,11 @@ jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 
+const mockIsCodeIndexingEnabled = jest.fn<boolean, []>(() => false);
+jest.mock('@/lib/code-indexing/availability.server', () => ({
+  isCodeIndexingEnabled: () => mockIsCodeIndexingEnabled(),
+}));
+
 const mockDeleteOrganizationIndex = jest.fn<Promise<void>, [string]>();
 jest.mock('@/lib/code-indexing/storage', () => ({
   getIndexStorage: () => ({ deleteOrganizationIndex: mockDeleteOrganizationIndex }),
@@ -423,6 +432,7 @@ describe('User', () => {
   beforeEach(() => {
     mockCapture.mockReset();
     mockSendNewSignInMethodEmail.mockClear();
+    mockIsCodeIndexingEnabled.mockReset().mockReturnValue(false);
     mockDeleteOrganizationIndex.mockReset().mockResolvedValue(undefined);
   });
 
@@ -2569,6 +2579,67 @@ describe('User', () => {
       }
     });
 
+    it('invalidates the cached landing path after an SSO signup creates the account', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `sso-signup-cache@${domain}`;
+      const owner = await insertTestUser({
+        google_user_email: `owner-${randomUUID()}@example.com`,
+      });
+      const organization = await createTestOrganization(`SSO signup cache ${domain}`, owner.id, 0);
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: organization.id, domain });
+      const userId = randomUUID();
+      let loads = 0;
+      const load = async () => {
+        loads += 1;
+        return { path: `/profile?load=${loads}`, relatedOrganizationIds: [] };
+      };
+
+      try {
+        await readCachedProfileRedirectPath(userId, false, load);
+        await readCachedProfileRedirectPath(userId, false, load);
+        expect(loads).toBe(1);
+
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: email,
+            google_user_name: 'SSO Signup Cache',
+            google_user_image_url: '',
+            hosted_domain: domain,
+            provider: 'workos',
+            provider_account_id: `workos-cache-${randomUUID()}`,
+          },
+          userId,
+          false,
+          new Headers({ 'x-forwarded-for': '203.0.113.69' }),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            newAccountOnly: true,
+            ssoSignup: {
+              organizationId: organization.id,
+              domain,
+              proof: { observedAt: new Date().toISOString() },
+            },
+          }
+        );
+
+        expect(result.success).toBe(true);
+        if (!result.success) throw new Error(result.error);
+        expect(result.user.id).toBe(userId);
+        await readCachedProfileRedirectPath(userId, false, load);
+        expect(loads).toBe(2);
+      } finally {
+        clearProfileRedirectPathCache();
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+      }
+    });
+
     it('rotates web sessions and announces a WorkOS link onto an account with no sign-in method', async () => {
       const existingUser = await insertTestUser({
         google_user_email: 'workos-upgrade@example.com',
@@ -2942,7 +3013,7 @@ describe('User', () => {
           .onConflictDoNothing();
         const sessionId = await liveDeviceSession(user.id);
 
-        const settled = await db.transaction(tx =>
+        const settled = await withWebAuthorityWriter(tx =>
           settleWorkosMethod(
             tx,
             user,
@@ -3002,7 +3073,7 @@ describe('User', () => {
         });
         const sessionId = await liveDeviceSession(user.id);
 
-        const settled = await db.transaction(tx =>
+        const settled = await withWebAuthorityWriter(tx =>
           settleWorkosMethod(
             tx,
             user,
@@ -3063,7 +3134,7 @@ describe('User', () => {
         });
         const sessionId = await liveDeviceSession(user.id);
 
-        const settled = await db.transaction(tx =>
+        const settled = await withWebAuthorityWriter(tx =>
           settleWorkosMethod(
             tx,
             user,
@@ -4551,7 +4622,7 @@ describe('User', () => {
           continuation_message_ids: ['msg_compaction'],
         });
       }
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
       expect(
         await db
           .select({ user: session_closed_turns.kilo_user_id })
@@ -4598,7 +4669,7 @@ describe('User', () => {
           },
         ]);
 
-        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
         const remaining = await db.select().from(app_reported_messages);
         expect(remaining).toHaveLength(2);
@@ -4622,9 +4693,9 @@ describe('User', () => {
         }))
       );
 
-      await expect(db.transaction(tx => anonymizeCloudUserData(tx, user.id))).rejects.toThrow(
-        SoftDeletePreconditionError
-      );
+      await expect(
+        withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id))
+      ).rejects.toThrow(SoftDeletePreconditionError);
       expect(
         await db
           .select()
@@ -4635,7 +4706,7 @@ describe('User', () => {
         .update(cli_session_retirements)
         .set({ erase_after: null })
         .where(eq(cli_session_retirements.kilo_user_id, user.id));
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
       expect(
         await db
           .select({ owner: cli_session_retirements.kilo_user_id })
@@ -4698,7 +4769,7 @@ describe('User', () => {
       await locked;
       try {
         await expect(
-          db.transaction(async tx => {
+          withWebAuthorityWriter(async tx => {
             await tx.execute(sql`SET LOCAL lock_timeout = '200ms'`);
             await anonymizeCloudUserData(tx, user.id);
           })
@@ -4712,7 +4783,7 @@ describe('User', () => {
     it('clears the Anthropic user profile id', async () => {
       const user = await insertTestUser({ anthropic_user_profile_id: 'uprof_test_soft_delete' });
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(await findUserById(user.id)).toMatchObject({ anthropic_user_profile_id: null });
     });
@@ -4800,7 +4871,7 @@ describe('User', () => {
           expires_at: new Date(Date.now() + 60_000).toISOString(),
         });
 
-        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
         expect(await findUserById(user.id)).toMatchObject({
           google_user_email: deletedEmail,
@@ -4900,7 +4971,7 @@ describe('User', () => {
         },
       ]);
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(
         await db
@@ -4916,6 +4987,7 @@ describe('User', () => {
     ])(
       'purges the personal code-index vectors and manifest for %s without touching organizations',
       async (_label, accountId) => {
+        mockIsCodeIndexingEnabled.mockReturnValue(true);
         const user = await insertTestUser({
           id: accountId,
           google_user_email: `code-index-delete-${randomUUID()}@example.com`,
@@ -4977,7 +5049,7 @@ describe('User', () => {
           metadata: { canary: true },
         });
 
-        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
         expect(mockDeleteOrganizationIndex.mock.calls).toEqual([[personalIndexId]]);
         expect(
@@ -5025,16 +5097,100 @@ describe('User', () => {
     );
 
     it('does not require vector storage when an account has no personal code-index metadata', async () => {
+      mockIsCodeIndexingEnabled.mockReturnValue(true);
       const user = await insertTestUser({
         google_user_email: `no-code-index-${randomUUID()}@example.com`,
       });
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(mockDeleteOrganizationIndex).not.toHaveBeenCalled();
     });
 
+    it('skips vector storage and still deletes historical personal code-index rows when managed code indexing is disabled', async () => {
+      mockIsCodeIndexingEnabled.mockReturnValue(false);
+      mockDeleteOrganizationIndex.mockRejectedValue(new Error('Milvus API request failed'));
+      const user = await insertTestUser({
+        google_user_email: `code-index-disabled-${randomUUID()}@example.com`,
+      });
+      const other = await insertTestUser({
+        google_user_email: `code-index-disabled-other-${randomUUID()}@example.com`,
+      });
+      const organization = await createTestOrganization(
+        `Code index disabled ${randomUUID()}`,
+        user.id,
+        0
+      );
+      const personalIndexId = getUserUUID(user);
+      const otherPersonalIndexId = getUserUUID(other);
+      await db.insert(code_indexing_manifest).values([
+        {
+          organization_id: personalIndexId,
+          kilo_user_id: user.id,
+          project_id: 'acme/historical',
+          git_branch: 'main',
+          file_hash: randomUUID(),
+          file_path: 'src/historical.ts',
+          chunk_count: 2,
+        },
+        {
+          organization_id: organization.id,
+          kilo_user_id: null,
+          project_id: 'acme/org',
+          git_branch: 'main',
+          file_hash: randomUUID(),
+          file_path: 'src/org-owned.ts',
+          chunk_count: 4,
+        },
+        {
+          organization_id: otherPersonalIndexId,
+          kilo_user_id: other.id,
+          project_id: 'acme/other',
+          git_branch: 'main',
+          file_hash: randomUUID(),
+          file_path: 'src/other.ts',
+          chunk_count: 1,
+        },
+      ]);
+      await db.insert(code_indexing_search).values({
+        organization_id: personalIndexId,
+        kilo_user_id: user.id,
+        query: 'historical search query',
+        project_id: 'acme/historical',
+        metadata: { historical: true },
+      });
+
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
+
+      expect(mockDeleteOrganizationIndex).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, personalIndexId))
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_search)
+          .where(eq(code_indexing_search.organization_id, personalIndexId))
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, organization.id))
+      ).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(code_indexing_manifest)
+          .where(eq(code_indexing_manifest.organization_id, otherPersonalIndexId))
+      ).toHaveLength(1);
+    });
+
     it('rolls back and retries when personal vector purge fails', async () => {
+      mockIsCodeIndexingEnabled.mockReturnValue(true);
       const user = await insertTestUser({
         google_user_email: `code-index-retry-${randomUUID()}@example.com`,
       });
@@ -5052,9 +5208,9 @@ describe('User', () => {
         .mockRejectedValueOnce(new Error('vector storage unavailable'))
         .mockResolvedValueOnce(undefined);
 
-      await expect(db.transaction(tx => anonymizeCloudUserData(tx, user.id))).rejects.toThrow(
-        'vector storage unavailable'
-      );
+      await expect(
+        withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id))
+      ).rejects.toThrow('vector storage unavailable');
 
       expect(await findUserById(user.id)).toBeDefined();
       expect(
@@ -5064,7 +5220,7 @@ describe('User', () => {
           .where(eq(code_indexing_manifest.organization_id, personalIndexId))
       ).toHaveLength(1);
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(mockDeleteOrganizationIndex.mock.calls).toEqual([
         [personalIndexId],
@@ -5103,7 +5259,7 @@ describe('User', () => {
         },
       ]);
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(
         await db
@@ -5146,7 +5302,7 @@ describe('User', () => {
         user.id
       );
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(
         await db
@@ -5191,7 +5347,7 @@ describe('User', () => {
         created_by: connector.id,
       });
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, connector.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, connector.id));
 
       // The organization's connection belongs to the organization, so the
       // deletion keeps it: only the reference to the deleted connector is
@@ -5263,7 +5419,7 @@ describe('User', () => {
         ])
         .returning();
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(
         await db
@@ -5325,7 +5481,7 @@ describe('User', () => {
         },
       ]);
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(
         await db
@@ -5401,7 +5557,7 @@ describe('User', () => {
         },
       ]);
 
-      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
 
       expect(
         await db
@@ -6346,7 +6502,7 @@ describe('User', () => {
         kilo_user_id: user.id,
       });
 
-      await db.transaction(async tx =>
+      await withWebAuthorityWriter(async tx =>
         settleWorkosMethod(
           tx,
           user,
@@ -6414,7 +6570,7 @@ describe('User', () => {
         kilo_user_id: user.id,
       });
 
-      await db.transaction(async tx =>
+      await withWebAuthorityWriter(async tx =>
         settleWorkosMethod(
           tx,
           user,

@@ -444,6 +444,21 @@ describe('the PAT lookup timeout', () => {
       shared: null,
     });
 
+  it.each([true, false])('bypasses shared positives (prefetch: %s)', async prefetch => {
+    const pats = createCredentialResolver<string>({
+      lookup: async () => ({ status: 'not_found' }),
+      parse: String,
+      cacheFound: false,
+      shared: {
+        read: async (_, now) => ({ kind: 'found', record: 'revoked', expiresAt: now + 1000 }),
+        write: async () => undefined,
+      },
+    });
+    const req = request();
+    const cached = prefetch ? pats.prefetch('hash', req) : null;
+    await expect(pats.resolve('hash', req, cached)).resolves.toEqual({ status: 'not_found' });
+  });
+
   it('leaves no timer after a successful lookup', async () => {
     fakeAllTimers();
     const seen: AbortSignal[] = [];

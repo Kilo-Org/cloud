@@ -1,6 +1,38 @@
+import { parseCustomRouterModelId } from '@kilocode/auto-routing-contracts';
 import type { ClassifierOutput } from '@kilocode/auto-routing-contracts/classifier';
 import { AUTO_ROUTING_CLASSIFIER_METRICS_DATASET } from '@kilocode/sts-contracts';
+import { formatError } from '@kilocode/worker-utils';
 import { ClassifierRunError } from './model-classifier';
+
+// Caller-supplied requested model IDs can be arbitrary strings or per-user
+// custom-router slugs. Collapse them into a fixed, bounded label set so the
+// Analytics Engine blob2 stays low-cardinality and bounded in length.
+const CLASSIFIER_ANALYTICS_REQUESTED_MODEL_MAX_LENGTH = 128;
+const CLASSIFIER_ANALYTICS_REQUESTED_MODEL_LABELS = {
+  efficient: 'kilo-auto/efficient',
+  frontier: 'kilo-auto/frontier',
+  custom: 'kilo-auto/custom',
+  other: 'other',
+} as const;
+
+export function normalizeRequestedModelAnalyticsLabel(requestedModel?: string | null): string {
+  if (requestedModel == null) return '';
+  const normalized = requestedModel.replace(/\0/g, '').trim().toLowerCase();
+  if (normalized === '') return '';
+  if (normalized.length > CLASSIFIER_ANALYTICS_REQUESTED_MODEL_MAX_LENGTH) {
+    return CLASSIFIER_ANALYTICS_REQUESTED_MODEL_LABELS.other;
+  }
+  if (
+    normalized === CLASSIFIER_ANALYTICS_REQUESTED_MODEL_LABELS.efficient ||
+    normalized === CLASSIFIER_ANALYTICS_REQUESTED_MODEL_LABELS.frontier
+  ) {
+    return normalized;
+  }
+  if (parseCustomRouterModelId(normalized) !== null) {
+    return CLASSIFIER_ANALYTICS_REQUESTED_MODEL_LABELS.custom;
+  }
+  return CLASSIFIER_ANALYTICS_REQUESTED_MODEL_LABELS.other;
+}
 
 // The v2 dataset starts at the 2026-06-11 slim-mirror cutover (PR #3975).
 export const CLASSIFIER_ANALYTICS_DATASET = AUTO_ROUTING_CLASSIFIER_METRICS_DATASET;
@@ -120,7 +152,8 @@ type ClassifierAnalyticsEnv = Pick<Env, 'AUTO_ROUTING_CLASSIFIER_METRICS_V2'>;
  * sampled auto_routing_decision logs instead.
  *   index1  = classifierModel, or "unknown" when no classifier call happened
  *   blob1   = classifierModel
- *   blob2   = requestedModel
+ *   blob2   = requestedModel canonicalized to kilo-auto/efficient,
+ *             kilo-auto/frontier, kilo-auto/custom, other, or ''
  *   blob3   = status: 'classified', an invalid-request status,
  *             'policy_denied' when a policy forbids the classifier, or
  *             classifier_error:<subtype> for classifier failures
@@ -154,7 +187,7 @@ export function writeClassifierMetricsDataPoint(
 
   const blobValues: Record<ClassifierAnalyticsBlobField, string> = {
     classifierModel,
-    requestedModel: params.requestedModel ?? '',
+    requestedModel: normalizeRequestedModelAnalyticsLabel(params.requestedModel),
     status: params.status,
     taskType: classification?.taskType ?? '',
     subtaskType: classification?.subtaskType ?? '',
@@ -179,7 +212,16 @@ export function writeClassifierMetricsDataPoint(
       blobs: CLASSIFIER_ANALYTICS_BLOB_ORDER.map(field => blobValues[field]),
       doubles: CLASSIFIER_ANALYTICS_DOUBLE_ORDER.map(field => doubleValues[field]),
     });
-  } catch {
-    // Best effort only. Analytics must not affect routing responses.
+  } catch (error) {
+    // Best effort only. Analytics must not affect routing responses, but
+    // failures must stay observable through structured logs.
+    console.warn(
+      JSON.stringify({
+        event: 'auto_routing_classifier_metrics_write_failed',
+        source: params.source,
+        status: params.status,
+        ...formatError(error),
+      })
+    );
   }
 }

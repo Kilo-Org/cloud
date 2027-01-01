@@ -427,8 +427,16 @@ export async function mintForTrustPolicies(
             ...expected,
             declaredIssuer: refreshed.issuer,
           });
-        } catch {
+        } catch (error) {
           // Do not convert a definitive token failure into 503 if forceRefresh fails.
+          console.warn(
+            JSON.stringify({
+              event: 'uts.oidc.jwks_refresh_failed',
+              issuer: policy.issuer,
+              grantType: params.grantType,
+              error: String(error),
+            })
+          );
         }
       }
       let issuerOutcomes = outcomesByIssuer.get(policy.issuer);
@@ -517,7 +525,8 @@ export async function mintForTrustPolicies(
   let accountAnswer: ServiceAccountActiveAnswer;
   try {
     accountAnswer = await isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId);
-  } catch {
+  } catch (error) {
+    classifyFailure(error, 'workload_service_account_status');
     accountAnswer = 'unavailable';
   }
   const accountStatus = typeof accountAnswer === 'string' ? accountAnswer : accountAnswer.status;

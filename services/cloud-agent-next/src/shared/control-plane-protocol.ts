@@ -260,6 +260,8 @@ export type ControlPlaneCommandTerminationReason =
 
 /** Bound on the redacted command text carried by a setup event and a failure. */
 export const CONTROL_PLANE_COMMAND_TEXT_MAX_LENGTH = 1_024;
+/** Upper bound on one setup-output event so a chatty command cannot flood the wire. */
+export const CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH = 8_192;
 /** Bound on failure records and their redacted last output in `session.ready`. */
 export const CONTROL_PLANE_COMMAND_FAILURES_MAX = 20;
 export const CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH = 1_024;
@@ -290,7 +292,7 @@ export const controlPlaneSetupEventSchema = z.discriminatedUnion('type', [
     properties: z.object({
       command: controlPlaneSetupCommandNumberSchema,
       kind: controlPlaneSetupCommandKindSchema.optional(),
-      output: z.string().min(1).max(8_192),
+      output: z.string().min(1).max(CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH),
     }),
   }),
   z.object({

@@ -136,6 +136,10 @@ export async function deliverWorkspaceSessionCallback(
   }
 
   try {
+    const accountResult = findKiloUserPepper(env.HYPERDRIVE.connectionString, source.userId).then(
+      account => ({ ok: true as const, account }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
     const [workspace, target] = await Promise.all([
       resolveCallbackWorkspace(env, source.userId, job.payload.cloudAgentSessionId),
       // The named chat only. A deleted target fails rather than moving to another chat.
@@ -159,16 +163,15 @@ export async function deliverWorkspaceSessionCallback(
       expectedOrganizationId: target.identity.orgId ?? null,
       expectedKiloSessionId: target.auth.kiloSessionId,
     });
-    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
-    try {
-      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, source.userId);
-    } catch (error) {
+    const accountOutcome = await accountResult;
+    if (!accountOutcome.ok) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message: 'Account status is temporarily unavailable',
-        cause: error,
+        cause: accountOutcome.error,
       });
     }
+    const account = accountOutcome.account;
     if (!account || account.blocked) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace session callback denied' });
     }

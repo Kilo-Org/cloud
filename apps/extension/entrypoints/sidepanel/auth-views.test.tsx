@@ -33,6 +33,8 @@ const state = vi.hoisted(() => ({
   loadMode: (): Promise<SidePanelMode> => Promise.resolve('browser'),
   orgGrantCalls: [] as (string | null)[],
   orgGrantState: 'ready' as OrgGrantState,
+  pendingMemoryMounts: 0,
+  pendingWorkflowMounts: 0,
   providerMounts: [] as (string | null)[],
   providerUnmounts: 0,
   savedModes: [] as SidePanelMode[],
@@ -116,7 +118,9 @@ vi.mock('./auth-shell', () => ({
 
     return (
       <div>
-        {beforeSettings}
+        {beforeSettings === undefined ? null : (
+          <div data-testid="before-settings">{beforeSettings}</div>
+        )}
         <span data-testid="selected-organization">{selectedOrganizationId}</span>
         {organizationOptions.map(option => (
           <button
@@ -214,13 +218,29 @@ vi.mock('./agents-mode-switch', () => ({
   ),
 }));
 
-vi.mock('./pending-memory-save-card', () => ({
-  PendingMemorySaveCard: () => null,
-}));
+vi.mock('./pending-memory-save-card', async () => {
+  const { useEffect: useEffectMock } = await import('react');
+  return {
+    PendingMemorySaveCard: () => {
+      useEffectMock(() => {
+        state.pendingMemoryMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 
-vi.mock('./pending-workflow-save-card', () => ({
-  PendingWorkflowSaveCard: () => null,
-}));
+vi.mock('./pending-workflow-save-card', async () => {
+  const { useEffect: useEffectMock } = await import('react');
+  return {
+    PendingWorkflowSaveCard: () => {
+      useEffectMock(() => {
+        state.pendingWorkflowMounts += 1;
+      }, []);
+      return null;
+    },
+  };
+});
 
 const credential: AccountCredential = {
   apiBaseUrl: 'https://app.kilo.test',
@@ -260,6 +280,8 @@ beforeEach(() => {
   state.loadMode = () => Promise.resolve('browser');
   state.orgGrantCalls = [];
   state.orgGrantState = 'ready';
+  state.pendingMemoryMounts = 0;
+  state.pendingWorkflowMounts = 0;
   state.providerMounts = [];
   state.providerUnmounts = 0;
   state.savedModes = [];
@@ -332,6 +354,93 @@ describe('SignedInView Agents panel mounting', () => {
     });
     expect(state.orgGrantCalls).toStrictEqual(['org-1']);
     expect(screen.queryByTestId('agents-mode')).not.toBeNull();
+  });
+
+  it('does not mount Browser-mode panels while persisted mode hydration is pending', async () => {
+    const modeLoad = Promise.withResolvers<SidePanelMode>();
+    state.loadMode = () => modeLoad.promise;
+    state.storageRead = () => Promise.resolve('org-1');
+    state.fetchOrganizations = () => Promise.resolve([{ id: 'org-1', name: 'Acme' }]);
+
+    renderSignedInView();
+
+    await waitFor(() => {
+      expect(screen.getByTestId('selected-organization').textContent).toBe('org-1');
+    });
+    await flush();
+
+    expect(state.chatMounts).toBe(0);
+    expect(state.chatVisible).toStrictEqual([]);
+    expect(state.pendingMemoryMounts).toBe(0);
+    expect(state.pendingWorkflowMounts).toBe(0);
+    expect(screen.queryByTestId('before-settings')).toBeNull();
+    expect(state.orgGrantCalls).toStrictEqual([]);
+
+    modeLoad.resolve('agents');
+    await act(async () => {
+      await modeLoad.promise;
+    });
+
+    await waitFor(() => {
+      expect(state.agentsModeMounts).toBe(1);
+      expect(state.chatMounts).toBe(1);
+    });
+    expect(state.chatVisible).toStrictEqual([false]);
+    expect(state.chatVisible).not.toContain(true);
+    expect(screen.queryByTestId('agent-chat-panel')).not.toBeNull();
+    expect(state.orgGrantCalls).toStrictEqual(['org-1']);
+  });
+
+  it('applies a user mode selection immediately and ignores a late persisted mode read', async () => {
+    const modeLoad = Promise.withResolvers<SidePanelMode>();
+    state.loadMode = () => modeLoad.promise;
+    state.storageRead = () => Promise.resolve(undefined);
+    state.fetchOrganizations = () => Promise.resolve([]);
+
+    renderSignedInView();
+    await flush();
+
+    await act(async () => {
+      screen.getByTestId('mode-agents').click();
+    });
+
+    await waitFor(() => {
+      expect(state.agentsModeMounts).toBe(1);
+    });
+    expect(state.savedModes).toStrictEqual(['agents']);
+    expect(state.chatVisible).not.toContain(true);
+
+    modeLoad.resolve('browser');
+    await act(async () => {
+      await modeLoad.promise;
+    });
+    await flush();
+
+    expect(state.agentsModeMounts).toBe(1);
+    expect(state.agentsModeUnmounts).toBe(0);
+    expect(state.savedModes).toStrictEqual(['agents']);
+    expect(screen.queryByTestId('agents-mode')).not.toBeNull();
+  });
+
+  it('ignores a persisted mode read that resolves after unmount', async () => {
+    const modeLoad = Promise.withResolvers<SidePanelMode>();
+    state.loadMode = () => modeLoad.promise;
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const view = renderSignedInView();
+    await flush();
+    view.unmount();
+
+    modeLoad.resolve('agents');
+    await act(async () => {
+      await modeLoad.promise;
+    });
+    await flush();
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+    expect(state.agentsModeMounts).toBe(0);
+    expect(state.chatMounts).toBe(0);
   });
 
   it('preserves the organization authorization prompt when the org grant is not ready', async () => {

@@ -30,7 +30,6 @@ export type CreditGrantReason = CreditGrant['kind'];
 export {
   type CreditGrantKind,
   creditGrantKind,
-  type CreditPurchaseChannel,
   creditPurchaseChannel,
 } from '@kilocode/app-shared/commerce';
 

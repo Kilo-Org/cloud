@@ -47,6 +47,7 @@ const stateSchema = z
 const CACHE_MAX = 64;
 const CACHE_TTL_MS = 60_000;
 const RESOLVE_TIMEOUT_MS = 15_000;
+const MAX_PERSIST_RETRIES = 3;
 
 class ProviderStateChangedError extends Error {
   constructor(readonly row: BuildRow) {
@@ -407,6 +408,60 @@ export function createNativeBuildScm(deps: {
     return selected.scm.capability.credential;
   }
 
+  function resolvedCredential(
+    resolved: { grant: BuildScmGrant; credential: string } | null,
+    url: URL,
+    credential: string,
+    purpose: BuildScmGrant['scm']['purpose'],
+    at: number
+  ): string | null {
+    const selected = resolved ? selectScmEntry(resolved.grant, credential, url) : null;
+    if (
+      !resolved ||
+      !selected ||
+      !hasManagedScmCapability(resolved.grant) ||
+      selected.scm.purpose !== purpose ||
+      selected.scm.alias !== credential ||
+      !selected.scm.capability ||
+      resolved.credential !== selected.scm.capability.credential ||
+      resolved.grant.expiresAt <= at ||
+      selected.scm.capability.issuedAt > at ||
+      selected.scm.capability.expiresAt <= at
+    )
+      return null;
+    return resolved.credential;
+  }
+
+  function mergeRefreshedEntry(
+    fresh: BuildScmGrant,
+    refreshed: BuildScmGrant,
+    credential: string,
+    url: URL
+  ): { grant: BuildScmGrant; credential: string } | null {
+    const selected = selectScmEntry(refreshed, credential, url);
+    const current = selectScmEntry(fresh, credential, url);
+    if (
+      !selected?.scm.capability ||
+      !current ||
+      current.additionalIndex !== selected.additionalIndex ||
+      JSON.stringify(current.repository) !== JSON.stringify(selected.repository)
+    )
+      return null;
+    const parsed = buildScmGrantSchema.safeParse({
+      ...fresh,
+      ...(selected.additionalIndex === undefined
+        ? { scm: selected.scm }
+        : {
+            additionalRepositories: fresh.additionalRepositories?.map((value, index) =>
+              index === selected.additionalIndex ? { ...value, scm: selected.scm } : value
+            ),
+          }),
+    });
+    return parsed.success
+      ? { grant: parsed.data, credential: selected.scm.capability.credential }
+      : null;
+  }
+
   async function grantForPresentedAlias(
     grants: readonly BuildScmGrant[],
     alias: string,
@@ -501,49 +556,63 @@ export function createNativeBuildScm(deps: {
           grantValidated: true,
         });
         if (isExpired()) return null;
-        const selected = resolved ? selectScmEntry(resolved.grant, request.credential, url) : null;
-        const checkedAt = now();
-        if (
-          !resolved ||
-          !selected ||
-          !hasManagedScmCapability(resolved.grant) ||
-          selected.scm.purpose !== purpose ||
-          selected.scm.alias !== request.credential ||
-          !selected.scm.capability ||
-          resolved.credential !== selected.scm.capability.credential ||
-          resolved.grant.expiresAt <= checkedAt ||
-          selected.scm.capability.issuedAt > checkedAt ||
-          selected.scm.capability.expiresAt <= checkedAt
-        )
-          return await denied();
+        const resolvedCapability = resolvedCredential(
+          resolved,
+          url,
+          request.credential,
+          purpose,
+          now()
+        );
+        if (resolved === null || resolvedCapability === null) return await denied();
         if (!(await authorityAllowed(subject, { fresh: true }, isExpired))) return null;
         if (isExpired()) return null;
         const committed = await scm.serial(
           async (): Promise<{ status: 'resolved'; credential: string } | { status: 'denied' }> => {
-            if (isExpired()) return { status: 'denied' };
-            try {
-              scm.persist(persistTarget(context.fence, context.target.issue), resolved.grant);
-              return { status: 'resolved', credential: resolved.credential };
-            } catch (error) {
-              if (!(error instanceof ProviderStateChangedError)) throw error;
-              const fresh = cachedCell(
-                context.target.issue,
-                context.fence.id,
-                error.row.provider_state ?? null
-              );
-              if (fresh === 'retired') throw new BuildInactiveError();
-              if (fresh === undefined || fresh === 'pending') return { status: 'denied' };
-              const credential = credentialFromGrant(
-                fresh,
-                context,
-                url,
-                request.credential,
-                purpose,
-                now()
-              );
-              return credential === null
-                ? { status: 'denied' }
-                : { status: 'resolved', credential };
+            let candidate = resolved;
+            let credential = resolvedCapability;
+            let providerState = context.fence.providerState;
+            for (let attempt = 0; ; attempt++) {
+              if (isExpired()) return { status: 'denied' };
+              try {
+                scm.persist(
+                  persistTarget({ ...context.fence, providerState }, context.target.issue),
+                  candidate.grant
+                );
+                return { status: 'resolved', credential };
+              } catch (error) {
+                if (!(error instanceof ProviderStateChangedError)) throw error;
+                if (isExpired()) return { status: 'denied' };
+                const fresh = cachedCell(
+                  context.target.issue,
+                  context.fence.id,
+                  error.row.provider_state ?? null
+                );
+                if (fresh === 'retired') throw new BuildInactiveError();
+                if (fresh === undefined || fresh === 'pending') return { status: 'denied' };
+                const existing = credentialFromGrant(
+                  fresh,
+                  context,
+                  url,
+                  request.credential,
+                  purpose,
+                  now()
+                );
+                if (existing !== null) return { status: 'resolved', credential: existing };
+                if (attempt >= MAX_PERSIST_RETRIES) return { status: 'denied' };
+                const merged = mergeRefreshedEntry(fresh, candidate.grant, request.credential, url);
+                if (merged === null) return { status: 'denied' };
+                const mergedCredential = resolvedCredential(
+                  merged,
+                  url,
+                  request.credential,
+                  purpose,
+                  now()
+                );
+                if (mergedCredential === null) return { status: 'denied' };
+                candidate = merged;
+                credential = mergedCredential;
+                providerState = error.row.provider_state;
+              }
             }
           }
         );

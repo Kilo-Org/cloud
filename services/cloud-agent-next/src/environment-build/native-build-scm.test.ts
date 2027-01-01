@@ -28,6 +28,29 @@ const INPUT = JSON.stringify({
   target: { provider: 'cloudflare-containers', instance: 'standard-3' },
 });
 
+const MULTI_INPUT = JSON.stringify({
+  reference: {
+    environmentId: ENVIRONMENT_ID,
+    owner: { type: 'organization', id: '33333333-3333-4333-8333-333333333333' },
+    configurationRevision: 1,
+    repositories: [
+      {
+        identity: { platform: 'github', repoFullName: 'acme/widgets' },
+        repoFullName: 'acme/widgets',
+        leaf: 'widgets',
+      },
+      {
+        identity: { platform: 'github', repoFullName: 'acme/gadgets' },
+        repoFullName: 'acme/gadgets',
+        leaf: 'gadgets',
+      },
+    ],
+  },
+  commands: [],
+  plainVars: {},
+  target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+});
+
 function harness(
   authority: CheckBuildAuthority,
   options: {
@@ -35,6 +58,7 @@ function harness(
     deletedAt?: number | null;
     now?: () => number;
     deadlineAt?: number;
+    input?: string;
   } = {}
 ) {
   const build = {
@@ -42,7 +66,7 @@ function harness(
     revision: 1,
     trigger: 'manual',
     actor_user_id: 'user-1',
-    input: INPUT,
+    input: options.input ?? INPUT,
     state: options.state ?? 'preparing',
     allocation_id: ALLOCATION_ID,
     provider_state: null as string | null,
@@ -612,6 +636,76 @@ describe('createNativeBuildScm live authority', () => {
       expect(h.store.setProviderState).not.toHaveBeenCalled();
     }
   );
+
+  it('merges concurrent renewals of different repositories in a multi-repository grant', async () => {
+    let current = NOW;
+    const authority = vi.fn<CheckBuildAuthority>(async () => ({ ok: true as const }));
+    const h = harness(authority, {
+      input: MULTI_INPUT,
+      now: () => current,
+      deadlineAt: NOW + 5 * 3_600_000,
+    });
+    const alias = await issuedAlias(h);
+    h.store.setProviderState.mockClear();
+
+    const capabilityFor = new Map<string, string>();
+    const countFor = new Map<string, number>();
+    const pending = new Set(['acme/widgets', 'acme/gadgets']);
+    const starts = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+    const releases = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+    for (const repo of pending) {
+      starts.set(repo, Promise.withResolvers<void>());
+      releases.set(repo, Promise.withResolvers<void>());
+    }
+    h.issue.mockImplementation(async (params?: { githubRepo?: string }) => {
+      const repo = params?.githubRepo ?? 'acme/widgets';
+      const count = (countFor.get(repo) ?? 0) + 1;
+      countFor.set(repo, count);
+      const capability = `kgh2.${repo.replace('/', '-')}-${count}`;
+      capabilityFor.set(repo, capability);
+      if (pending.delete(repo)) {
+        starts.get(repo)?.resolve();
+        await releases.get(repo)?.promise;
+      }
+      return {
+        success: true as const,
+        capability,
+        source: 'installation' as const,
+        installationId: '123',
+        appType: 'standard' as const,
+      };
+    });
+    current += 3 * 60 * 60 * 1_000 + 1_000;
+
+    const first = h.scm.resolveCredential({
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/widgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    });
+    const second = h.scm.resolveCredential({
+      credential: alias,
+      outboundContainerId: CONTAINER_ID,
+      url: 'https://github.com/acme/gadgets.git/info/refs?service=git-upload-pack',
+      method: 'GET',
+    });
+    await Promise.all([starts.get('acme/widgets')?.promise, starts.get('acme/gadgets')?.promise]);
+    const widgetCapability = capabilityFor.get('acme/widgets');
+    releases.get('acme/widgets')?.resolve();
+    await expect(first).resolves.toEqual({ credential: widgetCapability });
+    releases.get('acme/gadgets')?.resolve();
+    const secondResult = await second;
+    expect(secondResult).not.toBeNull();
+
+    const granted = JSON.parse(h.build.provider_state ?? 'null').scm;
+    expect(granted.scm.capability.credential).toBe(widgetCapability);
+    expect(granted.additionalRepositories[0].scm.capability.credential).toBe(
+      secondResult?.credential
+    );
+    expect(granted.additionalRepositories[0].scm.capability.credential).toMatch(
+      /^kgh2\.acme-gadgets-/
+    );
+  });
 
   it('ignores a late broker response after the operation expires', async () => {
     let current = NOW;

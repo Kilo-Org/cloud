@@ -15,6 +15,14 @@ import { runWithGitHubRuntimeAuthorizationScope } from './runtime-authorization-
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
 
 const mockHasGitHubReviewRepositoryAssignmentForOrganization = jest.fn();
+const mockGetOrganizationsInGitHubReviewFamily = jest.fn(
+  async (..._args: unknown[]) => [] as string[]
+);
+const mockIsOrganizationInGitHubReviewFamily = jest.fn(async (..._args: unknown[]) => false);
+const mockCanOrganizationCreateSharedGitHubConnection = jest.fn((..._args: unknown[]) => false);
+const mockGetSharedGitHubInstallationOrganizationIds = jest.fn(
+  (..._args: unknown[]) => new Set<string>()
+);
 
 jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
   hasGitHubReviewRepositoryAssignmentForOrganization: (
@@ -27,6 +35,17 @@ jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
       organizationId,
       repositoryId
     ),
+  getOrganizationsInGitHubReviewFamily: (...args: unknown[]) =>
+    mockGetOrganizationsInGitHubReviewFamily(...args),
+  isOrganizationInGitHubReviewFamily: (...args: unknown[]) =>
+    mockIsOrganizationInGitHubReviewFamily(...args),
+}));
+
+jest.mock('./multiple-installations', () => ({
+  canOrganizationCreateSharedGitHubConnection: (...args: unknown[]) =>
+    mockCanOrganizationCreateSharedGitHubConnection(...args),
+  getSharedGitHubInstallationOrganizationIds: (...args: unknown[]) =>
+    mockGetSharedGitHubInstallationOrganizationIds(...args),
 }));
 
 const association = {
@@ -197,6 +216,42 @@ describe('isGitHubRuntimeAssociationAuthorized', () => {
     expect(
       getGitHubRuntimeAssociationRejectionReason(shared, { purpose: 'management' })
     ).toBeNull();
+  });
+
+  it('requires sharing admission for organization-owned agent-only associations', () => {
+    const organizationShared = {
+      ...association,
+      integration: {
+        ...association.integration,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+      },
+      userRecordId: null,
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+    };
+    expect(
+      getGitHubRuntimeAssociationRejectionReason(organizationShared, { purpose: 'agent' })
+    ).toBe('sharing_not_allowed');
+    expect(
+      getGitHubRuntimeAssociationRejectionReason(organizationShared, { purpose: 'management' })
+    ).toBe('sharing_not_allowed');
+    expect(
+      getGitHubRuntimeAssociationRejectionReason(organizationShared, {
+        purpose: 'agent',
+        agentOnlySharingAllowed: true,
+      })
+    ).toBeNull();
+    expect(
+      getGitHubRuntimeAssociationRejectionReason(
+        {
+          ...organizationShared,
+          integration: { ...organizationShared.integration, github_installation_id: null },
+          installation: null,
+        },
+        { purpose: 'agent', agentOnlySharingAllowed: true }
+      )
+    ).toBe('sharing_not_allowed');
   });
 
   it('admits an agent-only association for delegated Code Review work only', () => {
@@ -432,6 +487,13 @@ const rejectionCases = [
 ] as const;
 
 describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
+  beforeEach(() => {
+    mockGetOrganizationsInGitHubReviewFamily.mockReset().mockResolvedValue([]);
+    mockIsOrganizationInGitHubReviewFamily.mockReset().mockResolvedValue(false);
+    mockCanOrganizationCreateSharedGitHubConnection.mockReset().mockReturnValue(false);
+    mockGetSharedGitHubInstallationOrganizationIds.mockReset().mockReturnValue(new Set());
+  });
+
   it('returns no ids without querying when given none', async () => {
     jest.mocked(db.select).mockClear();
     await expect(
@@ -441,6 +503,7 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
   });
 
   it('authorizes all matching integrations in one batched query', async () => {
+    mockGetOrganizationsInGitHubReviewFamily.mockResolvedValueOnce(['organization-1']);
     const healthyAgentOnlyOrganization = {
       ...association,
       integration: {
@@ -509,6 +572,58 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
         'integration-5',
       ])
     );
+    expect(mockGetOrganizationsInGitHubReviewFamily).toHaveBeenCalledTimes(1);
+    expect(mockGetOrganizationsInGitHubReviewFamily).toHaveBeenCalledWith(
+      association.integration.github_installation_id,
+      expect.arrayContaining(['organization-1', 'organization-2'])
+    );
+  });
+
+  it('refuses organization agent-only associations outside the sharing allowlist and live family', async () => {
+    const organizationAgentOnly = {
+      ...association,
+      integration: {
+        ...association.integration,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+      },
+      userRecordId: null,
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([organizationAgentOnly]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite', 'integration-1', 'agent')
+    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+    expect(mockIsOrganizationInGitHubReviewFamily).toHaveBeenCalledWith(
+      association.integration.github_installation_id,
+      'organization-1'
+    );
+
+    mockIsOrganizationInGitHubReviewFamily.mockResolvedValueOnce(true);
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite', 'integration-1', 'agent')
+    ).resolves.toBeUndefined();
+
+    mockCanOrganizationCreateSharedGitHubConnection.mockReturnValueOnce(true);
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'management'
+      )
+    ).resolves.toBeUndefined();
   });
 });
 

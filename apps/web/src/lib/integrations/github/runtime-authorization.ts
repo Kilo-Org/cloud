@@ -14,9 +14,17 @@ import {
   canonicalOrLegacyGitHubInstallationSql,
   organizationWorkflowGitHubConnectionSql,
 } from '@kilocode/db';
-import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
+import {
+  getOrganizationsInGitHubReviewFamily,
+  hasGitHubReviewRepositoryAssignmentForOrganization,
+  isOrganizationInGitHubReviewFamily,
+} from '@/lib/integrations/github/review-repository-assignments';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
+import {
+  canOrganizationCreateSharedGitHubConnection,
+  getSharedGitHubInstallationOrganizationIds,
+} from './multiple-installations';
 import { getGitHubRuntimeAuthorizationScope } from './runtime-authorization-scope';
 
 export type GitHubRuntimeAuthorizationRejectionReason =
@@ -113,6 +121,12 @@ type RuntimeAuthorizationOptions = {
    * delegated for code review work exactly by such an assignment.
    */
   delegatedCodeReview?: boolean;
+  /**
+   * Set only after the caller verified that an organization-owned agent-only
+   * association is admitted by the shared-installation allowlist or by the
+   * workflow holder's live review family on its bound installation.
+   */
+  agentOnlySharingAllowed?: boolean;
 };
 
 /**
@@ -166,13 +180,23 @@ export function getGitHubRuntimeAssociationRejectionReason(
     (integration.github_connection_role === null &&
       integration.owned_by_organization_id !== null &&
       options?.resolvedOrganizationWorkflowConnection === true);
+  const delegatedCodeReviewAdmitted =
+    options?.purpose === 'code_review' && options?.delegatedCodeReview === true;
   const agentOnlyPurpose =
     options?.purpose === 'agent' ||
     options?.purpose === 'management' ||
-    (options?.purpose === 'code_review' && options?.delegatedCodeReview === true);
+    delegatedCodeReviewAdmitted;
+  const organizationAgentOnlyAdmitted =
+    integration.owned_by_organization_id === null ||
+    (integration.github_installation_id !== null &&
+      (delegatedCodeReviewAdmitted || options?.agentOnlySharingAllowed === true));
   if (
     !isWorkflowConnection &&
-    !(integration.github_connection_role === 'agent_only' && agentOnlyPurpose)
+    !(
+      integration.github_connection_role === 'agent_only' &&
+      agentOnlyPurpose &&
+      organizationAgentOnlyAdmitted
+    )
   )
     return 'sharing_not_allowed';
   if (integration.github_installation_id !== null) {
@@ -289,12 +313,46 @@ async function filterAuthorizedGitHubInstallationIntegrationIdsUncached(
     allowAgentOnly: true,
     integrationIds: ids,
   });
+  const sharedOrganizationIds = getSharedGitHubInstallationOrganizationIds();
+  const familyCandidatesByInstallation = new Map<string, Set<string>>();
+  for (const association of associations) {
+    const { integration } = association;
+    if (
+      integration.github_connection_role === 'agent_only' &&
+      integration.owned_by_organization_id !== null &&
+      integration.github_installation_id !== null &&
+      !sharedOrganizationIds.has(integration.owned_by_organization_id)
+    ) {
+      const candidates =
+        familyCandidatesByInstallation.get(integration.github_installation_id) ?? new Set<string>();
+      candidates.add(integration.owned_by_organization_id);
+      familyCandidatesByInstallation.set(integration.github_installation_id, candidates);
+    }
+  }
+  const familyOrganizationsByInstallation = new Map<string, Set<string>>();
+  for (const [canonicalInstallationId, organizationIds] of familyCandidatesByInstallation) {
+    const familyOrganizations = await getOrganizationsInGitHubReviewFamily(
+      canonicalInstallationId,
+      [...organizationIds]
+    );
+    familyOrganizationsByInstallation.set(canonicalInstallationId, new Set(familyOrganizations));
+  }
   const authorized = new Set<string>();
   for (const association of associations) {
+    const { integration } = association;
+    const organizationId = integration.owned_by_organization_id;
+    const agentOnlySharingAllowed =
+      organizationId !== null &&
+      (sharedOrganizationIds.has(organizationId) ||
+        (integration.github_installation_id !== null &&
+          familyOrganizationsByInstallation
+            .get(integration.github_installation_id)
+            ?.has(organizationId) === true));
     const reason = getGitHubRuntimeAssociationRejectionReason(association, {
       purpose: 'agent',
       resolvedOrganizationWorkflowConnection: false,
       delegatedCodeReview: false,
+      agentOnlySharingAllowed,
     });
     if (reason === null) authorized.add(association.integration.id);
   }
@@ -362,6 +420,22 @@ async function assertGitHubInstallationRuntimeAuthorizedUncached(
           repositoryId
         )
       : false;
+  const association = associations.length === 1 ? associations[0] : undefined;
+  const agentOnlySharingAllowed =
+    allowAgentOnly &&
+    association !== undefined &&
+    (purpose === 'agent' || purpose === 'management') &&
+    association.integration.github_connection_role === 'agent_only' &&
+    association.integration.owned_by_organization_id !== null &&
+    association.integration.github_installation_id !== null
+      ? canOrganizationCreateSharedGitHubConnection(
+          association.integration.owned_by_organization_id
+        ) ||
+        (await isOrganizationInGitHubReviewFamily(
+          association.integration.github_installation_id,
+          association.integration.owned_by_organization_id
+        ))
+      : false;
   const reason =
     associations.length > 1
       ? 'ambiguous_association'
@@ -372,6 +446,7 @@ async function assertGitHubInstallationRuntimeAuthorizedUncached(
           // resolved, not a shared association this caller may not use.
           resolvedOrganizationWorkflowConnection: !allowAgentOnly,
           delegatedCodeReview,
+          agentOnlySharingAllowed,
         });
   if (reason) {
     throw new GitHubRuntimeAuthorizationError(reason, {

@@ -1576,6 +1576,97 @@ describe('GitHub installation persistence', () => {
     expect(approvedLink?.disconnectedAt).toBeNull();
   });
 
+  test('disconnects sibling child agent-only links when the family root is deleted', async () => {
+    const root = await createTestOrganization('Deleted root sibling root', ownerId, 0);
+    const holder = await createTestOrganization('Deleted root sibling holder', otherOwnerId, 0);
+    const sibling = await createTestOrganization('Deleted root sibling child', otherOwnerId, 0);
+    const approvedChild = await createTestOrganization('Deleted root sibling approved', ownerId, 0);
+    const unrelatedOrg = await createTestOrganization('Deleted root sibling unrelated', ownerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = [
+      approvedChild.id,
+      unrelatedOrg.id,
+    ].join(',');
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(inArray(organizations.id, [holder.id, sibling.id, approvedChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123456'));
+    const siblingConnection = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: sibling.id },
+      { ...data('123456'), kiloUserId: otherOwnerId }
+    );
+    if (!siblingConnection.ok) throw new Error('Expected sibling connection');
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: approvedChild.id },
+      { ...data('123456'), kiloUserId: ownerId }
+    );
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: unrelatedOrg.id },
+      { ...data('123456'), kiloUserId: ownerId }
+    );
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = approvedChild.id;
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, root.id));
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '123456',
+        'standard',
+        siblingConnection.integrationId,
+        'agent'
+      )
+    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: root.id,
+      previousRootOrganizationId: root.id,
+    });
+
+    const rows = await db
+      .select({
+        organizationId: platform_integrations.owned_by_organization_id,
+        disconnectedAt: platform_integrations.github_disconnected_at,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.platform_installation_id, '123456'));
+    const disconnectedAtFor = (organizationId: string) =>
+      rows.find(row => row.organizationId === organizationId)?.disconnectedAt;
+
+    expect(disconnectedAtFor(sibling.id)).not.toBeNull();
+    expect(disconnectedAtFor(holder.id)).toBeNull();
+    expect(disconnectedAtFor(approvedChild.id)).toBeNull();
+    expect(disconnectedAtFor(unrelatedOrg.id)).toBeNull();
+  });
+
+  test('keeps sibling child agent-only links while the family root is live', async () => {
+    const root = await createTestOrganization('Live root sibling root', ownerId, 0);
+    const holder = await createTestOrganization('Live root sibling holder', otherOwnerId, 0);
+    const sibling = await createTestOrganization('Live root sibling child', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(inArray(organizations.id, [holder.id, sibling.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123456'));
+    await connectVerifiedGitHubInstallation(
+      { type: 'org', id: sibling.id },
+      { ...data('123456'), kiloUserId: otherOwnerId }
+    );
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: root.id,
+      previousRootOrganizationId: root.id,
+    });
+
+    const [siblingLink] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.owned_by_organization_id, sibling.id));
+    expect(siblingLink?.disconnectedAt).toBeNull();
+  });
+
   test('preserves remaining family and unrelated links when a member org leaves', async () => {
     const parent = await createTestOrganization('Member leave parent', ownerId, 0);
     const holder = await createTestOrganization('Member leave holder', otherOwnerId, 0);

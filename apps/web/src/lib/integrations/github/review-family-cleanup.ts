@@ -25,6 +25,21 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
   const workflowHolder = alias(platform_integrations, 'family_workflow_holder');
   const workflowHolderChild = alias(organizations, 'family_workflow_holder_child');
   const linkOwnerChild = alias(organizations, 'family_link_owner_child');
+  const rootOrganization = alias(organizations, 'family_root_organization');
+  const rootOrganizationDeleted =
+    input.organizationId === rootOrganizationId
+      ? exists(
+          db
+            .select({ id: rootOrganization.id })
+            .from(rootOrganization)
+            .where(
+              and(
+                eq(rootOrganization.id, rootOrganizationId),
+                isNotNull(rootOrganization.deleted_at)
+              )
+            )
+        )
+      : undefined;
 
   const leavingOrgLinks = sharedConnectionOrganizationIds.has(input.organizationId)
     ? null
@@ -90,6 +105,7 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
         isNull(platform_integrations.github_disconnected_at),
         isNotNull(platform_integrations.owned_by_organization_id),
         ne(platform_integrations.owned_by_organization_id, input.organizationId),
+        ne(platform_integrations.owned_by_organization_id, workflowHolder.owned_by_organization_id),
         sharedConnectionOrganizationIds.size > 0
           ? notInArray(platform_integrations.owned_by_organization_id, [
               ...sharedConnectionOrganizationIds,
@@ -100,7 +116,6 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
     .where(
       and(
         eq(workflowHolder.platform, 'github'),
-        eq(workflowHolder.owned_by_organization_id, input.organizationId),
         eq(workflowHolder.github_connection_role, 'workflow'),
         isNotNull(workflowHolder.github_installation_id),
         or(
@@ -116,6 +131,28 @@ export async function disconnectLeavingFamilyReviewLinks(input: {
                 )
               )
           )
+        ),
+        or(
+          eq(workflowHolder.owned_by_organization_id, input.organizationId),
+          ...(rootOrganizationDeleted
+            ? [
+                and(
+                  rootOrganizationDeleted,
+                  exists(
+                    db
+                      .select({ id: workflowHolderChild.id })
+                      .from(workflowHolderChild)
+                      .where(
+                        and(
+                          eq(workflowHolderChild.id, workflowHolder.owned_by_organization_id),
+                          eq(workflowHolderChild.parent_organization_id, rootOrganizationId),
+                          isNull(workflowHolderChild.deleted_at)
+                        )
+                      )
+                  )
+                ),
+              ]
+            : [])
         )
       )
     );

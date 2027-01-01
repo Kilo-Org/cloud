@@ -556,6 +556,7 @@ describe('createInstanceRole metadata caching', () => {
     const token3Issued = new Promise<void>(resolve => {
       markToken3 = resolve;
     });
+    let token3MacRequested = false;
     const fetcher: AwsFetch = async request => {
       const url = new URL(request.url);
       const token = request.headers.get('x-aws-ec2-metadata-token');
@@ -572,6 +573,9 @@ describe('createInstanceRole metadata caching', () => {
           markOldMacStarted();
           await oldMacGate;
           return new Response(null, { status: 401 });
+        }
+        if (token === 'token-3') {
+          token3MacRequested = true;
         }
         return new Response('12:34:56:78:9a:bc');
       }
@@ -600,6 +604,8 @@ describe('createInstanceRole metadata caching', () => {
     await oldMacStarted;
     releaseOldPrefix();
     await token3Issued;
+    await sleep(0);
+    const token3MacStartedWhileOldMacPending = token3MacRequested;
     releaseOldMac();
 
     await expect(heldMacRequest).resolves.toMatchObject({
@@ -610,6 +616,7 @@ describe('createInstanceRole metadata caching', () => {
       interfaceId: 'eni-0123456789abcdef0',
       publicIp: '203.0.113.7',
     });
+    expect(token3MacStartedWhileOldMacPending).toBe(true);
   });
 
   it('invalidates the cached MAC and retries once when the MAC lookup returns 404', async () => {

@@ -2076,6 +2076,66 @@ it('tracks buffered message bytes from storage through cache hits and rollback',
   expect(restored?.serializedBytes).toBe(expectedBytes('Hello world again'));
 });
 
+it('keeps exact byte accounting across a surrogate pair split without reserializing the message', async () => {
+  const { partText, publish } = await fixture();
+  const messageId = 'msg_surrogate_stream';
+  const prefix = 'a'.repeat(1024);
+  const nextText = `${prefix}\ud83d\ude00`;
+  const messageEvent = (text: string) => ({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: messageId,
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text }],
+      },
+    },
+  });
+  expect(publish(messageEvent(`${prefix}\ud83d`))).not.toBeNull();
+
+  const deltaEvent = (id: string, delta: string) => ({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id,
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: messageId,
+          ordinal: 0,
+          delta,
+        },
+      },
+    },
+  });
+  // Warm the buffer so the one-time stored-row accounting load is excluded.
+  expect(publish(deltaEvent('evt_surrogate_stream_warm', ''))).not.toBeNull();
+
+  const captured = captureJsonStrings(() => publish(deltaEvent('evt_surrogate_stream', '\ude00')));
+  expect(captured.result).not.toBeNull();
+  expect(
+    captured.serialized.filter(serialized =>
+      serialized.startsWith('{"type":"conversation.message.updated"')
+    )
+  ).toHaveLength(0);
+  const buffered = partText.get(`message/${messageId}`, 'message');
+  expect(buffered?.properties.message.content).toEqual([{ type: 'text', text: nextText }]);
+  expect(buffered?.serializedBytes).toBe(
+    utf8ByteLength(
+      JSON.stringify({
+        type: 'conversation.message.updated',
+        event: 'conversation.message.updated',
+        properties: messageEvent(nextText).properties,
+      })
+    )
+  );
+});
+
 it('falls back to exact byte validation when the delta bound could cross the cap', async () => {
   const { partText, publish } = await fixture();
   const messageId = 'msg_surrogate_bound';

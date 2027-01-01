@@ -13,6 +13,7 @@ import {
 import {
   MAX_INGEST_EVENT_BYTES,
   isWithinIngestEventLimit,
+  jsonStringAppendByteLength,
   utf8ByteLength,
 } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
@@ -161,7 +162,7 @@ export function persistConversationEvent(input: {
       let nextBytes: number;
       if (index !== undefined && typeof existing?.text === 'string') {
         // Extending an existing string value only adds its JSON-encoded contents.
-        const addedBytes = utf8ByteLength(JSON.stringify(text.data.delta ?? '')) - 2;
+        const addedBytes = jsonStringAppendByteLength(existing.text, text.data.delta ?? '');
         const upperBound = buffered.serializedBytes + addedBytes;
         if (upperBound <= MAX_INGEST_EVENT_BYTES) {
           nextBytes = upperBound;

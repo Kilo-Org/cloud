@@ -264,6 +264,37 @@ async function readMembership(contributorId: string) {
   });
 }
 
+async function insertDisplacedManualContributor(input: {
+  handle: string;
+  manualEmail: string | null;
+  allTimeContributions?: number;
+  tier?: 'contributor' | 'ambassador' | 'champion';
+  linkedKiloUserId?: string | null;
+}) {
+  const id = await insertContributor({
+    login: input.handle,
+    allTimeContributions: input.allTimeContributions ?? 3,
+    manualEmail: input.manualEmail,
+  });
+  await db
+    .update(contributor_champion_contributors)
+    .set({ github_login: `${input.handle}#${id}`, github_profile_url: '#' })
+    .where(eq(contributor_champion_contributors.id, id));
+  const tier = input.tier ?? 'ambassador';
+  const creditAmountMicrodollars = tier === 'ambassador' ? 50_000_000 : 0;
+  await db.insert(contributor_champion_memberships).values({
+    contributor_id: id,
+    selected_tier: tier,
+    enrolled_tier: tier,
+    enrolled_at: daysAgo(1),
+    credit_amount_microdollars: creditAmountMicrodollars,
+    linked_kilo_user_id: input.linkedKiloUserId ?? null,
+    credits_last_granted_at: daysAgo(10),
+    credits_window_granted_microdollars: creditAmountMicrodollars,
+  });
+  return id;
+}
+
 function mockSyncResponses(
   pullRequests: Array<{
     number: number;
@@ -1218,6 +1249,205 @@ describe('contributor champions service', () => {
     });
     expect(syncedAfter?.manual_email).toBeNull();
     expect(await readMembership(synced.id)).toBeUndefined();
+  });
+
+  it('manual enrollment with a different email and account keeps a displaced manual row unchanged', async () => {
+    const originalUser = await insertTestUser({ google_user_email: 'original-owner@example.com' });
+    const newUser = await insertTestUser({ google_user_email: 'new-owner@example.com' });
+    const displacedId = await insertDisplacedManualContributor({
+      handle: 'contested-handle',
+      manualEmail: 'original-owner@example.com',
+      linkedKiloUserId: originalUser.id,
+      tier: 'ambassador',
+    });
+    const activeId = await insertContributor({
+      login: 'contested-handle',
+      allTimeContributions: 2,
+      githubUserId: 9_109,
+    });
+
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+
+    const result = await manualEnrollContributor({
+      email: 'new-owner@example.com',
+      githubLogin: 'contested-handle',
+      tier: 'ambassador',
+      kiloUserId: newUser.id,
+    });
+
+    expect(result.creditedKiloUserId).toBe(newUser.id);
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(2);
+
+    const displaced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, displacedId),
+    });
+    expect(displaced?.manual_email).toBe('original-owner@example.com');
+    const displacedMembership = await readMembership(displacedId);
+    expect(displacedMembership?.enrolled_tier).toBe('ambassador');
+    expect(displacedMembership?.linked_kilo_user_id).toBe(originalUser.id);
+
+    const activeMembership = await readMembership(activeId);
+    expect(activeMembership?.enrolled_tier).toBe('ambassador');
+    expect(activeMembership?.linked_kilo_user_id).toBe(newUser.id);
+  });
+
+  it('manual enrollment with a different email inserts a new row instead of reclaiming a displaced manual row', async () => {
+    const originalUser = await insertTestUser({ google_user_email: 'insert-original@example.com' });
+    const newUser = await insertTestUser({ google_user_email: 'insert-new@example.com' });
+    const displacedId = await insertDisplacedManualContributor({
+      handle: 'unowned-handle',
+      manualEmail: 'insert-original@example.com',
+      linkedKiloUserId: originalUser.id,
+      tier: 'ambassador',
+    });
+
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+
+    const result = await manualEnrollContributor({
+      email: 'insert-new@example.com',
+      githubLogin: 'unowned-handle',
+      tier: 'ambassador',
+      kiloUserId: newUser.id,
+    });
+
+    expect(result.creditedKiloUserId).toBe(newUser.id);
+    const rows = await db.select().from(contributor_champion_contributors);
+    expect(rows).toHaveLength(2);
+    const created = rows.find(row => row.id !== displacedId);
+    expect(created?.github_login).toBe('unowned-handle');
+    expect(created?.manual_email).toBe('insert-new@example.com');
+
+    const displaced = rows.find(row => row.id === displacedId);
+    expect(displaced?.manual_email).toBe('insert-original@example.com');
+    const displacedMembership = await readMembership(displacedId);
+    expect(displacedMembership?.enrolled_tier).toBe('ambassador');
+    expect(displacedMembership?.linked_kilo_user_id).toBe(originalUser.id);
+
+    const createdMembership = created ? await readMembership(created.id) : undefined;
+    expect(createdMembership?.linked_kilo_user_id).toBe(newUser.id);
+  });
+
+  it('manual enrollment cannot match a displaced manual row linked to another Kilo account', async () => {
+    const linkedOwner = await insertTestUser({ google_user_email: 'linked-owner@example.com' });
+    const requestingUser = await insertTestUser({
+      google_user_email: 'linked-request@example.com',
+    });
+    const unlinkedCaseId = await insertDisplacedManualContributor({
+      handle: 'null-account-handle',
+      manualEmail: 'linked-request@example.com',
+      linkedKiloUserId: linkedOwner.id,
+      tier: 'ambassador',
+    });
+    const mismatchedCaseId = await insertDisplacedManualContributor({
+      handle: 'mismatch-account-handle',
+      manualEmail: 'linked-request@example.com',
+      linkedKiloUserId: linkedOwner.id,
+      tier: 'ambassador',
+    });
+
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 0,
+      credit_transaction_id: 'test-tx',
+    });
+
+    // Omitting the Kilo account must not match or unlink the linked displaced row.
+    const unlinkedResult = await manualEnrollContributor({
+      email: 'linked-request@example.com',
+      githubLogin: 'null-account-handle',
+      tier: 'contributor',
+      kiloUserId: null,
+    });
+    expect(unlinkedResult.creditedKiloUserId).toBeNull();
+    expect((await readMembership(unlinkedCaseId))?.linked_kilo_user_id).toBe(linkedOwner.id);
+    expect((await readMembership(unlinkedCaseId))?.enrolled_tier).toBe('ambassador');
+
+    // A different Kilo account with the same email must also not reassign the linked row.
+    const mismatchedResult = await manualEnrollContributor({
+      email: 'linked-request@example.com',
+      githubLogin: 'mismatch-account-handle',
+      tier: 'contributor',
+      kiloUserId: requestingUser.id,
+    });
+    expect(mismatchedResult.creditedKiloUserId).toBe(requestingUser.id);
+    expect((await readMembership(mismatchedCaseId))?.linked_kilo_user_id).toBe(linkedOwner.id);
+    expect((await readMembership(mismatchedCaseId))?.enrolled_tier).toBe('ambassador');
+    const rows = await db.select().from(contributor_champion_contributors);
+    expect(rows).toHaveLength(4);
+  });
+
+  it('manual enrollment never matches a displaced manual row with a null manual email', async () => {
+    const displacedId = await insertDisplacedManualContributor({
+      handle: 'anonymized-handle',
+      manualEmail: null,
+      tier: 'ambassador',
+    });
+
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 0,
+      credit_transaction_id: 'test-tx',
+    });
+
+    await manualEnrollContributor({
+      email: 'reclaim@example.com',
+      githubLogin: 'anonymized-handle',
+      tier: 'contributor',
+      kiloUserId: null,
+    });
+
+    const displaced = await db.query.contributor_champion_contributors.findFirst({
+      where: eq(contributor_champion_contributors.id, displacedId),
+    });
+    expect(displaced?.manual_email).toBeNull();
+    expect((await readMembership(displacedId))?.enrolled_tier).toBe('ambassador');
+    const rows = await db.select().from(contributor_champion_contributors);
+    expect(rows).toHaveLength(2);
+    const created = rows.find(row => row.id !== displacedId);
+    expect(created?.github_login).toBe('anonymized-handle');
+  });
+
+  it('manual enrollment matches a displaced manual row by normalized email and linked account', async () => {
+    const user = await insertTestUser({ google_user_email: 'normalized-owner@example.com' });
+    const displacedId = await insertDisplacedManualContributor({
+      handle: 'normalized-handle',
+      manualEmail: '  Normalized-Owner@Example.COM ',
+      linkedKiloUserId: user.id,
+      tier: 'ambassador',
+    });
+
+    mockedGrantCredit.mockResolvedValue({
+      success: true,
+      message: 'ok',
+      amount_usd: 50,
+      credit_transaction_id: 'test-tx',
+    });
+
+    const result = await manualEnrollContributor({
+      email: ' normalized-owner@example.com ',
+      githubLogin: 'normalized-handle',
+      tier: 'ambassador',
+      kiloUserId: user.id,
+    });
+
+    expect(result.creditedKiloUserId).toBe(user.id);
+    expect(result.creditGranted).toBe(false);
+    expect(await db.select().from(contributor_champion_contributors)).toHaveLength(1);
+    const membership = await readMembership(displacedId);
+    expect(membership?.linked_kilo_user_id).toBe(user.id);
+    expect(membership?.enrolled_tier).toBe('ambassador');
   });
 
   it('sync updates a renamed contributor in place and heals a displaced handle row', async () => {

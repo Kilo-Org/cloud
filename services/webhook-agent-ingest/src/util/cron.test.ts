@@ -1,24 +1,24 @@
 import { describe, it, expect } from 'vitest';
 import {
-  computeNextCronTime,
   validateCronExpression,
   enforcesMinimumInterval,
   isValidTimezone,
-} from './cron';
+} from '@kilocode/worker-utils/webhook-trigger-target';
+import { computeNextCronTime, createCron } from './cron';
 
 describe('validateCronExpression', () => {
   it('accepts valid 5-field expressions', () => {
-    expect(validateCronExpression('0 9 * * 1-5')).toEqual({ valid: true });
-    expect(validateCronExpression('*/5 * * * *')).toEqual({ valid: true });
-    expect(validateCronExpression('0 0 1 * *')).toEqual({ valid: true });
+    expect(validateCronExpression('0 9 * * 1-5', createCron)).toEqual({ valid: true });
+    expect(validateCronExpression('*/5 * * * *', createCron)).toEqual({ valid: true });
+    expect(validateCronExpression('0 0 1 * *', createCron)).toEqual({ valid: true });
   });
 
   it('accepts every-minute expression', () => {
-    expect(validateCronExpression('* * * * *')).toEqual({ valid: true });
+    expect(validateCronExpression('* * * * *', createCron)).toEqual({ valid: true });
   });
 
   it('rejects invalid expressions', () => {
-    const result = validateCronExpression('not a cron');
+    const result = validateCronExpression('not a cron', createCron);
     expect(result.valid).toBe(false);
     if (!result.valid) {
       expect(result.error).toBeTruthy();
@@ -26,7 +26,7 @@ describe('validateCronExpression', () => {
   });
 
   it('rejects empty string', () => {
-    const result = validateCronExpression('');
+    const result = validateCronExpression('', createCron);
     expect(result.valid).toBe(false);
   });
 });
@@ -82,26 +82,26 @@ describe('computeNextCronTime', () => {
 
 describe('enforcesMinimumInterval', () => {
   it('returns true for hourly schedule (>= 1 minute)', () => {
-    expect(enforcesMinimumInterval('0 * * * *', 'UTC')).toBe(true);
+    expect(enforcesMinimumInterval('0 * * * *', 'UTC', createCron)).toBe(true);
   });
 
   it('returns true for every-5-minutes schedule', () => {
-    expect(enforcesMinimumInterval('*/5 * * * *', 'UTC')).toBe(true);
+    expect(enforcesMinimumInterval('*/5 * * * *', 'UTC', createCron)).toBe(true);
   });
 
   it('returns true for every-minute schedule (exactly 60s)', () => {
-    expect(enforcesMinimumInterval('* * * * *', 'UTC')).toBe(true);
+    expect(enforcesMinimumInterval('* * * * *', 'UTC', createCron)).toBe(true);
   });
 
   it('returns false for invalid expression', () => {
-    expect(enforcesMinimumInterval('invalid', 'UTC')).toBe(false);
+    expect(enforcesMinimumInterval('invalid', 'UTC', createCron)).toBe(false);
   });
 
   it('respects custom minimum interval', () => {
     // Every minute = 60s interval; require 5 minutes minimum
-    expect(enforcesMinimumInterval('* * * * *', 'UTC', 300_000)).toBe(false);
+    expect(enforcesMinimumInterval('* * * * *', 'UTC', createCron, 300_000)).toBe(false);
     // Every 5 minutes = 300s interval; require 5 minutes minimum
-    expect(enforcesMinimumInterval('*/5 * * * *', 'UTC', 300_000)).toBe(true);
+    expect(enforcesMinimumInterval('*/5 * * * *', 'UTC', createCron, 300_000)).toBe(true);
   });
 });
 

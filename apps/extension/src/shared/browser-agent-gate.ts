@@ -41,6 +41,7 @@ import {
   frameExecutionContext,
   readFrameSensitiveFields,
   sensitiveTargetsOf,
+  TARGET_ARGUMENT_KEYS,
   targetArgumentsOf,
 } from './browser-agent-probes';
 import type { ClassifiableTarget } from './browser-agent-probes';
@@ -199,14 +200,6 @@ interface TargetFrame {
  */
 const targetReferencesOf = (args: Record<string, unknown>): readonly string[] =>
   targetArgumentsOf(args, ['target', 'startTarget', 'endTarget']);
-
-/**
- * Every reference a call could target, including the legacy `ref`/`selector`
- * keys, for the frame and sensitive checks. A human-readable description is not
- * a reference and is never resolved.
- */
-const targetTextsOf = (args: Record<string, unknown>): readonly string[] =>
-  targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget']);
 
 /**
  * Runs in the candidate frame's isolated world, where `document` is that
@@ -976,7 +969,8 @@ const evaluateResolvedPreflight = async (
 ): Promise<AgentPreflight> => {
   const { childSessions, destination, frames, grantClass, mainOrigin, memo, readActionFrames } =
     context;
-  const targetTexts = grantClass === 'navigate' ? [] : targetTextsOf(input.args);
+  const targetTexts =
+    grantClass === 'navigate' ? [] : targetArgumentsOf(input.args, TARGET_ARGUMENT_KEYS);
   const resolvedTargets = new Map<string, Promise<BrowserToolResolvedTarget | undefined>>();
   const resolveTarget: TargetResolver = text => {
     let resolved = resolvedTargets.get(text);

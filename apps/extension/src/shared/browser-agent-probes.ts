@@ -2133,6 +2133,9 @@ const parseFillFormFields = (value: unknown): readonly Record<string, unknown>[]
     ? value.filter((field): field is Record<string, unknown> => isRecord(field))
     : [];
 
+/** Argument keys carrying target references: modern, legacy, and drag keys; not descriptions. */
+export const TARGET_ARGUMENT_KEYS = ['target', 'ref', 'selector', 'startTarget', 'endTarget'];
+
 /**
  * The element references a call carries under `keys`, plus each
  * `browser_fill_form` field's `target`, in argument order without duplicates.
@@ -2184,9 +2187,7 @@ export const sensitiveTargetsOf = (
   toolName: string,
   args: Record<string, unknown>
 ): readonly string[] =>
-  TARGETED_TOOLS.has(toolName)
-    ? targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget'])
-    : [];
+  TARGETED_TOOLS.has(toolName) ? targetArgumentsOf(args, TARGET_ARGUMENT_KEYS) : [];
 
 interface SensitiveFieldPresencePayload {
   readonly closed?: boolean | undefined;

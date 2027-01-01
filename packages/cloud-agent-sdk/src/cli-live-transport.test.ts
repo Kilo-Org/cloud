@@ -1090,6 +1090,73 @@ describe('CliLiveTransport unified user web connection', () => {
     transport.destroy();
   });
 
+  it('forwards only child-matched status and error service events to the root sink', () => {
+    const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
+    const child = kiloId(`ses_${'2'.repeat(26)}`);
+    const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+    transport.connect();
+
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'queue.changed',
+      data: { sessionID: child, queued: [] },
+    });
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'question.asked',
+      data: { id: 'question-1' },
+    });
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'session.created',
+      data: { info: { id: child } },
+    });
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'cloud.message.queued',
+      data: { messageId: 'message-1' },
+    });
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'session.status',
+      data: { sessionID: KILO_SESSION_ID, status: { type: 'busy' } },
+    });
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'session.error',
+      data: { sessionID: KILO_SESSION_ID, error: 'root error' },
+    });
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'session.error',
+      data: { error: 'missing session' },
+    });
+    expect(serviceEvents).toEqual([]);
+
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'session.status',
+      data: { sessionID: child, status: { type: 'busy' } },
+    });
+    userWebConnection.emitCli({
+      ...childFrame,
+      event: 'session.error',
+      data: { sessionID: child, error: 'child error' },
+    });
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'session.error',
+      data: { sessionID: KILO_SESSION_ID, error: 'root error' },
+    });
+
+    expect(serviceEvents).toEqual([
+      { type: 'session.status', sessionId: child, status: { type: 'busy' } },
+      { type: 'session.error', error: 'child error', sessionId: child },
+      { type: 'session.error', error: 'root error', sessionId: KILO_SESSION_ID },
+    ]);
+    transport.destroy();
+  });
+
   it('stops only when the known owner disconnects or drops the tracked session', () => {
     const { userWebConnection, transport, serviceEvents } = createTransportWithSinks();
     transport.connect();
@@ -3933,6 +4000,66 @@ function makeLivePage(
 }
 
 describe('CliLiveTransport page-seam + reconnect', () => {
+  it('filters child service events while a child snapshot replay is pending', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'2'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const childRead = deferred<SessionSnapshotPageOutcome>();
+      const fetchSnapshotPage = jest
+        .fn<Promise<SessionSnapshotPageOutcome | null>, [KiloSessionId, { cursor?: string }]>()
+        .mockResolvedValueOnce(makeLivePage())
+        .mockReturnValueOnce(childRead.promise);
+      const { transport, userWebConnection, serviceEvents } = createPageTransport({
+        fetchSnapshotPage,
+      });
+      transport.connect();
+      await Promise.resolve();
+      await Promise.resolve();
+      serviceEvents.length = 0;
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      expect(fetchSnapshotPage.mock.calls.map(([id]) => id)).toEqual([KILO_SESSION_ID, child]);
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'queue.changed',
+        data: { sessionID: child, queued: [] },
+      });
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.created',
+        data: { info: { id: child } },
+      });
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.error',
+        data: { sessionID: KILO_SESSION_ID, error: 'root error' },
+      });
+      expect(serviceEvents).toEqual([]);
+
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.status',
+        data: { sessionID: child, status: { type: 'busy' } },
+      });
+      expect(serviceEvents).toEqual([
+        { type: 'session.status', sessionId: child, status: { type: 'busy' } },
+      ]);
+
+      childRead.resolve(makeLivePage({ id: child }));
+      await jest.advanceTimersByTimeAsync(0);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('uses fetchSnapshotPage for the initial bounded read and reports it via onInitialPageLoaded', async () => {
     const page = makeLivePage({ nextCursor: 'cursor-A', omittedItemCount: 2 });
     const { transport, fetchSnapshotPage, onInitialPageLoaded, serviceEvents } =

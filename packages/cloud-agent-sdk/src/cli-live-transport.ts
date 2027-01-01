@@ -4,7 +4,7 @@
  */
 import { RELAY_ERROR_CODES } from '@kilocode/session-ingest-contracts';
 
-import { normalizeCliEvent, isChatEvent, type ChatEvent } from './normalizer';
+import { normalizeCliEvent, isChatEvent, type ChatEvent, type ServiceEvent } from './normalizer';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -583,20 +583,26 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         .finally(request.settle);
     }
 
+    function isAllowedChildServiceEvent(frameSessionId: string, event: ServiceEvent): boolean {
+      if (event.type !== 'session.status' && event.type !== 'session.error') return false;
+      return event.sessionId === frameSessionId;
+    }
+
     function handleEventMessage(
       sessionId: string,
       parentSessionId: string | undefined,
       event: string,
       data: unknown
     ): void {
-      if (sessionId !== config.kiloSessionId && parentSessionId !== config.kiloSessionId) return;
+      const isChildFrame = sessionId !== config.kiloSessionId;
+      if (isChildFrame && parentSessionId !== config.kiloSessionId) return;
 
       const normalized = normalizeCliEvent(event, data);
       if (!normalized) return;
 
       if (isChatEvent(normalized)) {
         sink.onChatEvent(normalized);
-      } else {
+      } else if (!isChildFrame || isAllowedChildServiceEvent(sessionId, normalized)) {
         sink.onServiceEvent(normalized);
       }
     }
@@ -1139,7 +1145,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               }
               if (event) {
                 if (isChatEvent(event)) sink.onChatEvent(event);
-                else sink.onServiceEvent(event);
+                else if (isAllowedChildServiceEvent(msg.sessionId, event))
+                  sink.onServiceEvent(event);
               }
               return;
             }

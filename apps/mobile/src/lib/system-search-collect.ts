@@ -11,6 +11,7 @@
  */
 
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
+import { providerPrRefSchema } from '@kilocode/app-shared/provider-review';
 import {
   PERSONAL_SECURITY_SCOPE,
   SECURITY_FINDING_QUERY_NARROWING_KEYS,
@@ -119,27 +120,6 @@ const inboxPageSchema = z.object({ items: z.array(z.unknown()) });
 
 // The GitLab/Bitbucket inbox row carries its own ref, so the document can
 // route through the row's provider instead of a fixed platform.
-const providerPrRefSchema = z.discriminatedUnion('platform', [
-  z.object({
-    platform: z.literal('github'),
-    owner: z.string(),
-    repo: z.string(),
-    number: z.number(),
-  }),
-  z.object({
-    platform: z.literal('gitlab'),
-    projectPath: z.string(),
-    mrIid: z.number(),
-    instanceHint: z.string().optional(),
-  }),
-  z.object({
-    platform: z.literal('bitbucket'),
-    workspace: z.string(),
-    repoSlug: z.string(),
-    prId: z.number(),
-  }),
-]);
-
 const providerInboxItemRowSchema = z.object({
   ref: providerPrRefSchema,
   title: z.string().nullish(),

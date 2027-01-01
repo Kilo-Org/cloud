@@ -18,6 +18,8 @@ import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import {
   type GitHubPrRef,
   PROVIDER_REVIEW_CAPABILITIES,
+  type ProviderConnectionPlatform,
+  providerConnectionPlatformSchema,
   type ProviderPrPlatform,
   type ProviderPrRef,
   providerPrRefKey,
@@ -54,8 +56,8 @@ export function isProviderPrPlatform(value: string | null): value is ProviderPrP
  */
 export function isProviderRecoveryPlatform(
   platform: ProviderPrPlatform | null | undefined
-): platform is 'gitlab' | 'bitbucket' {
-  return platform === 'gitlab' || platform === 'bitbucket';
+): platform is ProviderConnectionPlatform {
+  return providerConnectionPlatformSchema.safeParse(platform).success;
 }
 
 /** The GitHub arm of the ref, from the triple the existing route already parses. */

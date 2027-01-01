@@ -8,6 +8,10 @@
 // hook force-refetches that status and, once the provider answers connected,
 // reconciles page one of that provider's `providerReview` queries.
 
+import {
+  type ProviderConnectionPlatform,
+  providerConnectionPlatformSchema,
+} from '@kilocode/app-shared/provider-review';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 import * as z from 'zod';
@@ -20,8 +24,6 @@ import {
 } from '@/lib/hooks/provider-status-query';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { useTRPC } from '@/lib/trpc';
-
-type ProviderConnectionPlatform = 'gitlab' | 'bitbucket';
 
 export type CheckProviderConnectionInput = {
   platform: ProviderConnectionPlatform;
@@ -41,11 +43,10 @@ export type ProviderConnectionStatus = {
   readonly instanceUrl: string | null;
 };
 
-const providerPlatformSchema = z.enum(['gitlab', 'bitbucket']);
 const wrappedProviderDescriptorSchema = z.looseObject({
-  input: z.looseObject({ platform: providerPlatformSchema }),
+  input: z.looseObject({ platform: providerConnectionPlatformSchema }),
 });
-const bareProviderDescriptorSchema = z.looseObject({ platform: providerPlatformSchema });
+const bareProviderDescriptorSchema = z.looseObject({ platform: providerConnectionPlatformSchema });
 
 /** The provider a cached `providerReview` query belongs to, read from its input. */
 function readProviderPlatform(queryKey: readonly unknown[]): ProviderConnectionPlatform | null {

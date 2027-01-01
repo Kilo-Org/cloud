@@ -279,6 +279,52 @@ describe('consumeOwnerBatch repository identity', () => {
     );
   });
 
+  it('fails terminally when a generic repository lookup error exhausts attempts', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('API rate limit exceeded', { status: 403 }))
+    );
+    vi.mocked(claimRowsForOwner).mockResolvedValue({
+      rows: [
+        {
+          id: queueRowId,
+          finding_id: findingId,
+          claim_token: 'scheduled-claim-token',
+          attempt_count: AUTO_ANALYSIS_MAX_ATTEMPTS - 1,
+          owned_by_organization_id: null,
+          owned_by_user_id: userId,
+        },
+      ],
+      config: {
+        analysis_mode: 'auto',
+        auto_analysis_enabled: true,
+        auto_analysis_min_severity: 'high',
+        auto_analysis_include_existing: true,
+      },
+      isAgentEnabled: true,
+      autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
+      blocked: false,
+    } as never);
+    const message = scheduledMessage();
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      scheduledEnv()
+    );
+
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        status: 'failed',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        incrementAttempt: true,
+        nextRetryAt: null,
+      })
+    );
+  });
+
   it.each([
     ['a finding without a repository ID', null],
     ['a repository ID the installation cannot see', '9999'],

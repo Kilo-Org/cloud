@@ -160,6 +160,7 @@ function buildDynamicTrees(reader: BitReader): {
   distanceTree: HuffmanTree | null;
 } {
   const literalLengthCount = reader.readBits(5) + 257;
+  if (literalLengthCount > 286) throw new Error('Invalid deflate literal/length code count');
   const distanceCount = reader.readBits(5) + 1;
   const codeLengthCount = reader.readBits(4) + 4;
 

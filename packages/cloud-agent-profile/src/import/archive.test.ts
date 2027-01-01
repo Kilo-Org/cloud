@@ -140,28 +140,63 @@ function writeHighRatioPrefix(writer: DeflateBitWriter): void {
   writeFixedEndOfBlock(writer);
 }
 
+function buildCanonicalCodes(lengths: number[]): number[] {
+  const maxLength = Math.max(...lengths);
+  const counts = new Uint16Array(maxLength + 1);
+  for (const length of lengths) {
+    if (length > 0) counts[length] = (counts[length] ?? 0) + 1;
+  }
+  const nextCode = new Uint16Array(maxLength + 1);
+  let code = 0;
+  for (let length = 1; length <= maxLength; length += 1) {
+    code = (code + (counts[length - 1] ?? 0)) << 1;
+    nextCode[length] = code;
+  }
+  return lengths.map(length => {
+    if (length === 0) return 0;
+    const assigned = nextCode[length] ?? 0;
+    nextCode[length] = assigned + 1;
+    return assigned;
+  });
+}
+
 function writeDynamicLiteralBlock(
   writer: DeflateBitWriter,
   literalSymbol: number,
   count: number,
   final: boolean
 ): void {
+  const literalLengthLengths: number[] = new Array(258).fill(8);
+  literalLengthLengths[257] = 9;
+  literalLengthLengths[literalSymbol] = 10;
+  literalLengthLengths[256] = 10;
+  const distanceLengths = [0];
+  const allLengths = [...literalLengthLengths, ...distanceLengths];
+
+  const codeLengthAlphabetOrder = [16, 17, 18, 0, 8, 7, 9, 6, 10];
+  const codeLengthLengthsBySymbol = new Array(19).fill(0);
+  for (const symbol of [0, 8, 9, 10]) {
+    codeLengthLengthsBySymbol[symbol] = 2;
+  }
+  const codeLengthCodes = buildCanonicalCodes(codeLengthLengthsBySymbol);
+
   writer.writeBits(final ? 1 : 0, 1);
   writer.writeBits(2, 2);
-  writer.writeBits(0, 5);
+  writer.writeBits(1, 5);
   writer.writeBits(0, 5);
   writer.writeBits(5, 4);
-  for (const length of [0, 0, 0, 1, 0, 0, 0, 0, 1]) {
-    writer.writeBits(length, 3);
+  for (const symbol of codeLengthAlphabetOrder) {
+    writer.writeBits(codeLengthLengthsBySymbol[symbol] ?? 0, 3);
   }
-  for (let index = 0; index < 257 + 1; index += 1) {
-    const length = index === literalSymbol || index === 256 ? 10 : 0;
-    writer.writeBits(length === 10 ? 1 : 0, 1);
+  for (const length of allLengths) {
+    writer.writeHuffman(codeLengthCodes[length] ?? 0, 2);
   }
+
+  const literalLengthCodes = buildCanonicalCodes(literalLengthLengths);
   for (let index = 0; index < count; index += 1) {
-    writer.writeHuffman(0, 10);
+    writer.writeHuffman(literalLengthCodes[literalSymbol] ?? 0, 10);
   }
-  writer.writeHuffman(1, 10);
+  writer.writeHuffman(literalLengthCodes[256] ?? 0, 10);
 }
 
 type DeflatedZipEntry = {
@@ -324,6 +359,7 @@ describe('decodeConfigArchive', () => {
   test('rejects a single Huffman block that expands past its declared size', () => {
     const writer = new DeflateBitWriter();
     writeFixedBlockHeader(writer, true);
+    writeFixedLiteralA(writer);
     for (let index = 0; index < 1000; index += 1) {
       writeFixedLength258(writer);
     }
@@ -365,6 +401,17 @@ describe('decodeConfigArchive', () => {
       return;
     }
     throw new Error('Expected declared-size expansion error');
+  });
+
+  test('rejects dynamic headers declaring more than 286 literal/length codes', () => {
+    const writer = new DeflateBitWriter();
+    writer.writeBits(1, 1);
+    writer.writeBits(2, 2);
+    writer.writeBits(287 - 257, 5);
+
+    expect(() => Array.from(visitDeflateBlocks(writer.finish()))).toThrow(
+      'Invalid deflate literal/length code count'
+    );
   });
 
   test('rejects oversubscribed Huffman trees during the block pre-scan', () => {

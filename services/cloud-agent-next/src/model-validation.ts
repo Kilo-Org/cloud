@@ -73,6 +73,13 @@ type EffectiveCatalogContext = {
   proof?: string;
 };
 
+type RuntimeCatalogToken = {
+  token: string | undefined;
+  encodedBaseUrl: string | undefined;
+  decoded: Record<string, unknown> | null;
+  runtimeCredential: boolean;
+};
+
 type ModelValidationResult =
   | { type: 'valid'; source: 'official' | 'override' }
   | { type: 'skipped'; source: 'official' }
@@ -133,6 +140,7 @@ function logValidationAttemptFailure(
 type CachedModelValidationResult = {
   result: Extract<ModelValidationResult, { type: 'valid' }>;
   expiresAt: number;
+  runtimeTokenSecret?: string;
 };
 
 const modelValidationCache = new Map<string, CachedModelValidationResult>();
@@ -182,13 +190,42 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+function runtimeCredentialCacheDigest(
+  context: EffectiveCatalogContext,
+  runtimeToken: RuntimeCatalogToken
+): string {
+  if (runtimeToken.runtimeCredential && runtimeToken.decoded) {
+    const claims = runtimeToken.decoded;
+    const subject = typeof claims.sub === 'string' ? claims.sub : undefined;
+    const authorization = claims.runtimeAuthorization;
+    if (
+      typeof subject === 'string' &&
+      typeof authorization === 'object' &&
+      authorization !== null
+    ) {
+      const { id, resourceKind, resourceId } = authorization as Record<string, unknown>;
+      if (
+        typeof id === 'string' &&
+        typeof resourceKind === 'string' &&
+        typeof resourceId === 'string'
+      ) {
+        return sha256Hex(
+          JSON.stringify([subject, id, resourceKind, resourceId, claims.organizationId ?? null])
+        );
+      }
+    }
+  }
+  return sha256Hex(context.token ?? '');
+}
+
 function modelValidationCacheKey(
   selectedUrl: string,
   officialUrl: string,
   modelId: string,
-  context: EffectiveCatalogContext
+  context: EffectiveCatalogContext,
+  runtimeToken: RuntimeCatalogToken
 ): string {
-  const tokenDigest = sha256Hex(context.token ?? '');
+  const tokenDigest = runtimeCredentialCacheDigest(context, runtimeToken);
   return JSON.stringify([
     selectedUrl,
     officialUrl,
@@ -200,7 +237,7 @@ function modelValidationCacheKey(
   ]);
 }
 
-function readModelValidationCache(key: string): CachedModelValidationResult['result'] | undefined {
+function readModelValidationCache(key: string): CachedModelValidationResult | undefined {
   const entry = modelValidationCache.get(key);
   if (!entry) return undefined;
   if (entry.expiresAt <= Date.now()) {
@@ -210,12 +247,13 @@ function readModelValidationCache(key: string): CachedModelValidationResult['res
   // Refresh insertion order so the most recently used entry is evicted last.
   modelValidationCache.delete(key);
   modelValidationCache.set(key, entry);
-  return entry.result;
+  return entry;
 }
 
 function writeModelValidationCache(
   key: string,
-  result: CachedModelValidationResult['result']
+  result: CachedModelValidationResult['result'],
+  runtimeTokenSecret?: string
 ): void {
   modelValidationCache.delete(key);
   while (modelValidationCache.size >= MODEL_VALIDATION_CACHE_MAX_ENTRIES) {
@@ -226,6 +264,7 @@ function writeModelValidationCache(
   modelValidationCache.set(key, {
     result,
     expiresAt: Date.now() + MODEL_VALIDATION_CACHE_TTL_MS,
+    ...(runtimeTokenSecret === undefined ? {} : { runtimeTokenSecret }),
   });
 }
 
@@ -601,34 +640,88 @@ function catalogBaseUrlEncodedInToken(token: string | undefined): string | undef
   }
 }
 
+function decodeRuntimeCatalogToken(rawToken: string | undefined): RuntimeCatalogToken {
+  if (!rawToken) {
+    return {
+      token: rawToken,
+      encodedBaseUrl: undefined,
+      decoded: null,
+      runtimeCredential: false,
+    };
+  }
+  const encodedBaseUrl = catalogBaseUrlEncodedInToken(rawToken);
+  const token = encodedBaseUrl ? rawToken.slice(rawToken.lastIndexOf(':') + 1) : rawToken;
+  const decodedValue = jwt.decode(token);
+  const decoded =
+    typeof decodedValue === 'object' && decodedValue !== null
+      ? (decodedValue as Record<string, unknown>)
+      : null;
+  return {
+    token,
+    encodedBaseUrl,
+    decoded,
+    runtimeCredential: decoded !== null && 'runtimeAuthorization' in decoded,
+  };
+}
+
 // Decoding only selects the stricter path; every claim used to issue proof is verified below.
+async function verifyRuntimeCatalogToken(
+  env: ModelValidationEnv,
+  context: EffectiveCatalogContext,
+  runtimeToken: RuntimeCatalogToken,
+  secret: string
+) {
+  const deny = () =>
+    new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
+  const token = runtimeToken.token;
+  if (!token) throw deny();
+  const audience = modelValidationAudience(env, context.organizationId);
+  const verified = await verifyKiloTokenForPolicy(token, secret, { audience, mode: 'required' });
+  if (verified.claims.organizationId !== context.organizationId) throw deny();
+  const authorization = verified.claims.runtimeAuthorization;
+  if (!authorization || authorization.resourceKind !== 'cloud-agent-next') throw deny();
+  return { audience, verified, authorization };
+}
+
+async function runtimeTokenMatchesCachedSecret(
+  env: ModelValidationEnv,
+  context: EffectiveCatalogContext,
+  runtimeToken: RuntimeCatalogToken,
+  secret: string | undefined
+): Promise<boolean> {
+  if (!secret) return false;
+  try {
+    await verifyRuntimeCatalogToken(env, context, runtimeToken, secret);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function attestCatalogContext(
   env: ModelValidationEnv,
   context: EffectiveCatalogContext,
   selectedUrl: string,
   officialUrl: string,
+  runtimeToken: RuntimeCatalogToken,
   ctx?: SecretsExecutionContext
-): Promise<void> {
-  if (!context.token) return;
-  const encodedBase = catalogBaseUrlEncodedInToken(context.token);
-  const token = encodedBase
-    ? context.token.slice(context.token.lastIndexOf(':') + 1)
-    : context.token;
-  const decoded = jwt.decode(token);
-  if (!decoded || typeof decoded === 'string' || !('runtimeAuthorization' in decoded)) return;
-  context.runtimeCredential = true;
+): Promise<string | undefined> {
+  if (!context.token || !runtimeToken.runtimeCredential) return undefined;
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
   // Only the exact configured backend route may receive a runtime proof or bearer.
-  if (encodedBase || selectedUrl !== officialUrl) throw deny();
+  if (runtimeToken.encodedBaseUrl || selectedUrl !== officialUrl) throw deny();
+  const token = runtimeToken.token;
+  if (!token) throw deny();
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
   if (!secret) throw deny();
   try {
-    const audience = modelValidationAudience(env, context.organizationId);
-    const verified = await verifyKiloTokenForPolicy(token, secret, { audience, mode: 'required' });
-    if (verified.claims.organizationId !== context.organizationId) throw deny();
-    const authorization = verified.claims.runtimeAuthorization;
-    if (!authorization || authorization.resourceKind !== 'cloud-agent-next') throw deny();
+    const { audience, verified, authorization } = await verifyRuntimeCatalogToken(
+      env,
+      context,
+      runtimeToken,
+      secret
+    );
     context.proof = await issueRuntimeProxyAttestation({
       secret,
       audience,
@@ -637,6 +730,7 @@ async function attestCatalogContext(
       resourceId: authorization.resourceId,
       bearer: token,
     });
+    return secret;
   } catch {
     throw deny();
   }
@@ -655,11 +749,13 @@ export async function assertKiloModelAvailable(
 
   const context = effectiveCatalogContext(input);
   const startTime = Date.now();
+  const runtimeToken = decodeRuntimeCatalogToken(context.token);
+  context.runtimeCredential = runtimeToken.runtimeCredential;
   const officialUrl = officialValidationUrl(input.env, context.organizationId);
   const publicOfficialUrl = context.organizationId
     ? officialValidationUrl(input.env, undefined)
     : officialUrl;
-  const tokenSelectedBaseUrl = catalogBaseUrlEncodedInToken(context.token);
+  const tokenSelectedBaseUrl = runtimeToken.encodedBaseUrl;
   let source: 'official' | 'override' = 'official';
   let selectedUrl = officialUrl;
   if (tokenSelectedBaseUrl) {
@@ -672,13 +768,49 @@ export async function assertKiloModelAvailable(
       context.organizationId
     );
   }
-  await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
-  const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
-  let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
+  if (context.runtimeCredential && (runtimeToken.encodedBaseUrl || selectedUrl !== officialUrl)) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Model catalog authentication unavailable',
+    });
+  }
+  const cacheKey = modelValidationCacheKey(
+    selectedUrl,
+    officialUrl,
+    modelId,
+    context,
+    runtimeToken
+  );
+  const cached = readModelValidationCache(cacheKey);
+  let result: ModelValidationResult | undefined;
+  if (cached) {
+    if (!context.runtimeCredential) {
+      result = cached.result;
+    } else if (
+      await runtimeTokenMatchesCachedSecret(
+        input.env,
+        context,
+        runtimeToken,
+        cached.runtimeTokenSecret
+      )
+    ) {
+      result = cached.result;
+    } else {
+      modelValidationCache.delete(cacheKey);
+    }
+  }
   if (!result) {
+    const runtimeTokenSecret = await attestCatalogContext(
+      input.env,
+      context,
+      selectedUrl,
+      officialUrl,
+      runtimeToken,
+      input.ctx
+    );
     result = await validateFromSource(selectedUrl, publicOfficialUrl, source, modelId, context);
     if (result.type === 'valid') {
-      writeModelValidationCache(cacheKey, result);
+      writeModelValidationCache(cacheKey, result, runtimeTokenSecret);
     }
   }
   const fields = {

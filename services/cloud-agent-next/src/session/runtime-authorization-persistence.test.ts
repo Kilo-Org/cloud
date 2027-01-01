@@ -11,6 +11,7 @@ import {
   RuntimeAuthorizationRevokedError,
 } from '@kilocode/worker-utils/runtime-authorization';
 import {
+  canReuseStoredRuntimeToken,
   getRuntimeAuthorizationRecoveryState,
   renewStoredRuntimeAuthorization,
   runtimeTokenAuth,
@@ -195,6 +196,51 @@ describe('runtime authorization persistence', () => {
       })
     ).resolves.toBe('renewed-token');
     expect(stored.auth.kilocodeToken).toBe('renewed-token');
+  });
+
+  describe('canReuseStoredRuntimeToken', () => {
+    const now = Date.UTC(2026, 0, 1);
+    const freshToken = (overrides: Record<string, unknown> = {}, aud: unknown = 'kilo-api') => {
+      const claims: Record<string, unknown> = {
+        runtimeAuthorization: { id: '00000000-0000-4000-8000-000000000020' },
+        aud,
+        exp: Math.floor((now + 10 * 60_000) / 1000),
+        ...overrides,
+      };
+      for (const [key, value] of Object.entries(claims)) {
+        if (value === undefined) delete claims[key];
+      }
+      return jwt.sign(claims, 'fixture', { noTimestamp: true });
+    };
+
+    it('reuses a fresh audience-matching runtime authorization with an id', () => {
+      expect(canReuseStoredRuntimeToken(freshToken(), 'kilo-api', now)).toBe(true);
+      expect(
+        canReuseStoredRuntimeToken(
+          freshToken({}, ['kilo-api', 'kilo-gateway', 'session-ingest']),
+          'kilo-gateway',
+          now
+        )
+      ).toBe(true);
+    });
+
+    it.each([
+      ['near expiry', { exp: Math.floor((now + 5 * 60_000) / 1000) }, 'kilo-api'],
+      ['missing expiration', { exp: undefined }, 'kilo-api'],
+      ['missing authorization id', { runtimeAuthorization: {} }, 'kilo-api'],
+      ['non-string authorization id', { runtimeAuthorization: { id: 42 } }, 'kilo-api'],
+      ['wrong audience', {}, 'kilo-gateway'],
+    ] as const)(
+      'falls back to the owning Durable Object for %s',
+      (_label, overrides, destination) => {
+        expect(canReuseStoredRuntimeToken(freshToken(overrides), destination, now)).toBe(false);
+      }
+    );
+
+    it('falls back for a missing or malformed value', () => {
+      expect(canReuseStoredRuntimeToken(undefined, 'kilo-api', now)).toBe(false);
+      expect(canReuseStoredRuntimeToken('not-a-jwt', 'kilo-api', now)).toBe(false);
+    });
   });
 
   it('rejects a revoked private authorization before renewal', async () => {

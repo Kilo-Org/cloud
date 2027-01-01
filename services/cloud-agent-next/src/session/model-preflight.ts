@@ -7,7 +7,10 @@ import type { CloudAgentSessionState, PersistenceEnv } from '../persistence/type
 import { fetchSessionMetadata } from './metadata.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
-import { hasModernRuntimeAuthorization } from './runtime-authorization-persistence.js';
+import {
+  canReuseStoredRuntimeToken,
+  hasModernRuntimeAuthorization,
+} from './runtime-authorization-persistence.js';
 import { retiredRuntimeMessage } from '../persistence/session-metadata.js';
 import { secretReadFailure } from '../secrets.js';
 
@@ -81,42 +84,49 @@ async function assertModelFromStoredContext(
   if (metadata.auth.runtimeCredentialKind === 'uts-inference' || metadata.auth.botRuntime === true)
     return;
   let token = metadata.auth.kilocodeToken;
-  if (metadata.auth.factoryGrantId !== undefined || hasModernRuntimeAuthorization(metadata)) {
-    // The owning DO renews short-lived backing tokens within the existing delegation.
+  const isFactoryGrant = metadata.auth.factoryGrantId !== undefined;
+  if (isFactoryGrant || hasModernRuntimeAuthorization(metadata)) {
     const destination = modelValidationAudience(input.env, metadata.identity.orgId);
-    const outcome = await getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId)
-      .getRuntimeToken(destination, 'return-revoked')
-      .catch((error: unknown) => {
-        if (secretReadFailure(error)?.retryable) {
+    if (isFactoryGrant || !canReuseStoredRuntimeToken(token, destination)) {
+      // The owning DO renews short-lived backing tokens within the existing delegation.
+      const outcome = await getSandboxSessionStub(
+        input.env,
+        input.userId,
+        input.cloudAgentSessionId
+      )
+        .getRuntimeToken(destination, 'return-revoked')
+        .catch((error: unknown) => {
+          if (secretReadFailure(error)?.retryable) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Could not check model availability for this session',
+              cause: error,
+            });
+          }
+          if (!isTransientDurableObjectFailure(error)) throw error;
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
             message: 'Could not check model availability for this session',
             cause: error,
           });
-        }
-        if (!isTransientDurableObjectFailure(error)) throw error;
+        });
+      if (typeof outcome === 'object' && outcome?.type === 'unavailable') {
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
           message: 'Could not check model availability for this session',
-          cause: error,
         });
-      });
-    if (typeof outcome === 'object' && outcome?.type === 'unavailable') {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Could not check model availability for this session',
-      });
+      }
+      if (!outcome || typeof outcome !== 'string') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message:
+            typeof outcome === 'object' && outcome?.type === 'revoked'
+              ? 'Runtime authorization denied'
+              : 'Model catalog authentication unavailable',
+        });
+      }
+      token = outcome;
     }
-    if (!outcome || typeof outcome !== 'string') {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message:
-          typeof outcome === 'object' && outcome?.type === 'revoked'
-            ? 'Runtime authorization denied'
-            : 'Model catalog authentication unavailable',
-      });
-    }
-    token = outcome;
   }
   await assertKiloModelAvailable({
     env: input.env,

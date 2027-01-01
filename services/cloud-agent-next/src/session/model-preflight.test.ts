@@ -291,6 +291,122 @@ describe('modern preflight token renewal', () => {
     }
   );
 
+  it.each([
+    { label: 'organization session', orgId: 'org-1', audience: 'kilo-api' },
+    { label: 'personal session', orgId: undefined, audience: 'kilo-gateway' },
+  ])(
+    'reuses a fresh audience-matching runtime authorization for a non-factory $label without an RPC',
+    async ({ orgId, audience }) => {
+      const freshToken = jwt.sign(
+        {
+          runtimeAuthorization: { id: '00000000-0000-4000-8000-000000000021' },
+          aud: audience,
+          exp: Math.floor((Date.now() + 10 * 60_000) / 1000),
+        },
+        'fixture'
+      );
+      vi.mocked(fetchSessionMetadata).mockResolvedValue({
+        ...metadata,
+        identity: {
+          ...metadata.identity,
+          ...(orgId === undefined ? { orgId: undefined } : { orgId }),
+        },
+        auth: { kilocodeToken: freshToken },
+      });
+
+      await preflightExistingPromptModel({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+      });
+
+      expect(getSandboxSessionStub).not.toHaveBeenCalled();
+      expect(getRuntimeToken).not.toHaveBeenCalled();
+      expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+        expect.objectContaining({ originalToken: freshToken })
+      );
+    }
+  );
+
+  it.each([
+    {
+      label: 'near expiry',
+      authorization: { id: '00000000-0000-4000-8000-000000000022' },
+      aud: 'kilo-api',
+      expOffsetMs: 5 * 60_000,
+    },
+    {
+      label: 'wrong audience',
+      authorization: { id: '00000000-0000-4000-8000-000000000022' },
+      aud: 'kilo-gateway',
+      expOffsetMs: 10 * 60_000,
+    },
+    {
+      label: 'missing authorization id',
+      authorization: {},
+      aud: 'kilo-api',
+      expOffsetMs: 10 * 60_000,
+    },
+  ])('still asks the owning session for a runtime authorization at $label', async caseInput => {
+    const token = jwt.sign(
+      {
+        runtimeAuthorization: caseInput.authorization,
+        aud: caseInput.aud,
+        exp: Math.floor((Date.now() + caseInput.expOffsetMs) / 1000),
+      },
+      'fixture'
+    );
+    vi.mocked(fetchSessionMetadata).mockResolvedValue({
+      ...metadata,
+      auth: { kilocodeToken: token },
+    });
+    getRuntimeToken.mockResolvedValue('renewed-fixture');
+
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+    });
+
+    expect(getRuntimeToken).toHaveBeenCalledWith('kilo-api', 'return-revoked');
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: 'renewed-fixture' })
+    );
+  });
+
+  it('still asks the owning session for a factory-grant authorization even when it is fresh', async () => {
+    const freshToken = jwt.sign(
+      {
+        runtimeAuthorization: { id: '00000000-0000-4000-8000-000000000023' },
+        aud: 'kilo-api',
+        exp: Math.floor((Date.now() + 10 * 60_000) / 1000),
+      },
+      'fixture'
+    );
+    vi.mocked(fetchSessionMetadata).mockResolvedValue({
+      ...metadata,
+      auth: {
+        kilocodeToken: freshToken,
+        factoryGrantId: '00000000-0000-4000-8000-000000000001',
+      },
+    });
+    getRuntimeToken.mockResolvedValue('granted-fixture');
+
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+    });
+
+    expect(getRuntimeToken).toHaveBeenCalledWith('kilo-api', 'return-revoked');
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: 'granted-fixture' })
+    );
+  });
+
   it('asks a personal session for its gateway token', async () => {
     getRuntimeToken.mockResolvedValue('renewed-gateway-token');
     vi.mocked(fetchSessionMetadata).mockResolvedValue({

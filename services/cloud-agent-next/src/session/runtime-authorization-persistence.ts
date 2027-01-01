@@ -86,6 +86,30 @@ export function runtimeTokenFitsDestination(
   return isKiloResourceAudienceAllowed(aud, { audience: destination, mode: 'allow-legacy' });
 }
 
+/**
+ * Whether a stored runtime authorization can serve a model-catalog preflight
+ * without asking the owning Durable Object to check and potentially renew it.
+ * Only non-factory modern sessions use this fast path; the value must still be
+ * outside the renewal window and carry a readable authorization id for the
+ * destination audience.
+ */
+export function canReuseStoredRuntimeToken(
+  token: string | undefined,
+  destination: RuntimeTokenDestination,
+  now = Date.now()
+): boolean {
+  if (!token) return false;
+  const decoded = jwt.decode(token);
+  return (
+    typeof decoded === 'object' &&
+    decoded !== null &&
+    typeof decoded.exp === 'number' &&
+    decoded.exp * 1000 > now + RUNTIME_TOKEN_RENEWAL_WINDOW_MS &&
+    runtimeAuthorizationId(decoded.runtimeAuthorization) !== null &&
+    isRuntimeTokenAudience(decoded.aud, destination)
+  );
+}
+
 export function hasModernRuntimeAuthorization(metadata: SessionMetadata): boolean {
   const token = metadata.auth.kilocodeToken;
   if (metadata.auth.botRuntime) return true;

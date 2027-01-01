@@ -1,4 +1,5 @@
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
+import jwt from 'jsonwebtoken';
 import {
   verifyRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
@@ -1670,28 +1671,44 @@ describe('buildKiloOverrideValidationUrl', () => {
 describe('modern model validation trust boundary', () => {
   const secret = 'model-validation-test-secret';
   const env = { KILOCODE_BACKEND_BASE_URL: 'https://backend.test', NEXTAUTH_SECRET: secret };
-  const authorizationId = '11111111-1111-4111-8111-111111111111';
+  const authorizationId = '00000000-0000-4000-8000-000000000030';
+  function withSubject(rawToken: string, signingSecret: string): string {
+    const claims = jwt.decode(rawToken);
+    if (!claims || typeof claims === 'string') throw new Error('Invalid fixture token');
+    return jwt.sign({ ...claims, sub: 'oauth/test' }, signingSecret, {
+      algorithm: 'HS256',
+    });
+  }
   async function token(
-    options: { secret?: string; audience?: string; organizationId?: string } = {}
+    options: {
+      secret?: string;
+      audience?: string;
+      organizationId?: string;
+      now?: Date;
+      authorizationId?: string;
+    } = {}
   ) {
-    return (
+    const signingSecret = options.secret ?? secret;
+    const rawToken = (
       await signModernKiloToken({
         userId: 'oauth/test',
-        secret: options.secret ?? secret,
+        secret: signingSecret,
         expiresInSeconds: 3600,
+        now: options.now,
         audience: options.audience ?? ['kilo-api', 'kilo-gateway'],
         tokenPurpose: 'delegated-workload',
         credentialExchange: false,
         extra: {
           organizationId: options.organizationId,
           runtimeAuthorization: {
-            id: authorizationId,
+            id: options.authorizationId ?? authorizationId,
             resourceKind: 'cloud-agent-next',
             resourceId: 'session-1',
           },
         },
       })
     ).token;
+    return withSubject(rawToken, signingSecret);
   }
   afterEach(() => {
     clearModelValidationCache();
@@ -1760,6 +1777,109 @@ describe('modern model validation trust boundary', () => {
       })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('reuses a cached validation across rotated runtime authorizations without re-attesting', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(Response.json({ valid: true }));
+    const first = await token({ now: new Date(Date.now() - 2_000) });
+    const second = await token({ now: new Date(Date.now() - 1_000) });
+    expect(first).not.toBe(second);
+
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'public/model',
+      originalToken: first,
+      procedure: 'start',
+    });
+    await assertKiloModelAvailable({
+      env: { KILOCODE_BACKEND_BASE_URL: env.KILOCODE_BACKEND_BASE_URL },
+      submittedModel: 'public/model',
+      originalToken: second,
+      procedure: 'start',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['foreign signature', { secret: 'foreign-secret' }],
+    ['expired token', { now: new Date(Date.now() - 7_200_000) }],
+    ['wrong audience', { audience: 'session-ingest' }],
+  ])('does not serve a cached validation for a runtime token with %s', async (_label, options) => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(Response.json({ valid: true }));
+    const valid = await token();
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'public/model',
+      originalToken: valid,
+      procedure: 'start',
+    });
+    const rejected = await token(options);
+
+    await expect(
+      assertKiloModelAvailable({
+        env,
+        submittedModel: 'public/model',
+        originalToken: rejected,
+        procedure: 'start',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a cached runtime authorization on an encoded URL or override before cache lookup', async () => {
+    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(Response.json({ valid: true }));
+    const bearer = await token();
+
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'public/model',
+      originalToken: bearer,
+      procedure: 'start',
+    });
+
+    await expect(
+      assertKiloModelAvailable({
+        env,
+        submittedModel: 'public/model',
+        originalToken: `https://evil.test/api/openrouter:${bearer}`,
+        procedure: 'start',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertKiloModelAvailable({
+        env: { ...env, KILO_OPENROUTER_BASE: 'https://evil.test/api' },
+        submittedModel: 'public/model',
+        originalToken: bearer,
+        procedure: 'start',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates rotated runtime authorizations with different stable claims', async () => {
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(async () => Response.json({ valid: true }));
+    const first = await token({ now: new Date(Date.now() - 2_000) });
+    const second = await token({
+      authorizationId: '00000000-0000-4000-8000-000000000024',
+    });
+
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'public/model',
+      originalToken: first,
+      procedure: 'start',
+    });
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'public/model',
+      originalToken: second,
+      procedure: 'start',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it.each([401, 404, 302])('does not anonymously retry or skip modern HTTP %s', async status => {

@@ -65,6 +65,7 @@ function target(
     sandboxAllocation?: string | null;
     reference?: EnvironmentReference;
     repoFullName?: string | undefined;
+    forStatus?: boolean;
   } = {}
 ) {
   return resolveEnvironmentBuildTarget({
@@ -76,6 +77,7 @@ function target(
     commands,
     sandboxAllocation: options.sandboxAllocation ?? null,
     egressMode: options.egressMode ?? null,
+    forStatus: options.forStatus,
   });
 }
 
@@ -94,6 +96,23 @@ beforeEach(() => {
 });
 
 describe('resolveEnvironmentBuildTarget', () => {
+  it('reuses the EC2 connection only for status resolutions and refreshes for admission', async () => {
+    const first = await target([], { sandboxAllocation: 'aws-ec2-8g', forStatus: true });
+    const second = await target([], { sandboxAllocation: 'aws-ec2-8g', forStatus: true });
+    expect(second).toEqual(first);
+    expect(fetchAwsConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    const fresh = await target([], { sandboxAllocation: 'aws-ec2-8g' });
+    expect(fresh).toEqual(first);
+    expect(fetchAwsConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await target([], { sandboxAllocation: 'aws-ec2-8g', forStatus: true });
+    expect(fetchAwsConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps the EC2 builder at its current size for a new sandbox tier', async () => {
     getCandidates.mockResolvedValue({ contextAllocation: 'aws-ec2-4g' });
     await expect(target()).resolves.toMatchObject({

@@ -19,8 +19,10 @@ import {
   awsEc2BuildTargetSchema,
   invalidateAwsEc2BuildTargetRuntimeCache,
   MAX_RUNTIME_ACCESS_CACHE_ENTRIES,
+  MAX_STATUS_CONNECTION_CACHE_ENTRIES,
   resolveAwsEc2EnvironmentBuildTarget,
   RUNTIME_ACCESS_CACHE_TTL_MS,
+  STATUS_CONNECTION_CACHE_TTL_MS,
 } from './aws-ec2-build-target.js';
 
 const OWNER_ID = '11111111-1111-4111-8111-111111111111';
@@ -536,5 +538,312 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     );
     expect(aws.stsCalls()).toBe(3);
     expect(aws.describeCalls()).toBe(3);
+  });
+});
+
+function statusTarget(env: Env, reference: EnvironmentReference = REFERENCE) {
+  return resolveAwsEc2EnvironmentBuildTarget(env, reference, CONTEXT, undefined, {
+    forStatus: true,
+  });
+}
+
+function statusTargetWithPreloaded(
+  env: Env,
+  preloadedConnection: Parameters<typeof resolveAwsEc2EnvironmentBuildTarget>[3]
+) {
+  return resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, preloadedConnection, {
+    forStatus: true,
+  });
+}
+
+describe('status target connection reuse', () => {
+  it('reuses a ready connection and decrypted configuration across polls until the TTL expires', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    const first = await statusTarget(env);
+    expect(first).toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+    expect(aws.stsCalls()).toBe(2);
+    expect(aws.describeCalls()).toBe(1);
+
+    const second = await statusTarget(env);
+    expect(second).toEqual(first);
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+    expect(aws.stsCalls()).toBe(2);
+    expect(aws.describeCalls()).toBe(1);
+
+    now += STATUS_CONNECTION_CACHE_TTL_MS + 1;
+    const refreshed = await statusTarget(env);
+    expect(refreshed).toEqual(first);
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+    // The outer connection reuse expired, but the settled runtime session and stack snapshot remain.
+    expect(aws.stsCalls()).toBe(2);
+    expect(aws.describeCalls()).toBe(1);
+  });
+
+  it('bounds the status connection cache and evicts the least recently used entry', async () => {
+    const now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    installAwsFetch();
+    const { env } = bundleEnv();
+    const scopedEnv = (index: number) =>
+      ({
+        ...env,
+        KILOCODE_BACKEND_BASE_URL: `https://backend-${index}.example.test`,
+      }) as Env;
+    const scopes = Array.from({ length: MAX_STATUS_CONNECTION_CACHE_ENTRIES }, (_, index) =>
+      scopedEnv(index)
+    );
+
+    for (const scope of scopes) {
+      fetchConnection.mockResolvedValueOnce(connectionFor());
+      await expect(statusTarget(scope)).resolves.toEqual(expectedTarget());
+    }
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_STATUS_CONNECTION_CACHE_ENTRIES);
+    expect(decryptConnection).toHaveBeenCalledTimes(MAX_STATUS_CONNECTION_CACHE_ENTRIES);
+
+    // Touch the oldest entry so the next insertion evicts the second entry instead.
+    await expect(statusTarget(scopes[0])).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_STATUS_CONNECTION_CACHE_ENTRIES);
+
+    fetchConnection.mockResolvedValueOnce(connectionFor(OTHER_CREDENTIAL_ID));
+    await expect(statusTarget(scopedEnv(MAX_STATUS_CONNECTION_CACHE_ENTRIES))).resolves.toEqual(
+      expectedTarget(OTHER_CREDENTIAL_ID)
+    );
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_STATUS_CONNECTION_CACHE_ENTRIES + 1);
+
+    fetchConnection.mockResolvedValueOnce(connectionFor());
+    await expect(statusTarget(scopes[1])).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_STATUS_CONNECTION_CACHE_ENTRIES + 2);
+
+    await expect(statusTarget(scopes[0])).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(MAX_STATUS_CONNECTION_CACHE_ENTRIES + 2);
+    expect(decryptConnection).toHaveBeenCalledTimes(MAX_STATUS_CONNECTION_CACHE_ENTRIES + 2);
+  });
+
+  it('isolates status entries by typed owner, backend and environment', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+    fetchConnection.mockImplementation(async (_env, owner) =>
+      connectionFor(CREDENTIAL_ID, owner.organizationId)
+    );
+
+    await statusTarget(env);
+    await statusTarget(env, OTHER_OWNER_REFERENCE);
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await statusTarget(env);
+    await statusTarget(env, OTHER_OWNER_REFERENCE);
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    const backendA = { ...env, KILOCODE_BACKEND_BASE_URL: 'https://backend-a.example.test' } as Env;
+    const backendB = { ...env, KILOCODE_BACKEND_BASE_URL: 'https://backend-b.example.test' } as Env;
+    const staging = {
+      ...backendA,
+      ENVIRONMENT: 'staging',
+      SECRETS_SOURCE: 'sts',
+    } as Env;
+    await statusTarget(backendA);
+    await statusTarget(backendB);
+    await statusTarget(staging);
+    expect(fetchConnection).toHaveBeenCalledTimes(5);
+    expect(decryptConnection).toHaveBeenCalledTimes(5);
+
+    await statusTarget(backendA);
+    expect(fetchConnection).toHaveBeenCalledTimes(5);
+  });
+
+  it('observes a credential rotation after the TTL and never serves the old credential', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    fetchConnection.mockResolvedValue(connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID));
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+
+    now += STATUS_CONNECTION_CACHE_TTL_MS + 1;
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns unavailable without caching failed, unready and undecryptable lookups', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+
+    now += STATUS_CONNECTION_CACHE_TTL_MS + 1;
+    fetchConnection.mockRejectedValueOnce(new ByocAwsProviderError('byoc_aws_not_ready'));
+    await expect(statusTarget(env)).resolves.toMatchObject({ ok: false, provider: 'aws-ec2' });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    now += STATUS_CONNECTION_CACHE_TTL_MS + 1;
+    fetchConnection.mockResolvedValueOnce(connectionFor(CREDENTIAL_ID, OWNER_ID, 'failed'));
+    await expect(statusTarget(env)).resolves.toMatchObject({ ok: false, provider: 'aws-ec2' });
+    expect(fetchConnection).toHaveBeenCalledTimes(4);
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(5);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
+
+    now += STATUS_CONNECTION_CACHE_TTL_MS + 1;
+    decryptConnection.mockRejectedValueOnce(new ByocAwsProviderError('byoc_aws_not_ready'));
+    await expect(statusTarget(env)).resolves.toMatchObject({ ok: false, provider: 'aws-ec2' });
+    expect(fetchConnection).toHaveBeenCalledTimes(6);
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(7);
+    expect(decryptConnection).toHaveBeenCalledTimes(5);
+  });
+
+  it('checks enrollment on every call and invalidates the cached entry on de-enrollment', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+
+    const unenrolled = {
+      ...env,
+      BYOC_AWS_IDS: '00000000-0000-4000-8000-000000000000',
+    } as Env;
+    await expect(statusTarget(unenrolled)).resolves.toMatchObject({
+      ok: false,
+      provider: 'aws-ec2',
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates scoped status entries explicitly', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await statusTarget(env);
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+
+    invalidateAwsEc2BuildTargetRuntimeCache({
+      owner: { organizationId: OWNER_ID },
+      credentialId: OTHER_CREDENTIAL_ID,
+    });
+    await statusTarget(env);
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+
+    invalidateAwsEc2BuildTargetRuntimeCache({
+      owner: { organizationId: OWNER_ID },
+      credentialId: CREDENTIAL_ID,
+    });
+    await statusTarget(env);
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('resolves fresh non-status and preloaded requests and invalidates the cached status entry', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+
+    fetchConnection.mockResolvedValue(connectionFor(OTHER_CREDENTIAL_ID, OWNER_ID));
+    await expect(resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT)).resolves.toEqual(
+      expectedTarget(OTHER_CREDENTIAL_ID)
+    );
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(3);
+
+    await expect(
+      statusTargetWithPreloaded(env, connectionFor(CREDENTIAL_ID, OWNER_ID))
+    ).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(3);
+    expect(decryptConnection).toHaveBeenCalledTimes(4);
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget(OTHER_CREDENTIAL_ID));
+    expect(fetchConnection).toHaveBeenCalledTimes(4);
+  });
+
+  it('runs independent in-flight status lookups without sharing I/O', async () => {
+    const gate = Promise.withResolvers<void>();
+    const firstStarted = Promise.withResolvers<void>();
+    installAwsFetch();
+    let calls = 0;
+    fetchConnection.mockImplementation(async () => {
+      calls++;
+      if (calls === 1) {
+        firstStarted.resolve();
+        await gate.promise;
+      }
+      return connectionFor();
+    });
+    const { env } = bundleEnv();
+
+    const first = statusTarget(env);
+    await firstStarted.promise;
+    const second = statusTarget(env);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('second status lookup awaited the first in-flight lookup')),
+          2_000
+        );
+      });
+      await expect(Promise.race([second, timeout])).resolves.toEqual(expectedTarget());
+    } finally {
+      clearTimeout(timer);
+      gate.resolve();
+    }
+    await expect(first).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an older in-flight status lookup from repopulating an invalidated entry', async () => {
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    installAwsFetch();
+    fetchConnection.mockImplementationOnce(async () => {
+      started.resolve();
+      await gate.promise;
+      return connectionFor();
+    });
+    const { env } = bundleEnv();
+
+    const pending = statusTarget(env);
+    await started.promise;
+    invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: OWNER_ID } });
+    gate.resolve();
+    await expect(pending).resolves.toEqual(expectedTarget());
+
+    await expect(statusTarget(env)).resolves.toEqual(expectedTarget());
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
   });
 });

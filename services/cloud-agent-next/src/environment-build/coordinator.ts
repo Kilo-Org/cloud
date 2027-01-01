@@ -112,6 +112,7 @@ export type CoordinatorEnvironment = {
     commands: readonly string[];
     sandboxAllocation: string | null;
     egressMode: ProfileBuildInput['egressMode'];
+    forStatus?: boolean;
   }): Promise<BuildTargetResolution>;
 };
 
@@ -805,6 +806,7 @@ export class EnvironmentBuildCoordinator {
         commands: input.commands,
         sandboxAllocation: input.sandboxAllocation,
         egressMode: input.egressMode,
+        forStatus: true,
       });
     } catch (error) {
       this.deps.log('Environment build target is temporarily unavailable', {

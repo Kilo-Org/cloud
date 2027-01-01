@@ -156,6 +156,8 @@ export async function resolveEnvironmentBuildTarget(args: {
   commands: readonly string[];
   sandboxAllocation: string | null;
   egressMode: EnvironmentBuildInput['egressMode'];
+  /** Status polls may reuse a settled AWS BYOC connection within its short TTL. */
+  forStatus?: boolean;
 }): Promise<BuildTargetResolution> {
   const { env, reference } = args;
   const repository = selectionRepository(reference, args.repoFullName);
@@ -170,7 +172,9 @@ export async function resolveEnvironmentBuildTarget(args: {
     : undefined;
   if (environmentAllocation !== undefined) {
     if (getSandboxAllocationProvider(environmentAllocation) === 'aws-ec2') {
-      return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
+      return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx, undefined, {
+        forStatus: args.forStatus,
+      });
     }
     if (selectionExemptFromContainerBilling(env, owner)) {
       return nativeBuildTarget(env, args.commands);
@@ -201,7 +205,9 @@ export async function resolveEnvironmentBuildTarget(args: {
     }
     deniedInstances.add(instance);
   }
-  return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
+  return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx, undefined, {
+    forStatus: args.forStatus,
+  });
 }
 
 function selectionProfileOwner(owner: { userId: string; orgId?: string }): ProfileOwner {

@@ -1306,3 +1306,22 @@ describe('lease renewal failure reporting', () => {
     }
   });
 });
+
+describe('status target resolution', () => {
+  it('opts only status target resolution into settled connection reuse', async () => {
+    const inputs: Array<{ forStatus?: boolean }> = [];
+    const harness = await createHarness({
+      environment: {
+        buildTarget: async input => {
+          inputs.push({ forStatus: input.forStatus });
+          return TARGET_RESOLUTION;
+        },
+      },
+    });
+
+    await expect(
+      harness.coordinator.status(SCOPE.configurationRevision, OWNER)
+    ).resolves.toMatchObject({ environmentId: ENVIRONMENT_ID });
+    expect(inputs).toEqual([{ forStatus: true }]);
+  });
+});

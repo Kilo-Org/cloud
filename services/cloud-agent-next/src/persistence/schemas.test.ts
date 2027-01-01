@@ -1389,6 +1389,43 @@ describe('prepareSession config caps', () => {
     ).toBe(false);
   });
 
+  it('keeps a __proto__ environment or header entry in the materialized budget frame', () => {
+    const schema = mcpServersRecordSchema(z.any());
+    const perValue = 'x'.repeat(4096);
+    for (const field of ['environment', 'headers'] as const) {
+      const serverType =
+        field === 'environment'
+          ? { type: 'local', command: ['node'] }
+          : { type: 'remote', url: 'https://example.com/mcp' };
+      const keys = ['__proto__', ...Array.from({ length: 18 }, (_, index) => `KEY_${index}`)];
+      const frameBytes = new TextEncoder().encode(
+        JSON.stringify({
+          local: {
+            ...serverType,
+            [field]: Object.fromEntries(keys.map(key => [key, ''])),
+          },
+        })
+      ).byteLength;
+      const boundary = MAX_MCP_PLAINTEXT_BYTES - frameBytes - 18 * perValue.length;
+      expect(boundary).toBeLessThanOrEqual(8192);
+      const recordWith = (protoValueLength: number) =>
+        Object.fromEntries(
+          keys.map(key => [key, key === '__proto__' ? 'x'.repeat(protoValueLength) : perValue])
+        );
+
+      expect(
+        schema.safeParse({
+          local: { ...serverType, [field]: recordWith(boundary) },
+        }).success
+      ).toBe(true);
+      expect(
+        schema.safeParse({
+          local: { ...serverType, [field]: recordWith(boundary + 1) },
+        }).success
+      ).toBe(false);
+    }
+  });
+
   it('enumerates each environment and header record once while measuring the budget', () => {
     const environment = { KEY_A: 'a', KEY_B: 'b' };
     const headers = { Authorization: 'secret' };

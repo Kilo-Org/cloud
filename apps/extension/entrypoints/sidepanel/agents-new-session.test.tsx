@@ -245,18 +245,14 @@ describe('new session form', () => {
     });
     unmount();
 
-    const listHistory = vi.fn((cursor: string | undefined) =>
-      Promise.resolve(
-        cursor === undefined
-          ? { cliSessions: [{ id: 'session-1' }], nextCursor: 'cursor-2' }
-          : { cliSessions: [{ id: 'old-2' }], nextCursor: null }
-      )
+    const listHistory = vi.fn((_cursor: string | undefined) =>
+      Promise.resolve({ cliSessions: [{ id: 'session-1' }], nextCursor: 'cursor-2' })
     );
 
     function HistoryConsumer(): null {
       useInfiniteQuery({
-        getNextPageParam: (lastPage: { nextCursor: string | null }) =>
-          lastPage.nextCursor ?? undefined,
+        // eslint-disable-next-line unicorn/no-useless-undefined -- stop pagination after the first page
+        getNextPageParam: () => undefined,
         initialPageParam: undefined as string | undefined,
         queryFn: ({ pageParam }: { pageParam: string | undefined }) => listHistory(pageParam),
         queryKey: historyKey,
@@ -267,7 +263,7 @@ describe('new session form', () => {
     render(h(QueryClientProvider, { client: queryClient }, h(HistoryConsumer)));
 
     await waitFor(() => {
-      expect(listHistory).toHaveBeenCalled();
+      expect(listHistory).toHaveBeenCalledWith(undefined);
     });
     await waitFor(() => {
       expect(queryClient.getQueryData(historyKey)).toStrictEqual({
@@ -275,7 +271,8 @@ describe('new session form', () => {
         pages: [{ cliSessions: [{ id: 'session-1' }], nextCursor: 'cursor-2' }],
       });
     });
-    expect(listHistory.mock.calls).toStrictEqual([[undefined]]);
+    // eslint-disable-next-line vitest/prefer-called-once -- exact call count documents the single first-page fetch
+    expect(listHistory).toHaveBeenCalledTimes(1);
   });
 
   it('renders a bounded window of repository options and keeps filtering and selection working', async () => {

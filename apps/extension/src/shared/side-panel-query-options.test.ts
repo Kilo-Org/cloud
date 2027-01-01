@@ -1,4 +1,4 @@
-/* eslint-disable vitest/prefer-describe-function-title -- conflicts with jest/valid-title which requires string titles */
+/* eslint-disable max-lines, vitest/prefer-describe-function-title -- cohesive query-key and cache-lifecycle coverage shares these fixtures and assertions. */
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import {

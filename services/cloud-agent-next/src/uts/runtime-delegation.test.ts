@@ -206,6 +206,33 @@ describe('createRuntimeDelegation', () => {
     expect(result).toEqual({ status: 'refused', reason: 'caller_denied' });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('refuses an aborted caller-token preflight without calling the issuer', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(issued));
+    const result = await createRuntimeDelegation(
+      {
+        environment: 'production',
+        callerToken: async () => {
+          controller.abort();
+          return { status: 'ok', token: 'sts-token' };
+        },
+        fetch: fetchImpl,
+      },
+      {
+        subjectToken: 'grant',
+        deadlineSeconds: 1_800_000_000,
+        signal: controller.signal,
+      }
+    );
+
+    expect(result).toEqual({
+      status: 'refused',
+      reason: 'caller_unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });
 
 describe('renewRuntimeDelegation', () => {
@@ -229,6 +256,25 @@ describe('renewRuntimeDelegation', () => {
     expect(JSON.parse(typeof body === 'string' ? body : '')).toEqual({
       delegation_id: '00000000-0000-0000-0000-000000000000',
     });
+  });
+
+  it('sends the renewal request with the issuer json contract', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      jsonResponse({ ...issued, delegation_id: undefined })
+    );
+    await renewRuntimeDelegation(call(fetchImpl), {
+      delegationId: '00000000-0000-0000-0000-000000000000',
+      signal: new AbortController().signal,
+    });
+
+    const [, init] = fetchImpl.mock.calls[0] ?? [];
+    const headers = new Headers(init?.headers);
+    const [scheme, token] = (headers.get('authorization') ?? '').split(' ');
+    expect(scheme).toBe('Bearer');
+    expect(token).toBe('sts-token');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.get('accept')).toBe('application/json');
+    expect(init?.redirect).toBe('manual');
   });
 
   it('refuses renewal after the record ended', async () => {
@@ -310,6 +356,46 @@ describe('revokeRuntimeDelegation', () => {
 
     expect(result).toEqual({ status: 'refused', retryAfterSeconds: 5 });
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('refuses an aborted caller-token preflight without calling the issuer', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    const result = await revokeRuntimeDelegation(
+      {
+        environment: 'production',
+        callerToken: async () => {
+          controller.abort();
+          return { status: 'ok', token: 'sts-token' };
+        },
+        fetch: fetchImpl,
+      },
+      {
+        delegationId: '00000000-0000-0000-0000-000000000000',
+        signal: controller.signal,
+      }
+    );
+
+    expect(result).toEqual({ status: 'refused', retryAfterSeconds: 5 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('sends the revocation request without an accept header', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
+    await revokeRuntimeDelegation(call(fetchImpl), {
+      delegationId: '00000000-0000-0000-0000-000000000000',
+      signal: new AbortController().signal,
+    });
+
+    const [target, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(target).toBe(`${UTS_ENDPOINTS.production.issuer}/internal/delegations/revoke`);
+    const headers = new Headers(init?.headers);
+    const [scheme, token] = (headers.get('authorization') ?? '').split(' ');
+    expect(scheme).toBe('Bearer');
+    expect(token).toBe('sts-token');
+    expect(headers.get('content-type')).toBe('application/json');
+    expect(headers.has('accept')).toBe(false);
+    expect(init?.redirect).toBe('manual');
   });
 
   it.each([400, 401, 429, 503])('cancels the response body on a %i refusal', async status => {

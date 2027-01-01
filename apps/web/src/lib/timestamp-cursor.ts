@@ -20,6 +20,40 @@ export const timestampCursorSchema = z.union([
   z.string().regex(COMPOSITE_TIMESTAMP_CURSOR_PATTERN, 'Invalid pagination cursor'),
 ]);
 
+const TIMESTAMPTZ_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(?:Z|([+-])(\d{2})(?::?(\d{2}))?)?)?$/;
+
+/**
+ * Whether `value` is a PostgreSQL timestamptz text rendering accepted by the
+ * server (raw `+00` offset or `Z`) without a date/time range error on cast.
+ */
+export function isValidTimestamptz(value: string): boolean {
+  const match = TIMESTAMPTZ_PATTERN.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] === undefined ? 0 : Number(match[4]);
+  const minute = match[5] === undefined ? 0 : Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const tzHour = match[9] === undefined ? 0 : Number(match[9]);
+  const tzMinute = match[10] === undefined ? 0 : Number(match[10]);
+  if (
+    year < 1 ||
+    month < 1 ||
+    month > 12 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 15 ||
+    tzMinute > 59
+  ) {
+    return false;
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return day >= 1 && day <= daysInMonth;
+}
+
 export interface FormatPgTimestampOptions {
   minFractionDigits?: number;
 }

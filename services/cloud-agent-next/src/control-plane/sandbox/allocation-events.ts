@@ -7,7 +7,6 @@ import {
   recordFactoryAllocationStop,
 } from './factory-allocation-evidence.js';
 import type { ControlPlaneFailureReason } from '../../shared/control-plane-protocol.js';
-import { PROVIDER_DESCRIPTORS } from '../../shared/sandbox-provider.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import {
   reduceAllocation,
@@ -27,6 +26,7 @@ import {
   type ProviderLeaseOwners,
   type ProviderRuntimeOwners,
 } from './provider-runtime.js';
+import { dispatchProviderPin } from './provider-pin.js';
 import { listRoutes, pendingRouteDeadlineAt } from './routes.js';
 import { resetRuntimeContract } from './runtime-contract.js';
 import { resetRuntimeIdentity } from './runtime-identity.js';
@@ -421,14 +421,11 @@ export async function applyAllocationEvent(
     state.allocationId !== null &&
     state.allocationId !== previous.allocationId &&
     pinned !== null &&
-    PROVIDER_DESCRIPTORS[pinned.provider].uniqueAllocationName
+    dispatchProviderPin(pinned, state.allocationId) !== pinned
   ) {
     // Some providers retain stopped names. Pin a unique physical name before create,
     // so retries and reconstruction address this allocation's exact resource.
-    await owners.provider.bind({
-      ...pinned,
-      allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
-    });
+    await owners.provider.bind(dispatchProviderPin(pinned, state.allocationId));
   }
   const recordedStop =
     confirmedFactoryStop &&

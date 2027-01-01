@@ -5654,7 +5654,22 @@
     "providerMetadataError": "Neizdevās ielādēt nodrošinātāja informāciju.",
     "providerMetadataErrorDescription": "Mēģiniet vēlreiz, lai redzētu politikas emblēmas un galvenās mītnes filtrus.",
     "providerBadgeSafetyOnly": "Tikai drošība",
-    "providerBadgeByokRequired": "Nepieciešams BYOK"
+    "providerBadgeByokRequired": "Nepieciešams BYOK",
+    "providerDetails": "Nodrošinātāja informācija",
+    "providerDetailsA11y": "Atvērt {{provider}} informāciju",
+    "providerDetailsEmpty": "Šim nodrošinātājam nav modeļu",
+    "providerDetailsEmptyDescription": "Šim nodrošinātājam nav modeļu vārtejas katalogā.",
+    "providerEnabled": "Ieslēgts organizācijai",
+    "providerToggleA11y": "Atļaut {{provider}} šajā organizācijā",
+    "providerModelsDescription": "Ieslēdzot vai izslēdzot modeli šeit, tas attiecas uz katru nodrošinātāju, kas to piedāvā. Aizveriet šo paneli un izvēlieties Saglabāt, lai piemērotu.",
+    "badgeZdr": "ZDR (nulles datu saglabāšana)",
+    "byokOnly": "Tikai BYOK",
+    "byokOnlyDescription": "Nepieciešama jūsu organizācijas API atslēga nodrošinātājam. Jūsu līgums ar nodrošinātāju nosaka, kā tas apstrādā jūsu datus.",
+    "inferenceRegions": "Secināšanas reģioni",
+    "selectAll": "Atlasīt visus",
+    "deselectAll": "Noņemt atlasi visiem",
+    "modelToggleA11y": "Atļaut {{model}}",
+    "pendingAutoEnable": "Tiks ieslēgts automātiski"
   },
   "settingsSearch": {
     "placeholder": "Iestatījumu meklēšana",
@@ -6068,5 +6083,20 @@
     "jetbrainsSubtitle": "Instalējiet Kilo Code spraudni JetBrains IDE.",
     "cliSubtitle": "Instalējiet Kilo CLI.",
     "allOptions": "Skatīt visas instalēšanas iespējas"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Pieprasījumu žurnālus nevarēja ielādēt.",
+    "entrySubtitle": "Jūsu personīgās vārtejas pieprasījumi",
+    "loadErrorTitle": "Neizdevās ielādēt pieprasījumu žurnālus",
+    "permissionDenied": "Jums nav atļaujas lasīt savus pieprasījumu žurnālus.",
+    "detailTitle": "Pieprasījuma detaļas",
+    "detail": {
+      "cacheHitTokens": "Kešatmiņā nolasītie tokeni",
+      "latency": "Latence",
+      "generationTime": "Ģenerēšanas laiks",
+      "userAgent": "Lietotāja aģents",
+      "timestamp": "Laikspiedogs",
+      "requestId": "Pieprasījuma ID"
+    }
   }
 }

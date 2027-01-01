@@ -78,6 +78,7 @@ const h = vi.hoisted(() => ({
   },
   isMoneyRole: true,
 }));
+const providerDetailsRefetch = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 
 vi.mock('react-i18next', () => ({
   // The app's real i18n module installs this plugin at import time.
@@ -112,7 +113,7 @@ vi.mock('@/lib/hooks/use-org-settings-queries', () => ({
   useOrgGatewaySettings: () => ({ ...h.gateway, refetch: h.refetch }),
   useOrgModelCatalog: () => ({ ...h.catalog, refetch: h.refetch }),
   useProviderDisplayNames: () => ({ ...h.providerNames, refetch: h.refetch }),
-  useModelProviderDetails: () => ({ ...h.providerDetails, refetch: h.refetch }),
+  useModelProviderDetails: () => ({ ...h.providerDetails, refetch: providerDetailsRefetch }),
 }));
 vi.mock('@/lib/hooks/use-organization-queries', () => ({
   useOrgBoundary: () => h.boundary,
@@ -184,6 +185,7 @@ beforeEach(() => {
   h.providerDetails.isPending = false;
   h.providerDetails.isError = false;
   h.providerDetails.isFetching = false;
+  providerDetailsRefetch.mockClear();
   setCatalog({});
 });
 
@@ -288,6 +290,18 @@ describe('OrganizationProvidersAndModelsScreen query guards', () => {
       providers: (h.providerDetails.data as { providers: unknown }).providers,
     });
     expect(form.props.providerDetailsIsFetching).toBe(false);
+  });
+
+  it('retries provider details with the screen-level retry', () => {
+    h.models.data = null;
+    h.models.isError = true;
+    const root = mount();
+
+    act(() => {
+      (root.findByType('QueryError' as never).props.onRetry as () => void)();
+    });
+
+    expect(providerDetailsRefetch).toHaveBeenCalledOnce();
   });
 });
 

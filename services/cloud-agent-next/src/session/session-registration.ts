@@ -946,6 +946,27 @@ function effectiveSessionRegistrationInput(
   };
 }
 
+/**
+ * The authority a trusted create path may use to mark its freshly registered
+ * child as verified. A scoped create only qualifies when its own input names
+ * that authority's parent, owner and organization.
+ */
+function verifiedChildAuthority(
+  input: SessionRegistrationInput,
+  ctx: SessionRegistrationContext
+): CloudAgentAuthority | undefined {
+  const authority = ctx.cloudAgentAuthority;
+  if (
+    authority === undefined ||
+    input.parentCloudAgentSessionId !== authority.parentSessionId ||
+    authority.ownerId !== ctx.userId ||
+    !sameOrganizationId(input.options?.kilocodeOrganizationId ?? null, authority.organizationId)
+  ) {
+    return undefined;
+  }
+  return authority;
+}
+
 // Discovery hints must not fail an authorized create; ledger retries repair missed writes.
 async function recordParentChildSession(
   input: SessionRegistrationInput,
@@ -954,17 +975,36 @@ async function recordParentChildSession(
     cloudAgentSessionId: string;
     initialMessageId?: string;
     worktreeId?: string;
-  }
+  },
+  options?: { verified?: boolean }
 ): Promise<void> {
   const parentSessionId = input.parentCloudAgentSessionId;
   if (parentSessionId === undefined) return;
+  const authority =
+    options?.verified === true &&
+    (child.initialMessageId !== undefined || child.worktreeId !== undefined)
+      ? verifiedChildAuthority(input, ctx)
+      : undefined;
+  const hint = {
+    cloudAgentSessionId: child.cloudAgentSessionId,
+    ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
+    ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
+  };
+  const stub = getWorkspaceStub(ctx.env, ctx.userId, parentSessionId);
   try {
-    await getWorkspaceStub(ctx.env, ctx.userId, parentSessionId).recordChild({
-      cloudAgentSessionId: child.cloudAgentSessionId,
-      ...(child.initialMessageId === undefined ? {} : { initialMessageId: child.initialMessageId }),
-      ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-    });
+    await stub.recordChild({ ...hint, ...(authority === undefined ? {} : { authority }) });
   } catch (error) {
+    let failure = error;
+    if (authority !== undefined) {
+      // A rejected verified write must still leave a discovery hint; the
+      // verification retry can repair it later.
+      try {
+        await stub.recordChild(hint);
+        return;
+      } catch (hintError) {
+        failure = hintError;
+      }
+    }
     logger
       .withFields({
         parentCloudAgentSessionId: parentSessionId,
@@ -973,7 +1013,7 @@ async function recordParentChildSession(
           ? {}
           : { initialMessageId: child.initialMessageId }),
         ...(child.worktreeId === undefined ? {} : { worktreeId: child.worktreeId }),
-        error: error instanceof Error ? error.message : String(error),
+        error: failure instanceof Error ? failure.message : String(failure),
       })
       .warn('Failed to record Cloud Agent child session registry hint');
   }
@@ -2142,13 +2182,18 @@ export async function registerNewSession(
     throw registrationRejectedError(registerResult);
   }
 
-  await recordParentChildSession(input, ctx, {
-    cloudAgentSessionId: allocation.cloudAgentSessionId,
-    ...(allocation.initialTurn === undefined
-      ? {}
-      : { initialMessageId: allocation.initialTurn.messageId }),
-    ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
-  });
+  await recordParentChildSession(
+    input,
+    ctx,
+    {
+      cloudAgentSessionId: allocation.cloudAgentSessionId,
+      ...(allocation.initialTurn === undefined
+        ? {}
+        : { initialMessageId: allocation.initialTurn.messageId }),
+      ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
+    },
+    { verified: true }
+  );
   logger.info('Session registered for lazy preparation');
   return allocation;
 }
@@ -2275,11 +2320,16 @@ async function registerAndAdmitInitialTurn(
     throwAdmissionError(admission);
   }
 
-  await recordParentChildSession(input, ctx, {
-    cloudAgentSessionId: allocation.cloudAgentSessionId,
-    initialMessageId: admission.messageId,
-    ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
-  });
+  await recordParentChildSession(
+    input,
+    ctx,
+    {
+      cloudAgentSessionId: allocation.cloudAgentSessionId,
+      initialMessageId: admission.messageId,
+      ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
+    },
+    { verified: true }
+  );
 
   logger.info('Session registered with initial message admitted');
   const result: StartedSessionResult = {
@@ -2388,13 +2438,18 @@ async function registerAllocatedSession(
 
   // The registration RPC replays a repeated call with the stored intent, so a
   // retry whose first response was lost recovers here as a success.
-  await recordParentChildSession(input, ctx, {
-    cloudAgentSessionId: allocation.cloudAgentSessionId,
-    ...(allocation.initialTurn === undefined
-      ? {}
-      : { initialMessageId: allocation.initialTurn.messageId }),
-    ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
-  });
+  await recordParentChildSession(
+    input,
+    ctx,
+    {
+      cloudAgentSessionId: allocation.cloudAgentSessionId,
+      ...(allocation.initialTurn === undefined
+        ? {}
+        : { initialMessageId: allocation.initialTurn.messageId }),
+      ...(allocation.worktreeId === undefined ? {} : { worktreeId: allocation.worktreeId }),
+    },
+    { verified: true }
+  );
 
   logger.info('Session registered for lazy preparation');
   const result = {

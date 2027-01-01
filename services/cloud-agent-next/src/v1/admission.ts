@@ -36,6 +36,7 @@ import {
 } from '../sandbox-v1-catalog.js';
 import { V1Failure, forbidden, invalid } from './errors.js';
 import type { RecordedBillingAdmission } from '../shared/recorded-billing-admission.js';
+import type { AccountAdmissionContext } from '../container-account-admission.js';
 
 export { PROVIDER_SIZES, sizeOf } from '../sandbox-v1-catalog.js';
 export type { V1Provider, V1Size } from '../sandbox-v1-catalog.js';
@@ -90,10 +91,22 @@ export function assertSandboxV1Enabled(env: Env, principal: V1Principal): void {
  * The live account gate. It reads the app account directly, never through the container
  * concurrency switch, so a blocked account cannot keep running compute.
  */
-export async function assertAccountHealthy(env: Env, userId: string): Promise<void> {
-  let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+export async function assertAccountHealthy(
+  env: Env,
+  userId: string,
+  accountAdmission?: AccountAdmissionContext
+): Promise<void> {
+  let account: { exists: boolean; blocked: boolean } | undefined;
   try {
-    account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+    if (accountAdmission !== undefined) {
+      account = await accountAdmission.read(userId);
+    } else {
+      const found = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+      account =
+        found === null || found === undefined
+          ? undefined
+          : { exists: true, blocked: found.blocked };
+    }
   } catch (error) {
     logControlDiagnostic(
       'cloud_agent_account_check_unavailable',
@@ -105,7 +118,7 @@ export async function assertAccountHealthy(env: Env, userId: string): Promise<vo
       retryAfterSeconds: 2,
     });
   }
-  if (!account || account.blocked) {
+  if (!account || !account.exists || account.blocked) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', { reason: 'account_blocked' });
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
@@ -119,10 +132,11 @@ type LiveIdentityAdmission = { ok: true } | { ok: false; reason: string; retryab
  */
 async function assertOrganizationAccess(
   env: Env,
-  principal: V1Principal
+  principal: V1Principal,
+  accountAdmission?: AccountAdmissionContext
 ): Promise<LiveIdentityAdmission> {
   try {
-    await assertAccountHealthy(env, principal.userId);
+    await assertAccountHealthy(env, principal.userId, accountAdmission);
   } catch (error) {
     if (error instanceof V1Failure) {
       return { ok: false, reason: error.code, retryable: error.status === 503 };
@@ -337,7 +351,11 @@ export async function resolvePlacement(
     );
   }
   if (provider === 'kilo-managed') {
-    if (!(await managedComputeAdmission(env, principal, allocation)).admitted) {
+    const admission =
+      'managedAdmission' in selection && selection.managedAdmission !== undefined
+        ? selection.managedAdmission
+        : await managedComputeAdmission(env, principal, allocation);
+    if (!admission.admitted) {
       logRefusal('cloud_agent_sandbox_v1_admission_refused', {
         reason: 'managed_compute_not_paid',
         hasOrganization: principal.orgId !== null,
@@ -372,7 +390,7 @@ export async function resolvePlacement(
 }
 
 type DefaultPlacement =
-  | { provider: V1Provider }
+  | { provider: V1Provider; managedAdmission?: ManagedComputeAdmission }
   | { refusal: 'unsupported_size' | 'no_entitled_provider' };
 
 /**
@@ -390,9 +408,12 @@ async function defaultPlacement(
   let unknown = false;
   let entitled = false;
   for (const provider of PUBLIC_SANDBOX_PROVIDERS) {
+    const allocation = resolveAllocation(provider, size);
     let isEntitled: boolean;
+    let managedAdmission: ManagedComputeAdmission | undefined;
     if (provider === 'kilo-managed') {
-      isEntitled = (await managedComputeAdmission(env, principal)).admitted;
+      managedAdmission = await managedComputeAdmission(env, principal, allocation ?? undefined);
+      isEntitled = managedAdmission.admitted;
     } else {
       try {
         isEntitled = (await byocEntitlement(env, principal)) !== null;
@@ -400,13 +421,15 @@ async function defaultPlacement(
         if (!(error instanceof V1Failure)) throw error;
         // Only a provider that could serve the size makes the answer retryable; an unknown
         // lookup of an incompatible provider cannot change the outcome, so it stays definitive.
-        if (resolveAllocation(provider, size) !== null) unknown = true;
+        if (allocation !== null) unknown = true;
         continue;
       }
     }
     if (!isEntitled) continue;
     entitled = true;
-    if (resolveAllocation(provider, size) !== null) return { provider };
+    if (allocation !== null) {
+      return provider === 'kilo-managed' ? { provider, managedAdmission } : { provider };
+    }
   }
   if (unknown) throw byocUnknownFailure();
   return { refusal: entitled ? 'unsupported_size' : 'no_entitled_provider' };
@@ -605,6 +628,8 @@ export async function admitWorkspaceCompute(input: {
   >;
   /** Admission already recorded for this allocation's lease, when reused on a renewal. */
   recordedAdmission?: RecordedWorkspaceBillingAdmission;
+  /** One attempt's fresh authoritative account reads shared with container admission. */
+  accountAdmission?: AccountAdmissionContext;
 }): Promise<
   | { ok: true; freshAdmission?: FreshBillingAdmission }
   | { ok: false; reason: string; retryable?: true; factoryVerifierUnavailable?: never }
@@ -641,7 +666,7 @@ export async function admitWorkspaceCompute(input: {
         return { ok: false, reason: 'workflow_not_authorized' };
       }
     }
-    const identity = await assertOrganizationAccess(input.env, principal);
+    const identity = await assertOrganizationAccess(input.env, principal, input.accountAdmission);
     if (!identity.ok) {
       return identity.retryable
         ? { ok: false, reason: identity.reason, retryable: true }

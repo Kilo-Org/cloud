@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Ekki tókst að hlaða upplýsingum um veitanda.",
     "providerMetadataErrorDescription": "Reyndu aftur til að sjá stefnuskilmerki og síur fyrir höfuðstöðvar.",
     "providerBadgeSafetyOnly": "Aðeins öryggi",
-    "providerBadgeByokRequired": "Krefst BYOK"
+    "providerBadgeByokRequired": "Krefst BYOK",
+    "providerDetails": "Upplýsingar um veitanda",
+    "providerDetailsA11y": "Opna upplýsingar um {{provider}}",
+    "providerDetailsEmpty": "Engin líkön fyrir þennan veitanda",
+    "providerDetailsEmptyDescription": "Þessi veitandi er með engin líkön í gáttaskránni.",
+    "providerEnabled": "Virkt fyrir samtökin",
+    "providerToggleA11y": "Leyfa {{provider}} í þessum samtökum",
+    "providerModelsDescription": "Að kveikja á eða slökkva á líkani hér gildir um alla veitendur sem bjóða það. Lokaðu þessu blaði og veldu Vista til að beita.",
+    "badgeZdr": "ZDR (engin gagnageymsla)",
+    "byokOnly": "Aðeins BYOK",
+    "byokOnlyDescription": "Þarf eigin API-lykil samtakanna fyrir veitandann. Samningur þinn við veitandann ræður því hvernig hann meðhöndlar gögnin þín.",
+    "inferenceRegions": "Ályktunarsvæði",
+    "selectAll": "Velja allt",
+    "deselectAll": "Afvelja allt",
+    "modelToggleA11y": "Leyfa {{model}}",
+    "pendingAutoEnable": "Verður virkt sjálfkrafa"
   },
   "settingsSearch": {
     "placeholder": "Leita að kjörstillingum",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "Settu upp Kilo Code viðbótina fyrir JetBrains IDE.",
     "cliSubtitle": "Settu upp Kilo CLI.",
     "allOptions": "Skoða alla uppsetningarmöguleika"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "Ekki tókst að hlaða beiðnaskráningunum.",
+    "entrySubtitle": "Beiðnir þínar í persónulegu gáttinni",
+    "loadErrorTitle": "Gat ekki hlaðið beiðnaskrár",
+    "permissionDenied": "Þú hefur ekki heimild til að lesa beiðnaskrár þínar.",
+    "detailTitle": "Beiðniupplýsingar",
+    "detail": {
+      "cacheHitTokens": "Tóken fyrir lestur úr skyndiminni",
+      "latency": "Biðtími",
+      "generationTime": "Myndunartími",
+      "userAgent": "Notandafulltrúi",
+      "timestamp": "Tímastimpill",
+      "requestId": "Beiðni-ID"
+    }
   }
 }

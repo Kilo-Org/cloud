@@ -279,6 +279,12 @@ const nextConfig = {
         headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
       },
       {
+        // RFC 9727 API catalog linksets are fetched cross-origin without credentials;
+        // override the global `/(.*)` `same-origin` CORP header.
+        source: '/.well-known/api-catalog',
+        headers: [{ key: 'Cross-Origin-Resource-Policy', value: 'cross-origin' }],
+      },
+      {
         source: '/s/:path*',
         headers: [{ key: 'Referrer-Policy', value: 'no-referrer' }],
       },

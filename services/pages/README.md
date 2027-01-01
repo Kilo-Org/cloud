@@ -69,7 +69,7 @@ quoted when printed, so they cannot write workflow commands into the job log.
 | D1, usage | `pages-usage-enam` | `pages-dev-usage` |
 | R2 | `pages-assets` | `pages-dev-assets` |
 | STS policy & folder | `services/sts/policy/pages.yaml` (`/workloads/pages`) | `services/sts/policy/pages-dev.yaml` (`/workloads/pages-dev`) |
-| Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space` (SQLite classes) | `Page`, `Catalog`, `PageRecords`, `Space`, `LiveTable` (SQLite classes) |
+| Durable Objects | `Page`, `Catalog`, `PageRecords`, `Space`, `LiveTable` (SQLite classes) | `Page`, `Catalog`, `PageRecords`, `Space`, `LiveTable` (SQLite classes) |
 | Cron triggers | `5 0 * * *`, `35 * * * *` | `5 0 * * *`, `35 * * * *` |
 
 Both addresses are public and anyone with a Kilo account can sign in. People

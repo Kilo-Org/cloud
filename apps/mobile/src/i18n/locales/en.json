@@ -5168,6 +5168,21 @@
   "systemSearch": {
     "couldNotOpenResult": "Could not open this search result"
   },
+  "personalRequestLogs": {
+    "entrySubtitle": "Your personal gateway requests",
+    "loadErrorTitle": "Could not load request logs",
+    "loadErrorMessage": "The request logs could not be loaded.",
+    "permissionDenied": "You don't have permission to read your request logs.",
+    "detailTitle": "Request details",
+    "detail": {
+      "cacheHitTokens": "Cache read tokens",
+      "latency": "Latency",
+      "generationTime": "Generation time",
+      "userAgent": "User agent",
+      "timestamp": "Timestamp",
+      "requestId": "Request ID"
+    }
+  },
   "usage": {
     "title": "Usage",
     "personalTitle": "Personal usage",
@@ -5575,6 +5590,21 @@
     "inferenceRegion": "Inference region",
     "inferenceRegionDescription": "Pins requests routed through the Vercel AI Gateway to this region. Requests for a model that is not available in the region fail with an error.",
     "disableOpenrouterNote": "Disabling OpenRouter also blocks BYOK keys that route requests through it.",
+    "providerDetails": "Provider details",
+    "providerDetailsA11y": "Open {{provider}} details",
+    "providerDetailsEmpty": "No models for this provider",
+    "providerDetailsEmptyDescription": "This provider has no models in the gateway catalog.",
+    "providerEnabled": "Enabled for organization",
+    "providerToggleA11y": "Allow {{provider}} in this organization",
+    "providerModelsDescription": "Enabling or disabling a model here applies to every provider that offers it. Close this sheet and select Save to apply.",
+    "badgeZdr": "ZDR (zero data retention)",
+    "byokOnly": "BYOK only",
+    "byokOnlyDescription": "Needs your organization’s own API key for the provider. Your agreement with the provider decides how it handles your data.",
+    "inferenceRegions": "Inference regions",
+    "selectAll": "Select all",
+    "deselectAll": "Deselect all",
+    "modelToggleA11y": "Allow {{model}}",
+    "pendingAutoEnable": "Will turn on automatically",
     "region": {
       "global": "Global",
       "us": "United States",

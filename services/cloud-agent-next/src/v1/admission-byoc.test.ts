@@ -7,6 +7,10 @@ import type * as AwsResolverModule from '../byoc/aws-credential-resolver.js';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { Env } from '../types.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
+import {
+  assertContainerAccountAvailable,
+  createAccountAdmissionContext,
+} from '../container-account-admission.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import { logger } from '../logger.js';
 import {
@@ -471,6 +475,113 @@ describe('the default provider of a new create', () => {
       code: 'unsupported_size',
     });
   });
+
+  function meterEnv(getBillingPolicy: ReturnType<typeof vi.fn>, managedIds = ''): Env {
+    return {
+      ...env,
+      SANDBOX_V1_MANAGED_COMPUTE_IDS: managedIds,
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    } as unknown as Env;
+  }
+
+  it.each([
+    {
+      label: 'default',
+      requested: {},
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'small',
+      requested: { size: 'small' as const },
+      allocation: 'cloudflare-containers-standard-3',
+      service: 'cloud-agent-next-sandbox-containers-standard3',
+    },
+    {
+      label: 'large',
+      requested: { size: 'large' as const },
+      allocation: 'cloudflare-containers-standard-4',
+      service: 'cloud-agent-next-sandbox-containers-standard4',
+    },
+  ])(
+    'evaluates managed entitlement once for the selected $label allocation',
+    async ({ label, requested, allocation, service }) => {
+      const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+      const owner = { userId: `user-default-meter-${label}`, orgId: null };
+      vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+        new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+      );
+
+      await expect(
+        resolvePlacement(meterEnv(getBillingPolicy), owner, requested)
+      ).resolves.toMatchObject({ provider: 'kilo-managed', allocation });
+      expect(getBillingPolicy).toHaveBeenCalledOnce();
+      expect(getBillingPolicy).toHaveBeenCalledWith({
+        service,
+        subject: { type: 'user', id: owner.userId },
+      });
+    }
+  );
+
+  it('bypasses the meter for an allowlisted default managed placement', async () => {
+    const getBillingPolicy = vi.fn();
+    const owner = { userId: 'user-default-allowlisted', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy, '*'), owner, { size: 'large' })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('fails closed for a denied default managed policy', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const owner = { userId: 'user-default-denied', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready')
+    );
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, { size: 'large' })
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+  });
+
+  it('answers a retryable meter failure for a default managed placement', async () => {
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('meter unavailable'));
+    const owner = { userId: 'user-default-meter-down', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockRejectedValueOnce(
+      new ByocAwsProviderError('byoc_aws_not_ready', { retryable: true })
+    );
+
+    await expect(resolvePlacement(meterEnv(getBillingPolicy), owner, {})).rejects.toMatchObject({
+      status: 503,
+      code: 'billing_policy_unavailable',
+      options: { retryable: true },
+    });
+  });
+
+  it('keeps a single fresh meter check for an explicit managed provider', async () => {
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const owner = { userId: 'user-explicit-managed', orgId: null };
+
+    await expect(
+      resolvePlacement(meterEnv(getBillingPolicy), owner, {
+        provider: 'kilo-managed',
+        size: 'large',
+      })
+    ).resolves.toMatchObject({
+      provider: 'kilo-managed',
+      allocation: 'cloudflare-containers-standard-4',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledOnce();
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
 });
 
 describe('entitled providers for the options catalog', () => {
@@ -685,6 +796,70 @@ describe('BYOC entitlement lookup diagnostics', () => {
     } finally {
       withFields.mockRestore();
     }
+  });
+
+  it('shares one fresh account read for an exact personal actor and payer', async () => {
+    const read = vi.fn(async () => ({ blocked: false }));
+    const context = createAccountAdmissionContext(env, read);
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-shared' },
+      actor: { type: 'user' as const, id: 'user-shared' },
+    };
+    const [, admission] = await Promise.all([
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-shared',
+      }),
+      admitWorkspaceCompute({
+        env: { ...env, CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env,
+        owner: { userId: 'user-shared', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+        accountAdmission: context,
+      }),
+    ]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(admission).toMatchObject({ ok: true });
+  });
+
+  it('keeps missing-user denial and concurrency-disabled behavior with a shared context', async () => {
+    const read = vi.fn(async () => undefined);
+    const context = createAccountAdmissionContext(env, read);
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-missing' },
+      actor: { type: 'user' as const, id: 'user-missing' },
+    };
+    await expect(
+      admitWorkspaceCompute({
+        env,
+        owner: { userId: 'user-missing', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+        accountAdmission: context,
+      })
+    ).resolves.toEqual({ ok: false, reason: 'account_blocked' });
+    await expect(
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-missing',
+      })
+    ).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const disabledRead = vi.fn();
+    const disabled = createAccountAdmissionContext(env, disabledRead);
+    await expect(
+      assertContainerAccountAvailable(
+        {
+          ...env,
+          CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED: 'true',
+        } as unknown as Env,
+        billing,
+        { accountAdmission: disabled, coveredPersonalUserId: 'user-missing' }
+      )
+    ).resolves.toBeUndefined();
+    expect(disabledRead).not.toHaveBeenCalled();
   });
 
   it('does not log an absent BYOC connection as a lookup failure', async () => {

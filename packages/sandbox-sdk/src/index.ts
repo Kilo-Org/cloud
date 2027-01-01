@@ -2,6 +2,7 @@ import { chatCleanup, chatHandle } from './chat.js';
 import { configCollections } from './config.js';
 import { routes } from './endpoints.js';
 import { sandboxCleanup, sandboxHandle } from './sandbox.js';
+import { terminalHandle } from './terminal.js';
 import { createTransport, validateInput, within } from './transport.js';
 import {
   input,
@@ -62,6 +63,9 @@ export function createClient(options: ClientOptions) {
             await transport.json(op, routes.sandbox, wire.sandbox, { params: { sandboxId } })
           )
         );
+      },
+      terminal(sandboxId: string, terminalId: string) {
+        return terminalHandle(transport, sandboxId, terminalId);
       },
       list(options: PageQuery & RequestOptions = {}) {
         return within(options, op =>

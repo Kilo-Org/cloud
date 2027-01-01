@@ -178,9 +178,15 @@ export async function getSandboxSelectionCapabilities(
   );
   // Every AWS size shares one connection, so read it once for the whole offer.
   // Start the independent BYOC readiness fetch before the container billing
-  // lookups so both I/O paths overlap; only AWS EC2 options await it.
-  const awsReadyPromise = offered.some(
+  // lookups so both I/O paths overlap. Only start it when at least one AWS EC2
+  // option is otherwise selectable, so the shared promise is always awaited and
+  // an ineligible capability does not trigger an unused BYOC RPC.
+  const offeredAwsAllocations = offered.filter(
     allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
+  );
+  const awsReadyPromise = offeredAwsAllocations.some(
+    allocation =>
+      sandboxAllocationUnavailableReason(env, eligibility, allocation, capability) === undefined
   )
     ? awsConnectionReady(env, eligibility, options?.ctx)
     : undefined;

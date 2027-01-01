@@ -303,7 +303,9 @@ type SessionDetailContentProps = {
    * `getWithRuntimeState` request and both route metadata and PR badge update
    * from its result. Standalone mounts fall back to the direct query.
    */
-  refreshSessionMetadata?: () => Promise<SessionMetadataRefreshResult>;
+  refreshSessionMetadata?: (options?: {
+    staleTime?: number;
+  }) => Promise<SessionMetadataRefreshResult>;
   /** Receives every coordinated metadata refresh result for this session. */
   subscribeSessionMetadata?: (
     listener: (result: SessionMetadataRefreshResult) => void
@@ -1086,14 +1088,21 @@ export function SessionDetailContent({
         scheduleFollowUp(result.associatedPr);
       }
 
-      const fetchMetadata = () =>
-        refreshSessionMetadata
-          ? refreshSessionMetadata()
-          : trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+      // Only the delayed pending-review follow-up bypasses the route cache's
+      // freshness gate; focus regain honors the route's effective `staleTime`.
+      const fetchMetadata = (forceFresh: boolean) => {
+        if (!refreshSessionMetadata) {
+          return trpcClient.cliSessionsV2.getWithRuntimeState.query({ session_id: sessionId });
+        }
+        if (forceFresh) {
+          return refreshSessionMetadata({ staleTime: 0 });
+        }
+        return refreshSessionMetadata();
+      };
 
       async function refetch(allowFollowUp: boolean) {
         try {
-          const result = await fetchMetadata();
+          const result = await fetchMetadata(!allowFollowUp);
           if (cancelled || subscribeSessionMetadata) {
             return;
           }

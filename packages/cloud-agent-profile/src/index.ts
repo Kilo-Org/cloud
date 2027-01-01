@@ -386,7 +386,6 @@ export {
   DEFAULT_AUTO_GIT_SETTINGS,
   autoGitSettingsSchema,
   autoGitSettingsUpdateSchema,
-  getAutoGitSettings,
   parseAutoGitSettings,
   setAutoGitSettings,
   type AutoGitSettings,

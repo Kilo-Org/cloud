@@ -1,9 +1,8 @@
 import type { ClientRequest, IncomingMessage } from 'node:http';
 import { Agent, request as httpsRequest, type RequestOptions } from 'node:https';
-import type { Socket } from 'node:net';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import type { TLSSocket } from 'node:tls';
+import { GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS } from '@kilocode/github-egress-client/contract';
 import { EGRESS_TLS_COMPAT_CURVES, EGRESS_TLS_STRICT_CIPHERS } from '@kilocode/sts-contracts';
 import { DestinationError, isPublicAddress } from './destination';
 
@@ -59,7 +58,7 @@ export type UpstreamDeps = {
   /** Drops a cached address after a connect-level failure to that address. */
   invalidateAddress?: (hostname: string, address: string) => void;
   request?: HttpsRequestFactory;
-  /** Bounds setup (agent queueing, connect, TLS) and an idle upload. */
+  /** One budget for DNS, setup (agent queueing, connect, TLS) and the complete upload. */
   connectTimeoutMs?: number;
   /** Bounds the wait for response headers, counted from the end of the upload. */
   upstreamTimeoutMs?: number;
@@ -67,7 +66,7 @@ export type UpstreamDeps = {
   maxResponseBytes?: number;
 };
 
-export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
+export const DEFAULT_CONNECT_TIMEOUT_MS = GITHUB_EGRESS_DEFAULT_CONNECT_TIMEOUT_MS;
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 25_000;
 export const DEFAULT_MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
@@ -176,12 +175,17 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
   const maxResponseBytes = deps.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
 
   return async (input, hooks) => {
-    // DNS gets its own bound so a late answer never starts a connection; the response deadline
-    // starts only after the request has been sent.
-    const deadlineAt = Date.now() + upstreamTimeoutMs;
+    // One connect budget covers DNS, agent queueing, connect, TLS and the complete upload, so the
+    // response deadline that starts after the upload stays inside the client ordering bound.
+    const connectDeadlineAt = Date.now() + connectTimeoutMs;
     let address: string;
     try {
-      address = await resolveWithDeadline(deps.resolve, input.host, input.signal, deadlineAt);
+      address = await resolveWithDeadline(
+        deps.resolve,
+        input.host,
+        input.signal,
+        connectDeadlineAt
+      );
     } catch (error) {
       if (error instanceof UpstreamError) throw error;
       if (error instanceof DestinationError) throw new UpstreamError(error.code);
@@ -189,63 +193,26 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
     }
     if (!isPublicAddress(address)) throw new UpstreamError('destination_denied');
     if (input.signal.aborted) throw new UpstreamError('aborted');
-    const remaining = deadlineAt - Date.now();
+    const remaining = connectDeadlineAt - Date.now();
     if (remaining <= 0) throw new UpstreamError('timeout');
 
     return await new Promise<UpstreamResponse>((resolve, reject) => {
       let settled = false;
       let upstream: ClientRequest | null = null;
       let deadline: NodeJS.Timeout | null = null;
-      let setup: NodeJS.Timeout | null = null;
-      let watchedSocket: Socket | null = null;
+      let connectTimer: NodeJS.Timeout | null = null;
       let stopBodyReading: (() => void) | null = null;
       let onBodyError: (() => void) | null = null;
 
-      function clearSetup(): void {
-        if (setup !== null) {
-          clearTimeout(setup);
-          setup = null;
+      function clearConnectTimer(): void {
+        if (connectTimer !== null) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
         }
-      }
-      function setupReady(): void {
-        clearSetup();
-        stopWatching();
-      }
-      function onSocketConnect(): void {
-        if (settled || watchedSocket === null) return;
-        // A TLS socket is ready after the handshake, not at TCP connect. `authorized` flips at
-        // `secureConnect`; a pooled socket has already flipped it.
-        const tls = watchedSocket as Partial<TLSSocket>;
-        if (tls.encrypted === true && tls.authorized !== true) {
-          watchedSocket.once('secureConnect', setupReady);
-          return;
-        }
-        setupReady();
-      }
-      function stopWatching(): void {
-        if (watchedSocket !== null) {
-          watchedSocket.removeListener('connect', onSocketConnect);
-          watchedSocket.removeListener('secureConnect', setupReady);
-          watchedSocket = null;
-        }
-      }
-      function watchSocket(socket: Socket): void {
-        if (settled || watchedSocket === socket) return;
-        stopWatching();
-        watchedSocket = socket;
-        if (socket.connecting) socket.once('connect', onSocketConnect);
-        else onSocketConnect();
-      }
-      function watchRequestSockets(request: ClientRequest): void {
-        request.once('socket', watchSocket);
-        // A pooled socket can be assigned inside the request call, before the listener above.
-        if (request.socket) watchSocket(request.socket);
       }
       function clean(): void {
-        clearSetup();
-        stopWatching();
+        clearConnectTimer();
         if (deadline !== null) clearTimeout(deadline);
-        upstream?.removeListener('socket', watchSocket);
         input.signal.removeEventListener('abort', onAbort);
         if (input.body !== null && onBodyError !== null) {
           input.body.removeListener('error', onBodyError);
@@ -280,10 +247,9 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         return;
       }
 
-      // Node arms `ClientRequest.setTimeout` only after a socket connects, so a request waiting for
-      // a pooled socket, a TCP connect or the TLS handshake had no bound. This timer covers those
-      // setup steps and clears as soon as the socket is ready.
-      setup = setTimeout(() => fail('timeout'), connectTimeoutMs);
+      // Node arms `ClientRequest.setTimeout` only after a socket connects, so this timer bounds the
+      // whole exchange before the request finishes: DNS already consumed part of the same budget.
+      connectTimer = setTimeout(() => fail('timeout'), remaining);
 
       const headers: Record<string, string> = Object.fromEntries(input.headers);
       headers.host = input.host;
@@ -310,14 +276,12 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         return;
       }
       upstream = created;
-      watchRequestSockets(created);
 
-      // The setup timer covers agent queueing, connect and TLS. Once the socket is ready, this
-      // bounds an idle upload; the response deadline starts only after the request has been sent.
-      created.setTimeout(connectTimeoutMs, () => fail('timeout'));
+      // The connect timer covers agent queueing, connect, TLS and the upload. The response deadline
+      // starts only after the request has been sent.
       created.once('finish', () => {
         if (settled) return;
-        created.setTimeout(0);
+        clearConnectTimer();
         deadline = setTimeout(() => fail('timeout'), upstreamTimeoutMs);
       });
       created.once('error', error => {
@@ -338,7 +302,6 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
             return;
           }
           const uploadIncomplete = input.body !== null && !created.writableFinished;
-          created.setTimeout(0);
           const status = incoming.statusCode ?? 0;
           if (status < 200 || status > 599) {
             incoming.destroy();

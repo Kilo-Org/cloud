@@ -38,12 +38,14 @@
       { "name": "PAGE_RECORDS", "class_name": "PageRecords" },
       // Projects keep the class name Space: it is their storage identity.
       { "name": "PROJECTS", "class_name": "Space" },
+      { "name": "TABLES", "class_name": "LiveTable" },
     ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Page", "Catalog"] },
     { "tag": "v2", "new_sqlite_classes": ["PageRecords"] },
     { "tag": "v3", "new_sqlite_classes": ["Space"] },
+    { "tag": "v4", "new_sqlite_classes": ["LiveTable"] },
   ],
   "triggers": {
     "crons": ["5 0 * * *", "35 * * * *"],

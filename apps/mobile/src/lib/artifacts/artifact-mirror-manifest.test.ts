@@ -4,6 +4,7 @@ import {
   ARTIFACT_MIRROR_MANIFEST_VERSION,
   type ArtifactMirrorManifest,
   type ArtifactMirrorSession,
+  hasSameArtifactMirrorContent,
   parseArtifactMirrorManifest,
   safeArtifactDisplayName,
   selectSessionsWithinBudget,
@@ -126,6 +127,90 @@ describe('serializeArtifactMirrorManifest', () => {
     expect(parseArtifactMirrorManifest(serializeArtifactMirrorManifest(manifest))).toEqual(
       manifest
     );
+  });
+});
+
+describe('hasSameArtifactMirrorContent', () => {
+  it('ignores the top-level timestamp and properties the serializer omits', () => {
+    const first = manifestOf([sessionOf('s1', { files: [{ id: 'f1', size: 3 }] })]);
+    const secondSession = {
+      ...sessionOf('s1', { files: [{ id: 'f1', size: 3 }] }),
+      extra: 'ignored',
+    };
+    const second = manifestOf([secondSession]);
+    second.updatedAt = '2026-02-02T00:00:00.000Z';
+
+    expect(hasSameArtifactMirrorContent(first, second)).toBe(true);
+  });
+
+  it('detects a change in every serialized session and file field', () => {
+    const base = manifestOf([sessionOf('s1', { files: [{ id: 'f1', size: 3 }] })]);
+    const session = base.sessions[0];
+    const file = session?.files[0];
+    if (!session || !file) {
+      throw new Error('fixture missing');
+    }
+    const versionChanged = { ...base, version: 2 };
+    const changed: ArtifactMirrorManifest[] = [
+      versionChanged,
+      { ...base, sessions: [] },
+      {
+        ...base,
+        sessions: [{ ...session, id: 's2' }],
+      },
+      {
+        ...base,
+        sessions: [{ ...session, title: 'Other' }],
+      },
+      {
+        ...base,
+        sessions: [{ ...session, updatedAt: '2026-02-02T00:00:00.000Z' }],
+      },
+      {
+        ...base,
+        sessions: [
+          {
+            ...session,
+            files: [{ ...file, id: 'f2' }],
+          },
+        ],
+      },
+      {
+        ...base,
+        sessions: [
+          {
+            ...session,
+            files: [{ ...file, name: 'renamed.txt' }],
+          },
+        ],
+      },
+      {
+        ...base,
+        sessions: [
+          {
+            ...session,
+            files: [{ ...file, mime: 'application/octet-stream' }],
+          },
+        ],
+      },
+      {
+        ...base,
+        sessions: [
+          {
+            ...session,
+            files: [{ ...file, size: 4 }],
+          },
+        ],
+      },
+      {
+        ...base,
+        sessions: [{ ...session, files: [] }],
+      },
+    ];
+
+    for (const other of changed) {
+      expect(hasSameArtifactMirrorContent(base, other)).toBe(false);
+    }
   });
 });
 

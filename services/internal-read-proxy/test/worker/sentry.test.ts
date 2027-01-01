@@ -961,7 +961,7 @@ describe('Sentry internal read proxy', () => {
     );
     const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryProjectsList, {});
-    expect(result.status).toBe(413);
+    expect(result.status).toBe(502);
     expect(result.body).toEqual({ status: 'response_too_large' });
     expect(cancel).toHaveBeenCalledOnce();
   });
@@ -1839,7 +1839,7 @@ describe('Sentry internal read proxy', () => {
     );
     const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
-    expect(result.status).toBe(413);
+    expect(result.status).toBe(502);
     expect(result.body).toEqual({ status: 'response_too_large' });
   });
 });

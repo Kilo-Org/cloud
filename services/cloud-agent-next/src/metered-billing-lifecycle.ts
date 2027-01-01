@@ -31,6 +31,7 @@ import {
 const PENDING_ATTRIBUTION_STORAGE_KEY = 'container-usage:pending-attribution:v1';
 const PENDING_STOP_REASON_STORAGE_KEY = 'container-usage:pending-stop-reason:v1';
 const START_ACK_GENERATION_STORAGE_KEY = 'container-usage:start-ack-generation:v1';
+const ADMISSION_CLAIM_STORAGE_KEY = 'container-usage:admission-claim:v1';
 const LAST_START_EPOCH_STORAGE_KEY = 'container-usage:last-start-epoch:v1';
 const BILLING_BLOCK_STORAGE_KEY = 'container-usage:budget-block:v1';
 const DESTROY_RECOVERY_MARKER_STORAGE_KEY_PREFIX = 'container-usage:destroy-recovery-marker:v1:';
@@ -63,6 +64,7 @@ export async function clearTerminalDeniedBillingState(
   await clearBillingContext(storage);
   await storage.delete(PENDING_ATTRIBUTION_STORAGE_KEY);
   await storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+  await storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
   await storage.delete(PENDING_STOP_REASON_STORAGE_KEY);
 }
 
@@ -117,6 +119,10 @@ export type MeteredBillingHost = {
  * that was already running when attribution or a replacement generation arrived.
  */
 type ContainerStartTrigger = 'container-start' | 'attribution-adoption' | 'replacement-generation';
+
+const admissionClaimSchema = z
+  .object({ generation: z.string().min(1), claim: z.string().min(1) })
+  .strict();
 
 const pendingStopReasonSchema = z
   .object({
@@ -239,7 +245,11 @@ export class MeteredBillingLifecycle {
         const reusable =
           this.host.isContainerRunning() || Date.now() - active.startEpochMs < ADMISSION_REUSE_MS;
         if (acknowledgedGeneration === active.generation && reusable) {
-          return { success: true, billingGeneration: active.generation };
+          return {
+            success: true,
+            billingGeneration: active.generation,
+            billingAdmissionClaim: await this.recordAdmissionClaim(active.generation),
+          };
         }
       }
 
@@ -283,6 +293,7 @@ export class MeteredBillingLifecycle {
               : active.usageMeasuredAtMs
           );
           await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+          await this.host.storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
         } catch (error) {
           return {
             success: false,
@@ -309,7 +320,62 @@ export class MeteredBillingLifecycle {
       }
       await this.host.storage.put(START_ACK_GENERATION_STORAGE_KEY, context.generation);
       await this.host.storage.delete(BILLING_BLOCK_STORAGE_KEY);
-      return { success: true, billingGeneration: context.generation };
+      return {
+        success: true,
+        billingGeneration: context.generation,
+        billingAdmissionClaim: await this.recordAdmissionClaim(context.generation),
+      };
+    });
+  }
+
+  /**
+   * Bind a fresh settlement claim to the admitted generation. A later admission
+   * that reuses the same generation replaces this claim, so a discarded earlier
+   * attempt's settlement cannot clear the interval a newer attempt adopted.
+   */
+  private async recordAdmissionClaim(generation: string): Promise<string> {
+    const claim = crypto.randomUUID();
+    await this.host.storage.put(ADMISSION_CLAIM_STORAGE_KEY, { generation, claim });
+    return claim;
+  }
+
+  private async readAdmissionClaim(): Promise<z.infer<typeof admissionClaimSchema> | undefined> {
+    const parsed = admissionClaimSchema.safeParse(
+      await this.host.storage.get(ADMISSION_CLAIM_STORAGE_KEY)
+    );
+    return parsed.success ? parsed.data : undefined;
+  }
+
+  /**
+   * Settle an admission whose container never started. Refuses when its generation was
+   * consumed (measurement started or the container is running), superseded, or its
+   * admission claim was replaced by a newer admission, so a discarded attempt cannot
+   * clear an interval another allocation is using.
+   */
+  async settleUnstartedAdmission(
+    expectedGeneration: string,
+    expectedClaim?: string
+  ): Promise<void> {
+    return this.runBillingExclusive(async () => {
+      if (typeof expectedGeneration !== 'string' || expectedGeneration.length === 0) return;
+      const active = await getBillingContext(this.host.storage);
+      if (!active) return;
+      if (active.generation !== expectedGeneration) return;
+      if (expectedClaim !== undefined) {
+        const recorded = await this.readAdmissionClaim();
+        if (recorded?.generation !== expectedGeneration || recorded.claim !== expectedClaim) return;
+      }
+      if (active.measurementStarted || active.pendingStop || this.host.isContainerRunning()) return;
+      try {
+        await this.heartbeat.recordStop({ reason: 'runtime_signal' }, active.usageMeasuredAtMs);
+      } catch {
+        // Keep the generation so a later admission or recovery can settle it.
+        return;
+      }
+      await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+      await this.host.storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
+      await clearBillingContext(this.host.storage);
+      this.billingHeartbeat?.cancelHeartbeat();
     });
   }
 
@@ -395,6 +461,7 @@ export class MeteredBillingLifecycle {
         try {
           await this.heartbeat.recordStop(active.pendingStop);
           await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+          await this.host.storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
         } catch (error) {
           await this.deferBillingDelivery(identity, error, 'pending stop recovery');
           return;
@@ -423,6 +490,7 @@ export class MeteredBillingLifecycle {
             stoppedAtMs
           );
           await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+          await this.host.storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
         } catch (error) {
           await this.deferBillingDelivery(identity, error, 'missed stop recovery');
           return;
@@ -450,6 +518,7 @@ export class MeteredBillingLifecycle {
             stoppedAtMs
           );
           await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+          await this.host.storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
         } catch (error) {
           await this.deferBillingDelivery(identity, error, 'unmeasured stop recovery');
           return;
@@ -481,6 +550,7 @@ export class MeteredBillingLifecycle {
           try {
             await this.heartbeat.recordStop(previous.pendingStop);
             await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+            await this.host.storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
           } catch (error) {
             await this.deferBillingDelivery(identity, error, 'start blocked by pending stop');
             return;
@@ -562,6 +632,7 @@ export class MeteredBillingLifecycle {
         exitCode: params?.exitCode,
       });
       await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+      await this.host.storage.delete(ADMISSION_CLAIM_STORAGE_KEY);
       await this.host.storage.delete(PENDING_STOP_REASON_STORAGE_KEY);
     });
   }
@@ -751,6 +822,7 @@ export class MeteredBillingLifecycle {
     const startAcknowledgement = await this.host.storage.get<string>(
       START_ACK_GENERATION_STORAGE_KEY
     );
+    const admissionClaim = await this.readAdmissionClaim();
     const pendingStopReason = context
       ? await this.getPendingStopReason(context.generation)
       : undefined;
@@ -784,6 +856,9 @@ export class MeteredBillingLifecycle {
       startAcknowledgement === currentContext?.generation
     ) {
       await this.host.storage.put(START_ACK_GENERATION_STORAGE_KEY, startAcknowledgement);
+      if (admissionClaim?.generation === startAcknowledgement) {
+        await this.host.storage.put(ADMISSION_CLAIM_STORAGE_KEY, admissionClaim);
+      }
     }
     const currentPendingStopReason = await this.host.storage.get(PENDING_STOP_REASON_STORAGE_KEY);
     if (

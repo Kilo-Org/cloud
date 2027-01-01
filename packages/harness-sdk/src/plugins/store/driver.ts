@@ -16,11 +16,11 @@ type SqlMethod = 'run' | 'all' | 'values' | 'get';
  * Rows come back by position, not by name, which is the shape drizzle maps onto
  * the selected columns.
  *
- * `close` is for a driver that keeps a native handle between calls — a prepared
- * statement, which only the platform adapter can finalize. The store runs it
- * when the layer is released, so nothing a driver holds outlives the store. A
- * driver that holds nothing leaves it out: the database belongs to the caller,
- * and `node.ts` closes none of it.
+ * `close` is for a driver that keeps native handles between calls — prepared
+ * statements or pools of them, which only the platform adapter can release.
+ * The store runs it when the layer is released, so nothing a driver holds
+ * outlives the store. A driver that holds nothing leaves it out: the database
+ * belongs to the caller, so close releases statements and never closes it.
  */
 interface SqlDriver {
   (sql: string, params: readonly SqlValue[], method: SqlMethod): Promise<{ rows: unknown[] }>;

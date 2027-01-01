@@ -58,6 +58,13 @@ vi.mock('@kilocode/worker-utils/runtime-authorization', async importActual => ({
   },
 }));
 
+const resolveCurrentSessionsAccessMock = vi.hoisted(() => vi.fn());
+vi.mock('../../session-access.js', () => ({
+  resolveCurrentSessionsAccess: resolveCurrentSessionsAccessMock,
+  requireCurrentSessionAccess: vi.fn(),
+}));
+const { listCloudAgentChildSessions } = await import('../../cloud-agent-child-management.js');
+
 const { CloudAgentWorkspaceDO, STACK_TARGET_PROBE_CONCURRENCY } = await import('./workspace-do.js');
 
 const secret = 'workspace-authority-fixture-secret';
@@ -111,6 +118,9 @@ class MemoryStorage {
     get: (key: string): unknown => structuredClone(this.values.get(key)),
     put: (key: string, value: unknown): void => {
       this.values.set(key, structuredClone(value));
+    },
+    delete: (key: string): void => {
+      this.values.delete(key);
     },
   };
   async get(key: string): Promise<unknown> {
@@ -777,6 +787,82 @@ describe('workspace delegation and child registry', () => {
     expect(getMetadata).toHaveBeenCalledExactlyOnceWith(childSessionId);
   });
 
+  it('probes only the first indexed child when it matches', async () => {
+    const { workspace, getMetadata } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const candidates = [
+      'workspace_00000000-0000-4000-8000-000000000001',
+      'workspace_00000000-0000-4000-8000-000000000002',
+      'workspace_00000000-0000-4000-8000-000000000003',
+    ];
+    for (const candidate of candidates) {
+      await workspace.recordChild({
+        cloudAgentSessionId: candidate,
+        worktreeId: childWorktreeId,
+      });
+    }
+    getMetadata.mockImplementation(async id => (id === candidates[0] ? childMetadata(id) : null));
+
+    await expect(workspace.assertStackTarget(authority, childWorktreeId)).resolves.toBeUndefined();
+    expect(getMetadata.mock.calls.map(([id]) => id)).toEqual([childSessionId, candidates[0]]);
+  });
+
+  it('returns from a fallback batch without waiting for unrelated probes', async () => {
+    const { workspace, getMetadata } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const candidates = [
+      'workspace_00000000-0000-4000-8000-000000000001',
+      'workspace_00000000-0000-4000-8000-000000000002',
+      'workspace_00000000-0000-4000-8000-000000000003',
+      'workspace_00000000-0000-4000-8000-000000000004',
+    ];
+    for (const candidate of candidates) {
+      await workspace.recordChild({
+        cloudAgentSessionId: candidate,
+        worktreeId: childWorktreeId,
+      });
+    }
+    let releaseDelayed!: (metadata: SessionMetadata | null) => void;
+    const delayed = new Promise<SessionMetadata | null>(resolve => {
+      releaseDelayed = resolve;
+    });
+    let markDelayedStarted!: () => void;
+    const delayedStarted = new Promise<void>(resolve => {
+      markDelayedStarted = resolve;
+    });
+    getMetadata.mockImplementation(id => {
+      if (id === childSessionId) return Promise.resolve(null);
+      if (id === candidates[0]) return Promise.resolve(null);
+      if (id === candidates[1]) return Promise.resolve(childMetadata(id));
+      if (id === candidates[2]) {
+        markDelayedStarted();
+        return delayed;
+      }
+      return Promise.resolve(null);
+    });
+
+    const result = workspace.assertStackTarget(authority, childWorktreeId);
+    let settled = false;
+    const observed = result.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await delayedStarted;
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    const settledBeforeRelease = settled;
+    releaseDelayed(null);
+    await observed;
+
+    expect(settledBeforeRelease).toBe(true);
+    await expect(result).resolves.toBeUndefined();
+  });
+
   it('reads only the per-worktree index on an anchor miss', async () => {
     const { workspace, storage, getMetadata } = fixture();
     const issued = await workspace.issueMcpGrant(binding);
@@ -1073,6 +1159,301 @@ describe('workspace delegation and child registry', () => {
     await expect(
       workspace.recordChild({ cloudAgentSessionId: workspaceSessionId })
     ).rejects.toThrow();
+  });
+
+  it('validates an optional authority while listing children', async () => {
+    const { workspace } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await expect(workspace.listChildren({ authority, limit: 5 })).resolves.toEqual({
+      sessions: [{ cloudAgentSessionId: childSessionId, initialMessageId: 'msg_initial' }],
+    });
+    await expect(
+      workspace.listChildren({
+        authority: { ...authority, authorizationId: crypto.randomUUID() },
+        limit: 5,
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    renew.mockRejectedValueOnce(new RuntimeAuthorizationRevokedError());
+    await expect(workspace.listChildren({ authority, limit: 5 })).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+  });
+
+  it('persists verified lineage in a batch and lists it as lineage verified', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await expect(
+      workspace.recordVerifiedChildren({
+        authority,
+        children: [
+          {
+            cloudAgentSessionId: childSessionId,
+            initialMessageId: 'msg_verified',
+            worktreeId: childWorktreeId,
+          },
+        ],
+      })
+    ).resolves.toEqual({ success: true });
+    expect(await storage.get(`child:${childSessionId}`)).toMatchObject({
+      initialMessageId: 'msg_verified',
+      worktreeId: childWorktreeId,
+      verifiedLineage: {
+        ownerId,
+        organizationId: null,
+        parentSessionId: workspaceSessionId,
+      },
+    });
+    expect(await storage.get(`child_worktree:${childWorktreeId}:${childSessionId}`)).toBeDefined();
+    await expect(workspace.listChildren({ limit: 5 })).resolves.toEqual({
+      sessions: [
+        {
+          cloudAgentSessionId: childSessionId,
+          initialMessageId: 'msg_verified',
+          worktreeId: childWorktreeId,
+          lineageVerified: true,
+        },
+      ],
+    });
+    // A replay hint never overwrites the verified entry.
+    await workspace.recordChild({
+      cloudAgentSessionId: childSessionId,
+      initialMessageId: 'msg_unverified',
+      worktreeId: 'worktree_old',
+    });
+    await expect(workspace.listChildren({ limit: 5 })).resolves.toMatchObject({
+      sessions: [
+        {
+          cloudAgentSessionId: childSessionId,
+          initialMessageId: 'msg_verified',
+          worktreeId: childWorktreeId,
+          lineageVerified: true,
+        },
+      ],
+    });
+  });
+
+  it('records a freshly registered child as verified and lists it without child metadata RPCs', async () => {
+    const { workspace, env } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await workspace.forgetChild(childSessionId);
+    const children = Array.from({ length: 50 }, (_, index) => {
+      const hex = index.toString(16).padStart(12, '0');
+      return {
+        cloudAgentSessionId: `workspace_bbbbbbbb-bbbb-4bbb-8bbb-${hex}`,
+        initialMessageId: `msg_${String(index).padStart(26, '0')}`,
+        worktreeId: `worktree_bbbbbbbb-bbbb-4bbb-8bbb-${hex}`,
+      };
+    });
+    for (const child of children) {
+      await workspace.recordChild({ ...child, authority });
+    }
+
+    const childMetadata = vi.fn().mockRejectedValue(new Error('unexpected child metadata RPC'));
+    const listEnv = {
+      ...env,
+      CLOUD_AGENT_WORKSPACE: {
+        idFromName: (name: string) => name,
+        get: () => workspace,
+      },
+      SANDBOX_SESSION: {
+        idFromName: (name: string) => name,
+        get: () => ({ getMetadata: childMetadata }),
+      },
+    } as unknown as Env;
+    resolveCurrentSessionsAccessMock.mockResolvedValue(
+      new Map(
+        children.map(child => [
+          child.cloudAgentSessionId,
+          { kiloSessionId: `kilo_${child.cloudAgentSessionId}`, organizationId: null },
+        ])
+      )
+    );
+
+    await expect(
+      listCloudAgentChildSessions({ env: listEnv, authority, limit: 50 })
+    ).resolves.toEqual({ sessions: children });
+    expect(childMetadata).not.toHaveBeenCalled();
+    expect(resolveCurrentSessionsAccessMock).toHaveBeenCalledExactlyOnceWith({
+      env: listEnv,
+      kiloUserId: ownerId,
+      cloudAgentSessionIds: children.map(child => child.cloudAgentSessionId),
+      expectedOrganizationId: null,
+    });
+    const listed = await workspace.listChildren({ limit: 50 });
+    expect(listed.sessions).toContainEqual(
+      expect.objectContaining({
+        cloudAgentSessionId: children[0]?.cloudAgentSessionId,
+        initialMessageId: children[0]?.initialMessageId,
+        worktreeId: children[0]?.worktreeId,
+        lineageVerified: true,
+      })
+    );
+  });
+
+  it('rejects a mismatched verified child authority without writing or indexing it', async () => {
+    for (const mismatch of [
+      { ownerId: 'other-user' },
+      { parentSessionId: siblingSessionId },
+      { organizationId: 'other-organization' },
+      { authorizationId: '33333333-3333-4333-8333-333333333333' },
+    ]) {
+      const { workspace, storage } = fixture();
+      const issued = await workspace.issueMcpGrant(binding);
+      const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+      await expect(
+        workspace.recordChild({
+          cloudAgentSessionId: childChatSessionId,
+          worktreeId: childWorktreeId,
+          authority: { ...authority, ...mismatch },
+        })
+      ).rejects.toThrow('Cloud Agent parent authority denied');
+      expect(await storage.get(`child:${childChatSessionId}`)).toBeUndefined();
+      expect(
+        await storage.get(`child_worktree:${childWorktreeId}:${childChatSessionId}`)
+      ).toBeUndefined();
+    }
+  });
+
+  it('upgrades an unverified hint once, while replays never overwrite canonical verified data', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const staleWorktreeId = 'worktree_32345678-1234-4234-8234-123456789abc';
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_hint',
+      worktreeId: staleWorktreeId,
+    });
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_created',
+      worktreeId: childWorktreeId,
+      authority,
+    });
+    expect(
+      await storage.get(`child_worktree:${staleWorktreeId}:${childChatSessionId}`)
+    ).toBeUndefined();
+    expect(
+      await storage.get(`child_worktree:${childWorktreeId}:${childChatSessionId}`)
+    ).toMatchObject({
+      initialMessageId: 'msg_created',
+      worktreeId: childWorktreeId,
+    });
+
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_conflict',
+      worktreeId: staleWorktreeId,
+    });
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_conflict',
+      worktreeId: staleWorktreeId,
+      authority,
+    });
+    const listed = await workspace.listChildren({ limit: 5 });
+    expect(listed.sessions).toContainEqual({
+      cloudAgentSessionId: childChatSessionId,
+      initialMessageId: 'msg_created',
+      worktreeId: childWorktreeId,
+      lineageVerified: true,
+    });
+  });
+
+  it('updates the worktree index and deletes the stale key when verified worktree changes', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const staleWorktreeId = 'worktree_32345678-1234-4234-8234-123456789abc';
+    await workspace.recordChild({
+      cloudAgentSessionId: childChatSessionId,
+      worktreeId: staleWorktreeId,
+    });
+    await workspace.recordVerifiedChildren({
+      authority,
+      children: [
+        {
+          cloudAgentSessionId: childChatSessionId,
+          worktreeId: childWorktreeId,
+        },
+      ],
+    });
+    expect(
+      await storage.get(`child_worktree:${staleWorktreeId}:${childChatSessionId}`)
+    ).toBeUndefined();
+    expect(
+      await storage.get(`child_worktree:${childWorktreeId}:${childChatSessionId}`)
+    ).toMatchObject({ worktreeId: childWorktreeId });
+    expect(await storage.get(`child:${childChatSessionId}`)).toMatchObject({
+      worktreeId: childWorktreeId,
+      verifiedLineage: {
+        ownerId,
+        organizationId: null,
+        parentSessionId: workspaceSessionId,
+      },
+    });
+  });
+
+  it('rejects a mismatched verified lineage authority without writing', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    const mismatches = [
+      { ownerId: 'other-user' },
+      { parentSessionId: siblingSessionId },
+      { organizationId: 'other-organization' },
+    ];
+    for (const mismatch of mismatches) {
+      await expect(
+        workspace.recordVerifiedChildren({
+          authority: { ...authority, ...mismatch },
+          children: [{ cloudAgentSessionId: childSessionId }],
+        })
+      ).rejects.toThrow('Cloud Agent parent authority denied');
+    }
+    expect(await storage.get(`child:${childSessionId}`)).not.toHaveProperty('verifiedLineage');
+  });
+
+  it('skips children removed from the registry and refuses a deleted workspace', async () => {
+    const { workspace, storage } = fixture();
+    const issued = await workspace.issueMcpGrant(binding);
+    const authority = CloudAgentAuthoritySchema.parse(scopeOf(issued?.token));
+    await workspace.forgetChild(childSessionId);
+    await expect(
+      workspace.recordVerifiedChildren({
+        authority,
+        children: [{ cloudAgentSessionId: childSessionId }],
+      })
+    ).resolves.toEqual({ success: true });
+    expect(await storage.get(`child:${childSessionId}`)).toBeUndefined();
+
+    await workspace.markDeleted();
+    await expect(
+      workspace.recordVerifiedChildren({
+        authority,
+        children: [{ cloudAgentSessionId: childSessionId }],
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect([...storage.values.keys()]).toEqual(['deleted']);
+  });
+
+  it('lists persisted lineage as unverified when it does not match the stored authority', async () => {
+    const { workspace, storage } = fixture();
+    await workspace.describe();
+    await storage.put(`child:${childSessionId}`, {
+      createdAt: Date.now(),
+      verifiedLineage: {
+        ownerId,
+        organizationId: null,
+        parentSessionId: siblingSessionId,
+      },
+    });
+    await expect(workspace.listChildren({ limit: 5 })).resolves.toEqual({
+      sessions: [{ cloudAgentSessionId: childSessionId }],
+    });
   });
 });
 

@@ -6,6 +6,7 @@
  * entity-upserted message events are slimmed before persist.
  */
 
+import { jsonStringUtf8ByteLength, utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import {
   kilo2ConversationEventSchema,
   kilo2ConversationMessageSchema,
@@ -24,38 +25,40 @@ import { projectSafeAssistantError } from './assistant-failure.js';
  */
 export const MAX_INGEST_EVENT_BYTES = 1 * 1024 * 1024;
 
-function utf8ByteLength(value: string): number {
-  let bytes = 0;
-  for (let index = 0; index < value.length; index++) {
-    const code = value.charCodeAt(index);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      index + 1 < value.length &&
-      (value.charCodeAt(index + 1) & 0xfc00) === 0xdc00
-    ) {
-      bytes += 4;
-      index++;
-    } else bytes += 3;
+/**
+ * Additional serialized UTF-8 bytes contributed by appending `delta` to
+ * `previous` inside a JSON string. A surrogate pair split across the boundary
+ * joins into one 4-byte character instead of two escaped code units.
+ */
+export function jsonStringAppendByteLength(previous: string, delta: string): number {
+  if (delta.length === 0) return 0;
+  let bytes = jsonStringUtf8ByteLength(delta) - 2;
+  if (previous.length > 0) {
+    const high = previous.charCodeAt(previous.length - 1);
+    const low = delta.charCodeAt(0);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) bytes -= 8;
   }
   return bytes;
 }
 
-/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
-export function isWithinIngestEventLimit(value: unknown): boolean {
+function serializedIngestByteLength(value: unknown): number | undefined {
   let serialized: string | undefined;
   if (typeof value === 'string') serialized = value;
   else {
     try {
       serialized = JSON.stringify(value);
     } catch {
-      return false;
+      return undefined;
     }
   }
-  if (serialized === undefined) return true;
-  return utf8ByteLength(serialized) <= MAX_INGEST_EVENT_BYTES;
+  if (serialized === undefined) return 0;
+  return utf8ByteLength(serialized);
+}
+
+/** Whether a serialized or serializable ingest value fits in the persisted byte cap. */
+export function isWithinIngestEventLimit(value: unknown): boolean {
+  const bytes = serializedIngestByteLength(value);
+  return bytes !== undefined && bytes <= MAX_INGEST_EVENT_BYTES;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

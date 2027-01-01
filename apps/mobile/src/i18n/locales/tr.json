@@ -5555,7 +5555,22 @@
     "providerMetadataError": "Sağlayıcı ayrıntıları yüklenemedi.",
     "providerMetadataErrorDescription": "İlke rozetlerini ve genel merkez filtrelerini görmek için yeniden deneyin.",
     "providerBadgeSafetyOnly": "Yalnızca güvenlik",
-    "providerBadgeByokRequired": "BYOK gerekli"
+    "providerBadgeByokRequired": "BYOK gerekli",
+    "providerDetails": "Sağlayıcı ayrıntıları",
+    "providerDetailsA11y": "{{provider}} ayrıntılarını aç",
+    "providerDetailsEmpty": "Bu sağlayıcı için model yok",
+    "providerDetailsEmptyDescription": "Bu sağlayıcının ağ geçidi kataloğunda modeli yok.",
+    "providerEnabled": "Kuruluş için etkin",
+    "providerToggleA11y": "Bu kuruluşta {{provider}} sağlayıcısına izin ver",
+    "providerModelsDescription": "Burada bir modeli etkinleştirmek veya devre dışı bırakmak, onu sunan tüm sağlayıcılar için geçerlidir. Uygulamak için bu sayfayı kapatın ve Kaydet'i seçin.",
+    "badgeZdr": "ZDR (sıfır veri saklama)",
+    "byokOnly": "Yalnızca BYOK",
+    "byokOnlyDescription": "Sağlayıcı için kuruluşunuzun kendi API anahtarı gerekir. Verilerinizi nasıl işleyeceğine sağlayıcıyla yaptığınız anlaşma karar verir.",
+    "inferenceRegions": "Çıkarım bölgeleri",
+    "selectAll": "Tümünü seç",
+    "deselectAll": "Tümünün seçimini kaldır",
+    "modelToggleA11y": "{{model}} modeline izin ver",
+    "pendingAutoEnable": "Otomatik olarak açılacak"
   },
   "settingsSearch": {
     "placeholder": "Tercih ara",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "JetBrains IDE'leri için Kilo Code eklentisini yükleyin.",
     "cliSubtitle": "Kilo CLI'yı yükleyin.",
     "allOptions": "Tüm kurulum seçeneklerini görüntüleyin"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "İstek günlükleri yüklenemedi.",
+    "entrySubtitle": "Kişisel ağ geçidi istekleriniz",
+    "loadErrorTitle": "İstek günlükleri yüklenemedi",
+    "permissionDenied": "İstek günlüklerinizi okuma izniniz yok.",
+    "detailTitle": "İstek ayrıntıları",
+    "detail": {
+      "cacheHitTokens": "Önbellek okuma belirteçleri",
+      "latency": "Gecikme",
+      "generationTime": "Oluşturma süresi",
+      "userAgent": "Kullanıcı aracısı",
+      "timestamp": "Zaman damgası",
+      "requestId": "İstek kimliği"
+    }
   }
 }

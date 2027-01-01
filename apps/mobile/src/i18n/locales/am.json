@@ -5555,7 +5555,22 @@
     "providerMetadataError": "የአቅራቢ ዝርዝሮችን መጫን አልተቻለም።",
     "providerMetadataErrorDescription": "የፖሊሲ ባጅዎችን እና የዋና መሥሪያ ቤት ማጣሪያዎችን ለማየት እንደገና ይሞክሩ።",
     "providerBadgeSafetyOnly": "ደህንነት ብቻ",
-    "providerBadgeByokRequired": "BYOK ያስፈልጋል"
+    "providerBadgeByokRequired": "BYOK ያስፈልጋል",
+    "providerDetails": "የአቅራቢ ዝርዝሮች",
+    "providerDetailsA11y": "የ{{provider}} ዝርዝሮችን ክፈት",
+    "providerDetailsEmpty": "ለዚህ አቅራቢ ሞዴሎች የሉም",
+    "providerDetailsEmptyDescription": "ይህ አቅራቢ በጌትዌይ ካታሎግ ውስጥ ሞዴሎች የሉትም።",
+    "providerEnabled": "ለድርጅቱ በርቷል",
+    "providerToggleA11y": "{{provider}}ን በዚህ ድርጅት ውስጥ ፍቀድ",
+    "providerModelsDescription": "እዚህ ሞዴልን ማስቻል ወይም ማሰናከል የሚያቀርቡትን ሁሉም አቅራቢዎች ይመለከታል። ይህን ሉህ ዘግተው ለመተግበር አስቀምጥን ይምረጡ።",
+    "badgeZdr": "ZDR (ዜሮ የመረጃ ማቆየት)",
+    "byokOnly": "BYOK ብቻ",
+    "byokOnlyDescription": "ለአቅራቢው የድርጅትዎን የራሱን የAPI ቁልፍ ይፈልጋል። ከአቅራቢው ጋር ያለዎት ስምምነት ውሂብዎን እንዴት እንደሚያስተናግድ ይወስናል።",
+    "inferenceRegions": "የኢንፈረንስ ክልሎች",
+    "selectAll": "ሁሉንም ይምረጡ",
+    "deselectAll": "ሁሉንም ከምርጫ ያስወግዱ",
+    "modelToggleA11y": "{{model}}ን ፍቀድ",
+    "pendingAutoEnable": "በራስ-ሰር ይበራል"
   },
   "settingsSearch": {
     "placeholder": "የምርጫዎች ፍለጋ",
@@ -5969,5 +5984,20 @@
     "jetbrainsSubtitle": "ለJetBrains IDEዎች የKilo Code ፕለጊን ይጫኑ።",
     "cliSubtitle": "Kilo CLIን ይጫኑ።",
     "allOptions": "ሁሉንም የመጫኛ አማራጮች ይመልከቱ"
+  },
+  "personalRequestLogs": {
+    "loadErrorMessage": "የጥያቄ መዝገቦቹ ሊጫኑ አልቻሉም።",
+    "entrySubtitle": "የእርስዎ የግል ጌትዌይ ጥያቄዎች",
+    "loadErrorTitle": "የጥያቄ መዝገቦችን መጫን አልተቻለም",
+    "permissionDenied": "የጥያቄ መዝገቦችዎን ለማንበብ ፈቃድ የለዎትም።",
+    "detailTitle": "የጥያቄ ዝርዝሮች",
+    "detail": {
+      "cacheHitTokens": "የመሸጎጫ ንባብ ቶከኖች",
+      "latency": "ዘገየት",
+      "generationTime": "የማመንጨት ጊዜ",
+      "userAgent": "የተጠቃሚ ወኪል",
+      "timestamp": "የጊዜ ማህተም",
+      "requestId": "የጥያቄ መለያ"
+    }
   }
 }

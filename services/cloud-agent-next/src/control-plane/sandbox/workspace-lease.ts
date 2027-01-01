@@ -2,6 +2,7 @@ import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import type { AccountAdmissionContext } from '../../container-account-admission.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   COMPUTE_ADMISSION_TIMEOUT_MS,
@@ -289,7 +290,8 @@ async function evaluateWorkspaceComputeAdmission(
   db: LeaseDatabase,
   owners: WorkspaceAdmissionReadOwners,
   allocationId?: string | null,
-  callerDeadlineAt?: number
+  callerDeadlineAt?: number,
+  accountAdmission?: AccountAdmissionContext
 ): Promise<{
   result: WorkspaceAdmissionResult;
   currentBillingGeneration?: BillingGenerationRead;
@@ -359,6 +361,7 @@ async function evaluateWorkspaceComputeAdmission(
         allocation: workspace.spec.allocation,
         ...(recorded === undefined ? {} : { recordedAdmission: recorded }),
         ...(factoryWorkspace === undefined ? {} : { factoryWorkspace, loadRecordedAdmission }),
+        ...(accountAdmission === undefined ? {} : { accountAdmission }),
       }),
       deadlineAt,
       'Compute admission timed out'
@@ -421,7 +424,8 @@ export async function workspaceComputeAdmission(
   db: LeaseDatabase,
   owners: WorkspaceAdmissionOwners,
   allocationId?: string | null,
-  callerDeadlineAt?: number
+  callerDeadlineAt?: number,
+  accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
   const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
   const evaluated = await evaluateWorkspaceComputeAdmission(
@@ -429,7 +433,8 @@ export async function workspaceComputeAdmission(
     db,
     owners,
     allocationId,
-    deadlineAt
+    deadlineAt,
+    accountAdmission
   );
   const { result } = evaluated;
   if (
@@ -509,11 +514,20 @@ export async function previewWorkspaceComputeAdmission(
   db: LeaseDatabase,
   owners: WorkspaceAdmissionReadOwners,
   allocationId?: string | null,
-  callerDeadlineAt?: number
+  callerDeadlineAt?: number,
+  accountAdmission?: AccountAdmissionContext
 ): Promise<WorkspaceAdmissionResult> {
   const deadlineAt = admissionDeadlineAt(db, callerDeadlineAt);
-  return (await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId, deadlineAt))
-    .result;
+  return (
+    await evaluateWorkspaceComputeAdmission(
+      platform,
+      db,
+      owners,
+      allocationId,
+      deadlineAt,
+      accountAdmission
+    )
+  ).result;
 }
 
 /**

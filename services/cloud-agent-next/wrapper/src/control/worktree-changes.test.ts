@@ -16,13 +16,12 @@ const originalLstat = originalFsPromises.lstat as (...input: unknown[]) => Promi
 const originalOpen = originalFsPromises.open as (...input: unknown[]) => Promise<unknown>;
 const originalReadlink = originalFsPromises.readlink as (...input: unknown[]) => Promise<unknown>;
 let beforeChildOperation: (() => void) | undefined;
-let afterRealpath: ((path: string) => void) | undefined;
+let realpathCalls = 0;
 const fsPromisesModule = () => ({
   ...originalFsPromises,
   realpath: async (path: string) => {
-    const resolved = await originalRealpath(path);
-    afterRealpath?.(path);
-    return resolved;
+    realpathCalls += 1;
+    return originalRealpath(path);
   },
   lstat: (...args: unknown[]) => {
     beforeChildOperation?.();
@@ -128,6 +127,135 @@ describe('scoped worktree capture', () => {
       patch: expect.stringContaining('-committed\n+working\n'),
     });
     expect(await collectWorktreeChanges(directory, { revision: 1 })).toEqual(snapshot.summary);
+  });
+
+  it('reads a tracked modified file once and reuses the verified buffer for content', async () => {
+    const content = `${'content line\n'.repeat(256)}\n`;
+    await writeFile(join(directory, 'same.txt'), content);
+    const expectedBytes = Buffer.byteLength(content);
+    const originalRead = fs.read.bind(fs);
+    let readBytes = 0;
+    const readSpy = spyOn(fs, 'read').mockImplementation(((
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null,
+      callback: (error: Error | null, bytesRead: number) => void
+    ) =>
+      originalRead(fd, buffer, offset, length, position, (error, bytesRead) => {
+        if (!error && bytesRead > 0) readBytes += bytesRead;
+        callback(error, bytesRead);
+      })) as typeof fs.read);
+    const originalOpenSync = fs.openSync.bind(fs);
+    let rootOpens = 0;
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      path: Parameters<typeof fs.openSync>[0],
+      flags: Parameters<typeof fs.openSync>[1],
+      mode?: Parameters<typeof fs.openSync>[2]
+    ) => {
+      if (path === '/') rootOpens += 1;
+      return (originalOpenSync as (...args: unknown[]) => number)(path, flags, mode);
+    }) as typeof fs.openSync);
+    try {
+      const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+      expect(snapshot.files).toHaveLength(1);
+      expect(snapshot.files[0]?.diff.status).toBe('available');
+      expect(snapshot.files[0]?.content).toEqual({
+        status: 'available',
+        source: 'current',
+        text: content,
+      });
+      expect(readBytes).toBe(expectedBytes);
+      expect(rootOpens).toBeLessThanOrEqual(4);
+    } finally {
+      readSpy.mockRestore();
+      openSpy.mockRestore();
+    }
+  });
+
+  it('reuses pinned untracked parent walks and resolves canonicality once per snapshot', async () => {
+    await mkdir(join(directory, 'nested'), { recursive: true });
+    await writeFile(join(directory, 'nested', 'one.txt'), 'one\n');
+    await writeFile(join(directory, 'nested', 'two.txt'), 'two\n');
+    const originalOpenSync = fs.openSync.bind(fs);
+    let rootOpens = 0;
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      path: Parameters<typeof fs.openSync>[0],
+      flags: Parameters<typeof fs.openSync>[1],
+      mode?: Parameters<typeof fs.openSync>[2]
+    ) => {
+      if (path === '/') rootOpens += 1;
+      return (originalOpenSync as (...args: unknown[]) => number)(path, flags, mode);
+    }) as typeof fs.openSync);
+    realpathCalls = 0;
+    try {
+      const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+      const summaryFiles = snapshot.summary.files.filter(file => !file.tracked);
+      const records = snapshot.files;
+      expect(summaryFiles.map(file => file.path).sort()).toEqual([
+        'nested/one.txt',
+        'nested/two.txt',
+      ]);
+      expect(records.map(file => file.path).sort()).toEqual(['nested/one.txt', 'nested/two.txt']);
+      for (const record of records) {
+        expect(record.content).toEqual({
+          status: 'available',
+          source: 'current',
+          text: record.path.endsWith('one.txt') ? 'one\n' : 'two\n',
+        });
+        expect(record.diff).toEqual({
+          status: 'available',
+          patch: expect.stringContaining(record.path.endsWith('one.txt') ? '+one\n' : '+two\n'),
+        });
+      }
+      expect(realpathCalls).toBe(1);
+      expect(rootOpens).toBe(8);
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('resolves canonicality once per captured untracked file state', async () => {
+    await writeFile(join(directory, 'untracked.txt'), 'untracked\n');
+    realpathCalls = 0;
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    const record = snapshot.files.find(file => file.path === 'untracked.txt');
+    expect(record?.content).toEqual({
+      status: 'available',
+      source: 'current',
+      text: 'untracked\n',
+    });
+    expect(record?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('+untracked\n'),
+    });
+    expect(realpathCalls).toBe(1);
+  });
+
+  it('omits a symlinked untracked ancestor as unsupported', async () => {
+    const target = join(directory, 'target');
+    await mkdir(target);
+    await writeFile(join(target, 'file.txt'), 'outside\n');
+    await symlink(target, join(directory, 'linked'));
+    const injectedGit: typeof runGit = async (args, options) => {
+      const result = await runGit(args, options);
+      if (args.includes('ls-files') && args.includes('--others')) {
+        const stdout = 'linked/file.txt\0';
+        return { ...result, stdout, stdoutBytes: Buffer.from(stdout) };
+      }
+      return result;
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.files.find(file => file.path === 'linked/file.txt')).toMatchObject({
+      diff: { status: 'omitted', reason: 'unsupported' },
+      content: { status: 'unavailable', reason: 'unsupported' },
+    });
+    const error = await collectWorktreeChanges(directory, { revision: 1 }, injectedGit).then(
+      () => new Error('Expected worktree capture to fail'),
+      (caught: unknown) => caught
+    );
+    expect(error).toMatchObject({ reason: 'unsupported' });
   });
 
   it('keeps committed and uncommitted edits that cancel in a combined comparison', async () => {
@@ -249,12 +377,19 @@ describe('scoped worktree capture', () => {
       if (args.includes('ls-files')) armed = true;
       return result;
     };
-    afterRealpath = target => {
-      if (!armed || swapped || target !== repoDir) return;
-      swapped = true;
-      fs.renameSync(parentDir, movedParent);
-      fs.symlinkSync(outsideParent, parentDir);
-    };
+    const originalOpenSync = fs.openSync.bind(fs);
+    const openSpy = spyOn(fs, 'openSync').mockImplementation(((
+      path: Parameters<typeof fs.openSync>[0],
+      flags: Parameters<typeof fs.openSync>[1],
+      mode?: Parameters<typeof fs.openSync>[2]
+    ) => {
+      if (armed && !swapped && path === '/') {
+        swapped = true;
+        fs.renameSync(parentDir, movedParent);
+        fs.symlinkSync(outsideParent, parentDir);
+      }
+      return (originalOpenSync as (...args: unknown[]) => number)(path, flags, mode);
+    }) as typeof fs.openSync);
     const observed: Buffer[] = [];
     const originalRead = fs.read.bind(fs);
     const readSpy = spyOn(fs, 'read').mockImplementation(((
@@ -281,7 +416,7 @@ describe('scoped worktree capture', () => {
       const content = Buffer.concat(observed).toString('utf8');
       expect(content).not.toContain('outside secret');
     } finally {
-      afterRealpath = undefined;
+      openSpy.mockRestore();
       readSpy.mockRestore();
       await rm(outer, { recursive: true, force: true });
     }

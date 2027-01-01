@@ -434,47 +434,30 @@ export async function sandboxStateAfterStop(
   now: number,
   survivingAttemptId?: string
 ): Promise<{ key: string; value: State } | null> {
-  if ((await storage.get<unknown>(UTS_SANDBOX_GRANT_KEY)) === undefined) return null;
   const state = await readState(storage);
+  let closes: boolean;
+  let retires: boolean;
   if (survivingAttemptId !== undefined) {
-    const closes = state.attempt !== null && state.attempt !== survivingAttemptId;
-    const retires = state.current !== null && state.current.attemptId !== survivingAttemptId;
-    if (!closes && !retires) return null;
-    return {
-      key: UTS_SANDBOX_GRANT_KEY,
-      value: {
-        ...state,
-        attempt: closes ? null : state.attempt,
-        current: retires ? null : state.current,
-        retiring:
-          retires && state.current !== null ? [...state.retiring, state.current] : state.retiring,
-        retryAt: retires ? now : state.retryAt,
-      },
-    };
-  }
-  if (namedAttemptId === undefined) {
+    closes = state.attempt !== null && state.attempt !== survivingAttemptId;
+    retires = state.current !== null && state.current.attemptId !== survivingAttemptId;
+  } else if (namedAttemptId === undefined) {
     // Unnamed: fail closed. The current attempt closes and every stored grant becomes an owed end.
-    if (state.attempt === null && state.current === null) return null;
-    return {
-      key: UTS_SANDBOX_GRANT_KEY,
-      value: {
-        ...state,
-        attempt: null,
-        current: null,
-        retiring: state.current === null ? state.retiring : [...state.retiring, state.current],
-        retryAt: state.current === null ? state.retryAt : now,
-      },
-    };
+    closes = state.attempt !== null;
+    retires = state.current !== null;
+  } else {
+    closes = state.attempt === namedAttemptId;
+    retires = state.current?.attemptId === namedAttemptId;
   }
-  const stoppedAttemptId = namedAttemptId;
-  const closes = state.attempt === stoppedAttemptId;
-  const retires = state.current?.attemptId === stoppedAttemptId;
   if (!closes && !retires) return null;
-  const value: State = { ...state, attempt: closes ? null : state.attempt };
-  if (retires && state.current !== null) {
-    value.current = null;
-    value.retiring = [...state.retiring, state.current];
-    value.retryAt = now;
-  }
-  return { key: UTS_SANDBOX_GRANT_KEY, value };
+  return {
+    key: UTS_SANDBOX_GRANT_KEY,
+    value: {
+      ...state,
+      attempt: closes ? null : state.attempt,
+      current: retires ? null : state.current,
+      retiring:
+        retires && state.current !== null ? [...state.retiring, state.current] : state.retiring,
+      retryAt: retires ? now : state.retryAt,
+    },
+  };
 }

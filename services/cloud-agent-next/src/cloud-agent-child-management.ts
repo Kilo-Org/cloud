@@ -1,7 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
-import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
+import {
+  cloudAgentWorktreeIdSchema,
+  type CloudAgentWorktreeId,
+} from '@kilocode/session-ingest-contracts';
 import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
   cloudAgentAuthorityProcedureKind,
@@ -13,7 +16,9 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
+import type { WorkspaceChildPage } from './control-plane/workspace/workspace-do.js';
 import { getWorkspaceStub } from './control-plane/workspace/workspace-stub.js';
+import { logger } from './logger.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
 import { readSessionMetadata } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
@@ -80,20 +85,24 @@ function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
     : undefined;
 }
 
+function mapParentAuthorityError(error: unknown): TRPCError {
+  if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
+    return forbidden(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+  }
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Cloud Agent parent authority is temporarily unavailable',
+    cause: { error: 'CLOUD_AGENT_PARENT_AUTHORITY_UNAVAILABLE', retryable: true },
+  });
+}
+
 async function assertParentAuthority(env: Env, authority: CloudAgentAuthority): Promise<void> {
   try {
     await getWorkspaceStub(env, authority.ownerId, authority.parentSessionId).assertAuthority(
       authority
     );
   } catch (error) {
-    if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
-      throw forbidden(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
-    }
-    throw new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Cloud Agent parent authority is temporarily unavailable',
-      cause: { error: 'CLOUD_AGENT_PARENT_AUTHORITY_UNAVAILABLE', retryable: true },
-    });
+    throw mapParentAuthorityError(error);
   }
 }
 
@@ -291,8 +300,8 @@ export async function assertCloudAgentManagementRequest(input: {
         }
       : targetFromRawInput(input.path, input.rawInput);
   if (target === undefined) {
-    await assertParentAuthority(input.env, input.authority);
     if (input.path === 'listChildSessions') return undefined;
+    await assertParentAuthority(input.env, input.authority);
     throw forbidden('Cloud Agent management target is invalid');
   }
   // Workspace authority validation above checks the stored setup claim.
@@ -332,14 +341,21 @@ export async function listCloudAgentChildSessions(input: {
   sessions: ListedChildSession[];
   nextCursor?: string;
 }> {
-  const page = await getWorkspaceStub(
+  const workspace = getWorkspaceStub(
     input.env,
     input.authority.ownerId,
     input.authority.parentSessionId
-  ).listChildren({
-    limit: input.limit,
-    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-  });
+  );
+  let page: WorkspaceChildPage;
+  try {
+    page = await workspace.listChildren({
+      authority: input.authority,
+      limit: input.limit,
+      ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+    });
+  } catch (error) {
+    throw mapParentAuthorityError(error);
+  }
   const pageResult = (sessions: ListedChildSession[]) => ({
     sessions,
     ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
@@ -350,11 +366,24 @@ export async function listCloudAgentChildSessions(input: {
   if (candidates.length === 0) return pageResult([]);
 
   const uniqueSessionIds = [...new Set(candidates.map(entry => entry.cloudAgentSessionId))];
-  const metadataPromises = uniqueSessionIds.map(sessionId =>
-    (async () =>
-      readSessionMetadata(getSandboxSessionStub(input.env, input.authority.ownerId, sessionId)))()
+  const verifiedSessionIds = new Set(
+    candidates
+      .filter(entry => entry.lineageVerified === true)
+      .map(entry => entry.cloudAgentSessionId)
   );
-  const metadataResultsPromise = Promise.allSettled(metadataPromises);
+  const unverifiedSessionIds = uniqueSessionIds.filter(
+    sessionId => !verifiedSessionIds.has(sessionId)
+  );
+  const metadataPromises = new Map(
+    unverifiedSessionIds.map(sessionId => [
+      sessionId,
+      (async () =>
+        readSessionMetadata(
+          getSandboxSessionStub(input.env, input.authority.ownerId, sessionId)
+        ))(),
+    ])
+  );
+  const metadataResultsPromise = Promise.allSettled([...metadataPromises.values()]);
   const accessPromise = resolveCurrentSessionsAccess({
     env: input.env,
     kiloUserId: input.authority.ownerId,
@@ -366,14 +395,29 @@ export async function listCloudAgentChildSessions(input: {
   const metadataResults = await metadataResultsPromise;
   const accessible = accessResult.value;
   const metadataBySessionId = new Map<string, PromiseSettledResult<SessionMetadata | null>>();
-  uniqueSessionIds.forEach((sessionId, index) => {
+  unverifiedSessionIds.forEach((sessionId, index) => {
     const result = metadataResults[index];
     if (result !== undefined) metadataBySessionId.set(sessionId, result);
   });
 
   const sessions: ListedChildSession[] = [];
+  const newlyVerified = new Map<string, ListedChildSession>();
   for (const entry of candidates) {
     if (!accessible.has(entry.cloudAgentSessionId)) continue;
+    if (entry.lineageVerified === true) {
+      const worktreeId =
+        entry.worktreeId === undefined
+          ? undefined
+          : cloudAgentWorktreeIdSchema.safeParse(entry.worktreeId);
+      sessions.push({
+        cloudAgentSessionId: entry.cloudAgentSessionId,
+        ...(entry.initialMessageId === undefined
+          ? {}
+          : { initialMessageId: entry.initialMessageId }),
+        ...(worktreeId?.success ? { worktreeId: worktreeId.data } : {}),
+      });
+      continue;
+    }
     const metadataResult = metadataBySessionId.get(entry.cloudAgentSessionId);
     if (metadataResult === undefined) continue;
     if (metadataResult.status === 'rejected') {
@@ -396,7 +440,7 @@ export async function listCloudAgentChildSessions(input: {
     ) {
       continue;
     }
-    sessions.push({
+    const listed: ListedChildSession = {
       cloudAgentSessionId: entry.cloudAgentSessionId,
       ...(metadata.initialMessage?.id === undefined
         ? {}
@@ -404,7 +448,24 @@ export async function listCloudAgentChildSessions(input: {
       ...(metadata.workspace?.worktreeId === undefined
         ? {}
         : { worktreeId: metadata.workspace.worktreeId }),
-    });
+    };
+    sessions.push(listed);
+    newlyVerified.set(entry.cloudAgentSessionId, listed);
+  }
+  if (newlyVerified.size > 0) {
+    try {
+      await workspace.recordVerifiedChildren({
+        authority: input.authority,
+        children: [...newlyVerified.values()],
+      });
+    } catch {
+      logger
+        .withFields({
+          workspaceSessionId: input.authority.parentSessionId,
+          childCount: newlyVerified.size,
+        })
+        .warn('Failed to persist verified child lineage');
+    }
   }
   return pageResult(sessions);
 }

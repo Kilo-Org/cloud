@@ -1110,6 +1110,70 @@ describe('control-plane worktree changes (B10)', () => {
     wrapper.close();
   });
 
+  it('bundled-worktree-refresh returns matching states with the Session refresh snapshot', async () => {
+    const sessionId = newSessionId();
+    const worktreeId = `worktree_${crypto.randomUUID()}`;
+    const sandboxId = await generateSandboxId(sessionId);
+    const provider = createFakeProvider();
+    const sessionStub = await startSessionWithSandbox({
+      sessionId,
+      sandboxId,
+      provider,
+      worktreeId,
+    });
+    const wrapper = await connectAndHello(provider, sandboxId, 'wr_bundled_refresh');
+    await markRouteReady(sessionStub, wrapper, sessionId);
+    await settleCaptures(wrapper);
+
+    const refresh = sessionStub.refreshWorktreeChanges({ includeChangeStates: true });
+    const frame = await awaitFrame(wrapper, 'worktree.snapshot');
+    const revision = frame.payload.revision;
+    const baseRef = frame.payload.baseRef ?? SNAPSHOT_SUMMARY.comparison.baseRef;
+    const file = {
+      path: 'shared.txt',
+      status: 'added',
+      additions: 1,
+      deletions: 0,
+      tracked: false,
+      binary: false,
+      countsComplete: true,
+    } as const;
+    const record = {
+      schemaVersion: 1,
+      revision,
+      path: file.path,
+      diff: { status: 'available', patch: '+hello\n' },
+      content: { status: 'available', source: 'current', text: 'hello' },
+    } as const;
+    wrapper.send({
+      type: 'worktree.result',
+      requestId: frame.requestId,
+      ok: true,
+      result: {
+        summary: { ...snapshotReply(revision, baseRef).summary, files: [file] },
+        files: [record],
+      },
+    });
+
+    const result = await refresh;
+    expect(result).toMatchObject({
+      status: 'refreshed',
+      snapshot: {
+        revision,
+        files: [{ path: 'shared.txt', revision }],
+      },
+      states: [
+        {
+          path: 'shared.txt',
+          revision,
+          diff: { status: 'available' },
+          content: { status: 'available', source: 'current' },
+        },
+      ],
+    });
+    wrapper.close();
+  });
+
   it('persists and retrieves the same path in both scopes through the wrapper and Session DO', async () => {
     const sessionId = newSessionId();
     const sandboxId = await generateSandboxId(sessionId);

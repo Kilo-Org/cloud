@@ -148,6 +148,12 @@ describe('STS RFC 8414 & RFC 9728 metadata endpoints', () => {
     expect(stsBearerChallenge(config, 'invalid_token')).toBe(
       `Bearer resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}", error="invalid_token"`
     );
+    expect(stsBearerChallenge(config, 'insufficient_scope')).toBe(
+      `Bearer resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}", error="insufficient_scope"`
+    );
+    expect(stsBearerChallenge(config, 'insufficient_scope', STS_SECRET_CRUD.scope)).toBe(
+      `Bearer resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}", error="insufficient_scope", scope="sts:secret-crud"`
+    );
     expect(stsStepUpChallenge(config)).toBe(
       `Bearer error="insufficient_user_authentication", error_description="approver passkey step-up required", acr_values="${UTS_ACR_AAL2}", max_age="600", resource_metadata="${config.issuer}${STS_PROTECTED_RESOURCE_METADATA_PATH}"`
     );

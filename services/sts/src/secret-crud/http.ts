@@ -40,7 +40,12 @@ import { callWithDeadline } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import type { BodyReadResult } from '../types';
 import { stsBearerChallenge, stsStepUpChallenge } from '../metadata';
-import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
+import {
+  secretCrudAttemptedAction,
+  secretCrudRequiredScope,
+  secretCrudTargetEnvironment,
+  serveSecretCrud,
+} from './serve';
 import { verifyUtsStaffToken } from './staff-token';
 
 /**
@@ -144,7 +149,7 @@ async function verifyWorkloadToken(
   token: string,
   config: StsConfig,
   tokenJwks: readonly TokenJwk[]
-): Promise<boolean> {
+): Promise<'verified' | 'insufficient_scope' | 'rejected'> {
   try {
     const jwks = createLocalJWKSet({ keys: [...tokenJwks] });
     const { payload } = await jwtVerify(token, jwks, {
@@ -155,24 +160,27 @@ async function verifyWorkloadToken(
       typ: ACCESS_TOKEN_TYPE,
     });
     const claims = ServiceTokenClaimsSchema.safeParse(payload);
-    return (
-      claims.success &&
+    if (
+      !claims.success ||
       // Bearer-only route: refuse any sender-constrained (`cnf`) token rather than accepting it
       // without a DPoP proof (RFC 9449 §7.1).
-      claims.data.cnf === undefined &&
-      claims.data.scope === STS_SECRET_CRUD.scope &&
-      claims.data.sub === serviceSubject('web') &&
-      claims.data.env === config.environment
-    );
+      claims.data.cnf !== undefined ||
+      claims.data.sub !== serviceSubject('web') ||
+      claims.data.env !== config.environment
+    ) {
+      return 'rejected';
+    }
+    if (claims.data.scope !== STS_SECRET_CRUD.scope) return 'insufficient_scope';
+    return 'verified';
   } catch {
-    return false;
+    return 'rejected';
   }
 }
 
 function json(
   config: StsConfig,
   result: SecretCrudResult,
-  options?: { statusOverride?: number; challenge?: string }
+  options?: { statusOverride?: number; challenge?: string; requiredScope?: string }
 ): Response {
   const status = options?.statusOverride ?? secretCrudResultHttpStatus(result);
   const headers: Record<string, string> = {
@@ -181,6 +189,12 @@ function json(
   };
   if (result.status === 'refused' && result.reason === 'step_up_stale') {
     headers['www-authenticate'] = stsStepUpChallenge(config);
+  } else if (result.status === 'refused' && result.reason === 'scope_mismatch') {
+    headers['www-authenticate'] = stsBearerChallenge(
+      config,
+      'insufficient_scope',
+      options?.requiredScope
+    );
   } else if (status === 401) {
     headers['www-authenticate'] = options?.challenge ?? stsBearerChallenge(config);
   }
@@ -225,7 +239,15 @@ export async function handleSecretCrudRequest(params: {
   }
   const tokenJwks = await params.loadTokenJwks();
   if (tokenJwks === null) return json(config, { status: 'unavailable', retryAfterSeconds: 30 });
-  if (!(await verifyWorkloadToken(workloadToken, config, tokenJwks))) {
+  const workloadStatus = await verifyWorkloadToken(workloadToken, config, tokenJwks);
+  if (workloadStatus === 'insufficient_scope') {
+    return json(
+      config,
+      { status: 'refused', reason: 'scope_mismatch' },
+      { requiredScope: STS_SECRET_CRUD.scope }
+    );
+  }
+  if (workloadStatus === 'rejected') {
     return json(
       config,
       { status: 'identity_rejected' },
@@ -353,5 +375,5 @@ export async function handleSecretCrudRequest(params: {
     includeRejectedBy: request.headers.get(STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER) === '1',
     stsEnvironment: config.environment,
   });
-  return json(config, result);
+  return json(config, result, { requiredScope: secretCrudRequiredScope(pathname) });
 }

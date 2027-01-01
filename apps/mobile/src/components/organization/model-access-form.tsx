@@ -31,6 +31,7 @@ import {
   prepareUsableModels,
   providerRows,
 } from '@/lib/organization/model-access';
+import { type ProviderDetailsPayload } from '@/lib/organization/provider-details';
 import {
   narrowProviderMetadata,
   type ProviderDetailsState,
@@ -226,6 +227,15 @@ export function ModelAccessForm({
     () => narrowProviderMetadata(providerDetails, enabledModelIds),
     [providerDetails, enabledModelIds]
   );
+  const providerDetailsPayload = useMemo<ProviderDetailsPayload | undefined>(
+    () =>
+      providerDetails.status === 'ready'
+        ? { providers: [...providerDetails.providers] }
+        : undefined,
+    [providerDetails]
+  );
+  const providerDetailsIsPending = providerDetails.status === 'loading';
+  const providerDetailsIsError = providerDetails.status === 'error';
 
   // The lists also live in the account-scoped encrypted store: a device language
   // change that flips the text direction reloads the bundle, which kills this
@@ -522,6 +532,13 @@ export function ModelAccessForm({
             metadata={providerMetadata}
             metadataIsFetching={providerDetailsIsFetching}
             onRetryMetadata={onRetryProviderDetails}
+            catalog={allModels}
+            modelRows={rows}
+            providerDetails={providerDetailsPayload}
+            providerDetailsIsPending={providerDetailsIsPending}
+            providerDetailsIsError={providerDetailsIsError}
+            providerDetailsIsFetching={providerDetailsIsFetching}
+            onRetryProviderDetails={onRetryProviderDetails}
           />
         </View>
       ) : null}

@@ -14,15 +14,30 @@ import {
 import { ALL_ORGANIZATIONS } from './byoc/owner.js';
 import { ByocAwsProviderError } from './byoc/aws-credential-resolver.js';
 import type * as AwsCredentialResolverModule from './byoc/aws-credential-resolver.js';
+import type * as SandboxProviderCapabilitiesModule from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { appRouter } from './router.js';
 import type { Env, TRPCContext } from './types.js';
 
-const { fetchAwsByocConnectionMock } = vi.hoisted(() => ({
+const { fetchAwsByocConnectionMock, awsScmCliToolsUnavailable } = vi.hoisted(() => ({
   fetchAwsByocConnectionMock: vi.fn(),
+  awsScmCliToolsUnavailable: { value: false },
 }));
 vi.mock('./byoc/aws-credential-resolver.js', async importActual => {
   const actual = await importActual<typeof AwsCredentialResolverModule>();
   return { ...actual, fetchAwsByocConnection: fetchAwsByocConnectionMock };
+});
+vi.mock('@kilocode/worker-utils/sandbox-provider-capabilities', async importActual => {
+  const actual = await importActual<typeof SandboxProviderCapabilitiesModule>();
+  return {
+    ...actual,
+    providerSupports: (
+      provider: Parameters<typeof actual.providerSupports>[0],
+      feature: Parameters<typeof actual.providerSupports>[1]
+    ) =>
+      provider === 'aws-ec2' && awsScmCliToolsUnavailable.value
+        ? false
+        : actual.providerSupports(provider, feature),
+  };
 });
 
 const availableAllocations = (
@@ -34,6 +49,7 @@ const availableAllocations = (
 
 beforeEach(() => {
   fetchAwsByocConnectionMock.mockReset();
+  awsScmCliToolsUnavailable.value = false;
 });
 
 describe('billing enrollment sandbox selection', () => {
@@ -505,6 +521,21 @@ describe('AWS BYOC enrollment and paid container billing', () => {
     ).rejects.toMatchObject({
       message: 'Configure AWS BYOC in Cloud Agent settings to use AWS compute',
     });
+  });
+
+  it('does not start AWS BYOC readiness when every offered AWS option is ineligible', async () => {
+    awsScmCliToolsUnavailable.value = true;
+    fetchAwsByocConnectionMock.mockRejectedValue(
+      new ByocAwsProviderError('byoc_credential_missing')
+    );
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
+    const env = awsEnv(getBillingPolicy);
+
+    const capabilities = await getSandboxSelectionCapabilities(env, owner, {
+      capability: 'review',
+    });
+    expect(capabilities).toMatchObject({ enabled: false, options: [] });
+    expect(fetchAwsByocConnectionMock).not.toHaveBeenCalled();
   });
 
   it('starts AWS BYOC readiness and container billing lookups concurrently', async () => {

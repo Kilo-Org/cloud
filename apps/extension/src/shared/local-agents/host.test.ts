@@ -673,11 +673,48 @@ describe('local agents host over a loopback endpoint', () => {
     const readsBefore = endpointReads;
     harness.clock.now = 1000;
     harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await flushTasks();
+    await flushTasks();
+    expect(endpointReads).toBe(readsBefore);
+    expect(statusWrites).toBe(baseline);
+    host.stop();
+  });
+
+  it('reconciles endpoint storage changes after the watch invalidates the cached snapshot', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let endpointReads = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.getItem = key => {
+      if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+        endpointReads += 1;
+      }
+
+      return baseStorage.getItem(key);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    await connectSocketIfNeeded(harness);
+    await flushTasks();
+    const readsBefore = endpointReads;
+
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await flushTasks();
+    await flushTasks();
+    expect(endpointReads).toBe(readsBefore);
+
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: HUB_ID, key: NEW_KEY, lastConnectedAt: 1000, ws: NEW_WS }],
+    });
+    harness.storage.notify(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY);
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+
     await vi.waitFor(() => {
       expect(endpointReads).toBeGreaterThan(readsBefore);
     });
-    await flushTasks();
-    expect(statusWrites).toBe(baseline);
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
     host.stop();
   });
 

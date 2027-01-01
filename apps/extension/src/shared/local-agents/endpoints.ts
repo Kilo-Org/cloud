@@ -21,6 +21,8 @@ import type { LocalAgentStorageArea } from './storage';
 export const LOCAL_AGENT_ENDPOINTS_STORAGE_KEY = 'local:kiloLocalAgentEndpoints';
 export const LOCAL_AGENT_ENDPOINT_STALE_MS = 24 * 60 * 60 * 1000;
 export const LOCAL_AGENT_ENDPOINT_REFRESH_MS = 60 * 60 * 1000;
+export const LOCAL_AGENT_ENDPOINT_CACHE_TTL_MS = 5 * 60 * 1000;
+export const LOCAL_AGENT_ENDPOINT_CACHE_MAX_ENDPOINTS = 64;
 
 export const storedEndpointSchema = localAgentStoredEndpointSchema.extend({
   lastConnectedAt: z.number().optional(),
@@ -43,6 +45,64 @@ type LocalAgentReadEndpoint = z.infer<typeof storedEndpointSchema>;
 /* Two pairing navigations can land in the same tick; one queue keeps every
    read-modify-write on the endpoints key ordered. */
 const endpointWrites = createSerialAsyncChain();
+
+type EndpointCacheEntry = {
+  endpoints: LocalAgentReadEndpoint[];
+  loadedAt: number;
+  generation: number;
+};
+
+type EndpointCacheSlot = {
+  entry: EndpointCacheEntry | undefined;
+  generation: number;
+};
+
+/* Parsed snapshots are cached per storage area so the watchdog's sub-minute
+   ticks do not reread and reparse an unchanged payload. */
+const endpointCacheSlots = new WeakMap<LocalAgentStorageArea, EndpointCacheSlot>();
+
+const cacheSlotFor = (storage: LocalAgentStorageArea): EndpointCacheSlot => {
+  let slot = endpointCacheSlots.get(storage);
+
+  if (slot === undefined) {
+    slot = { entry: undefined, generation: 0 };
+    endpointCacheSlots.set(storage, slot);
+  }
+
+  return slot;
+};
+
+export const invalidateLocalAgentEndpointCache = (storage: LocalAgentStorageArea): void => {
+  const slot = cacheSlotFor(storage);
+
+  slot.generation += 1;
+  slot.entry = undefined;
+};
+
+const copyEndpoints = (endpoints: readonly LocalAgentReadEndpoint[]): LocalAgentReadEndpoint[] =>
+  endpoints.map(endpoint => ({ ...endpoint }));
+
+const rememberEndpoints = (
+  storage: LocalAgentStorageArea,
+  generation: number,
+  endpoints: LocalAgentReadEndpoint[],
+  loadedAt: number
+): void => {
+  const slot = cacheSlotFor(storage);
+
+  // A newer invalidation wins over an older load or write result.
+  if (slot.generation !== generation) {
+    return;
+  }
+
+  if (endpoints.length > LOCAL_AGENT_ENDPOINT_CACHE_MAX_ENDPOINTS) {
+    slot.entry = undefined;
+
+    return;
+  }
+
+  slot.entry = { endpoints: copyEndpoints(endpoints), generation, loadedAt };
+};
 
 const readEndpoints = async (storage: LocalAgentStorageArea): Promise<LocalAgentReadEndpoint[]> => {
   const parsed = storedEndpointsSchema.safeParse(
@@ -68,7 +128,36 @@ const writeEndpoints = async (
   storage: LocalAgentStorageArea,
   endpoints: LocalAgentReadEndpoint[]
 ): Promise<void> => {
-  await storage.setItem(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, { endpoints });
+  try {
+    await storage.setItem(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, { endpoints });
+  } catch (error) {
+    invalidateLocalAgentEndpointCache(storage);
+    throw error;
+  }
+};
+
+const readSnapshot = async (
+  storage: LocalAgentStorageArea,
+  now: number
+): Promise<LocalAgentReadEndpoint[]> => {
+  const slot = cacheSlotFor(storage);
+  const entry = slot.entry;
+
+  if (
+    entry !== undefined &&
+    entry.generation === slot.generation &&
+    now >= entry.loadedAt &&
+    now - entry.loadedAt < LOCAL_AGENT_ENDPOINT_CACHE_TTL_MS
+  ) {
+    return copyEndpoints(entry.endpoints);
+  }
+
+  const generation = slot.generation;
+  const endpoints = await readEndpoints(storage);
+
+  rememberEndpoints(storage, generation, endpoints, now);
+
+  return endpoints;
 };
 
 export const loadLocalAgentEndpoints = (
@@ -86,9 +175,12 @@ export const saveLocalAgentEndpoint = (
   pairedAt: number
 ): Promise<LocalAgentReadEndpoint[]> =>
   endpointWrites.enqueue(async () => {
+    const generation = cacheSlotFor(storage).generation;
     const current = await readEndpoints(storage);
 
     if (!isUsableStoredEndpoint(endpoint)) {
+      rememberEndpoints(storage, generation, current, pairedAt);
+
       return current;
     }
 
@@ -97,6 +189,7 @@ export const saveLocalAgentEndpoint = (
       { ...endpoint, lastConnectedAt: pairedAt },
     ];
     await writeEndpoints(storage, next);
+    rememberEndpoints(storage, generation, next, pairedAt);
 
     return next;
   });
@@ -108,16 +201,21 @@ export const touchLocalAgentEndpoint = (
   at: number
 ): Promise<void> =>
   endpointWrites.enqueue(async () => {
+    const generation = cacheSlotFor(storage).generation;
     const current = await readEndpoints(storage);
     const touched = current.find(endpoint => endpoint.hubId === hubId);
 
     if (touched === undefined) {
+      rememberEndpoints(storage, generation, current, at);
+
       return;
     }
 
-    // `current` is this write's own fresh parse, so the stamp can be set in place.
-    touched.lastConnectedAt = at;
-    await writeEndpoints(storage, current);
+    const next = current.map(endpoint =>
+      endpoint.hubId === hubId ? { ...endpoint, lastConnectedAt: at } : endpoint
+    );
+    await writeEndpoints(storage, next);
+    rememberEndpoints(storage, generation, next, at);
   });
 
 /**
@@ -130,7 +228,8 @@ export const pruneLocalAgentEndpoints = (
   { isConnected, now }: { isConnected: (hubId: string) => boolean; now: number }
 ): Promise<LocalAgentSavedEndpoint[]> =>
   endpointWrites.enqueue(async () => {
-    const current = await readEndpoints(storage);
+    const generation = cacheSlotFor(storage).generation;
+    const current = await readSnapshot(storage, now);
     let changed = false;
     const next = current.flatMap(endpoint => {
       const stamped = endpoint.lastConnectedAt ?? now;
@@ -152,6 +251,7 @@ export const pruneLocalAgentEndpoints = (
 
     if (changed) {
       await writeEndpoints(storage, next);
+      rememberEndpoints(storage, generation, next, now);
     }
 
     return next;

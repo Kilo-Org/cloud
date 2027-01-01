@@ -352,39 +352,21 @@ export class RegistryDO extends DurableObject<Env> {
       REGISTRY_DO_NAME,
       capability
     );
-    const streams: string[] = [];
-    let startAfter: string | undefined;
-    for (let page = 0; page < CUSTODY_LIST_MAX_PAGES; page += 1) {
-      const listed = await this.ctx.storage.list({
-        prefix: 'custody_stream:',
-        limit: CUSTODY_LIST_PAGE_SIZE + 1,
-        ...(startAfter === undefined ? {} : { startAfter }),
-      });
-      const entries = [...listed.keys()];
-      const hasMore = entries.length > CUSTODY_LIST_PAGE_SIZE;
-      const scanned = hasMore ? entries.slice(0, CUSTODY_LIST_PAGE_SIZE) : entries;
-      for (const key of scanned) streams.push(key.slice('custody_stream:'.length));
-      if (!hasMore) return streams;
-      startAfter = scanned[scanned.length - 1];
-      if (page === CUSTODY_LIST_MAX_PAGES - 1) {
-        throw new Error('custody storage listing truncated for prefix custody_stream:');
-      }
-    }
-    return streams;
+    const keys = await this.#listBoundedStorageKeys('custody_stream:');
+    return keys.map(key => key.slice('custody_stream:'.length));
   }
 
   /**
-   * Lists every storage key under `prefix` using bounded pages. The `sts:` suffix is appended
-   * to `prefix` when querying `this.ctx.storage.list` and in the truncation error message. One
-   * extra key per page proves whether another page exists; scanning past the page cap throws
-   * rather than reporting partial custody totals.
+   * Lists every storage key under `prefix` using bounded pages. One extra key per page proves
+   * whether another page exists; scanning past the page cap throws rather than reporting
+   * partial custody totals.
    */
-  async #listCustodyKeys(prefix: string): Promise<string[]> {
+  async #listBoundedStorageKeys(prefix: string): Promise<string[]> {
     const keys: string[] = [];
     let startAfter: string | undefined;
     for (let page = 0; page < CUSTODY_LIST_MAX_PAGES; page += 1) {
       const listed = await this.ctx.storage.list({
-        prefix: `${prefix}sts:`,
+        prefix,
         limit: CUSTODY_LIST_PAGE_SIZE + 1,
         ...(startAfter === undefined ? {} : { startAfter }),
       });
@@ -394,11 +376,16 @@ export class RegistryDO extends DurableObject<Env> {
       keys.push(...scanned);
       if (!hasMore) return keys;
       startAfter = scanned[scanned.length - 1];
-      if (page === CUSTODY_LIST_MAX_PAGES - 1) {
-        throw new Error(`custody storage listing truncated for prefix ${prefix}sts:`);
-      }
     }
-    return keys;
+    throw new Error(`custody storage listing truncated for prefix ${prefix}`);
+  }
+
+  /**
+   * Lists every storage key under `prefix` using bounded pages, appending the `sts:` suffix to
+   * the storage prefix and truncation error message.
+   */
+  async #listCustodyKeys(prefix: string): Promise<string[]> {
+    return this.#listBoundedStorageKeys(`${prefix}sts:`);
   }
 
   /**

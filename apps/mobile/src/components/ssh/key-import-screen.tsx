@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the import flow, passphrase and picker state share this screen. */
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useRouter } from 'expo-router';
@@ -29,7 +30,11 @@ import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
 
-type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
+type ReadyKey = {
+  readonly label: string;
+  readonly publicKey: string;
+  readonly fingerprint: string;
+};
 
 /**
  * Reads an OpenSSH or PEM private key with the native core and stores it.
@@ -166,6 +171,7 @@ export function SshKeyImportScreen() {
       }
       setCreatedKeyId(created.id);
       setReady({
+        label: created.label,
         publicKey: created.publicKeyOpenssh,
         fingerprint: created.fingerprintSha256,
       });
@@ -202,7 +208,7 @@ export function SshKeyImportScreen() {
         <Text className="text-sm text-muted-foreground">{t('ssh.keys.importDescription')}</Text>
         {ready !== null ? (
           <SshPublicKeyBlock
-            name={labelRef.current.trim()}
+            name={ready.label}
             publicKey={ready.publicKey}
             fingerprint={ready.fingerprint}
           />

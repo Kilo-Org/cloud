@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as SecretsModule from '../secrets.js';
 
 const mocks = vi.hoisted(() => ({
   assertWorkspaceEntitled: vi.fn(),
   requireRunning: vi.fn(),
   getSandboxControlStub: vi.fn(),
+  readCloudAgentStreamTicketSecret: vi.fn(),
 }));
 
 vi.mock('./admission.js', () => ({ assertWorkspaceEntitled: mocks.assertWorkspaceEntitled }));
@@ -11,6 +13,17 @@ vi.mock('./workspaces.js', () => ({ requireRunning: mocks.requireRunning }));
 vi.mock('../sandbox-control/stub.js', () => ({
   getSandboxControlStub: mocks.getSandboxControlStub,
 }));
+vi.mock('../secrets.js', async importOriginal => {
+  const actual = await importOriginal<typeof SecretsModule>();
+  mocks.readCloudAgentStreamTicketSecret.mockImplementation(
+    (...args: Parameters<typeof actual.readCloudAgentStreamTicketSecret>) =>
+      actual.readCloudAgentStreamTicketSecret(...args)
+  );
+  return {
+    ...actual,
+    readCloudAgentStreamTicketSecret: mocks.readCloudAgentStreamTicketSecret,
+  };
+});
 
 import { validatePreviewEntryTicket } from '../auth.js';
 import type { Env } from '../types.js';
@@ -25,6 +38,16 @@ const PORT = 5173;
 const ALLOCATION_GENERATION = 'alloc-gen-1';
 const DEDICATED_SECRET = 'dedicated-stream-ticket-secret';
 const NEXTAUTH_SECRET = 'legacy-nextauth-secret';
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function makeAuth(): V1Auth {
   return {
@@ -79,6 +102,72 @@ describe('createPreview', () => {
         coordinates: { provider: 'cloudflare-containers' as const },
       })),
     });
+    mocks.readCloudAgentStreamTicketSecret.mockClear();
+  });
+
+  it('starts entitlement, target lookup, and ticket secret read concurrently', async () => {
+    const entitlement = deferred<void>();
+    const targetLookup = deferred<{
+      status: 'ok';
+      allocationGeneration: string;
+      coordinates: { provider: 'cloudflare-containers' };
+    }>();
+    const secret = deferred<string | null>();
+    mocks.assertWorkspaceEntitled.mockReturnValueOnce(entitlement.promise);
+    const previewTarget = vi.fn(() => targetLookup.promise);
+    mocks.getSandboxControlStub.mockReturnValue({ previewTarget });
+    mocks.readCloudAgentStreamTicketSecret.mockImplementationOnce(() => secret.promise);
+
+    const pending = createPreview(
+      makeEnv({ CLOUD_AGENT_STREAM_TICKET_SECRET: DEDICATED_SECRET }),
+      makeAuth(),
+      makeHandle(),
+      { port: PORT }
+    );
+
+    expect(mocks.assertWorkspaceEntitled).toHaveBeenCalledTimes(1);
+    expect(previewTarget).toHaveBeenCalledTimes(1);
+    expect(mocks.readCloudAgentStreamTicketSecret).toHaveBeenCalledTimes(1);
+
+    targetLookup.resolve({
+      status: 'ok',
+      allocationGeneration: ALLOCATION_GENERATION,
+      coordinates: { provider: 'cloudflare-containers' },
+    });
+    secret.resolve(DEDICATED_SECRET);
+    entitlement.resolve();
+
+    const link = await pending;
+    const ticket = new URL(link.url).searchParams.get('ticket');
+    expect(validatePreviewEntryTicket(ticket, [DEDICATED_SECRET])).toMatchObject({
+      success: true,
+      claims: { allocationGeneration: ALLOCATION_GENERATION, port: PORT },
+    });
+  });
+
+  it('keeps the entitlement refusal when a concurrent target lookup also rejects', async () => {
+    const entitlementError = new V1Failure(403, 'not_entitled', 'Workspace is not entitled');
+    const entitlement = deferred<void>();
+    const targetLookup = deferred<never>();
+    const secret = deferred<string | null>();
+    mocks.assertWorkspaceEntitled.mockReturnValueOnce(entitlement.promise);
+    mocks.getSandboxControlStub.mockReturnValue({
+      previewTarget: vi.fn(() => targetLookup.promise),
+    });
+    mocks.readCloudAgentStreamTicketSecret.mockImplementationOnce(() => secret.promise);
+
+    const pending = createPreview(
+      makeEnv({ CLOUD_AGENT_STREAM_TICKET_SECRET: DEDICATED_SECRET }),
+      makeAuth(),
+      makeHandle(),
+      { port: PORT }
+    );
+
+    targetLookup.reject(new Error('target lookup failed'));
+    entitlement.reject(entitlementError);
+    secret.resolve(DEDICATED_SECRET);
+
+    await expect(pending).rejects.toBe(entitlementError);
   });
 
   it('signs with CLOUD_AGENT_STREAM_TICKET_SECRET when both secrets are present', async () => {

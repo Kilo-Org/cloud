@@ -8,6 +8,7 @@ import {
   discovery,
   emitServers,
   ensureRemoteMcp,
+  flush,
   forgetRemoteMcp,
   oauthProvider,
   remoteMcpState,
@@ -142,6 +143,39 @@ describe('the discovered state', () => {
     await Promise.all([first, second]);
 
     expect(world.calls).toHaveLength(1);
+  });
+
+  it('joins a discovery requested by a listener re-entering on publication', async () => {
+    const alpha = server({ id: 'alpha' });
+    world.servers = [alpha];
+    const gate = Promise.withResolvers<undefined>();
+    let calls = 0;
+    discovery.answer = () => {
+      calls += 1;
+      return calls === 1
+        ? whenReleased(gate.promise, [tool('mcp_alpha_read')])
+        : Effect.succeed([tool('mcp_alpha_read')]);
+    };
+    const reentered: Promise<unknown>[] = [];
+    let reenter = true;
+    const unsubscribe = subscribeRemoteMcp(() => {
+      if (!reenter || remoteMcpState()[0]?.status !== 'connecting') {
+        return;
+      }
+      reenter = false;
+      reentered.push(ensureRemoteMcp(place, { serverId: 'alpha' }));
+    });
+
+    const first = ensureRemoteMcp(place);
+    await flush();
+    expect(reentered).toHaveLength(1);
+
+    gate.resolve(undefined);
+    await Promise.all([first, ...reentered]);
+    unsubscribe();
+
+    expect(world.calls).toHaveLength(1);
+    expect(remoteServerToolNames()).toEqual(['mcp_alpha_read']);
   });
 
   it('sends the stored token for a bearer server and none for an open one', async () => {

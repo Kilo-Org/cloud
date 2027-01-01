@@ -1668,12 +1668,6 @@ stand-ins. Each registration lists the callback of its environment's issuer:
 `https://uts.kiloapps.io/signin/oauth/<provider>/callback` and
 `https://uts.kiloapps.io/signin/sso/callback` for production.
 
-`scripts/provider-signin-e2e.ts` runs the whole surface locally against
-`wrangler dev -c wrangler.dev.jsonc` and three stand-in providers it serves itself (OpenID Connect,
-GitHub-style, WorkOS-style): sign-in
--> code -> token for each, Apple's `form_post`, the email lock, the linking refusals, and a check
-that no audit row names a token, a code or an address.
-
 `scripts/provider-signin-proof.ts` checks a deployed issuer without credentials: its
 `/signin/passkeys` page offers exactly the expected providers; each expected provider's
 `/signin/oauth/<provider>/start` answers 303 to the provider's authorization endpoint of
@@ -2259,9 +2253,11 @@ test account, and this endpoint's production URL. The route needs no config of i
   fetches for 30 seconds, and a key that is not cached then answers `503`.
 - **Revocation**: each match passes the offline `parsePat` / `parseBotKey` check (prefix, length,
   alphabet, CRC-32) or answers `false_positive` with no database work. A valid value is hashed with
-  SHA-256 in memory and never logged or stored. Matches are revoked 50 per transaction, each in its
-  own savepoint that also runs the credential lifecycle check, so one refused match never undoes
-  the others. A revoked credential writes its `uts.revocations` feed entry and an
+  SHA-256 in memory and never logged or stored. Matches are revoked 20 per transaction as one batch
+  of bulk statements, with the credential lifecycle check deferred to commit. When a match is
+  permanently refused, that chunk falls back to revoking each match in its own savepoint that runs
+  the lifecycle check immediately, so one refused match never undoes the others. A revoked
+  credential writes its `uts.revocations` feed entry and an
   `ai.kilo.uts.{pat,bot_key}.revoked` audit event (`reason: github_secret_scanning`, the
   credential reference and GitHub's `source`), and the entries are published to the feed.
 - **Answer**: `200` with `[{ token_hash, token_type, label }]` in request order; `label` is
@@ -2606,7 +2602,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 |---|---|---|---|
 | `uts_owner` | none | none | Owns the objects; the admin login acts as it during migrations. Holds the privileges of every UTS login (no SET), so `uts.end_long_transactions()` can end their sessions |
 | `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | The TypeScript account, grant, sign-in and notice stores run their transactions under this role. See the grants in the Drizzle journal and the checks in `test/db/privileges-*.test.ts` for table and column access. The relay advances its watermark via `advance` in `src/audit/outbox.ts`. The minute cron runs `src/audit/maintenance.ts` and `uts.end_long_transactions()`. |
-| `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat_v2(bytea)` and `uts.lookup_bot_key(bytea)` only |
+| `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat_v4(bytea)` and `uts.lookup_bot_key_v2(bytea)` for the active lookups called by `src/db/lookups.ts`; `uts.lookup_pat_v2(bytea)`, `uts.lookup_pat_v3(bytea)`, and `uts.lookup_bot_key(bytea)` remain granted for compatibility |
 | `uts_reader` | `uts_reader_a`, `uts_reader_b` | Replica: account views | SELECT on the `uts_read` views; read-only transactions by default |
 
 Each group has two logins. UTS rotates the password of the idle login and then switches each
@@ -3169,7 +3165,7 @@ primary-key probes for the rows that hang off it (`test/db/index-probes.test.ts`
 | Mint and first-party refresh (`readFirstPartyRefresh` in `src/grants/refresh-queries.ts`) | `refresh_grants_token_hash_key`, then `device_sessions_pkey`, `accounts_pkey` |
 | Third-party refresh (`readThirdPartyRefresh` in `src/grants/refresh-queries.ts`) | `third_party_refresh_tokens_token_hash_key`, then `third_party_grant_families_pkey`, `third_party_clients_pkey`, `third_party_consents_pkey`, `accounts_pkey` |
 | Replaced third-party token (the rotated-token read in `src/grants/refresh-queries.ts`), only when the hash is no current token | `third_party_rotated_tokens_pkey`, then `third_party_grant_families_pkey` |
-| PAT lookup (`uts.lookup_pat`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
+| PAT lookup (`uts.lookup_pat_v4`) | `personal_access_tokens_token_hash_key`, then `accounts_pkey` |
 | Org bot key lookup (`uts.lookup_bot_key_v2`) | `org_bot_keys_token_hash_key`, then `accounts_pkey` and `subject_tombstones_subject_idx` for a key a service account holds |
 | Web session check | `browser_sessions_token_hash_key` |
 

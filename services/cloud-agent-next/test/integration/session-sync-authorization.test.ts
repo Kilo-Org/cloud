@@ -410,12 +410,29 @@ describe('Session Sync descendant authorization', () => {
     return (await spyDescendantStatesFor(f, () => (owned ? 'owned' : 'missing'))).calls;
   }
 
-  /** Answers each root separately, so a test can prove the credential checks more than one root. */
-  async function spyDescendantFor(
-    f: Awaited<ReturnType<typeof fixture>>,
-    ownedFor: (root: string) => boolean
-  ) {
-    return (await spyDescendantStatesFor(f, root => (ownedFor(root) ? 'owned' : 'missing'))).calls;
+  /**
+   * Lets the member root own only after the handle root probe has run, so the concurrent probe
+   * batch deterministically exercises both roots before short-circuiting.
+   */
+  async function spyMemberRootOwns(f: Awaited<ReturnType<typeof fixture>>) {
+    const calls: [string, string][] = [];
+    const handleProbed = Promise.withResolvers<void>();
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
+        async (root: unknown, child: unknown) => {
+          const rootId = String(root);
+          if (rootId === f.kiloSessionId) {
+            calls.push([rootId, String(child)]);
+            handleProbed.resolve();
+            return 'missing';
+          }
+          await handleProbed.promise;
+          calls.push([rootId, String(child)]);
+          return rootId === memberRoot ? 'owned' : 'missing';
+        }
+      );
+    });
+    return calls;
   }
 
   it('keeps the handle root when the scope view is empty', async () => {
@@ -436,7 +453,7 @@ describe('Session Sync descendant authorization', () => {
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     const statement = postgres({});
-    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    const calls = await spyMemberRootOwns(f);
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
@@ -468,7 +485,7 @@ describe('Session Sync descendant authorization', () => {
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     postgres({});
-    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    const calls = await spyMemberRootOwns(f);
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
@@ -639,9 +656,7 @@ describe('Session Sync descendant authorization', () => {
         manifest: [{ sessionId: childId, cloudAgentSessionId: memberCloudSessionId }],
       },
     });
-    // Only the handle root owns the descendant, so the assertion cannot depend on
-    // which concurrent probe wins the race to abort its siblings.
-    const calls = await spyDescendantFor(f, root => root === f.kiloSessionId);
+    const calls = await spyMemberRootOwns(f);
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),

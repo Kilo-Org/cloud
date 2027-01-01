@@ -249,26 +249,47 @@ export function readChatEventPage(
     .toSQL();
   let rows: FeedRow[] = [...storage.sql.exec<FeedRow>(query.sql, ...query.params)];
   if (chunksPresent) {
-    const latestChunkCursor = sql<number>`(SELECT max("event_text_chunks"."mutation_cursor") FROM "event_text_chunks" WHERE "event_text_chunks"."event_id" = ${events.id})`;
-    const chunkedQuery = db
-      .select({
-        id: events.id,
-        entity_id: events.entity_id,
-        stream_event_type: events.stream_event_type,
-        payload: events.payload,
-        timestamp: events.timestamp,
-        mutation_cursor: latestChunkCursor,
-      })
-      .from(events)
-      .where(gt(latestChunkCursor, input.after))
-      .orderBy(asc(latestChunkCursor))
-      .limit(input.limit + 1)
-      .toSQL();
-    const chunkedRows = [...storage.sql.exec<FeedRow>(chunkedQuery.sql, ...chunkedQuery.params)];
+    // Chunked rows are ordered by their latest chunk cursor, derived from
+    // `event_text_chunks` so SQLite never scans the whole `events` table.
+    const chunkedEventsQuery = `
+      SELECT e."id" AS id, e."entity_id" AS entity_id,
+             e."stream_event_type" AS stream_event_type, e."payload" AS payload,
+             e."timestamp" AS timestamp, latest."cursor" AS mutation_cursor
+      FROM (
+        SELECT "event_id" AS event_id, max("mutation_cursor") AS cursor
+        FROM "event_text_chunks" INDEXED BY idx_event_text_chunks_mutation_cursor
+        WHERE "mutation_cursor" > ?
+        GROUP BY "event_id"
+        ORDER BY cursor
+        LIMIT ?
+      ) AS latest
+      JOIN "events" AS e ON e."id" = latest."event_id"
+      ORDER BY latest."cursor"
+    `;
+    const chunkedRows = [
+      ...storage.sql.exec<FeedRow>(chunkedEventsQuery, input.after, input.limit + 1),
+    ];
     if (chunkedRows.length > 0) {
+      // Load chunk deltas only for the returned chunked rows.
+      const chunkedChunksQuery = `
+        SELECT c."id" AS id, c."event_id" AS event_id, c."delta" AS delta,
+               c."timestamp" AS timestamp, c."mutation_cursor" AS mutation_cursor
+        FROM (
+          SELECT "event_id" AS event_id, max("mutation_cursor") AS cursor
+          FROM "event_text_chunks" INDEXED BY idx_event_text_chunks_mutation_cursor
+          WHERE "mutation_cursor" > ?
+          GROUP BY "event_id"
+          ORDER BY cursor
+          LIMIT ?
+        ) AS latest
+        JOIN "event_text_chunks" AS c ON c."event_id" = latest."event_id"
+        ORDER BY c."event_id", c."id"
+      `;
       const chunksByEvent = new Map<number, EventTextChunkRow[]>();
       for (const chunk of storage.sql.exec<EventTextChunkRow>(
-        `SELECT "id", "event_id", "delta", "timestamp", "mutation_cursor" FROM "event_text_chunks" ORDER BY "event_id", "id"`
+        chunkedChunksQuery,
+        input.after,
+        input.limit + 1
       )) {
         const list = chunksByEvent.get(chunk.event_id);
         if (list === undefined) chunksByEvent.set(chunk.event_id, [chunk]);

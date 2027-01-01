@@ -2150,6 +2150,158 @@ it('flushes streamed v1 text as chunks and overlays them for every read and a fr
   expect(JSON.parse(compacted.payload).properties.part.text).toBe('Hello world!');
 });
 
+it('filters cursor reads by the overlaid chunk cursor', async () => {
+  const { queries, partText, publish } = await fixture();
+  const part = (id: string, text: string) =>
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id,
+          messageID: `msg_${id}`,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text,
+        },
+      },
+    });
+  const first = part('prt_cursor_a', 'A');
+  const second = part('prt_cursor_b', 'B');
+  if (first === null || second === null) throw new Error('missing base parts');
+  publish({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_prt_cursor_a',
+      sessionID: kiloSessionId,
+      partID: 'prt_cursor_a',
+      field: 'text',
+      delta: '!',
+    },
+  });
+  partText.flushChunks();
+  const chunkCursor = queries.getUpdateCursor();
+  const firstCursor = first.mutation_cursor;
+  const secondCursor = second.mutation_cursor;
+  if (firstCursor === undefined || secondCursor === undefined)
+    throw new Error('missing mutation cursor');
+  expect(firstCursor).toBeLessThan(secondCursor);
+  expect(secondCursor).toBeLessThan(chunkCursor);
+  const partIds = (rows: { payload: string }[]) =>
+    rows.map(row => JSON.parse(row.payload).properties.part.id);
+
+  expect(partIds(queries.findByFilters({ afterCursor: secondCursor }))).toEqual(['prt_cursor_a']);
+  expect(partIds(queries.findByFilters({ throughCursor: secondCursor }))).toEqual(['prt_cursor_b']);
+  expect(
+    partIds(queries.findByFilters({ afterCursor: firstCursor, throughCursor: secondCursor }))
+  ).toEqual(['prt_cursor_b']);
+});
+
+it('orders cursor iteration by the overlaid chunk cursor', async () => {
+  const { queries, partText, publish } = await fixture();
+  const part = (id: string, text: string) =>
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id,
+          messageID: `msg_${id}`,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text,
+        },
+      },
+    });
+  const first = part('prt_order_a', 'A');
+  const second = part('prt_order_b', 'B');
+  if (first === null || second === null) throw new Error('missing base parts');
+  publish({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_prt_order_a',
+      sessionID: kiloSessionId,
+      partID: 'prt_order_a',
+      field: 'text',
+      delta: '!',
+    },
+  });
+  partText.flushChunks();
+  const chunkCursor = queries.getUpdateCursor();
+  const rows = [...queries.iterateByFilters({ afterCursor: 0 })];
+  expect(rows.map(row => JSON.parse(row.payload).properties.part.id)).toEqual([
+    'prt_order_b',
+    'prt_order_a',
+  ]);
+  expect(rows.map(row => row.mutation_cursor)).toEqual([second.mutation_cursor, chunkCursor]);
+  const limited = [...queries.iterateByFilters({ afterCursor: 0, throughCursor: chunkCursor })];
+  expect(limited.map(row => JSON.parse(row.payload).properties.part.id)).toEqual([
+    'prt_order_b',
+    'prt_order_a',
+  ]);
+});
+
+it('derives chunked feed pages from chunks without scanning events or loading every chunk', async () => {
+  const { partText, publish, db, storage, sqlite, statements } = await fixture();
+  const part = (id: string, text: string) =>
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id,
+          messageID: `msg_${id}`,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text,
+        },
+      },
+    });
+  part('prt_feed_a', 'A');
+  part('prt_feed_b', 'B');
+  publish({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_prt_feed_a',
+      sessionID: kiloSessionId,
+      partID: 'prt_feed_a',
+      field: 'text',
+      delta: '!',
+    },
+  });
+  partText.flushChunks();
+  statements.length = 0;
+  const page = readChatEventPage(db, storage, {
+    after: 0,
+    limit: 100,
+    maxBytes: 1_048_576,
+  });
+  expect(
+    page.items.map(item => {
+      const part = (item.data as { properties: { part: { id: string; text: string } } }).properties
+        .part;
+      return { id: part.id, text: part.text };
+    })
+  ).toEqual([
+    { id: 'prt_feed_b', text: 'B' },
+    { id: 'prt_feed_a', text: 'A!' },
+  ]);
+  const selects = statements.filter(statement => /^\s*select\b/i.test(statement.sql));
+  expect(selects.some(statement => /from\s+"?event_text_chunks"?/i.test(statement.sql))).toBe(true);
+  for (const statement of selects) {
+    const details = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${statement.sql}`)
+      .all(...statement.params)
+      .map(row => String((row as { detail: unknown }).detail));
+    expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
+    if (/from\s+"?event_text_chunks"?/i.test(statement.sql)) {
+      expect(details.some(detail => /SCAN\s+(?:event_text_chunks|c)\b/i.test(detail))).toBe(false);
+    }
+    if (statement.sql.includes('idx_event_text_chunks_mutation_cursor')) {
+      expect(details.some(detail => detail.includes('idx_event_text_chunks_mutation_cursor'))).toBe(
+        true
+      );
+    }
+  }
+});
+
 it('overlays chunked kilo2 text operations and deletes stale chunks on a full upsert', async () => {
   const { queries, partText, publish, sqlite, kv } = await fixture();
   publish({
@@ -2213,6 +2365,7 @@ it('overlays chunked kilo2 text operations and deletes stale chunks on a full up
   expect(
     sqlite.prepare('SELECT count(*) AS count FROM event_text_chunks').get() as { count: number }
   ).toEqual({ count: 0 });
+  expect(kv.get(EVENT_TEXT_CHUNKS_PRESENT_KEY)).toBeUndefined();
   expect(
     JSON.parse(queries.findByEntityId('message/msg_chunk_kilo2')?.payload ?? 'null').properties
       .message.content

@@ -338,6 +338,63 @@ export function createSessionEventQueries(
       return chunks === undefined ? row : overlayStoredTextChunks(row, chunks);
     });
   }
+  /**
+   * Compact every remaining pending chunk into its event row and delete the
+   * chunks inside one transaction. Cursor-filtered reads call this first so
+   * their filters and ordering see the overlaid cursor; other reads overlay
+   * the same chunks without requiring a write.
+   */
+  function materializeTextChunks(): void {
+    if (!chunksPresent()) return;
+    storage.transactionSync(() => {
+      const eventIds = [
+        ...storage.sql.exec<{ event_id: number } & Record<string, SqlStorageValue>>(
+          `SELECT DISTINCT "event_id" FROM "event_text_chunks" ORDER BY "event_id"`
+        ),
+      ].map(row => row.event_id);
+      for (const eventId of eventIds) {
+        const row = db.select(columns).from(events).where(eq(events.id, eventId)).get();
+        const chunks = db
+          .select(chunkColumns)
+          .from(eventTextChunks)
+          .where(eq(eventTextChunks.event_id, eventId))
+          .orderBy(asc(eventTextChunks.id))
+          .all();
+        if (row !== undefined && chunks.length > 0) {
+          const compacted = overlayStoredTextChunks(row, chunks);
+          db.update(events)
+            .set({
+              payload: compacted.payload,
+              timestamp: compacted.timestamp,
+              mutation_cursor: compacted.mutation_cursor,
+            })
+            .where(eq(events.id, eventId))
+            .run();
+        }
+        db.delete(eventTextChunks).where(eq(eventTextChunks.event_id, eventId)).run();
+      }
+      kv?.delete(EVENT_TEXT_CHUNKS_PRESENT_KEY);
+    });
+  }
+  /**
+   * Cursor filters and ordering read `events.mutation_cursor`, while pending
+   * chunks carry newer cursors for their event row. Compact first so a cursor
+   * read sees one authoritative cursor per row.
+   */
+  function materializeBeforeCursorRead(filters: EventQueryFilters): void {
+    if (
+      chunksPresent() &&
+      (filters.afterCursor !== undefined || filters.throughCursor !== undefined)
+    ) {
+      materializeTextChunks();
+    }
+  }
+  /** Clear the KV flag as soon as the last pending chunk row is deleted. */
+  function clearChunksPresentIfEmpty(): void {
+    if (!chunksPresent()) return;
+    const remaining = db.select({ id: eventTextChunks.id }).from(eventTextChunks).limit(1).get();
+    if (remaining === undefined) kv?.delete(EVENT_TEXT_CHUNKS_PRESENT_KEY);
+  }
   const read = (filters: EventQueryFilters) =>
     db
       .select(columns)
@@ -519,6 +576,7 @@ export function createSessionEventQueries(
       }
       if (chunksPresent()) {
         db.delete(eventTextChunks).where(eq(eventTextChunks.event_id, insertedId)).run();
+        clearChunksPresentIfEmpty();
       }
       if (trackInsertion) overflow = noteInsertedRow(insertedId, params.entityId);
       return { id: insertedId, cursor };
@@ -605,6 +663,7 @@ export function createSessionEventQueries(
             db.delete(eventTextChunks).where(eq(eventTextChunks.event_id, row.id)).run();
           }
         });
+        clearChunksPresentIfEmpty();
       });
     },
     /**
@@ -638,43 +697,7 @@ export function createSessionEventQueries(
         kv?.put(EVENT_TEXT_CHUNKS_PRESENT_KEY, true);
       });
     },
-    /**
-     * Compact every remaining pending chunk into its event row and delete the
-     * chunks inside one transaction. Reads (`findByEntityId`, …) overlay the
-     * same chunks, so this is an optimization rather than a correctness step.
-     */
-    materializeTextChunks(): void {
-      if (!chunksPresent()) return;
-      storage.transactionSync(() => {
-        const eventIds = [
-          ...storage.sql.exec<{ event_id: number } & Record<string, SqlStorageValue>>(
-            `SELECT DISTINCT "event_id" FROM "event_text_chunks" ORDER BY "event_id"`
-          ),
-        ].map(row => row.event_id);
-        for (const eventId of eventIds) {
-          const row = db.select(columns).from(events).where(eq(events.id, eventId)).get();
-          const chunks = db
-            .select(chunkColumns)
-            .from(eventTextChunks)
-            .where(eq(eventTextChunks.event_id, eventId))
-            .orderBy(asc(eventTextChunks.id))
-            .all();
-          if (row !== undefined && chunks.length > 0) {
-            const compacted = overlayStoredTextChunks(row, chunks);
-            db.update(events)
-              .set({
-                payload: compacted.payload,
-                timestamp: compacted.timestamp,
-                mutation_cursor: compacted.mutation_cursor,
-              })
-              .where(eq(events.id, eventId))
-              .run();
-          }
-          db.delete(eventTextChunks).where(eq(eventTextChunks.event_id, eventId)).run();
-        }
-        kv?.delete(EVENT_TEXT_CHUNKS_PRESENT_KEY);
-      });
-    },
+    materializeTextChunks,
     findById(id: number): StoredEvent | null {
       return overlayOne(db.select(columns).from(events).where(eq(events.id, id)).get() ?? null);
     },
@@ -700,10 +723,12 @@ export function createSessionEventQueries(
       );
     },
     findByFilters(filters: EventQueryFilters): StoredEvent[] {
+      materializeBeforeCursorRead(filters);
       const query = read(filters);
       return overlayMany((filters.limit === undefined ? query : query.limit(filters.limit)).all());
     },
     *iterateByFilters(filters: Omit<EventQueryFilters, 'limit'>): Generator<StoredEvent> {
+      materializeBeforeCursorRead(filters);
       const query = read(filters).toSQL();
       const chunkMap = chunksPresent() ? readChunkMap() : undefined;
       for (const row of storage.sql.exec<StoredEvent & Record<string, SqlStorageValue>>(

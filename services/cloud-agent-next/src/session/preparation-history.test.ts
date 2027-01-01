@@ -513,6 +513,110 @@ describe('preparation output buffering', () => {
     expect(Buffer.byteLength(buffered.outputTail ?? '')).toBeLessThanOrEqual(65_536);
   });
 
+  it('does not flush buffered output on metadata reads while overlaying buffered revisions', () => {
+    const base = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(base);
+    let upserts = 0;
+    const eventQueries = {
+      ...base,
+      upsert: (params: Parameters<typeof base.upsert>[0]) => {
+        upserts++;
+        return base.upsert(params);
+      },
+    } as typeof base;
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'first ',
+      timestamp: 6000,
+    });
+
+    expect(upserts).toBe(0);
+    expect(readPreparationAttempt(eventQueries, attemptId)?.revision).toBe(3);
+    expect(upserts).toBe(0);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBeUndefined();
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').revision).toBe(2);
+
+    const attempts = listPreparationAttempts(eventQueries);
+    expect(upserts).toBe(0);
+    expect(attempts[0]?.revision).toBe(3);
+    expect(attempts[0]?.steps[0]?.revision).toBe(3);
+    expect(attempts[0]?.steps[0]).not.toHaveProperty('outputTail');
+    expect(attempts[0]?.steps[0]).not.toHaveProperty('outputTruncated');
+
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'second',
+      timestamp: 6100,
+    });
+    expect(readPreparationAttempt(eventQueries, attemptId)?.revision).toBe(4);
+    expect(listPreparationAttempts(eventQueries)[0]?.revision).toBe(4);
+    expect(listPreparationAttempts(eventQueries)[0]?.steps[0]?.revision).toBe(4);
+    expect(upserts).toBe(0);
+    expect(readStep(eventQueries, attemptId, 'phase:kilo_server').outputTail).toBeUndefined();
+
+    const steps = readPreparationSteps(eventQueries, attemptId);
+    expect(upserts).toBe(2);
+    expect(steps[0]?.outputTail).toBe('first second');
+    expect(steps[0]?.revision).toBe(4);
+    expect(readAttempt(eventQueries, attemptId).revision).toBe(4);
+  });
+
+  it('keeps lifecycle revisions above buffered output revisions observed by metadata reads', () => {
+    const eventQueries = createMemoryEventQueries();
+    const { attemptId } = seedRunningAttempt(eventQueries);
+    const buffer = createPreparationOutputBuffer({
+      eventQueries,
+      sessionId: 'sess-1',
+      broadcast: () => {},
+      flushDelayMs: 0,
+    });
+    buffer.recordOutput({
+      attemptId,
+      triggerMessageId: 'msg-1',
+      step: 'kilo_server',
+      message: 'Starting Kilo output',
+      stepId: 'phase:kilo_server',
+      output: 'buffered chunk',
+      timestamp: 6000,
+    });
+
+    const revision = (readPreparationAttempt(eventQueries, attemptId)?.revision ?? 0) + 1;
+    const listed = listPreparationAttempts(eventQueries);
+    expect((listed[0]?.revision ?? 0) + 1).toBe(revision);
+
+    const applied = materializePreparationEvent(eventQueries, storedEvent(6200), {
+      version: 2,
+      attemptId,
+      triggerMessageId: 'msg-1',
+      revision,
+      timestamp: 6200,
+      step: 'kilo_server',
+      message: 'Starting Kilo',
+      action: 'step_completed',
+      stepId: 'phase:kilo_server',
+    });
+
+    expect(applied).toBe(true);
+    const step = readStep(eventQueries, attemptId, 'phase:kilo_server');
+    expect(step.status).toBe('completed');
+    expect(step.revision).toBe(revision);
+    expect(step.outputTail).toBe('buffered chunk');
+  });
+
   it('flushes pending output before snapshot reads and lifecycle transitions', () => {
     const eventQueries = createMemoryEventQueries();
     const { attemptId } = seedRunningAttempt(eventQueries);

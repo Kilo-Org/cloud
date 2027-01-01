@@ -209,6 +209,8 @@ export type PreparationOutputBuffer = {
 type RegisteredOutputBuffer = {
   flush(): void;
   invalidateAll(): void;
+  bufferedAttemptRevision(attemptId: string): number;
+  collectRevisions(attemptRevisions: Map<string, number>, stepRevisions: Map<string, number>): void;
 };
 
 const outputBuffersByQueries = new WeakMap<SessionEventQueries, Set<RegisteredOutputBuffer>>();
@@ -223,6 +225,31 @@ function invalidateOutputBuffers(eventQueries: SessionEventQueries): void {
   const buffers = outputBuffersByQueries.get(eventQueries);
   if (buffers === undefined) return;
   for (const buffer of buffers) buffer.invalidateAll();
+}
+
+function maxBufferedAttemptRevision(eventQueries: SessionEventQueries, attemptId: string): number {
+  const buffers = outputBuffersByQueries.get(eventQueries);
+  if (buffers === undefined) return 0;
+  let revision = 0;
+  for (const buffer of buffers) {
+    const candidate = buffer.bufferedAttemptRevision(attemptId);
+    if (candidate > revision) revision = candidate;
+  }
+  return revision;
+}
+
+type BufferedRevisions = {
+  attemptRevisions: Map<string, number>;
+  stepRevisions: Map<string, number>;
+};
+
+function collectBufferedRevisions(eventQueries: SessionEventQueries): BufferedRevisions | null {
+  const buffers = outputBuffersByQueries.get(eventQueries);
+  if (buffers === undefined || buffers.size === 0) return null;
+  const attemptRevisions = new Map<string, number>();
+  const stepRevisions = new Map<string, number>();
+  for (const buffer of buffers) buffer.collectRevisions(attemptRevisions, stepRevisions);
+  return { attemptRevisions, stepRevisions };
 }
 
 export function createPreparationOutputBuffer(options: {
@@ -459,6 +486,33 @@ export function createPreparationOutputBuffer(options: {
     flushEntries(all);
   }
 
+  function bufferedAttemptRevision(attemptId: string): number {
+    let revision = 0;
+    for (const entry of entries.values()) {
+      if (entry.attemptId === attemptId && entry.lastRevision > revision) {
+        revision = entry.lastRevision;
+      }
+    }
+    return revision;
+  }
+
+  function collectRevisions(
+    attemptRevisions: Map<string, number>,
+    stepRevisions: Map<string, number>
+  ): void {
+    for (const entry of entries.values()) {
+      const attemptRevision = attemptRevisions.get(entry.attemptId) ?? 0;
+      if (entry.lastRevision > attemptRevision) {
+        attemptRevisions.set(entry.attemptId, entry.lastRevision);
+      }
+      const stepKey = `${entry.attemptId}\u0000${entry.stepId}`;
+      const stepRevision = stepRevisions.get(stepKey) ?? 0;
+      if (entry.lastRevision > stepRevision) {
+        stepRevisions.set(stepKey, entry.lastRevision);
+      }
+    }
+  }
+
   const buffer: PreparationOutputBuffer = {
     recordOutput,
     flush,
@@ -475,7 +529,7 @@ export function createPreparationOutputBuffer(options: {
     registered = new Set();
     outputBuffersByQueries.set(eventQueries, registered);
   }
-  registered.add({ flush, invalidateAll });
+  registered.add({ flush, invalidateAll, bufferedAttemptRevision, collectRevisions });
   return buffer;
 }
 
@@ -685,10 +739,13 @@ export function readPreparationAttempt(
   eventQueries: SessionEventQueries,
   attemptId: string
 ): Omit<PreparationAttempt, 'steps'> | null {
-  flushOutputBuffers(eventQueries);
   const row = eventQueries.findByEntityId(attemptEntityId(attemptId));
   const snapshot = row ? parseSnapshot(row.payload) : null;
-  return snapshot?.action === 'attempt_snapshot' ? snapshot.attempt : null;
+  if (snapshot?.action !== 'attempt_snapshot') return null;
+  const bufferedRevision = maxBufferedAttemptRevision(eventQueries, attemptId);
+  return bufferedRevision > snapshot.attempt.revision
+    ? { ...snapshot.attempt, revision: bufferedRevision }
+    : snapshot.attempt;
 }
 
 function comparePreparationSteps(a: PreparationStepSnapshot, b: PreparationStepSnapshot): number {
@@ -736,7 +793,7 @@ export function readLatestPreparationAttemptForMessage(
  * Step output is left out: only an opened step shows it, and the stream sends it.
  */
 export function listPreparationAttempts(eventQueries: SessionEventQueries): PreparationAttempt[] {
-  flushOutputBuffers(eventQueries);
+  const buffered = collectBufferedRevisions(eventQueries);
   const attempts: PreparationAttempt[] = [];
   const stepsByAttempt = new Map<string, PreparationStepSnapshot[]>();
   for (const row of eventQueries.findByEntityPrefix('preparation/attempt/')) {
@@ -744,7 +801,12 @@ export function listPreparationAttempts(eventQueries: SessionEventQueries): Prep
     if (!entry) continue;
     const { snapshot } = entry;
     if (snapshot.action === 'attempt_snapshot') {
-      attempts.push({ ...snapshot.attempt, steps: [] });
+      const bufferedRevision = buffered?.attemptRevisions.get(snapshot.attempt.id) ?? 0;
+      const attempt =
+        bufferedRevision > snapshot.attempt.revision
+          ? { ...snapshot.attempt, revision: bufferedRevision }
+          : snapshot.attempt;
+      attempts.push({ ...attempt, steps: [] });
       continue;
     }
     if (entry.attemptId === null) continue;
@@ -755,7 +817,10 @@ export function listPreparationAttempts(eventQueries: SessionEventQueries): Prep
   for (const attempt of attempts) {
     attempt.steps = (stepsByAttempt.get(attempt.id) ?? [])
       .sort(comparePreparationSteps)
-      .map(({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => step);
+      .map(({ outputTail: _outputTail, outputTruncated: _outputTruncated, ...step }) => {
+        const bufferedRevision = buffered?.stepRevisions.get(`${attempt.id}\u0000${step.id}`) ?? 0;
+        return bufferedRevision > step.revision ? { ...step, revision: bufferedRevision } : step;
+      });
   }
   return attempts.sort((a, b) => a.startedAt - b.startedAt);
 }

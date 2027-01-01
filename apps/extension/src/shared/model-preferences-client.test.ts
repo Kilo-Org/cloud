@@ -1,5 +1,6 @@
 /* eslint-disable max-lines -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { AccountCredential } from './account-credential';
 import type { FetchLike } from './kilo-api-url';
 import {
   addModelFavorite,
@@ -66,10 +67,18 @@ const expectModelPreferencesError = async (
   });
 };
 
+const credentialWith = (
+  tokenFor: AccountCredential['tokenFor'] = () => Promise.resolve('token-1'),
+  apiBaseUrl = 'https://app.kilo.ai'
+): AccountCredential => ({
+  apiBaseUrl,
+  identity: 'test-account',
+  tokenFor,
+});
+
 const clientOpts = (fetch: FetchLike) => ({
-  apiBaseUrl: 'https://app.kilo.ai',
+  credential: credentialWith(),
   fetch,
-  token: 'token-1',
 });
 
 const classify = (status: number | null, trpcCode: string | null) =>
@@ -93,13 +102,21 @@ const trpcError = ({
 
 describe('model preferences client', () => {
   it('fetches personal preferences without an input query param', async () => {
+    const tokenFor = vi.fn((_scope: string, _path?: string) => Promise.resolve('token-1'));
     const { fetch, seen } = captureFetch(() => favoritesEnvelope(['anthropic/claude-sonnet-4']));
     await expect(
-      fetchModelPreferences({ apiBaseUrl: 'https://app.kilo.ai/', fetch, token: 'token-1' })
+      fetchModelPreferences({
+        credential: credentialWith(tokenFor, 'https://app.kilo.ai/'),
+        fetch,
+      })
     ).resolves.toStrictEqual({
       favorites: ['anthropic/claude-sonnet-4'],
       lastSelected: null,
     });
+    expect(tokenFor).toHaveBeenCalledExactlyOnceWith(
+      'kilo-api:model-preferences.read',
+      'modelPreferences.get'
+    );
     const request = firstRequest(seen);
     expect(request.input).toBe('https://app.kilo.ai/api/trpc/modelPreferences.get');
     expect(request.input).not.toContain('batch');
@@ -186,12 +203,17 @@ describe('model preferences client', () => {
   });
 
   it('posts add favorite with raw model JSON and no scope', async () => {
+    const tokenFor = vi.fn((_scope: string, _path?: string) => Promise.resolve('token-1'));
     const { fetch, seen } = captureFetch(() => mutationEnvelope());
     await addModelFavorite({
-      ...clientOpts(fetch),
-      apiBaseUrl: 'https://app.kilo.ai/',
+      credential: credentialWith(tokenFor, 'https://app.kilo.ai/'),
+      fetch,
       model: 'anthropic/claude-sonnet-4',
     });
+    expect(tokenFor).toHaveBeenCalledExactlyOnceWith(
+      'kilo-api:model-preferences.write',
+      'modelPreferences.addFavorite'
+    );
     const request = firstRequest(seen);
     expect({
       authorization: request.headers.get('authorization'),
@@ -211,12 +233,17 @@ describe('model preferences client', () => {
   });
 
   it('posts remove favorite with raw model JSON and no scope', async () => {
+    const tokenFor = vi.fn((_scope: string, _path?: string) => Promise.resolve('token-1'));
     const { fetch, seen } = captureFetch(() => mutationEnvelope());
     await removeModelFavorite({
-      ...clientOpts(fetch),
-      apiBaseUrl: 'https://app.kilo.ai/',
+      credential: credentialWith(tokenFor, 'https://app.kilo.ai/'),
+      fetch,
       model: 'anthropic/claude-sonnet-4',
     });
+    expect(tokenFor).toHaveBeenCalledExactlyOnceWith(
+      'kilo-api:model-preferences.write',
+      'modelPreferences.removeFavorite'
+    );
     const request = firstRequest(seen);
     expect({
       authorization: request.headers.get('authorization'),

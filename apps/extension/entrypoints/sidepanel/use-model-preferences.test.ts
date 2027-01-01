@@ -437,7 +437,8 @@ describe('useModelPreferences hook', () => {
       return Promise.resolve(favoritesResponse([]));
     });
     vi.stubGlobal('fetch', fetchMock);
-    const wrapper = createWrapper(createClient(), createCredential());
+    const tokenFor = vi.fn((_scope: string, _path?: string) => Promise.resolve('bearer-token'));
+    const wrapper = createWrapper(createClient(), { ...createCredential(), tokenFor });
     const { result, rerender } = renderHook(
       ({ auth, organizationId }: { auth: SignedInAccount; organizationId: string | undefined }) =>
         useModelPreferences({ auth, organizationId }),
@@ -454,6 +455,14 @@ describe('useModelPreferences hook', () => {
     await waitFor(() => {
       expect(result.current.toggleError).toBe(true);
     });
+    expect(tokenFor.mock.calls).toContainEqual([
+      'kilo-api:model-preferences.read',
+      'modelPreferences.get',
+    ]);
+    expect(tokenFor.mock.calls).toContainEqual([
+      'kilo-api:model-preferences.write',
+      'modelPreferences.addFavorite',
+    ]);
 
     act(() => {
       result.current.toggleFavorite(favoriteModel);
@@ -609,7 +618,10 @@ describe('useModelPreferences hook', () => {
       expect(result.current.status).toBe('ready');
     });
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(tokenFor).toHaveBeenCalledExactlyOnceWith('kilo-api:model-preferences.read');
+    expect(tokenFor).toHaveBeenCalledExactlyOnceWith(
+      'kilo-api:model-preferences.read',
+      'modelPreferences.get'
+    );
   });
 
   it('keeps favorites and reuses the loaded preferences across enabled toggles', async () => {

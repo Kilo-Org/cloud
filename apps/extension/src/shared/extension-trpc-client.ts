@@ -2,11 +2,22 @@ import { createTRPCClient, httpLink } from '@trpc/client';
 import type { MobileRouter } from '@kilocode/trpc/mobile';
 import { trpcScopeFor } from './account-credential';
 import type { AccountCredential } from './account-credential';
+import type { FetchLike } from './kilo-api-url';
 
 /** The client type the panel's Agents surface consumes. */
 export type ExtensionTrpcClient = ReturnType<typeof createTRPCClient<MobileRouter>>;
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
+
+/* tRPC's FetchEsque passes `signal: undefined` where DOM RequestInit allows only null. */
+type TrpcFetchInit =
+  | RequestInit
+  | {
+      readonly body?: BodyInit | null;
+      readonly headers?: HeadersInit;
+      readonly method?: string;
+      readonly signal?: AbortSignal | undefined;
+    };
 
 /**
  * Creates a tRPC client scoped to the MobileRouter type, with one request per procedure so each
@@ -19,16 +30,25 @@ const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 export const createExtensionTrpcClient = ({
   apiBaseUrl,
   credential,
+  fetch,
 }: {
   readonly apiBaseUrl: string;
   readonly credential: AccountCredential;
+  readonly fetch?: FetchLike;
 }): ExtensionTrpcClient => {
   const trpcUrl = `${trimTrailingSlash(apiBaseUrl)}/api/trpc`;
 
   return createTRPCClient<MobileRouter>({
     links: [
       httpLink({
+        ...(fetch === undefined
+          ? {}
+          : {
+              fetch: (input: RequestInfo | URL, init?: TrpcFetchInit) =>
+                Promise.resolve(fetch(String(input), init as RequestInit | undefined)),
+            }),
         headers: async ({ op }) => ({
+          Accept: 'application/json',
           Authorization: `Bearer ${await credential.tokenFor(trpcScopeFor(op.path), op.path)}`,
         }),
         url: trpcUrl,

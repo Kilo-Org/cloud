@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { QueryObserverResult, RefetchOptions } from '@tanstack/react-query';
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SignedInAccount } from '@/src/shared/account-credential';
-import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import {
   addModelFavorite,
@@ -79,11 +78,10 @@ export const useModelPreferences = ({
     enabled: enabled && auth.identity !== '',
     queryFn: async ({ signal }) =>
       fetchModelPreferences({
-        apiBaseUrl: credential.apiBaseUrl,
+        credential,
         fetch: fetchFromWindow,
         organizationId,
         signal,
-        token: await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesRead),
       }),
     queryKey,
     staleTime: 5 * 60_000,
@@ -146,22 +144,18 @@ export const useModelPreferences = ({
         const isFavorite = (cached?.favorites ?? []).includes(model.id);
         const result = await runOptimisticFavoriteToggle({
           modelId: model.id,
-          mutate: async () => {
-            const token = await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesWrite);
-            return isFavorite
+          mutate: () =>
+            isFavorite
               ? removeModelFavorite({
-                  apiBaseUrl: credential.apiBaseUrl,
+                  credential,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  token,
                 })
               : addModelFavorite({
-                  apiBaseUrl: credential.apiBaseUrl,
+                  credential,
                   fetch: fetchFromWindow,
                   model: model.id,
-                  token,
-                });
-          },
+                }),
           queryClient,
           queryKey: enqueuedQueryKey,
         });

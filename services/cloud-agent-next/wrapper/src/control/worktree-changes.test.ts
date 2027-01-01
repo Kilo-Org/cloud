@@ -216,6 +216,48 @@ describe('scoped worktree capture', () => {
     }
   });
 
+  it('resolves canonicality once per captured untracked file state', async () => {
+    await writeFile(join(directory, 'untracked.txt'), 'untracked\n');
+    realpathCalls = 0;
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    const record = snapshot.files.find(file => file.path === 'untracked.txt');
+    expect(record?.content).toEqual({
+      status: 'available',
+      source: 'current',
+      text: 'untracked\n',
+    });
+    expect(record?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('+untracked\n'),
+    });
+    expect(realpathCalls).toBe(1);
+  });
+
+  it('omits a symlinked untracked ancestor as unsupported', async () => {
+    const target = join(directory, 'target');
+    await mkdir(target);
+    await writeFile(join(target, 'file.txt'), 'outside\n');
+    await symlink(target, join(directory, 'linked'));
+    const injectedGit: typeof runGit = async (args, options) => {
+      const result = await runGit(args, options);
+      if (args.includes('ls-files') && args.includes('--others')) {
+        const stdout = 'linked/file.txt\0';
+        return { ...result, stdout, stdoutBytes: Buffer.from(stdout) };
+      }
+      return result;
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.files.find(file => file.path === 'linked/file.txt')).toMatchObject({
+      diff: { status: 'omitted', reason: 'unsupported' },
+      content: { status: 'unavailable', reason: 'unsupported' },
+    });
+    const error = await collectWorktreeChanges(directory, { revision: 1 }, injectedGit).then(
+      () => new Error('Expected worktree capture to fail'),
+      (caught: unknown) => caught
+    );
+    expect(error).toMatchObject({ reason: 'unsupported' });
+  });
+
   it('keeps committed and uncommitted edits that cancel in a combined comparison', async () => {
     await commit('committed\n');
     await writeFile(join(directory, 'same.txt'), 'base\n');

@@ -26,7 +26,7 @@
     "check:migrations": "ttsx --project scripts/tsconfig.json scripts/check-migrations.ts",
     "check:package": "ttsx --project scripts/tsconfig.json scripts/check-package.ts",
     "check:platform": "ttsx --project scripts/tsconfig.json scripts/check-platform.ts",
-    "lint": "pnpm -w exec oxlint --config packages/harness-sdk/.oxlintrc.json packages/harness-sdk/src packages/harness-sdk/scripts/check-ci.mjs packages/harness-sdk/scripts/check-ci.test.mjs",
+    "lint": "pnpm -w exec oxlint --config packages/harness-sdk/.oxlintrc.json packages/harness-sdk/src && pnpm -w exec oxlint --config .oxlintrc.json packages/harness-sdk/scripts/check-ci.mjs packages/harness-sdk/scripts/check-ci.test.mjs",
     "migrations": "drizzle-kit generate && ttsx --project scripts/tsconfig.json scripts/inline-migrations.ts && pnpm -w exec oxfmt packages/harness-sdk/src/plugins/store/migrations.ts",
     "test": "vitest run",
     "test:ci-runner": "node --test scripts/check-ci.test.mjs",

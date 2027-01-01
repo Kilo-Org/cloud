@@ -398,6 +398,18 @@ const CASES = [
     name: 'apps/mobile pull request',
     event: 'pull_request',
     mutate: { 'apps/mobile/src/index.ts': 'export const mobile = 2;\n' },
+    spot: plan => {
+      const typecheck = plan.tasks.find(task => task.input.kind === 'mobile-typecheck');
+      assert.equal(typecheck.input.trpcOnly, false);
+      for (const kind of ['mobile-typecheck', 'mobile-lint', 'mobile-check-unused']) {
+        const task = plan.tasks.find(entry => entry.input.kind === kind);
+        assert.equal(
+          Object.hasOwn(task.input, 'probeBase'),
+          false,
+          `${kind} runs the full check for a direct app change`
+        );
+      }
+    },
   },
   {
     name: 'apps/extension pull request',
@@ -462,6 +474,14 @@ const CASES = [
       assert.ok(!obligations.includes('mobile/i18n-leftover'));
       const typecheck = plan.tasks.find(task => task.input.kind === 'mobile-typecheck');
       assert.equal(typecheck.input.trpcOnly, true);
+      for (const kind of ['mobile-typecheck', 'mobile-lint', 'mobile-check-unused']) {
+        const task = plan.tasks.find(entry => entry.input.kind === kind);
+        assert.equal(
+          task.input.probeBase,
+          plan.baseSha,
+          `${kind} probes the declaration program against the base`
+        );
+      }
     },
   },
   {
@@ -1439,6 +1459,13 @@ test('invalid base selection keeps baseValid false and does not force full ident
     assert.ok(suites.ci.obligations.includes('dedicated/format-check'));
     assert.ok(!suites['extension-ci'].obligations.includes('extension/verify'));
     assert.ok(suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'));
+    for (const task of plan.tasks) {
+      assert.equal(
+        Object.hasOwn(task.input, 'probeBase'),
+        false,
+        'a plan without a valid base never asks a task to skip on the probe'
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -2446,6 +2473,24 @@ test('task cache keys cover the audited deterministic task allowlist', () => {
       },
     ],
     [
+      'mobile-typecheck with probeBase',
+      {
+        key: 'kilo-app-ci/mobile/mobile-typecheck',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-typecheck'],
+        input: { kind: 'mobile-typecheck', trpcOnly: true, probeBase: 'a'.repeat(40) },
+      },
+    ],
+    [
+      'mobile-lint with probeBase',
+      {
+        key: 'kilo-app-ci/mobile/mobile-lint',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-lint'],
+        input: { kind: 'mobile-lint', probeBase: 'b'.repeat(40) },
+      },
+    ],
+    [
       'mobile-lint',
       {
         key: 'kilo-app-ci/mobile/mobile-lint',
@@ -2881,6 +2926,15 @@ test('task cache eligibility fails closed for every unaudited input', () => {
       }),
     ],
     ['unknown kind', cacheArgs({ input: { kind: 'not-a-task-kind' } })],
+    [
+      'invalid probeBase',
+      cacheArgs({
+        key: 'kilo-app-ci/mobile/mobile-lint',
+        suite: 'kilo-app-ci',
+        obligations: ['mobile/mobile-lint'],
+        input: { kind: 'mobile-lint', probeBase: 'not-a-sha' },
+      }),
+    ],
     [
       'workspace heartbeatResponsible',
       workspaceCacheArgs({

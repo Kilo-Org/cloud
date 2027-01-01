@@ -2123,6 +2123,47 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     !fullTypecheck.steps.some(step => step.args.includes('config')),
     'expo config is only read for tRPC-only mobile changes'
   );
+  const probeBase = 'a'.repeat(40);
+  const probedTypecheck = resolveTaskCommand(
+    task({ input: { kind: 'mobile-typecheck', trpcOnly: true, probeBase } })
+  );
+  assert.equal(probedTypecheck.steps[1].command, 'node');
+  assert.deepEqual(probedTypecheck.steps[1].args, ['scripts/ci/trpc-program-probe.mjs']);
+  assert.equal(probedTypecheck.steps[1].env.TRPC_PROBE_BASE, probeBase);
+  assert.equal(probedTypecheck.steps[1].trpcProbe, true);
+  assert.ok(
+    probedTypecheck.steps.slice(2).every(entry => entry.skipWhenTrpcUnchanged === true),
+    'every step after the probe is gated on types_changed=false'
+  );
+  assert.ok(
+    probedTypecheck.steps.slice(2).some(entry => entry.prewarmDistCache),
+    'the declaration build is gated too'
+  );
+  for (const kind of ['mobile-lint', 'mobile-check-unused']) {
+    const probed = resolveTaskCommand(task({ input: { kind, probeBase } }));
+    assert.equal(probed.steps[1].command, 'node');
+    assert.deepEqual(probed.steps[1].args, ['scripts/ci/trpc-program-probe.mjs']);
+    assert.equal(probed.steps[1].env.TRPC_PROBE_BASE, probeBase);
+    assert.ok(
+      probed.steps.slice(2).every(entry => entry.skipWhenTrpcUnchanged === true),
+      `${kind} gates every step after the probe`
+    );
+    const plain = resolveTaskCommand(task({ input: { kind } }));
+    assert.ok(
+      !plain.steps.some(entry => entry.trpcProbe || entry.skipWhenTrpcUnchanged),
+      `${kind} runs the full check without a probe base`
+    );
+  }
+  assert.ok(
+    !resolveTaskCommand(task({ input: { kind: 'mobile-typecheck', trpcOnly: true } })).steps.some(
+      entry => entry.trpcProbe
+    ),
+    'a missing probeBase leaves the typecheck unprobed'
+  );
+  assert.throws(
+    () => resolveTaskCommand(task({ input: { kind: 'mobile-lint', probeBase: 'not-a-sha' } })),
+    /probeBase must be a 40-character hex sha/
+  );
   assert.ok(
     mobile.includes("if: needs.mobile-changes.outputs.trpc_only == 'true'"),
     'kilo-app-ci.yml carries the conditional Expo config validation'
@@ -2450,6 +2491,15 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
       'kilocode-monorepo',
     ]);
   }
+  const probedCheckUnused = resolveTaskCommand(
+    installTask({ kind: 'mobile-check-unused', probeBase: 'c'.repeat(40) })
+  );
+  assert.deepEqual(filterPairs(probedCheckUnused.steps[0]), [
+    'kilo-app...',
+    '@kilocode/trpc...',
+    'web...',
+    'kilocode-monorepo',
+  ]);
   const extensionVerify = resolveTaskCommand(installTask({ kind: 'extension-verify' }));
   assert.deepEqual(filterPairs(extensionVerify.steps[0]), [
     'kilo-extension...',
@@ -4366,6 +4416,178 @@ test('tryRestorePrewarmedDist clamps the key script timeout to the remaining bud
   );
   const elapsed = Date.now() - started;
   assert.ok(elapsed < 500, `key script timeout was clamped (${elapsed}ms)`);
+});
+
+function makeTrpcProbeWorkDir(name, { verdict = 'types_changed=false', exitCode = 0 } = {}) {
+  const workDir = join(rootDir, name);
+  const write = (rel, body) => {
+    const target = join(workDir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  write(
+    'scripts/ci/trpc-program-probe.mjs',
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync('ran.log', 'probe:' + (process.env.TRPC_PROBE_BASE ?? '') + '\\n');",
+      ...(verdict === null ? [] : [`console.log(${JSON.stringify(verdict)});`]),
+      ...(exitCode === 0 ? [] : [`process.exit(${exitCode});`]),
+      '',
+    ].join('\n')
+  );
+  write(
+    'scripts/ci/kwf-oxlint-parallel.mjs',
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync('ran.log', 'oxlint\\n');",
+      "console.log('oxlint ran');",
+      '',
+    ].join('\n')
+  );
+  write(
+    'record.mjs',
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync('ran.log', `${process.argv[2]}\\n`);",
+      'console.log(`${process.argv[2]} ran`);',
+      '',
+    ].join('\n')
+  );
+  write('apps/mobile/.expo/types/router.d.ts', 'export type Href = `${string}/login`;\n');
+  write(
+    'package.json',
+    `${JSON.stringify(
+      {
+        name: `${name}-fixture`,
+        private: true,
+        type: 'module',
+        scripts: {
+          build: 'node record.mjs build',
+          typecheck: 'node record.mjs typecheck',
+          'check:unused': 'node record.mjs check:unused',
+        },
+      },
+      null,
+      2
+    )}\n`
+  );
+  return workDir;
+}
+
+function readRanLog(workDir) {
+  const file = join(workDir, 'ran.log');
+  if (!existsSync(file)) return [];
+  return readFileSync(file, 'utf8').trim().split('\n').filter(Boolean);
+}
+
+test('executeTask skips gated mobile work when the tRPC probe reports an unchanged program', async () => {
+  const probeBase = 'a'.repeat(40);
+  for (const [kind, extra] of [
+    ['mobile-typecheck', { trpcOnly: true }],
+    ['mobile-lint', {}],
+    ['mobile-check-unused', {}],
+  ]) {
+    const workDir = makeTrpcProbeWorkDir(`trpc-probe-skip-${kind}`, {
+      verdict: 'types_changed=false',
+    });
+    const result = await withPluginCacheEnv(join(rootDir, 'trpc-probe-absent-cache'), () =>
+      executeTask(
+        {
+          version: 1,
+          taskKey: `kilo-app-ci/mobile/${kind}`,
+          suite: 'kilo-app-ci',
+          profile: 'normal',
+          timeoutSeconds: 60,
+          input: { kind, ...extra, probeBase },
+        },
+        { cwd: workDir, stream: false, policyRoot: workDir }
+      )
+    );
+    assert.equal(result.status, 'success', kind);
+    assert.equal(
+      result.summary,
+      'passed: tRPC declaration program unchanged; skipped gated steps',
+      kind
+    );
+    assert.deepEqual(readRanLog(workDir), [`probe:${probeBase}`], `${kind} runs only the probe`);
+    assert.ok(result.outputTail.includes('types_changed=false'), `${kind} keeps the verdict`);
+    assert.ok(result.outputTail.includes('kwf-task: skipped'), `${kind} reports skipped steps`);
+  }
+});
+
+test('executeTask fails open to the full mobile check for a positive or broken probe', async () => {
+  const probeBase = 'b'.repeat(40);
+  const fullCases = [
+    ['types_changed=true', { verdict: 'types_changed=true' }, 'typecheck'],
+    ['probe exit 1', { verdict: 'types_changed=false', exitCode: 1 }, 'typecheck'],
+    ['probe empty output', { verdict: null }, 'typecheck'],
+    ['mobile-lint', { verdict: 'types_changed=true', kind: 'mobile-lint' }, 'oxlint'],
+    [
+      'mobile-check-unused',
+      { verdict: 'types_changed=true', kind: 'mobile-check-unused' },
+      'check:unused',
+    ],
+  ];
+  for (const [label, options, expectedStep] of fullCases) {
+    const kind = options.kind ?? 'mobile-typecheck';
+    const workDir = makeTrpcProbeWorkDir(`trpc-probe-full-${label.replace(/\W+/g, '-')}`, options);
+    const result = await withPluginCacheEnv(join(rootDir, 'trpc-probe-absent-cache'), () =>
+      executeTask(
+        {
+          version: 1,
+          taskKey: `kilo-app-ci/mobile/${kind}`,
+          suite: 'kilo-app-ci',
+          profile: 'normal',
+          timeoutSeconds: 60,
+          input: {
+            kind,
+            ...(kind === 'mobile-typecheck' ? { trpcOnly: true } : {}),
+            probeBase,
+          },
+        },
+        { cwd: workDir, stream: false, policyRoot: workDir }
+      )
+    );
+    assert.equal(result.status, 'success', label);
+    assert.equal(result.summary, 'passed', label);
+    const ran = readRanLog(workDir);
+    assert.deepEqual(ran.slice(0, 1), [`probe:${probeBase}`], `${label} runs the probe first`);
+    assert.ok(ran.includes('build'), `${label} builds the gated distributions`);
+    assert.ok(ran.includes(expectedStep), `${label} runs the full mobile check`);
+    assert.ok(!result.outputTail.includes('kwf-task: skipped'), `${label} runs every step`);
+    if (label === 'probe exit 1') {
+      assert.ok(
+        result.outputTail.includes('tRPC declaration probe failed; running the full check'),
+        label
+      );
+    }
+    if (label === 'probe empty output') {
+      assert.ok(result.outputTail.includes('tRPC declaration probe produced no verdict'), label);
+    }
+  }
+  const workDir = makeTrpcProbeWorkDir('trpc-probe-no-base', { verdict: 'types_changed=false' });
+  const result = await withPluginCacheEnv(join(rootDir, 'trpc-probe-absent-cache'), () =>
+    executeTask(
+      {
+        version: 1,
+        taskKey: 'kilo-app-ci/mobile/mobile-typecheck',
+        suite: 'kilo-app-ci',
+        profile: 'normal',
+        timeoutSeconds: 60,
+        input: { kind: 'mobile-typecheck', trpcOnly: false },
+      },
+      { cwd: workDir, stream: false, policyRoot: workDir }
+    )
+  );
+  assert.equal(result.status, 'success');
+  assert.equal(result.summary, 'passed');
+  const noBaseRan = readRanLog(workDir);
+  assert.ok(
+    !noBaseRan.some(entry => entry.startsWith('probe:')),
+    'a task without probeBase never runs the probe'
+  );
+  assert.ok(noBaseRan.includes('build'));
+  assert.ok(noBaseRan.includes('typecheck'));
 });
 
 test('executeTask times out when the deadline expires during a cache hit', async () => {

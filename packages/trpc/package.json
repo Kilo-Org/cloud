@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsrs -p tsconfig.build.json --checkers 1 && rollup -c rollup.config.mjs",
+    "build": "tsrs -p tsconfig.build.json --checkers 1 && (TRPC_ROLLUP_ENTRY=index rollup -c rollup.config.mjs & index_pid=$!; TRPC_ROLLUP_ENTRY=mobile rollup -c rollup.config.mjs & mobile_pid=$!; wait $index_pid; index_ec=$?; wait $mobile_pid; mobile_ec=$?; test $index_ec -eq 0 -a $mobile_ec -eq 0)",
     "typecheck": "tsrs --noEmit"
   },
   "exports": {

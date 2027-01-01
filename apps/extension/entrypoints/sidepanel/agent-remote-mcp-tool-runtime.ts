@@ -2,6 +2,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
 import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import {
   capRemoteMcpToolResult,
@@ -12,6 +13,16 @@ import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import { callRemoteMcpTool } from './remote-mcp-client';
 
 type FetchLike = typeof fetch;
+
+const findAvailableServer = (
+  servers: readonly RemoteMcpServer[],
+  serverId: string
+): RemoteMcpServer | undefined => {
+  const server = servers.find(candidate => candidate.id === serverId);
+  return server !== undefined && server.enabled && server.status === 'connected'
+    ? server
+    : undefined;
+};
 
 const getMcpErrorText = (result: CallToolResult): string => {
   const text = result.content
@@ -48,10 +59,21 @@ export const executeRemoteMcpToolCall = async ({
     return { error: resolution.error, ok: false };
   }
 
-  const server = servers.find(candidate => candidate.id === resolution.route.serverId);
+  const unavailable = { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+  const snapshotServer = findAvailableServer(servers, resolution.route.serverId);
 
-  if (server === undefined || !server.enabled || server.status !== 'connected') {
-    return { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+  if (snapshotServer === undefined) {
+    return unavailable;
+  }
+
+  let server = snapshotServer;
+  if (storageArea !== undefined) {
+    const freshStore = await loadRemoteMcpStore(storageArea);
+    const freshServer = findAvailableServer(freshStore.servers, resolution.route.serverId);
+    if (freshServer === undefined) {
+      return unavailable;
+    }
+    server = freshServer;
   }
 
   const raw = await callRemoteMcpTool({

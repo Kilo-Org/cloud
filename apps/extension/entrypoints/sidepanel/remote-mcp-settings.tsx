@@ -533,7 +533,10 @@ export const RemoteMcpSettings = (): JSX.Element => {
         ? nextStore.servers.find(candidate => !previousIds.has(candidate.id))
         : nextStore.servers.find(candidate => candidate.id === existing.id);
     if (savedServer !== undefined) {
-      await connectServer(savedServer);
+      invalidateRemoteMcpSession(savedServer.id);
+      if (savedServer.enabled) {
+        await connectServer(savedServer);
+      }
     }
     return null;
   };

@@ -1151,7 +1151,7 @@ export const AgentChatPanel = ({
             event,
             fetch: globalThis.fetch,
             routes: remoteMcpRoutes,
-            servers: remoteMcpServers,
+            servers: store.get(remoteMcpStoreAtom).servers,
             signal: runState.abort.signal,
             storageArea: storage,
           }),

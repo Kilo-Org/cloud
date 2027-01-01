@@ -531,10 +531,9 @@ describe('base64 png re-deflate', () => {
     const toDescriptor = Object.getOwnPropertyDescriptor(Uint8Array.prototype, 'toBase64');
     const schedulerDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'scheduler');
     const scheduler = {
-      yield: vi.fn(async function (this: unknown) {
-        if (this !== scheduler) {
-          throw new TypeError('Illegal invocation');
-        }
+      yield: vi.fn(function schedulerYield(this: unknown) {
+        expect(this).toBe(scheduler);
+        return Promise.resolve();
       }),
     };
 

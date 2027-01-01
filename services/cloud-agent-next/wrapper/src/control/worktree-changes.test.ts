@@ -1189,6 +1189,178 @@ describe('scoped worktree capture', () => {
     expect(calls.length).toBeLessThanOrEqual(24);
   });
 
+  it('refills deleted blob bytes in bounded batches beyond the prefetch window', async () => {
+    const count = 96;
+    const padding = 'x'.repeat(102_400);
+    const paths = Array.from(
+      { length: count },
+      (_, index) => `deleted-batch-${String(index).padStart(3, '0')}.txt`
+    );
+    for (const path of paths) {
+      await writeFile(join(directory, path), `${path}\n${padding}\n`);
+    }
+    git('add', '--all');
+    git('commit', '-qm', 'add large deleted fixtures');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    for (const path of paths) await rm(join(directory, path));
+
+    const calls: string[][] = [];
+    const injectedGit: typeof runGit = async (args, options) => {
+      calls.push(args);
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(snapshot.summary.files).toHaveLength(count);
+    for (const path of paths) {
+      const file = snapshot.files.find(candidate => candidate.path === path);
+      expect(file?.diff).toEqual({
+        status: 'available',
+        patch: expect.stringContaining(`-${path}\n-${padding.slice(0, 64)}`),
+      });
+      expect(file?.content).toEqual({ status: 'unavailable', reason: 'too_large' });
+    }
+    const catFileCalls = calls.filter(args => args.includes('cat-file'));
+    const batchCheckCalls = catFileCalls.filter(args => {
+      const index = args.indexOf('cat-file');
+      return args[index + 1] === '--batch-check';
+    });
+    const perFileCalls = catFileCalls.filter(args => {
+      const index = args.indexOf('cat-file');
+      return args[index + 1] === '-s' || args[index + 1] === 'blob';
+    });
+    expect(perFileCalls).toHaveLength(0);
+    expect(batchCheckCalls.length).toBeLessThanOrEqual(2);
+    expect(catFileCalls.length).toBeLessThanOrEqual(10);
+  });
+
+  it('reuses released blob metadata while enforcing mixed size limits', async () => {
+    const medium = `${'m'.repeat(150_000)}\n`;
+    await writeFile(join(directory, 'medium.txt'), medium);
+    await commit('base\n');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await commit('committed\n');
+    await rm(join(directory, 'same.txt'));
+    await rm(join(directory, 'medium.txt'));
+
+    const calls: string[][] = [];
+    const injectedGit: typeof runGit = async (args, options) => {
+      calls.push(args);
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    const uncommitted = snapshot.files.find(
+      file => file.path === 'same.txt' && file.scope === 'uncommitted'
+    );
+    const committed = snapshot.files.find(
+      file => file.path === 'same.txt' && file.scope === 'against-base-branch'
+    );
+    expect(uncommitted?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-committed\n'),
+    });
+    expect(uncommitted?.content).toEqual({
+      status: 'available',
+      source: 'deleted-original',
+      text: 'committed\n',
+    });
+    expect(committed?.content).toEqual({
+      status: 'available',
+      source: 'current',
+      text: 'committed\n',
+    });
+    expect(
+      snapshot.files.find(file => file.path === 'medium.txt' && file.scope === 'uncommitted')
+        ?.content
+    ).toEqual({ status: 'unavailable', reason: 'too_large' });
+    expect(
+      snapshot.files.find(file => file.path === 'medium.txt' && file.scope === 'uncommitted')?.diff
+    ).toEqual({ status: 'available', patch: expect.stringContaining(`-${medium}`) });
+
+    const perFileCalls = calls.filter(args => {
+      if (!args.includes('cat-file')) return false;
+      const index = args.indexOf('cat-file');
+      return args[index + 1] === '-s' || args[index + 1] === 'blob';
+    });
+    expect(perFileCalls).toHaveLength(0);
+  });
+
+  it('keeps carriage return and newline paths out of batched cat-file input', async () => {
+    const paths = ['carriage\rname.txt', 'newline\nname.txt'];
+    for (const path of paths) await writeFile(join(directory, path), 'base\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add unusual path fixtures');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    for (const path of paths) await rm(join(directory, path));
+
+    const catFileCalls: Array<{ args: string[]; stdin?: string | Buffer }> = [];
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('cat-file')) {
+        catFileCalls.push({ args, stdin: options?.stdin });
+      }
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    for (const path of paths) {
+      const file = snapshot.files.find(candidate => candidate.path === path);
+      expect(file?.diff).toEqual({
+        status: 'available',
+        patch: expect.stringContaining('-base\n'),
+      });
+      if (file?.diff.status !== 'available') throw new Error('Expected available diff');
+      expect(file.diff.patch.startsWith('diff --git ')).toBe(true);
+      expect(file.content).toEqual({
+        status: 'available',
+        source: 'deleted-original',
+        text: 'base\n',
+      });
+    }
+    for (const call of catFileCalls) {
+      const index = call.args.indexOf('cat-file');
+      if (call.args[index + 1] !== '--batch' && call.args[index + 1] !== '--batch-check') continue;
+      const stdin = call.stdin === undefined ? '' : call.stdin.toString();
+      expect(stdin).not.toContain('carriage\rname.txt');
+      expect(stdin).not.toContain('newline\nname.txt');
+    }
+  });
+
+  it('validates complete batch framing and falls back per file on malformed output', async () => {
+    const path = 'batch-malformed.txt';
+    await writeFile(join(directory, path), 'base\n');
+    git('add', '--all');
+    git('commit', '-qm', 'add malformed batch fixture');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    const oid = git('rev-parse', `HEAD:${path}`);
+    await rm(join(directory, path));
+
+    let malformed = true;
+    const perFileCalls: string[] = [];
+    const injectedGit: typeof runGit = async (args, options) => {
+      if (args.includes('cat-file')) {
+        const index = args.indexOf('cat-file');
+        const mode = args[index + 1];
+        if (mode === '--batch' && malformed) {
+          malformed = false;
+          const bytes = Buffer.from(`${oid} blob 5\nbase\n`);
+          return { stdout: bytes.toString('utf8'), stderr: '', exitCode: 0, stdoutBytes: bytes };
+        }
+        if (mode === 'blob' || mode === '-s') perFileCalls.push(mode);
+      }
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injectedGit);
+    expect(malformed).toBe(false);
+    expect(perFileCalls.length).toBeGreaterThanOrEqual(2);
+    expect(snapshot.files.find(file => file.path === path)?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-base\n'),
+    });
+    expect(snapshot.files.find(file => file.path === path)?.content).toEqual({
+      status: 'available',
+      source: 'deleted-original',
+      text: 'base\n',
+    });
+  });
+
   it('splits batched diffs by hunk counts when file content looks like a diff header', async () => {
     await writeFile(join(directory, 'a.txt'), 'base-a\n');
     await writeFile(join(directory, 'b.txt'), 'base-b\n');

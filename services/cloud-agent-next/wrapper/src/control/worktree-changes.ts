@@ -847,7 +847,8 @@ const ALLOWED_FILE_MODES = ['000000', '100644', '100755'];
 
 type GitObjectFormat = 'sha1' | 'sha256';
 type BlobRequest = { ref: string; path: string; maxBytes: number };
-type CachedBlob = { size: number; bytes?: Buffer } | { error: unknown };
+type CachedBlob = { size: number; oid?: string; bytes?: Buffer } | { error: unknown };
+type PendingBlob = { oid: string; size: number };
 type BatchDiffEntry = {
   file: WorktreeChangesFile;
   mode: FileModes | undefined;
@@ -1129,6 +1130,8 @@ async function collectSnapshotFiles({
   const indices = new Map(records.map((record, index) => [worktreeFileIdentity(record), index]));
   const contentInputs = new Map<string, { state?: WorktreeFileState; bytes?: Buffer }>();
   const blobCache = new Map<string, CachedBlob>();
+  const pendingBlobFetches = new Map<string, PendingBlob>();
+  const failedBatchBlobKeys = new Set<string>();
   let blobCacheBytes = 0;
   const trackedPatchEntries = new Map<string, TrackedPatchEntry>();
   const fetchedTrackedGroups = new Set<string>();
@@ -1139,6 +1142,7 @@ async function collectSnapshotFiles({
   }
 
   function deleteCachedBlob(key: string): void {
+    pendingBlobFetches.delete(key);
     const cached = blobCache.get(key);
     if (!cached) return;
     if ('bytes' in cached && cached.bytes !== undefined) {
@@ -1151,7 +1155,7 @@ async function collectSnapshotFiles({
     const cached = blobCache.get(key);
     if (!cached || !('bytes' in cached) || cached.bytes === undefined) return;
     blobCacheBytes -= cached.bytes.length;
-    blobCache.set(key, { size: cached.size });
+    blobCache.set(key, { size: cached.size, oid: cached.oid });
   }
 
   function setCachedBlob(key: string, entry: CachedBlob): void {
@@ -1159,6 +1163,17 @@ async function collectSnapshotFiles({
     blobCache.set(key, entry);
     if ('bytes' in entry && entry.bytes !== undefined) blobCacheBytes += entry.bytes.length;
     while (blobCacheBytes > MAX_BLOB_CACHE_BYTES) {
+      let released = false;
+      for (const [candidate, cached] of blobCache) {
+        if ('bytes' in cached && cached.bytes !== undefined) {
+          releaseCachedBlobBytes(candidate);
+          released = true;
+          break;
+        }
+      }
+      if (!released) break;
+    }
+    while (blobCache.size > MAX_WORKTREE_CHANGES_FILES) {
       const oldest = blobCache.keys().next().value;
       if (oldest === undefined) break;
       deleteCachedBlob(oldest);
@@ -1233,6 +1248,89 @@ async function collectSnapshotFiles({
     return bytes;
   }
 
+  async function fetchBlobEntries(
+    entries: Array<{ key: string; oid: string; size: number }>
+  ): Promise<void> {
+    for (const fetchChunk of chunkItems(
+      entries,
+      entry => entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
+      MAX_BLOB_PREFETCH_BYTES,
+      256
+    )) {
+      try {
+        const output = await runGit(['cat-file', '--batch'], {
+          stdin: `${fetchChunk.map(entry => entry.oid).join('\n')}\n`,
+          maxOutputBytes: fetchChunk.reduce(
+            (sum, entry) =>
+              sum + entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
+            0
+          ),
+        });
+        const fetched: Array<{ key: string; oid: string; size: number; bytes: Buffer }> = [];
+        let offset = 0;
+        for (const entry of fetchChunk) {
+          const headerEnd = output.indexOf(0x0a, offset);
+          if (headerEnd < 0) throw new Error(CAPTURE_FAILED);
+          if (
+            output.subarray(offset, headerEnd).toString('utf8') !==
+            `${entry.oid} blob ${entry.size}`
+          ) {
+            throw new Error(CAPTURE_FAILED);
+          }
+          const start = headerEnd + 1;
+          const end = start + entry.size;
+          if (end >= output.length || output[end] !== 0x0a) throw new Error(CAPTURE_FAILED);
+          fetched.push({
+            key: entry.key,
+            oid: entry.oid,
+            size: entry.size,
+            bytes: output.subarray(start, end),
+          });
+          offset = end + 1;
+        }
+        if (offset !== output.length) throw new Error(CAPTURE_FAILED);
+        for (const entry of fetched) {
+          pendingBlobFetches.delete(entry.key);
+          setCachedBlob(entry.key, {
+            size: entry.size,
+            oid: entry.oid,
+            bytes: entry.bytes,
+          });
+        }
+      } catch {
+        // Fall back to single-file readBlob only for the affected batch.
+        for (const entry of fetchChunk) {
+          pendingBlobFetches.delete(entry.key);
+          failedBatchBlobKeys.add(entry.key);
+        }
+      }
+    }
+  }
+
+  async function refillPendingBlob(key: string): Promise<void> {
+    if (!pendingBlobFetches.has(key)) return;
+    const selected: Array<{ key: string; oid: string; size: number }> = [];
+    let selectedBytes = 0;
+    let started = false;
+    for (const [candidate, entry] of pendingBlobFetches) {
+      if (!started) {
+        if (candidate !== key) continue;
+        started = true;
+      }
+      const cost = entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1;
+      if (
+        selected.length > 0 &&
+        (selected.length >= 256 || selectedBytes + cost > MAX_BLOB_PREFETCH_BYTES)
+      ) {
+        break;
+      }
+      selected.push({ key: candidate, oid: entry.oid, size: entry.size });
+      selectedBytes += cost;
+    }
+    for (const entry of selected) pendingBlobFetches.delete(entry.key);
+    await fetchBlobEntries(selected);
+  }
+
   async function getBlob(ref: string, path: string, maxBytes: number): Promise<Buffer> {
     const key = `${ref}\0${path}`;
     const cached = blobCache.get(key);
@@ -1240,9 +1338,25 @@ async function collectSnapshotFiles({
       if ('error' in cached) throw cached.error;
       if (cached.size > maxBytes) throw new WorktreeFileCaptureError('too_large');
       if (cached.bytes !== undefined) return cached.bytes;
+      if (cached.oid !== undefined && !/[\r\n]/.test(path) && !failedBatchBlobKeys.has(key)) {
+        if (!pendingBlobFetches.has(key)) {
+          pendingBlobFetches.set(key, { oid: cached.oid, size: cached.size });
+        }
+        await refillPendingBlob(key);
+        const refreshed = blobCache.get(key);
+        if (refreshed) {
+          if ('error' in refreshed) throw refreshed.error;
+          if (refreshed.size > maxBytes) throw new WorktreeFileCaptureError('too_large');
+          if (refreshed.bytes !== undefined) return refreshed.bytes;
+        }
+      }
     }
     const bytes = await readBlob(ref, path, maxBytes);
-    setCachedBlob(key, { size: bytes.length, bytes });
+    setCachedBlob(key, {
+      size: bytes.length,
+      ...(cached && !('error' in cached) && cached.oid !== undefined ? { oid: cached.oid } : {}),
+      bytes,
+    });
     return bytes;
   }
 
@@ -1257,9 +1371,19 @@ async function collectSnapshotFiles({
         pending.set(key, { key, ...request });
       }
     }
-    let remainingPrefetchBytes = MAX_BLOB_PREFETCH_BYTES;
+    const needsCheck: Array<BlobRequest & { key: string }> = [];
+    for (const entry of pending.values()) {
+      const cached = blobCache.get(entry.key);
+      if (cached) {
+        if ('error' in cached) continue;
+        if (cached.size > entry.maxBytes) continue;
+        if (cached.bytes !== undefined) continue;
+        if (cached.oid !== undefined) continue;
+      }
+      needsCheck.push(entry);
+    }
     for (const chunk of chunkItems(
-      [...pending.values()],
+      needsCheck,
       entry => Buffer.byteLength(entry.ref) + 1 + Buffer.byteLength(entry.path),
       32 * 1024,
       256
@@ -1284,7 +1408,6 @@ async function collectSnapshotFiles({
       } catch {
         continue;
       }
-      const toFetch: Array<{ key: string; oid: string; size: number }> = [];
       for (const [index, entry] of chunk.entries()) {
         const match = /^([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree|commit|tag) (0|[1-9][0-9]*)$/.exec(
           lines[index]
@@ -1300,55 +1423,29 @@ async function collectSnapshotFiles({
           setCachedBlob(entry.key, { error });
           continue;
         }
-        if (size > entry.maxBytes) {
-          setCachedBlob(entry.key, { size });
-          continue;
-        }
-        if (size > remainingPrefetchBytes) continue;
-        remainingPrefetchBytes -= size;
-        toFetch.push({ key: entry.key, oid: match[1], size });
-      }
-      for (const fetchChunk of chunkItems(
-        toFetch,
-        entry => entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
-        8 * 1024 * 1024,
-        256
-      )) {
-        try {
-          const output = await runGit(['cat-file', '--batch'], {
-            stdin: `${fetchChunk.map(entry => entry.oid).join('\n')}\n`,
-            maxOutputBytes: fetchChunk.reduce(
-              (sum, entry) =>
-                sum + entry.oid.length + 6 + String(entry.size).length + 1 + entry.size + 1,
-              0
-            ),
-          });
-          const fetched: Array<{ key: string; bytes: Buffer }> = [];
-          let offset = 0;
-          for (const entry of fetchChunk) {
-            const headerEnd = output.indexOf(0x0a, offset);
-            if (headerEnd < 0) throw new Error(CAPTURE_FAILED);
-            if (
-              output.subarray(offset, headerEnd).toString('utf8') !==
-              `${entry.oid} blob ${entry.size}`
-            ) {
-              throw new Error(CAPTURE_FAILED);
-            }
-            const start = headerEnd + 1;
-            const end = start + entry.size;
-            if (end >= output.length || output[end] !== 0x0a) throw new Error(CAPTURE_FAILED);
-            fetched.push({ key: entry.key, bytes: output.subarray(start, end) });
-            offset = end + 1;
-          }
-          if (offset !== output.length) throw new Error(CAPTURE_FAILED);
-          for (const entry of fetched) {
-            setCachedBlob(entry.key, { size: entry.bytes.length, bytes: entry.bytes });
-          }
-        } catch {
-          // Fall back to single-file readBlob when the batch command fails.
-        }
+        setCachedBlob(entry.key, { size, oid: match[1] });
       }
     }
+    let remainingPrefetchBytes = MAX_BLOB_PREFETCH_BYTES;
+    const toFetch: Array<{ key: string; oid: string; size: number }> = [];
+    for (const entry of pending.values()) {
+      if (failedBatchBlobKeys.has(entry.key)) continue;
+      const cached = blobCache.get(entry.key);
+      if (!cached || 'error' in cached) continue;
+      if (cached.size > entry.maxBytes) continue;
+      if (cached.bytes !== undefined) continue;
+      if (cached.oid === undefined) continue;
+      if (cached.size > remainingPrefetchBytes) {
+        if (!pendingBlobFetches.has(entry.key)) {
+          pendingBlobFetches.set(entry.key, { oid: cached.oid, size: cached.size });
+        }
+        continue;
+      }
+      remainingPrefetchBytes -= cached.size;
+      pendingBlobFetches.delete(entry.key);
+      toFetch.push({ key: entry.key, oid: cached.oid, size: cached.size });
+    }
+    await fetchBlobEntries(toFetch);
   }
 
   async function fetchTrackedChunk(
@@ -1725,8 +1822,8 @@ async function collectSnapshotFiles({
     }
   }
   trackedPatchEntries.clear();
-  blobCache.clear();
-  blobCacheBytes = 0;
+  pendingBlobFetches.clear();
+  for (const key of blobCache.keys()) releaseCachedBlobBytes(key);
 
   const contentBlobRequests: BlobRequest[] = [];
   for (const file of captureContent ? ordered : []) {
@@ -1826,9 +1923,13 @@ async function collectSnapshotFiles({
       } else if (file.scope === 'against-base-branch') {
         blobKey = `${summary.comparison.head}\0${file.path}`;
       }
-      if (blobKey !== undefined) deleteCachedBlob(blobKey);
+      if (blobKey !== undefined) releaseCachedBlobBytes(blobKey);
       contentInputs.delete(identity);
     }
   }
+  pendingBlobFetches.clear();
+  failedBatchBlobKeys.clear();
+  blobCache.clear();
+  blobCacheBytes = 0;
   return records;
 }

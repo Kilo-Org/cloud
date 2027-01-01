@@ -558,6 +558,112 @@ test('same-workspace heavy plus non-divisible light rows allocate enough packed 
   }
 });
 
+test('same-workspace light rows respect the exact 22s lane budget boundary', () => {
+  const packSameWorkspace = weightById => {
+    const rows = Object.keys(weightById).map(id => {
+      const [name, suite] = id.split('#');
+      return row(name, 'services/auto-routing-benchmark', suite, MED);
+    });
+    const { matrix } = packMatrix(rows, {
+      enabled: true,
+      runnerMedium: MED,
+      runnerDefault: DEF,
+      minPackedRows: 2,
+      weights: weightById,
+    });
+    const packed = matrix.filter(r => r.bin);
+    for (const bin of packed) {
+      for (const lane of [0, 1]) {
+        const members = bin.members.filter(m => m.lane === lane);
+        if (members.some(m => weightById[logicalId(m)] > TARGET_LANE_SECONDS)) continue;
+        const laneLoad = members.reduce((sum, m) => sum + weightById[logicalId(m)], 0);
+        assert.ok(
+          laneLoad <= TARGET_LANE_SECONDS,
+          `bin ${bin.bin} lane ${lane} stacks to ${laneLoad}s > ${TARGET_LANE_SECONDS}s`
+        );
+      }
+    }
+    return packed;
+  };
+
+  // 12s + 11s = 23s must not stack into one light lane under the 22s budget,
+  // both beside a 75s heavy row in the same workspace and without one.
+  const heavyWith23 = packSameWorkspace({
+    'auto-routing-benchmark#vitest-1': 75,
+    'auto-routing-benchmark#vitest-2': 12,
+    'auto-routing-benchmark#vitest-3': 11,
+  });
+  assert.equal(heavyWith23.length, 3, 'heavy lane plus two distinct 23s-boundary light bins');
+  const heavyWith23LightBins = heavyWith23.filter(
+    b => !b.members.some(m => m.suite === 'vitest-1')
+  );
+  assert.equal(heavyWith23LightBins.length, 2, '12s and 11s light rows get distinct bins');
+
+  const lightWith23 = packSameWorkspace({
+    'auto-routing-benchmark#vitest-2': 12,
+    'auto-routing-benchmark#vitest-3': 11,
+  });
+  assert.equal(lightWith23.length, 2, 'light-only 12s and 11s rows split into two bins');
+
+  // 11s + 11s = 22s fits in a single light lane at the exact boundary.
+  const heavyWith22 = packSameWorkspace({
+    'auto-routing-benchmark#vitest-1': 75,
+    'auto-routing-benchmark#vitest-2': 11,
+    'auto-routing-benchmark#vitest-3': 11,
+  });
+  assert.equal(heavyWith22.length, 2, 'heavy lane plus one shared 22s light bin');
+  const heavyWith22LightBins = heavyWith22.filter(
+    b => !b.members.some(m => m.suite === 'vitest-1')
+  );
+  assert.equal(heavyWith22LightBins.length, 1);
+  assert.equal(heavyWith22LightBins[0].predictedSeconds, 22);
+
+  const lightWith22 = packSameWorkspace({
+    'auto-routing-benchmark#vitest-2': 11,
+    'auto-routing-benchmark#vitest-3': 11,
+  });
+  assert.equal(lightWith22.length, 1, 'light-only 11s and 11s rows share one bin');
+  assert.equal(lightWith22[0].predictedSeconds, 22);
+});
+
+test('unsorted light weights are sorted descending before lane packing', () => {
+  const weights = [11, 8, 3, 9, 7, 6];
+  const rows = weights.map((_, index) => {
+    const name = `ws-unsorted-${index + 1}`;
+    return row(name, `services/${name}`, null, DEF);
+  });
+  const weightByName = Object.fromEntries(
+    rows.map((member, index) => [member.name, weights[index]])
+  );
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    minPackedRows: 2,
+    weights: weightByName,
+  });
+  const packed = matrix.filter(r => r.bin);
+  // Descending [11, 9, 8, 7, 6, 3] reserves 3 lanes -> 2 bins. Input-order
+  // first-fit would reserve 2 lanes -> 1 bin and overflow a lane to 23s.
+  assert.equal(
+    packed.length,
+    2,
+    'descending first-fit decreasing reserves three lanes in two bins'
+  );
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  for (const bin of packed) {
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      if (members.length === 0) continue;
+      const laneLoad = members.reduce((sum, m) => sum + weightByName[m.name], 0);
+      assert.ok(
+        laneLoad <= TARGET_LANE_SECONDS,
+        `bin ${bin.bin} lane ${lane} stacks to ${laneLoad}s > ${TARGET_LANE_SECONDS}s`
+      );
+    }
+  }
+});
+
 test('missing duplicate and malformed members fail planning', () => {
   assert.throws(() => packMatrix([{ name: 'x' }], { enabled: true }), /dir|runner/);
   const dup = [

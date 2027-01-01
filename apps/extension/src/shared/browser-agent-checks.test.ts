@@ -64,6 +64,9 @@ describe('navigation destination policy', () => {
     expect(grantsNavigationOrigin(['https://example.com'], 'https://other.example.com/page')).toBe(
       false
     );
+  });
+
+  it('grants file destinations only with a file grant', () => {
     expect(grantsNavigationOrigin(['file://'], 'file:///tmp/page.html')).toBe(true);
     expect(grantsNavigationOrigin(['file://'], 'https://example.com/page')).toBe(false);
   });

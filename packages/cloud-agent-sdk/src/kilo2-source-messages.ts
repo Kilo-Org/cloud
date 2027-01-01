@@ -588,9 +588,11 @@ export function projectSingleKilo2Message(
 
 /**
  * Project native v2 messages in one batch. Unlike `projectKilo2Message`, this has no
- * unresolved-asset guard and keeps the throwing contract: a recoverable unmapped reference
- * throws `native_asset_unresolved`, so callers must gate messages first. A permanent
- * reference is withheld from its message while the rest of the message still renders.
+ * unresolved-asset guard and keeps the throwing contract for non-empty-bytes references:
+ * a recoverable unmapped reference throws `native_asset_unresolved`, so callers must gate
+ * messages first. A permanent reference is withheld from its message while the rest of
+ * the message still renders. An empty-bytes reference never throws: it renders only from
+ * an inline `data:` URI or an authorized mapping and is otherwise withheld.
  */
 export function readKilo2Messages(
   session: Kilo2Session,

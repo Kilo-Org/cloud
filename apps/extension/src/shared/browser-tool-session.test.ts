@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
+/* eslint-disable import/max-dependencies, max-lines, max-classes-per-file, max-params, vitest/max-expects -- the session contracts span its agent frames, probes and snapshot modules in one suite, the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 // eslint-disable-next-line import/no-nodejs-modules -- the snapshot walker runs against a real DOM

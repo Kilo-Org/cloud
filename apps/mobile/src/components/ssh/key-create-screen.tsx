@@ -20,7 +20,12 @@ import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 type GeneratedState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'generating' }
-  | { readonly kind: 'ready'; readonly publicKey: string; readonly fingerprint: string }
+  | {
+      readonly kind: 'ready';
+      readonly label: string;
+      readonly publicKey: string;
+      readonly fingerprint: string;
+    }
   | { readonly kind: 'failed' };
 
 /** Generates an ed25519 key in the native core and stores it on this device. */
@@ -66,6 +71,7 @@ export function SshKeyCreateScreen() {
       }
       setState({
         kind: 'ready',
+        label: created.label,
         publicKey: generated.publicKeyOpenssh,
         fingerprint: generated.fingerprintSha256,
       });
@@ -96,7 +102,7 @@ export function SshKeyCreateScreen() {
         </Text>
         {state.kind === 'ready' ? (
           <SshPublicKeyBlock
-            name={label.current}
+            name={state.label}
             publicKey={state.publicKey}
             fingerprint={state.fingerprint}
           />

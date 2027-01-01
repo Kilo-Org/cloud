@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { sessionIdSchema as kiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { WorkerDb } from '@kilocode/db/client';
@@ -58,8 +58,9 @@ const recordSessionFailureSchema = z
 type DatabaseTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 type MutationResult = { applied?: boolean };
 type SaveReportResult =
-  | { outcome: 'applied'; kiloSessionId: string | null }
+  | { outcome: 'applied'; kiloSessionId: string | null; changed: boolean }
   | { outcome: 'expired' | 'missing_parent' | 'conflict' };
+export type SaveReportOutcome = SaveReportResult | { outcome: 'error'; error: unknown };
 type ReportingParent = {
   createdAt: string;
   kiloSessionId: string | null;
@@ -87,21 +88,44 @@ export function retentionCutoff(now: string): string {
   return cutoff.toISOString();
 }
 
-type ReportingParentWithRun = { parent: ReportingParent; run: StoredRunRow | undefined };
-type EnsureReportingParentResult =
-  | { outcome: 'ready'; loaded: ReportingParentWithRun }
-  | { outcome: 'missing_parent' | 'expired' | 'conflict' };
+type ReportingTransactionState = {
+  parent: ReportingParent | undefined;
+  runs: Map<string, StoredRunRow>;
+};
+type EnsureReportingParentResult = 'ready' | 'missing_parent' | 'expired' | 'conflict';
 
-async function readReportingParentWithRun(
+async function readReportingParent(
   tx: DatabaseTransaction,
-  cloudAgentSessionId: string,
-  messageId: string
-): Promise<ReportingParentWithRun | undefined> {
+  cloudAgentSessionId: string
+): Promise<ReportingParent | undefined> {
   const rows = await tx
     .select({
       createdAt: cloud_agent_sessions.created_at,
       kiloSessionId: cloud_agent_sessions.kilo_session_id,
       initialMessageId: cloud_agent_sessions.initial_message_id,
+    })
+    .from(cloud_agent_sessions)
+    .where(eq(cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId))
+    .limit(1);
+  const row = rows[0];
+  if (!row) return undefined;
+  return {
+    createdAt: row.createdAt,
+    kiloSessionId: row.kiloSessionId ?? null,
+    initialMessageId: row.initialMessageId,
+  };
+}
+
+async function readRunRows(
+  tx: DatabaseTransaction,
+  cloudAgentSessionId: string,
+  messageIds: readonly string[]
+): Promise<Map<string, StoredRunRow>> {
+  const distinctMessageIds = [...new Set(messageIds)];
+  if (distinctMessageIds.length === 0) return new Map();
+  const rows = await tx
+    .select({
+      messageId: cloud_agent_session_runs.message_id,
       status: cloud_agent_session_runs.status,
       wrapperRunId: cloud_agent_session_runs.wrapper_run_id,
       container: cloud_agent_session_runs.container,
@@ -116,27 +140,17 @@ async function readReportingParentWithRun(
       errorMessageRedacted: cloud_agent_session_runs.error_message_redacted,
       errorExpiresAt: cloud_agent_session_runs.error_expires_at,
     })
-    .from(cloud_agent_sessions)
-    .leftJoin(
-      cloud_agent_session_runs,
+    .from(cloud_agent_session_runs)
+    .where(
       and(
         eq(cloud_agent_session_runs.cloud_agent_session_id, cloudAgentSessionId),
-        eq(cloud_agent_session_runs.message_id, messageId)
+        inArray(cloud_agent_session_runs.message_id, distinctMessageIds)
       )
-    )
-    .where(eq(cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId))
-    .limit(1);
-  const row = rows[0];
-  if (!row) return undefined;
-  const parent: ReportingParent = {
-    createdAt: row.createdAt,
-    kiloSessionId: row.kiloSessionId ?? null,
-    initialMessageId: row.initialMessageId,
-  };
-  if (row.status == null) return { parent, run: undefined };
-  return {
-    parent,
-    run: {
+    );
+  const runs = new Map<string, StoredRunRow>();
+  for (const row of rows) {
+    if (row.status == null) continue;
+    runs.set(row.messageId, {
       status: row.status,
       wrapperRunId: row.wrapperRunId,
       container: row.container,
@@ -150,8 +164,9 @@ async function readReportingParentWithRun(
       failureReason: row.failureReason,
       errorMessageRedacted: row.errorMessageRedacted,
       errorExpiresAt: row.errorExpiresAt,
-    },
-  };
+    });
+  }
+  return runs;
 }
 
 /**
@@ -232,7 +247,8 @@ async function repairReportingParentInitialMessage(
 async function ensureReportingParent(
   tx: DatabaseTransaction,
   report: CloudAgentRunStateReport,
-  now: string
+  now: string,
+  state: ReportingTransactionState
 ): Promise<EnsureReportingParentResult> {
   const { kiloSessionId, initialMessageId, reportingCreatedAt } = report.session;
   if (
@@ -240,10 +256,10 @@ async function ensureReportingParent(
     initialMessageId === undefined ||
     reportingCreatedAt === undefined
   ) {
-    return { outcome: 'missing_parent' };
+    return 'missing_parent';
   }
   if (Date.parse(reportingCreatedAt) <= Date.parse(retentionCutoff(now))) {
-    return { outcome: 'expired' };
+    return 'expired';
   }
 
   await tx
@@ -256,19 +272,16 @@ async function ensureReportingParent(
     })
     .onConflictDoNothing();
 
-  const ensured = await readReportingParentWithRun(
-    tx,
-    report.session.cloudAgentSessionId,
-    report.run.messageId
-  );
+  const ensured = await readReportingParent(tx, report.session.cloudAgentSessionId);
   if (!ensured) {
     console.error('Cloud Agent report could not ensure its session parent', {
       cloudAgentSessionId: report.session.cloudAgentSessionId,
       messageId: report.run.messageId,
     });
-    return { outcome: 'conflict' };
+    return 'conflict';
   }
-  return { outcome: 'ready', loaded: ensured };
+  state.parent = ensured;
+  return 'ready';
 }
 
 async function lockReportingSession(
@@ -333,16 +346,17 @@ export function createCloudAgentReportStore(db: WorkerDb) {
   async function saveRunReport(
     tx: DatabaseTransaction,
     report: CloudAgentRunStateReport,
-    now: string
+    now: string,
+    state: ReportingTransactionState
   ): Promise<SaveReportResult> {
     const cloudAgentSessionId = report.session.cloudAgentSessionId;
-    let loaded = await readReportingParentWithRun(tx, cloudAgentSessionId, report.run.messageId);
-    if (!loaded) {
-      const ensured = await ensureReportingParent(tx, report, now);
-      if (ensured.outcome !== 'ready') return { outcome: ensured.outcome };
-      loaded = ensured.loaded;
+    if (!state.parent) {
+      const ensured = await ensureReportingParent(tx, report, now, state);
+      if (ensured !== 'ready') return { outcome: ensured };
     }
-    const { parent, run: existing } = loaded;
+    let parent = state.parent;
+    if (!parent) return { outcome: 'conflict' };
+    const existing = state.runs.get(report.run.messageId);
     const identity = compareParentIdentity(parent, report);
     if (identity.kind === 'different_session') {
       console.error('Cloud Agent report anchor conflicts with existing session parent', {
@@ -370,6 +384,8 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         });
         return { outcome: 'conflict' };
       }
+      parent = { ...parent, initialMessageId: identity.anchorInitialMessageId };
+      state.parent = parent;
       console.warn('Repaired a Cloud Agent session parent from the first queued message', {
         cloudAgentSessionId,
         messageId: report.run.messageId,
@@ -397,7 +413,22 @@ export function createCloudAgentReportStore(db: WorkerDb) {
         failure_reason: incoming.failureReason ?? null,
         ...(diagnostic ?? {}),
       });
-      return { outcome: 'applied', kiloSessionId: parent.kiloSessionId };
+      state.runs.set(incoming.messageId, {
+        status: incoming.status,
+        wrapperRunId: incoming.wrapperRunId ?? null,
+        container,
+        queuedAt: incoming.queuedAt ?? null,
+        dispatchAcceptedAt: incoming.dispatchAcceptedAt ?? null,
+        agentActivityObservedAt: incoming.agentActivityObservedAt ?? null,
+        terminalAt: incoming.terminalAt ?? null,
+        failureStage: incoming.failureStage ?? null,
+        failureCode: incoming.failureCode ?? null,
+        failureResponsibility: incoming.failureResponsibility ?? null,
+        failureReason: incoming.failureReason ?? null,
+        errorMessageRedacted: diagnostic?.error_message_redacted ?? null,
+        errorExpiresAt: diagnostic?.error_expires_at ?? null,
+      });
+      return { outcome: 'applied', kiloSessionId: parent.kiloSessionId, changed: true };
     }
 
     const establishedTerminal = isTerminalStatus(existing.status);
@@ -566,19 +597,83 @@ export function createCloudAgentReportStore(db: WorkerDb) {
             eq(cloud_agent_session_runs.message_id, incoming.messageId)
           )
         );
+      state.runs.set(incoming.messageId, {
+        status,
+        wrapperRunId,
+        container: existing.container ?? container,
+        queuedAt,
+        dispatchAcceptedAt,
+        agentActivityObservedAt,
+        terminalAt,
+        failureStage,
+        failureCode,
+        failureResponsibility,
+        failureReason,
+        errorMessageRedacted: retainedDiagnostic.error_message_redacted,
+        errorExpiresAt: retainedDiagnostic.error_expires_at,
+      });
     }
-    return { outcome: 'applied', kiloSessionId: parent.kiloSessionId };
+    return { outcome: 'applied', kiloSessionId: parent.kiloSessionId, changed: hasChanges };
+  }
+
+  async function saveReports(
+    reports: readonly CloudAgentQueueReport[],
+    now = new Date().toISOString()
+  ): Promise<SaveReportOutcome[]> {
+    if (reports.length === 0) return [];
+    const cloudAgentSessionId = reports[0]?.session.cloudAgentSessionId;
+    if (
+      !cloudAgentSessionId ||
+      reports.some(report => report.session.cloudAgentSessionId !== cloudAgentSessionId)
+    ) {
+      throw new Error('saveReports requires reports for one Cloud Agent session');
+    }
+    return db.transaction(async tx => {
+      await lockReportingSession(tx, cloudAgentSessionId);
+      const state: ReportingTransactionState = {
+        parent: await readReportingParent(tx, cloudAgentSessionId),
+        runs: await readRunRows(
+          tx,
+          cloudAgentSessionId,
+          reports.map(report => report.run.messageId)
+        ),
+      };
+      const results: SaveReportOutcome[] = [];
+      for (const report of reports) {
+        const snapshotParent = state.parent ? { ...state.parent } : undefined;
+        const messageId = report.run.messageId;
+        const snapshotRun = state.runs.get(messageId);
+        const savedRun = snapshotRun ? { ...snapshotRun } : undefined;
+        try {
+          const result = await tx.transaction(savepoint =>
+            saveRunReport(savepoint, report, now, state)
+          );
+          results.push(result);
+        } catch (error) {
+          state.parent = snapshotParent;
+          if (savedRun) {
+            state.runs.set(messageId, savedRun);
+          } else {
+            state.runs.delete(messageId);
+          }
+          results.push({ outcome: 'error', error });
+        }
+      }
+      return results;
+    });
   }
 
   return {
+    saveReports,
+
     async saveReport(
       report: CloudAgentQueueReport,
       now = new Date().toISOString()
     ): Promise<SaveReportResult> {
-      return db.transaction(async tx => {
-        await lockReportingSession(tx, report.session.cloudAgentSessionId);
-        return saveRunReport(tx, report, now);
-      });
+      const [result] = await saveReports([report], now);
+      if (!result) throw new Error('Cloud Agent report save returned no result');
+      if (result.outcome === 'error') throw result.error;
+      return result;
     },
 
     async removeExpiredData(

@@ -186,8 +186,8 @@ async function capabilityMac(
 
 /**
  * The capability token one internal RPC call carries, or `undefined` when no secret is
- * configured on a local/test caller or the caller has only a verify-only secret.
- * Missing secrets on deployed environments and malformed secrets prevent minting.
+ * configured (regardless of `AUDIT_ENVIRONMENT`) or the caller has only a verify-only secret.
+ * Malformed secrets and oversized `objectName` values throw.
  */
 export async function mintDoCapability(
   env: DoCapabilityEnv,

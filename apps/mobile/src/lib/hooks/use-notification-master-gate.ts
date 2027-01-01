@@ -2,7 +2,11 @@ import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobil
 import { useQuery } from '@tanstack/react-query';
 
 import { useAuth } from '@/lib/auth/auth-context';
-import { getDevicePushToken, getNotificationPermissionStatus } from '@/lib/notifications';
+import {
+  DEVICE_PUSH_TOKEN_QUERY_KEY,
+  getDevicePushToken,
+  getNotificationPermissionStatus,
+} from '@/lib/notifications';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
@@ -10,7 +14,6 @@ import { deriveGateSettled } from './agent-push-preference';
 
 /** The single cache key every surface reads and invalidates for OS permission. */
 export const NOTIFICATION_PERMISSION_QUERY_KEY = ['notificationPermission'] as const;
-const deviceTokenQueryKey = ['devicePushToken'] as const;
 
 export type PushTokenEntry = inferRouterOutputs<MobileRouter>['user']['getMyPushTokens'][number];
 
@@ -71,7 +74,7 @@ export function useNotificationMasterGate(): NotificationMasterGate {
   const permissionGranted = permission.data === true;
 
   const deviceToken = useQuery({
-    queryKey: deviceTokenQueryKey,
+    queryKey: DEVICE_PUSH_TOKEN_QUERY_KEY,
     queryFn: getDevicePushToken,
     enabled: permissionGranted,
     ...SETTLE_WHILE_OFFLINE,

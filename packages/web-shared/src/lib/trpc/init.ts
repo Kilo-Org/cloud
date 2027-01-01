@@ -190,6 +190,8 @@ export type TRPCContext = {
    */
   userBearerFamily?: 'uts';
   orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
+  /** True only for a token whose runtime claim the Cloud Agent runtime proxy attested. */
+  cloudAgentRuntimeProxied?: boolean;
   /** The verified grant behind that UTS user bearer, for a receiver that rechecks it later. */
   utsGrant?: {
     sid: string;
@@ -546,6 +548,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     utsBrowserSession,
     userBearerFamily,
     orgPendingInteractionsGrant,
+    cloudAgentRuntimeProxied,
     organizationId,
     signedOrganizationId: authSignedOrganizationId,
     utsPersonalScopeOnly,
@@ -622,6 +625,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     }),
     ...(utsBrowserSession !== undefined && { utsBrowserSession }),
     userBearerFamily,
+    ...(cloudAgentRuntimeProxied === true && { cloudAgentRuntimeProxied: true as const }),
     ...(orgPendingInteractionsGrant !== undefined && { orgPendingInteractionsGrant }),
     ...(organizationId !== undefined && { organizationId }),
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),

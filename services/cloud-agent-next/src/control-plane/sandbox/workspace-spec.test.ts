@@ -1,12 +1,22 @@
 import { ENVIRONMENT_LIMITS } from '@kilocode/cloud-agent-profile';
-import { describe, expect, it } from 'vitest';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import migrations from './drizzle/migrations.js';
 import {
   WORKSPACE_IDLE_TIMEOUT_MAX_MS,
   WORKSPACE_IDLE_TIMEOUT_MIN_MS,
+  WORKSPACE_SPEC_CACHE_TTL_MS,
+  adoptWorkspaceSpec,
   hasWorkspaceLayers,
+  invalidateWorkspaceSpecCache,
+  markWorkspaceStopped,
+  readWorkspaceSpecPolicy,
   workspaceEnvironmentId,
   workspaceIdleTimeoutMs,
   workspaceSpecPayloadSchema,
+  WorkspaceSpecUnreadableError,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 
@@ -21,6 +31,49 @@ function spec(payerId: string) {
     allocation: 'cloudflare-containers-standard-3',
     repositories: [{ fullName: 'acme/repo' }],
   };
+}
+
+async function createWorkspaceDb() {
+  const sqlite = new DatabaseSync(':memory:');
+  onTestFinished(() => sqlite.close());
+  const statements: string[] = [];
+  const storage = {
+    sql: {
+      exec(query: string, ...params: SQLInputValue[]) {
+        statements.push(query);
+        const statement = sqlite.prepare(query);
+        const columns = statement.columns();
+        const rows = statement.all(...params);
+        return {
+          toArray: () => rows,
+          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync<T>(action: () => T): T {
+      sqlite.exec('BEGIN');
+      try {
+        const result = action();
+        sqlite.exec('COMMIT');
+        return result;
+      } catch (error) {
+        sqlite.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  } as unknown as DurableObjectStorage;
+  const db = drizzle(storage);
+  await migrate(db, migrations);
+  return { db, sqlite, statements };
+}
+
+function workspaceSpecReadCount(statements: string[]): number {
+  return statements.filter(sql => /from\s+"?workspace_spec"?\b/i.test(sql)).length;
+}
+
+function adoptableSpec(overrides: Record<string, unknown> = {}) {
+  return workspaceSpecPayloadSchema.parse({ ...spec('usr_owner'), ...overrides });
 }
 
 describe('workspaceSpecPayloadSchema repositories', () => {
@@ -119,5 +172,127 @@ describe('workspace idle timeout accessor', () => {
       workspaceSpecPayloadSchema.safeParse({ ...spec('usr_owner'), idleTimeoutMs: 1_800_001 })
         .success
     ).toBe(false);
+  });
+});
+
+describe('workspace policy projection cache', () => {
+  it('projects only policy fields, caches per client, and invalidates on insert/update', async () => {
+    const { db, sqlite, statements } = await createWorkspaceDb();
+    statements.length = 0;
+
+    expect(readWorkspaceSpecPolicy(db)).toBeNull();
+    expect(readWorkspaceSpecPolicy(db)).toBeNull();
+    expect(workspaceSpecReadCount(statements)).toBe(1);
+
+    statements.length = 0;
+    adoptWorkspaceSpec(db, {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: adoptableSpec({ idleTimeoutMs: 120_000 }),
+    });
+    statements.length = 0;
+    expect(readWorkspaceSpecPolicy(db)).toEqual({
+      idleTimeoutMs: 120_000,
+      repositoryPolicy: undefined,
+    });
+    expect(workspaceSpecReadCount(statements)).toBe(1);
+    const reads = statements.filter(sql => /from\s+"?workspace_spec"?\b/i.test(sql));
+    expect(reads[0]).toMatch(/json_extract/i);
+    expect(reads[0]).not.toMatch(/select\s+\*/i);
+
+    expect(readWorkspaceSpecPolicy(db)).toEqual({
+      idleTimeoutMs: 120_000,
+      repositoryPolicy: undefined,
+    });
+    expect(workspaceSpecReadCount(statements)).toBe(1);
+
+    statements.length = 0;
+    markWorkspaceStopped(db);
+    statements.length = 0;
+    expect(readWorkspaceSpecPolicy(db)).toEqual({
+      idleTimeoutMs: 120_000,
+      repositoryPolicy: undefined,
+    });
+    expect(workspaceSpecReadCount(statements)).toBe(1);
+
+    statements.length = 0;
+    sqlite
+      .prepare("UPDATE workspace_spec SET spec_json = ? WHERE id = 'current'")
+      .run(JSON.stringify({ ...adoptableSpec(), repositoryPolicy: 'isolated-read-only' }));
+    expect(readWorkspaceSpecPolicy(db)).toEqual({
+      idleTimeoutMs: 120_000,
+      repositoryPolicy: undefined,
+    });
+    invalidateWorkspaceSpecCache(db);
+    statements.length = 0;
+    expect(readWorkspaceSpecPolicy(db)).toEqual({
+      idleTimeoutMs: 120_000,
+      repositoryPolicy: 'isolated-read-only',
+    });
+    expect(workspaceSpecReadCount(statements)).toBe(1);
+  });
+
+  it('expires the cached policy after WORKSPACE_SPEC_CACHE_TTL_MS', async () => {
+    const { db, statements } = await createWorkspaceDb();
+    adoptWorkspaceSpec(db, {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: adoptableSpec({ idleTimeoutMs: 120_000 }),
+    });
+    const now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      statements.length = 0;
+      expect(readWorkspaceSpecPolicy(db)?.idleTimeoutMs).toBe(120_000);
+      expect(workspaceSpecReadCount(statements)).toBe(1);
+
+      nowSpy.mockReturnValue(now + WORKSPACE_SPEC_CACHE_TTL_MS - 1);
+      expect(readWorkspaceSpecPolicy(db)?.idleTimeoutMs).toBe(120_000);
+      expect(workspaceSpecReadCount(statements)).toBe(1);
+
+      nowSpy.mockReturnValue(now + WORKSPACE_SPEC_CACHE_TTL_MS);
+      expect(readWorkspaceSpecPolicy(db)?.idleTimeoutMs).toBe(120_000);
+      expect(workspaceSpecReadCount(statements)).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('throws WorkspaceSpecUnreadableError for unreadable specs without caching them', async () => {
+    const { db, sqlite, statements } = await createWorkspaceDb();
+    adoptWorkspaceSpec(db, {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: adoptableSpec(),
+    });
+    sqlite.prepare("UPDATE workspace_spec SET spec_json = '{not-json' WHERE id = 'current'").run();
+    invalidateWorkspaceSpecCache(db);
+    statements.length = 0;
+
+    expect(() => readWorkspaceSpecPolicy(db)).toThrow(WorkspaceSpecUnreadableError);
+    expect(() => readWorkspaceSpecPolicy(db)).toThrow(WorkspaceSpecUnreadableError);
+    expect(workspaceSpecReadCount(statements)).toBe(2);
+
+    sqlite.prepare("UPDATE workspace_spec SET spec_json = 'null' WHERE id = 'current'").run();
+    invalidateWorkspaceSpecCache(db);
+    statements.length = 0;
+    expect(() => readWorkspaceSpecPolicy(db)).toThrow(WorkspaceSpecUnreadableError);
+    expect(workspaceSpecReadCount(statements)).toBe(1);
+  });
+
+  it('falls back to the projected spec idle timeout when the column is null', async () => {
+    const { db, sqlite } = await createWorkspaceDb();
+    adoptWorkspaceSpec(db, {
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      origin: null,
+      spec: adoptableSpec({ idleTimeoutMs: 300_000 }),
+    });
+    sqlite.prepare("UPDATE workspace_spec SET idle_timeout_ms = NULL WHERE id = 'current'").run();
+    invalidateWorkspaceSpecCache(db);
+    expect(readWorkspaceSpecPolicy(db)?.idleTimeoutMs).toBe(300_000);
   });
 });

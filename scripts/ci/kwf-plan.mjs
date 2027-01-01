@@ -20,6 +20,7 @@ import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
 import { TASK_CACHE_KEY_RE, computeTaskCacheKey } from './kwf-task-cache.mjs';
 import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
+import { computeWebShardProfiles } from './web-test-partition.mjs';
 
 export const NATIVE_PLAN_VERSION = 1;
 export const MAX_TASKS = 512;
@@ -35,7 +36,7 @@ const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
 const POLICY_FILE_RE =
-  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([
@@ -627,6 +628,8 @@ function buildTasksFromObligations({
   affectedSelection,
   filters,
   mobile,
+  repoDir,
+  changedFiles,
 }) {
   const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
   const tasks = [];
@@ -737,6 +740,24 @@ function buildTasksFromObligations({
   }
 
   // Web test obligations: full shards or one unioned related batch.
+  // Full-mode shards inherit the DB/pure boundary from the same partition Jest
+  // runs; any discovery/partition failure keeps every shard on postgres.
+  let fullWebShardProfiles;
+  const fullWebShardProfile = shard => {
+    if (fullWebShardProfiles === undefined) {
+      try {
+        const computed = computeWebShardProfiles(repoDir, {
+          shardCount: FULL_WEB_SHARDS.length,
+          changedFiles,
+        });
+        fullWebShardProfiles = computed?.profiles ?? null;
+      } catch {
+        fullWebShardProfiles = null;
+      }
+    }
+    if (!fullWebShardProfiles) return 'postgres';
+    return fullWebShardProfiles[shard - 1] === 'normal' ? 'normal' : 'postgres';
+  };
   const relatedRows = [];
   for (const row of rows.filter(entry => entry.family === 'web-test')) {
     if (row.id.startsWith('web-test/shard-')) {
@@ -747,7 +768,7 @@ function buildTasksFromObligations({
       addTask({
         key: `ci/${row.id}`,
         suite: 'ci',
-        profile: row.profile.lane,
+        profile: fullWebShardProfile(shard),
         obligations: [row.id],
         timeoutSeconds: TIMEOUT_SECONDS.webTest,
         input: {
@@ -1019,10 +1040,21 @@ function makeMobileTask(row, addTask, mobile) {
     ['check-unused', 'mobile-check-unused'],
   ]);
   if (simple.has(suffix)) {
-    const input =
-      suffix === 'mobile-typecheck'
-        ? { kind: simple.get(suffix), trpcOnly: mobile?.trpcOnly === true }
-        : { kind: simple.get(suffix) };
+    const kind = simple.get(suffix);
+    const input = { kind };
+    if (suffix === 'mobile-typecheck') input.trpcOnly = mobile?.trpcOnly === true;
+    // A tRPC-only change still selects these mobile checks because the app
+    // reaches the changed workspace through packages/trpc. When the base is
+    // known they probe the declaration program after install and skip their
+    // heavy work; the task fails open to the full check when the probe or base
+    // is missing. GHA gates the typecheck and lint jobs with the same probe;
+    // the probe already answers true for any manifest change check-unused reads.
+    if (
+      typeof mobile?.probeBase === 'string' &&
+      (suffix === 'mobile-typecheck' || suffix === 'mobile-lint' || suffix === 'check-unused')
+    ) {
+      input.probeBase = mobile.probeBase;
+    }
     addTask({ ...base, input });
     return;
   }
@@ -1144,7 +1176,7 @@ export function buildNativePlan(rawInput, options = {}) {
     effectiveFull,
     ttscPluginMissing,
   });
-  const mobile = selectMobile({
+  const mobileSelection = selectMobile({
     policyRoot,
     changedFiles,
     affected,
@@ -1152,6 +1184,10 @@ export function buildNativePlan(rawInput, options = {}) {
     event: input.event,
     effectiveFull,
   });
+  const mobile =
+    mobileSelection.trpcOnly && baseValid && baseSha
+      ? { ...mobileSelection, probeBase: baseSha }
+      : mobileSelection;
   const extension = selectExtension({
     policyRoot,
     changedFiles,
@@ -1198,6 +1234,8 @@ export function buildNativePlan(rawInput, options = {}) {
     affectedSelection,
     filters,
     mobile,
+    repoDir,
+    changedFiles,
   });
   makeCatalogTasks({ catalogSelection, event: input.event }, task => {
     if (!task.suite || !SUITE_NAMES.includes(task.suite)) {

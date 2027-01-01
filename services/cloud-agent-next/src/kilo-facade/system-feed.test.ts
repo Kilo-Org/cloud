@@ -139,22 +139,20 @@ function socketDouble() {
   };
 }
 
-type FeedChannel = 'events' | 'sandbox';
-
 function openFeed(
-  reply: (channel: FeedChannel) => Response | Promise<Response>,
+  reply: (url: URL) => Response | Promise<Response>,
   ctx?: Pick<ExecutionContext, 'waitUntil'>,
-  onClose?: () => void
+  onClose?: () => void,
+  requests?: URL[]
 ) {
   const env = {
     SANDBOX_SESSION: {
       idFromName: () => 'test',
       get: () => ({
         fetch: async (request: Request) => {
-          const channel = new URL(request.url).searchParams.has('sandboxStatus')
-            ? 'sandbox'
-            : 'events';
-          return reply(channel);
+          const url = new URL(request.url);
+          requests?.push(url);
+          return reply(url);
         },
       }),
     },
@@ -199,13 +197,12 @@ function streamReader(response: Response): ReadableStreamDefaultReader<Uint8Arra
 }
 
 async function openStreams() {
-  const events = socketDouble();
-  const sandbox = socketDouble();
+  const upstream = socketDouble();
+  const requests: URL[] = [];
   const reader = streamReader(
-    await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade)
+    await openFeed(() => upstream.upgrade, undefined, undefined, requests)
   );
-  events.push({ streamEventType: 'bootstrap.complete', data: {} });
-  return { events, sandbox, reader };
+  return { upstream, reader, requests };
 }
 
 describe('openSystemFeedStream', () => {
@@ -214,21 +211,26 @@ describe('openSystemFeedStream', () => {
     vi.restoreAllMocks();
   });
 
+  it('opens one upstream stream requesting preparation, cloud status, and sandbox status', async () => {
+    const { reader, requests } = await openStreams();
+
+    expect(requests).toHaveLength(1);
+    const url = requests[0]!;
+    expect(url.pathname).toBe('/stream');
+    expect(url.searchParams.get('eventTypes')).toBe('preparing,cloud.status,cloud.sandbox.status');
+    expect(url.searchParams.has('sandboxStatus')).toBe(false);
+    await reader.cancel();
+  });
+
   it.each([
-    [404, 101, 'KILO_LIVE_RUNTIME_UNAVAILABLE', 'events', 'stopped'],
-    [404, 503, 'KILO_LIVE_RUNTIME_UNAVAILABLE', 'events', 'stopped'],
-    [101, 404, 'KILO_SESSION_READ_RETRYABLE', 'sandbox', 'stopped'],
-    [101, 503, 'KILO_SESSION_READ_RETRYABLE', 'sandbox', 'unavailable'],
-    [200, 101, 'KILO_SESSION_READ_RETRYABLE', 'events', 'unavailable'],
+    [404, 'KILO_LIVE_RUNTIME_UNAVAILABLE', 'stopped'],
+    [503, 'KILO_SESSION_READ_RETRYABLE', 'unavailable'],
+    [200, 'KILO_SESSION_READ_RETRYABLE', 'unavailable'],
   ] as const)(
-    'classifies HTTP %d from events and %d from sandbox before opening SSE',
-    async (eventsStatus, sandboxStatus, error, channel, upstream) => {
+    'classifies HTTP %d from the upstream before opening SSE',
+    async (status, error, upstream) => {
       const log = vi.spyOn(logger, 'withFields');
-      const sibling = socketDouble();
-      const response = await openFeed(source => {
-        const status = source === 'events' ? eventsStatus : sandboxStatus;
-        return status === 101 ? sibling.upgrade : new Response(null, { status });
-      });
+      const response = await openFeed(() => new Response(null, { status }));
 
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).toBe('1');
@@ -240,177 +242,99 @@ describe('openSystemFeedStream', () => {
       expect(log).toHaveBeenCalledExactlyOnceWith({
         event: 'system_feed_start',
         outcome: error,
-        channel,
         upstream,
       });
-      if (eventsStatus === 101 || sandboxStatus === 101) {
-        expect(sibling.socket.close).toHaveBeenCalledExactlyOnceWith(1000, 'Session stream closed');
-      }
     }
   );
 
-  it('returns the events stop before sandbox settles and closes the late sandbox socket', async () => {
+  it('returns retryable JSON when the upstream upgrade times out', async () => {
     vi.useFakeTimers();
-    const log = vi.spyOn(logger, 'withFields');
-    const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
-    const sandbox = socketDouble();
-    const sandboxOpening = Promise.withResolvers<Response>();
-    const reply = vi.fn((channel: FeedChannel) =>
-      channel === 'events' ? new Response(null, { status: 404 }) : sandboxOpening.promise
-    );
-    const settled = vi.fn<(response: Response) => void>();
-    const opening = openFeed(reply, { waitUntil });
-    void opening.then(settled);
-
-    await vi.advanceTimersByTimeAsync(0);
-    expect(reply).toHaveBeenCalledWith('sandbox');
-    expect(settled).toHaveBeenCalledOnce();
-    const response = await opening;
-    expect(response.status).toBe(503);
-    expect(response.headers.get('retry-after')).toBe('1');
-    expect(response.headers.get('content-type')).toBe('application/json');
-    await expect(response.json()).resolves.toMatchObject({
-      error: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
-    });
-    expect(log).toHaveBeenCalledExactlyOnceWith({
-      event: 'system_feed_start',
-      outcome: 'KILO_LIVE_RUNTIME_UNAVAILABLE',
-      channel: 'events',
-      upstream: 'stopped',
-    });
-    expect(waitUntil).toHaveBeenCalledOnce();
-    expect(sandbox.socket.close).not.toHaveBeenCalled();
-
-    sandboxOpening.resolve(sandbox.upgrade);
-    await Promise.all(waitUntil.mock.calls.map(([task]) => task));
-    expect(sandbox.socket.close).toHaveBeenCalledExactlyOnceWith(1000, 'Session stream closed');
-    expect(log).toHaveBeenCalledOnce();
-  });
-
-  it('returns retryable JSON and closes the open sibling when an upgrade times out', async () => {
-    vi.useFakeTimers();
-    const events = socketDouble();
-    const sandbox = socketDouble();
-    const sandboxOpening = Promise.withResolvers<Response>();
-    const opening = openFeed(channel =>
-      channel === 'events' ? events.upgrade : sandboxOpening.promise
-    );
+    const responsePromise = openFeed(() => Promise.withResolvers<Response>().promise);
     await vi.advanceTimersByTimeAsync(5_000);
 
-    const response = await opening;
+    const response = await responsePromise;
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe('1');
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
-    expect(events.socket.close).toHaveBeenCalledOnce();
-
-    sandboxOpening.resolve(sandbox.upgrade);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(sandbox.socket.close).toHaveBeenCalledOnce();
   });
 
-  it('closes the open sibling when the other socket opener throws', async () => {
-    const events = socketDouble();
-    const sandbox = socketDouble();
-    sandbox.socket.accept.mockImplementation(() => {
+  it('returns retryable JSON when opening the upstream throws', async () => {
+    const log = vi.spyOn(logger, 'withFields');
+    const upstream = socketDouble();
+    upstream.socket.accept.mockImplementation(() => {
       throw new Error('WebSocket accept failed');
     });
-    const response = await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade);
-
-    expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
-    expect(events.socket.close).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ['events', 'close', 101],
-    ['events', 'error', 101],
-    ['sandbox', 'close', 101],
-    ['sandbox', 'error', 101],
-    ['sandbox', 'close', 404],
-  ] as const)(
-    'classifies a startup %s socket %s while the sibling upgrade to HTTP %d is pending',
-    async (channel, notification, siblingStatus) => {
-      const log = vi.spyOn(logger, 'withFields');
-      const first = socketDouble();
-      const sibling = socketDouble();
-      const accepted = Promise.withResolvers<void>();
-      const siblingOpening = Promise.withResolvers<Response>();
-      first.socket.accept.mockImplementation(accepted.resolve);
-      const opening = openFeed(source =>
-        source === channel ? first.upgrade : siblingOpening.promise
-      );
-
-      await accepted.promise;
-      first.socket.dispatchEvent(new Event(notification));
-      siblingOpening.resolve(
-        siblingStatus === 101 ? sibling.upgrade : new Response(null, { status: siblingStatus })
-      );
-      const response = await opening;
-
-      const error =
-        siblingStatus === 404 ? 'KILO_LIVE_RUNTIME_UNAVAILABLE' : 'KILO_SESSION_READ_RETRYABLE';
-      expect(response.status).toBe(503);
-      expect(response.headers.get('retry-after')).toBe('1');
-      expect(response.headers.get('content-type')).toBe('application/json');
-      await expect(response.json()).resolves.toMatchObject({ error });
-      expect(first.socket.close).toHaveBeenCalledOnce();
-      expect(sibling.socket.close).toHaveBeenCalledTimes(siblingStatus === 101 ? 1 : 0);
-      expect(log).toHaveBeenCalledExactlyOnceWith({
-        event: 'system_feed_start',
-        outcome: error,
-        channel: siblingStatus === 404 ? 'events' : channel,
-        upstream: siblingStatus === 404 ? 'stopped' : 'ended',
-      });
-    }
-  );
-
-  it('returns retryable JSON and closes both sockets when startup replay exceeds its bound', async () => {
-    const log = vi.spyOn(logger, 'withFields');
-    const events = socketDouble();
-    const sandbox = socketDouble();
-    events.socket.accept.mockImplementation(() => {
-      for (let index = 0; index < 1_100; index += 1) {
-        events.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
-      }
-    });
-    const response = await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade);
+    const response = await openFeed(() => upstream.upgrade);
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
     expect(log).toHaveBeenCalledExactlyOnceWith({
       event: 'system_feed_start',
       outcome: 'KILO_SESSION_READ_RETRYABLE',
-      channel: 'events',
-      upstream: 'replay_buffer_full',
+      upstream: 'rejected',
     });
-    expect(events.socket.close).toHaveBeenCalledOnce();
-    expect(sandbox.socket.close).toHaveBeenCalledOnce();
   });
 
-  it('replays and then tails preparation and cloud events from the event channel', async () => {
-    const eventsSocket = socketDouble();
-    const sandbox = socketDouble();
-    const sandboxOpening = Promise.withResolvers<Response>();
-    const replayed = Promise.withResolvers<void>();
-    const opening = openFeed(channel =>
-      channel === 'events' ? eventsSocket.upgrade : sandboxOpening.promise
-    );
-    eventsSocket.socket.accept.mockImplementation(() => {
-      eventsSocket.push({
-        streamEventType: 'preparing',
-        data: { step: 'cloning', message: 'replayed' },
+  it.each(['close', 'error'] as const)(
+    'classifies an upstream %s during startup',
+    async notification => {
+      const log = vi.spyOn(logger, 'withFields');
+      const upstream = socketDouble();
+      upstream.socket.accept.mockImplementation(() => {
+        upstream.socket.dispatchEvent(new Event(notification));
       });
-      eventsSocket.push({
-        streamEventType: 'cloud.status',
-        data: { cloudStatus: { type: 'ready' } },
+      const response = await openFeed(() => upstream.upgrade);
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('1');
+      expect(response.headers.get('content-type')).toContain('application/json');
+      await expect(response.json()).resolves.toMatchObject({
+        error: 'KILO_SESSION_READ_RETRYABLE',
       });
-      replayed.resolve();
+      expect(upstream.socket.close).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledExactlyOnceWith({
+        event: 'system_feed_start',
+        outcome: 'KILO_SESSION_READ_RETRYABLE',
+        upstream: 'ended',
+      });
+    }
+  );
+
+  it('returns retryable JSON and closes the socket when startup replay exceeds its bound', async () => {
+    const log = vi.spyOn(logger, 'withFields');
+    const upstream = socketDouble();
+    upstream.socket.accept.mockImplementation(() => {
+      for (let index = 0; index < 1_100; index += 1) {
+        upstream.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
+      }
     });
-    await replayed.promise;
-    sandboxOpening.resolve(sandbox.upgrade);
-    const reader = streamReader(await opening);
-    const events = await readSseEvents(reader, 2);
-    expect(events).toEqual([
+    const response = await openFeed(() => upstream.upgrade);
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({ error: 'KILO_SESSION_READ_RETRYABLE' });
+    expect(log).toHaveBeenCalledExactlyOnceWith({
+      event: 'system_feed_start',
+      outcome: 'KILO_SESSION_READ_RETRYABLE',
+      upstream: 'replay_buffer_full',
+    });
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
+  });
+
+  it('replays and then tails preparation, cloud status, and sandbox status on one stream', async () => {
+    const { reader, upstream } = await openStreams();
+    const sleeping = { ...startingSnapshot(), status: 'sleeping', detailCode: 'sandbox_stopped' };
+    upstream.push({
+      streamEventType: 'preparing',
+      data: { step: 'cloning', message: 'replayed' },
+    });
+    upstream.push({
+      streamEventType: 'cloud.status',
+      data: { cloudStatus: { type: 'ready' } },
+    });
+    upstream.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
+
+    const replayed = await readSseEvents(reader, 3);
+    expect(replayed).toEqual([
       expect.objectContaining({
         type: 'preparing',
         properties: expect.objectContaining({ sessionID: kiloSessionId }),
@@ -419,105 +343,22 @@ describe('openSystemFeedStream', () => {
         type: 'cloud.status',
         properties: expect.objectContaining({ cloudStatus: { type: 'ready' } }),
       }),
+      expect.objectContaining({
+        type: 'cloud.sandbox.status',
+        properties: expect.objectContaining({ sandbox: startingSnapshot() }),
+      }),
     ]);
 
-    eventsSocket.push({
+    upstream.push({
       streamEventType: 'preparing',
       data: { step: 'ready', message: 'live' },
     });
-    const live = await readSseEvents(reader, 1);
+    upstream.push({ streamEventType: 'cloud.sandbox.status', data: sleeping });
+    const live = await readSseEvents(reader, 2);
     expect(live).toEqual([
       expect.objectContaining({
         type: 'preparing',
         properties: expect.objectContaining({ preparation: { step: 'ready', message: 'live' } }),
-      }),
-    ]);
-    await reader.cancel();
-  });
-
-  it('holds sandbox status frames until the event channel replay bootstrap completes', async () => {
-    const events = socketDouble();
-    const sandbox = socketDouble();
-    const reader = streamReader(
-      await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade)
-    );
-    // The sandbox channel can answer before the event channel finishes its replay.
-    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
-    events.push({
-      streamEventType: 'preparing',
-      data: { step: 'cloning', message: 'replayed' },
-    });
-    events.push({ streamEventType: 'cloud.status', data: { cloudStatus: { type: 'ready' } } });
-    events.push({ streamEventType: 'bootstrap.complete', data: {} });
-
-    const received = await readSseEvents(reader, 3);
-    expect(received.map(event => (event as { type: string }).type)).toEqual([
-      'preparing',
-      'cloud.status',
-      'cloud.sandbox.status',
-    ]);
-    await reader.cancel();
-  });
-
-  it('drains held sandbox frames on pull when the stream queue is full', async () => {
-    const events = socketDouble();
-    const sandbox = socketDouble();
-    const reader = streamReader(
-      await openFeed(channel => (channel === 'events' ? events : sandbox).upgrade)
-    );
-    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
-    for (let index = 0; index < 64; index += 1) {
-      events.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
-    }
-    events.push({ streamEventType: 'bootstrap.complete', data: {} });
-
-    const received = await readSseEvents(reader, 65);
-    expect(received).toHaveLength(65);
-    expect(received.at(-1)).toEqual(expect.objectContaining({ type: 'cloud.sandbox.status' }));
-    await reader.cancel();
-  });
-
-  it('bounds held sandbox frames together with pending event replay frames', async () => {
-    const events = socketDouble();
-    const sandbox = socketDouble();
-    const sandboxOpening = Promise.withResolvers<Response>();
-    const sandboxRequested = Promise.withResolvers<void>();
-    events.socket.accept.mockImplementation(() => {
-      for (let index = 0; index < 100; index += 1) {
-        events.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
-      }
-    });
-    const opening = openFeed(channel => {
-      if (channel === 'events') return events.upgrade;
-      sandboxRequested.resolve();
-      return sandboxOpening.promise;
-    });
-
-    await sandboxRequested.promise;
-    sandboxOpening.resolve(sandbox.upgrade);
-    const reader = streamReader(await opening);
-    // 64 replay frames fill the stream queue and 36 stay buffered, leaving 988
-    // places under MAX_PENDING_REPLAY_FRAMES for held sandbox frames.
-    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
-    for (let index = 1; index < 989; index += 1) {
-      sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
-    }
-    await expect(reader.read()).rejects.toThrow('fell behind');
-    expect(events.socket.close).toHaveBeenCalledOnce();
-    expect(sandbox.socket.close).toHaveBeenCalledOnce();
-  });
-
-  it('streams the sandbox status snapshot and live updates from the sandbox channel', async () => {
-    const { reader, sandbox } = await openStreams();
-    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: startingSnapshot() });
-    const sleeping = { ...startingSnapshot(), status: 'sleeping', detailCode: 'sandbox_stopped' };
-    sandbox.push({ streamEventType: 'cloud.sandbox.status', data: sleeping });
-
-    const events = await readSseEvents(reader, 2);
-    expect(events).toEqual([
-      expect.objectContaining({
-        type: 'cloud.sandbox.status',
-        properties: expect.objectContaining({ sandbox: startingSnapshot() }),
       }),
       expect.objectContaining({
         type: 'cloud.sandbox.status',
@@ -528,9 +369,9 @@ describe('openSystemFeedStream', () => {
   });
 
   it('drops non-allowlisted upstream frames and keeps only the allowlisted ones', async () => {
-    const { reader, events: eventsSocket } = await openStreams();
-    eventsSocket.push({ streamEventType: 'kilocode', data: { secret: 'x' } });
-    eventsSocket.push({ streamEventType: 'preparing', data: { step: 'branch' } });
+    const { reader, upstream } = await openStreams();
+    upstream.push({ streamEventType: 'kilocode', data: { secret: 'x' } });
+    upstream.push({ streamEventType: 'preparing', data: { step: 'branch' } });
 
     const events = await readSseEvents(reader, 1);
     expect(events).toEqual([
@@ -542,26 +383,19 @@ describe('openSystemFeedStream', () => {
     await reader.cancel();
   });
 
-  it('closes both upstreams when the subscriber cancels', async () => {
-    const { reader, events, sandbox } = await openStreams();
+  it('closes the upstream when the subscriber cancels', async () => {
+    const { reader, upstream } = await openStreams();
     await reader.cancel();
-    expect(events.socket.close).toHaveBeenCalledOnce();
-    expect(sandbox.socket.close).toHaveBeenCalledOnce();
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
   });
 
-  it.each(['cancel', 'upstream end'])('reports its end once after a %s', async cause => {
-    const events = socketDouble();
-    const sandbox = socketDouble();
+  it.each(['cancel', 'upstream end'] as const)('reports its end once after a %s', async cause => {
+    const upstream = socketDouble();
     const onClose = vi.fn();
-    const response = await openFeed(
-      channel => (channel === 'events' ? events : sandbox).upgrade,
-      undefined,
-      onClose
-    );
+    const response = await openFeed(() => upstream.upgrade, undefined, onClose);
     expect(onClose).not.toHaveBeenCalled();
     if (cause === 'cancel') await response.body?.cancel();
-    events.end();
-    sandbox.end();
+    upstream.end();
     expect(onClose).toHaveBeenCalledOnce();
   });
 
@@ -576,25 +410,19 @@ describe('openSystemFeedStream', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('closes the upstreams and errors the subscriber on backpressure', async () => {
-    const { reader, events, sandbox } = await openStreams();
+  it('closes the upstream and errors the subscriber on backpressure', async () => {
+    const { reader, upstream } = await openStreams();
     for (let index = 0; index < 200; index += 1) {
-      events.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
+      upstream.push({ streamEventType: 'preparing', data: { step: 'cloning' } });
     }
     await expect(reader.read()).rejects.toThrow('fell behind');
-    expect(events.socket.close).toHaveBeenCalledOnce();
-    expect(sandbox.socket.close).toHaveBeenCalledOnce();
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
   });
 
-  it.each(['events', 'sandbox'] as const)(
-    'closes the stream when the %s channel ends',
-    async channel => {
-      const stream = await openStreams();
-      const { reader, events, sandbox } = stream;
-      stream[channel].end();
-      expect((await reader.read()).done).toBe(true);
-      expect(events.socket.close).toHaveBeenCalledOnce();
-      expect(sandbox.socket.close).toHaveBeenCalledOnce();
-    }
-  );
+  it('closes the stream when the upstream ends', async () => {
+    const { reader, upstream } = await openStreams();
+    upstream.end();
+    expect((await reader.read()).done).toBe(true);
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
+  });
 });

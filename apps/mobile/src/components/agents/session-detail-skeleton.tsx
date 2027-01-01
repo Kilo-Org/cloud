@@ -3,7 +3,11 @@ import { View } from 'react-native';
 import { BlurBar } from '@/components/ui/blur-bar';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { Skeleton } from '@/components/ui/skeleton';
-import { ICON_TARGET_BOX_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import {
+  COMPOSER_CONTROL_GAP_CLASS,
+  ICON_TARGET_BOX_CLASS,
+  STATE_ACTION_CLASS,
+} from '@/lib/a11y/tap-target';
 import { useSideInsetStyle } from '@/lib/screen-insets';
 import { cn } from '@/lib/utils';
 
@@ -116,8 +120,8 @@ const COMPOSER_FIELD_BORDER = 2;
  * Geometry follows ChatComposer's input row: a BlurBar wrapping the row's
  * `p-2.5 px-3`, the field's own box at the input frame's `rounded-md` radius
  * (`INPUT_FRAME_CLASS`) and the two trailing controls on the 48 pt voice
- * toggle's target box — `ms-3` is the row's COMPOSER_CONTROL_GAP_CLASS,
- * repeated here because the row module owns it.
+ * toggle's target box — each control carries the row's
+ * COMPOSER_CONTROL_GAP_CLASS.
  *
  * Sizes are written in points, not scale steps: this app's rem is 14 pt, so
  * `h-11` paints 38.5 pt and would leave the slot 6 pt short of the composer that
@@ -148,8 +152,8 @@ export function SessionComposerSkeleton() {
             >
               <Skeleton className="h-full w-full rounded-md" />
             </View>
-            <Skeleton className={cn('ms-3 rounded-full', control)} />
-            <Skeleton className={cn('ms-3 rounded-full', control)} />
+            <Skeleton className={cn(COMPOSER_CONTROL_GAP_CLASS, 'rounded-full', control)} />
+            <Skeleton className={cn(COMPOSER_CONTROL_GAP_CLASS, 'rounded-full', control)} />
           </View>
         </View>
       </View>

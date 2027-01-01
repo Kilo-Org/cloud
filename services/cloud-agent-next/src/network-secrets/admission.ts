@@ -18,10 +18,14 @@ import {
 } from '@kilocode/worker-utils/network-secrets';
 import { ZodError } from 'zod';
 import {
-  withCredentialAdmission,
-  type CredentialAuthority,
+  activeCredentialGrants,
+  isCredentialAdmissionLive,
+  sameCredentialAdmissionAllocation,
   type CredentialAdmissionContext,
+  type CredentialAdmissionDenial,
   type CredentialAdmissionDependencies,
+  type CredentialAuthority,
+  type CredentialIdentityVerification,
 } from '../sandbox-control/credential-admission.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
@@ -294,10 +298,52 @@ export function matchNetworkSecret<G extends NetworkSecretAuthority>(
   return null;
 }
 
+type VerifiedCredentialAdmission<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G>,
+> = {
+  context: C;
+  identity: Extract<CredentialIdentityVerification, { ok: true }>;
+};
+
+async function beginCredentialAdmission<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G>,
+>(
+  deps: CredentialAdmissionDependencies<G, C>
+): Promise<VerifiedCredentialAdmission<G, C> | CredentialAdmissionDenial> {
+  const context = await deps.serial(deps.readContext);
+  if (!isCredentialAdmissionLive(context))
+    return { ok: false, status: 403, code: 'allocation_unavailable' };
+  const identity = await deps.authenticate(context);
+  if (!identity.ok) return identity;
+  return { context, identity };
+}
+
+async function confirmCredentialAdmission<
+  G extends CredentialAuthority,
+  C extends CredentialAdmissionContext<G>,
+>(
+  deps: CredentialAdmissionDependencies<G, C>,
+  admission: VerifiedCredentialAdmission<G, C>
+): Promise<G[] | null> {
+  return deps.serial(async () => {
+    const current = await deps.readContext();
+    if (
+      !sameCredentialAdmissionAllocation(current, admission.context) ||
+      !admission.identity.isCurrent()
+    ) {
+      return null;
+    }
+    return activeCredentialGrants(current, (deps.now ?? Date.now)(), deps.grantAdmitted);
+  });
+}
+
 /**
  * The Cloudflare container path: the Worker decrypts the envelope for one outbound request. Both
- * legacy RSA and KMS envelopes open after the admission queue releases, then a second admission
- * confirms the same live grant still holds the same envelope before the value is released.
+ * legacy RSA and KMS envelopes open after an initial admission read, then a serialized
+ * confirmation re-reads and confirms the same live grant still holds the same envelope before the
+ * value is released.
  */
 export async function admitNetworkSecretCredential<
   G extends NetworkSecretAuthority,
@@ -312,53 +358,36 @@ export async function admitNetworkSecretCredential<
   const alias = parseControlPlaneCredential(credential);
   if (alias?.purpose !== 'secret') return null;
   const now = deps.now ?? Date.now;
-  const matchLive = async (
+  const matchLive = (
     context: C,
-    currentGrants: () => Promise<G[] | null>
-  ): Promise<{ secret: NetworkSecretGrant } | NetworkSecretDenial | null> => {
+    grants: G[]
+  ): { secret: NetworkSecretGrant } | NetworkSecretDenial | null => {
     if (context.provider !== 'cloudflare-containers' || alias.sandboxId !== context.sandboxId)
       return null;
-    const match = matchNetworkSecret(
-      (await currentGrants()) ?? [],
-      credential,
-      excludedUrls,
-      targetUrl
-    );
+    const match = matchNetworkSecret(grants, credential, excludedUrls, targetUrl);
     if (match === null || 'type' in match) return match;
     return 'envelope' in match.secret ? { secret: match.secret } : null;
   };
-  const first = await withCredentialAdmission(
-    deps,
-    async (
-      context,
-      currentGrants
-    ): Promise<NetworkSecretResolution | { pending: NetworkSecretGrant } | null> => {
-      const match = await matchLive(context, currentGrants);
-      if (match === null || 'type' in match) return match;
-      const { secret } = match;
-      if (!('envelope' in secret)) return null;
-      return { pending: secret };
-    }
+  const admission = await beginCredentialAdmission(deps);
+  if (!('context' in admission)) return null;
+  const match = matchLive(
+    admission.context,
+    activeCredentialGrants(admission.context, now(), deps.grantAdmitted)
   );
-  if (first === null || !('pending' in first)) return first && 'type' in first ? first : null;
-
-  const pending = first.pending;
+  if (match === null || 'type' in match) return match;
+  const pending = match.secret;
   if (!('envelope' in pending)) return null;
   const value = await openNetworkSecretEnvelope(pending.envelope, keys, now());
   // The grant may have expired, been revoked or been replaced while the envelope opened.
-  const confirmed = await withCredentialAdmission(
-    deps,
-    async (context, currentGrants): Promise<NetworkSecretResolution | null> => {
-      const match = await matchLive(context, currentGrants);
-      if (match === null || 'type' in match) return match;
-      return 'envelope' in match.secret &&
-        match.secret.key === pending.key &&
-        JSON.stringify(match.secret.envelope) === JSON.stringify(pending.envelope)
-        ? resolvedFrom(match.secret, value)
-        : null;
-    }
-  );
-  return confirmed && 'type' in confirmed ? confirmed : null;
+  const currentGrants = await confirmCredentialAdmission(deps, admission);
+  if (currentGrants === null) return null;
+  const confirmed = matchLive(admission.context, currentGrants);
+  if (confirmed === null || 'type' in confirmed) return confirmed;
+  return 'envelope' in confirmed.secret &&
+    confirmed.secret.key === pending.key &&
+    JSON.stringify(confirmed.secret.envelope) === JSON.stringify(pending.envelope)
+    ? resolvedFrom(confirmed.secret, value)
+    : null;
 }
 
 /**
@@ -412,22 +441,21 @@ export async function admitNetworkSecretCredentials<
     if (!('envelope' in match.secret)) return { type: 'final', result: null };
     return { type: 'pending', secret: match.secret };
   };
-  const first = await withCredentialAdmission(deps, async (context, currentGrants) => {
-    const grants = await currentGrants();
-    return candidates.map((candidate): FirstMatchOutcome => {
-      try {
-        return matchLive(context, grants, candidate);
-      } catch (error) {
-        return { type: 'error', error };
-      }
-    });
-  });
-  if (!Array.isArray(first)) {
+  const admission = await beginCredentialAdmission(deps);
+  if (!('context' in admission)) {
     for (const candidate of candidates) {
       outcomes[candidate.index] = { ok: true, result: null };
     }
     return outcomes as NetworkSecretBatchResolution[];
   }
+  const grants = activeCredentialGrants(admission.context, now(), deps.grantAdmitted);
+  const first = candidates.map((candidate): FirstMatchOutcome => {
+    try {
+      return matchLive(admission.context, grants, candidate);
+    } catch (error) {
+      return { type: 'error', error };
+    }
+  });
   const pending: {
     index: number;
     credential: string;
@@ -467,32 +495,30 @@ export async function admitNetworkSecretCredentials<
     toConfirm.push({ entry: outcome.entry, value: outcome.value });
   }
   if (toConfirm.length === 0) return outcomes as NetworkSecretBatchResolution[];
-  const confirmed = await withCredentialAdmission(deps, async (context, currentGrants) => {
-    const grants = await currentGrants();
-    return toConfirm.map(({ entry, value }): ConfirmMatchOutcome => {
-      try {
-        const live = matchLive(context, grants, entry);
-        if (live.type === 'final') return { ok: true, result: live.result };
-        return {
-          ok: true,
-          result:
-            'envelope' in live.secret &&
-            live.secret.key === entry.secret.key &&
-            JSON.stringify(live.secret.envelope) === JSON.stringify(entry.secret.envelope)
-              ? resolvedFrom(live.secret, value)
-              : null,
-        };
-      } catch (error) {
-        return { ok: false, error };
-      }
-    });
-  });
-  if (!Array.isArray(confirmed)) {
+  const currentGrants = await confirmCredentialAdmission(deps, admission);
+  if (currentGrants === null) {
     for (const { entry } of toConfirm) {
       outcomes[entry.index] = { ok: true, result: null };
     }
     return outcomes as NetworkSecretBatchResolution[];
   }
+  const confirmed = toConfirm.map(({ entry, value }): ConfirmMatchOutcome => {
+    try {
+      const live = matchLive(admission.context, currentGrants, entry);
+      if (live.type === 'final') return { ok: true, result: live.result };
+      return {
+        ok: true,
+        result:
+          'envelope' in live.secret &&
+          live.secret.key === entry.secret.key &&
+          JSON.stringify(live.secret.envelope) === JSON.stringify(entry.secret.envelope)
+            ? resolvedFrom(live.secret, value)
+            : null,
+      };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  });
   for (const [offset, { entry }] of toConfirm.entries()) {
     const outcome = confirmed[offset];
     if (outcome === undefined || !outcome.ok) {

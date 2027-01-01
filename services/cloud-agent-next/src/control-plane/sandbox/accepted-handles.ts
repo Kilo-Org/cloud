@@ -5,6 +5,7 @@ import {
   type RuntimeProxyFence,
 } from '../../runtime-credential-proxy.js';
 import type { ScopeGrantView } from './scope-view.js';
+import { StorageValueCache } from './storage-cache.js';
 
 /**
  * The Sandbox-DO-owned set of accepted runtime-credential-proxy handles for a
@@ -25,56 +26,15 @@ export const ACCEPTED_HANDLES_CACHE_MAX_ENTRIES = 64;
 export const ACCEPTED_HANDLES_CACHE_TTL_MS = 60_000;
 
 type AcceptedHandleStore = Record<string, AcceptedRuntimeProxyHandle[]>;
-type AcceptedHandleCacheEntry = { data: AcceptedHandleStore; expiresAt: number };
 
-const acceptedHandleCache = new WeakMap<object, AcceptedHandleCacheEntry>();
-const acceptedHandleVersions = new WeakMap<object, number>();
-const acceptedHandleCacheOrder: WeakRef<object>[] = [];
-
-function acceptedHandleCacheKey(storage: object): object {
-  return (storage as unknown as { kv?: object }).kv ?? storage;
-}
-
-function acceptedHandleCacheVersion(key: object): number {
-  return acceptedHandleVersions.get(key) ?? 0;
-}
-
-function touchAcceptedHandleCacheOrder(key: object): void {
-  for (let index = acceptedHandleCacheOrder.length - 1; index >= 0; index -= 1) {
-    const target = acceptedHandleCacheOrder[index].deref();
-    if (target === undefined || target === key) acceptedHandleCacheOrder.splice(index, 1);
-  }
-  acceptedHandleCacheOrder.push(new WeakRef(key));
-  while (acceptedHandleCacheOrder.length > ACCEPTED_HANDLES_CACHE_MAX_ENTRIES) {
-    const evicted = acceptedHandleCacheOrder.shift()?.deref();
-    if (evicted !== undefined) acceptedHandleCache.delete(evicted);
-  }
-}
-
-function readCachedAcceptedHandles(key: object): AcceptedHandleStore | undefined {
-  const entry = acceptedHandleCache.get(key);
-  if (entry === undefined) return undefined;
-  if (entry.expiresAt <= Date.now()) {
-    acceptedHandleCache.delete(key);
-    return undefined;
-  }
-  touchAcceptedHandleCacheOrder(key);
-  return entry.data;
-}
-
-function writeCachedAcceptedHandles(key: object, data: AcceptedHandleStore): void {
-  acceptedHandleCache.set(key, {
-    data,
-    expiresAt: Date.now() + ACCEPTED_HANDLES_CACHE_TTL_MS,
-  });
-  touchAcceptedHandleCacheOrder(key);
-}
+const acceptedHandleCache = new StorageValueCache<AcceptedHandleStore>(
+  ACCEPTED_HANDLES_CACHE_MAX_ENTRIES,
+  ACCEPTED_HANDLES_CACHE_TTL_MS
+);
 
 /** Drops cached accepted handles for a DO storage and defends against stale in-flight reads. */
 export function invalidateAcceptedHandlesCache(storage: object): void {
-  const key = acceptedHandleCacheKey(storage);
-  acceptedHandleCache.delete(key);
-  acceptedHandleVersions.set(key, acceptedHandleCacheVersion(key) + 1);
+  acceptedHandleCache.invalidate(storage);
 }
 
 /** The physical control binding a handle was accepted under. */
@@ -215,15 +175,15 @@ export function constantTimeEqual(left: string, right: string): boolean {
 async function readStore(
   storage: AcceptedHandleStorage
 ): Promise<Record<string, AcceptedRuntimeProxyHandle[]>> {
-  const key = acceptedHandleCacheKey(storage);
-  const cached = readCachedAcceptedHandles(key);
-  if (cached !== undefined) return cached;
-  const version = acceptedHandleCacheVersion(key);
+  const key = acceptedHandleCache.keyFor(storage);
+  const cached = acceptedHandleCache.read(key);
+  if (cached !== undefined) return cached.data;
+  const version = acceptedHandleCache.version(key);
   const raw = await storage.get<unknown>(ACCEPTED_HANDLES_KEY);
   const parsed = raw === undefined ? undefined : storeSchema.safeParse(raw);
   if (raw !== undefined && !parsed?.success) return {};
   const data: AcceptedHandleStore = parsed?.success ? parsed.data : {};
-  if (acceptedHandleCacheVersion(key) === version) writeCachedAcceptedHandles(key, data);
+  if (acceptedHandleCache.version(key) === version) acceptedHandleCache.write(key, data);
   return data;
 }
 

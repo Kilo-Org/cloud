@@ -236,7 +236,7 @@ export function getSessionDetailRenameState(input: {
   renameState: RenameState;
 }): SessionDetailRenameState {
   const fallbackTitle =
-    sessionDisplayTitle(input.fallbackTitle) ?? i18n.t('agentChat.session.title');
+    namedSessionTitle(input.fallbackTitle, input.sessionId) ?? i18n.t('agentChat.session.title');
   // A placeholder title (`New session - <ISO>`) is the ingest service's "no
   // title yet" marker, not a name the user wrote. Count it as absent so the
   // header falls back to the same localized label a title-less session shows;

@@ -145,10 +145,11 @@ export function relaySignalsApl(
 /**
  * The relay's latest hourly hole sweep, from its Worker logs: fresh (inside 2 h) only
  * counts when the newest sweep itself is clean — zero check failures and zero retained
- * custody for STS bundle streams (parked manual-resend records, Axiom-owed rows,
- * unresolved sequence holes), as counted authoritatively from the relay's registry and
- * per-stream objects at sweep time. A missing field is not a zero (`toint` of an absent
- * key is null), so a sweep that could not read custody never reads as clean.
+ * custody for STS bundle streams (failures, parked hot copies, Axiom-owed dead letters,
+ * pending direct Axiom rows, incomplete scans, and unresolved sequence holes), as
+ * counted authoritatively from the relay's registry and per-stream objects at sweep
+ * time. A missing field is not a zero (`toint` of an absent key is null), so a sweep
+ * that could not read custody never reads as clean.
  */
 export function relaySweepApl(
   stsEnvironment: StsEnvironment,

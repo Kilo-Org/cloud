@@ -582,6 +582,29 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       }
 
       if (accessPromise !== undefined) {
+        if (tenant !== undefined) {
+          const balancePromise = checkBalance(
+            authToken,
+            tenant.organizationId ?? undefined,
+            'user'
+          );
+          return Promise.all([accessPromise, balancePromise]).then(
+            ([access, balanceOutcome]): CallOutcome => {
+              if (!access.ok) {
+                return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };
+              }
+              const balanceFailure = balanceFailureOf(balanceOutcome);
+              if (balanceFailure) return { ok: false, failure: balanceFailure };
+              return {
+                ok: true,
+                sessionAccess: {
+                  cloudAgentSessionId: access.cloudAgentSessionId,
+                  access: access.access,
+                },
+              };
+            }
+          );
+        }
         return accessPromise.then(async (access): Promise<CallOutcome> => {
           if (!access.ok) {
             return { ok: false, failure: { kind: 'sessionAccess', error: access.error } };
@@ -634,22 +657,17 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
       if (sessionScoped && !scope.sessionId) {
         return buildTrpcErrorResponse(400, 'Invalid request body', call.procedure);
       }
-      if (tenant !== undefined && !sessionScoped && authority === undefined) {
-        const requestedOrganizationId = scope.orgId ?? null;
-        const boundOrganizationId =
-          tenant.organizationId === null ? null : tenant.organizationId.toLowerCase();
-        const matches =
-          requestedOrganizationId === null
-            ? boundOrganizationId === null
-            : boundOrganizationId !== null &&
-              requestedOrganizationId.toLowerCase() === boundOrganizationId;
-        if (!matches) {
-          return buildTrpcErrorResponse(
-            403,
-            'Credential is bound to another organization',
-            call.procedure
-          );
-        }
+      if (
+        tenant !== undefined &&
+        !sessionScoped &&
+        authority === undefined &&
+        !sameOrganizationId(scope.orgId, tenant.organizationId)
+      ) {
+        return buildTrpcErrorResponse(
+          403,
+          'Credential is bound to another organization',
+          call.procedure
+        );
       }
       preparedCalls.push({ call, authority, scope, sessionScoped });
       if (sessionScoped && scope.sessionId) {

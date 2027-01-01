@@ -271,9 +271,12 @@ function buildAnnouncement(kind: BlockingCardKind, state: BlockingCardUiState): 
 
 /**
  * Card title with a position hint when more than one blocking request waits.
- * The card always renders the oldest pending request, so the position is
- * always 1. `count` is the total of pending questions plus pending
- * permissions, so the user sees every waiting request in one number.
+ * Pending questions and pending permissions wait in separate oldest-first
+ * queues, with a pending question taking precedence over a pending permission
+ * regardless of arrival order. The card renders the head of its own kind's
+ * queue, so the position is always 1. `count` is the combined total of pending
+ * questions plus pending permissions, so the user sees every waiting request
+ * in one number.
  */
 export function formatBlockingCardTitle(baseTitle: string, count: number): string {
   return count > 1

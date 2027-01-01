@@ -1,6 +1,5 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
-  agent_environment_profiles,
   agent_environment_profile_agents,
   agent_environment_profile_skills,
   agent_environment_profile_kilo_commands,
@@ -24,7 +23,7 @@ import { listAgentsForProfile } from './profile-agents-service';
 import { listSkillsForProfile } from './profile-skills-service';
 import { listKiloCommandsForProfile } from './profile-kilo-commands-service';
 import { listInstructionsForProfile } from './profile-instructions-service';
-import { verifyProfileOwnership } from './profile-utils';
+import { lockProfileOwnership, verifyProfileOwnership } from './profile-utils';
 import type {
   ProfileAgentResponse,
   ProfileInstructionResponse,
@@ -653,19 +652,12 @@ export async function applyImport(
   parsed: ParsedLocalConfig,
   owner: ProfileOwner
 ): Promise<void> {
-  await verifyProfileOwnership(db, profileId, owner);
-
   const commands = parsed.commands.map(importedCommandToPostImport);
   const skills = parsed.skills.map(importedSkillToPostImport);
   const instructions = parsed.instructions.map(importedInstructionToPostImport);
 
   await db.transaction(async tx => {
-    await tx
-      .select({ id: agent_environment_profiles.id })
-      .from(agent_environment_profiles)
-      .where(eq(agent_environment_profiles.id, profileId))
-      .for('update')
-      .limit(1);
+    await lockProfileOwnership(tx, profileId, owner);
 
     await assertWithinCaps(tx, profileId, parsed);
 

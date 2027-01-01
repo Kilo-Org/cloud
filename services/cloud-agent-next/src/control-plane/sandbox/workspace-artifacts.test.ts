@@ -2,9 +2,16 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { WORKSPACE_ARTIFACT_MAX_FILE_BYTES } from '../../shared/workspace-artifacts.js';
+import {
+  WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+  WORKSPACE_ARTIFACT_RESERVATION_TTL_MS,
+} from '../../shared/workspace-artifacts.js';
 import migrations from './drizzle/migrations.js';
-import { createWorkspaceArtifactIndex } from './workspace-artifacts.js';
+import type { Platform } from './platform.js';
+import {
+  createWorkspaceArtifactIndex,
+  sweepWorkspaceArtifactOrphans,
+} from './workspace-artifacts.js';
 
 const SANDBOX_ID = 'sandbox-1';
 const HASH_A = 'a'.repeat(64);
@@ -14,7 +21,7 @@ async function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const kv = new Map<string, unknown>();
-  const counters = { transactions: 0, kvReads: 0, kvLists: 0 };
+  const counters = { transactions: 0, kvReads: 0, kvLists: 0, kvDeletes: 0 };
   const statements: Array<{ sql: string; params: SQLInputValue[] }> = [];
   const storage = {
     sql: {
@@ -50,7 +57,10 @@ async function sqliteFixture() {
       put: (key: string, value: unknown) => {
         kv.set(key, value);
       },
-      delete: (key: string) => kv.delete(key),
+      delete: (key: string) => {
+        counters.kvDeletes += 1;
+        kv.delete(key);
+      },
       list: ({ prefix }: { prefix?: string } = {}) => {
         counters.kvLists += 1;
         return [...kv.entries()].filter(([key]) => prefix === undefined || key.startsWith(prefix));
@@ -62,6 +72,7 @@ async function sqliteFixture() {
   counters.transactions = 0;
   counters.kvReads = 0;
   counters.kvLists = 0;
+  counters.kvDeletes = 0;
   statements.length = 0;
   const index = createWorkspaceArtifactIndex({
     db,
@@ -470,5 +481,206 @@ describe('workspace artifact orphan queries', () => {
     expect(
       plans.some(detail => /^SCAN workspace_artifact_orphans(?! USING COVERING)/i.test(detail))
     ).toBe(false);
+  });
+});
+
+describe('workspace artifact orphan sweep', () => {
+  const RESERVATION_PREFIX = 'workspace_artifact_reservation:';
+
+  function insertOrphan(
+    sqlite: DatabaseSync,
+    objectKey: string,
+    queuedAt: number,
+    sizeBytes = 1
+  ): void {
+    sqlite
+      .prepare(
+        'INSERT INTO workspace_artifact_orphans (object_key, size_bytes, queued_at) VALUES (?, ?, ?)'
+      )
+      .run(objectKey, sizeBytes, queuedAt);
+  }
+
+  function setReservation(kv: Map<string, unknown>, objectKey: string, value: unknown): void {
+    kv.set(`${RESERVATION_PREFIX}${objectKey}`, value);
+  }
+
+  function reservationKeys(kv: Map<string, unknown>): string[] {
+    return [...kv.keys()]
+      .filter(key => key.startsWith(RESERVATION_PREFIX))
+      .map(key => key.slice(RESERVATION_PREFIX.length));
+  }
+
+  it('does no KV work when no orphan rows are due', async () => {
+    const { index, counters, sqlite } = await sqliteFixture();
+    const at = 10 * WORKSPACE_ARTIFACT_RESERVATION_TTL_MS;
+    counters.kvReads = 0;
+    counters.kvLists = 0;
+    counters.kvDeletes = 0;
+
+    expect(index.claimOrphans(100, at)).toEqual([]);
+    expect(counters).toMatchObject({ kvReads: 0, kvLists: 0, kvDeletes: 0 });
+
+    insertOrphan(sqlite, `${SANDBOX_ID}/future`, at);
+    counters.kvReads = 0;
+    counters.kvLists = 0;
+    counters.kvDeletes = 0;
+    expect(index.claimOrphans(100, at)).toEqual([]);
+    expect(counters).toMatchObject({ kvReads: 0, kvLists: 0, kvDeletes: 0 });
+  });
+
+  it('scans reservations once and claims missing, expired, malformed, and legacy rows', async () => {
+    const { index, kv, counters, sqlite } = await sqliteFixture();
+    const at = 10 * WORKSPACE_ARTIFACT_RESERVATION_TTL_MS;
+    const due = at - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS;
+    const keys = {
+      missing: `${SANDBOX_ID}/missing`,
+      expiredBoundary: `${SANDBOX_ID}/expired-boundary`,
+      live: `${SANDBOX_ID}/live`,
+      malformed: `${SANDBOX_ID}/malformed`,
+      legacyExpired: `${SANDBOX_ID}/legacy-expired`,
+      legacyLive: `${SANDBOX_ID}/legacy-live`,
+      otherSandboxExpired: `${SANDBOX_ID}/other-sandbox-expired`,
+    };
+    Object.values(keys).forEach((objectKey, position) =>
+      insertOrphan(sqlite, objectKey, due - 100 + position)
+    );
+
+    setReservation(kv, keys.expiredBoundary, {
+      sandboxId: SANDBOX_ID,
+      expiresAt: at,
+      sizeBytes: 1,
+    });
+    setReservation(kv, keys.live, { sandboxId: SANDBOX_ID, expiresAt: at + 1, sizeBytes: 1 });
+    setReservation(kv, keys.malformed, 'malformed');
+    setReservation(kv, keys.legacyExpired, { sandboxId: SANDBOX_ID, expiresAt: at });
+    setReservation(kv, keys.legacyLive, { sandboxId: SANDBOX_ID, expiresAt: at + 1 });
+    setReservation(kv, keys.otherSandboxExpired, {
+      sandboxId: 'sandbox-2',
+      expiresAt: at,
+      sizeBytes: 1,
+    });
+    const unrelatedExpired = `${SANDBOX_ID}/unrelated-expired`;
+    const unrelatedMalformed = `${SANDBOX_ID}/unrelated-malformed`;
+    setReservation(kv, unrelatedExpired, { sandboxId: SANDBOX_ID, expiresAt: at, sizeBytes: 1 });
+    setReservation(kv, unrelatedMalformed, 'malformed');
+
+    counters.kvReads = 0;
+    counters.kvLists = 0;
+    counters.kvDeletes = 0;
+
+    expect(index.claimOrphans(100, at)).toEqual([
+      keys.missing,
+      keys.expiredBoundary,
+      keys.malformed,
+      keys.legacyExpired,
+      keys.otherSandboxExpired,
+    ]);
+    expect(counters).toMatchObject({ kvReads: 0, kvLists: 1, kvDeletes: 4 });
+    expect(reservationKeys(kv)).toEqual([
+      keys.live,
+      keys.legacyLive,
+      unrelatedExpired,
+      unrelatedMalformed,
+    ]);
+  });
+
+  it('applies the caller limit before skipping live reservations', async () => {
+    const { index, kv, counters, sqlite } = await sqliteFixture();
+    const at = 10 * WORKSPACE_ARTIFACT_RESERVATION_TTL_MS;
+    const due = at - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS;
+    const live = `${SANDBOX_ID}/live`;
+    const expired = `${SANDBOX_ID}/expired`;
+    const third = `${SANDBOX_ID}/third`;
+    insertOrphan(sqlite, live, due - 2);
+    insertOrphan(sqlite, expired, due - 1);
+    insertOrphan(sqlite, third, due);
+    setReservation(kv, live, { sandboxId: SANDBOX_ID, expiresAt: at + 1000, sizeBytes: 1 });
+    setReservation(kv, expired, { sandboxId: SANDBOX_ID, expiresAt: at, sizeBytes: 1 });
+    setReservation(kv, third, { sandboxId: SANDBOX_ID, expiresAt: at, sizeBytes: 1 });
+
+    counters.kvReads = 0;
+    counters.kvLists = 0;
+    counters.kvDeletes = 0;
+
+    expect(index.claimOrphans(2, at)).toEqual([expired]);
+    expect(counters).toMatchObject({ kvReads: 0, kvLists: 1, kvDeletes: 1 });
+    expect(reservationKeys(kv)).toEqual([live, third]);
+  });
+
+  it('removes only orphan rows on cleanup without extra KV deletes', async () => {
+    const { index, kv, counters, sqlite } = await sqliteFixture();
+    const at = 10 * WORKSPACE_ARTIFACT_RESERVATION_TTL_MS;
+    const first = `${SANDBOX_ID}/first`;
+    const second = `${SANDBOX_ID}/second`;
+    const remaining = `${SANDBOX_ID}/remaining`;
+    insertOrphan(sqlite, first, at);
+    insertOrphan(sqlite, second, at);
+    insertOrphan(sqlite, remaining, at);
+    setReservation(kv, first, { sandboxId: SANDBOX_ID, expiresAt: at, sizeBytes: 1 });
+    setReservation(kv, second, { sandboxId: SANDBOX_ID, expiresAt: at, sizeBytes: 1 });
+    setReservation(kv, remaining, { sandboxId: SANDBOX_ID, expiresAt: at, sizeBytes: 1 });
+    counters.kvDeletes = 0;
+
+    index.removeOrphans([first, second]);
+    expect(counters.kvDeletes).toBe(0);
+    expect(
+      sqlite.prepare('SELECT object_key FROM workspace_artifact_orphans ORDER BY object_key').all()
+    ).toEqual([{ object_key: remaining }]);
+    expect(reservationKeys(kv)).toEqual([first, second, remaining]);
+
+    index.removeOrphans([]);
+    expect(counters.kvDeletes).toBe(0);
+  });
+
+  it('retains orphan rows and schedules retry when bucket deletion fails', async () => {
+    const { index, kv, counters, sqlite } = await sqliteFixture();
+    const now = Date.now();
+    const queuedAt = now - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 10_000;
+    const expired = `${SANDBOX_ID}/expired`;
+    const missing = `${SANDBOX_ID}/missing`;
+    const live = `${SANDBOX_ID}/live`;
+    insertOrphan(sqlite, expired, queuedAt);
+    insertOrphan(sqlite, missing, queuedAt + 1);
+    insertOrphan(sqlite, live, queuedAt + 2);
+    setReservation(kv, expired, { sandboxId: SANDBOX_ID, expiresAt: now - 10_000, sizeBytes: 1 });
+    setReservation(kv, live, { sandboxId: SANDBOX_ID, expiresAt: now + 10_000, sizeBytes: 1 });
+    const deletedBatches: string[][] = [];
+    let failDelete = true;
+    const bucket = {
+      delete: async (keys: string[]) => {
+        if (failDelete) throw new Error('bucket unavailable');
+        deletedBatches.push(keys);
+      },
+    };
+    let reschedules = 0;
+    const platform = {
+      sandboxId: SANDBOX_ID,
+      env: () => ({ WORKSPACE_ARTIFACTS_BUCKET: bucket }),
+      enqueue: <T>(task: () => Promise<T>) => task(),
+      reschedule: async () => {
+        reschedules += 1;
+      },
+    } as unknown as Platform;
+    const storage = { getAlarm: async () => null } as unknown as DurableObjectStorage;
+    counters.kvDeletes = 0;
+
+    await sweepWorkspaceArtifactOrphans(platform, storage, { artifacts: index });
+    expect(reschedules).toBe(1);
+    expect(deletedBatches).toEqual([]);
+    expect(counters.kvDeletes).toBe(1);
+    expect(
+      sqlite.prepare('SELECT object_key FROM workspace_artifact_orphans ORDER BY queued_at').all()
+    ).toEqual([{ object_key: expired }, { object_key: missing }, { object_key: live }]);
+    expect(reservationKeys(kv)).toEqual([live]);
+
+    failDelete = false;
+    await sweepWorkspaceArtifactOrphans(platform, storage, { artifacts: index });
+    expect(reschedules).toBe(2);
+    expect(deletedBatches).toEqual([[expired, missing]]);
+    expect(counters.kvDeletes).toBe(1);
+    expect(sqlite.prepare('SELECT object_key FROM workspace_artifact_orphans').all()).toEqual([
+      { object_key: live },
+    ]);
+    expect(reservationKeys(kv)).toEqual([live]);
   });
 });

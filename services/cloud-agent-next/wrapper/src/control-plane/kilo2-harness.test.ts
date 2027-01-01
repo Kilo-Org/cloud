@@ -95,6 +95,35 @@ it('opens a new Kilo2 session on a fresh allocation without importing native his
   expect(requests[1]?.body).toEqual({ id: sessionId, location: { directory } });
 });
 
+it('derives worktree children from a supplied session listing without relisting', async () => {
+  const parent = `ses_${'p'.repeat(26)}`;
+  const child = `ses_${'c'.repeat(26)}`;
+  const time = { created: 1, updated: 1 };
+  const { url, requests } = startStub((_request, url) =>
+    url.pathname === '/api/session'
+      ? Response.json({
+          data: [
+            { id: parent, location: { directory }, time },
+            { id: child, parentID: parent, location: { directory }, time },
+          ],
+          cursor: {},
+        })
+      : new Response(null, { status: 404 })
+  );
+  const harness = createHarness(url);
+  const listing = await harness.worktree.listSessions?.(directory);
+  expect(listing).toEqual([
+    { id: parent, directory },
+    { id: child, directory, parentID: parent },
+  ]);
+  const listRequests = () => requests.filter(request => request.pathname === '/api/session').length;
+  expect(listRequests()).toBe(1);
+  expect(await harness.worktree.children(directory, parent, listing)).toEqual([
+    { id: child, directory },
+  ]);
+  expect(listRequests()).toBe(1);
+});
+
 describe('Kilo v2 model lookup before native model calls', () => {
   const input = {
     sessionId: `ses_${'a'.repeat(26)}`,

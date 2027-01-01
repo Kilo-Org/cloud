@@ -371,9 +371,11 @@ export class GitLabOAuthCredentialRefresher implements GitLabOAuthCredentialRefr
     const now = (this.dependencies.now ?? (() => new Date()))();
     const attemptId = newRefreshLeaseAttemptId();
     try {
-      // A single autocommit read skips every Cloud KMS call when the stored
-      // credential is already current, invalidated, leased by another attempt,
-      // or changed concurrently.
+      // A single autocommit read avoids the refresh-path Cloud KMS work when the
+      // stored credential is already current, and skips every Cloud KMS call when
+      // it is invalidated, leased by another attempt, or changed concurrently.
+      // Current credentials still decrypt the access token in
+      // readCurrentCredential, which can call Cloud KMS on a DEK cache miss.
       const precheck = await this.precheckRefresh(db, input, now);
       if (precheck.status === 'current') {
         return await this.readCurrentCredential(precheck.credential, input);

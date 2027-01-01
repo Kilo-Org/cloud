@@ -11,6 +11,7 @@ jest.mock('@/lib/admin-secrets/sts-secret-crud-client', () => ({
   callStsSecretCrud: (...args: unknown[]) => mockSecretCrud(...args),
 }));
 
+import { createHash } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
 import { passkey_credentials, session_step_up_proofs } from '@kilocode/db/schema';
@@ -192,6 +193,56 @@ describe('admin.readProxy.mintToken operation proof', () => {
       mockMint.mockRejectedValueOnce(new Error('mint stub'));
       const confirmed = await caller.admin.readProxy
         .mintToken({ service: 'db', name: 'debug', ttlDays: 1 })
+        .catch((error: unknown) => error);
+      expect(confirmed instanceof TRPCError && confirmed.code === 'FORBIDDEN').toBe(false);
+      expect(await consumedAt(proofId)).not.toBeNull();
+    });
+  });
+
+  it('binds the proof to the canonical allowedGrants digest', async () => {
+    await withAdminStepUpEnabled(async () => {
+      const sessionId = crypto.randomUUID();
+      const operator = await insertTestUser({
+        is_admin: true,
+        can_use_internal_read_proxy: true,
+      });
+      const caller = await createSessionCallerForUser(operator.id, { webSessionId: sessionId });
+      const canonical = JSON.stringify([
+        { bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] },
+      ]);
+      const digest = createHash('sha256').update(canonical).digest('hex');
+      const targetId = `r2:grants/${digest};ttl=7d`;
+      expect(targetId.length).toBeLessThanOrEqual(200);
+      const proofId = await proofFor({
+        operatorId: operator.id,
+        sessionId,
+        actionClass: 'worker_admin',
+        route: 'admin.readProxy.mintToken',
+        target: { kind: 'service', id: targetId },
+      });
+
+      await expect(
+        caller.admin.readProxy.mintToken({
+          service: 'r2',
+          name: 'debug',
+          ttlDays: 7,
+          allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: ['other/'] }],
+        })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ code: 'MFA_REQUIRED' }),
+      });
+      expect(await consumedAt(proofId)).toBeNull();
+      expect(mockMint).not.toHaveBeenCalled();
+
+      mockMint.mockRejectedValueOnce(new Error('mint stub'));
+      const confirmed = await caller.admin.readProxy
+        .mintToken({
+          service: 'r2',
+          name: 'debug',
+          ttlDays: 7,
+          allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] }],
+        })
         .catch((error: unknown) => error);
       expect(confirmed instanceof TRPCError && confirmed.code === 'FORBIDDEN').toBe(false);
       expect(await consumedAt(proofId)).not.toBeNull();

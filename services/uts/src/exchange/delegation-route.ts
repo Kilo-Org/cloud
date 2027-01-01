@@ -82,7 +82,7 @@ export async function handleRuntimeDelegation(
   operation: 'renew' | 'revoke',
   deps: RuntimeDelegationDeps
 ): Promise<Response> {
-  // Revocation can use the workspace store even when both workspace issuers are off.
+  // Both workspace issuers being off leaves no workspace store for renew or revoke.
   const runtime = deps.runtime;
   if (runtime === undefined && deps.botRuntime === undefined) {
     return jsonResponse({ error: 'not_found' }, 404);

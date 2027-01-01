@@ -842,6 +842,39 @@ describe('UserSessionDO UTS socket liveness', () => {
     }
   });
 
+  it('arms the UTS alarm once per sweep across multiple open sockets', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-alarm-single-arm';
+      const first = await connectUtsWs(userId);
+      const second = await connectUtsWs(userId);
+      try {
+        await runInDurableObject(first.stub, async instance => {
+          const target = instance as unknown as { armUtsAlarm: () => Promise<void> };
+          const arm = target.armUtsAlarm.bind(instance);
+          let calls = 0;
+          target.armUtsAlarm = async () => {
+            calls += 1;
+            await arm();
+          };
+          await instance.alarm();
+          expect(calls).toBe(1);
+        });
+        const alarm = await runInDurableObject(first.stub, (_instance, state) =>
+          state.storage.getAlarm()
+        );
+        expect(alarm).toBeTypeOf('number');
+      } finally {
+        first.ws.close();
+        second.ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
   it('rechecks revocation in alarm and closes a revoked UTS socket with 1008', async () => {
     const fixture = await createUtsFixture('production');
     fixture.setHeadAgeSeconds(2);

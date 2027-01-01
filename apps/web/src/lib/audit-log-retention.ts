@@ -66,11 +66,17 @@ async function deleteExpiredBatch(
 
 /**
  * Cron handler that deletes audit rows older than the retention window, batch
- * after batch until none are left or the time budget has passed. A batch that
- * hits its statement or lock timeout stops the run. `has_more` is
- * reported when the budget ran out, or a timeout stopped the run, with expired
- * rows left; `timed_out` says which. `deletedCountField` names the
- * table-specific count in the scheduled-job success event.
+ * after batch until none are left or the time budget has passed. `maxBatches`
+ * caps batches per source per invocation; omitting it leaves the time budget as
+ * the only batch limit. Reaching the cap while a batch still observes expired
+ * rows reports `has_more: true`. A batch that hits its statement or lock timeout
+ * stops the run. `has_more` is conservative: it is `true` after a timeout, an
+ * exhausted time budget, a capped drain that observed more rows, or a source
+ * skipped because an earlier source stopped, even when that skipped source may
+ * have no expired rows. It is `false` only once every source's final batch
+ * observes no remaining expired rows. `timed_out` says whether a timeout
+ * stopped the run. `deletedCountField` names the table-specific count in the
+ * scheduled-job success event.
  */
 type AuditLogRetentionCronParams = {
   jobName: string;

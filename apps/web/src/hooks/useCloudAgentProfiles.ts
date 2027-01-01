@@ -610,6 +610,39 @@ export async function saveProfileNetworkSecrets(
   };
 }
 
+function patchCachedSkillEnabled(
+  queryClient: QueryClient,
+  trpc: ReturnType<typeof useTRPC>,
+  profileId: string,
+  organizationId: string | undefined,
+  skillId: string,
+  enabled: boolean,
+  updatedAt: string
+) {
+  const patchSkills = (skills: ProfileSkill[]): ProfileSkill[] => {
+    let changed = false;
+    const patched = skills.map(skill => {
+      if (skill.id !== skillId) return skill;
+      changed = true;
+      return { ...skill, enabled, updatedAt };
+    });
+    return changed ? patched : skills;
+  };
+  patchCachedQueryData<ProfileSkill[]>(
+    queryClient,
+    trpc.agentProfiles.skills.queryKey({ profileId, organizationId }),
+    patchSkills
+  );
+  patchCachedQueryData<ProfileDetails>(
+    queryClient,
+    trpc.agentProfiles.get.queryKey({ profileId, organizationId }),
+    data => {
+      const skills = patchSkills(data.skills);
+      return skills === data.skills ? data : { ...data, skills };
+    }
+  );
+}
+
 function getProfileCollectionQueryKeys(
   trpc: ReturnType<typeof useTRPC>,
   profileId: string,
@@ -642,6 +675,7 @@ type ProfileMutationCoreOptions = {
     collection: ProfileCollectionName
   ) => Promise<void>;
   invalidateDeleteSettings: (organizationId: string | undefined) => Promise<void>;
+  resolveProfileOrganizationId: (mutationOrganizationId: string | undefined) => string | undefined;
   isSkillImportBatchActive: () => boolean;
 };
 
@@ -842,13 +876,17 @@ function createProfileMutationBuilders(getOptions: () => ProfileMutationCoreOpti
       });
     },
     setSkillEnabled: () => {
-      const { trpc, invalidateProfileCollection } = getOptions();
+      const { queryClient, trpc, resolveProfileOrganizationId } = getOptions();
       return trpc.agentProfiles.setSkillEnabled.mutationOptions({
-        onSuccess: async (_data, variables) => {
-          await invalidateProfileCollection(
+        onSuccess: (_data, variables) => {
+          patchCachedSkillEnabled(
+            queryClient,
+            trpc,
             variables.profileId,
-            variables.organizationId,
-            'skills'
+            resolveProfileOrganizationId(variables.organizationId),
+            variables.skillId,
+            variables.enabled,
+            new Date().toISOString()
           );
         },
       });
@@ -1285,6 +1323,7 @@ export function useProfileMutations(options: UseProfileMutationsOptions = {}) {
     invalidateProfileCollection: (profileId, _organizationId, collection) =>
       invalidateProfileCollection(profileId, collection),
     invalidateDeleteSettings: () => invalidateSettings(),
+    resolveProfileOrganizationId: () => organizationId,
     isSkillImportBatchActive,
   });
 
@@ -1453,6 +1492,7 @@ export function useCombinedProfileMutations(options: UseCombinedProfileMutations
     invalidateProfileCollection,
     invalidateDeleteSettings: profileOrgId =>
       profileOrgId ? invalidateOrgSettings() : invalidatePersonalSettings(),
+    resolveProfileOrganizationId: profileOrgId => profileOrgId,
     isSkillImportBatchActive,
   });
 

@@ -520,6 +520,7 @@ export function createSandboxTransferClient(
     const requestPath = path.replace(/^\/+/, '');
     let attemptsUsed = 0;
     let renewed = false;
+    let skipNextBackoff = false;
     while (true) {
       if (isAborted(input.signal)) return { status: 'unavailable', reason: 'aborted' };
       let activeGrant: { grant: string } | undefined = current;
@@ -545,7 +546,9 @@ export function createSandboxTransferClient(
           return { status: 'unavailable', reason: 'network' };
         }
       }
-      if (attemptsUsed > 0) {
+      if (skipNextBackoff) {
+        skipNextBackoff = false;
+      } else if (attemptsUsed > 0) {
         const slept = await waitBackoff(backoff(attemptsUsed), input.signal);
         if (!slept) return { status: 'unavailable', reason: 'aborted' };
       }
@@ -595,7 +598,10 @@ export function createSandboxTransferClient(
         if (renewResult === CANCELLED) {
           return { status: 'unavailable', reason: 'aborted' };
         }
-        if (renewResult) continue;
+        if (renewResult) {
+          skipNextBackoff = true;
+          continue;
+        }
       }
       if (result.status === 'rejected') {
         const retryable = RETRYABLE_STATUS_CODES.has(result.statusCode) || result.statusCode >= 500;

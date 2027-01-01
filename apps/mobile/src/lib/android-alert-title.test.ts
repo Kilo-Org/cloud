@@ -12,6 +12,9 @@ const withAndroidManifestFix: (
   config: ExportedConfig
 ) => ExportedConfig = require('../../plugins/withAndroidManifestFix.js');
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
+const { name: shrinkSentinelName } = JSON.parse(
+  readFileSync(new URL('../../plugins/android-shrink-sentinel.json', import.meta.url), 'utf8')
+) as { name: string };
 
 describe('Android native alert title', () => {
   let platformProjectRoot = '';
@@ -85,7 +88,7 @@ describe('Android native alert title', () => {
     expect(readFileSync(join(resDir, 'xml/kilo_data_extraction_rules.xml'), 'utf8')).toBe(
       firstExtraction
     );
-    expect(readFileSync(join(resDir, 'raw/zz_unused_shrink_sentinel'), 'utf8')).toBe(
+    expect(readFileSync(join(resDir, `raw/${shrinkSentinelName}`), 'utf8')).toBe(
       'resource shrink sentinel'
     );
   });

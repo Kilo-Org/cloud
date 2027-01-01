@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the import flow, passphrase and picker state share this screen. */
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useRouter } from 'expo-router';
@@ -19,6 +20,7 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { setCreatedKeyId } from '@/lib/ssh/created-key';
+import { failureMessageKey, type ImportFailure } from '@/lib/ssh/key-import-failure';
 import { importedKeyInput } from '@/lib/ssh/key-input';
 import { nativeErrorCode, sshPackage } from '@/lib/ssh/native';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';
@@ -27,18 +29,14 @@ import { useSshKeyMutations } from '@/lib/ssh/use-ssh';
 import { registerTempFile } from '@/lib/temp-file-registry';
 
 const PEM_LINES = 8;
-type ImportMessageKey =
-  | 'ssh.keys.unsupported'
-  | 'ssh.keys.unreadable'
-  | 'ssh.import.unreadableFile';
-type ImportFailure =
-  | { readonly kind: 'wrongPassphrase' }
-  | { readonly kind: 'unreadable'; readonly messageKey: ImportMessageKey };
 
-type ReadyKey = { readonly publicKey: string; readonly fingerprint: string };
-export function failureMessageKey(failure: ImportFailure | null): string | null {
-  return failure?.kind === 'unreadable' ? failure.messageKey : null;
-}
+export { failureMessageKey };
+
+type ReadyKey = {
+  readonly label: string;
+  readonly publicKey: string;
+  readonly fingerprint: string;
+};
 
 /**
  * Reads an OpenSSH or PEM private key with the native core and stores it.
@@ -117,6 +115,7 @@ export function SshKeyImportScreen() {
           return;
         }
         pemRef.current = text;
+        passphraseRef.current = '';
         inputRef.current?.setNativeProps({ text });
         setHasText(text.trim().length > 0);
         setReady(null);
@@ -175,6 +174,7 @@ export function SshKeyImportScreen() {
       }
       setCreatedKeyId(created.id);
       setReady({
+        label: created.label,
         publicKey: created.publicKeyOpenssh,
         fingerprint: created.fingerprintSha256,
       });
@@ -211,7 +211,7 @@ export function SshKeyImportScreen() {
         <Text className="text-sm text-muted-foreground">{t('ssh.keys.importDescription')}</Text>
         {ready !== null ? (
           <SshPublicKeyBlock
-            name={labelRef.current.trim()}
+            name={ready.label}
             publicKey={ready.publicKey}
             fingerprint={ready.fingerprint}
           />

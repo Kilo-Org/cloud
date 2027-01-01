@@ -30,6 +30,7 @@ import {
   useRepoBindings,
   useRepoOptions,
 } from '@/lib/hooks/use-repo-bindings';
+import { useRepoPickerSearch } from '@/lib/hooks/use-repo-picker-search';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { connectedServicesHref } from '@/lib/profile-navigation';
 import { useCommittedConnectivityStatus } from '@/lib/hooks/use-offline-banner-state';
@@ -78,7 +79,12 @@ export function ProfileRepoPinsSection({
   });
   const { bind, unbind } = useRepoBindingMutations(organizationId);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const repoOptions = useRepoOptions(organizationId, pickerOpen);
+  const pickerSearch = useRepoPickerSearch(pickerOpen);
+  const repoOptions = useRepoOptions(organizationId, pickerOpen, {
+    search: pickerSearch.query,
+  });
+  const handleRepoSearchChange = pickerSearch.onSearchChange;
+  const handleRepoLoadMore = repoOptions.loadMore;
   // Keyed by profile so a reused screen starts the new profile at the first
   // page during this render, without briefly mounting the previous expanded
   // page count.
@@ -113,6 +119,7 @@ export function ProfileRepoPinsSection({
   }, [readErrorTerminal]);
 
   const handlePin = async (repo: RepoOption) => {
+    pickerSearch.reset();
     setPickerOpen(false);
     try {
       await bind.mutateAsync({
@@ -258,10 +265,16 @@ export function ProfileRepoPinsSection({
             repoOptions.refetch();
           }}
           selectedKey={null}
+          search={pickerSearch.search}
+          onSearchChange={handleRepoSearchChange}
+          hasMore={repoOptions.hasMore}
+          isFetchingMore={repoOptions.isFetchingMore}
+          onLoadMore={handleRepoLoadMore}
           onSelect={repo => {
             void handlePin(repo);
           }}
           onClose={() => {
+            pickerSearch.reset();
             setPickerOpen(false);
           }}
           connectedServicesHref={connectedServicesHref(organizationId)}

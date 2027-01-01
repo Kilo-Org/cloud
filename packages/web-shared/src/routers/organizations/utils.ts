@@ -166,6 +166,7 @@ export type OrganizationAccessContext = Pick<
   | 'adminAdmission'
   | 'stepUpClaims'
   | 'userBearerFamily'
+  | 'cloudAgentRuntimeProxied'
   | 'organizationId'
   | 'signedOrganizationId'
   | 'utsSignedOrganizationId'
@@ -220,6 +221,7 @@ export function organizationRestAccessContext(
     ...(auth.signedOrganizationId !== undefined && {
       signedOrganizationId: auth.signedOrganizationId,
     }),
+    ...(auth.cloudAgentRuntimeProxied === true && { cloudAgentRuntimeProxied: true as const }),
     ...(auth.utsPersonalScopeOnly === true && { utsPersonalScopeOnly: true as const }),
     ...(auth.userBearerFamily === 'uts' && {
       userBearerFamily: 'uts' as const,

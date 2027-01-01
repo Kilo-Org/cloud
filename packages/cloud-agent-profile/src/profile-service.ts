@@ -9,10 +9,11 @@ import {
   agent_environment_profile_agents,
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
+  agent_environment_profile_repo_bindings,
   cli_sessions_v2,
   type AgentEnvironmentProfile,
 } from '@kilocode/db/schema';
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, or, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import type {
@@ -24,7 +25,10 @@ import type {
   ProfileSummary,
   ProfileSelectorSummary,
   ProfileResponse,
+  RepositoryPlatform,
 } from './types';
+import { buildBindingOwnerCondition } from './repo-binding-db';
+import { canonicalRepoFullName } from './profile-resolution';
 import {
   assertOwnerProfileLimit,
   buildOwnershipCondition,
@@ -158,68 +162,122 @@ export async function deleteProfile(
   });
 }
 
-function countForProfile(table: PgTable, profileId: AnyPgColumn) {
-  return sql<number>`(select count(*)::int from ${table} where ${table}.${sql.identifier(profileId.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
+function profileCountCte(
+  db: WorkerDb,
+  name: string,
+  table: PgTable,
+  profileId: AnyPgColumn,
+  owner: ProfileOwner,
+  scopeProfileId?: string
+) {
+  const ownership = buildOwnershipCondition(owner);
+  const cte = db.$with(name).as(
+    db
+      .select({
+        profile_id: sql`${profileId}`.as('profile_id'),
+        count: sql<number>`count(*)::int`.as('count'),
+      })
+      .from(table)
+      .innerJoin(agent_environment_profiles, eq(profileId, agent_environment_profiles.id))
+      .where(
+        scopeProfileId === undefined
+          ? ownership
+          : and(ownership, eq(agent_environment_profiles.id, scopeProfileId))
+      )
+      .groupBy(profileId)
+  );
+  return {
+    cte,
+    profileId: sql`${sql.identifier(name)}.${sql.identifier('profile_id')}`,
+    count: sql<number>`${sql.identifier(name)}.${sql.identifier('count')}`,
+  };
 }
 
 const lastUsedAtForProfile = sql<
   string | Date | null
 >`(select max(coalesce(${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.last_activity_at.name)}, ${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.created_at.name)})) from ${cli_sessions_v2} where ${cli_sessions_v2}.${sql.identifier(cli_sessions_v2.profile_id.name)} = ${agent_environment_profiles}.${sql.identifier(agent_environment_profiles.id.name)})`;
 
-/** The metadata and collection counts a list row and the Overview screen render. */
-const profileSummarySelection = {
+const profileMetadataSelection = {
   id: agent_environment_profiles.id,
   name: agent_environment_profiles.name,
   description: agent_environment_profiles.description,
   isDefault: agent_environment_profiles.is_default,
   createdAt: agent_environment_profiles.created_at,
   updatedAt: agent_environment_profiles.updated_at,
-  varCount: countForProfile(
-    agent_environment_profile_vars,
-    agent_environment_profile_vars.profile_id
-  ),
-  commandCount: countForProfile(
-    agent_environment_profile_commands,
-    agent_environment_profile_commands.profile_id
-  ),
-  mcpServerCount: countForProfile(
-    agent_environment_profile_mcp_servers,
-    agent_environment_profile_mcp_servers.profile_id
-  ),
-  skillCount: countForProfile(
-    agent_environment_profile_skills,
-    agent_environment_profile_skills.profile_id
-  ),
-  agentCount: countForProfile(
-    agent_environment_profile_agents,
-    agent_environment_profile_agents.profile_id
-  ),
-  kiloCommandCount: countForProfile(
-    agent_environment_profile_kilo_commands,
-    agent_environment_profile_kilo_commands.profile_id
-  ),
-  instructionCount: countForProfile(
-    agent_environment_profile_instructions,
-    agent_environment_profile_instructions.profile_id
-  ),
 };
 
-const profileSelectorSummarySelection = {
-  id: agent_environment_profiles.id,
-  name: agent_environment_profiles.name,
-  description: agent_environment_profiles.description,
-  isDefault: agent_environment_profiles.is_default,
-  createdAt: agent_environment_profiles.created_at,
-  updatedAt: agent_environment_profiles.updated_at,
-  varCount: countForProfile(
-    agent_environment_profile_vars,
-    agent_environment_profile_vars.profile_id
-  ),
-  commandCount: countForProfile(
-    agent_environment_profile_commands,
-    agent_environment_profile_commands.profile_id
-  ),
-};
+function createProfileSummaryCounts(db: WorkerDb, owner: ProfileOwner, scopeProfileId?: string) {
+  return {
+    varCounts: profileCountCte(
+      db,
+      'profile_var_counts',
+      agent_environment_profile_vars,
+      agent_environment_profile_vars.profile_id,
+      owner,
+      scopeProfileId
+    ),
+    commandCounts: profileCountCte(
+      db,
+      'profile_command_counts',
+      agent_environment_profile_commands,
+      agent_environment_profile_commands.profile_id,
+      owner,
+      scopeProfileId
+    ),
+    mcpServerCounts: profileCountCte(
+      db,
+      'profile_mcp_server_counts',
+      agent_environment_profile_mcp_servers,
+      agent_environment_profile_mcp_servers.profile_id,
+      owner,
+      scopeProfileId
+    ),
+    skillCounts: profileCountCte(
+      db,
+      'profile_skill_counts',
+      agent_environment_profile_skills,
+      agent_environment_profile_skills.profile_id,
+      owner,
+      scopeProfileId
+    ),
+    agentCounts: profileCountCte(
+      db,
+      'profile_agent_counts',
+      agent_environment_profile_agents,
+      agent_environment_profile_agents.profile_id,
+      owner,
+      scopeProfileId
+    ),
+    kiloCommandCounts: profileCountCte(
+      db,
+      'profile_kilo_command_counts',
+      agent_environment_profile_kilo_commands,
+      agent_environment_profile_kilo_commands.profile_id,
+      owner,
+      scopeProfileId
+    ),
+    instructionCounts: profileCountCte(
+      db,
+      'profile_instruction_counts',
+      agent_environment_profile_instructions,
+      agent_environment_profile_instructions.profile_id,
+      owner,
+      scopeProfileId
+    ),
+  };
+}
+
+function profileSummaryCountSelection(counts: ReturnType<typeof createProfileSummaryCounts>) {
+  return {
+    varCount: sql<number>`coalesce(${counts.varCounts.count}, 0)`,
+    commandCount: sql<number>`coalesce(${counts.commandCounts.count}, 0)`,
+    mcpServerCount: sql<number>`coalesce(${counts.mcpServerCounts.count}, 0)`,
+    skillCount: sql<number>`coalesce(${counts.skillCounts.count}, 0)`,
+    agentCount: sql<number>`coalesce(${counts.agentCounts.count}, 0)`,
+    kiloCommandCount: sql<number>`coalesce(${counts.kiloCommandCounts.count}, 0)`,
+    instructionCount: sql<number>`coalesce(${counts.instructionCounts.count}, 0)`,
+  };
+}
 
 type ProfileSelectorSummaryRow = {
   id: string;
@@ -280,11 +338,6 @@ function toProfileSummary(profile: ProfileSummaryRow): ProfileSummary {
   };
 }
 
-const profileOverviewSelection = {
-  ...profileSummarySelection,
-  lastUsedAt: lastUsedAtForProfile,
-};
-
 type ProfileOverviewRow = ProfileSummaryRow & { lastUsedAt: string | Date | null };
 
 /** Map one overview row, folding usage metadata into the single query result. */
@@ -326,9 +379,31 @@ export async function listProfileSelectorSummaries(
   db: WorkerDb,
   owner: ProfileOwner
 ): Promise<ProfileSelectorSummary[]> {
+  const varCounts = profileCountCte(
+    db,
+    'profile_var_counts',
+    agent_environment_profile_vars,
+    agent_environment_profile_vars.profile_id,
+    owner
+  );
+  const commandCounts = profileCountCte(
+    db,
+    'profile_command_counts',
+    agent_environment_profile_commands,
+    agent_environment_profile_commands.profile_id,
+    owner
+  );
+
   const profiles = await db
-    .select(profileSelectorSummarySelection)
+    .with(varCounts.cte, commandCounts.cte)
+    .select({
+      ...profileMetadataSelection,
+      varCount: sql<number>`coalesce(${varCounts.count}, 0)`,
+      commandCount: sql<number>`coalesce(${commandCounts.count}, 0)`,
+    })
     .from(agent_environment_profiles)
+    .leftJoin(varCounts.cte, sql`${varCounts.profileId} = ${agent_environment_profiles.id}`)
+    .leftJoin(commandCounts.cte, sql`${commandCounts.profileId} = ${agent_environment_profiles.id}`)
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
 
@@ -339,9 +414,50 @@ export async function listProfileSelectorSummaries(
  * List all profiles for an owner with summary info.
  */
 export async function listProfiles(db: WorkerDb, owner: ProfileOwner): Promise<ProfileSummary[]> {
+  const counts = createProfileSummaryCounts(db, owner);
   const profiles = await db
-    .select(profileSummarySelection)
+    .with(
+      counts.varCounts.cte,
+      counts.commandCounts.cte,
+      counts.mcpServerCounts.cte,
+      counts.skillCounts.cte,
+      counts.agentCounts.cte,
+      counts.kiloCommandCounts.cte,
+      counts.instructionCounts.cte
+    )
+    .select({
+      ...profileMetadataSelection,
+      ...profileSummaryCountSelection(counts),
+    })
     .from(agent_environment_profiles)
+    .leftJoin(
+      counts.varCounts.cte,
+      sql`${counts.varCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.commandCounts.cte,
+      sql`${counts.commandCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.mcpServerCounts.cte,
+      sql`${counts.mcpServerCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.skillCounts.cte,
+      sql`${counts.skillCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.agentCounts.cte,
+      sql`${counts.agentCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.kiloCommandCounts.cte,
+      sql`${counts.kiloCommandCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.instructionCounts.cte,
+      sql`${counts.instructionCounts.profileId} = ${agent_environment_profiles.id}`
+    )
     .where(buildOwnershipCondition(owner))
     .orderBy(agent_environment_profiles.name);
 
@@ -362,9 +478,51 @@ export async function getProfileOverview(
   profileId: string,
   owner: ProfileOwner
 ): Promise<ProfileOverview> {
+  const counts = createProfileSummaryCounts(db, owner, profileId);
   const [profile] = await db
-    .select(profileOverviewSelection)
+    .with(
+      counts.varCounts.cte,
+      counts.commandCounts.cte,
+      counts.mcpServerCounts.cte,
+      counts.skillCounts.cte,
+      counts.agentCounts.cte,
+      counts.kiloCommandCounts.cte,
+      counts.instructionCounts.cte
+    )
+    .select({
+      ...profileMetadataSelection,
+      ...profileSummaryCountSelection(counts),
+      lastUsedAt: lastUsedAtForProfile,
+    })
     .from(agent_environment_profiles)
+    .leftJoin(
+      counts.varCounts.cte,
+      sql`${counts.varCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.commandCounts.cte,
+      sql`${counts.commandCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.mcpServerCounts.cte,
+      sql`${counts.mcpServerCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.skillCounts.cte,
+      sql`${counts.skillCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.agentCounts.cte,
+      sql`${counts.agentCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.kiloCommandCounts.cte,
+      sql`${counts.kiloCommandCounts.profileId} = ${agent_environment_profiles.id}`
+    )
+    .leftJoin(
+      counts.instructionCounts.cte,
+      sql`${counts.instructionCounts.profileId} = ${agent_environment_profiles.id}`
+    )
     .where(and(eq(agent_environment_profiles.id, profileId), buildOwnershipCondition(owner)))
     .limit(1);
 
@@ -629,4 +787,119 @@ export async function getEffectiveDefaultProfileId(
     .limit(1);
 
   return defaultProfile?.id ?? null;
+}
+
+export type SessionProfileSelection = {
+  explicitProfileId: string | null;
+  repoBindingProfileId: string | null;
+  defaultProfileId: string | null;
+};
+
+export type ResolveSessionProfileSelectionArgs = {
+  profileId?: string;
+  owner: ProfileOwner;
+  userId?: string;
+  includePersonalDefault?: boolean;
+  repoFullName?: string;
+  platform?: RepositoryPlatform;
+  includeBinding: boolean;
+  resolveDefault: boolean;
+};
+
+/**
+ * Resolve every profile-selection input for session preparation in one
+ * parameterized statement. Only the applicable subqueries are emitted, so an
+ * explicit-only resolution with no profile named reads nothing. The binding,
+ * explicit-access, and default lookups share that statement's snapshot.
+ */
+export async function resolveSessionProfileSelection(
+  db: WorkerDb,
+  args: ResolveSessionProfileSelectionArgs
+): Promise<SessionProfileSelection> {
+  const { profileId, owner, userId } = args;
+  const selections: SQL[] = [];
+
+  if (profileId) {
+    // In org context, a user may also select their personal profile.
+    const ownership =
+      owner.type === 'organization' && userId
+        ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
+        : buildOwnershipCondition(owner);
+    selections.push(sql`(
+      select ${agent_environment_profiles.id}
+      from ${agent_environment_profiles}
+      where ${and(eq(agent_environment_profiles.id, profileId), ownership)}
+      limit 1
+    ) as "explicit_profile_id"`);
+  }
+
+  if (args.includeBinding && args.repoFullName && args.platform) {
+    const bindingCondition = and(
+      eq(
+        agent_environment_profile_repo_bindings.repo_full_name,
+        canonicalRepoFullName(args.repoFullName)
+      ),
+      eq(agent_environment_profile_repo_bindings.platform, args.platform),
+      buildBindingOwnerCondition(owner)
+    );
+    selections.push(sql`(
+      select ${agent_environment_profile_repo_bindings.profile_id}
+      from ${agent_environment_profile_repo_bindings}
+      where ${bindingCondition}
+      limit 1
+    ) as "repo_binding_profile_id"`);
+  }
+
+  if (args.resolveDefault && !profileId) {
+    if (owner.type === 'organization' && userId) {
+      const includePersonalDefault = args.includePersonalDefault ?? true;
+      const defaultCondition = and(
+        eq(agent_environment_profiles.is_default, true),
+        includePersonalDefault
+          ? or(
+              eq(agent_environment_profiles.owned_by_user_id, userId),
+              eq(agent_environment_profiles.owned_by_organization_id, owner.id)
+            )
+          : eq(agent_environment_profiles.owned_by_organization_id, owner.id)
+      );
+      selections.push(sql`(
+        select ${agent_environment_profiles.id}
+        from ${agent_environment_profiles}
+        where ${defaultCondition}
+        order by case when ${agent_environment_profiles.owned_by_user_id} = ${userId} then 0 else 1 end
+        limit 1
+      ) as "default_profile_id"`);
+    } else {
+      const defaultCondition = and(
+        buildOwnershipCondition(owner),
+        eq(agent_environment_profiles.is_default, true)
+      );
+      selections.push(sql`(
+        select ${agent_environment_profiles.id}
+        from ${agent_environment_profiles}
+        where ${defaultCondition}
+        limit 1
+      ) as "default_profile_id"`);
+    }
+  }
+
+  if (selections.length === 0) {
+    return { explicitProfileId: null, repoBindingProfileId: null, defaultProfileId: null };
+  }
+
+  const result = await db.transaction(tx =>
+    tx.execute(sql`select ${sql.join(selections, sql`, `)}`)
+  );
+  const row = result.rows[0] as unknown as
+    | {
+        explicit_profile_id?: string | null;
+        repo_binding_profile_id?: string | null;
+        default_profile_id?: string | null;
+      }
+    | undefined;
+  return {
+    explicitProfileId: row?.explicit_profile_id ?? null,
+    repoBindingProfileId: row?.repo_binding_profile_id ?? null,
+    defaultProfileId: row?.default_profile_id ?? null,
+  };
 }

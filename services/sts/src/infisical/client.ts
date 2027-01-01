@@ -576,9 +576,12 @@ export class InfisicalClient {
     isReference: (environmentSlug: string, entry: CrudEntry) => boolean;
     /**
      * Whether an entry's value names the target in the bare grammar that Infisical resolves
-     * against the entry's own folder. Only folders that import the target folder (directly or
-     * through a chain of imports) can resolve such a value to it, so the caller supplies this
-     * check and the scan decides whether the folder is in that closure.
+     * against the entry's own folder. Across project environments, the scan evaluates a
+     * template closure consisting of the target folder itself, every folder that transitively
+     * imports the target folder (consumers), and every folder transitively imported by any
+     * consumer (because Infisical v4 resolves an imported template's relative `${KEY}` against
+     * the destination folder first). The caller supplies this predicate, and the scan marks
+     * `referenced = true` when any matching entry lies in that template closure.
      */
     isRelativeTargetReference?: (environmentSlug: string, entry: CrudEntry) => boolean;
     deadlineMs: number;

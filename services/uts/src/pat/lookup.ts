@@ -611,7 +611,6 @@ async function probeObserveDomainSso(
   options: PatLookupSsoOptions
 ): Promise<void> {
   const timeoutMs = options.observeTimeoutMs ?? PAT_OBSERVE_DOMAIN_SSO_TIMEOUT_MS;
-  const deadlineAt = Date.now() + timeoutMs;
   const proof = { connection, organization };
   const meta = {
     flow: 'pat_lookup' as const,
@@ -619,11 +618,13 @@ async function probeObserveDomainSso(
     grantId: row.patId,
   };
   let primaryEmail: string | null | undefined = row.primaryEmail;
+  let remainingMs = timeoutMs;
   if (primaryEmail === undefined && options.primaryEmailLookup !== undefined) {
     if (timeoutMs <= 0) {
       reportObservePatDomainSsoTimeout(connection, timeoutMs);
       return;
     }
+    const deadlineAt = Date.now() + timeoutMs;
     const emailLookup = options.primaryEmailLookup;
     try {
       const resolved = await lookupPrimaryEmailWithinDeadline(
@@ -647,10 +648,10 @@ async function probeObserveDomainSso(
       );
       return;
     }
+    remainingMs = deadlineAt - Date.now();
   }
   if (primaryEmail == null) return;
   if (ssoAuthority === undefined) return;
-  const remainingMs = deadlineAt - Date.now();
   if (remainingMs <= 0) {
     reportObservePatDomainSsoTimeout(connection, timeoutMs);
     return;

@@ -3,15 +3,13 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { base64DecodedByteLength, stripDataUrlBase64Prefix } from '@/lib/base64-data-url';
-import { getSafeCacheFilename } from '@/lib/share-remote-file';
+import { getSafeCacheFilename, SHARE_DOWNLOAD_MAX_BYTES } from '@/lib/share-remote-file';
 import { truncateUtf8, utf8ByteLength } from '@/lib/utf8-utils';
 
 import { createPartSubscriptions } from './part-subscriptions';
 
 const CACHE_DIR_NAME = 'tool-card-images';
 
-/** The largest attachment written to disk: 25 MiB, the cap a remote share has. */
-const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /** What the attachments cached by one process may take together. */
 const MAX_CACHE_BYTES = 200 * 1024 * 1024;
 export const MAX_CACHED_ATTACHMENTS = 300;
@@ -402,7 +400,7 @@ function tempFilenameFor(finalName: string): string {
  * `partId.extensionForImageMime(mime)` naming is used. The partId→uri map and
  * first-wins dedupe are unchanged.
  *
- * An attachment past {@link MAX_ATTACHMENT_BYTES} is never written, and the
+ * An attachment past {@link SHARE_DOWNLOAD_MAX_BYTES} is never written, and the
  * least recently used files go once the cache passes its own caps, so a session
  * cannot fill the device.
  */
@@ -423,7 +421,7 @@ export function cacheToolAttachment(
     return;
   }
   const expectedBytes = base64DecodedByteLength(payload);
-  if (expectedBytes > MAX_ATTACHMENT_BYTES) {
+  if (expectedBytes > SHARE_DOWNLOAD_MAX_BYTES) {
     return;
   }
 

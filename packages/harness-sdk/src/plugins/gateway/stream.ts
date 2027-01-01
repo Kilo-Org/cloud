@@ -11,7 +11,7 @@ import { raise } from '../../core/usage.js';
 import { abortHandle, type AbortHandle } from './http.js';
 import { sseFeed, type SseFeed } from './sse.js';
 import { closeCalls, collectEvent, limits, type CallState } from './tool-calls.js';
-import { isFailure, type Wire, type WirePart } from './wire/wire.js';
+import { isFailure, type Wire, type WireFrame, type WirePart } from './wire/wire.js';
 
 /** What one stream collects on the way past, to report when it ends. */
 interface Tally extends CallState {
@@ -46,17 +46,42 @@ const trackFrame = (state: StreamState, event: unknown): void => {
   tally.model = wire.toModel?.(event) ?? tally.model;
 };
 
+const readSinglePass = (state: StreamState, event: unknown, frame: WireFrame): void => {
+  const { wire, tally } = state;
+  wire.readFrame?.(event, frame);
+  if (frame.usage !== undefined) {
+    tally.usage = raise(tally.usage, frame.usage);
+  }
+  tally.stop = frame.stop ?? tally.stop;
+  tally.model = frame.model ?? tally.model;
+  if (frame.part !== undefined) {
+    pushPart(state.events, tally, frame.part);
+  }
+};
+
+const readMultiPart = (state: StreamState, event: unknown): boolean => {
+  const parts = state.wire.toParts?.(event);
+  if (parts === undefined) {
+    return false;
+  }
+  for (const part of parts) {
+    pushPart(state.events, state.tally, part);
+  }
+  return true;
+};
+
 /** Everything one frame says: what it cost, why the model stopped, what it said. */
 const read = (state: StreamState, event: unknown): void => {
-  trackFrame(state, event);
-  const parts = state.wire.toParts?.(event);
-  if (parts !== undefined) {
-    for (const part of parts) {
-      pushPart(state.events, state.tally, part);
-    }
+  const { wire, frame } = state;
+  if (wire.readFrame !== undefined && wire.toParts === undefined) {
+    readSinglePass(state, event, frame);
     return;
   }
-  const part = state.wire.toDelta(event);
+  trackFrame(state, event);
+  if (readMultiPart(state, event)) {
+    return;
+  }
+  const part = wire.toDelta(event);
   if (part !== undefined) {
     pushPart(state.events, state.tally, part);
   }
@@ -110,6 +135,7 @@ interface StreamState {
   readonly wire: Wire;
   readonly tally: Tally;
   readonly handle: AbortHandle | undefined;
+  readonly frame: WireFrame;
   events: ModelEvent[];
 }
 
@@ -213,6 +239,7 @@ const modelStream = (
         wire,
         tally,
         handle,
+        frame: { usage: undefined, stop: undefined, model: undefined, part: undefined },
         events: [],
       };
       return Stream.fromAsyncIterable(batchesOf(state), cause => failWith('transport', cause)).pipe(

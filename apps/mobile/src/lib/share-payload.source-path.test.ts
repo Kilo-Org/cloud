@@ -1,3 +1,4 @@
+import type * as UniversalLinks from '@kilocode/app-shared/universal-links';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { normalizeShareIntent } from './share-payload';
@@ -269,6 +270,41 @@ describe('normalizeShareIntent share source path validation', () => {
     );
     expect(androidPayload.failedFiles).toEqual(['android-0.txt', 'android-1.txt', 'android-2.txt']);
     expect(androidPayload.files).toEqual([]);
+  });
+
+  it('derives the own content authority and private paths from the shared Android package identity', async () => {
+    vi.resetModules();
+    vi.doMock('@kilocode/app-shared/universal-links', async importOriginal => ({
+      ...(await importOriginal<typeof UniversalLinks>()),
+      ANDROID_PACKAGE_NAME: 'com.example.shared-identity',
+    }));
+    try {
+      const { normalizeShareIntent: normalizeWithSharedIdentity } = await import('./share-payload');
+      const copyToCache = async ({ fileName }: { fileName: string }) => {
+        await Promise.resolve();
+        return `file:///cache/${fileName}`;
+      };
+      const rejected = [
+        'content://com.example.shared-identity/files/secret',
+        'content://com.example.shared-identity.secure/files/secret',
+        `content://user${AT_SIGN}com.example.shared-identity/files/secret`,
+        'content://com.example.shared-identity%2esecure/files/secret',
+        '/data/data/com.example.shared-identity/databases/secret.db',
+        '/data/user/0/com.example.shared-identity/files/secret.txt',
+        '/data/user_de/0/com.example.shared-identity/cache/secret',
+        'content://com.example.provider/files/photo.jpg',
+      ];
+      const privateOnly = rejected.slice(0, 7);
+      const payload = await normalizeWithSharedIdentity(
+        share(rejected.map((path, index) => sharedFile(`identity-${index}.txt`, path))),
+        copyToCache
+      );
+      expect(payload.failedFiles).toEqual(privateOnly.map((_, index) => `identity-${index}.txt`));
+      expect(payload.files.map(file => file.name)).toEqual(['identity-7.txt']);
+    } finally {
+      vi.doUnmock('@kilocode/app-shared/universal-links');
+      vi.resetModules();
+    }
   });
 
   it('keeps prefix-adjacent directories to cache accepted while cache itself is refused', async () => {

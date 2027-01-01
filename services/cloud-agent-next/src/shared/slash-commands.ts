@@ -81,6 +81,13 @@ export function slashCommandCatalogStatus(
     : undefined;
 }
 
+type BoundedSelection = {
+  kept: Uint8Array;
+  keptCount: number;
+  totalBytes: number;
+  overLimit: boolean;
+};
+
 /**
  * Bound a catalog to the shared limits, giving up skill rows last.
  *
@@ -92,59 +99,74 @@ export function slashCommandCatalogStatus(
  * past the catalog ceilings is dropped, and `dropped` counts it.
  */
 export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedSlashCommandCatalog {
-  const entries: { command: SlashCommandInfo; bytes: number }[] = [];
+  const bytes = serializeCommandBytes(commands);
+  const selection = boundSerializedCatalog(commands, bytes);
+  return {
+    commands:
+      selection.keptCount === commands.length
+        ? commands
+        : commands.filter((_, index) => selection.kept[index] === 1),
+    dropped: commands.length - selection.keptCount,
+    overLimit: selection.overLimit,
+  };
+}
+
+function boundSerializedCatalog(
+  commands: readonly SlashCommandInfo[],
+  bytes: readonly number[]
+): BoundedSelection {
   let skillCount = 0;
   // JSON array framing: `[]` is two bytes, and each comma between elements is one byte.
   let skillBytes = 2;
-  const pastCeiling = new Set<number>();
-  for (const [index, command] of commands.entries()) {
-    const bytes = serializedEntryBytes(command);
-    entries.push({ command, bytes });
+  const pastCeiling = new Uint8Array(commands.length);
+  for (let index = 0; index < commands.length; index += 1) {
+    const command = commands[index];
     if (command.source !== 'skill') continue;
+    const entryBytes = bytes[index];
     if (
       skillCount >= SLASH_COMMAND_CATALOG_CEILING_COMMANDS ||
-      skillBytes + bytes + 1 > SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES
+      skillBytes + entryBytes + 1 > SLASH_COMMAND_CATALOG_CEILING_SERIALIZED_BYTES
     ) {
-      pastCeiling.add(index);
+      pastCeiling[index] = 1;
       continue;
     }
     skillCount += 1;
-    skillBytes += bytes + 1;
+    skillBytes += entryBytes + 1;
   }
 
   const countBudget = Math.max(0, SLASH_COMMAND_CATALOG_MAX_COMMANDS - skillCount);
-  const kept = new Uint8Array(entries.length);
+  const kept = new Uint8Array(commands.length);
   let keptCount = 0;
   let nonSkillCount = 0;
   let totalBytes = 2;
-  for (const [index, entry] of entries.entries()) {
-    if (pastCeiling.has(index)) continue;
-    if (entry.command.source !== 'skill') {
+  for (let index = 0; index < commands.length; index += 1) {
+    if (pastCeiling[index] === 1) continue;
+    const command = commands[index];
+    if (command.source !== 'skill') {
       if (nonSkillCount >= countBudget) continue;
       nonSkillCount += 1;
     }
     kept[index] = 1;
-    totalBytes += entry.bytes + (keptCount > 0 ? 1 : 0);
+    totalBytes += bytes[index] + (keptCount > 0 ? 1 : 0);
     keptCount += 1;
   }
 
   for (
-    let scan = entries.length - 1;
+    let scan = commands.length - 1;
     scan >= 0 && totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES;
     scan -= 1
   ) {
-    const entry = entries[scan];
-    if (entry === undefined || kept[scan] === 0 || entry.command.source === 'skill') continue;
+    const command = commands[scan];
+    if (kept[scan] === 0 || command.source === 'skill') continue;
     kept[scan] = 0;
-    totalBytes -= entry.bytes + (keptCount > 1 ? 1 : 0);
+    totalBytes -= bytes[scan] + (keptCount > 1 ? 1 : 0);
     keptCount -= 1;
   }
 
-  const bounded =
-    keptCount === commands.length ? commands : commands.filter((_, index) => kept[index] === 1);
   return {
-    commands: bounded,
-    dropped: commands.length - keptCount,
+    kept,
+    keptCount,
+    totalBytes,
     overLimit:
       keptCount > SLASH_COMMAND_CATALOG_MAX_COMMANDS ||
       totalBytes > SLASH_COMMAND_CATALOG_MAX_SERIALIZED_BYTES,
@@ -159,19 +181,71 @@ export function boundSlashCommandCatalog(commands: SlashCommandInfo[]): BoundedS
 export function boundSessionSlashCommandCatalog(
   commands: SlashCommandInfo[]
 ): BoundedSlashCommandCatalog {
-  const own = boundSlashCommandCatalog(commands);
-  const present = new Set(own.commands);
-  const appended = commandsOrDefault(own.commands).filter(command => !present.has(command));
-  if (appended.length === 0) return own;
+  const bytes = serializeCommandBytes(commands);
+  const own = boundSerializedCatalog(commands, bytes);
+  let ownCommands: SlashCommandInfo[];
+  let ownBytes: number[];
+  if (own.keptCount === commands.length) {
+    ownCommands = commands;
+    ownBytes = bytes;
+  } else {
+    ownCommands = [];
+    ownBytes = [];
+    for (let index = 0; index < commands.length; index += 1) {
+      if (own.kept[index] !== 1) continue;
+      ownCommands.push(commands[index]);
+      ownBytes.push(bytes[index]);
+    }
+  }
+  const appended = appendedSessionCommands(ownCommands);
+  if (appended.length === 0) {
+    return {
+      commands: ownCommands,
+      dropped: commands.length - own.keptCount,
+      overLimit: own.overLimit,
+    };
+  }
   // Bounding drops rows from the end, so the appended rows lead here.
-  const together = boundSlashCommandCatalog([...appended, ...own.commands]);
-  const kept = new Set(together.commands);
+  const appendedBytes = serializeCommandBytes(appended);
+  const combinedCommands = [...appended, ...ownCommands];
+  const combinedBytes = [...appendedBytes, ...ownBytes];
+  const together = boundSerializedCatalog(combinedCommands, combinedBytes);
+  const kept = new Set<SlashCommandInfo>();
+  for (let index = 0; index < combinedCommands.length; index += 1) {
+    if (together.kept[index] === 1) kept.add(combinedCommands[index]);
+  }
   const restored = appended.filter(command => !kept.has(command)).length;
   return {
-    commands: [...own.commands.filter(command => kept.has(command)), ...appended],
-    dropped: own.dropped + together.dropped - restored,
+    commands: [...ownCommands.filter(command => kept.has(command)), ...appended],
+    dropped:
+      commands.length - own.keptCount + (combinedCommands.length - together.keptCount) - restored,
     overLimit: together.overLimit || restored > 0,
   };
+}
+
+function serializeCommandBytes(commands: readonly SlashCommandInfo[]): number[] {
+  const bytes = new Array<number>(commands.length);
+  for (let index = 0; index < commands.length; index += 1) {
+    bytes[index] = serializedEntryBytes(commands[index]);
+  }
+  return bytes;
+}
+
+function appendedSessionCommands(ownCommands: SlashCommandInfo[]): SlashCommandInfo[] {
+  if (ownCommands.length === 0) {
+    const missing = missingSessionCommands(DEFAULT_SLASH_COMMANDS);
+    return missing.length > 0 ? [...DEFAULT_SLASH_COMMANDS, ...missing] : DEFAULT_SLASH_COMMANDS;
+  }
+  return missingSessionCommands(ownCommands);
+}
+
+function missingSessionCommands(commands: readonly SlashCommandInfo[]): SlashCommandInfo[] {
+  let missing: SlashCommandInfo[] | undefined;
+  for (const sessionCommand of SESSION_SLASH_COMMANDS) {
+    if (commands.some(command => command.name === sessionCommand.name)) continue;
+    (missing ??= []).push(sessionCommand);
+  }
+  return missing ?? [];
 }
 
 function serializedEntryBytes(command: SlashCommandInfo): number {

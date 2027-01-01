@@ -67,7 +67,11 @@ import {
   SessionDetailContent,
 } from '@/components/agents/session-detail-content';
 import { AGENT_SESSION_NAV_GUARD_MS } from '@/components/agents/agent-session-nav-guard';
-import { SESSION_TITLE_MAX_LENGTH } from '@/components/agents/session-detail-rename-state';
+import {
+  rememberUserSessionTitle,
+  SESSION_TITLE_MAX_LENGTH,
+} from '@/components/agents/session-detail-rename-state';
+import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
 import { SESSION_TITLE_MAX_LENGTH as SHARED_SESSION_TITLE_MAX_LENGTH } from '@kilocode/session-ingest-contracts';
 import { SessionContextSheet } from '@/components/agents/session-context-sheet';
 import { formatSessionCostBadge } from '@/components/agents/session-list-helpers';
@@ -607,15 +611,18 @@ vi.mock('@/components/agents/use-session-detail-rename', async () => {
     await import('@/components/agents/session-detail-rename-state');
   return {
     useSessionDetailRename: ({
+      sessionId,
       isLoaded = true,
       serverTitle,
       fallbackTitle,
     }: {
+      sessionId: string;
       isLoaded?: boolean;
       serverTitle?: string;
       fallbackTitle: string;
     }) => {
       const state = getSessionDetailRenameState({
+        sessionId,
         fallbackTitle,
         isLoaded,
         serverTitle,
@@ -661,6 +668,7 @@ const scopeReads = vi.hoisted(() => ({
   preferences: [] as { organizationId: string | undefined; enabled: boolean | undefined }[],
   profiles: [] as { organizationId: string | undefined; enabled: boolean | undefined }[],
   modes: [] as { organizationId: string | undefined; enabled: boolean | undefined }[],
+  modeProfileIds: [] as (string | null | undefined)[],
 }));
 vi.mock('@/lib/hooks/use-available-models', () => ({
   useAvailableModels: (
@@ -711,6 +719,7 @@ vi.mock('@/components/agents/use-effective-profile-custom-modes', async importOr
       options?: { enabled?: boolean }
     ) => {
       scopeReads.modes.push({ organizationId, enabled: options?.enabled });
+      scopeReads.modeProfileIds.push(profileId);
       return actual.useEffectiveProfileCustomModes(organizationId, profileId, options);
     },
   };
@@ -870,9 +879,16 @@ vi.mock('@/lib/trpc', () => ({
       },
       agents: {
         queryOptions: (input: { profileId?: string } = {}) => {
-          const agents = profileRowsState.agentsById[input.profileId ?? ''] ?? [];
+          const defaultId =
+            profileRowsState.combined.effectiveDefaultId ??
+            (profileRowsState.personal as { id: string; isDefault?: boolean }[]).find(
+              profile => profile.isDefault
+            )?.id ??
+            '';
+          const targetProfileId = input.profileId ?? defaultId;
+          const agents = profileRowsState.agentsById[targetProfileId] ?? [];
           return {
-            queryKey: ['agentProfiles', 'agents', input.profileId ?? ''],
+            queryKey: ['agentProfiles', 'agents', input.profileId ?? 'default'],
             queryFn: () => agents,
             initialData: agents,
           };
@@ -1126,8 +1142,10 @@ beforeEach(() => {
   scopeReads.preferences.length = 0;
   scopeReads.profiles.length = 0;
   scopeReads.modes.length = 0;
+  scopeReads.modeProfileIds.length = 0;
   scopeReads.catalogModels = [];
   _resetNeedsInputReplyDraftForTests();
+  __resetUserSessionTitlesForTests();
   vi.mocked(createAndNavigateAgentSession).mockReset();
   vi.mocked(restartAgentSession).mockReset();
   directRuntimeStateQuery.mockReset();
@@ -2014,6 +2032,8 @@ describe('session detail role picker profile source', () => {
     const values = composerCustomValues(view.renderer);
     expect(values).toContain('session-role');
     expect(values).not.toContain('default-role');
+    expect(scopeReads.modeProfileIds).toContain('p-recorded');
+    expect(scopeReads.modeProfileIds).not.toContain('p-default');
   });
 
   it("falls back to the effective default profile's agents when the session recorded none", async () => {
@@ -2026,6 +2046,10 @@ describe('session detail role picker profile source', () => {
     const view = await mountDetails([], { sessionProfileId: null });
 
     await waitFor(() => composerCustomValues(view.renderer).includes('default-role'));
+    // No recorded profile means the server resolves the default; the read must
+    // stay on the omitted-profileId key rather than switch once the list lands.
+    expect(scopeReads.modeProfileIds).toContain(undefined);
+    expect(scopeReads.modeProfileIds).not.toContain('p-default');
   });
 });
 
@@ -2137,6 +2161,24 @@ describe('SessionDetailContent header title', () => {
     expect(renderer.root.findByType(ScreenHeader).props.title).toBe(
       i18n.t('agentChat.session.title')
     );
+  });
+
+  it('keeps a remembered placeholder-shaped cached title while metadata loads and after it fails', async () => {
+    const placeholder = 'New session - 2026-09-22T02:05:22.778Z';
+    rememberUserSessionTitle(ROOT_ID, placeholder);
+    const metadata = Promise.withResolvers<undefined>();
+    const { renderer } = await mountDetails([], {
+      cachedTitle: placeholder,
+      metadataReady: metadata.promise,
+    });
+    expect(renderer.root.findByType(ScreenHeader).props.title).toBe(placeholder);
+
+    await act(async () => {
+      metadata.reject(new Error('offline'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(renderer.root.findByType(ScreenHeader).props.title).toBe(placeholder);
   });
 
   // `ScreenHeader` caps the trailing slot at 50% of the row, but RN's default

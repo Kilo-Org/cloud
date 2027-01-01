@@ -78,13 +78,13 @@ export async function verifyProfileOwnership(
 }
 
 /**
- * Serialize profile creation for one owner.
- *
- * A transaction-scoped advisory lock keyed on the owner, so the count and the
- * insert of every create for that owner are one ordered unit. The key names
- * the owner instead of locking its row: profile creation is the only writer
- * that needs the whole owner serialized, and a row lock on the user or
- * organization row would queue behind unrelated credit and membership writes.
+ * Serialize owner-scoped profile writes that need the whole owner ordered:
+ * profile creation (including the owner profile limit check) and default-profile
+ * selection. A transaction-scoped advisory lock keyed on the owner, so the count
+ * and insert of every create, and every clear-then-set default flip, for that
+ * owner are ordered units. The key names the owner instead of locking its row,
+ * because a row lock on the user or organization row would queue behind
+ * unrelated credit and membership writes.
  *
  * Takes a transaction, so the lock and the write it guards are one unit.
  */

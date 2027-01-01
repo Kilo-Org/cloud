@@ -8,6 +8,12 @@ import { buildGitLabCloneUrl } from '@/lib/cloud-agent/gitlab-integration-helper
 
 const DEFAULT_GITLAB_URL = 'https://gitlab.com';
 
+/** Longest repository search query the list procedures accept. */
+export const REPOSITORY_SEARCH_MAX_LENGTH = 200;
+
+/** Largest repository page the list procedures accept. */
+export const REPOSITORY_PAGE_MAX_LIMIT = 100;
+
 type RepositoryPlatform = 'github' | 'gitlab' | 'bitbucket';
 
 type RepositoryWithFullName = { fullName: string };
@@ -181,6 +187,53 @@ export function sortRepositoriesByUsage<T extends RepositoryWithFullName>(params
   });
 
   return [...used.map(entry => entry.repo), ...unused];
+}
+
+function foldRepositorySearch(value: string): string {
+  return value
+    .normalize('NFKD')
+    .replaceAll(/\p{Diacritic}/gu, '')
+    .toLowerCase();
+}
+
+/**
+ * The rows matching a case- and diacritic-insensitive substring query over
+ * `fullName`, in the caller's original order. A blank query or one that folds
+ * to nothing returns the input array unchanged.
+ */
+export function filterRepositoriesBySearch<T extends RepositoryWithFullName>(
+  repositories: readonly T[],
+  search: string
+): T[] {
+  if (search.trim() === '') return repositories as T[];
+  const query = foldRepositorySearch(search).trim();
+  if (!query) return repositories as T[];
+  return repositories.filter(repo => foldRepositorySearch(repo.fullName).includes(query));
+}
+
+/**
+ * Slice an ordered repository list for a page request. `hasMore` reports
+ * whether more rows remain after the returned slice.
+ */
+export function paginateRepositories<T>(params: {
+  repositories: readonly T[];
+  limit?: number;
+  offset?: number;
+}): { repositories: T[]; totalCount: number; hasMore: boolean } {
+  const { repositories, limit } = params;
+  const offset = Math.max(0, params.offset ?? 0);
+  const totalCount = repositories.length;
+  const page =
+    limit === undefined
+      ? offset === 0
+        ? (repositories as T[])
+        : repositories.slice(offset)
+      : repositories.slice(offset, offset + Math.max(0, limit));
+  return {
+    repositories: page,
+    totalCount,
+    hasMore: offset + page.length < totalCount,
+  };
 }
 
 /**

@@ -445,8 +445,8 @@ export class GitLabCredentialService {
           return { status: 'reconnect_required' };
         }
       }
-      // An older Web release's enrollment read repairs stale or unbound binding entries; the
-      // live workflow and fallback reads keep matching the source entry below.
+      // An older Web release's enrollment read repairs stale or unbound binding entries; workflow
+      // reads still match against the grant source entry below, while fallback reads have no grant.
       const source = enrollmentRead ? undefined : grant?.projects[selector.projectId];
       if (
         source &&

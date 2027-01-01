@@ -85,10 +85,15 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
   const values = new Map(Object.entries(seed));
   const reads: string[] = [];
   const lists: string[] = [];
+  const listCalls: Array<{ prefix?: string; limit?: number; startAfter?: string }> = [];
   const transactions = { count: 0 };
+  const transactionDeletes: number[] = [];
   let transactionDepth = 0;
   let deletesOutsideTransaction = 0;
+  const deleted: string[] = [];
   let failNextTransactionCommit = false;
+  let transactionMiddleware: <T>(callback: () => T) => T = callback => callback();
+  let failTransactionCommitOnCall: number | undefined;
   const restore = (before: Map<string, unknown>) => {
     values.clear();
     for (const [key, value] of before) values.set(key, value);
@@ -104,21 +109,32 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
       },
       delete: (key: string) => {
         if (transactionDepth === 0) deletesOutsideTransaction++;
+        else transactionDeletes[transactionDeletes.length - 1]++;
+        deleted.push(key);
         return values.delete(key);
       },
-      list: ({ prefix }: { prefix?: string } = {}) => {
+      list: (options: { prefix?: string; limit?: number; startAfter?: string } = {}) => {
+        const { prefix, limit, startAfter } = options;
         lists.push(prefix ?? '');
-        return [...values].filter(([key]) => prefix === undefined || key.startsWith(prefix));
+        listCalls.push({ ...options });
+        let entries = [...values]
+          .filter(([key]) => prefix === undefined || key.startsWith(prefix))
+          .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+        if (startAfter !== undefined) entries = entries.filter(([key]) => key > startAfter);
+        if (limit !== undefined) entries = entries.slice(0, limit);
+        return entries;
       },
     },
     transactionSync: <T>(callback: () => T) => {
       transactions.count++;
+      transactionDeletes.push(0);
       transactionDepth++;
       const before = new Map(values);
       try {
-        const result = callback();
-        if (failNextTransactionCommit) {
+        const result = transactionMiddleware(callback);
+        if (failNextTransactionCommit || failTransactionCommitOnCall === transactions.count) {
           failNextTransactionCommit = false;
+          failTransactionCommitOnCall = undefined;
           restore(before);
           throw new Error('transaction commit failed');
         }
@@ -135,11 +151,20 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
     values,
     reads,
     lists,
+    listCalls,
     transactions,
+    transactionDeletes,
     readCount: (key: string) => reads.filter(read => read === key).length,
     deletesOutsideTransaction: () => deletesOutsideTransaction,
+    deleted: () => deleted,
     failNextTransactionCommit: () => {
       failNextTransactionCommit = true;
+    },
+    withTransactionMiddleware: (middleware: (callback: () => unknown) => unknown) => {
+      transactionMiddleware = middleware as <T>(callback: () => T) => T;
+    },
+    failTransactionCommitOnCall: (call: number) => {
+      failTransactionCommitOnCall = call;
     },
     storage: storage as unknown as DurableObjectStorage,
   };
@@ -380,6 +405,27 @@ describe('shared worktree changes', () => {
     expect(f.values.has(`${PREFIX}${WORKTREE_RECOVERY_KEY}`)).toBe(false);
   });
 
+  it('deletes only obsolete file keys when promoting a migration', async () => {
+    const retained = listedFile('src/example.ts', 7);
+    const obsolete = listedFile('src/obsolete.ts', 7);
+    const retainedKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(retained)}`;
+    const obsoleteKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(obsolete)}`;
+    const f = fixture({
+      seed: {
+        [retainedKey]: record('src/example.ts', 6),
+        [obsoleteKey]: record('src/obsolete.ts', 6),
+      },
+    });
+
+    await f.changes.get(savedInput(snapshot(7), [record('src/example.ts', 7)]));
+
+    expect(f.deleted().filter(key => key.startsWith(`${PREFIX}${WORKTREE_FILE_PREFIX}`))).toEqual([
+      obsoleteKey,
+    ]);
+    expect(f.values.get(retainedKey)).toEqual(record('src/example.ts', 7));
+    expect(f.values.has(obsoleteKey)).toBe(false);
+  });
+
   it('skips migration without reading stored changes when deletion has started', async () => {
     const f = fixture({ seed: { [DELETION_KEY]: { worktreeId: WORKTREE_ID } } });
     const initialKeys = [...f.values.keys()];
@@ -413,6 +459,52 @@ describe('shared worktree changes', () => {
           revision: 2,
           diff: { status: 'omitted', reason: 'inconsistent' },
           content: { status: 'unavailable', reason: 'inconsistent' },
+        },
+      ],
+    });
+  });
+
+  it('parses legacy records and derives rebased states outside the transaction', async () => {
+    const previous = snapshot(2, '2026-08-27T12:00:00.000Z');
+    const listed = previous.files[0]!;
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: previous,
+        [SOURCE_KEY]: 'migration',
+        [fileKey]: {
+          ...record('src/example.ts', 2),
+          diff: { status: 'available', patch: 'x'.repeat(50_000) },
+          content: { status: 'available', source: 'current', text: 'y'.repeat(20_000) },
+        },
+      },
+    });
+    const charCodeAt = vi.spyOn(String.prototype, 'charCodeAt');
+    let insideTransaction = 0;
+    f.withTransactionMiddleware(callback => {
+      const before = charCodeAt.mock.calls.length;
+      try {
+        return callback();
+      } finally {
+        insideTransaction += charCodeAt.mock.calls.length - before;
+      }
+    });
+    try {
+      charCodeAt.mockClear();
+      await f.changes.get(savedInput(snapshot(5), [record('src/example.ts', 5)]));
+    } finally {
+      charCodeAt.mockRestore();
+    }
+
+    expect(insideTransaction).toBe(0);
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 6,
+      states: [
+        {
+          path: 'src/example.ts',
+          revision: 2,
+          diff: { status: 'available' },
+          content: { status: 'available', source: 'current' },
         },
       ],
     });
@@ -572,7 +664,7 @@ describe('shared worktree changes', () => {
     expect(await f.changes.get({ context })).toEqual({ snapshot: null });
   });
 
-  it('purges only the requested worktree prefix inside one transaction and invalidates its cache', () => {
+  it('purges only the requested worktree prefix inside one bounded transaction and invalidates its cache', async () => {
     const other = 'worktree_other';
     const otherPrefix = `worktree_changes/${other}/`;
     const otherChangesKey = `${otherPrefix}${WORKTREE_CHANGES_KEY}`;
@@ -589,13 +681,81 @@ describe('shared worktree changes', () => {
     expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
     expect(f.changes.getSavedSnapshot(other)?.revision).toBe(2);
 
-    f.changes.purge(WORKTREE_ID);
+    await f.changes.purge(WORKTREE_ID);
 
     expect(f.transactions.count).toBe(1);
     expect(f.deletesOutsideTransaction()).toBe(0);
+    expect(f.listCalls).toEqual([{ prefix: PREFIX, limit: 128 }]);
     expect([...f.values.keys()].sort()).toEqual([otherChangesKey, otherFileKey].sort());
     expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
     expect(f.changes.getSavedSnapshot(other)?.revision).toBe(2);
+  });
+
+  it('purges many worktree keys in bounded pages using startAfter cursors', async () => {
+    const other = 'worktree_other';
+    const otherChangesKey = `worktree_changes/${other}/${WORKTREE_CHANGES_KEY}`;
+    const ownKeys = Array.from(
+      { length: 300 },
+      (_, index) => `${PREFIX}${WORKTREE_FILE_PREFIX}file-${String(index).padStart(4, '0')}`
+    );
+    const seed: Record<string, unknown> = {
+      [CHANGES_KEY]: snapshot(3),
+      [otherChangesKey]: snapshot(2),
+    };
+    for (const key of ownKeys) seed[key] = record('src/example.ts', 3);
+    const f = fixture({ seed });
+    const sortedOwnKeys = [...ownKeys, CHANGES_KEY].sort();
+    const firstPageLast = sortedOwnKeys[127];
+    const secondPageLast = sortedOwnKeys[255];
+
+    await f.changes.purge(WORKTREE_ID);
+
+    expect(f.listCalls).toEqual([
+      { prefix: PREFIX, limit: 128 },
+      { prefix: PREFIX, limit: 128, startAfter: firstPageLast },
+      { prefix: PREFIX, limit: 128, startAfter: secondPageLast },
+    ]);
+    expect(f.transactionDeletes).toEqual([128, 128, 45]);
+    expect(f.transactions.count).toBe(3);
+    expect(f.deletesOutsideTransaction()).toBe(0);
+    expect([...f.values.keys()]).toEqual([otherChangesKey]);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
+  });
+
+  it('resolves cleanly when the worktree prefix is missing or empty', async () => {
+    const f = fixture({
+      seed: {
+        [`worktree_changes/other/${WORKTREE_CHANGES_KEY}`]: snapshot(2),
+      },
+    });
+
+    await expect(f.changes.purge(WORKTREE_ID)).resolves.toBeUndefined();
+    expect(f.listCalls).toEqual([{ prefix: PREFIX, limit: 128 }]);
+    expect(f.transactions.count).toBe(0);
+    expect(f.values.has(`worktree_changes/other/${WORKTREE_CHANGES_KEY}`)).toBe(true);
+  });
+
+  it('invalidates its cache on a failed page and retries only the remaining keys', async () => {
+    const prefixKeys = Array.from(
+      { length: 200 },
+      (_, index) => `${PREFIX}a-file-${String(index).padStart(4, '0')}`
+    );
+    const seed: Record<string, unknown> = { [CHANGES_KEY]: snapshot(3) };
+    for (const key of prefixKeys) seed[key] = record('src/example.ts', 3);
+    const f = fixture({ seed });
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(3);
+    f.values.set(CHANGES_KEY, snapshot(2));
+    f.failTransactionCommitOnCall(2);
+
+    await expect(f.changes.purge(WORKTREE_ID)).rejects.toThrow('transaction commit failed');
+    expect(f.values.has(prefixKeys[0])).toBe(false);
+    expect(f.values.has(prefixKeys[199])).toBe(true);
+    expect(f.values.has(CHANGES_KEY)).toBe(true);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)?.revision).toBe(2);
+
+    await f.changes.purge(WORKTREE_ID);
+    expect([...f.values.keys()]).toEqual([]);
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toBeNull();
   });
 
   it('returns bundled states with the shared refresh when requested', async () => {
@@ -626,6 +786,35 @@ describe('shared worktree changes', () => {
       status: 'failed',
       snapshot: snapshot(3),
     });
+    expect(f.values.get(`${PREFIX}${WORKTREE_STATES_KEY}`)).toEqual({
+      revision: 3,
+      states: output.states,
+    });
+  });
+
+  it('serves failed refresh states without scanning file records', async () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const states = [
+      {
+        path: 'src/example.ts',
+        revision: 3,
+        diff: { status: 'available' as const },
+        content: { status: 'available' as const, source: 'current' as const },
+      },
+    ];
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+        [`${PREFIX}${WORKTREE_STATES_KEY}`]: { revision: 3, states },
+      },
+    });
+
+    const output = await f.changes.refresh({ context }, { includeChangeStates: true });
+
+    expect(output).toEqual({ status: 'failed', snapshot: snapshot(3), states });
+    expect(f.lists.filter(prefix => prefix === `${PREFIX}${WORKTREE_FILE_PREFIX}`)).toEqual([]);
   });
 
   it('returns bundled inconsistent states when a saved file record is missing', async () => {

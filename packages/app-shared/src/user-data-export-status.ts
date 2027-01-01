@@ -63,3 +63,18 @@ export const USER_DATA_EXPORT_ACTIVE_STATUS_SQL = statusSqlList(USER_DATA_EXPORT
  * in Worker queries, admin health checks, and partial indexes stay identical.
  */
 export const USER_DATA_EXPORT_LEASED_STATUS_SQL = statusSqlList(USER_DATA_EXPORT_LEASED_STATUSES);
+
+/** Statuses the UI renders; `finalizing` is presented as `processing`. */
+export type UserDataExportDisplayStatus = Exclude<UserDataExportStatus, 'finalizing'>;
+
+/** Derive the UI status: `finalizing` -> `processing`, ready past `expiresAt` -> `expired`. */
+export function getUserDataExportDisplayStatus(
+  record: { status: UserDataExportStatus; expiresAt: string | null },
+  now = new Date()
+): UserDataExportDisplayStatus {
+  if (record.status === 'finalizing') return 'processing';
+  if (record.status !== 'ready' || record.expiresAt === null) return record.status;
+  const expiresAtMs = Date.parse(record.expiresAt);
+  if (!Number.isNaN(expiresAtMs) && expiresAtMs <= now.getTime()) return 'expired';
+  return record.status;
+}

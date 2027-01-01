@@ -29,19 +29,7 @@ export const USER_DATA_EXPORT_UTS_ROUTES = {
 
 export type UserDataExportUtsRouteName = keyof typeof USER_DATA_EXPORT_UTS_ROUTES;
 
-export {
-  isActiveUserDataExportStatus,
-  isLeasedUserDataExportStatus,
-  USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
-  USER_DATA_EXPORT_ACTIVE_STATUSES,
-  USER_DATA_EXPORT_LEASED_STATUS_SQL,
-  USER_DATA_EXPORT_LEASED_STATUSES,
-  USER_DATA_EXPORT_STATUS_SQL,
-  USER_DATA_EXPORT_STATUSES,
-  type UserDataExportActiveStatus,
-  type UserDataExportLeasedStatus,
-  type UserDataExportStatus,
-} from './user-data-export-status';
+export * from './user-data-export-status';
 
 /**
  * Digits in an emailed download code.

@@ -3,6 +3,7 @@
  * UTS package entrypoint.
  */
 export {
+  getUserDataExportDisplayStatus,
   isActiveUserDataExportStatus,
   isLeasedUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
@@ -12,6 +13,7 @@ export {
   USER_DATA_EXPORT_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   type UserDataExportActiveStatus,
+  type UserDataExportDisplayStatus,
   type UserDataExportLeasedStatus,
   type UserDataExportStatus,
 } from '@kilocode/app-shared/control-plane';

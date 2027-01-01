@@ -15,6 +15,7 @@ export type Export = {
   id: string;
   status: string;
   requestedAt: string;
+  expiresAt: string | null;
   failureMessage: string | null;
 };
 

@@ -80,6 +80,15 @@ describe('createDpopReplayCache', () => {
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(consume('third', 0, 'key')).toBe(true);
   });
+
+  it('reports capacity separately from a replay', () => {
+    vi.useFakeTimers();
+    const consume = createDpopReplayCache(10, 2);
+    expect(consume.decide('first', 0, 'key')).toBe('accepted');
+    expect(consume.decide('second', 0, 'key')).toBe('accepted');
+    expect(consume.decide('first', 0, 'key')).toBe('replayed');
+    expect(consume.decide('third', 0, 'key')).toBe('capacity');
+  });
 });
 
 const ISSUER = STS_ISSUERS.development;
@@ -211,6 +220,42 @@ describe('RFC 9449 DPoP sender-constrained access tokens', () => {
     expect(await verifyDpopProof({ proof: leaked, method: 'POST', url: TARGET_URL })).toEqual({
       ok: false,
       reason: 'dpop_invalid',
+    });
+  });
+
+  it('reports per-key replay cache capacity separately and honors configured limits', async () => {
+    clearStsCache();
+    const verifier = createVerifier({
+      audience: AUDIENCE,
+      environment: 'development',
+      sts: { issuer: ISSUER, jwks: signerJwks, scopeRegistry: { [AUDIENCE]: { scopes: [SCOPE] } } },
+      dpopReplayCache: { maxEntries: 10, maxEntriesPerKey: 1 },
+    });
+    const waitUntil = () => {};
+    const route = { issuer: 'sts' as const, scope: SCOPE };
+    const boundToken = await mintStsToken({ cnfJkt: dpopJkt });
+    const ath = await computeDpopAth(boundToken);
+    const firstProof = await signProof({ ath });
+    const secondProof = await signProof({ ath });
+
+    const request = (proof: string) =>
+      new Request(TARGET_URL, {
+        method: 'POST',
+        headers: { Authorization: `DPoP ${boundToken}`, DPoP: proof },
+      });
+
+    expect(await verifier.verify(request(firstProof), route, { waitUntil })).toMatchObject({
+      ok: true,
+    });
+    expect(await verifier.verify(request(firstProof), route, { waitUntil })).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'dpop_replayed',
+    });
+    expect(await verifier.verify(request(secondProof), route, { waitUntil })).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'dpop_replay_capacity',
     });
   });
 

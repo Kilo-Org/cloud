@@ -100,7 +100,7 @@ export const executeWebMcpToolCall = async (
         'Failed to run WebMCP tool.'
       );
       if (!parsedResponse.ok) {
-        return { result: { error: parsedResponse.error, ok: false }, kind: 'result' };
+        return { kind: 'result', result: { error: parsedResponse.error, ok: false } };
       }
 
       if ('takeOver' in parsedResponse.response) {
@@ -108,7 +108,7 @@ export const executeWebMcpToolCall = async (
       }
 
       if (!parsedResponse.response.result.ok) {
-        return { result: parsedResponse.response.result, kind: 'result' };
+        return { kind: 'result', result: parsedResponse.response.result };
       }
 
       return {

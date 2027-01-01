@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions. */
+/* eslint-disable max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions. */
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -20,7 +20,11 @@ import type {
   ChromeDebuggerEventListener,
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
-import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
+import type { BrowserDownloadsApi, BrowserDownloadItem } from '@/src/shared/browser-runtime';
+import {
+  AGENT_TAB_OUTSIDE_GROUP_ERROR,
+  DOWNLOAD_PERMISSION_REQUIRED_ERROR,
+} from '@/src/shared/browser-agent-checks';
 import { TAB_TAKEN_ERROR } from '@/src/shared/browser-caller';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
@@ -514,6 +518,20 @@ describe('background WebMCP execution branch', () => {
     sessionHandle: 'session-1',
   };
   const definitionSignature = '["double","Double","D","https://example.com",{}]';
+  const flushEventLoop = async (): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, 0);
+    await promise;
+  };
+  const nextQueuedResponse = <Response>(responses: Response[]): Response => {
+    const response = responses.shift();
+
+    if (response === undefined) {
+      throw new Error('Unexpected WebMCP execution.');
+    }
+
+    return response;
+  };
   const executeRequest = ({
     caller,
     tabId,
@@ -562,7 +580,7 @@ describe('background WebMCP execution branch', () => {
       tabsApi,
     });
 
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await flushEventLoop();
     expect(executions).toBe(0);
 
     await handleTabDebuggerRequest({
@@ -637,12 +655,14 @@ describe('background WebMCP execution branch', () => {
     const firstExecution =
       Promise.withResolvers<Awaited<ReturnType<BrowserScriptingApi['executeScript']>>>();
     let executions = 0;
+    const responses = [
+      firstExecution.promise,
+      Promise.resolve([{ result: { ok: true, value: 'second' } }]),
+    ];
     const scriptingApi: BrowserScriptingApi = {
       executeScript: () => {
         executions += 1;
-        return executions === 1
-          ? firstExecution.promise
-          : Promise.resolve([{ result: { ok: true, value: 'second' } }]);
+        return nextQueuedResponse(responses);
       },
     };
 
@@ -662,7 +682,7 @@ describe('background WebMCP execution branch', () => {
       scriptingApi,
       tabsApi,
     });
-    await new Promise(resolve => setTimeout(resolve, 0));
+    await flushEventLoop();
     expect(executions).toBe(1);
 
     firstExecution.resolve([{ result: { ok: true, value: 'first' } }]);
@@ -677,14 +697,33 @@ describe('background WebMCP execution branch', () => {
     const firstExecution =
       Promise.withResolvers<Awaited<ReturnType<BrowserScriptingApi['executeScript']>>>();
     let executions = 0;
+    const responses = [
+      firstExecution.promise,
+      Promise.resolve([{ result: { ok: true, value: 'panel' } }]),
+    ];
     const scriptingApi: BrowserScriptingApi = {
       executeScript: () => {
         executions += 1;
-        return executions === 1
-          ? firstExecution.promise
-          : Promise.resolve([{ result: { ok: true, value: 'panel' } }]);
+        return nextQueuedResponse(responses);
       },
     };
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 73 });
 
     await handleTabDebuggerRequest({
       debuggerApi: undefined,
@@ -723,6 +762,369 @@ describe('background WebMCP execution branch', () => {
     });
 
     firstExecution.resolve([{ result: { ok: true, value: 'late' } }]);
+  });
+
+  it('refuses an agent WebMCP call on a tab outside the session group', async () => {
+    const tabs = new Map([[75, { id: 75, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        executions += 1;
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: executeRequest({ caller: agent, tabId: 75 }),
+        scriptingApi,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executions).toBe(0);
+  });
+
+  it('refuses an agent WebMCP call on a closed session', async () => {
+    const tabs = new Map([[76, { id: 76, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        executions += 1;
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 76 });
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: executeRequest({ caller: agent, tabId: 76 }),
+        scriptingApi,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executions).toBe(0);
+  });
+
+  it('refuses an agent WebMCP call when no download guard is available', async () => {
+    const tabs = new Map([[77, { id: 77, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        executions += 1;
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 77 });
+
+    await expect(
+      handleTabDebuggerRequest({
+        debuggerApi: undefined,
+        request: executeRequest({ caller: agent, tabId: 77 }),
+        scriptingApi,
+        tabsApi,
+      })
+    ).resolves.toStrictEqual({
+      ok: true,
+      result: { error: DOWNLOAD_PERMISSION_REQUIRED_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(executions).toBe(0);
+  });
+
+  it('stops a download an agent WebMCP call starts', async () => {
+    const tabs = new Map([[78, { id: 78, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const listeners: ((item: BrowserDownloadItem) => void)[] = [];
+    const cancelled: number[] = [];
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async id => {
+        cancelled.push(id);
+      },
+      onCreated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: listener => {
+          listeners.splice(0, listeners.length, ...listeners.filter(entry => entry !== listener));
+        },
+      },
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        for (const listener of listeners) {
+          listener({
+            filename: 'report.pdf',
+            id: 9,
+            state: 'in-progress',
+            tabId: 78,
+            url: 'https://example.com/report.pdf',
+          });
+        }
+
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 78 });
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: agent, tabId: 78 }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(cancelled).toContain(9);
+    expect(response).toMatchObject({
+      ok: true,
+      result: { ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
+  it('cancels an agent WebMCP call when its session closes while the tool runs', async () => {
+    const tabs = new Map([[79, { id: 79, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const execution =
+      Promise.withResolvers<Awaited<ReturnType<BrowserScriptingApi['executeScript']>>>();
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => {
+        executions += 1;
+        return execution.promise;
+      },
+    };
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabsApi,
+    });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 79 });
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller: agent, tabId: 79, type: CLAIM_TAB_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+
+    const pending = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: agent, tabId: 79 }),
+      scriptingApi,
+      tabsApi,
+    });
+    await vi.waitFor(() => {
+      expect(executions).toBe(1);
+    });
+
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+
+    await expect(pending).resolves.toStrictEqual({
+      ok: true,
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    execution.resolve([{ result: { ok: true, value: 'late' } }]);
+  });
+
+  it('releases an agent WebMCP lease granted after its session closed while waiting', async () => {
+    const tabs = new Map([[81, { id: 81, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [{ result: { ok: true, value: 'done' } }],
+    };
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabsApi,
+    });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 81 });
+
+    const holder = panel('conversation-a');
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: holder, tabId: 81, takeOver: true }),
+      scriptingApi,
+      tabsApi,
+    });
+    const pending = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: agent, tabId: 81 }),
+      scriptingApi,
+      tabsApi,
+    });
+    await flushEventLoop();
+
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller: holder, type: RELEASE_BROWSER_CALLER_MESSAGE },
+      scriptingApi: undefined,
+      tabsApi,
+    });
+
+    await expect(pending).resolves.toStrictEqual({
+      ok: true,
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    const next = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: panel('conversation-b'), tabId: 81 }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(next).toStrictEqual({
+      ok: true,
+      result: { ok: true, value: 'done' },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
+  it('refuses an agent WebMCP call when its tab leaves the session group mid-flight', async () => {
+    const tabs = new Map([
+      [80, { groupId: 7, id: 80, title: 'Example', url: 'https://example.com/' }],
+    ]);
+    const { api: baseTabs } = createFakeTabsApi(tabs);
+    const tabsApi: BrowserTabsApi & { readonly group: () => Promise<number> } = {
+      ...baseTabs,
+      group: async () => 7,
+    };
+    const tabGroupsApi: BrowserTabGroupsApi = {
+      onRemoved: { addListener: () => undefined, removeListener: () => undefined },
+      update: async () => undefined,
+    };
+    const execution =
+      Promise.withResolvers<Awaited<ReturnType<BrowserScriptingApi['executeScript']>>>();
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => {
+        executions += 1;
+        return execution.promise;
+      },
+    };
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabGroupsApi,
+      tabsApi,
+    });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 80 });
+    await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { caller: agent, tabId: 80, type: CLAIM_TAB_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+
+    const pending = handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: executeRequest({ caller: agent, tabId: 80 }),
+      scriptingApi,
+      tabsApi,
+    });
+    await vi.waitFor(() => {
+      expect(executions).toBe(1);
+    });
+
+    await runtime.noteTabGroupUpdated(80, -1);
+
+    await expect(pending).resolves.toStrictEqual({
+      ok: true,
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    execution.resolve([{ result: { ok: true, value: 'late' } }]);
   });
 
   it('fails closed when scripting or tabs APIs are unavailable', async () => {

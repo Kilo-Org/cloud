@@ -392,7 +392,8 @@ describe('webmcp tool executor', () => {
         'The tab stays with Kilo CLI session. Ask the user to stop that session or choose another tab.',
       ok: false,
     });
-    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-times -- the linter's prefer-called-once rule requires this form.
+    expect(mocks.sendMessage).toHaveBeenCalledOnce();
   });
 
   it('stops cleanly when the turn aborts while the take-over card is showing', async () => {
@@ -415,7 +416,8 @@ describe('webmcp tool executor', () => {
       ok: false,
     });
     expect(currentTabTakeOver()).toBeUndefined();
-    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+    // eslint-disable-next-line vitest/prefer-called-times -- the linter's prefer-called-once rule requires this form.
+    expect(mocks.sendMessage).toHaveBeenCalledOnce();
   });
 });
 

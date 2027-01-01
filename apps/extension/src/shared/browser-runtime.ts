@@ -5105,6 +5105,15 @@ export const createBrowserRuntime = ({
       });
 
       if (sessionClosed()) {
+        if (
+          lease.kind === 'granted' &&
+          (callerSession === undefined ||
+            closedSessions.has(callerSession) ||
+            sessionIncarnation(callerSession) === callerIncarnation)
+        ) {
+          leases.release(tabId, caller);
+        }
+
         return finishEarly(closedOutcome());
       }
 
@@ -6939,92 +6948,560 @@ export const createBrowserRuntime = ({
       };
     }
 
-    if (responseInterceptPersistence !== undefined) {
-      await interceptHydration.promise;
-    }
-
-    if (caller.kind !== 'agent') {
-      await restoreSessions();
-    }
-
-    const lease = await leases.acquire(tabId, caller, {
-      currentOwner: () => liveSessionOwner(tabId),
-      ...(takeOver === undefined ? {} : { takeOver }),
+    const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
+    // The incarnation this call observes: its guard and deferred cleanup belong to it alone, across a close or reopen.
+    const callerIncarnation = callerSession === undefined ? 0 : sessionIncarnation(callerSession);
+    // The closure of this call's session is latched when its abort fires, so eviction from the bounded closed set
+    // Or a reopened handle cannot make a closed call look live again. A session already closed before this call began
+    // Is latched from the start.
+    let sessionClosedLatched = callerSession !== undefined && closedSessions.has(callerSession);
+    const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
+    const { promise: accessRevoked, resolve: markAccessRevoked } = Promise.withResolvers<void>();
+    let taken = false;
+    const callerHook = (): void => {
+      taken = true;
+      markTaken();
+    };
+    const accessRevokedTabs = new Set<number>();
+    const accessAbort = new AbortController();
+    const sessionClosed = (): boolean => sessionClosedLatched;
+    const closedOutcome = (): BrowserToolRunOutcome => ({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
     });
+    const outsideGroupOutcome = (): BrowserToolRunOutcome => ({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+    // Closing the session aborts this call just like a panel taking its tab. Registered before any await so a close
+    // During hydration, restore or the tab probe still stops this call even if the handle later reopens.
+    const unregisterSessionAbort =
+      callerSession === undefined
+        ? undefined
+        : registerSessionCallAbort(callerSession, () => {
+            sessionClosedLatched = true;
+            callerHook();
+          });
+    const unregisterTabCallAbort =
+      callerSession === undefined
+        ? undefined
+        : registerTabCallAbort(callerSession, tabId, () => {
+            accessRevokedTabs.add(tabId);
+            accessAbort.abort();
+            markAccessRevoked();
+          });
+    const accessAllowed = (targetTabId: number): boolean =>
+      caller.kind !== 'agent' ||
+      (!accessRevokedTabs.has(targetTabId) &&
+        groups.isTabAllowed(caller.sessionHandle, targetTabId));
+    const finishEarly = (outcome: BrowserToolRunOutcome): BrowserToolRunOutcome => {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
 
-    if (lease.kind === 'needs_take_over') {
-      return { kind: 'needs_take_over', owner: lease.owner };
-    }
+      return outcome;
+    };
 
-    if (lease.kind === 'busy') {
-      return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
-    }
-
-    if (lease.kind === 'taken') {
-      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
-    }
-
-    // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
-    if (lease.takeover !== undefined) {
-      inFlight.get(tabId)?.();
-    }
-
-    return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
-      const lostAgentTab = (): boolean =>
-        caller.kind === 'agent' && leases.holder(tabId)?.key !== browserCallerKey(caller);
-
-      if (lostAgentTab()) {
-        return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+    try {
+      if (responseInterceptPersistence !== undefined) {
+        await interceptHydration.promise;
       }
 
-      if (caller.kind !== 'agent') {
-        await disarmTabInterceptor(tabId);
-        takeOverDownloads(tabId);
-      } else if (downloadsApi?.() !== undefined) {
-        await disarmAllTabInterceptors();
+      // A direct message from an agent may arrive before the session bridge restored the stored groups, so every
+      // Caller restores them before its access is judged.
+      await restoreSessions();
+
+      if (sessionClosed()) {
+        return finishEarly(closedOutcome());
       }
 
-      if (lostAgentTab()) {
-        return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+      // An agent reaches only its own session's tabs; the group is the boundary (D9).
+      // A session with nothing shared yet is refused too: no group means no reach.
+      if (!accessAllowed(tabId)) {
+        return finishEarly(outsideGroupOutcome());
       }
 
-      const run = executeWebMcpToolInTab({
-        arguments: argumentsText,
-        definitionSignature,
-        documentId,
-        scriptingApi,
-        tabId,
-        toolName,
+      // Page-registered code can start a download. Without the permission and without a debugger nothing can stop a
+      // File it starts, so an agent call does not run.
+      if (caller.kind === 'agent' && debuggerApi === undefined && downloadsApi?.() === undefined) {
+        return finishEarly({
+          kind: 'result',
+          result: { error: DOWNLOAD_PERMISSION_REQUIRED_ERROR, ok: false },
+        });
+      }
+
+      const lease = await leases.acquire(tabId, caller, {
+        currentOwner: () => liveSessionOwner(tabId),
+        ...(takeOver === undefined ? {} : { takeOver }),
+        signal: accessAbort.signal,
       });
 
-      if (caller.kind !== 'agent') {
-        return { kind: 'result', result: await run };
+      if (sessionClosed()) {
+        if (
+          lease.kind === 'granted' &&
+          (callerSession === undefined ||
+            closedSessions.has(callerSession) ||
+            sessionIncarnation(callerSession) === callerIncarnation)
+        ) {
+          leases.release(tabId, caller);
+        }
+
+        return finishEarly(closedOutcome());
       }
 
-      const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
-      let taken = false;
-      const callerHook = (): void => {
-        taken = true;
-        markTaken();
+      if (!accessAllowed(tabId)) {
+        if (lease.kind === 'granted') {
+          leases.release(tabId, caller);
+        }
+
+        return finishEarly(outsideGroupOutcome());
+      }
+
+      if (lease.kind === 'needs_take_over') {
+        return finishEarly({ kind: 'needs_take_over', owner: lease.owner });
+      }
+
+      if (lease.kind === 'busy') {
+        return finishEarly({ kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } });
+      }
+
+      if (lease.kind === 'taken') {
+        return finishEarly(closedOutcome());
+      }
+
+      // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
+      if (lease.takeover !== undefined) {
+        inFlight.get(tabId)?.();
+      }
+    } catch (error) {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
+
+      throw error;
+    }
+
+    // A call still queued behind another one has no hook a take-over could fire, so the lease itself says whether an
+    // Agent's tab went to someone else while the call waited.
+    const lostTab = (): boolean => {
+      if (taken || sessionClosed()) {
+        return true;
+      }
+
+      if (caller.kind !== 'agent') {
+        return false;
+      }
+
+      const holder = leases.holder(tabId)?.key;
+
+      // A panel that took the tab can have released it again, which leaves no holder: this call's lease is gone either
+      // Way. A tab that left the session's group has no holder too, and the caller answers for that itself.
+      return holder === undefined ? accessAllowed(tabId) : holder !== browserCallerKey(caller);
+    };
+
+    return runExclusive<BrowserToolRunOutcome>(tabId, async () => {
+      const activeResponseInterceptor: ActiveResponseInterceptor = { current: undefined };
+      let guardedSession: BrowserToolSession | null = null;
+      let downloadGuard: DownloadGuard | null = null;
+      let responseInterceptor: ResponseInterceptor | null = null;
+      let stopUnguardedWatch: (() => void) | null = null;
+      let stopSignWatch: (() => void) | null = null;
+      let requestsBefore = new Set<string>();
+      let holdSignalled = false;
+      let holdGuards = false;
+      let hasAttachmentResponse = (): boolean => false;
+      let guardSettlement: GuardSettlement = { kept: [], stopped: 0 };
+      let interceptSettlement: InterceptSettlement = { stopped: [] };
+      let holdReports: readonly DownloadReport[] = [];
+      let unguarded: readonly DownloadReport[] = [];
+      let outcome: BrowserToolRunOutcome | null = null;
+
+      const settleGuardedCall = async (session: BrowserToolSession): Promise<void> => {
+        let failed = false;
+        let failure: unknown = undefined;
+        const attempt = async (step: () => Promise<void> | void): Promise<void> => {
+          try {
+            await step();
+          } catch (error) {
+            if (!failed) {
+              failed = true;
+              failure = error;
+            }
+          }
+        };
+
+        await attempt(async () => {
+          if (downloadGuard !== null) {
+            await setDownloadBehavior(session, 'default');
+          }
+        });
+        await attempt(async () => {
+          if (downloadGuard !== null) {
+            guardSettlement = await downloadGuard.settle();
+          }
+        });
+        await attempt(() => {
+          stopUnguardedWatch?.();
+        });
+        await attempt(async () => {
+          if (responseInterceptor !== null) {
+            try {
+              interceptSettlement = await responseInterceptor.settle(() => ({
+                documents: session
+                  .networkRequests()
+                  .filter(
+                    request =>
+                      !requestsBefore.has(request.requestId) && request.resourceType === 'Document'
+                  ),
+                now: Date.now(),
+              }));
+            } finally {
+              activeResponseInterceptor.current?.endCall();
+            }
+          }
+        });
+
+        if (failed) {
+          throw failure;
+        }
       };
 
-      inFlight.set(tabId, callerHook);
+      const settleHold = async (
+        since: number,
+        sessionKey: string
+      ): Promise<readonly DownloadReport[]> => {
+        if (!holdGuards || downloadHold === undefined) {
+          return [];
+        }
+
+        const settledHold = await downloadHold
+          .settle(sessionKey, {
+            graceMs: currentTimings().startGraceMs,
+            sign: () => (holdSignalled || hasAttachmentResponse() ? 'download' : 'none'),
+            since,
+            timeoutMs: currentTimings().itemWaitMs,
+          })
+          .catch(() => null);
+
+        return settledHold === null ? [] : downloadHold.drain(sessionKey);
+      };
+
+      if (caller.kind === 'agent') {
+        inFlight.set(tabId, callerHook);
+        activeCallSessions.set(tabId, { hook: callerHook, session: callerSession });
+      }
 
       try {
-        const outcome = await Promise.race([
-          run.then(result => ({ kind: 'result' as const, result })),
-          takenAway.then(() => ({ kind: 'taken' as const })),
-        ]);
-
-        if (taken || outcome.kind === 'taken') {
-          return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+        if (lostTab()) {
+          return closedOutcome();
         }
 
-        return { kind: 'result', result: outcome.result };
+        if (!accessAllowed(tabId)) {
+          leases.release(tabId, caller);
+          return outsideGroupOutcome();
+        }
+
+        if (caller.kind !== 'agent') {
+          await disarmTabInterceptor(tabId);
+          takeOverDownloads(tabId);
+        }
+
+        if (caller.kind === 'agent') {
+          const downloadsPermission = downloadsApi?.();
+
+          if (downloadsPermission !== undefined) {
+            // The optional permission is extension-wide: release stale interceptors on every tab, not only this one.
+            await disarmAllTabInterceptors();
+          }
+
+          // Page-registered code can start a download, so this call owns the tab's downloads from here: an earlier
+          // Call's linger and watch end before it runs.
+          takeOverDownloads(tabId);
+
+          if (lostTab()) {
+            return closedOutcome();
+          }
+
+          if (!accessAllowed(tabId)) {
+            leases.release(tabId, caller);
+            return outsideGroupOutcome();
+          }
+
+          const sessionKey = caller.sessionHandle;
+          const commandSession = sessionFor(tabId).bindCaller(browserCallerKey(caller), {
+            cancelled: () => taken,
+          });
+          guardedSession = commandSession;
+
+          const parsedArguments = (() => {
+            try {
+              return parseToolArguments(JSON.parse(argumentsText));
+            } catch {
+              return {};
+            }
+          })();
+          const stepArguments = {
+            name: toolName,
+            params: parsedArguments,
+          } satisfies Record<string, unknown>;
+          const stepHash = hashStepTokenArguments(stepArguments);
+          const wireStepHash = hashBrowserToolArguments(stepArguments);
+          const guardTab = await guardTabOf(tabsApi, tabId);
+          const downloadStep: DownloadStep = {
+            argumentHash: stepHash,
+            ...downloadStepText('browser_webmcp_call', stepArguments),
+            origin: toBrowserOrigin(guardTab.url) ?? '',
+            session: sessionKey,
+            tabId,
+            toolName: 'browser_webmcp_call',
+            wireArgumentHash: wireStepHash,
+          };
+
+          if (downloadHold !== undefined) {
+            tabDownloadSteps.set(tabId, downloadStep);
+            setDownloadTab({
+              page: guardTab.url,
+              session: sessionKey,
+              step: downloadStep,
+              tabId,
+            });
+          }
+
+          // Only downloads this call starts may be reported: events left by an earlier call are stale.
+          const stale = takeStartedDownloads(commandSession);
+
+          if (downloadHold !== undefined && downloadsPermission !== undefined) {
+            for (const download of stale) {
+              announceToHold(download, tabId);
+            }
+          } else if (downloadsPermission === undefined) {
+            for (const download of stale) {
+              noteUnguardedDownload(sessionKey, { ...download, tabId });
+            }
+          }
+
+          requestsBefore = new Set(
+            commandSession.networkRequests().map(request => request.requestId)
+          );
+          hasAttachmentResponse = (): boolean =>
+            commandSession
+              .networkRequests()
+              .some(
+                request =>
+                  !requestsBefore.has(request.requestId) &&
+                  request.resourceType === 'Document' &&
+                  isAttachment(request)
+              );
+
+          const downloadTier = downloadTierOf({
+            canDownload: true,
+            canIntercept: debuggerApi !== undefined,
+            hasHold: downloadHold !== undefined,
+            hasPermission: downloadsPermission !== undefined,
+            legacyGuardCanExempt: true,
+          });
+          const guardDownloads = downloadTier === 'legacy';
+          holdGuards = downloadTier === 'hold';
+          const interceptGuards = downloadTier === 'intercept';
+
+          if (guardDownloads && downloadsPermission !== undefined) {
+            downloadGuard = armGuard(downloadsPermission, {
+              step: downloadStep,
+              tab: guardTab,
+              tabIds: () => [tabId],
+              witness: {
+                attachmentResponse: hasAttachmentResponse,
+                pendingNavigation: () =>
+                  commandSession
+                    .networkRequests()
+                    .filter(
+                      request =>
+                        !requestsBefore.has(request.requestId) &&
+                        request.resourceType === 'Document' &&
+                        request.status === undefined &&
+                        request.finishedAt === undefined &&
+                        request.failure === undefined
+                    ).length,
+                takeAnnounced: () => commandSession.takeDownloads(),
+                watchAnnounced: listener => commandSession.watchDownloads(listener),
+              },
+            });
+          }
+
+          if (downloadsPermission === undefined && dormantInterceptors.has(tabId)) {
+            const dormantOwner = dormantInterceptors.get(tabId)?.ownerSession;
+
+            if (dormantOwner === undefined || dormantOwner === sessionKey) {
+              await armTabInterceptor(tabId, dormantOwner ?? sessionKey, {
+                active: false,
+                incarnation: callerIncarnation,
+              });
+            }
+          }
+
+          if (interceptGuards && downloadGuard === null) {
+            const interceptor = await armTabInterceptor(tabId, sessionKey, {
+              incarnation: callerIncarnation,
+            });
+            responseInterceptor = interceptor ?? null;
+            activeResponseInterceptor.current = interceptor;
+          }
+
+          stopUnguardedWatch =
+            downloadTier === 'intercept'
+              ? commandSession.watchDownloads(download => {
+                  noteUnguardedDownload(sessionKey, { ...download, tabId });
+                })
+              : null;
+
+          if (holdGuards && downloadHold !== undefined) {
+            stopSignWatch = commandSession.watchDownloads(download => {
+              holdSignalled = true;
+              announceToHold(download, tabId);
+            });
+
+            if (downloadsPermission !== undefined) {
+              ensureTabDownloadWatch(sessionKey, tabId);
+            }
+          }
+
+          if (downloadGuard !== null) {
+            await setDownloadBehavior(commandSession, 'deny');
+          }
+
+          if (lostTab()) {
+            return closedOutcome();
+          }
+
+          if (!accessAllowed(tabId)) {
+            leases.release(tabId, caller);
+            return outsideGroupOutcome();
+          }
+        }
+
+        const callStartedAt = Date.now();
+        const run = executeWebMcpToolInTab({
+          arguments: argumentsText,
+          definitionSignature,
+          documentId,
+          scriptingApi,
+          tabId,
+          toolName,
+        });
+
+        if (caller.kind === 'agent') {
+          const raced = await Promise.race([
+            run.then(result => ({ kind: 'result' as const, result })),
+            takenAway.then(() => ({ kind: 'taken' as const })),
+            accessRevoked.then(() => ({ kind: 'revoked' as const })),
+          ]);
+
+          if (sessionClosed()) {
+            outcome = closedOutcome();
+          } else if (!accessAllowed(tabId)) {
+            outcome = outsideGroupOutcome();
+          } else if (taken || raced.kind !== 'result') {
+            outcome = closedOutcome();
+          } else {
+            outcome = { kind: 'result', result: raced.result };
+            holdReports = await settleHold(callStartedAt, caller.sessionHandle);
+
+            if (sessionClosed()) {
+              outcome = closedOutcome();
+            } else if (!accessAllowed(tabId)) {
+              outcome = outsideGroupOutcome();
+            }
+          }
+        } else {
+          outcome = { kind: 'result', result: await run };
+        }
       } finally {
-        if (inFlight.get(tabId) === callerHook) {
-          inFlight.delete(tabId);
+        try {
+          if (caller.kind === 'agent' && guardedSession !== null) {
+            await settleGuardedCall(guardedSession);
+          }
+        } finally {
+          if (caller.kind === 'agent' && guardedSession !== null) {
+            unguarded = [...(unguardedDownloads.get(caller.sessionHandle) ?? [])];
+
+            if (unguarded.length > 0) {
+              unguardedDownloads.delete(caller.sessionHandle);
+            }
+          }
+
+          stopSignWatch?.();
+          activeResponseInterceptor.current?.endCall();
+
+          if (inFlight.get(tabId) === callerHook) {
+            inFlight.delete(tabId);
+          }
+
+          if (activeCallSessions.get(tabId)?.hook === callerHook) {
+            activeCallSessions.delete(tabId);
+          }
+
+          if (callerSession !== undefined && sessionClosed()) {
+            await disarmSessionInterceptors(callerSession, callerIncarnation);
+          }
         }
+      }
+
+      if (outcome?.kind === 'result' && caller.kind === 'agent') {
+        if (sessionClosed()) {
+          return closedOutcome();
+        }
+
+        if (!accessAllowed(tabId)) {
+          return outsideGroupOutcome();
+        }
+
+        if (interceptSettlement.stopped.length > 0) {
+          return {
+            kind: 'result',
+            result: {
+              error: downloadsStoppedWithoutPermissionError(
+                interceptSettlement.stopped.map(file => file.filename)
+              ),
+              ok: false,
+            },
+          };
+        }
+
+        const stoppedNames = [
+          ...new Set([
+            ...(guardSettlement.stoppedItems?.map(item => item.filename) ?? []),
+            ...guardSettlement.kept,
+            ...holdReports.map(file => file.filename),
+          ]),
+        ].filter(name => name !== '');
+
+        if (stoppedNames.length > 0) {
+          const kept = guardSettlement.kept.length > 0 || holdReports.some(file => file.kept);
+
+          return {
+            kind: 'result',
+            result: {
+              error: kept
+                ? `The download of ${stoppedNames.join(', ')} may have been saved: downloading a file needs your approval.`
+                : `The download of ${stoppedNames.join(', ')} was stopped before it was saved: downloading a file needs your approval.`,
+              ok: false,
+            },
+          };
+        }
+
+        if (unguarded.length > 0) {
+          return {
+            kind: 'result',
+            result: { error: DOWNLOAD_PERMISSION_MISSING_ERROR, ok: false },
+          };
+        }
+      }
+
+      return outcome ?? closedOutcome();
+    }).finally(() => {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
+
+      if (callerSession !== undefined) {
+        pruneSessionIncarnations();
       }
     });
   };

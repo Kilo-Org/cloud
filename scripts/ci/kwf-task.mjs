@@ -101,6 +101,9 @@ const TTSC_KEY_FILES = Object.freeze([
   '.github/actions/ttsc-plugin-cache/action.yml',
 ]);
 const ROOT_PROJECT = 'kilocode-monorepo';
+// Test selection must stay fixed so shard test sets match the canonical task
+// cache key, which binds testSelection: 'disabled' for shard kinds.
+const DISABLED_TEST_SELECTION_ENV = Object.freeze({ BLACKSMITH_TEST_SELECTION: '0' });
 const WEB_INSTALL_FILTERS = Object.freeze(['web...', ROOT_PROJECT]);
 const MOBILE_INSTALL_FILTERS = Object.freeze(['kilo-app...', ROOT_PROJECT]);
 const MOBILE_TRPC_INSTALL_FILTERS = Object.freeze([
@@ -774,7 +777,7 @@ function buildCommands(kind, input, options = {}) {
                 'test',
                 `--shard=${shard}/${FULL_WEB_SHARDS.length}`,
               ],
-              { annotationCwd: 'apps/web' }
+              { env: { ...DISABLED_TEST_SELECTION_ENV }, annotationCwd: 'apps/web' }
             ),
           ],
         };
@@ -808,7 +811,7 @@ function buildCommands(kind, input, options = {}) {
                 ...files.map(file => resolve(options.cwd ?? process.cwd(), file)),
                 '--passWithNoTests',
               ],
-              { annotationCwd: 'apps/web' }
+              { env: { ...DISABLED_TEST_SELECTION_ENV }, annotationCwd: 'apps/web' }
             ),
           ],
         };
@@ -952,6 +955,7 @@ function buildCommands(kind, input, options = {}) {
         const steps = [];
         const workerEnv = {
           VITEST_MAX_WORKERS: String(envWorkerCap('VITEST_MAX_WORKERS', packedWorkerCap(member))),
+          ...DISABLED_TEST_SELECTION_ENV,
         };
         if (member.name === 'auto-routing-benchmark' && member.suite === 'python') {
           const venvDir = join(runnerTemp, 'auto-routing-python-venv');
@@ -1117,7 +1121,10 @@ function buildCommands(kind, input, options = {}) {
             'test:vitest',
             `--shard=${shard.shard}/24`,
           ],
-          { env: vitestEnv, annotationCwd: 'apps/mobile' }
+          {
+            env: { ...vitestEnv, ...DISABLED_TEST_SELECTION_ENV },
+            annotationCwd: 'apps/mobile',
+          }
         )
       );
       return { steps };

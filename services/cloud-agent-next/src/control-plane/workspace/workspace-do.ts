@@ -340,6 +340,34 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
     }
     await this.ensureChildWorktreeIndex();
     const prefix = `${CHILD_WORKTREE_PREFIX}${worktreeId}:`;
+    const probe = async (childId: string): Promise<{ matched: boolean; error?: unknown }> => {
+      try {
+        const metadata = await this.readChildMetadata(authority, childId);
+        return { matched: metadata?.workspace?.worktreeId === worktreeId };
+      } catch (error) {
+        return { matched: false, error };
+      }
+    };
+    const recordOutcome = (outcome: { matched: boolean; error?: unknown }): boolean => {
+      if (outcome.error !== undefined) readFailure ??= { error: outcome.error };
+      return outcome.matched;
+    };
+    const probeBatch = async (batch: string[]): Promise<boolean> => {
+      const pending: {
+        childId: string;
+        outcome: Promise<{ matched: boolean; error?: unknown }>;
+      }[] = [];
+      for (const childId of batch) pending.push({ childId, outcome: probe(childId) });
+      while (pending.length > 0) {
+        const settled = await Promise.race(
+          pending.map(entry => entry.outcome.then(outcome => ({ entry, outcome })))
+        );
+        pending.splice(pending.indexOf(settled.entry), 1);
+        if (recordOutcome(settled.outcome)) return true;
+      }
+      return false;
+    };
+    let probeFirstAlone = true;
     let cursor: string | undefined;
     for (;;) {
       const page = await this.ctx.storage.list<unknown>({
@@ -352,24 +380,19 @@ export class CloudAgentWorkspaceDO extends DurableObject<Env> {
       const childIds = keys
         .map(key => key.slice(prefix.length))
         .filter(childId => childId.length > 0 && childId !== anchorId);
-      for (let index = 0; index < childIds.length; index += STACK_TARGET_PROBE_CONCURRENCY) {
+      let firstBatchIndex = 0;
+      if (probeFirstAlone && childIds.length > 0) {
+        probeFirstAlone = false;
+        if (recordOutcome(await probe(childIds[0]))) return;
+        firstBatchIndex = 1;
+      }
+      for (
+        let index = firstBatchIndex;
+        index < childIds.length;
+        index += STACK_TARGET_PROBE_CONCURRENCY
+      ) {
         const batch = childIds.slice(index, index + STACK_TARGET_PROBE_CONCURRENCY);
-        const outcomes = await Promise.all(
-          batch.map(async (childId): Promise<{ matched: boolean; error?: unknown }> => {
-            try {
-              const metadata = await this.readChildMetadata(authority, childId);
-              return { matched: metadata?.workspace?.worktreeId === worktreeId };
-            } catch (error) {
-              return { matched: false, error };
-            }
-          })
-        );
-        let matched = false;
-        for (const outcome of outcomes) {
-          if (outcome.error !== undefined) readFailure ??= { error: outcome.error };
-          if (outcome.matched) matched = true;
-        }
-        if (matched) return;
+        if (await probeBatch(batch)) return;
       }
       if (page.size < 128) break;
       const lastKey = keys.at(-1);

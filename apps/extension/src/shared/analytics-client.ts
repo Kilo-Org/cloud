@@ -23,8 +23,14 @@ export const readApiKey = (): string | undefined => {
 export type PostHogClientConstructor = new () => PostHog;
 
 /**
- * Dynamically loads the PostHog SDK so it is only parsed and evaluated once all
- * analytics consent, environment, key, and identity gates have passed.
+ * Dynamically loads the PostHog SDK.
+ *
+ * The normal sign-in path calls this only after the analytics consent,
+ * environment, API-key, and identity gates have passed. However,
+ * `resetAnalyticsUser` also loads it on its stale-identity scrub path whenever
+ * an API key is configured and no active identity exists, without checking the
+ * consent, environment, or Firefox permission gates. That exception lets reset
+ * clear stale `ph_*` localStorage identity even when a newer sign-in is gated off.
  */
 export const loadPostHogClientFactory = async (): Promise<PostHogClientConstructor> => {
   const { PostHog: PostHogClient } = await import('posthog-js/dist/module.no-external');

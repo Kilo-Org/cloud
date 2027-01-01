@@ -25,6 +25,7 @@ import { WORKTREE_CHANGED_EVENT, worktreeChangesBaseRef } from '../shared/worktr
 import { parseReportedSnapshot, type RouteRepository } from '../shared/worktree-groups.js';
 import {
   MAX_WORKTREE_CHANGES_BYTES,
+  MAX_WORKTREE_CHANGES_FILES,
   sessionGitSummaryResultSchema,
   worktreeFileRecordSchema,
   worktreeRecoverySchema,
@@ -37,7 +38,8 @@ export const WORKTREE_RECOVERY_KEY = 'worktree_recovery';
 
 const worktreeTextEncoder = new TextEncoder();
 
-export const WORKTREE_READ_CACHE_MAX_ENTRIES = 256;
+// Room for the maximum file set plus snapshot entries in a shared cache.
+export const WORKTREE_READ_CACHE_MAX_ENTRIES = MAX_WORKTREE_CHANGES_FILES + 64;
 export const WORKTREE_READ_CACHE_TTL_MS = 5_000;
 
 type WorktreeSnapshotCacheEntry = {
@@ -63,7 +65,6 @@ type WorktreeRecordStamp = {
 
 type WorktreeRecordCacheEntry = {
   kind: 'record';
-  raw: unknown;
   value: HostedWorkspaceChangeState;
   stamp: WorktreeRecordStamp;
   expiresAt: number;
@@ -200,8 +201,9 @@ function sameRecordStamp(left: WorktreeRecordStamp, right: WorktreeRecordStamp):
 
 /**
  * A bounded, expiring cache of validated saved snapshots and compact record
- * projections. Entries only match the exact raw storage value they were
- * validated from, and every successful write or purge invalidates them.
+ * projections. Snapshot entries match the exact raw storage value, record
+ * entries match their validated metadata stamp, and every successful write or
+ * purge invalidates them.
  */
 export function createWorktreeReadCache(): WorktreeReadCache {
   const entries = new Map<string, WorktreeReadCacheEntry>();
@@ -251,7 +253,7 @@ export function createWorktreeReadCache(): WorktreeReadCache {
       const entry = live(key);
       if (entry?.kind !== 'record') return undefined;
       const stamp = recordStamp(raw);
-      if (entry.raw !== raw || stamp === null || !sameRecordStamp(entry.stamp, stamp)) {
+      if (stamp === null || !sameRecordStamp(entry.stamp, stamp)) {
         remove(key);
         return undefined;
       }
@@ -262,7 +264,6 @@ export function createWorktreeReadCache(): WorktreeReadCache {
       if (stamp === null) return;
       put(key, {
         kind: 'record',
-        raw,
         value: cloneChangeState(value),
         stamp,
         expiresAt: Date.now() + WORKTREE_READ_CACHE_TTL_MS,

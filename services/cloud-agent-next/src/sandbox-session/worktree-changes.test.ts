@@ -687,6 +687,51 @@ describe('saved workspace change states', () => {
     expect(getWorktreeMeasurementWorkCount()).toBeGreaterThan(MAX_WORKTREE_CONTENT_BYTES);
   });
 
+  it('reuses record projections across deserialized values for more than 256 files', async () => {
+    const values = new Map<string, unknown>();
+    const summaries = Array.from({ length: 300 }, (_, index) =>
+      file(undefined, `file-${index}.txt`)
+    );
+    const manager = createWorktreeChanges({
+      storage: {
+        kv: {
+          get: key => {
+            const value = values.get(key);
+            return value === undefined ? undefined : structuredClone(value);
+          },
+          put: (key, value) => {
+            values.set(key, structuredClone(value));
+          },
+          delete: key => values.delete(key),
+          list: ({ prefix }) =>
+            [...values]
+              .filter(([key]) => key.startsWith(prefix))
+              .map(([key, value]): [string, unknown] => [key, structuredClone(value)]),
+        },
+        transactionSync: callback => callback(),
+      },
+      readContext: async () => context,
+      requestCapture: async (_context, { revision }) => ({
+        ok: true,
+        result: {
+          summary: { revision, comparison, files: summaries, truncated: false },
+          files: summaries.map(summary => record(summary, revision, 'x')),
+        },
+      }),
+      waitUntil: () => undefined,
+    });
+    const refreshed = await manager.refresh();
+    expect(refreshed.snapshot?.files).toHaveLength(300);
+
+    const first = manager.savedStates();
+    expect(first.states).toHaveLength(300);
+
+    resetWorktreeMeasurementWorkCount();
+    const second = manager.savedStates();
+    expect(getWorktreeMeasurementWorkCount()).toBe(0);
+    expect(second.states).toEqual(first.states);
+  });
+
   it('expires cached saved snapshots and record projections after the fixed TTL', async () => {
     const { manager, update } = fixture();
     update([file(undefined, 'large.txt')], ['x'.repeat(40_000)]);

@@ -30,9 +30,11 @@ type PrMergeSectionProviderProps = Readonly<{
   prRef: ProviderPrRef;
   /** The overview lifecycle state; `open` is the only mergeable one. */
   state: 'open' | 'closed' | 'merged';
+  /** The reviewed head SHA; pinned on the merge sheet route when non-empty. */
+  headSha: string;
 }>;
 
-export function PrMergeSectionProvider({ prRef, state }: PrMergeSectionProviderProps) {
+export function PrMergeSectionProvider({ prRef, state, headSha }: PrMergeSectionProviderProps) {
   const router = useRouter();
   const colors = useThemeColors();
   const { t } = useTranslation();
@@ -55,7 +57,12 @@ export function PrMergeSectionProvider({ prRef, state }: PrMergeSectionProviderP
     <View className="gap-2">
       <Button
         onPress={() => {
-          router.push(providerPrSheetHref(prRef, 'merge', { mode: 'merge' }));
+          router.push(
+            providerPrSheetHref(prRef, 'merge', {
+              mode: 'merge',
+              ...(headSha ? { expectedHeadSha: headSha } : {}),
+            })
+          );
         }}
         accessibilityLabel={mergeLabel}
       >
@@ -71,6 +78,7 @@ export function PrMergeSectionProvider({ prRef, state }: PrMergeSectionProviderP
             router.push(
               providerPrSheetHref(prRef, 'merge', {
                 mode: 'enable-auto-merge',
+                ...(headSha ? { expectedHeadSha: headSha } : {}),
               })
             );
           }}

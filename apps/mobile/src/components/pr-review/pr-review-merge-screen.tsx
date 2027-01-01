@@ -34,6 +34,7 @@ type Params = {
   number: string;
   mode?: string;
   method?: string;
+  expectedHeadSha?: string | string[];
   // Provider route shape (`[platform]/[...identity]/merge`).
   platform?: string;
   identity?: string[] | string;
@@ -59,7 +60,10 @@ export function PrReviewMergeScreen() {
   // hand-built `/pr-review/github/...` link to the GitHub route.
   const route = useProviderPrSheetRoute(params);
   const { providerRef, owner, repo, number, eyebrow } = route;
-  const { scope, overviewQuery: pr } = useProviderPrSheetOverview(route);
+  const expectedHeadShaParam = parseParam(params.expectedHeadSha);
+  const expectedHeadShaInvalid =
+    params.expectedHeadSha !== undefined && expectedHeadShaParam === null;
+  const { scope, overviewQuery: pr } = useProviderPrSheetOverview(route, !expectedHeadShaInvalid);
 
   const mode = params.mode === 'enable-auto-merge' ? 'enable-auto-merge' : 'merge';
   const requestedMethod = parseParam(params.method) ?? '';
@@ -119,13 +123,22 @@ export function PrReviewMergeScreen() {
   const mergeStateReady = !isProviderArm || providerMergeState !== undefined;
   const capabilitiesReady = !needsAutoMergeCapability || capabilitiesQuery.data !== undefined;
 
+  if (expectedHeadShaInvalid) {
+    return (
+      <>
+        <PrFormSheetHeader title={sheetTitle} eyebrow={eyebrow} onBack={dismiss} />
+        <QueryError variant="server" title={t('prReview.merge.loadFailedTitle')} />
+      </>
+    );
+  }
+
   if (pr.data && mergeStateReady && capabilitiesReady) {
     return (
       <PrMergeSheet
         owner={owner}
         repoName={repo}
         number={number}
-        headSha={pr.data.headSha}
+        headSha={expectedHeadShaParam ?? pr.data.headSha}
         isCrossRepo={pr.data.isCrossRepo}
         prNodeId={pr.data.prNodeId}
         title={pr.data.title}

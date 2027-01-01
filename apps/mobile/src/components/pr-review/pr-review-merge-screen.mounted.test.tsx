@@ -328,6 +328,35 @@ describe('PrReviewMergeScreen provider-read gating', () => {
     unmount();
   });
 
+  it('pins the sheet to the expectedHeadSha route param over a newer overview head', async () => {
+    gitlabMergeParams();
+    mock.params = { ...mock.params, expectedHeadSha: 'reviewed-sha' };
+    const { renderer, unmount } = await renderScreen();
+    expect(oneSheet(renderer).props.headSha).toBe('reviewed-sha');
+    unmount();
+  });
+
+  it('falls back to the overview head when expectedHeadSha is omitted', async () => {
+    gitlabMergeParams();
+    const { renderer, unmount } = await renderScreen();
+    expect(oneSheet(renderer).props.headSha).toBe(overviewData.headSha);
+    unmount();
+  });
+
+  it.each([
+    { label: 'empty', value: '' },
+    { label: 'repeated', value: ['reviewed-sha', 'other-sha'] },
+  ])('fails closed on a present invalid expectedHeadSha ($label)', async ({ value }) => {
+    gitlabMergeParams();
+    mock.params = { ...mock.params, expectedHeadSha: value };
+    const { renderer, unmount } = await renderScreen();
+    expect(findSheet(renderer)).toHaveLength(0);
+    expect(findError(renderer)).toHaveLength(1);
+    const overview = mock.queryOptions.findLast(options => options.queryKey[0] === 'overview');
+    expect(overview?.enabled).toBe(false);
+    unmount();
+  });
+
   it('keeps the open Bitbucket auto-merge sheet mounted when a refresh refetch of getCapabilities fails on retained data', async () => {
     bitbucketAutoMergeParams();
     mock.results.mergeState = mockResult({ data: { ...gitlabMergeState, canMerge: true } });

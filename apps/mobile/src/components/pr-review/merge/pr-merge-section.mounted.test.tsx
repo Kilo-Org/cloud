@@ -353,3 +353,64 @@ describe('PrMergeSection mergeability poll', () => {
     expect(countOf(mounted, 'Button')).toBe(0);
   });
 });
+
+describe('PrMergeSection merge navigation', () => {
+  it.each([
+    {
+      label: 'mergeable Merge',
+      overview: overview({ mergeable: true, mergeableState: 'clean' }),
+      labelText: 'Merge pull request',
+    },
+    {
+      label: 'auto-merge-active Merge now',
+      overview: overview({
+        mergeable: true,
+        mergeableState: 'clean',
+        autoMerge: { method: 'squash' },
+      }),
+      labelText: 'Merge now',
+    },
+    {
+      label: 'blocked Enable auto-merge',
+      overview: overview({
+        mergeable: false,
+        mergeableState: 'blocked',
+        repo: {
+          allowMergeCommit: true,
+          allowSquashMerge: true,
+          allowRebaseMerge: true,
+          allowAutoMerge: true,
+          deleteBranchOnMerge: false,
+          allowUpdateBranch: true,
+          viewerCanPush: true,
+          viewerCanAdmin: true,
+          viewerLogin: 'octocat',
+        },
+      }),
+      labelText: 'Enable auto-merge',
+    },
+  ])('pins the reviewed head SHA when opening the merge sheet from $label', testCase => {
+    const onRefetch = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+    const headSha = 'b'.repeat(40);
+    const data = { ...testCase.overview, headSha };
+    act(() => {
+      renderer = TestRenderer.create(sectionElement(data, onRefetch));
+    });
+    const mounted = renderer;
+    if (!mounted) {
+      throw new Error('the merge section did not mount');
+    }
+    const button = mounted.root.find(
+      node =>
+        String(node.type) === 'Button' &&
+        (node.props as Record<string, unknown>).accessibilityLabel === testCase.labelText
+    );
+    act(() => {
+      (button.props as { onPress?: () => void }).onPress?.();
+    });
+    expect(routerPush).toHaveBeenCalledWith({
+      pathname: '/(app)/pr-review/[owner]/[repo]/[number]/merge',
+      params: expect.objectContaining({ expectedHeadSha: headSha }),
+    });
+  });
+});

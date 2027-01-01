@@ -127,13 +127,25 @@ export function PrReviewScreen({ owner, repo, number }: PrReviewScreenProps) {
       return;
     }
     const method = defaultMergeMethodFor(data.repo);
+    const headSha = data.headSha;
     const href: Href =
       queries.ref.platform === 'github'
         ? {
             pathname: MERGE_PATH,
-            params: { owner, repo, number: String(data.number), mode: 'merge', method },
+            params: {
+              owner,
+              repo,
+              number: String(data.number),
+              mode: 'merge',
+              method,
+              ...(headSha ? { expectedHeadSha: headSha } : {}),
+            },
           }
-        : providerPrSheetHref(queries.ref, 'merge', { mode: 'merge', method });
+        : providerPrSheetHref(queries.ref, 'merge', {
+            mode: 'merge',
+            method,
+            ...(headSha ? { expectedHeadSha: headSha } : {}),
+          });
     router.push(href);
   }, [router, owner, repo, queries.ref, pr.data]);
 

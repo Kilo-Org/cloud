@@ -818,6 +818,7 @@ async function handleRequestWithTrace(
           }
         },
         waitUntil,
+        ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
         releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(
@@ -978,6 +979,7 @@ async function handleRequestWithTrace(
           }
         },
         waitUntil,
+        ...(nowMs === undefined ? {} : { nowMs }),
         releaseLease: async (outcomeEvent, options) => {
           try {
             return await plainRpcResult(

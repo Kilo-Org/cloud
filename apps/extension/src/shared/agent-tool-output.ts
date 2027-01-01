@@ -1,10 +1,10 @@
 import { z } from 'zod';
 import type { AgentToolName } from './agent-conversation';
-import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
+import { KILO_BROWSER_TOOL_NAMES, toKiloBrowserToolName } from './browser-tool-contract';
 import type { KiloBrowserToolName } from './browser-tool-contract';
 
 const isKiloBrowserToolName = (name: string): name is KiloBrowserToolName =>
-  name.startsWith(`${KILO_BROWSER_TOOL_PREFIX}browser_`);
+  KILO_BROWSER_TOOL_NAMES.includes(name);
 
 const screenshotToolName = toKiloBrowserToolName('browser_take_screenshot');
 if (!isKiloBrowserToolName(screenshotToolName)) {

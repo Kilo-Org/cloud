@@ -311,6 +311,94 @@ describe('stream handler replayEvents', () => {
       expect(cursors()).toEqual([10, 12, 21, 22, 23]);
     });
 
+    it('deduplicates held rows replayed later without tracking rows outside the hold', async () => {
+      const rows: StoredEvent[] = [
+        { ...makeEvent(1, makePayload(1024 * 1024)), mutation_cursor: 10 },
+        { ...makeEvent(2), mutation_cursor: 11 },
+      ];
+      const { ws, handler, live } = replaying(
+        rows,
+        () => 11,
+        broadcaster => broadcaster.broadcastEvent({ ...makeEvent(2), mutation_cursor: 11 })
+      );
+
+      await expect(handler.replayEvents(ws, filters)).resolves.toBe(true);
+      expect(parseSentMessages(ws).map(event => [event.eventId, event.cursor])).toEqual([
+        [1, 10],
+        [2, 11],
+      ]);
+      await live.broadcastEvent({ ...makeEvent(2), mutation_cursor: 12 });
+      expect(parseSentMessages(ws).map(event => [event.eventId, event.cursor])).toEqual([
+        [1, 10],
+        [2, 11],
+        [2, 12],
+      ]);
+    });
+
+    it('does not duplicate a legacy replay row broadcast after it was sent', async () => {
+      const legacyFilters: StreamFilters = { sessionId: SESSION_ID, fromId: 0 };
+      const ws = Object.assign(makeFakeWebSocket(), {
+        deserializeAttachment: () => ({ filters: legacyFilters, connectedAt: 0 }),
+      });
+      const state = makeFakeState();
+      vi.spyOn(state, 'getWebSockets').mockReturnValue([ws]);
+      const rows: StoredEvent[] = [
+        { ...makeEvent(1), mutation_cursor: 10 },
+        { ...makeEvent(2, makePayload(1024 * 1024)), mutation_cursor: 11 },
+      ];
+      const handler = createStreamHandler(state, makeFakeEventQueries(rows), SESSION_ID, {
+        getUpdateCursor: () => 11,
+      });
+      const live = createStreamHandler(state, makeFakeEventQueries([]), SESSION_ID);
+      const send = ws.send.bind(ws);
+      vi.spyOn(ws, 'send').mockImplementation(message => {
+        send(message);
+        if (
+          typeof message === 'string' &&
+          (JSON.parse(message) as SentStreamMessage).eventId === 2
+        ) {
+          queueMicrotask(() => void live.broadcastEvent({ ...makeEvent(2), mutation_cursor: 11 }));
+        }
+      });
+
+      await expect(handler.replayEvents(ws, legacyFilters)).resolves.toBe(true);
+      expect(parseSentMessages(ws).map(event => [event.eventId, event.cursor])).toEqual([
+        [1, 10],
+        [2, 11],
+      ]);
+    });
+
+    it('does not retain replay row revisions for unchanged rows', async () => {
+      const rows = Array.from({ length: 500 }, (_, index) => ({
+        ...makeEvent(index + 1),
+        mutation_cursor: index + 1,
+      }));
+      const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries(rows), SESSION_ID, {
+        getUpdateCursor: () => rows.length,
+      });
+      const ws = makeFakeWebSocket();
+      const originalSet = Map.prototype.set;
+      let numericKeySets = 0;
+      const setSpy = vi.spyOn(Map.prototype, 'set').mockImplementation(function (
+        this: Map<unknown, unknown>,
+        key: unknown,
+        value: unknown
+      ) {
+        if (typeof key === 'number') numericKeySets++;
+        return originalSet.call(this, key, value);
+      });
+
+      try {
+        await expect(
+          handler.replayEvents(ws, { sessionId: SESSION_ID, afterCursor: 0 })
+        ).resolves.toBe(true);
+      } finally {
+        setSpy.mockRestore();
+      }
+      expect(ws.sentMessages).toHaveLength(500);
+      expect(numericKeySets).toBe(0);
+    });
+
     it.each([
       ['ASCII', makePayload(5 * 1024 * 1024)],
       // 1.5 Mi characters, but 4.5 MiB in UTF-8.

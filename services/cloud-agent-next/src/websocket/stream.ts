@@ -109,9 +109,10 @@ function sendHeldEvents(
   sessionId: SessionId,
   authorization?: StreamAttachment,
   replay?: {
-    replayedRows: Map<EventId, number | undefined>;
+    replayedRows: Map<EventId, number>;
     afterCursorReplay: boolean;
     throughCursor: number | undefined;
+    fromId: EventId | undefined;
   }
 ): boolean {
   for (const event of held.events) {
@@ -121,12 +122,12 @@ function sendHeldEvents(
         const replayedCursor = replay.replayedRows.get(event.id);
         if (replayedCursor !== undefined && event.mutation_cursor <= replayedCursor) continue;
       } else if (
-        replay.afterCursorReplay &&
         replay.throughCursor !== undefined &&
-        event.mutation_cursor <= replay.throughCursor
+        event.mutation_cursor <= replay.throughCursor &&
+        (replay.afterCursorReplay || replay.fromId === undefined || event.id > replay.fromId)
       ) {
-        // Cursor replay covers every matching row up to the captured cursor, but id replay does
-        // not read rows at or below fromId.
+        // Cursor replay covers every matching row up to the captured cursor, while id replay
+        // covers rows above fromId. Rows below fromId were not replayed and must still be sent.
         continue;
       }
     }
@@ -688,8 +689,9 @@ export function createStreamHandler(
         let afterCursor = throughCursor === undefined ? undefined : filters.afterCursor;
         let endCursor = throughCursor;
         let yielded = false;
-        // The last revision replayed for each row, so held updates are not duplicated or dropped.
-        const replayedRows = new Map<EventId, number | undefined>();
+        // Only rows whose revision advances past the captured cursor can conflict with a held
+        // live update, so replay memory does not grow with the number of replayed rows.
+        const replayedRows = new Map<EventId, number>();
 
         for (;;) {
           if (closedSockets.has(ws) || ws.readyState !== WebSocket.OPEN) break;
@@ -737,7 +739,11 @@ export function createStreamHandler(
             const message = serializeStreamEvent(event, sessionId, event.id, serializedData);
             if (!socketMaySend(ws, authorization)) return false;
             ws.send(message);
-            replayedRows.set(event.id, mutationCursor);
+            if (
+              mutationCursor !== undefined &&
+              (throughCursor === undefined || mutationCursor > throughCursor)
+            )
+              replayedRows.set(event.id, mutationCursor);
             bytesSent += message.length;
             totalBytesSent += message.length;
             totalEventsSent++;
@@ -782,6 +788,7 @@ export function createStreamHandler(
             replayedRows,
             afterCursorReplay: throughCursor !== undefined && filters.afterCursor !== undefined,
             throughCursor,
+            fromId: filters.fromId,
           })
         )
           return false;

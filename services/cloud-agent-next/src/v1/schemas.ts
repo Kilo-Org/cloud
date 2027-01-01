@@ -272,9 +272,11 @@ export const replyInteractionSchema = z
   .strictObject({
     answers: controlPlaneAnswersSchema.min(1),
   })
-  .describe('Answer one pending question');
+  .describe('Answer one pending question or approve one pending permission once');
 
-export const rejectInteractionSchema = z.strictObject({}).describe('Reject one pending question');
+export const rejectInteractionSchema = z
+  .strictObject({})
+  .describe('Reject one pending question or permission');
 
 const nullableTime = z.iso.datetime({ offset: true }).nullable();
 

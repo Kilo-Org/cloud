@@ -8,6 +8,7 @@ import Link from 'next/link';
 import { toast } from 'sonner';
 import type { RootRouter } from '@/routers/root-router';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
 import {
   USER_DELETION_HISTORICAL_MAX_BATCH_SIZE,
   USER_DELETION_HISTORICAL_MAX_USER_ID_LENGTH,
@@ -103,6 +104,7 @@ export function HistoricalUserIdsForm({
   const [signedOut, setSignedOut] = useState(false);
   const signedOutRef = useRef(false);
   const previewVersion = useRef(0);
+  const submittingRef = useRef(false);
   const userIds = useMemo(() => parseHistoricalDeletionUserIds(text), [text]);
   const userIdsKey = JSON.stringify(userIds);
   const previewCache = useRef<HistoricalPreviewCache | null>(null);
@@ -111,9 +113,7 @@ export function HistoricalUserIdsForm({
     trpc.admin.userDeletionQueue.previewHistoricalUsers.mutationOptions()
   );
   const previewMutateAsync = preview.mutateAsync;
-  const resetPreview = preview.reset;
   const submit = useMutation(trpc.admin.userDeletionQueue.submitHistoricalUsers.mutationOptions());
-  const resetSubmit = submit.reset;
   const busy = preview.isPending || submit.isPending;
   const eligibleIds =
     results?.filter(result => result.status === 'eligible').map(result => result.userId) ?? [];
@@ -128,23 +128,30 @@ export function HistoricalUserIdsForm({
   const canRetryPreview =
     preview.isError || submit.isError || results?.some(result => result.status === 'failed');
 
+  useRetireSecretDrafts(() => {
+    previewVersion.current += 1;
+    previewCache.current?.clear();
+    setText('');
+    setResults(null);
+    setPreviewRetry(0);
+    preview.reset();
+    submit.reset();
+    if (submittingRef.current) {
+      submittingRef.current = false;
+      onSubmittingChange(false);
+    }
+  });
+
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       signedOutRef.current = true;
       setSignedOut(true);
-      onSubmittingChange(false);
-      previewCache.current?.clear();
-      previewVersion.current += 1;
-      setText('');
-      setResults(null);
-      resetPreview();
-      resetSubmit();
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [onSubmittingChange, resetPreview, resetSubmit]);
+  }, []);
 
   useEffect(() => {
     if (signedOut || userIds.length === 0 || inputError) return;
@@ -325,10 +332,12 @@ export function HistoricalUserIdsForm({
             if (signedOutRef.current) return;
             previewCache.current?.clear();
             previewVersion.current += 1;
+            const version = previewVersion.current;
+            submittingRef.current = true;
             onSubmittingChange(true);
             try {
               const outcomes = await submit.mutateAsync({ userIds: eligibleIds });
-              if (signedOutRef.current) return;
+              if (version !== previewVersion.current || signedOutRef.current) return;
               const allResults =
                 results?.map(
                   result => outcomes.find(outcome => outcome.userId === result.userId) ?? result
@@ -344,9 +353,13 @@ export function HistoricalUserIdsForm({
                 toast.success(`${queued} requests queued. No notifications will be sent.`);
               }
             } catch {
-              if (!signedOutRef.current) setResults(null);
+              if (version !== previewVersion.current || signedOutRef.current) return;
+              setResults(null);
             } finally {
-              if (!signedOutRef.current) onSubmittingChange(false);
+              if (version === previewVersion.current && !signedOutRef.current) {
+                submittingRef.current = false;
+                onSubmittingChange(false);
+              }
             }
           }}
         >

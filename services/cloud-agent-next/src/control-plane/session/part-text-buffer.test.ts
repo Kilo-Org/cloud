@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_INGEST_EVENT_BYTES } from '../../shared/ingest-frame.js';
 import {
   createPartTextBuffer,
+  PART_TEXT_ADAPTIVE_THRESHOLD_BYTES,
   PART_TEXT_CACHE_TTL_MS,
   PART_TEXT_FLUSH_MS,
+  PART_TEXT_MAX_FLUSH_MS,
   type BufferedPartText,
 } from './part-text-buffer.js';
 
@@ -599,6 +601,281 @@ describe('createPartTextBuffer', () => {
     });
     expect(buffer.get('part/b', 'part')?.text).toBe('outer-b');
     expect(buffer.get('part/c', 'part')).toBeUndefined();
+    buffer.clear();
+  });
+
+  it('keeps small and unflushed rows at the base flush delay', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const batches: number[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    buffer.set('part/small', partText('small', 'hello', 1));
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS - 1);
+    expect(batches).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(batches).toEqual([[1]]);
+
+    batches.length = 0;
+    const small = buffer.get('part/small', 'part');
+    expect(small?.lastFlushedBytes).toBeGreaterThan(0);
+    if (small === undefined) return;
+    buffer.set('part/small', {
+      ...small,
+      text: 'hello world',
+      serializedBytes: (small.lastFlushedBytes ?? 0) + 10,
+    });
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS - 1);
+    expect(batches).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(batches).toEqual([[1]]);
+    buffer.clear();
+  });
+
+  it('backs off timer flushes for large growing rows', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const batches: number[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    const largeText = 'x'.repeat(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES * 4);
+    buffer.set('part/large', partText('large', largeText, 1));
+    buffer.flush();
+    batches.length = 0;
+    const large = buffer.get('part/large', 'part');
+    expect(large?.lastFlushedBytes).toBeGreaterThan(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES);
+    if (large === undefined) return;
+    buffer.set('part/large', {
+      ...large,
+      text: `${large.text}y`,
+      serializedBytes: (large.lastFlushedBytes ?? 0) + 1,
+    });
+
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS);
+    expect(batches).toEqual([]);
+    vi.advanceTimersByTime(PART_TEXT_MAX_FLUSH_MS);
+    expect(batches).toEqual([[1]]);
+    buffer.clear();
+  });
+
+  it('persists a backed-off large row immediately on explicit flush', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const batches: number[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    buffer.set(
+      'part/large',
+      partText('large', 'x'.repeat(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES * 4), 1)
+    );
+    buffer.flush();
+    batches.length = 0;
+    const large = buffer.get('part/large', 'part');
+    if (large === undefined) return;
+    buffer.set('part/large', {
+      ...large,
+      text: `${large.text}y`,
+      serializedBytes: (large.lastFlushedBytes ?? 0) + 1,
+    });
+
+    buffer.flush();
+    expect(batches).toEqual([[1]]);
+    vi.advanceTimersByTime(PART_TEXT_MAX_FLUSH_MS);
+    expect(batches).toEqual([[1]]);
+    buffer.clear();
+  });
+
+  it('caps adaptive timer backoff at PART_TEXT_MAX_FLUSH_MS', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const batches: number[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    buffer.set(
+      'part/large',
+      partText('large', 'x'.repeat(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES * 20), 1)
+    );
+    buffer.flush();
+    batches.length = 0;
+    const large = buffer.get('part/large', 'part');
+    if (large === undefined) return;
+    buffer.set('part/large', {
+      ...large,
+      text: `${large.text}y`,
+      serializedBytes: (large.lastFlushedBytes ?? 0) + 1,
+    });
+
+    vi.advanceTimersByTime(PART_TEXT_MAX_FLUSH_MS - 1);
+    expect(batches).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(batches).toEqual([[1]]);
+    buffer.clear();
+  });
+
+  it('re-arms the timer earlier when a dirty row doubles past its last flush', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const batches: number[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    buffer.set(
+      'part/large',
+      partText('large', 'x'.repeat(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES * 20), 1)
+    );
+    buffer.flush();
+    batches.length = 0;
+    const large = buffer.get('part/large', 'part');
+    if (large === undefined) return;
+    const lastFlushedBytes = large.lastFlushedBytes ?? 0;
+    buffer.set('part/large', {
+      ...large,
+      text: `${large.text}y`,
+      serializedBytes: lastFlushedBytes + 1,
+    });
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS);
+    expect(batches).toEqual([]);
+
+    const grown = buffer.get('part/large', 'part');
+    if (grown === undefined) return;
+    buffer.set('part/large', {
+      ...grown,
+      text: `${grown.text}${'z'.repeat(lastFlushedBytes)}`,
+      serializedBytes: lastFlushedBytes * 2,
+    });
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS);
+    expect(batches).toEqual([[1]]);
+    buffer.clear();
+  });
+
+  it('re-arms the timer earlier when a new row is dirtied behind a long backoff', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const batches: number[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    buffer.set(
+      'part/large',
+      partText('large', 'x'.repeat(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES * 20), 1)
+    );
+    buffer.flush();
+    batches.length = 0;
+    const large = buffer.get('part/large', 'part');
+    if (large === undefined) return;
+    buffer.set('part/large', {
+      ...large,
+      text: `${large.text}y`,
+      serializedBytes: (large.lastFlushedBytes ?? 0) + 1,
+    });
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS / 2);
+
+    buffer.set('part/small', partText('small', 'tiny', 2));
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS - 1);
+    expect(batches).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(batches).toEqual([[1, 2]]);
+    buffer.clear();
+  });
+
+  it('restores lastFlushedBytes and timer backoff after transaction rollback', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const batches: number[][] = [];
+    const buffer = createPartTextBuffer({
+      queries: {
+        updateBufferedTextRows(rows) {
+          batches.push(rows.map(row => row.id));
+        },
+      },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    buffer.set(
+      'part/large',
+      partText('large', 'x'.repeat(PART_TEXT_ADAPTIVE_THRESHOLD_BYTES * 2), 1)
+    );
+    buffer.flush();
+    batches.length = 0;
+    const original = buffer.get('part/large', 'part');
+    if (original === undefined) return;
+    const oldFlushedBytes = original.lastFlushedBytes ?? 0;
+
+    expect(() =>
+      buffer.transaction(() => {
+        const current = buffer.get('part/large', 'part');
+        if (current === undefined) return;
+        buffer.set('part/large', {
+          ...current,
+          text: `${current.text}${'x'.repeat(oldFlushedBytes * 4)}`,
+          serializedBytes: oldFlushedBytes * 5,
+        });
+        buffer.flush();
+        throw new Error('rollback');
+      })
+    ).toThrow('rollback');
+    batches.length = 0;
+
+    const restored = buffer.get('part/large', 'part');
+    expect(restored?.text).toBe(original.text);
+    expect(restored?.lastFlushedBytes).toBe(oldFlushedBytes);
+    if (restored === undefined) return;
+    buffer.set('part/large', {
+      ...restored,
+      text: `${restored.text}y`,
+      serializedBytes: oldFlushedBytes + 100,
+    });
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS);
+    expect(batches).toEqual([]);
+    vi.advanceTimersByTime(PART_TEXT_FLUSH_MS * 2);
+    expect(batches).toEqual([[1]]);
     buffer.clear();
   });
 });

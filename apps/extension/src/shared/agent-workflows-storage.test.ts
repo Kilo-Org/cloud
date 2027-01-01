@@ -5,6 +5,7 @@ import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
   MAX_WORKFLOW_SCRIPT_LENGTH,
+  agentWorkflowMetadataSchema,
   agentWorkflowSchema,
   storedAgentWorkflowsSchema,
   storedWorkflowIdentitySchema,
@@ -2242,5 +2243,51 @@ describe('workflow metadata index and cache', () => {
     await pending;
 
     expect(values.size).toBe(0);
+  });
+
+  it('serializes concurrent add, update, and delete mutations', async () => {
+    const storage = createBatchedStorage();
+    const first: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'wf-a',
+      name: 'First',
+      updatedAt: 1,
+    };
+    const second: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 2,
+      id: 'wf-b',
+      name: 'Second',
+      updatedAt: 2,
+    };
+    await saveAgentWorkflows(storage, [first, second]);
+
+    const [updated, deleted, added] = await Promise.all([
+      updateAgentWorkflow(storage, 'wf-a', { name: 'Updated' }),
+      deleteAgentWorkflow(storage, 'wf-b'),
+      addAgentWorkflow(storage, { ...baseInput, name: 'Added' }),
+    ]);
+
+    expect(updated.name).toBe('Updated');
+    expect(deleted?.id).toBe('wf-b');
+    const expectedIds = [first.id, added.id].sort();
+    const loaded = await loadAgentWorkflows(storage);
+    const metadata = await loadAgentWorkflowMetadata(storage);
+    const index = storedWorkflowMetadataIndexSchema.parse(
+      storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
+    );
+    const indexMetadata = index.metadata.map(item => agentWorkflowMetadataSchema.parse(item));
+
+    expect(loaded.map(workflow => workflow.id).sort()).toStrictEqual(expectedIds);
+    expect(metadata.map(item => item.id).sort()).toStrictEqual(expectedIds);
+    expect(indexMetadata.map(item => item.id).sort()).toStrictEqual(expectedIds);
+    expect(loaded.find(workflow => workflow.id === 'wf-a')?.name).toBe('Updated');
+    expect(metadata.find(item => item.id === 'wf-a')?.name).toBe('Updated');
+    expect(indexMetadata.find(item => item.id === 'wf-a')?.name).toBe('Updated');
+    expect(storage.values.has(itemKey('wf-b'))).toBe(false);
+    expect(storage.values.get(itemKey(added.id))).toMatchObject({ name: 'Added' });
   });
 });

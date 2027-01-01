@@ -1043,17 +1043,28 @@ const removeLegacyWorkflows = async (
   }
 };
 
-// eslint-disable-next-line max-params -- The store, metadata index, record delta, and captured write scope are separate inputs.
-const writeWorkflowStore = async (
+interface PreparedWorkflowWrite<Result> {
+  readonly metadata: AgentWorkflowMetadata[];
+  readonly change: WorkflowWriteChange;
+  readonly result: Result;
+}
+
+const writeWorkflowStore = async <Result>(
   storageArea: AgentWorkflowsStorageArea,
-  metadata: AgentWorkflowMetadata[],
-  change: WorkflowWriteChange,
+  prepare: () => Promise<PreparedWorkflowWrite<Result> | undefined>,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
-): Promise<void> => {
+): Promise<Result> => {
+  let result!: Result;
   await enqueueWrite(storageArea, async () => {
+    const prepared = await prepare();
+    if (prepared === undefined) {
+      return;
+    }
+    result = prepared.result;
     if (!isScopeCurrent(scope)) {
       return;
     }
+    const { metadata, change } = prepared;
     const entry = getCacheEntry(storageArea);
     invalidateEntry(entry);
     const { generation } = entry;
@@ -1326,6 +1337,7 @@ const writeWorkflowStore = async (
     }
     await finishWrite();
   });
+  return result;
 };
 
 export const saveAgentWorkflows = async (
@@ -1334,19 +1346,24 @@ export const saveAgentWorkflows = async (
 ): Promise<void> => {
   const scope = captureWorkflowWriteScope();
   const nextWorkflows = normalizeAgentWorkflows(workflows);
-  const previousWorkflows = await loadAgentWorkflows(storageArea);
-  if (!isScopeCurrent(scope)) {
-    return;
-  }
-  const nextIds = new Set(nextWorkflows.map(workflow => workflow.id));
   await writeWorkflowStore(
     storageArea,
-    nextWorkflows.map(workflow => toAgentWorkflowMetadata(workflow)),
-    {
-      changed: !areWorkflowListsEqual(previousWorkflows, nextWorkflows),
-      put: nextWorkflows,
-      removeIds: previousWorkflows.map(workflow => workflow.id).filter(id => !nextIds.has(id)),
-      workflows: nextWorkflows,
+    async () => {
+      const previousWorkflows = await loadAgentWorkflows(storageArea);
+      if (!isScopeCurrent(scope)) {
+        return undefined;
+      }
+      const nextIds = new Set(nextWorkflows.map(workflow => workflow.id));
+      return {
+        metadata: nextWorkflows.map(workflow => toAgentWorkflowMetadata(workflow)),
+        change: {
+          changed: !areWorkflowListsEqual(previousWorkflows, nextWorkflows),
+          put: nextWorkflows,
+          removeIds: previousWorkflows.map(workflow => workflow.id).filter(id => !nextIds.has(id)),
+          workflows: nextWorkflows,
+        },
+        result: undefined,
+      };
     },
     scope
   );
@@ -1358,34 +1375,40 @@ export const addAgentWorkflow = async (
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
   const parsedInput = agentWorkflowInputSchema.parse(input);
-  const metadata = await loadAgentWorkflowMetadata(storageArea);
 
-  if (metadata.length >= MAX_WORKFLOW_COUNT) {
-    throw new AgentWorkflowStoreFullError();
-  }
-
-  const now = Date.now();
-  const candidate: AgentWorkflow = {
-    approvedScriptHash: parsedInput.approvedScriptHash,
-    createdAt: now,
-    description: parsedInput.description,
-    id: crypto.randomUUID(),
-    name: parsedInput.name,
-    scopeOrigin: parsedInput.scopeOrigin,
-    script: parsedInput.script,
-    updatedAt: now,
-    ...(parsedInput.params === undefined || parsedInput.params.length === 0
-      ? {}
-      : { params: parsedInput.params }),
-    ...(parsedInput.pathPrefix === undefined ? {} : { pathPrefix: parsedInput.pathPrefix }),
-    ...(parsedInput.startUrl === undefined ? {} : { startUrl: parsedInput.startUrl }),
-  };
-
-  const workflow = toAgentWorkflow(agentWorkflowSchema.parse(candidate));
-  await writeWorkflowStore(
+  const workflow = await writeWorkflowStore(
     storageArea,
-    [...metadata, toAgentWorkflowMetadata(workflow)],
-    { changed: true, put: [workflow], removeIds: [] },
+    async () => {
+      const metadata = await loadAgentWorkflowMetadata(storageArea);
+
+      if (metadata.length >= MAX_WORKFLOW_COUNT) {
+        throw new AgentWorkflowStoreFullError();
+      }
+
+      const now = Date.now();
+      const candidate: AgentWorkflow = {
+        approvedScriptHash: parsedInput.approvedScriptHash,
+        createdAt: now,
+        description: parsedInput.description,
+        id: crypto.randomUUID(),
+        name: parsedInput.name,
+        scopeOrigin: parsedInput.scopeOrigin,
+        script: parsedInput.script,
+        updatedAt: now,
+        ...(parsedInput.params === undefined || parsedInput.params.length === 0
+          ? {}
+          : { params: parsedInput.params }),
+        ...(parsedInput.pathPrefix === undefined ? {} : { pathPrefix: parsedInput.pathPrefix }),
+        ...(parsedInput.startUrl === undefined ? {} : { startUrl: parsedInput.startUrl }),
+      };
+
+      const created = toAgentWorkflow(agentWorkflowSchema.parse(candidate));
+      return {
+        metadata: [...metadata, toAgentWorkflowMetadata(created)],
+        change: { changed: true, put: [created], removeIds: [] },
+        result: created,
+      };
+    },
     scope
   );
   return workflow;
@@ -1398,50 +1421,55 @@ export const updateAgentWorkflow = async (
   updates: Partial<AgentWorkflowInput>,
   scope: WorkflowWriteScope = captureWorkflowWriteScope()
 ): Promise<AgentWorkflow> => {
-  const metadata = await loadAgentWorkflowMetadata(storageArea);
-  const existing = await loadAgentWorkflowById(storageArea, id);
-  if (existing === undefined) {
-    throw new Error('Workflow not found.');
-  }
-
-  const scriptChanged = updates.script !== undefined && updates.script !== existing.script;
-
-  const approvedScriptHash = scriptChanged
-    ? (updates.approvedScriptHash ?? undefined)
-    : (updates.approvedScriptHash ?? existing.approvedScriptHash);
-
-  const pathPrefixProvided = Object.hasOwn(updates, 'pathPrefix');
-  const resolvedPathPrefix = pathPrefixProvided ? updates.pathPrefix : existing.pathPrefix;
-  const startUrlProvided = Object.hasOwn(updates, 'startUrl');
-  const resolvedStartUrl = startUrlProvided ? updates.startUrl : existing.startUrl;
-  const paramsProvided = Object.hasOwn(updates, 'params');
-  const resolvedParams = paramsProvided ? updates.params : existing.params;
-
-  const updated: AgentWorkflow = {
-    approvedScriptHash,
-    createdAt: existing.createdAt,
-    description: updates.description ?? existing.description,
-    id: existing.id,
-    name: updates.name ?? existing.name,
-    scopeOrigin: updates.scopeOrigin ?? existing.scopeOrigin,
-    script: updates.script ?? existing.script,
-    updatedAt: Date.now(),
-    ...(resolvedParams === undefined || resolvedParams.length === 0
-      ? {}
-      : { params: resolvedParams }),
-    ...(resolvedPathPrefix === undefined ? {} : { pathPrefix: resolvedPathPrefix }),
-    ...(resolvedStartUrl === undefined ? {} : { startUrl: resolvedStartUrl }),
-  };
-
-  const validated = toAgentWorkflow(agentWorkflowSchema.parse(updated));
-  const validatedMetadata = toAgentWorkflowMetadata(validated);
-  const nextMetadata = metadata.some(item => item.id === id)
-    ? metadata.map(item => (item.id === id ? validatedMetadata : item))
-    : [...metadata, validatedMetadata];
-  await writeWorkflowStore(
+  const validated = await writeWorkflowStore(
     storageArea,
-    nextMetadata,
-    { changed: true, put: [validated], removeIds: [] },
+    async () => {
+      const metadata = await loadAgentWorkflowMetadata(storageArea);
+      const existing = await loadAgentWorkflowById(storageArea, id);
+      if (existing === undefined) {
+        throw new Error('Workflow not found.');
+      }
+
+      const scriptChanged = updates.script !== undefined && updates.script !== existing.script;
+
+      const approvedScriptHash = scriptChanged
+        ? (updates.approvedScriptHash ?? undefined)
+        : (updates.approvedScriptHash ?? existing.approvedScriptHash);
+
+      const pathPrefixProvided = Object.hasOwn(updates, 'pathPrefix');
+      const resolvedPathPrefix = pathPrefixProvided ? updates.pathPrefix : existing.pathPrefix;
+      const startUrlProvided = Object.hasOwn(updates, 'startUrl');
+      const resolvedStartUrl = startUrlProvided ? updates.startUrl : existing.startUrl;
+      const paramsProvided = Object.hasOwn(updates, 'params');
+      const resolvedParams = paramsProvided ? updates.params : existing.params;
+
+      const updated: AgentWorkflow = {
+        approvedScriptHash,
+        createdAt: existing.createdAt,
+        description: updates.description ?? existing.description,
+        id: existing.id,
+        name: updates.name ?? existing.name,
+        scopeOrigin: updates.scopeOrigin ?? existing.scopeOrigin,
+        script: updates.script ?? existing.script,
+        updatedAt: Date.now(),
+        ...(resolvedParams === undefined || resolvedParams.length === 0
+          ? {}
+          : { params: resolvedParams }),
+        ...(resolvedPathPrefix === undefined ? {} : { pathPrefix: resolvedPathPrefix }),
+        ...(resolvedStartUrl === undefined ? {} : { startUrl: resolvedStartUrl }),
+      };
+
+      const next = toAgentWorkflow(agentWorkflowSchema.parse(updated));
+      const validatedMetadata = toAgentWorkflowMetadata(next);
+      const nextMetadata = metadata.some(item => item.id === id)
+        ? metadata.map(item => (item.id === id ? validatedMetadata : item))
+        : [...metadata, validatedMetadata];
+      return {
+        metadata: nextMetadata,
+        change: { changed: true, put: [next], removeIds: [] },
+        result: next,
+      };
+    },
     scope
   );
   return validated;
@@ -1452,19 +1480,23 @@ export const deleteAgentWorkflow = async (
   id: string
 ): Promise<AgentWorkflow | undefined> => {
   const scope = captureWorkflowWriteScope();
-  const metadata = await loadAgentWorkflowMetadata(storageArea);
-  const deleted = await loadAgentWorkflowById(storageArea, id);
-  if (deleted === undefined) {
-    return undefined;
-  }
-
-  await writeWorkflowStore(
+  return writeWorkflowStore(
     storageArea,
-    metadata.filter(item => item.id !== id),
-    { changed: true, put: [], removeIds: [id] },
+    async () => {
+      const metadata = await loadAgentWorkflowMetadata(storageArea);
+      const deleted = await loadAgentWorkflowById(storageArea, id);
+      if (deleted === undefined) {
+        return undefined;
+      }
+
+      return {
+        metadata: metadata.filter(item => item.id !== id),
+        change: { changed: true, put: [], removeIds: [id] },
+        result: deleted,
+      };
+    },
     scope
   );
-  return deleted;
 };
 
 export const savePendingWorkflowDraft = async (

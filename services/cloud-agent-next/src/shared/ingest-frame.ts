@@ -267,6 +267,11 @@ function measureIngestEvent(event: SandboxControlSessionEventInput): MeasuredIng
     return null;
   }
   if (serialized === undefined) return { envelopeBytes: 0, contentBytes: 0 };
+  // Every UTF-16 code unit encodes to at least one UTF-8 byte, so an envelope
+  // longer than the byte cap is already over the limit without scanning it.
+  if (serialized.length > MAX_INGEST_EVENT_BYTES) {
+    return { envelopeBytes: MAX_INGEST_EVENT_BYTES + 1, contentBytes: 0 };
+  }
   const envelopeBytes = utf8ByteLength(serialized);
   const propertiesIncluded =
     properties !== undefined && typeof properties !== 'function' && typeof properties !== 'symbol';

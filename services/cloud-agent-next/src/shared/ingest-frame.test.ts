@@ -429,6 +429,12 @@ describe('boundIngestEvent', () => {
     }
   });
 
+  it('rejects oversized envelopes without scanning UTF-8 bytes', () => {
+    measureCalls.utf8 = 0;
+    expect(boundIngestEvent({ type: 'kilo.chunk', properties: { text: huge } })).toBeNull();
+    expect(measureCalls.utf8).toBe(0);
+  });
+
   it('projects an oversized provider error to the bounded public form', () => {
     const bounded = boundIngestEvent({
       type: 'session.error',

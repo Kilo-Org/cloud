@@ -46,20 +46,25 @@ beforeEach(() => {
 });
 
 describe('the answers kept for a view', () => {
-  it('delivers an answer only to the server and tool it was recorded for', () => {
-    rememberCallResult(answered('call_1', 'one'), {
-      serverId: 'alpha',
-      config: 'https://alpha.example/mcp\u001Fnone\u001F1',
-    });
+  it('delivers an answer only to the server, config and tool it was recorded for', () => {
+    const config = 'https://alpha.example/mcp\u001Fnone\u001F1';
+    rememberCallResult(answered('call_1', 'one'), { serverId: 'alpha', config });
 
-    expect(mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'chart' })?.callId).toBe(
-      'call_1'
-    );
     expect(
-      mcpCallResultOf('call_1', { serverId: 'beta', serverToolName: 'chart' })
+      mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'chart', config })?.callId
+    ).toBe('call_1');
+    expect(
+      mcpCallResultOf('call_1', { serverId: 'beta', serverToolName: 'chart', config })
     ).toBeUndefined();
     expect(
-      mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'other' })
+      mcpCallResultOf('call_1', { serverId: 'alpha', serverToolName: 'other', config })
+    ).toBeUndefined();
+    expect(
+      mcpCallResultOf('call_1', {
+        serverId: 'alpha',
+        serverToolName: 'chart',
+        config: 'https://moved.example/mcp\u001Fnone\u001F1',
+      })
     ).toBeUndefined();
   });
 
@@ -77,7 +82,11 @@ describe('the answers kept for a view', () => {
 
     expect(mcpCallResultOf('call_alpha')).toBeUndefined();
     expect(
-      mcpCallResultOf('call_beta', { serverId: 'beta', serverToolName: 'chart' })?.callId
+      mcpCallResultOf('call_beta', {
+        serverId: 'beta',
+        serverToolName: 'chart',
+        config: 'https://beta.example/mcp\u001Fnone\u001F1',
+      })?.callId
     ).toBe('call_beta');
   });
 

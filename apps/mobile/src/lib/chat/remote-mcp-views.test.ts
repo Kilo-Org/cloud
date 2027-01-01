@@ -112,7 +112,8 @@ const {
   forgetViewDocumentsFor,
 } = await import('./remote-mcp-views');
 const { mcpCallResultOf } = await import('./remote-mcp-call-results');
-const { remoteServerView } = await import('./remote-mcp-surface');
+const { publishRemoteMcpViews, rememberRemoteMcpCallView, remoteServerView } =
+  await import('./remote-mcp-surface');
 
 const chart = viewTool('mcp_alpha_chart', 'chart', 'ui://alpha/chart.html');
 
@@ -286,6 +287,49 @@ describe('the view a tool carries', () => {
 
     expect(remoteServerView('mcp_alpha_chart')?.serverId).toBe('beta');
     expect(remoteServerView('mcp_alpha_chart', 'call_1')).toBeUndefined();
+  });
+
+  it('resolves a recorded call only against the tool, server, resource and config it names', () => {
+    const config = 'https://alpha.example/mcp\u001Fnone\u001F1';
+    publishRemoteMcpViews(
+      new Map([
+        [
+          'mcp_alpha_chart',
+          { serverId: 'alpha', serverToolName: 'chart', resourceUri: 'ui://alpha/chart.html' },
+        ],
+      ]),
+      new Map([['alpha', config]])
+    );
+    const provenance = {
+      toolName: 'mcp_alpha_chart',
+      serverId: 'alpha',
+      serverToolName: 'chart',
+      resourceUri: 'ui://alpha/chart.html',
+      config,
+    };
+    rememberRemoteMcpCallView('call_match', provenance);
+    rememberRemoteMcpCallView('call_tool', { ...provenance, toolName: 'mcp_alpha_other' });
+    rememberRemoteMcpCallView('call_server_tool', { ...provenance, serverToolName: 'other' });
+    rememberRemoteMcpCallView('call_server', { ...provenance, serverId: 'beta' });
+    rememberRemoteMcpCallView('call_resource', {
+      ...provenance,
+      resourceUri: 'ui://alpha/other.html',
+    });
+    rememberRemoteMcpCallView('call_config', {
+      ...provenance,
+      config: 'https://moved.example/mcp\u001Fnone\u001F1',
+    });
+
+    expect(remoteServerView('mcp_alpha_chart', 'call_match')).toEqual({
+      serverId: 'alpha',
+      serverToolName: 'chart',
+      resourceUri: 'ui://alpha/chart.html',
+    });
+    expect(remoteServerView('mcp_alpha_chart', 'call_tool')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_server_tool')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_server')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_resource')).toBeUndefined();
+    expect(remoteServerView('mcp_alpha_chart', 'call_config')).toBeUndefined();
   });
 });
 

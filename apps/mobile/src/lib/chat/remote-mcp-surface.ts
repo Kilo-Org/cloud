@@ -53,6 +53,11 @@ export function rememberRemoteMcpCallView(callId: string, provenance: CallViewPr
   }
 }
 
+/** The active config of one server, as published beside its views. */
+export function remoteServerConfig(serverId: string): string | undefined {
+  return viewConfigs.get(serverId);
+}
+
 /** Drops one server's recorded call provenance, as a config change or deletion does. */
 export function forgetRemoteMcpCallViewsFor(serverId: string): void {
   for (const [callId, provenance] of callViews) {

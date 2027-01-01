@@ -23,6 +23,7 @@ type CallResultOrigin = {
 type CallResultExpected = {
   readonly serverId: string;
   readonly serverToolName: string;
+  readonly config: string;
 };
 
 type KeptAnswer = {
@@ -276,7 +277,7 @@ export function rememberCallResult(
 /**
  * What a call answered, for the view that renders it; the text alone when it is
  * gone. When the caller names the server it draws for, an answer recorded for
- * another server or tool is not delivered.
+ * another server, config or tool is not delivered.
  */
 export function mcpCallResultOf(
   callId: string,
@@ -290,6 +291,7 @@ export function mcpCallResultOf(
     expected !== undefined &&
     (held.origin === undefined ||
       held.origin.serverId !== expected.serverId ||
+      held.origin.config !== expected.config ||
       held.answered.tool !== expected.serverToolName)
   ) {
     return undefined;

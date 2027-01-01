@@ -6,6 +6,7 @@ import {
   loadRuntimeRelease,
   RUNTIME_DESCRIPTOR_CACHE_MAX_ENTRIES,
   RUNTIME_DESCRIPTOR_CACHE_TTL_MS,
+  RUNTIME_PREFLIGHT_TIMEOUT_MS,
   RuntimeReleaseStorageError,
   type RuntimeArtifactReader,
 } from './runtime-release-loader.js';
@@ -668,5 +669,390 @@ describe('private descriptor references', () => {
     };
     await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
     expect(observedAtFirstResume).toEqual([f.packaged.descriptor.artifacts.length]);
+  });
+});
+
+const RESILIENCE_SEED = 0x5eed1234;
+const RESILIENCE_TIMEOUT_MS = 17 + (RESILIENCE_SEED % 23);
+
+describe('bounded runtime release preflight resilience', () => {
+  it('bounds a stalled get with a transient read step and recovers on the same reader', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      let stalled = true;
+      let gets = 0;
+      const reader: RuntimeArtifactReader = {
+        async get(key) {
+          gets += 1;
+          if (stalled) return new Promise(() => {});
+          return f.reader.get!(key);
+        },
+        head: key => f.reader.head(key),
+      };
+      const pending = loadRuntimeRelease(f.hash, reader);
+      const failed = expect(pending).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_read',
+        transient: true,
+      });
+      await vi.advanceTimersByTimeAsync(RUNTIME_PREFLIGHT_TIMEOUT_MS);
+      await failed;
+      expect(gets).toBe(1);
+
+      stalled = false;
+      await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
+      expect(gets).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds a partial descriptor stream even when cancellation never settles', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      let stalled = true;
+      let gets = 0;
+      let cancels = 0;
+      const reader: RuntimeArtifactReader = {
+        async get(key) {
+          gets += 1;
+          if (!stalled) return f.reader.get!(key);
+          return {
+            size: f.bytes.byteLength,
+            body: new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(f.bytes.slice(0, 1 + (RESILIENCE_SEED % 16)));
+              },
+              cancel() {
+                cancels += 1;
+                return new Promise<void>(() => {});
+              },
+            }),
+          };
+        },
+        head: key => f.reader.head(key),
+      };
+      const pending = loadRuntimeRelease(f.hash, reader);
+      const failed = expect(pending).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_read',
+        transient: true,
+      });
+      await vi.advanceTimersByTimeAsync(RUNTIME_PREFLIGHT_TIMEOUT_MS);
+      await failed;
+      expect(gets).toBe(1);
+      expect(cancels).toBeGreaterThan(0);
+
+      stalled = false;
+      await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
+      expect(gets).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds a stalled artifact HEAD with the artifact step and recovers on the same reader', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      let stalled = true;
+      let headStarted!: () => void;
+      const headReached = new Promise<void>(resolve => {
+        headStarted = resolve;
+      });
+      const reader: RuntimeArtifactReader = {
+        get: f.reader.get,
+        async head(key) {
+          headStarted();
+          if (stalled) return new Promise(() => {});
+          return f.reader.head(key);
+        },
+      };
+      const pending = loadRuntimeRelease(f.hash, reader);
+      const failed = expect(pending).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_artifact_head',
+        transient: true,
+      });
+      // Let the descriptor read finish so the deadline lands in the HEAD step.
+      await headReached;
+      await vi.advanceTimersByTimeAsync(RUNTIME_PREFLIGHT_TIMEOUT_MS);
+      await failed;
+
+      stalled = false;
+      await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores a late descriptor body and does not cache it after timeout', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      let resolveFirst!: (value: { size: number; body: ReadableStream<Uint8Array> }) => void;
+      const first = new Promise<{ size: number; body: ReadableStream<Uint8Array> }>(resolve => {
+        resolveFirst = resolve;
+      });
+      let gets = 0;
+      let lateCancels = 0;
+      const reader: RuntimeArtifactReader = {
+        get(key) {
+          gets += 1;
+          if (gets === 1) return first;
+          return f.reader.get!(key);
+        },
+        head: key => f.reader.head(key),
+      };
+      const pending = loadRuntimeRelease(f.hash, reader, {
+        deadlineAt: Date.now() + RESILIENCE_TIMEOUT_MS,
+      });
+      const failed = expect(pending).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_read',
+        transient: true,
+      });
+      await vi.advanceTimersByTimeAsync(RESILIENCE_TIMEOUT_MS);
+      await failed;
+
+      resolveFirst({
+        size: f.bytes.byteLength,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(f.bytes);
+          },
+          cancel() {
+            lateCancels += 1;
+          },
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lateCancels).toBe(1);
+
+      await expect(loadRuntimeRelease(f.hash, reader)).resolves.toEqual(f.packaged.descriptor);
+      expect(gets).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a replacement in-flight load after a late rejection of an abandoned load', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      let rejectFirst!: (reason: unknown) => void;
+      const first = new Promise<never>((_, reject) => {
+        rejectFirst = reject;
+      });
+      let resolveSecond!: (value: { size: number; body: ReadableStream<Uint8Array> }) => void;
+      const second = new Promise<{ size: number; body: ReadableStream<Uint8Array> }>(resolve => {
+        resolveSecond = resolve;
+      });
+      let gets = 0;
+      const reader: RuntimeArtifactReader = {
+        get(key) {
+          gets += 1;
+          if (gets === 1) return first;
+          if (gets === 2) return second;
+          return f.reader.get!(key);
+        },
+        head: key => f.reader.head(key),
+      };
+      const firstLoad = loadRuntimeRelease(f.hash, reader, {
+        deadlineAt: Date.now() + RESILIENCE_TIMEOUT_MS,
+      });
+      const firstFailed = expect(firstLoad).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_read',
+        transient: true,
+      });
+      await vi.advanceTimersByTimeAsync(RESILIENCE_TIMEOUT_MS);
+      await firstFailed;
+      expect(gets).toBe(1);
+
+      const secondLoad = loadRuntimeRelease(f.hash, reader);
+      const coalesced = loadRuntimeRelease(f.hash, reader);
+      expect(gets).toBe(2);
+      rejectFirst(new Error('late storage failure'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const third = loadRuntimeRelease(f.hash, reader);
+      expect(gets).toBe(2);
+      resolveSecond({
+        size: f.bytes.byteLength,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(f.bytes);
+            controller.close();
+          },
+        }),
+      });
+      await expect(Promise.all([secondLoad, coalesced, third])).resolves.toEqual(
+        Array.from({ length: 3 }, () => f.packaged.descriptor)
+      );
+      expect(gets).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a shared load alive for remaining waiters and aborts only after the last leaves', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      let resolveGet!: (value: { size: number; body: ReadableStream<Uint8Array> }) => void;
+      const gate = new Promise<{ size: number; body: ReadableStream<Uint8Array> }>(resolve => {
+        resolveGet = resolve;
+      });
+      let gets = 0;
+      let cancels = 0;
+      let releaseSecond!: (value: { size: number; body: ReadableStream<Uint8Array> }) => void;
+      const second = new Promise<{ size: number; body: ReadableStream<Uint8Array> }>(resolve => {
+        releaseSecond = resolve;
+      });
+      const reader: RuntimeArtifactReader = {
+        get() {
+          gets += 1;
+          if (gets === 1) return gate;
+          return second;
+        },
+        head: key => f.reader.head(key),
+      };
+      const startedAt = Date.now();
+      const early = loadRuntimeRelease(f.hash, reader, {
+        deadlineAt: startedAt + RESILIENCE_TIMEOUT_MS,
+      });
+      const late = loadRuntimeRelease(f.hash, reader, {
+        deadlineAt: startedAt + RESILIENCE_TIMEOUT_MS * 4,
+      });
+      const earlyFailed = expect(early).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_read',
+        transient: true,
+      });
+      await vi.advanceTimersByTimeAsync(RESILIENCE_TIMEOUT_MS);
+      await earlyFailed;
+      expect(gets).toBe(1);
+
+      resolveGet({
+        size: f.bytes.byteLength,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(f.bytes);
+            controller.close();
+          },
+          cancel() {
+            cancels += 1;
+          },
+        }),
+      });
+      await expect(late).resolves.toEqual(f.packaged.descriptor);
+      expect(gets).toBe(1);
+      expect(cancels).toBe(0);
+
+      invalidateRuntimeReleaseCache();
+      let stalledCancels = 0;
+      const abandoned = loadRuntimeRelease(f.hash, reader, {
+        deadlineAt: Date.now() + RESILIENCE_TIMEOUT_MS,
+      });
+      // The replacement read is delivered by `second`; leave it pending and abandon it.
+      const abandonedFailed = expect(abandoned).rejects.toMatchObject({
+        name: 'RuntimeReleaseStorageError',
+        step: 'runtime_release_read',
+        transient: true,
+      });
+      await vi.advanceTimersByTimeAsync(RESILIENCE_TIMEOUT_MS);
+      await abandonedFailed;
+      expect(gets).toBe(2);
+      // Late resolution of the abandoned second read is cancelled and cannot populate the cache.
+      releaseSecond({
+        size: f.bytes.byteLength,
+        body: new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(f.bytes);
+          },
+          cancel() {
+            stalledCancels += 1;
+          },
+        }),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stalledCancels).toBe(1);
+
+      let freshGets = 0;
+      const healthyReader: RuntimeArtifactReader = {
+        async get(key) {
+          freshGets += 1;
+          return f.reader.get!(key);
+        },
+        head: key => f.reader.head(key),
+      };
+      await expect(loadRuntimeRelease(f.hash, healthyReader)).resolves.toEqual(
+        f.packaged.descriptor
+      );
+      expect(freshGets).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a launch preflight before the loader deadline and recovers on the next launch', async () => {
+    const f = await fixture();
+    vi.useFakeTimers();
+    try {
+      let stalled = true;
+      let gets = 0;
+      const reader: RuntimeArtifactReader = {
+        async get(key) {
+          gets += 1;
+          if (stalled) return new Promise(() => {});
+          return f.reader.get!(key);
+        },
+        head: key => f.reader.head(key),
+      };
+      const env = {
+        WORKER_URL: 'https://worker.test',
+        NEXTAUTH_SECRET: 'test-secret',
+        RUNTIME_RELEASE_BUCKET: reader as R2Bucket,
+      };
+      const outerTimeoutMs = RESILIENCE_TIMEOUT_MS;
+      const startedAt = Date.now();
+      const abort = new AbortController();
+      const outer = setTimeout(
+        () => abort.abort(new Error('Runtime preflight timed out')),
+        outerTimeoutMs
+      );
+      const first = downloadedStartup({
+        env,
+        descriptor: f.hash,
+        sandboxId: 'sbx_resilience',
+        allocationId: crypto.randomUUID(),
+        deadlineAt: Date.now() + 300_000,
+        signal: abort.signal,
+      });
+      const firstFailed = expect(first).rejects.toThrow('Runtime preflight timed out');
+      await vi.advanceTimersByTimeAsync(outerTimeoutMs);
+      clearTimeout(outer);
+      await firstFailed;
+      expect(gets).toBe(1);
+      expect(Date.now() - startedAt).toBe(outerTimeoutMs);
+      expect(Date.now() - startedAt).toBeLessThan(RUNTIME_PREFLIGHT_TIMEOUT_MS);
+
+      stalled = false;
+      const second = await downloadedStartup({
+        env,
+        descriptor: f.hash,
+        sandboxId: 'sbx_resilience',
+        allocationId: crypto.randomUUID(),
+        deadlineAt: Date.now() + 300_000,
+        signal: new AbortController().signal,
+      });
+      expect(second.user).toBe('root');
+      expect(gets).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

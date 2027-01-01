@@ -1,12 +1,13 @@
 import { expect, it, vi } from 'vitest';
 
-import { mergeSshBackup } from './backup-merge';
-import { readSshBackup, type SshBackup } from './backup-payload';
+import { mergeSshBackup, planSshBackupMerge } from './backup-merge';
+import { InvalidSshExportError, readSshBackup, type SshBackup } from './backup-payload';
 import { type SqlValue, type SshDatabase } from './database';
 import { createSshTestDatabase } from './database.test-helpers';
 import { createForward, listForwards } from './forwards';
-import { createHost, listHosts } from './hosts';
-import { listKnownHosts, trustHostKey } from './known-hosts';
+import { createHost, deleteHost, listHosts } from './hosts';
+import { createKey, deleteKey, listKeys } from './keys';
+import { listKnownHosts, removeKnownHost, trustHostKey } from './known-hosts';
 import { createSnippet, listSnippets } from './snippets';
 
 vi.mock('expo-crypto', () => ({ randomUUID: () => crypto.randomUUID() }));
@@ -458,6 +459,259 @@ it('imports every collection in bounded multi-row chunks', () => {
     updatedAt: 6000,
   });
   expect(restored.forwards.find(row => row.bindPort === 20_000)?.hostId).toBe(host?.id);
+});
+
+it('skips a previously conflicting known host deleted after preview', () => {
+  const source = createSshTestDatabase();
+  const target = createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    100
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'ed25519-fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    103
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-rsa',
+      publicKeyBase64: 'rsa-fixture',
+      fingerprintSha256: 'SHA256:host-rsa',
+    },
+    106
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const conflicting = trustHostKey(
+    destination,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'existing-fixture',
+      fingerprintSha256: 'SHA256:existing',
+    },
+    50
+  );
+  const preview = planSshBackupMerge(backup, readSshBackup(destination));
+  expect(preview.additions.hosts.map(host => host.label)).toEqual([target.label]);
+  expect(preview.additions.knownHosts).toEqual([]);
+  expect(preview.conflicts).toEqual([{ collection: 'knownHosts', label: targetPattern }]);
+
+  removeKnownHost(destination, conflicting.id);
+
+  const applied = mergeSshBackup(destination, backup, preview.additions);
+  expect(applied.additions.knownHosts).toEqual([]);
+  expect(applied.conflicts).toEqual([{ collection: 'knownHosts', label: targetPattern }]);
+  expect(listHosts(destination).map(host => host.label)).toEqual(['target']);
+  expect(listKnownHosts(destination)).toEqual([]);
+});
+
+it('skips a previously conflicting host deleted after preview', () => {
+  const source = createSshTestDatabase();
+  createHost(
+    source,
+    {
+      label: 'conflict',
+      hostname: 'conflict.test',
+      username: 'test',
+      authMethod: 'password',
+    },
+    100
+  );
+  createHost(
+    source,
+    {
+      label: 'new',
+      hostname: 'new.test',
+      username: 'test',
+      authMethod: 'password',
+    },
+    101
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const existing = createHost(
+    destination,
+    {
+      label: 'conflict',
+      hostname: 'conflict.test',
+      username: 'test',
+      authMethod: 'password',
+    },
+    50
+  );
+  const preview = planSshBackupMerge(backup, readSshBackup(destination));
+  expect(preview.additions.hosts.map(host => host.label)).toEqual(['new']);
+  expect(preview.conflicts).toContainEqual({ collection: 'hosts', label: 'conflict' });
+
+  deleteHost(destination, existing.id);
+
+  const applied = mergeSshBackup(destination, backup, preview.additions);
+  expect(applied.additions.hosts.map(host => host.label)).toEqual(['new']);
+  expect(listHosts(destination).map(host => host.label)).toEqual(['new']);
+});
+
+it('leaves newly created rows untouched when a confirmed addition conflicts before apply', () => {
+  const source = createSshTestDatabase();
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    100
+  );
+  trustHostKey(
+    source,
+    {
+      hostPattern: targetPattern,
+      keyAlgorithm: 'ssh-ed25519',
+      publicKeyBase64: 'fixture',
+      fingerprintSha256: 'SHA256:host',
+    },
+    103
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const preview = planSshBackupMerge(backup, readSshBackup(destination));
+  expect(preview.additions.hosts).toHaveLength(1);
+  expect(preview.additions.knownHosts).toHaveLength(1);
+
+  const local = createHost(
+    destination,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      port: 2222,
+      authMethod: 'password',
+    },
+    200
+  );
+
+  const applied = mergeSshBackup(destination, backup, preview.additions);
+  expect(applied.additions.hosts).toEqual([]);
+  expect(applied.additions.knownHosts).toEqual([]);
+  expect(listHosts(destination).map(host => host.id)).toEqual([local.id]);
+  expect(listKnownHosts(destination)).toEqual([]);
+});
+
+it('throws before writing when a confirmed host names a deleted conflicting key', () => {
+  const source = createSshTestDatabase();
+  const sourceKey = createKey(
+    source,
+    {
+      label: 'shared',
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: 'private-fixture',
+      publicKeyOpenssh: 'public-fixture',
+      fingerprintSha256: 'SHA256:shared',
+    },
+    10
+  );
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      authMethod: 'key',
+      keyId: sourceKey.id,
+    },
+    11
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const existingKey = createKey(
+    destination,
+    {
+      label: 'shared',
+      algorithm: 'ed25519',
+      source: 'imported',
+      privateKeyOpenssh: 'other-private',
+      publicKeyOpenssh: 'other-public',
+      fingerprintSha256: 'SHA256:shared',
+    },
+    20
+  );
+  const preview = planSshBackupMerge(backup, readSshBackup(destination));
+  expect(preview.additions.keys).toEqual([]);
+  expect(preview.additions.hosts.map(host => host.label)).toEqual(['target']);
+
+  deleteKey(destination, existingKey.id);
+
+  expect(() => mergeSshBackup(destination, backup, preview.additions)).toThrow();
+  expect(listKeys(destination)).toEqual([]);
+  expect(listHosts(destination)).toEqual([]);
+});
+
+it('throws before writing when a confirmed host names a deleted conflicting jump host', () => {
+  const source = createSshTestDatabase();
+  const sourceJump = createHost(
+    source,
+    {
+      label: 'jump',
+      hostname: 'jump.test',
+      username: 'test',
+      authMethod: 'password',
+    },
+    10
+  );
+  createHost(
+    source,
+    {
+      label: 'target',
+      hostname: 'target.test',
+      username: 'test',
+      authMethod: 'password',
+      jumpHostId: sourceJump.id,
+    },
+    11
+  );
+  const backup = readSshBackup(source);
+
+  const destination = createSshTestDatabase();
+  const existingJump = createHost(
+    destination,
+    {
+      label: 'jump',
+      hostname: 'jump.test',
+      username: 'test',
+      authMethod: 'password',
+    },
+    20
+  );
+  const preview = planSshBackupMerge(backup, readSshBackup(destination));
+  expect(preview.additions.hosts.map(host => host.label)).toEqual(['target']);
+
+  deleteHost(destination, existingJump.id);
+
+  expect(() => mergeSshBackup(destination, backup, preview.additions)).toThrow(
+    InvalidSshExportError
+  );
+  expect(listHosts(destination)).toEqual([]);
 });
 
 it('validates accepted rows before writing any collection', () => {

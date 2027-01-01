@@ -135,7 +135,7 @@ export function useSshBackupImport(dev?: string) {
     setBusy(true);
     setFailure(null);
     try {
-      mergeSshBackup(await sshDatabase(accountId), shownPlan.incoming);
+      mergeSshBackup(await sshDatabase(accountId), shownPlan.incoming, shownPlan.additions);
       trackSshImport('completed', null);
       await invalidate();
       toast.success(t('ssh.backup.imported'));

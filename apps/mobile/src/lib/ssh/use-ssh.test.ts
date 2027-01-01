@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mergeSshBackup } from './backup-merge';
 import { deleteForward } from './forwards';
 import { stopForwardEverywhere } from './forwards-runtime';
 import { useSshBackupImport } from './use-backup-import';
@@ -237,6 +238,22 @@ describe('SSH query invalidation scope', () => {
       triggerMutation(index);
       expectOnlyDomains('forwards', 'backup');
     }
+  });
+
+  it('applies only the confirmed additions during backup import', async () => {
+    state.backupData = {};
+    const { importBackup, shownPlan } = useSshBackupImport('preview');
+    if (shownPlan === null) {
+      throw new Error('preview plan was not created');
+    }
+
+    await importBackup();
+
+    expect(mergeSshBackup).toHaveBeenCalledWith(
+      expect.anything(),
+      shownPlan.incoming,
+      shownPlan.additions
+    );
   });
 
   it('awaits every affected domain invalidation during backup import', async () => {

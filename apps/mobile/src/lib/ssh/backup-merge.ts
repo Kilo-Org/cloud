@@ -1,4 +1,5 @@
 import {
+  BACKUP_COLLECTIONS,
   InvalidSshExportError,
   readSshBackup,
   type SshBackup,
@@ -30,15 +31,28 @@ export type SshBackupPlan = {
   conflicts: SshBackupConflict[];
 };
 
-export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): SshBackupPlan {
+export function planSshBackupMerge(
+  incoming: SshBackup,
+  existing: SshBackup,
+  confirmedAdditions?: SshBackup
+): SshBackupPlan {
   const conflicts: SshBackupConflict[] = [];
-  function unique<T>({
+  const confirmed =
+    confirmedAdditions === undefined
+      ? null
+      : new Set(
+          BACKUP_COLLECTIONS.flatMap(collection =>
+            confirmedAdditions[collection].map(row => `${collection}:${row.id}`)
+          )
+        );
+  function unique<T extends { id: string }>({
     collection,
     rows,
     known,
     identity,
     label,
     existingIdentity = identity,
+    allowed,
   }: {
     collection: SshBackupCollection;
     rows: T[];
@@ -46,11 +60,16 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
     identity: (row: T) => string;
     label: (row: T) => string;
     existingIdentity?: (row: T) => string;
+    allowed?: (row: T) => boolean;
   }): T[] {
     const seen = new Set(known.map(row => existingIdentity(row)));
     return rows.filter(row => {
       const key = identity(row);
-      if (seen.has(key)) {
+      if (
+        (confirmed !== null && !confirmed.has(`${collection}:${row.id}`)) ||
+        (allowed !== undefined && !allowed(row)) ||
+        seen.has(key)
+      ) {
         conflicts.push({ collection, label: label(row) });
         return false;
       }
@@ -108,6 +127,7 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
     rows: incoming.knownHosts.filter(row => {
       const pattern = row.hostPattern.toLowerCase();
       if (
+        (confirmed !== null && !confirmed.has(`knownHosts:${row.id}`)) ||
         !addedHostPatterns.has(pattern) ||
         existingHostPatterns.has(pattern) ||
         existingKnownHostPatterns.has(pattern)
@@ -123,13 +143,8 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
   });
   additions.snippets = unique({
     collection: 'snippets',
-    rows: incoming.snippets.filter(row => {
-      if (row.hostId !== null && !addedHostIds.has(row.hostId)) {
-        conflicts.push({ collection: 'snippets', label: row.label });
-        return false;
-      }
-      return true;
-    }),
+    rows: incoming.snippets,
+    allowed: row => row.hostId === null || addedHostIds.has(row.hostId),
     known: existing.snippets,
     identity: row => JSON.stringify([scope(row.hostId), row.label]),
     label: row => row.label,
@@ -137,13 +152,8 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
   });
   additions.forwards = unique({
     collection: 'forwards',
-    rows: incoming.forwards.filter(row => {
-      if (!addedHostIds.has(row.hostId)) {
-        conflicts.push({ collection: 'forwards', label: forwardLabel(row) });
-        return false;
-      }
-      return true;
-    }),
+    rows: incoming.forwards,
+    allowed: row => addedHostIds.has(row.hostId),
     known: existing.forwards,
     identity: row => JSON.stringify([scope(row.hostId), row.direction, row.bindHost, row.bindPort]),
     label: forwardLabel,
@@ -180,11 +190,17 @@ export function planSshBackupMerge(incoming: SshBackup, existing: SshBackup): Ss
   return { incoming, additions, conflicts };
 }
 
-export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupPlan {
+export function mergeSshBackup(
+  db: SshDatabase,
+  incoming: SshBackup,
+  confirmedAdditions?: SshBackup
+): SshBackupPlan {
   const accountId = requireAccountId(db);
-  const existing = readSshBackup(db);
-  const plan = planSshBackupMerge(incoming, existing);
+  const plans: SshBackupPlan[] = [];
   db.withTransactionSync(() => {
+    const existing = readSshBackup(db);
+    const plan = planSshBackupMerge(incoming, existing, confirmedAdditions);
+    plans.push(plan);
     const { keyRows, hostRows, createdHostIds } = prepareBackupKeyAndHostRows({
       accountId,
       incoming,
@@ -286,5 +302,9 @@ export function mergeSshBackup(db: SshDatabase, incoming: SshBackup): SshBackupP
       throw error;
     }
   });
+  const plan = plans[0];
+  if (plan === undefined) {
+    throw new Error('SSH backup transaction did not produce a plan');
+  }
   return plan;
 }

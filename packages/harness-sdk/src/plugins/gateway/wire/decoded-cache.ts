@@ -230,9 +230,22 @@ class DecodedCache {
   }
 
   private block(scopeKey: string): void {
-    this.blocked.set(scopeKey, this.clock() + this.ttlMs);
-    if (this.blocked.size > this.maxEntries) {
-      this.blocked.clear();
+    const now = this.clock();
+    this.pruneBlocked(now);
+    this.blocked.set(scopeKey, now + this.ttlMs);
+    while (this.blocked.size > this.maxEntries) {
+      let oldestKey: string | undefined;
+      let oldestDeadline = Number.POSITIVE_INFINITY;
+      for (const [blockedKey, deadline] of this.blocked) {
+        if (blockedKey !== scopeKey && deadline < oldestDeadline) {
+          oldestKey = blockedKey;
+          oldestDeadline = deadline;
+        }
+      }
+      if (oldestKey === undefined) {
+        break;
+      }
+      this.blocked.delete(oldestKey);
     }
     const scope = this.scopes.get(scopeKey);
     if (scope === undefined) {
@@ -240,6 +253,14 @@ class DecodedCache {
     }
     for (const entry of scope.values()) {
       this.remove(entry);
+    }
+  }
+
+  private pruneBlocked(now: number): void {
+    for (const [blockedKey, deadline] of this.blocked) {
+      if (now >= deadline) {
+        this.blocked.delete(blockedKey);
+      }
     }
   }
 

@@ -99,6 +99,24 @@ it('stops storing for a scope whose working set exceeds the cache', () => {
   expect(cache.entryCount).toBe(1);
 });
 
+it('keeps active suppressions when the blocked scope bound is exceeded', () => {
+  let now = 0;
+  const cache = new DecodedCache({ maxEntries: 2, maxBytes: 10000, ttlMs: 100, now: () => now });
+  readKeys(cache, 'ses_a', ['a1', 'a2', 'a3']);
+  now = 10;
+  readKeys(cache, 'ses_b', ['b1', 'b2', 'b3']);
+  now = 20;
+  readKeys(cache, 'ses_c', ['c1', 'c2', 'c3']);
+  readKeys(cache, 'ses_b', ['b4']);
+  readKeys(cache, 'ses_c', ['c4']);
+  expect(cache.entryCount).toBe(0);
+  now = 110;
+  readKeys(cache, 'ses_d', ['d1', 'd2', 'd3']);
+  readKeys(cache, 'ses_c', ['c5']);
+  readKeys(cache, 'ses_d', ['d4']);
+  expect(cache.entryCount).toBe(0);
+});
+
 it('uses a monotonic clock for expiry', () => {
   let now = 1000;
   const cache = new DecodedCache({ maxEntries: 4, maxBytes: 1000, ttlMs: 100, now: () => now });

@@ -456,12 +456,21 @@ function selectMobile({ policyRoot, changedFiles, affected, baseSha, event, effe
     (affected.packages ?? []).includes('kilo-app') ||
     (affected.test_only_packages ?? []).includes('kilo-app');
   if (!selected) return { mobile: false, lintOnly, trpcOnly: false, catalogs, forceFull: false };
-  const projected = requireObject(affected.without_reader_edge, 'affected without_reader_edge');
-  const projectedSelected =
-    projected.full === true ||
-    (projected.packages ?? []).includes('kilo-app') ||
-    (projected.test_only_packages ?? []).includes('kilo-app');
-  const trpcOnly = !projectedSelected;
+  const projected = affected.without_reader_edge;
+  const projectedValid =
+    typeof projected === 'object' &&
+    projected !== null &&
+    !Array.isArray(projected) &&
+    typeof projected.full === 'boolean' &&
+    Array.isArray(projected.packages) &&
+    Array.isArray(projected.test_only_packages);
+  if (!projectedValid) {
+    return { mobile: true, lintOnly, trpcOnly: false, catalogs, forceFull: false };
+  }
+  const trpcOnly =
+    projected.full !== true &&
+    !projected.packages.includes('kilo-app') &&
+    !projected.test_only_packages.includes('kilo-app');
   return { mobile: true, lintOnly, trpcOnly, catalogs, forceFull: false };
 }
 

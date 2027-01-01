@@ -796,6 +796,83 @@ execFileSync(
   }
 });
 
+test('mobile planning keeps full obligations when the tRPC projection is missing or invalid', () => {
+  const { dir, base, git } = fixture;
+  const root = mkdtempSync(join(tmpdir(), 'kwf-plan-mobile-projection-'));
+  const policyRoot = join(root, 'policy');
+  try {
+    mkdirSync(join(policyRoot, 'scripts'), { recursive: true });
+    symlinkSync(join(repoRoot, '.github'), join(policyRoot, '.github'));
+    writeFileSync(
+      join(policyRoot, 'scripts/affected-workspaces.real.mjs'),
+      readRepo('scripts/affected-workspaces.mjs')
+    );
+    writeFileSync(
+      join(policyRoot, 'scripts/changed-workspaces.sh'),
+      readRepo('scripts/changed-workspaces.sh')
+    );
+    const writeWrapper = mutation => {
+      writeFileSync(
+        join(policyRoot, 'scripts/affected-workspaces.mjs'),
+        `import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+const out = execFileSync(
+  process.execPath,
+  [join(import.meta.dirname, 'affected-workspaces.real.mjs'), ...process.argv.slice(2)],
+  { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+);
+const doc = JSON.parse(out);
+${mutation}
+process.stdout.write(JSON.stringify(doc));
+`
+      );
+    };
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const target = join(dir, 'packages/trpc/src/index.ts');
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, 'export const trpc = 2;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'trpc only change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const buildPlan = () =>
+      buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 14,
+        },
+        { cwd: dir, policyRoot }
+      );
+    for (const [label, mutation] of [
+      ['missing', 'delete doc.without_reader_edge;'],
+      ['invalid', "doc.without_reader_edge = 'not-an-object';"],
+    ]) {
+      writeWrapper(mutation);
+      const plan = buildPlan();
+      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] }, label);
+      const obligations = normalizeSuites(plan)['kilo-app-ci'].obligations;
+      assert.ok(obligations.includes('mobile/mobile-typecheck'), `${label} keeps typecheck`);
+      assert.ok(obligations.includes('mobile/mobile-lint'), `${label} keeps lint`);
+      assert.ok(obligations.includes('mobile/i18n-leftover'), `${label} keeps i18n-leftover`);
+      assert.ok(
+        obligations.includes('mobile/mobile-test-1/24'),
+        `${label} keeps the full mobile test shards`
+      );
+      const typecheck = plan.tasks.find(task => task.input.kind === 'mobile-typecheck');
+      assert.equal(typecheck.input.trpcOnly, false, `${label} falls back to trpcOnly false`);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('related web source files fan out into parallel shard tasks', () => {
   const { dir, base, git } = fixture;
   const rel = 'apps/web/src/lib/auto-routing-custom-routers.ts';

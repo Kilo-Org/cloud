@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  bridgeSockets,
   gateResponseBody,
   previewSocketGate,
   RELAY_MAX_QUEUED_BYTES,
@@ -53,7 +52,7 @@ class FakeSocket {
 function bridge(): { browser: FakeSocket; container: FakeSocket } {
   const browser = new FakeSocket();
   const container = new FakeSocket();
-  bridgeSockets(browser as unknown as WebSocket, container as unknown as WebSocket);
+  relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket);
   return { browser, container };
 }
 
@@ -61,7 +60,7 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 10; i += 1) await new Promise(resolve => setTimeout(resolve, 0));
 }
 
-describe('bridgeSockets', () => {
+describe('relaySockets message forwarding', () => {
   it('keeps frame order when a Blob frame is followed by a text frame', async () => {
     const { browser, container } = bridge();
     container.emit('message', { data: new Blob([new Uint8Array([1, 2, 3])]) });
@@ -95,9 +94,8 @@ describe('bridgeSockets', () => {
       sid: 'abcdefab-0000-4000-8000-000000000001',
       issuedAt: Math.floor(Date.now() / 1000),
     };
-    bridgeSockets(browser as unknown as WebSocket, container as unknown as WebSocket, undefined, {
-      record,
-      check,
+    relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket, {
+      gate: utsSocketGate({ record, check }),
     });
     container.emit('message', { data: 'sync' });
     expect(browser.sent).toEqual(['sync']);
@@ -150,11 +148,13 @@ describe('bridgeSockets', () => {
     try {
       const browser = new FakeSocket();
       const container = new FakeSocket();
-      bridgeSockets(
-        browser as unknown as WebSocket,
-        container as unknown as WebSocket,
-        Date.now() + 1000
-      );
+      relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket, {
+        deadline: {
+          atMs: Date.now() + 1000,
+          closeCode: 1008,
+          reason: 'Preview session expired',
+        },
+      });
       vi.advanceTimersByTime(999);
       expect(browser.closes).toEqual([]);
       vi.advanceTimersByTime(1);
@@ -179,9 +179,8 @@ describe('bridgeSockets', () => {
         issuedAt: Math.floor(Date.now() / 1000),
       };
       const check = vi.fn().mockResolvedValueOnce('live').mockResolvedValueOnce(outcome);
-      bridgeSockets(browser as unknown as WebSocket, container as unknown as WebSocket, undefined, {
-        record,
-        check,
+      relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket, {
+        gate: utsSocketGate({ record, check }),
       });
 
       await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
@@ -204,13 +203,15 @@ describe('bridgeSockets', () => {
       const container = new FakeSocket();
       const now = Date.now();
       const check = vi.fn(async () => 'live' as const);
-      bridgeSockets(browser as unknown as WebSocket, container as unknown as WebSocket, undefined, {
-        record: {
-          sub: 'user-1',
-          sid: 'abcdefab-0000-4000-8000-000000000001',
-          issuedAt: Math.floor(now / 1000),
-        },
-        check,
+      relaySockets(browser as unknown as WebSocket, container as unknown as WebSocket, {
+        gate: utsSocketGate({
+          record: {
+            sub: 'user-1',
+            sid: 'abcdefab-0000-4000-8000-000000000001',
+            issuedAt: Math.floor(now / 1000),
+          },
+          check,
+        }),
       });
       vi.setSystemTime(now + 21 * 60_000);
       container.emit('message', { data: 'must not relay' });

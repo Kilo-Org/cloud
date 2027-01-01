@@ -2,8 +2,7 @@ import { stripPreviewMarkerHeaders } from '../shared/preview-headers.js';
 import { isValidPreviewPort } from './host.js';
 import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
 import {
-  bridgeSockets,
-  gateResponseBody,
+  gatePreviewResponse,
   utsSocketGate,
   type PreviewSocketAuthorization,
 } from './websocket-bridge.js';
@@ -92,12 +91,9 @@ function bridgeWebSocket(
     closeWebSocketQuietly(containerSocket, 1008, 'Preview session expired');
     return new Response('Preview session expired', { status: 401 });
   }
-  const pair = new WebSocketPair();
-  bridgeSockets(pair[1], containerSocket, expiresAtMs, authorization);
-  return new Response(null, {
-    status: response.status,
-    webSocket: pair[0],
-    headers: response.headers,
+  return gatePreviewResponse(response, {
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
   });
 }
 
@@ -153,15 +149,8 @@ export async function fetchPreviewPort(
     void response.body?.cancel().catch(() => {});
     return fixedResponse(401, 'Preview session expired');
   }
-  const body: ReadableStream<Uint8Array> | null = response.body;
-  if (body === null || (expiresAtMs === undefined && authorization === undefined)) {
-    return new Response(response.body, { status: response.status, headers: response.headers });
-  }
-  return new Response(
-    gateResponseBody(body, {
-      expiresAtMs,
-      ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
-    }),
-    { status: response.status, headers: response.headers }
-  );
+  return gatePreviewResponse(response, {
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(authorization === undefined ? {} : { gate: utsSocketGate(authorization) }),
+  });
 }

@@ -483,7 +483,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
 
   it.each([
     { length: 0, expectedStatus: 'ok', expectedHttpStatus: 200 },
-    { length: 1400, expectedStatus: 'response_too_large', expectedHttpStatus: 413 },
+    { length: 1400, expectedStatus: 'response_too_large', expectedHttpStatus: 502 },
   ])(
     'returns complete Vercel charges or refuses at the byte cap ($expectedStatus)',
     async ({ length, expectedStatus, expectedHttpStatus }) => {

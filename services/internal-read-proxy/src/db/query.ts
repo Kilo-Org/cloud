@@ -134,7 +134,7 @@ export type WireByteLimitHandle = {
  *
  * Tracks `tripped` explicitly in JS because `pg-cloudflare`'s `CloudflareSocket.destroy(reason)`
  * closes the socket without propagating `reason` to `pg.Client`, which otherwise surfaces a
- * generic connection-termination error instead of HTTP 413 `response_too_large`.
+ * generic connection-termination error instead of HTTP 502 `response_too_large`.
  */
 export function attachWireByteLimit(client: pg.Client, maxBytes: number): WireByteLimitHandle {
   // Ensure a mid-flight socket destroy only rejects the active query promise and never surfaces

@@ -172,6 +172,7 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   SEAT_PRICE_IDS,
+  getSubscriptionSeatBreakdown,
   isPaidSeatInvoiceLine,
   isSeatLineItem,
 } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
@@ -3096,8 +3097,9 @@ export async function handleUpdateSeatCount(
 
   // Find the paid seat item by known price ID, not blindly using items[0]
   // which could be a free-seat line item (Finding #5).
-  const paidSeatItem = subscription.items.data.find(item =>
-    KNOWN_SEAT_PRICE_IDS.has(item.price.id)
+  const { paidSeatItem, freeSeatCount } = getSubscriptionSeatBreakdown(
+    subscription,
+    KNOWN_SEAT_PRICE_IDS
   );
   if (!paidSeatItem) {
     throw new Error(`No recognized paid seat item found in subscription ${subscriptionStripeId}`);
@@ -3125,12 +3127,6 @@ export async function handleUpdateSeatCount(
       );
     }
   }
-
-  // Calculate the free seat count from non-paid seat-product items to preserve them.
-  // Non-seat add-ons can share the subscription but must not reduce the paid seat quantity.
-  const freeSeatCount = subscription.items.data
-    .filter(item => isSeatLineItem(item) && !KNOWN_SEAT_PRICE_IDS.has(item.price.id))
-    .reduce((total, item) => total + (item.quantity ?? 0), 0);
 
   // The requested newSeatCount is the desired total. Deduct free seats to get paid quantity.
   // The Stripe subscription must retain at least 1 paid seat (Stripe does not allow 0-quantity

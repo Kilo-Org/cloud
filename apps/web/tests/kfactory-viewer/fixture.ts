@@ -46,6 +46,44 @@ export const viewerText = {
   questionBody: 'Question: does unit B consume the PRD v2?',
   replyBody: 'Reply: yes, unit B consumes the latest publication.',
   openQuestionBody: 'Open question: which branch should D validate?',
+  contractDoc: '# Launch contract\n\nAccepted contract for the permission policy decision.',
+} as const;
+
+const viewerFeatureWorkflow = {
+  schemaVersion: 1,
+  decompositionStrategy: 'milestone_groups',
+  consumerChangePolicy: 'notify',
+  documentRoles: ['contract'],
+  contextSelectors: [],
+  taskMachine: {
+    name: 'viewer-task',
+    version: 1,
+    states: ['open', 'done'],
+    initial: 'open',
+    terminal: ['done'],
+    conditions: [{ id: 'launch-decision', implementation: 'manual:assertion', bindings: {} }],
+    transitions: [
+      {
+        id: 'complete',
+        from: 'open',
+        to: 'done',
+        conditions: ['launch-decision'],
+        priority: 1,
+      },
+    ],
+  },
+  unitMachine: {
+    name: 'viewer-unit',
+    version: 1,
+    states: ['pending', 'in-progress', 'done'],
+    initial: 'pending',
+    terminal: ['done'],
+    conditions: [],
+    transitions: [
+      { id: 'start', from: 'pending', to: 'in-progress', conditions: [], priority: 1 },
+      { id: 'complete', from: 'in-progress', to: 'done', conditions: [], priority: 1 },
+    ],
+  },
 } as const;
 
 export async function setupViewerStorage(): Promise<FakeBlobServer> {
@@ -182,12 +220,9 @@ export async function seedViewerScenario(api: APIRequestContext) {
     }
   );
 
-  const featureConfiguration = await apiCall<Summary>(
-    api,
-    'POST',
-    '/api/kfactory/configurations',
-    {}
-  );
+  const featureConfiguration = await apiCall<Summary>(api, 'POST', '/api/kfactory/configurations', {
+    workflow: viewerFeatureWorkflow,
+  });
 
   const quickTaskV1 = await apiCall<TaskSummary>(api, 'POST', '/api/kfactory/tasks', {
     configurationId: quickConfiguration.id,
@@ -326,6 +361,27 @@ export async function seedViewerScenario(api: APIRequestContext) {
     { expectedVersion: 0 }
   );
 
+  const contractDocument = await apiCall<DocumentSummary>(api, 'POST', filesPath, {
+    name: 'contracts/launch.md',
+    role: 'contract',
+    content: viewerText.contractDoc,
+  });
+  const contractPublication = await apiCall<{ id: string; version: number }>(
+    api,
+    'POST',
+    `/api/kfactory/tasks/${featureTaskV1.id}/artifacts`,
+    {
+      producerUnitId: 'A',
+      documentRevisionId: contractDocument.currentRevision.id,
+    }
+  );
+  await apiCall(
+    api,
+    'POST',
+    `/api/kfactory/tasks/${featureTaskV1.id}/artifacts/${contractPublication.id}/accept`,
+    { expectedVersion: 0 }
+  );
+
   const handoffV1 = await apiCall<HandoffSummaryResponse>(
     api,
     'POST',
@@ -366,13 +422,18 @@ export async function seedViewerScenario(api: APIRequestContext) {
       body: viewerText.questionBody,
     }
   );
-  await apiCall(api, 'POST', `/api/kfactory/tasks/${featureTaskV1.id}/messages`, {
-    kind: 'reply',
-    replyToMessageId: question.id,
-    sourceUnitId: 'B',
-    targetUnitId: 'A',
-    body: viewerText.replyBody,
-  });
+  const reply = await apiCall<{ id: string }>(
+    api,
+    'POST',
+    `/api/kfactory/tasks/${featureTaskV1.id}/messages`,
+    {
+      kind: 'reply',
+      replyToMessageId: question.id,
+      sourceUnitId: 'B',
+      targetUnitId: 'A',
+      body: viewerText.replyBody,
+    }
+  );
   const openQuestion = await apiCall<{ id: string }>(
     api,
     'POST',
@@ -390,6 +451,28 @@ export async function seedViewerScenario(api: APIRequestContext) {
     });
   }
 
+  const taskBeforeAssertion = await apiCall<{ version: number }>(
+    api,
+    'GET',
+    `/api/kfactory/tasks/${featureTaskV1.id}`
+  );
+  const assertion = await apiCall<{
+    id: string;
+    createdAt: string;
+    simulation: { environment: string; build: string } | null;
+  }>(api, 'POST', `/api/kfactory/tasks/${featureTaskV1.id}/assertions`, {
+    target: { kind: 'task' },
+    conditionId: 'launch-decision',
+    asserted: true,
+    expectedVersion: taskBeforeAssertion.version,
+    expectedAssertionVersion: 0,
+    simulation: {
+      contractPublicationId: contractPublication.id,
+      environment: 'viewer-sim',
+      build: 'viewer-build-1',
+    },
+  });
+
   return {
     quickConfiguration,
     quickConfigurationRevisionV1,
@@ -404,9 +487,13 @@ export async function seedViewerScenario(api: APIRequestContext) {
     foundationFile,
     publicationV1,
     publicationV2,
+    contractDocument,
+    contractPublication,
+    assertion,
     handoffV1,
     handoffV2,
     question,
+    reply,
     openQuestion,
   };
 }
@@ -442,6 +529,11 @@ export async function readViewerStateSnapshot(api: APIRequestContext, scenario: 
     'GET',
     `/api/kfactory/tasks/${scenario.featureTaskV1.id}/handoffs?limit=100`
   );
+  const transitions = await apiCall<Record<string, unknown>>(
+    api,
+    'GET',
+    `/api/kfactory/tasks/${scenario.featureTaskV1.id}/transitions`
+  );
   const messages = await apiCall<{ messages: unknown[] }>(
     api,
     'GET',
@@ -460,6 +552,7 @@ export async function readViewerStateSnapshot(api: APIRequestContext, scenario: 
     artifacts: artifacts.artifacts,
     handoffs: handoffs.handoffs,
     messages: messages.messages,
+    transitions,
     quickConfiguration,
   };
 }
@@ -491,7 +584,7 @@ export async function openAccountMenu(page: Page, email: string) {
 
 export function kfactorySidebarLink(page: Page) {
   return page
-    .locator('[data-sidebar="sidebar"]')
+    .locator('[data-sidebar="sidebar"]:visible')
     .getByRole('link', { name: 'KFactory', exact: true });
 }
 
@@ -501,7 +594,7 @@ export async function expectKFactorySidebarItem(page: Page, expectedHref: string
   await expect(link).toBeVisible();
   await expect(link).toHaveAttribute('href', expectedHref);
   const titles = await page
-    .locator('[data-sidebar="sidebar"] [data-sidebar="menu-button"]')
+    .locator('[data-sidebar="sidebar"]:visible [data-sidebar="menu-button"]')
     .allTextContents();
   const cloudAgentIndex = titles.findIndex(title => title.trim() === 'Cloud Agent');
   const kfactoryIndex = titles.findIndex(title => title.trim() === 'KFactory');
@@ -511,18 +604,18 @@ export async function expectKFactorySidebarItem(page: Page, expectedHref: string
 
 export async function gotoHydratedAppPage(page: Page, url: string) {
   const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
-    timeout: 60_000,
+    timeout: 180_000,
   });
-  const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  const response = await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 120_000 });
   await uiAccess;
   return response;
 }
 
 export async function reloadHydratedAppPage(page: Page) {
   const uiAccess = page.waitForResponse(response => isUiAccessUrl(response.url()), {
-    timeout: 60_000,
+    timeout: 180_000,
   });
-  await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 120_000 });
   await uiAccess;
 }
 

@@ -6,6 +6,7 @@ import type {
   SmokeEvidence,
   SmokeManifest,
   SmokeTaskManifest,
+  SmokeWaitingReasonManifest,
   SmokeWorkspaceManifest,
 } from '../../src/lib/kfactory/m0-smoke/types';
 import {
@@ -79,7 +80,7 @@ export async function recordBrowserCase(
 async function openSection(page: Page, name: string) {
   const summary = page
     .locator('summary')
-    .filter({ hasText: new RegExp(`^${name}$`) })
+    .filter({ hasText: new RegExp(`^${name}`) })
     .first();
   const details = summary.locator('xpath=ancestor::details[1]');
   await expect(details).toBeVisible();
@@ -95,6 +96,12 @@ function rowWithText(root: Page | Locator, text: string): Locator {
 
 function normalizeText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
+}
+
+function waitingReasonToken(waiting: SmokeWaitingReasonManifest): string {
+  if (waiting.conditionId) return waiting.conditionId;
+  if (waiting.reason) return waiting.reason.replace(/_/g, ' ');
+  return waiting.kind;
 }
 
 function escapeRegExp(value: string): string {
@@ -225,7 +232,7 @@ async function checkTaskContent(
   await gotoHydratedAppPage(page, `${viewerPath}?task=${task.id}`);
   await expect(page.locator('header').first()).toContainText('KFactory');
   const tree = page.getByRole('navigation', { name: 'Task explorer' });
-  await expect(tree.getByTitle(task.id)).toBeVisible();
+  await expect(tree.getByRole('link', { name: task.currentPrompt.split('\n')[0] })).toBeVisible();
   await openSection(page, 'Task details and prompt history');
   await expect(page.getByLabel('Task prompt')).toContainText(task.currentPrompt);
   const taskDetails = page.getByRole('region', { name: 'Task details' });
@@ -246,10 +253,10 @@ async function checkTaskContent(
   }
 
   for (const milestone of task.milestones) {
-    await expect(tree.getByRole('link', { name: milestone.id, exact: true })).toBeVisible();
+    await expect(tree.getByRole('link', { name: milestone.id })).toBeVisible();
   }
 
-  await page.getByRole('tab', { name: 'Execution' }).click();
+  await page.getByRole('tab', { name: /^Tasks/ }).click();
   const workUnits = page.getByRole('list', { name: 'Work units' });
   await expect(workUnits.getByRole('link')).toHaveCount(task.units.length);
   const firstUnit = task.units[0];
@@ -269,7 +276,7 @@ async function checkTaskContent(
       if (ready) await expect(unitRegion).toContainText(ready);
       const waiting = unitTransition.waitingReasons[0];
       if (waiting) {
-        const token = waiting.conditionId ?? waiting.reason ?? waiting.kind;
+        const token = waitingReasonToken(waiting);
         if (token) await expect(unitRegion).toContainText(token);
       }
     }
@@ -283,12 +290,12 @@ async function checkTaskContent(
     if (ready) await expect(page.locator('body')).toContainText(ready);
     const waiting = taskTransition.waitingReasons[0];
     if (waiting) {
-      const token = waiting.conditionId ?? waiting.reason ?? waiting.kind;
+      const token = waitingReasonToken(waiting);
       if (token) await expect(page.locator('body')).toContainText(token);
     }
   }
   if (task.milestones.length > 0) {
-    await page.getByRole('link', { name: 'Diagram' }).click();
+    await page.getByRole('tab', { name: 'Diagram' }).click();
     await expect(page.getByRole('region', { name: 'Unit dependency diagram' })).toBeVisible();
   }
   await expect(

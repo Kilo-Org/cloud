@@ -348,7 +348,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       }
     }
     if (previous !== undefined && previous !== viewerSession) {
-      invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
+      invalidateSidebarAccessQueries(queryClient, {
+        refetchType: viewerSession === null ? 'none' : 'active',
+        preserveActiveFetching: previous === null && viewerSession !== null,
+      });
     }
   }, [viewerSession, queryClient, clearSignedInDevices]);
 

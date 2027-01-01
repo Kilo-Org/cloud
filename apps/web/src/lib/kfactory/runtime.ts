@@ -514,7 +514,9 @@ export function listKFactoryTasksForOwner(
 }
 
 export function listKFactoryTaskTreeForOwner(ownerId: string) {
-  return withKFactoryDatabase(db => kfactoryTasks.listKFactoryTaskTree(db, ownerId));
+  return withKFactoryDatabase(async db =>
+    kfactoryTasks.listKFactoryTaskTree(db, await kfactoryBlobStore(), ownerId)
+  );
 }
 
 export function getKFactoryTaskSummaryForOwner(ownerId: string, taskId: string) {

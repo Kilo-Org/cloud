@@ -304,7 +304,12 @@ function taskJournalPage(
 function baseMocks() {
   runtimeMock.listKFactoryConfigurationsForOwner.mockResolvedValue([configSummary()]);
   runtimeMock.listKFactoryTaskTreeForOwner.mockResolvedValue([
-    { ...taskSummary(), milestoneIds: [] },
+    {
+      ...taskSummary(),
+      title: 'Current prompt',
+      progress: { total: 0, done: 0, inProgress: 0 },
+      milestones: [],
+    },
   ]);
   handoffRuntimeMock.listKFactoryArtifactsForOwner.mockResolvedValue({
     status: 'ok',
@@ -895,15 +900,15 @@ describe('loadKFactoryViewer', () => {
     });
   });
 
-  it('returns the generic unavailable data state when a store read fails', async () => {
+  it('returns the generic error data state when a store read fails', async () => {
     runtimeMock.listKFactoryTaskTreeForOwner.mockRejectedValue(
       new Error('private connection string leaked here')
     );
 
     const result = await loadKFactoryViewer(ownerId, parseKFactoryViewerQuery({}));
 
-    expect(result).toEqual({ status: 'unavailable' });
-    expect(console.warn).toHaveBeenCalledWith('KFactory viewer data unavailable');
+    expect(result).toEqual({ status: 'error' });
+    expect(console.warn).toHaveBeenCalledWith('KFactory viewer data error', 'Error');
     expect(JSON.stringify(result)).not.toContain('private connection string');
   });
 });

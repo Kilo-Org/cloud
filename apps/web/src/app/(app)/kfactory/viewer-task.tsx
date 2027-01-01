@@ -5,14 +5,14 @@ import type {
 } from '@/lib/kfactory/artifacts';
 import {
   CheckCircle2,
+  ChevronRight,
   Circle,
   CircleDashed,
   CircleSlash,
   GitFork,
-  List,
-  Waypoints,
   X,
 } from 'lucide-react';
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 import type {
@@ -25,6 +25,7 @@ import type {
   KFactoryTaskGraph,
   KFactoryTaskMilestone,
   KFactoryTaskUnit,
+  KFactoryTaskWaitingReason,
 } from '@/lib/kfactory/tasks';
 import type { KFactoryTaskTransitionsRead } from '@/lib/kfactory/transitions';
 import type {
@@ -38,6 +39,7 @@ import type {
 import { JournalBlock } from './viewer-journal';
 import { DependencyDiagram } from './viewer-diagram';
 import { FileBrowser } from './viewer-files';
+import { TaskProgressBadge } from './viewer-progress';
 import { ViewerTabs } from './viewer-tabs';
 import {
   CodeText,
@@ -53,6 +55,7 @@ import {
   Pill,
   SubSection,
   ViewerLink,
+  ViewerTimestamp,
 } from './viewer-ui';
 import {
   KFACTORY_VIEWER_MESSAGES_VIEWS,
@@ -97,32 +100,60 @@ function IdList({ ids, emptyLabel = 'none' }: { ids: readonly string[]; emptyLab
   );
 }
 
+function formatReasonCode(value: string): string {
+  return value.replace(/_/g, ' ');
+}
+
+function graphWaitingReasons(
+  graph: KFactoryTaskGraph,
+  unitId: string
+): readonly KFactoryTaskWaitingReason[] {
+  return Object.hasOwn(graph.waiting, unitId) ? graph.waiting[unitId] : [];
+}
+
 function WaitingReasons({ reasons }: { reasons: readonly WaitingReason[] }) {
   if (reasons.length === 0) {
     return <span className="text-muted-foreground">none</span>;
   }
   return (
-    <ul className="space-y-1">
+    <ul className="space-y-2">
       {reasons.map((reason, index) => (
-        <li key={`${reason.kind}-${index}`} className="text-xs break-words">
+        <li
+          key={`${reason.kind}-${index}`}
+          className="min-w-0 space-y-1 rounded-md border border-kfactory-warning-border bg-kfactory-warning-surface px-3 py-2"
+        >
           {reason.kind === 'condition' ? (
             <>
-              condition <CodeText>{reason.conditionId}</CodeText>: {reason.status} — {reason.reason}
+              <p className="type-body text-kfactory-warning">
+                Condition <CodeText>{reason.conditionId}</CodeText> is {reason.status}.
+              </p>
+              <p className="text-xs text-kfactory-warning">
+                <CodeText>{formatReasonCode(reason.reason)}</CodeText>
+              </p>
             </>
           ) : reason.kind === 'dependency' ? (
             <>
-              dependency <CodeText>{reason.workItemId}</CodeText>: expected{' '}
-              <CodeText>{reason.expectedState}</CodeText>, current{' '}
-              <CodeText>{reason.currentState ?? 'unknown'}</CodeText> — {reason.reason}
+              <p className="type-body text-kfactory-warning">
+                Waiting for <CodeText>{reason.workItemId}</CodeText> to reach {reason.expectedState}{' '}
+                (currently {reason.currentState ?? 'unknown'}).
+              </p>
+              <p className="text-xs text-kfactory-warning">
+                Condition <CodeText>{reason.condition}</CodeText> ·{' '}
+                <CodeText>{formatReasonCode(reason.reason)}</CodeText>
+              </p>
             </>
           ) : (
             <>
-              drift <CodeText>{reason.documentId}</CodeText>: pinned publication{' '}
-              <CodeText>{reason.pinnedPublicationId}</CodeText> v{reason.pinnedPublicationVersion} →
-              latest <CodeText>{reason.latestPublicationId}</CodeText> v
-              {reason.latestPublicationVersion}; policy <CodeText>{reason.policy}</CodeText>,
-              required <CodeText>{reason.requiredAction}</CodeText>, acknowledged{' '}
-              {reason.acknowledged ? 'yes' : 'no'} — {reason.reason}
+              <p className="type-body text-kfactory-warning">
+                Drift on <CodeText>{reason.documentId}</CodeText>: pinned publication v
+                {reason.pinnedPublicationVersion} → latest v{reason.latestPublicationVersion}.
+              </p>
+              <p className="text-xs text-kfactory-warning">
+                Policy <CodeText>{reason.policy}</CodeText>, required action{' '}
+                <CodeText>{reason.requiredAction}</CodeText>, acknowledged{' '}
+                {reason.acknowledged ? 'yes' : 'no'} ·{' '}
+                <CodeText>{formatReasonCode(reason.reason)}</CodeText>
+              </p>
             </>
           )}
         </li>
@@ -139,9 +170,9 @@ function DependencyWaitingReasons({ reasons }: { reasons: readonly DependencyWai
     <ul className="space-y-1">
       {reasons.map((reason, index) => (
         <li key={`${reason.workItemId}-${index}`} className="text-xs break-words">
-          dependency <CodeText>{reason.workItemId}</CodeText>: expected{' '}
-          <CodeText>{reason.expectedState}</CodeText>, current{' '}
-          <CodeText>{reason.currentState ?? 'unknown'}</CodeText> — {reason.reason}
+          Waiting for <CodeText>{reason.workItemId}</CodeText> to reach {reason.expectedState}{' '}
+          (currently {reason.currentState ?? 'unknown'}) —{' '}
+          <span className="text-muted-foreground">{formatReasonCode(reason.reason)}</span>
         </li>
       ))}
     </ul>
@@ -262,7 +293,7 @@ function AssertionList({ assertions }: { assertions: readonly AssertionReference
               <CodeText>{assertion.createdBy}</CodeText>
             </Field>
             <Field label="Created">
-              <CodeText>{assertion.createdAt}</CodeText>
+              <ViewerTimestamp value={assertion.createdAt} />
             </Field>
           </Fields>
         </li>
@@ -368,7 +399,13 @@ function TargetReadBlock({ label, read }: { label: string; read: TaskTargetRead 
   );
 }
 
-function GraphBlock({ graph }: { graph: KFactoryTaskGraph }) {
+function GraphBlock({
+  graph,
+  unitHref,
+}: {
+  graph: KFactoryTaskGraph;
+  unitHref?: (id: string) => string;
+}) {
   const waitingEntries = Object.entries(graph.waiting);
   return (
     <Fields>
@@ -398,16 +435,27 @@ function GraphBlock({ graph }: { graph: KFactoryTaskGraph }) {
         {waitingEntries.length === 0 ? (
           <span className="text-muted-foreground">none</span>
         ) : (
-          <ul className="space-y-1">
+          <ul className="space-y-2">
             {waitingEntries.map(([unitId, reasons]) => (
-              <li key={unitId} className="text-xs break-words">
-                <CodeText>{unitId}</CodeText>:{' '}
-                {reasons
-                  .map(
-                    reason =>
-                      `${reason.workItemId} expects ${reason.expectedState} (current ${reason.currentState ?? 'unknown'})`
-                  )
-                  .join('; ')}
+              <li key={unitId} className="min-w-0 space-y-1 text-xs">
+                {unitHref ? (
+                  <ViewerLink href={unitHref(unitId)} ariaLabel={`Open waiting unit ${unitId}`}>
+                    {unitId}
+                  </ViewerLink>
+                ) : (
+                  <CodeText>{unitId}</CodeText>
+                )}
+                <ul className="space-y-0.5">
+                  {reasons.map((reason, index) => (
+                    <li
+                      key={`${reason.workItemId}-${reason.expectedState}-${index}`}
+                      className="break-words text-kfactory-warning"
+                    >
+                      Waiting for {reason.workItemId} to reach {reason.expectedState} (currently{' '}
+                      {reason.currentState ?? 'unknown'})
+                    </li>
+                  ))}
+                </ul>
               </li>
             ))}
           </ul>
@@ -444,7 +492,7 @@ function UnitBlock({ unit }: { unit: KFactoryTaskUnit }) {
                   <span className="min-w-0 break-words">{item.label}</span>
                   <CodeText>{item.id}</CodeText>
                   {item.completedBy ? <CodeText>{item.completedBy}</CodeText> : null}
-                  {item.completedAt ? <CodeText>{item.completedAt}</CodeText> : null}
+                  {item.completedAt ? <ViewerTimestamp value={item.completedAt} /> : null}
                 </li>
               ))}
             </ul>
@@ -592,7 +640,11 @@ function PublicationEntryBlock({ entry }: { entry: KFactoryViewerPublicationEntr
           <CodeText>{publication.acceptance.status}</CodeText>, version{' '}
           {publication.acceptance.version}, decided by{' '}
           <CodeText>{publication.acceptance.decidedBy ?? 'nobody'}</CodeText>, decided at{' '}
-          <CodeText>{publication.acceptance.decidedAt ?? '—'}</CodeText>
+          {publication.acceptance.decidedAt ? (
+            <ViewerTimestamp value={publication.acceptance.decidedAt} />
+          ) : (
+            '—'
+          )}
         </Field>
         <Field label="Supersedes">
           {publication.supersedesPublicationId ? (
@@ -603,11 +655,11 @@ function PublicationEntryBlock({ entry }: { entry: KFactoryViewerPublicationEntr
         </Field>
         <Field label="Created">
           <CodeText>{publication.createdBy}</CodeText> at{' '}
-          <CodeText>{publication.createdAt}</CodeText>
+          <ViewerTimestamp value={publication.createdAt} />
         </Field>
         <Field label="Document retired">
           {publication.documentRetiredAt ? (
-            <CodeText>{publication.documentRetiredAt}</CodeText>
+            <ViewerTimestamp value={publication.documentRetiredAt} />
           ) : (
             <span className="text-muted-foreground">no</span>
           )}
@@ -675,7 +727,7 @@ function ConsumerDrift({ consumers }: { consumers: KFactoryArtifactConsumersResu
                     by <CodeText>{consumer.acknowledgment.actor}</CodeText>
                   </div>
                   <div>
-                    <CodeText>{consumer.acknowledgment.createdAt}</CodeText>
+                    <ViewerTimestamp value={consumer.acknowledgment.createdAt} />
                   </div>
                   <div>
                     publication <CodeText>{consumer.acknowledgment.publicationId}</CodeText> v
@@ -705,7 +757,7 @@ function ConsumerDrift({ consumers }: { consumers: KFactoryArtifactConsumersResu
               </div>
               <div className="text-xs">
                 by <CodeText>{consumer.consumption.createdBy}</CodeText> at{' '}
-                <CodeText>{consumer.consumption.createdAt}</CodeText>
+                <ViewerTimestamp value={consumer.consumption.createdAt} />
               </div>
               {consumer.consumption.attemptId ? (
                 <div className="text-xs">
@@ -793,7 +845,7 @@ function HandoffRevisionFields({ revision }: { revision: KFactoryHandoffRevision
         <CodeText>{revision.createdBy}</CodeText>
       </Field>
       <Field label="Created">
-        <CodeText>{revision.createdAt}</CodeText>
+        <ViewerTimestamp value={revision.createdAt} />
       </Field>
       <Field label="Output publication IDs">
         <IdList ids={revision.outputPublicationIds} />
@@ -853,10 +905,10 @@ function HandoffSelectionBlock({
         </Field>
         <Field label="Version">{handoff.version}</Field>
         <Field label="Created">
-          <CodeText>{handoff.createdAt}</CodeText>
+          <ViewerTimestamp value={handoff.createdAt} />
         </Field>
         <Field label="Updated">
-          <CodeText>{handoff.updatedAt}</CodeText>
+          <ViewerTimestamp value={handoff.updatedAt} />
         </Field>
       </Fields>
 
@@ -879,7 +931,7 @@ function HandoffSelectionBlock({
                   {entry.attemptId ? <CodeText>{entry.attemptId}</CodeText> : '—'}
                 </DataCell>
                 <DataCell className="whitespace-nowrap">
-                  <CodeText>{entry.createdAt}</CodeText>
+                  <ViewerTimestamp value={entry.createdAt} />
                 </DataCell>
                 <DataCell>
                   <div className="flex flex-wrap items-center gap-2">
@@ -956,12 +1008,41 @@ function HandoffSelectionBlock({
   );
 }
 
+function messageActorLabel(actor: KFactoryMessageSummary['actor']): ReactNode {
+  return actor.kind === 'factory' ? 'factory' : <CodeText>{actor.userId}</CodeText>;
+}
+
+function MessageSummaryLine({
+  message,
+  query,
+  basePath = '/kfactory',
+}: {
+  message: KFactoryMessageSummary;
+  query: KFactoryViewerQuery;
+  basePath?: string;
+}) {
+  return (
+    <li className="min-w-0 text-xs break-words">
+      <ViewerLink
+        href={messageHref(query, message.id, basePath)}
+        ariaLabel={`Open related message ${message.id}`}
+      >
+        {message.kind}
+      </ViewerLink>{' '}
+      · {messageActorLabel(message.actor)} · <ViewerTimestamp value={message.createdAt} /> ·{' '}
+      <CodeText>{message.id}</CodeText>
+    </li>
+  );
+}
+
 function MessageSelectionBlock({
   messageSelection,
+  messages,
   query,
   basePath = '/kfactory',
 }: {
   messageSelection: KFactoryViewerMessageSelection;
+  messages: KFactoryMessageSummary[];
   query: KFactoryViewerQuery;
   basePath?: string;
 }) {
@@ -975,6 +1056,12 @@ function MessageSelectionBlock({
   }
   if (messageSelection.kind !== 'ready') return null;
   const { message } = messageSelection;
+  const parentMessage = message.replyToMessageId
+    ? messages.find(candidate => candidate.id === message.replyToMessageId)
+    : undefined;
+  const threadMessages = messages.filter(
+    candidate => candidate.id !== message.id && candidate.threadId === message.threadId
+  );
   return (
     <div className="min-w-0 space-y-3 rounded-md border border-border p-3">
       <h4 className="type-label text-foreground">Message detail</h4>
@@ -997,10 +1084,55 @@ function MessageSelectionBlock({
           {message.targetUnitId ? <CodeText>{message.targetUnitId}</CodeText> : '—'}
         </Field>
         <Field label="Reply to">
-          {message.replyToMessageId ? <CodeText>{message.replyToMessageId}</CodeText> : '—'}
+          {message.replyToMessageId ? (
+            parentMessage ? (
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <ViewerLink
+                  href={messageHref(query, parentMessage.id, basePath)}
+                  ariaLabel={`Open parent message ${parentMessage.id}`}
+                >
+                  Parent message
+                </ViewerLink>
+                <span className="text-xs text-muted-foreground">
+                  {parentMessage.kind} · {messageActorLabel(parentMessage.actor)} ·{' '}
+                  <ViewerTimestamp value={parentMessage.createdAt} />
+                </span>
+                <CodeText>{parentMessage.id}</CodeText>
+              </span>
+            ) : (
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <ViewerLink
+                  href={messageHref(query, message.replyToMessageId, basePath)}
+                  ariaLabel={`Open parent message ${message.replyToMessageId}`}
+                >
+                  Parent message
+                </ViewerLink>
+                <span className="text-xs text-muted-foreground">(not on this page)</span>
+                <CodeText>{message.replyToMessageId}</CodeText>
+              </span>
+            )
+          ) : (
+            '—'
+          )}
         </Field>
         <Field label="Thread">
           <CodeText>{message.threadId}</CodeText>
+          {threadMessages.length > 0 ? (
+            <ul className="mt-1 space-y-1">
+              {threadMessages.map(candidate => (
+                <MessageSummaryLine
+                  key={candidate.id}
+                  message={candidate}
+                  query={query}
+                  basePath={basePath}
+                />
+              ))}
+            </ul>
+          ) : (
+            <span className="ml-2 text-xs text-muted-foreground">
+              No other messages on this page
+            </span>
+          )}
         </Field>
         <Field label="Document">
           {message.documentId ? <CodeText>{message.documentId}</CodeText> : '—'}
@@ -1013,7 +1145,7 @@ function MessageSelectionBlock({
         </Field>
         <Field label="Version">{message.version}</Field>
         <Field label="Created">
-          <CodeText>{message.createdAt}</CodeText>
+          <ViewerTimestamp value={message.createdAt} />
         </Field>
       </Fields>
       <InertPre text={message.body} label="Message body" />
@@ -1077,10 +1209,10 @@ function TaskRecord({
             </Field>
           )}
           <Field label="Created">
-            <CodeText>{task.task.createdAt}</CodeText>
+            <ViewerTimestamp value={task.task.createdAt} />
           </Field>
           <Field label="Updated">
-            <CodeText>{task.task.updatedAt}</CodeText>
+            <ViewerTimestamp value={task.task.updatedAt} />
           </Field>
         </Fields>
       </SubSection>
@@ -1103,7 +1235,7 @@ function TaskRecord({
                 </DataCell>
                 <DataCell>{entry.machineVersion}</DataCell>
                 <DataCell className="whitespace-nowrap">
-                  <CodeText>{entry.createdAt}</CodeText>
+                  <ViewerTimestamp value={entry.createdAt} />
                 </DataCell>
                 <DataCell>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1140,7 +1272,7 @@ function TaskRecord({
                 <CodeText>{promptRevision.revision.state}</CodeText>
               </Field>
               <Field label="Created">
-                <CodeText>{promptRevision.revision.createdAt}</CodeText>
+                <ViewerTimestamp value={promptRevision.revision.createdAt} />
               </Field>
               <Field label="Machine version">
                 {promptRevision.revision.machineVersion} (task machine version{' '}
@@ -1170,6 +1302,19 @@ function TaskRecord({
   );
 }
 
+function pageCountMeta(list: { items: readonly unknown[]; nextCursor: string | null }): string {
+  if (list.items.length === 0) return 'none';
+  return `${list.items.length}${list.nextCursor !== null ? '+' : ''}`;
+}
+
+function messagesMeta(
+  list: { items: readonly unknown[]; nextCursor: string | null },
+  view: 'all' | 'open-questions'
+): string {
+  const count = pageCountMeta(list);
+  return view === 'open-questions' ? `${count} · open questions` : count;
+}
+
 function TaskActivity({
   task,
   query,
@@ -1181,13 +1326,21 @@ function TaskActivity({
 }) {
   return (
     <div className="divide-y border-y">
-      <Disclosure title="Publications and consumer drift" open={!!query.publicationsCursor}>
+      <Disclosure
+        title="Publications and consumer drift"
+        meta={pageCountMeta(task.publications)}
+        open={!!query.publicationsCursor}
+      >
         <SubSection title="Publications and consumer drift">
           <PublicationsBlock publications={task.publications} query={query} basePath={basePath} />
         </SubSection>
       </Disclosure>
 
-      <Disclosure title="Handoffs" open={!!(query.handoff || query.handoffsCursor)}>
+      <Disclosure
+        title="Handoffs"
+        meta={pageCountMeta(task.handoffs)}
+        open={!!(query.handoff || query.handoffsCursor)}
+      >
         <SubSection title="Handoffs">
           {task.handoffs.items.length === 0 ? (
             <Notice tone="empty">No handoffs saved for this plan.</Notice>
@@ -1210,7 +1363,7 @@ function TaskActivity({
                     {handoff.currentRevision.version}
                   </DataCell>
                   <DataCell className="whitespace-nowrap">
-                    <CodeText>{handoff.updatedAt}</CodeText>
+                    <ViewerTimestamp value={handoff.updatedAt} />
                   </DataCell>
                   <DataCell>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1250,6 +1403,7 @@ function TaskActivity({
 
       <Disclosure
         title="Messages"
+        meta={messagesMeta(task.messages, task.messagesView)}
         open={!!(query.message || query.messagesView || query.messagesCursor)}
       >
         <SubSection
@@ -1331,7 +1485,7 @@ function TaskActivity({
                   </DataCell>
                   <DataCell>{message.version}</DataCell>
                   <DataCell className="whitespace-nowrap">
-                    <CodeText>{message.createdAt}</CodeText>
+                    <ViewerTimestamp value={message.createdAt} />
                   </DataCell>
                   <DataCell>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1363,13 +1517,14 @@ function TaskActivity({
           />
           <MessageSelectionBlock
             messageSelection={task.message}
+            messages={task.messages.items}
             query={query}
             basePath={basePath}
           />
         </SubSection>
       </Disclosure>
 
-      <Disclosure title="Journal" open={!!query.journalCursor}>
+      <Disclosure title="Journal" meta={pageCountMeta(task.journal)} open={!!query.journalCursor}>
         <SubSection title="Journal">
           <JournalBlock
             entries={task.journal.items}
@@ -1391,16 +1546,26 @@ function TaskActivity({
 
 function Disclosure({
   title,
+  meta,
   open,
   children,
 }: {
   title: string;
+  meta?: ReactNode;
   open?: boolean;
   children: ReactNode;
 }) {
   return (
     <details open={open} className="group/section min-w-0">
-      <summary className="cursor-pointer py-3 text-sm font-medium hover:text-link">{title}</summary>
+      <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-1 py-3 text-sm font-medium hover:text-link">
+        <ChevronRight
+          size={15}
+          aria-hidden
+          className="shrink-0 text-muted-foreground transition-transform group-open/section:rotate-90"
+        />
+        <span>{title}</span>
+        {meta ? <span className="type-label font-normal text-muted-foreground">{meta}</span> : null}
+      </summary>
       <div className="min-w-0 space-y-3 pb-4">{children}</div>
     </details>
   );
@@ -1420,7 +1585,8 @@ function UnitList({
   return (
     <ul aria-label="Work units" className="divide-y overflow-clip rounded-lg border">
       {units.map(unit => {
-        const waiting = graph.waiting[unit.id]?.length > 0;
+        const waitingReasons = graphWaitingReasons(graph, unit.id);
+        const waiting = waitingReasons.length > 0;
         const complete = unit.state === 'done';
         const Icon = complete
           ? CheckCircle2
@@ -1431,7 +1597,8 @@ function UnitList({
               : Circle;
         return (
           <li key={unit.id}>
-            <a
+            <Link
+              prefetch={false}
               href={href(unit.id)}
               aria-current={unit.id === selected || undefined}
               className="group flex min-h-12 items-start gap-3 px-3 py-3 hover:bg-surface-raised focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-[current]:bg-surface-selected sm:items-center sm:px-4"
@@ -1441,7 +1608,7 @@ function UnitList({
                 aria-hidden
                 className={cn(
                   'mt-0.5 shrink-0 sm:mt-0',
-                  complete || !waiting ? 'text-status-success-icon' : 'text-status-warning-icon'
+                  complete || !waiting ? 'text-kfactory-success-icon' : 'text-kfactory-warning-icon'
                 )}
               />
               <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
@@ -1466,16 +1633,50 @@ function UnitList({
                     {graph.prerequisites[unit.id]?.length ?? 0}
                   </span>
                 )}
-                {waiting && <span className="text-xs text-status-warning">Waiting</span>}
+                {waiting && (
+                  <span
+                    className="text-xs text-kfactory-warning"
+                    title={waitingReasons
+                      .map(
+                        reason =>
+                          `Waiting for ${reason.workItemId} to reach ${reason.expectedState} (currently ${reason.currentState ?? 'unknown'})`
+                      )
+                      .join('; ')}
+                  >
+                    Waiting on {waitingReasons.map(reason => reason.workItemId).join(', ')}
+                  </span>
+                )}
                 <span className="max-w-full rounded-full border px-2 py-0.5 text-xs wrap-anywhere">
                   {unit.state}
                 </span>
               </span>
-            </a>
+            </Link>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+function UnitProgressSummary({ units }: { units: KFactoryTaskUnit[] }) {
+  const total = units.length;
+  const done = units.filter(unit => unit.state === 'done').length;
+  const running = units.filter(unit => unit.state === 'in-progress').length;
+  if (total > 0 && done === total) {
+    return (
+      <div className="text-kfactory-success text-xs whitespace-nowrap tabular-nums">
+        all {total} {total === 1 ? 'task' : 'tasks'} completed
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-xs whitespace-nowrap tabular-nums">
+      <span className="text-kfactory-warning">{running} running</span>
+      <span className="text-muted-foreground">,</span>
+      <span className="text-kfactory-success">{done} completed</span>
+      <span className="text-muted-foreground">,</span>
+      <span className="text-muted-foreground">{total} total</span>
+    </div>
   );
 }
 
@@ -1496,38 +1697,19 @@ function Execution({
   const target = data.transitions?.units.find(
     entry => entry.target.kind === 'unit' && entry.target.unitId === selected?.id
   );
+  const selectedWaitingReasons = selected ? graphWaitingReasons(snapshot.graph, selected.id) : [];
   const href = (id: string) => {
     const milestone = units.some(unit => unit.id === id) ? query.milestone : undefined;
     return `${unitHref(query, id, milestone, basePath)}#unit-detail`;
   };
-  const toggleClass =
-    'inline-flex min-h-11 items-center gap-1.5 px-3 text-sm text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-surface-raised aria-[current=page]:text-foreground md:min-h-9';
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-sm font-semibold">
-          Work units{' '}
-          <span className="ml-1 font-mono text-xs text-muted-foreground">{units.length}</span>
-        </h3>
-        <nav aria-label="Execution view" className="flex divide-x overflow-clip rounded-lg border">
-          <a
-            href={buildKFactoryViewerHref(query, { view: null }, basePath)}
-            aria-current={!query.view ? 'page' : undefined}
-            className={toggleClass}
-          >
-            <List size={15} aria-hidden />
-            List
-          </a>
-          <a
-            href={buildKFactoryViewerHref(query, { view: 'diagram' }, basePath)}
-            aria-current={query.view ? 'page' : undefined}
-            className={toggleClass}
-          >
-            <Waypoints size={15} aria-hidden />
-            Diagram
-          </a>
-        </nav>
-      </div>
+      {!query.view ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <h3 className="text-sm font-semibold">Work units</h3>
+          <UnitProgressSummary units={units} />
+        </div>
+      ) : null}
       {data.promptRevision.kind === 'revision' && (
         <Notice tone="empty">
           Viewing task version {snapshot.version}.{' '}
@@ -1555,7 +1737,8 @@ function Execution({
         <section aria-label="Unit details" id="unit-detail" className="scroll-mt-16 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold">Unit details</h3>
-            <a
+            <Link
+              prefetch={false}
               href={buildKFactoryViewerHref(
                 {
                   task: data.task.id,
@@ -1571,19 +1754,29 @@ function Execution({
               aria-label="Close unit details"
             >
               <X aria-hidden size={16} />
-            </a>
+            </Link>
           </div>
           <UnitBlock unit={selected} />
-          {snapshot.graph.waiting[selected.id]?.map(reason => (
-            <p
-              key={`${reason.workItemId}:${reason.expectedState}`}
-              className="text-sm text-status-warning"
-            >
-              Waiting for{' '}
-              <ViewerLink href={href(reason.workItemId)}>{reason.workItemId}</ViewerLink> to reach{' '}
-              {reason.expectedState} (currently {reason.currentState ?? 'unknown'}).
-            </p>
-          ))}
+          {selectedWaitingReasons.length ? (
+            <div className="space-y-2">
+              {selectedWaitingReasons.map(reason => (
+                <div
+                  key={`${reason.workItemId}:${reason.expectedState}`}
+                  className="rounded-md border border-kfactory-warning-border bg-kfactory-warning-surface px-3 py-2 text-sm text-kfactory-warning"
+                >
+                  <p className="font-medium">
+                    Waiting for{' '}
+                    <ViewerLink href={href(reason.workItemId)}>{reason.workItemId}</ViewerLink> to
+                    reach {reason.expectedState}
+                  </p>
+                  <p className="mt-1 text-xs">
+                    Currently {reason.currentState ?? 'unknown'} · condition {reason.condition} ·{' '}
+                    {formatReasonCode(reason.reason)}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : null}
           {data.promptRevision.kind === 'current' && (
             <>
               <FileBrowser
@@ -1593,7 +1786,10 @@ function Execution({
                 basePath={basePath}
               />
               {target && (
-                <Disclosure title="Transition readiness and evidence">
+                <Disclosure
+                  title="Transition readiness and evidence"
+                  meta={target.graphReady ? 'graph ready' : 'waiting reasons'}
+                >
                   <TargetReadBlock read={target} label="Unit" />
                 </Disclosure>
               )}
@@ -1605,14 +1801,17 @@ function Execution({
         !selected &&
         data.transitions &&
         data.promptRevision.kind === 'current' && (
-          <Disclosure title="Task readiness and evidence">
+          <Disclosure
+            title="Task readiness and evidence"
+            meta={data.transitions.task.graphReady ? 'graph ready' : 'waiting reasons'}
+          >
             <TargetReadBlock read={data.transitions.task} label="Task" />
             <Fields>
               <Field label="Ready units">
                 <IdList ids={data.transitions.readyUnits} />
               </Field>
             </Fields>
-            <GraphBlock graph={snapshot.graph} />
+            <GraphBlock graph={snapshot.graph} unitHref={href} />
           </Disclosure>
         )}
       {data.activity && <TaskActivity task={data.activity} query={query} basePath={basePath} />}
@@ -1623,12 +1822,10 @@ function Execution({
 export function TaskSection({
   task: data,
   query,
-  refresh,
   basePath = '/kfactory',
 }: {
   task: SelectedTask;
   query: KFactoryViewerQuery;
-  refresh: ReactNode;
   basePath?: string;
 }) {
   const { task } = data;
@@ -1636,40 +1833,51 @@ export function TaskSection({
   const milestone = snapshot.milestones.find(m => m.id === query.milestone);
   const units = snapshot.units.filter(unit => !milestone || unit.milestoneId === milestone.id);
   const scope = { task: task.id, milestone: milestone?.id };
-  const title = milestone
-    ? milestone.id
-    : snapshot.prompt
-        .trim()
-        .split(/[\r\n]/, 1)[0]
-        .slice(0, 110);
+  const progress = {
+    total: units.length,
+    done: units.filter(unit => unit.state === 'done').length,
+    inProgress: units.filter(unit => unit.state === 'in-progress').length,
+  };
+  const taskTitle = snapshot.prompt.trim().split(/[\r\n]/, 1)[0];
+  const milestoneTitle = milestone
+    ? (milestone.plan ?? '')
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(line => line.trim())
+        .find(Boolean) ||
+      (milestone.exitCriteria ?? '')
+        .replace(/\r\n/g, '\n')
+        .split('\n')
+        .map(line => line.trim())
+        .find(Boolean) ||
+      'Untitled milestone'
+    : '';
   return (
-    <>
-      <header className="flex items-start justify-between gap-3">
-        <div className="min-w-0 space-y-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <a
-              href={taskHref(query, task.id, undefined, basePath)}
-              className="font-mono hover:text-link"
-            >
-              Task {task.id.slice(0, 8)}
-            </a>
-            {milestone && <span>/ Milestone</span>}
-            <span className="rounded border px-1.5 py-0.5 wrap-anywhere">
-              {milestone
-                ? milestone.outline
-                  ? 'Outline'
-                  : `${units.length} ${units.length === 1 ? 'unit' : 'units'}`
-                : snapshot.state}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden p-4 md:p-6">
+      <header className="min-w-0 shrink-0">
+        {milestone ? (
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span className="inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-surface-raised px-2 font-mono text-sm font-semibold tracking-wide text-muted-foreground">
+              {milestone.id}
             </span>
+            <TaskProgressBadge progress={progress} className="mt-1" />
+            <h2
+              className="line-clamp-2 min-w-0 text-xl font-semibold wrap-anywhere"
+              title={milestoneTitle}
+            >
+              {milestoneTitle}
+            </h2>
           </div>
-          <h2 className="text-xl font-semibold wrap-anywhere">{title || 'Untitled task'}</h2>
-          {milestone?.plan && (
-            <p className="line-clamp-2 text-sm wrap-anywhere text-muted-foreground">
-              {milestone.plan}
-            </p>
-          )}
-        </div>
-        {refresh}
+        ) : (
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span className="rounded border px-1.5 py-0.5 wrap-anywhere">{snapshot.state}</span>
+            </div>
+            <h2 className="line-clamp-2 text-xl font-semibold wrap-anywhere" title={taskTitle}>
+              {taskTitle.slice(0, 110) || 'Untitled task'}
+            </h2>
+          </div>
+        )}
       </header>
       {data.promptRevision.kind === 'stale' && (
         <Notice tone="stale">
@@ -1678,13 +1886,25 @@ export function TaskSection({
         </Notice>
       )}
       <ViewerTabs
-        active={query.tab ?? KFACTORY_VIEWER_TABS.documents}
+        active={
+          query.tab === KFACTORY_VIEWER_TABS.execution
+            ? query.view
+              ? 'diagram'
+              : 'tasks'
+            : 'documents'
+        }
         documentsHref={buildKFactoryViewerHref(scope, {}, basePath)}
-        executionHref={buildKFactoryViewerHref(
+        tasksHref={buildKFactoryViewerHref(
           { ...scope, tab: KFACTORY_VIEWER_TABS.execution },
           {},
           basePath
         )}
+        diagramHref={buildKFactoryViewerHref(
+          { ...scope, tab: KFACTORY_VIEWER_TABS.execution, view: 'diagram' },
+          {},
+          basePath
+        )}
+        tasksProgress={progress}
       >
         {query.tab === KFACTORY_VIEWER_TABS.execution ? (
           <Execution data={data} units={units} query={query} basePath={basePath} />
@@ -1697,7 +1917,7 @@ export function TaskSection({
           />
         )}
         {milestone ? (
-          <Disclosure title="Milestone plan and exit criteria">
+          <Disclosure title="Milestone plan and exit criteria" meta="milestone">
             {milestone.plan && <InertPre label="Milestone plan" text={milestone.plan} />}
             {milestone.exitCriteria && (
               <InertPre label="Exit criteria" text={milestone.exitCriteria} />
@@ -1709,12 +1929,13 @@ export function TaskSection({
         ) : (
           <Disclosure
             title="Task details and prompt history"
+            meta={`${task.revisions.length} prompt ${task.revisions.length === 1 ? 'version' : 'versions'}`}
             open={!!query.revision || data.promptRevision.kind === 'stale'}
           >
             <TaskRecord task={data} query={query} basePath={basePath} />
           </Disclosure>
         )}
       </ViewerTabs>
-    </>
+    </div>
   );
 }

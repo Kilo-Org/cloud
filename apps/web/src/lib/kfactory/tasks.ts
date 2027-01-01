@@ -1902,11 +1902,68 @@ export async function listKFactoryTasks(
   };
 }
 
-export type KFactoryTaskTreeItem = KFactoryTaskSummary & { milestoneIds: string[] };
+export type KFactoryTaskProgress = {
+  total: number;
+  done: number;
+  inProgress: number;
+};
 
-export async function listKFactoryTaskTree(db: KFactoryDatabase, ownerId: string) {
+export type KFactoryTaskTreeMilestone = {
+  id: string;
+  title: string;
+  progress: KFactoryTaskProgress;
+};
+
+export type KFactoryTaskTreeItem = KFactoryTaskSummary & {
+  title: string;
+  progress: KFactoryTaskProgress;
+  milestones: KFactoryTaskTreeMilestone[];
+};
+
+function emptyProgress(): KFactoryTaskProgress {
+  return { total: 0, done: 0, inProgress: 0 };
+}
+
+function accumulateProgress(progress: KFactoryTaskProgress, state: string): void {
+  progress.total += 1;
+  if (state === 'done') progress.done += 1;
+  else if (state === 'in-progress') progress.inProgress += 1;
+}
+
+function treeTitle(text: string | undefined, fallback: string): string {
+  if (!text) return fallback;
+  const line = text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(entry => entry.trim())
+    .find(entry => entry.length > 0);
+  return line ? line.slice(0, 300) : fallback;
+}
+
+async function loadContentTextsByIds(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string,
+  ids: string[]
+): Promise<Map<string, string>> {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return new Map();
+  return loadReadyTaskContentTextsBestEffort(db, store, ownerId, unique);
+}
+
+export async function listKFactoryTaskTree(
+  db: KFactoryDatabase,
+  store: KFactoryBlobStore,
+  ownerId: string
+) {
   const rows = await db
-    .select({ ...taskSummarySelection, milestoneId: taskRevisionMilestones.milestoneId })
+    .select({
+      ...taskSummarySelection,
+      promptContentId: taskRevisions.promptContentId,
+      milestoneId: taskRevisionMilestones.milestoneId,
+      planContentId: taskRevisionMilestones.planContentId,
+      exitCriteriaContentId: taskRevisionMilestones.exitCriteriaContentId,
+    })
     .from(tasks)
     .innerJoin(
       taskRevisions,
@@ -1915,11 +1972,64 @@ export async function listKFactoryTaskTree(db: KFactoryDatabase, ownerId: string
     .leftJoin(taskRevisionMilestones, eq(taskRevisionMilestones.revisionId, taskRevisions.id))
     .where(eq(tasks.ownerId, ownerId))
     .orderBy(desc(tasks.updatedAt), asc(tasks.id), asc(taskRevisionMilestones.position));
+  const contentIds: string[] = [];
+  for (const row of rows) {
+    contentIds.push(row.promptContentId);
+    if (row.planContentId) contentIds.push(row.planContentId);
+    if (row.exitCriteriaContentId) contentIds.push(row.exitCriteriaContentId);
+  }
+  const textById = await loadContentTextsByIds(db, store, ownerId, contentIds);
+  const unitRows = await db
+    .select({
+      taskId: tasks.id,
+      milestoneId: taskRevisionUnits.milestoneId,
+      state: taskRevisionUnits.state,
+    })
+    .from(tasks)
+    .innerJoin(
+      taskRevisions,
+      and(eq(taskRevisions.id, tasks.currentRevisionId), eq(taskRevisions.taskId, tasks.id))
+    )
+    .innerJoin(taskRevisionUnits, eq(taskRevisionUnits.revisionId, taskRevisions.id))
+    .where(eq(tasks.ownerId, ownerId));
+  const taskProgress = new Map<string, KFactoryTaskProgress>();
+  const milestoneProgress = new Map<string, KFactoryTaskProgress>();
+  for (const row of unitRows) {
+    const taskBucket = taskProgress.get(row.taskId) ?? emptyProgress();
+    accumulateProgress(taskBucket, row.state);
+    taskProgress.set(row.taskId, taskBucket);
+    if (row.milestoneId !== null) {
+      const key = `${row.taskId}:${row.milestoneId}`;
+      const milestoneBucket = milestoneProgress.get(key) ?? emptyProgress();
+      accumulateProgress(milestoneBucket, row.state);
+      milestoneProgress.set(key, milestoneBucket);
+    }
+  }
   const tree = new Map<string, KFactoryTaskTreeItem>();
   for (const row of rows) {
-    const item: KFactoryTaskTreeItem = tree.get(row.id) ?? { ...toSummary(row), milestoneIds: [] };
-    if (row.milestoneId !== null) item.milestoneIds.push(row.milestoneId);
-    tree.set(row.id, item);
+    let item = tree.get(row.id);
+    if (!item) {
+      item = {
+        ...toSummary(row),
+        title: treeTitle(textById.get(row.promptContentId), 'Untitled task'),
+        progress: { ...(taskProgress.get(row.id) ?? emptyProgress()) },
+        milestones: [],
+      };
+      tree.set(row.id, item);
+    }
+    if (row.milestoneId !== null) {
+      const planText = row.planContentId ? textById.get(row.planContentId) : undefined;
+      const exitText = row.exitCriteriaContentId
+        ? textById.get(row.exitCriteriaContentId)
+        : undefined;
+      item.milestones.push({
+        id: row.milestoneId,
+        title: treeTitle(planText, '') || treeTitle(exitText, '') || 'Untitled milestone',
+        progress: {
+          ...(milestoneProgress.get(`${row.id}:${row.milestoneId}`) ?? emptyProgress()),
+        },
+      });
+    }
   }
   return [...tree.values()];
 }

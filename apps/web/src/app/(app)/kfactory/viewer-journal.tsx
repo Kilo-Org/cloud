@@ -1,5 +1,13 @@
 import type { KFactoryViewerJournalEntry } from './viewer-data';
-import { CodeText, DataCell, DataRow, DataTable, Notice, Pagination } from './viewer-ui';
+import {
+  CodeText,
+  DataCell,
+  DataRow,
+  DataTable,
+  Notice,
+  Pagination,
+  ViewerTimestamp,
+} from './viewer-ui';
 
 function actorLabel(entry: KFactoryViewerJournalEntry): string {
   return entry.actor.kind === 'factory' ? 'factory' : entry.actor.userId;
@@ -51,10 +59,8 @@ export function JournalBlock({
         >
           {entries.map(entry => (
             <DataRow key={entry.id}>
-              <DataCell className="whitespace-nowrap">
-                <time dateTime={entry.timestamp}>
-                  <CodeText>{entry.timestamp}</CodeText>
-                </time>
+              <DataCell>
+                <ViewerTimestamp value={entry.timestamp} />
               </DataCell>
               <DataCell className="break-all">
                 <CodeText>{actorLabel(entry)}</CodeText>

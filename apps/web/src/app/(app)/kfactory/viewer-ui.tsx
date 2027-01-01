@@ -1,3 +1,4 @@
+import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { badgeVariants, type BadgeVariantProps } from '@/components/ui/badge-variants';
 import {
@@ -98,18 +99,48 @@ export function ViewerLink({
   ariaLabel?: string;
 }) {
   return (
-    <a
+    <Link
       href={href}
+      prefetch={false}
       aria-label={ariaLabel}
       className="type-body text-link hover:text-link-hover rounded-sm underline-offset-4 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
     >
       {children}
-    </a>
+    </Link>
   );
 }
 
 export function CodeText({ children }: { children: ReactNode }) {
   return <code className="font-mono text-xs break-all text-foreground">{children}</code>;
+}
+
+const viewerTimestampFormatter = new Intl.DateTimeFormat('en-US', {
+  year: 'numeric',
+  month: 'short',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'UTC',
+  timeZoneName: 'short',
+});
+
+export function ViewerTimestamp({ value, className }: { value: string; className?: string }) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return (
+      <span className={cn('text-xs break-all text-muted-foreground', className)}>{value}</span>
+    );
+  }
+  return (
+    <time
+      dateTime={value}
+      title={value}
+      className={cn('whitespace-nowrap text-xs text-muted-foreground', className)}
+    >
+      {viewerTimestampFormatter.format(date)}
+    </time>
+  );
 }
 
 export function Fields({ children }: { children: ReactNode }) {
@@ -154,9 +185,9 @@ export function Notice({
       className={cn(
         'type-body rounded-md border px-3 py-2',
         tone === 'unavailable'
-          ? 'border-status-warning-border bg-status-warning-surface text-status-warning'
+          ? 'border-kfactory-warning-border bg-kfactory-warning-surface text-kfactory-warning'
           : tone === 'stale'
-            ? 'border-status-warning-border bg-status-warning-surface text-status-warning'
+            ? 'border-kfactory-warning-border bg-kfactory-warning-surface text-kfactory-warning'
             : 'border-border bg-surface-raised text-muted-foreground'
       )}
     >
@@ -226,7 +257,7 @@ export function Pagination({
   return (
     <nav aria-label={`${label} pagination`} className="flex flex-wrap items-center gap-3">
       {cursorStale ? (
-        <span className="type-label text-status-warning">
+        <span className="type-label text-kfactory-warning">
           The requested page is no longer available; showing the first page.
         </span>
       ) : null}

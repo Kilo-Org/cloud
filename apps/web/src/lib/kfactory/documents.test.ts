@@ -837,6 +837,80 @@ describe('KFactory task documents with real PostgreSQL', () => {
     );
   });
 
+  it('stores image documents as base64 and decodes image downloads', async () => {
+    const { store } = memoryStore();
+    const ownerId = `doc-image-owner-${randomUUID()}`;
+    const { task } = await createTask(db, store, ownerId, prdDrivenWorkflow, ['A']);
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+    const pngBase64 = pngBytes.toString('base64');
+    const image = await appliedCreate(db, store, ownerId, task.id, {
+      name: 'img/screenshot.png',
+      mediaType: 'image/png',
+      content: pngBase64,
+    });
+    expect(image.currentRevision).toMatchObject({
+      version: 1,
+      mediaType: 'image/png',
+      createdBy: ownerId,
+    });
+
+    const read = await getKFactoryDocument(db, store, ownerId, task.id, image.id);
+    expect(read?.content).toBe(pngBase64);
+    expect(read?.currentRevision.mediaType).toBe('image/png');
+    const revision = await readKFactoryDocumentRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      image.id,
+      image.currentRevision.id
+    );
+    expect(revision?.content).toBe(pngBase64);
+
+    const download = await downloadKFactoryDocumentRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      image.id,
+      image.currentRevision.id
+    );
+    if (!download) throw new Error('Expected image document download');
+    expect(download.fileName).toBe('screenshot.png');
+    expect(download.mediaType).toBe('image/png');
+    expect(Buffer.from(await new Response(download.stream).arrayBuffer())).toEqual(pngBytes);
+    expect(
+      await getKFactoryDocumentRevisionDownloadMetadata(
+        db,
+        ownerId,
+        task.id,
+        image.id,
+        image.currentRevision.id
+      )
+    ).toEqual({ fileName: 'screenshot.png', mediaType: 'image/png' });
+
+    const nextBytes = Buffer.from('next image bytes', 'utf8');
+    const nextBase64 = nextBytes.toString('base64');
+    const revised = await appliedRevise(db, store, ownerId, task.id, image.id, {
+      expectedVersion: 1,
+      content: nextBase64,
+      mediaType: 'image/webp',
+    });
+    const revisedDownload = await downloadKFactoryDocumentRevision(
+      db,
+      store,
+      ownerId,
+      task.id,
+      image.id,
+      revised.currentRevision.id
+    );
+    if (!revisedDownload) throw new Error('Expected revised image download');
+    expect(revisedDownload.mediaType).toBe('image/webp');
+    expect(Buffer.from(await new Response(revisedDownload.stream).arrayBuffer())).toEqual(
+      nextBytes
+    );
+  });
+
   it('enforces name, media, content, role, unit and collision validation', async () => {
     const { store } = memoryStore();
     const ownerId = `doc-owner-${randomUUID()}`;
@@ -871,7 +945,6 @@ describe('KFactory task documents with real PostgreSQL', () => {
     ).toBe(true);
 
     const invalidMediaTypes = [
-      'image/png',
       'application/octet-stream',
       'application/pdf',
       'application/zip',
@@ -909,6 +982,24 @@ describe('KFactory task documents with real PostgreSQL', () => {
       ).toBe(true);
     }
 
+    for (const mediaType of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']) {
+      expect(
+        createKFactoryDocumentInputSchema.safeParse({
+          name: 'image.png',
+          mediaType,
+          content: Buffer.from('image bytes').toString('base64'),
+        }).success
+      ).toBe(true);
+    }
+    for (const content of ['', 'Body.', 'aGVsbG8', '!!!!']) {
+      expect(
+        createKFactoryDocumentInputSchema.safeParse({
+          name: 'image.png',
+          mediaType: 'image/png',
+          content,
+        }).success
+      ).toBe(false);
+    }
     for (const content of ['', 'a\u0000b', 'lone\ud800surrogate', 'x'.repeat(1_000_001)]) {
       expect(
         createKFactoryDocumentInputSchema.safeParse({ name: 'file.txt', content }).success

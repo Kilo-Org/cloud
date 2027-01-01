@@ -222,17 +222,30 @@ stale access-cache reads and stale URLs show a scoped stale notice.
 
 Select a task or milestone in the explorer. **Documents** groups that scope's logical file paths into
 folders. Omit both scope IDs when creating a task file; set `milestoneId` for a milestone file or
-`unitId` for a unit file. Select a file for its text and version history. **Execution** lists all units
-for the task, or just that milestone's units. The diagram shows dependencies, marking direct
+`unitId` for a unit file. Select a file for its text or image preview and version history. **Tasks** lists all units
+for the task, or just that milestone's units; the **Diagram** view shows dependencies, marking direct
 prerequisites outside the selected milestone. Select a unit in either view to inspect its checklist,
 files and transition evidence. Task execution also exposes publications with consumer drift, handoffs,
 messages and the paged journal. Profile, document, handoff, message and version selections use validated query parameters on the
 active workspace route; saved text is loaded only for the selected item or immutable version.
-Use **Refresh** after API changes to re-read fresh workspace-scoped data. All saved text is rendered
-inertly as text, never as HTML, Markdown, links or fetched references. Viewer reads perform no
-writes, do not append journal entries and do not mutate idempotency or content state. Keep the
+Use **Refresh** after API changes to re-read fresh workspace-scoped data. Markdown documents render
+with raw HTML disabled; links are restricted to safe HTTP(S) destinations, and images are rendered
+inline only when they resolve to KFactory image documents in the workspace. External or `data:`
+images are never fetched automatically and render only as links or labels. Other saved text is
+rendered inertly as text, never as HTML or links. Viewer reads perform no writes, do not append
+journal entries and do not mutate idempotency or content state. Keep the
 account permission flow above for grant and revocation; the viewer adds no alternative
 authorization path.
+
+The viewer leads with the reader journey without chat history: the work-unit list names the
+prerequisite each waiting unit depends on, unit and task readiness lead with the human waiting
+reason and link expected/current state and condition detail, assertion decisions show their
+simulated environment and build, message detail links the reply parent and other thread messages
+on the loaded page, activity disclosures show loaded counts and the active message filter, and
+timestamps use readable UTC values with the exact ISO value in the `time` attribute and title.
+View changes report an accessible loading status, a failed read shows a distinct retry state
+instead of the unavailable or empty state, and empty workspaces explain how plans appear through
+the API.
 
 ## Workspace-scoped API
 
@@ -708,6 +721,59 @@ Run the complete local matrix, real local-agent scenarios and failure injection:
 ```bash
 pnpm --filter web kfactory:m0-local
 ```
+
+### Local viewer development
+
+The read-only viewer can be exercised locally without Production access using the same isolated
+PostgreSQL, local Blob substitute and synthetic identities:
+
+1. Prepare the local environment and loopback test database:
+   ```bash
+   pnpm dev:setup-env
+   pnpm test:db
+   ```
+   `pnpm test:db` starts the repository-managed PostgreSQL container and applies Cloud migrations. A
+   primary checkout reads the committed loopback `POSTGRES_URL` from `apps/web/.env.test`; an offset
+   worktree also writes its port to `apps/web/.env.test.local`.
+2. Run the local viewer browser suites (Next dev on `localhost:3310`, fake UTS session setup, a
+   fake Blob server and per-test owners/plans seeded through the real `/api/kfactory` HTTP API):
+   ```bash
+   pnpm --filter web kfactory:viewer-e2e
+   KFACTORY_VIEWER_MODE=missing-stores pnpm --filter web kfactory:viewer-e2e
+   pnpm --filter web kfactory:m0-smoke-local
+   ```
+   The enabled suite covers desktop and mobile navigation, empty/loading states, reply and
+   decision trace, both sidebars, workspace switching, teammate visibility, membership loss,
+   foreign/ungranted denials, revoked permissions and zero viewer writes. `KFACTORY_VIEWER_MODE=missing-stores`
+   covers the unavailable state and hidden navigation. The local manifest suite exercises the
+   Personal, organization and ungranted checks. Screenshots default to
+   `apps/web/test-results/kfactory-viewer/screenshots`; set `KFACTORY_VIEWER_SCREENSHOT_DIR` to a
+   fresh directory to keep captures across runs. Install Chromium once with
+   `pnpm --filter web exec playwright install chromium`. Each run creates unique synthetic owners
+   and reseeds its plans; to reset a manual local run, drop/recreate the `factory` database in the
+   loopback PostgreSQL container (or remove the compose volume and rerun `pnpm test:db`).
+3. For interactive inspection with the full local app, API, isolated PostgreSQL, Blob substitute and
+   local agent setup, run the M0 runner and keep its environment:
+   ```bash
+   pnpm --filter web kfactory:m0-local --keep-environment
+   ```
+   The script prints the synthetic base URL and run tag and writes evidence to
+   `/tmp/kfactory-m0-evidence-<runTag>` by default (or the `--evidence-dir <dir>` path). Synthetic
+   identities are recorded in that directory's `local-evidence.json` as
+   `kf-<tag>-a|b|c|d@example.com` and `kf-<tag>-admin|superadmin@admin.example.com`; sign in through
+   the local fake-login flow (`GET /api/auth/csrf` for a CSRF token and cookie, then
+   `POST /api/auth/callback/fake-login` with `csrfToken`, `email`, `callbackUrl` and `json=true`),
+   then open the printed base URL's `/kfactory` route. Use `--skip-agents` or
+   `KFACTORY_M0_AGENT_SCOPES=personal` for a shorter seed; the kept run is synthetic and
+   loopback-only. A kept run records `cleanup: null` in `local-evidence.json` and leaves its
+   resources named by the run tag behind; remove them explicitly:
+   ```bash
+   docker rm -f kf-m0-<runTag>-web kf-m0-<runTag>-blob kf-m0-<runTag>-pg
+   docker volume rm kf-m0-<runTag>-pgdata
+   rm -rf /tmp/kfactory-m0-local-<runTag>
+   ```
+   The evidence directory is preserved for inspection; delete it separately when it is no longer
+   needed.
 
 By default the script exports `HEAD` into a disposable build directory and builds
 `kfactory-local:<sha>` with `apps/web/tests/kfactory-m0-smoke/local/Dockerfile`. Set

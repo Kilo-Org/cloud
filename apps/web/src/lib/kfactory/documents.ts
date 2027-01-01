@@ -36,14 +36,39 @@ export const MAX_KFACTORY_DOCUMENT_NAME_CHARS = 200;
 export const MAX_KFACTORY_DOCUMENT_NAME_SEGMENTS = 10;
 export const MAX_KFACTORY_DOCUMENT_NAME_SEGMENT_CHARS = 100;
 export const MAX_KFACTORY_DOCUMENT_MEDIA_TYPE_CHARS = 100;
-export const MAX_KFACTORY_DOCUMENTS_PER_TASK = 200;
+export const MAX_KFACTORY_DOCUMENTS_PER_TASK = 1000;
 export const MAX_KFACTORY_DOCUMENTS_PER_UNIT = 50;
 export const MAX_KFACTORY_DOCUMENT_LIST_LIMIT = 100;
+export const MAX_KFACTORY_DOCUMENT_IMAGE_BYTES = 750_000;
 export const DEFAULT_KFACTORY_DOCUMENT_MEDIA_TYPE = 'text/plain';
 
 const documentNameSegmentPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const textMediaTypePattern =
   /^(?:text\/[a-z0-9][a-z0-9.+-]*|application\/(?:json|xml|toml|yaml|x-yaml|[a-z0-9][a-z0-9.+-]*\+(?:json|xml)))$/;
+const imageMediaTypePattern = /^image\/(?:png|jpeg|gif|webp|avif)$/;
+const base64ContentPattern = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export function isKFactoryImageMediaType(mediaType: string) {
+  return imageMediaTypePattern.test(mediaType);
+}
+
+function decodedBase64Bytes(value: string) {
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0;
+  return (value.length / 4) * 3 - padding;
+}
+
+function isSupportedImageContent(value: string) {
+  if (value.length === 0 || value.length % 4 !== 0) return false;
+  if (!base64ContentPattern.test(value)) return false;
+  const bytes = decodedBase64Bytes(value);
+  return bytes > 0 && bytes <= MAX_KFACTORY_DOCUMENT_IMAGE_BYTES;
+}
+
+export function isSupportedKFactoryDocumentContentForMediaType(mediaType: string, content: string) {
+  return isKFactoryImageMediaType(mediaType)
+    ? isSupportedImageContent(content)
+    : isSupportedDocumentContent(content);
+}
 
 function isValidDocumentName(value: string) {
   if (value.length < 1 || value.length > MAX_KFACTORY_DOCUMENT_NAME_CHARS) return false;
@@ -74,6 +99,15 @@ async function readDocumentTextStream(stream: ReadableStream<Uint8Array>) {
   return utf8Decoder.decode(bytes);
 }
 
+function bytesStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
 const documentNameSchema = z
   .string()
   .refine(isValidDocumentName, 'Document names must be safe logical paths');
@@ -82,7 +116,10 @@ const documentMediaTypeSchema = z
   .string()
   .min(1)
   .max(MAX_KFACTORY_DOCUMENT_MEDIA_TYPE_CHARS)
-  .regex(textMediaTypePattern, 'Document media types must be supported UTF-8 text types');
+  .refine(
+    value => textMediaTypePattern.test(value) || imageMediaTypePattern.test(value),
+    'Document media types must be supported UTF-8 text or image types'
+  );
 const documentContentSchema = z
   .string()
   .min(1)
@@ -102,7 +139,17 @@ export const createKFactoryDocumentInputSchema = z
     content: documentContentSchema,
   })
   .strict()
-  .refine(input => input.unitId == null || input.milestoneId == null);
+  .refine(input => input.unitId == null || input.milestoneId == null)
+  .superRefine((input, ctx) => {
+    const mediaType = input.mediaType ?? DEFAULT_KFACTORY_DOCUMENT_MEDIA_TYPE;
+    if (!isSupportedKFactoryDocumentContentForMediaType(mediaType, input.content)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['content'],
+        message: 'Image document content must be base64 data within the image size limit',
+      });
+    }
+  });
 export type CreateKFactoryDocumentInput = z.infer<typeof createKFactoryDocumentInputSchema>;
 
 export const reviseKFactoryDocumentInputSchema = z
@@ -112,7 +159,19 @@ export const reviseKFactoryDocumentInputSchema = z
     mediaType: documentMediaTypeSchema.optional(),
     role: kfactoryWorkflowNameSchema.nullable().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((input, ctx) => {
+    if (
+      input.mediaType !== undefined &&
+      !isSupportedKFactoryDocumentContentForMediaType(input.mediaType, input.content)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['content'],
+        message: 'Image document content must be base64 data within the image size limit',
+      });
+    }
+  });
 export type ReviseKFactoryDocumentInput = z.infer<typeof reviseKFactoryDocumentInputSchema>;
 
 export const retireKFactoryDocumentInputSchema = z
@@ -805,7 +864,15 @@ export async function downloadKFactoryDocumentRevision(
   const stream = await readKFactoryContent(db, store, ownerId, row.contentId);
   if (!stream) return null;
   const fileName = row.name.split('/').at(-1) ?? 'document.txt';
-  return { stream, fileName, mediaType: row.mediaType };
+  if (!isKFactoryImageMediaType(row.mediaType)) {
+    return { stream, fileName, mediaType: row.mediaType };
+  }
+  const encoded = await readDocumentTextStream(stream);
+  return {
+    stream: bytesStream(new Uint8Array(Buffer.from(encoded, 'base64'))),
+    fileName,
+    mediaType: row.mediaType,
+  };
 }
 
 export async function createKFactoryDocument(
@@ -831,6 +898,9 @@ export async function createKFactoryDocument(
   };
   const role = input.input.role ?? null;
   const mediaType = input.input.mediaType ?? DEFAULT_KFACTORY_DOCUMENT_MEDIA_TYPE;
+  if (!isSupportedKFactoryDocumentContentForMediaType(mediaType, input.input.content)) {
+    return { status: 'invalid_request' };
+  }
   const request = {
     taskId: input.taskId,
     name: input.input.name,
@@ -1010,6 +1080,9 @@ export async function reviseKFactoryDocument(
   }
 
   const mediaType = input.input.mediaType ?? current.summary.currentRevision.mediaType;
+  if (!isSupportedKFactoryDocumentContentForMediaType(mediaType, input.input.content)) {
+    return { status: 'invalid_request' };
+  }
   const role =
     input.input.role !== undefined ? input.input.role : current.summary.currentRevision.role;
   const pin = await loadKFactoryTaskWorkflowPin(db, input.ownerId, input.taskId);

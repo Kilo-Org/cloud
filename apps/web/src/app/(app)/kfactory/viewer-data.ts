@@ -16,9 +16,20 @@ import type {
   KFactoryDocumentSummary,
 } from '@/lib/kfactory/documents';
 import {
+  isKFactoryImageMediaType,
   MAX_KFACTORY_DOCUMENTS_PER_TASK,
   MAX_KFACTORY_DOCUMENT_LIST_LIMIT,
 } from '@/lib/kfactory/documents';
+import {
+  extractMarkdownHeadingImageAnchors,
+  findKFactoryDocumentForTarget,
+  isKFactoryDocumentTargetInSourceScope,
+  kfactoryDocumentLinkScope,
+  resolveKFactoryDocumentTargets,
+  toKFactoryDocumentLinkTarget,
+  type KFactoryDocumentLinkMap,
+  type KFactoryResolvedDocumentTarget,
+} from '@/lib/kfactory/document-links';
 import {
   getKFactoryConfigurationForOwner,
   getKFactoryDocumentForOwner,
@@ -118,6 +129,7 @@ export type KFactoryViewerDocumentSelection =
       kind: 'ready';
       document: KFactoryDocument;
       revision: KFactoryViewerRevisionSelection<KFactoryDocumentRevision>;
+      links: KFactoryDocumentLinkMap;
     };
 
 export type KFactoryViewerHandoffSelection =
@@ -164,6 +176,7 @@ export type KFactoryActivity = {
 
 export type KFactoryViewerData =
   | { status: 'unavailable' }
+  | { status: 'error' }
   | {
       status: 'ready';
       configurations: KFactoryConfigurationSummary[];
@@ -214,13 +227,15 @@ async function loadPagedList<T>(
 
 async function loadConfigurationSection(
   ownerId: string,
-  parsed: ParsedKFactoryViewerQuery
+  parsed: ParsedKFactoryViewerQuery,
+  defaultConfigurationId?: string
 ): Promise<KFactoryViewerConfigurationSelection> {
   const selection = selectValue(parsed, 'configuration');
-  if (selection.kind === 'absent') return { kind: 'none' };
   if (selection.kind === 'invalid') return { kind: 'stale', reason: 'invalid' };
+  const configurationId = selection.kind === 'value' ? selection.value : defaultConfigurationId;
+  if (!configurationId) return { kind: 'none' };
 
-  const configuration = await getKFactoryConfigurationForOwner(ownerId, selection.value);
+  const configuration = await getKFactoryConfigurationForOwner(ownerId, configurationId);
   if (!configuration) return { kind: 'stale', reason: 'not_available' };
 
   const revisions = await listKFactoryConfigurationRevisionsForOwner(ownerId, configuration.id);
@@ -279,11 +294,77 @@ async function loadConfigurationSection(
   };
 }
 
+async function loadTaskDocuments(ownerId: string, taskId: string) {
+  const documents: KFactoryDocumentSummary[] = [];
+  let cursor: string | null = null;
+  for (
+    let offset = 0;
+    offset < MAX_KFACTORY_DOCUMENTS_PER_TASK;
+    offset += MAX_KFACTORY_DOCUMENT_LIST_LIMIT
+  ) {
+    const result = await listKFactoryDocumentsForOwner(ownerId, taskId, {
+      status: 'all',
+      limit: MAX_KFACTORY_DOCUMENT_LIST_LIMIT,
+      cursor,
+    });
+    if (result.status !== 'ok') throw new Error('KFactory documents are unavailable');
+    documents.push(...result.documents);
+    cursor = result.nextCursor;
+    if (!cursor) break;
+  }
+  return documents;
+}
+
+async function loadDocumentLinks({
+  content,
+  mediaType,
+  document,
+  milestones,
+  documents,
+  loadAllDocuments,
+}: {
+  content: string;
+  mediaType: string;
+  document: KFactoryDocumentSummary;
+  milestones: readonly { id: string }[];
+  documents: readonly KFactoryDocumentSummary[];
+  loadAllDocuments: () => Promise<KFactoryDocumentSummary[]>;
+}): Promise<KFactoryDocumentLinkMap> {
+  if (mediaType !== 'text/markdown' || !content) return {};
+  const source = kfactoryDocumentLinkScope(document);
+  const targets = resolveKFactoryDocumentTargets(content, source, milestones);
+  const links: KFactoryDocumentLinkMap = {};
+  const crossScope: KFactoryResolvedDocumentTarget[] = [];
+  for (const target of targets) {
+    const found = findKFactoryDocumentForTarget(documents, target);
+    if (found) {
+      links[target.raw] = toKFactoryDocumentLinkTarget(found, target.fragment);
+      continue;
+    }
+    if (isKFactoryDocumentTargetInSourceScope(target, source)) continue;
+    crossScope.push(target);
+  }
+  if (crossScope.length > 0) {
+    const allDocuments = await loadAllDocuments();
+    for (const target of crossScope) {
+      const found = findKFactoryDocumentForTarget(allDocuments, target);
+      if (found) links[target.raw] = toKFactoryDocumentLinkTarget(found, target.fragment);
+    }
+  }
+  for (const { anchor, imageTarget } of extractMarkdownHeadingImageAnchors(content)) {
+    const target = Object.hasOwn(links, imageTarget) ? links[imageTarget] : undefined;
+    if (target) links[anchor] = { ...target, fragment: '' };
+  }
+  return links;
+}
+
 async function loadDocumentSelection(
   ownerId: string,
   taskId: string,
   parsed: ParsedKFactoryViewerQuery,
-  documents: KFactoryDocumentSummary[]
+  documents: KFactoryDocumentSummary[],
+  milestones: readonly { id: string }[],
+  loadAllDocuments: () => Promise<KFactoryDocumentSummary[]>
 ): Promise<KFactoryViewerDocumentSelection> {
   const selection = selectValue(parsed, 'document');
   if (selection.kind === 'absent') return { kind: 'none' };
@@ -295,6 +376,7 @@ async function loadDocumentSelection(
   const document = await getKFactoryDocumentForOwner(ownerId, taskId, selection.value);
   if (!document) return { kind: 'stale', reason: 'not_available' };
 
+  const currentIsImage = isKFactoryImageMediaType(document.currentRevision.mediaType);
   const currentRevision: KFactoryDocumentRevision = {
     id: document.currentRevision.id,
     documentId: document.id,
@@ -302,14 +384,18 @@ async function loadDocumentSelection(
     version: document.currentRevision.version,
     role: document.currentRevision.role,
     mediaType: document.currentRevision.mediaType,
-    content: document.content,
+    content: currentIsImage ? '' : document.content,
     createdBy: document.currentRevision.createdBy,
     createdAt: document.currentRevision.createdAt,
   };
   const revisionSelection = selectValue(parsed, 'documentRevision');
   let revision: KFactoryViewerRevisionSelection<KFactoryDocumentRevision>;
+  let activeContent = currentIsImage ? '' : document.content;
+  let activeMediaType = document.currentRevision.mediaType;
   if (revisionSelection.kind === 'invalid') {
     revision = { kind: 'stale', reason: 'invalid' };
+    activeContent = '';
+    activeMediaType = '';
   } else if (
     revisionSelection.kind === 'absent' ||
     revisionSelection.value === document.currentRevision.id
@@ -317,6 +403,8 @@ async function loadDocumentSelection(
     revision = { kind: 'current', revision: currentRevision };
   } else if (!document.revisions.some(entry => entry.id === revisionSelection.value)) {
     revision = { kind: 'stale', reason: 'not_available' };
+    activeContent = '';
+    activeMediaType = '';
   } else {
     const selected = await readKFactoryDocumentRevisionForOwner(
       ownerId,
@@ -324,12 +412,35 @@ async function loadDocumentSelection(
       document.id,
       revisionSelection.value
     );
-    revision = selected
-      ? { kind: 'revision', revision: selected }
-      : { kind: 'stale', reason: 'not_available' };
+    if (selected) {
+      const selectedIsImage = isKFactoryImageMediaType(selected.mediaType);
+      activeContent = selectedIsImage ? '' : selected.content;
+      activeMediaType = selected.mediaType;
+      revision = {
+        kind: 'revision',
+        revision: selectedIsImage ? { ...selected, content: '' } : selected,
+      };
+    } else {
+      revision = { kind: 'stale', reason: 'not_available' };
+      activeContent = '';
+      activeMediaType = '';
+    }
   }
 
-  return { kind: 'ready', document, revision };
+  const links = await loadDocumentLinks({
+    content: activeContent,
+    mediaType: activeMediaType,
+    document,
+    milestones,
+    documents,
+    loadAllDocuments,
+  });
+  return {
+    kind: 'ready',
+    document: currentIsImage ? { ...document, content: '' } : document,
+    revision,
+    links,
+  };
 }
 
 async function loadFiles(ownerId: string, taskId: string, query: KFactoryViewerQuery) {
@@ -490,8 +601,20 @@ async function loadTaskSection(
     showTransitions ? getKFactoryTaskTransitionsForOwner(ownerId, taskId) : null,
   ]);
   if (showTransitions && !transitions) return { kind: 'stale', reason: 'not_available' };
+  let allDocumentsPromise: Promise<KFactoryDocumentSummary[]> | null = null;
+  const loadAllDocuments = () => {
+    allDocumentsPromise ??= loadTaskDocuments(ownerId, taskId);
+    return allDocumentsPromise;
+  };
   const document: KFactoryViewerDocumentSelection = showFiles
-    ? await loadDocumentSelection(ownerId, taskId, parsed, documents)
+    ? await loadDocumentSelection(
+        ownerId,
+        taskId,
+        parsed,
+        documents,
+        task.milestones,
+        loadAllDocuments
+      )
     : { kind: 'none' };
   const base = { kind: 'ready' as const, task, transitions, promptRevision, documents, document };
   if (
@@ -588,11 +711,15 @@ export async function loadKFactoryViewer(
   parsed: ParsedKFactoryViewerQuery
 ): Promise<KFactoryViewerData> {
   try {
-    const [configurations, tasks, configuration] = await Promise.all([
+    const [configurations, tasks] = await Promise.all([
       listKFactoryConfigurationsForOwner(ownerId),
       listKFactoryTaskTreeForOwner(ownerId),
-      loadConfigurationSection(ownerId, parsed),
     ]);
+    const configuration = await loadConfigurationSection(
+      ownerId,
+      parsed,
+      parsed.query.section === 'profiles' ? configurations[0]?.id : undefined
+    );
     const defaultTaskId =
       !Object.keys(parsed.query).length && !parsed.invalid.size ? tasks[0]?.id : undefined;
     const task = await loadTaskSection(ownerId, parsed, defaultTaskId);
@@ -603,8 +730,11 @@ export async function loadKFactoryViewer(
       configuration,
       task,
     };
-  } catch {
-    console.warn('KFactory viewer data unavailable');
-    return { status: 'unavailable' };
+  } catch (error) {
+    console.warn(
+      'KFactory viewer data error',
+      error instanceof Error ? error.name : 'UnknownError'
+    );
+    return { status: 'error' };
   }
 }

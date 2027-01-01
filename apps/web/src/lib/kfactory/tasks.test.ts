@@ -473,15 +473,41 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
     expect(listed.nextCursor).toBeNull();
     expect(await getKFactoryTaskSummary(db, ownerId, branching.id)).toEqual(branching);
     const expectedTree = [
-      { ...branching, milestoneIds: branchingRead.milestones.map(milestone => milestone.id) },
-      { ...direct, milestoneIds: [] },
-      { ...promptOnly, milestoneIds: [] },
+      {
+        ...branching,
+        title: 'Plan two milestones with a branching join.',
+        progress: { total: 4, done: 0, inProgress: 0 },
+        milestones: [
+          {
+            id: 'foundation',
+            title: 'Build the core task store.',
+            progress: { total: 3, done: 0, inProgress: 0 },
+          },
+          {
+            id: 'proof',
+            title: 'Untitled milestone',
+            progress: { total: 1, done: 0, inProgress: 0 },
+          },
+        ],
+      },
+      {
+        ...direct,
+        title: 'One direct unit with no synthetic group.',
+        progress: { total: 1, done: 0, inProgress: 0 },
+        milestones: [],
+      },
+      {
+        ...promptOnly,
+        title: 'Prompt-only draft without units or milestones.',
+        progress: { total: 0, done: 0, inProgress: 0 },
+        milestones: [],
+      },
     ];
-    const tree = await listKFactoryTaskTree(db, ownerId);
+    const tree = await listKFactoryTaskTree(db, store, ownerId);
     expect(tree).toHaveLength(expectedTree.length);
     expect(tree.map(item => item.id).sort()).toEqual(expectedTree.map(item => item.id).sort());
     expect(tree).toEqual(expect.arrayContaining(expectedTree));
-    expect(await listKFactoryTaskTree(db, `other-${ownerId}`)).toEqual([]);
+    expect(await listKFactoryTaskTree(db, store, `other-${ownerId}`)).toEqual([]);
     expect(await getKFactoryTask(db, store, `other-${ownerId}`, branching.id)).toBeNull();
     expect(
       await readKFactoryTaskRevision(
@@ -492,6 +518,50 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
         branching.currentRevisionId
       )
     ).toBeNull();
+  });
+
+  it('keeps healthy task and milestone titles when one content version is unavailable', async () => {
+    const { store, objects } = memoryStore();
+    const ownerId = `owner-${randomUUID()}`;
+    const pin = await createConfigurationPin(db, store, ownerId);
+    const healthy = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Healthy task title.',
+      milestones: [{ id: 'm1', plan: 'Healthy milestone plan.' }],
+    });
+    const broken = await appliedTaskCreate(db, store, ownerId, {
+      ...pin,
+      prompt: 'Broken task title.',
+      milestones: [{ id: 'm1', plan: 'Broken milestone plan.' }],
+    });
+    const [revision] = await db
+      .select({ promptContentId: taskRevisions.promptContentId })
+      .from(taskRevisions)
+      .where(eq(taskRevisions.id, broken.currentRevisionId));
+    const [milestone] = await db
+      .select({ planContentId: taskRevisionMilestones.planContentId })
+      .from(taskRevisionMilestones)
+      .where(
+        and(
+          eq(taskRevisionMilestones.revisionId, broken.currentRevisionId),
+          eq(taskRevisionMilestones.milestoneId, 'm1')
+        )
+      );
+    if (!revision || !milestone?.planContentId) throw new Error('Expected task content IDs');
+    objects.delete(`content/${revision.promptContentId}`);
+    objects.delete(`content/${milestone.planContentId}`);
+
+    const tree = await listKFactoryTaskTree(db, store, ownerId);
+    const healthyItem = tree.find(item => item.id === healthy.id);
+    const brokenItem = tree.find(item => item.id === broken.id);
+    expect(healthyItem).toMatchObject({
+      title: 'Healthy task title.',
+      milestones: [{ id: 'm1', title: 'Healthy milestone plan.' }],
+    });
+    expect(brokenItem).toMatchObject({
+      title: 'Untitled task',
+      milestones: [{ id: 'm1', title: 'Untitled milestone' }],
+    });
   });
 
   it('orders task tree milestones by position rather than id', async () => {
@@ -508,8 +578,24 @@ describe('KFactory prompt-first tasks with real PostgreSQL', () => {
       units: [{ id: 'unit', milestoneId: 'alpha', description: 'Second milestone unit.' }],
     });
 
-    expect(await listKFactoryTaskTree(db, ownerId)).toEqual([
-      { ...task, milestoneIds: ['zeta', 'alpha'] },
+    expect(await listKFactoryTaskTree(db, store, ownerId)).toEqual([
+      {
+        ...task,
+        title: 'Order milestones by position.',
+        progress: { total: 1, done: 0, inProgress: 0 },
+        milestones: [
+          {
+            id: 'zeta',
+            title: 'Untitled milestone',
+            progress: { total: 0, done: 0, inProgress: 0 },
+          },
+          {
+            id: 'alpha',
+            title: 'Second milestone.',
+            progress: { total: 1, done: 0, inProgress: 0 },
+          },
+        ],
+      },
     ]);
   });
 

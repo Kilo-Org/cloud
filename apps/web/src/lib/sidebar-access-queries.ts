@@ -33,19 +33,38 @@ export function sidebarAccessRootKey(prefix: SidebarAccessPrefix) {
   return [prefix, 'uiAccess'] as const;
 }
 
+export type SidebarAccessInvalidationOptions = {
+  refetchType?: 'active' | 'inactive' | 'all' | 'none';
+  preserveActiveFetching?: boolean;
+};
+
 /** Mark every cached sidebar access check stale so the next mount reads fresh access. */
 export function invalidateSidebarAccessQueries(
   queryClient: QueryClient | null | undefined,
-  options?: { refetchType?: 'active' | 'inactive' | 'all' | 'none' }
+  options?: SidebarAccessInvalidationOptions
 ): void {
   if (!queryClient) return;
   const refetch = options?.refetchType === undefined ? {} : { refetchType: options.refetchType };
+  const preserveActiveFetching = options?.preserveActiveFetching === true;
   for (const prefix of ['userExports', 'kfactory'] as const) {
     const queryKey = sidebarAccessRootKey(prefix);
-    // Cancel first: an in-flight check that started before the auth transition must not settle
-    // afterwards and clear the invalidation with the previous account's access.
-    void queryClient.cancelQueries({ queryKey });
-    void queryClient.invalidateQueries({ queryKey, ...refetch });
+    if (preserveActiveFetching) {
+      const activeFetching = new Set(
+        queryClient
+          .getQueryCache()
+          .findAll({ queryKey })
+          .filter(query => query.getObserversCount() > 0 && query.state.fetchStatus === 'fetching')
+      );
+      void queryClient.cancelQueries({
+        queryKey,
+        predicate: query => !activeFetching.has(query),
+      });
+    } else {
+      // Cancel first: an in-flight check that started before the auth transition must not settle
+      // afterwards and clear the invalidation with the previous account's access.
+      void queryClient.cancelQueries({ queryKey });
+    }
+    void queryClient.invalidateQueries({ queryKey, ...refetch }, { cancelRefetch: false });
   }
 }
 

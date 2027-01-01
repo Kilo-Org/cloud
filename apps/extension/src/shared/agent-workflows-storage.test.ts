@@ -13,6 +13,7 @@ import {
 import type {
   AgentWorkflow,
   AgentWorkflowInput,
+  AgentWorkflowMetadata,
   AgentWorkflowSettings,
   PendingAgentWorkflowDraft,
 } from './agent-workflows';
@@ -562,6 +563,60 @@ describe('workflow metadata index and cache', () => {
     await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([
       expect.objectContaining({ id: saved.id, name: 'Unbatched' }),
     ]);
+  });
+
+  it('keeps every parallel add in the persisted metadata index', async () => {
+    const storage = createStorage();
+    const [first, second] = await Promise.all([
+      baseCreate(storage, { name: 'First' }),
+      baseCreate(storage, { name: 'Second' }),
+    ]);
+
+    const index = storedWorkflowMetadataIndexSchema.parse(
+      storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
+    );
+    expect(index.metadata.map(item => (item as AgentWorkflowMetadata).id).sort()).toStrictEqual(
+      [first.id, second.id].sort()
+    );
+    await expect(loadAgentWorkflows(storage)).resolves.toHaveLength(2);
+  });
+
+  it('preserves concurrent updates to distinct workflows in the metadata index', async () => {
+    const storage = createStorage();
+    const first = await baseCreate(storage, { name: 'First' });
+    const second = await baseCreate(storage, { name: 'Second' });
+
+    await Promise.all([
+      updateAgentWorkflow(storage, first.id, { name: 'First renamed' }),
+      updateAgentWorkflow(storage, second.id, { name: 'Second renamed' }),
+    ]);
+
+    const index = storedWorkflowMetadataIndexSchema.parse(
+      storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
+    );
+    expect(index.metadata.map(item => (item as AgentWorkflowMetadata).name).sort()).toStrictEqual([
+      'First renamed',
+      'Second renamed',
+    ]);
+  });
+
+  it('does not resurrect a workflow when update is queued after delete', async () => {
+    const storage = createStorage();
+    const saved = await baseCreate(storage);
+
+    const pendingDelete = deleteAgentWorkflow(storage, saved.id);
+    const pendingUpdate = expect(
+      updateAgentWorkflow(storage, saved.id, { name: 'Renamed' })
+    ).rejects.toThrow('Workflow not found.');
+
+    await expect(pendingDelete).resolves.toMatchObject({ id: saved.id });
+    await pendingUpdate;
+
+    const index = storedWorkflowMetadataIndexSchema.parse(
+      storage.values.get(AGENT_WORKFLOWS_INDEX_STORAGE_KEY)
+    );
+    expect(index.metadata).toStrictEqual([]);
+    expect(storage.values.has(itemKey(saved.id))).toBe(false);
   });
 
   it('writes the record, revision, and index in one batched update when setItems is available', async () => {

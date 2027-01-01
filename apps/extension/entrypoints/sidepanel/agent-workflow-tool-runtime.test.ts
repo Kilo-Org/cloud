@@ -15,7 +15,7 @@ import {
 import {
   applyApprovalDecision,
   pendingApprovalAtom,
-  pendingLockAtom,
+  pendingLifecycleAtom,
   requestApproval as realRequestApproval,
 } from './pending-approval';
 import type { ApprovalOutcome } from './pending-approval';
@@ -886,8 +886,8 @@ describe('save_workflow', () => {
     }).toStrictEqual({ count: 1, draftCleared: true });
     expect({
       atom: atomStore.get(pendingApprovalAtom),
-      lock: atomStore.get(pendingLockAtom),
-    }).toStrictEqual({ atom: undefined, lock: false });
+      lifecycle: atomStore.get(pendingLifecycleAtom),
+    }).toStrictEqual({ atom: undefined, lifecycle: { phase: 'idle' } });
   });
 
   it('safe mode save_workflow requires the approval card even when auto-approve is enabled', async () => {

@@ -116,22 +116,6 @@ export const pendingApprovalAtom = atom<
   }
 );
 
-export const pendingLockAtom = atom<boolean, [boolean], void>(
-  get => get(pendingLifecycleAtom).phase !== 'idle',
-  (get, set, locked) => {
-    const lifecycle = get(pendingLifecycleAtom);
-    if (locked) {
-      if (lifecycle.phase === 'idle') {
-        set(pendingLifecycleAtom, { phase: 'locked' });
-      }
-      return;
-    }
-    if (lifecycle.phase === 'locked') {
-      set(pendingLifecycleAtom, idleLifecycle);
-    }
-  }
-);
-
 type ApprovalStore = ReturnType<typeof getDefaultStore>;
 type EntryFinalizer = (outcome: ApprovalOutcome) => void;
 
@@ -173,27 +157,6 @@ const finalizeEntry = (
     return;
   }
   finalize(outcome);
-};
-
-/**
- * Settle the pending approval for `kind`, if one is pending.
- *
- * Clears the lifecycle atom before invoking `entry.settle`, so repeated calls
- * are no-ops and at-most-once settlement holds by construction. Entries of the
- * other kind and an absent entry are left untouched.
- */
-export const settlePendingApproval = (
-  store: ApprovalStore,
-  kind: ApprovalKind,
-  outcome: ApprovalOutcome
-): void => {
-  const lifecycle = store.get(pendingLifecycleAtom);
-  if (lifecycle.phase !== 'pending' || lifecycle.entry.kind !== kind) {
-    return;
-  }
-  const { entry } = lifecycle;
-  store.set(pendingLifecycleAtom, idleLifecycle);
-  finalizeEntry(store, entry, outcome);
 };
 
 const clearActiveLifecycle = async (store: ApprovalStore): Promise<void> => {

@@ -30,7 +30,6 @@ import {
   decidePendingApproval,
   pendingApprovalAtom,
   pendingLifecycleAtom,
-  pendingLockAtom,
   requestApproval,
 } from './pending-approval';
 import { workflowRunRequestAtom } from './workflow-settings-state';
@@ -192,7 +191,6 @@ describe('account scoped state cleanup', () => {
 
     expect(store.get(pendingLifecycleAtom)).toStrictEqual({ phase: 'idle' });
     expect(store.get(pendingApprovalAtom)).toBeUndefined();
-    expect(store.get(pendingLockAtom)).toBe(false);
     await expect(approval).resolves.toStrictEqual({ status: 'aborted' });
     expect(store.get(workflowRunRequestAtom)).toBeUndefined();
     expect(getToolImage('part-1')).toBeUndefined();

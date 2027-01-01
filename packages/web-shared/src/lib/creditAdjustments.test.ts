@@ -827,6 +827,7 @@ describe('source-lot transfers', () => {
         owner: { type: 'user', id: target.id },
         transactionId: incoming.id,
         expiryDate: updatedExpiry,
+        now: beforeDeadline,
       })
     );
     expect(result).toMatchObject({ ok: true, expiryDate: updatedExpiry });

@@ -8,12 +8,14 @@ import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jos
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   DPOP_ALGORITHMS,
+  DPOP_REPLAY_LIFETIME_SECONDS,
   clearStsCache,
   computeDpopAth,
   createDpopReplayCache,
   createVerifier,
   verifyDpopProof,
   verifyResourceDpopProof,
+  type DpopReplayDecision,
   type JwksSource,
 } from '../src';
 
@@ -221,6 +223,139 @@ describe('RFC 9449 DPoP sender-constrained access tokens', () => {
       ok: false,
       reason: 'dpop_invalid',
     });
+  });
+
+  it('awaits asynchronous decide results from a shared replay store', async () => {
+    clearStsCache();
+    const seen = new Set<string>();
+    const capacity = 1;
+    const dpopReplay = Object.assign(
+      async (jti: string, _iat: number, jkt?: string) => {
+        const entry = `${jkt ?? ''}.${jti}`;
+        if (seen.has(entry)) return false;
+        if (seen.size >= capacity) return false;
+        seen.add(entry);
+        return true;
+      },
+      {
+        async decide(jti: string, _iat: number, jkt?: string) {
+          const entry = `${jkt ?? ''}.${jti}`;
+          if (seen.has(entry)) return 'replayed' as const;
+          if (seen.size >= capacity) return 'capacity' as const;
+          seen.add(entry);
+          return 'accepted' as const;
+        },
+      }
+    );
+    const verifier = createVerifier({
+      audience: AUDIENCE,
+      environment: 'development',
+      sts: { issuer: ISSUER, jwks: signerJwks, scopeRegistry: { [AUDIENCE]: { scopes: [SCOPE] } } },
+      dpopReplay,
+    });
+    const waitUntil = () => {};
+    const route = { issuer: 'sts' as const, scope: SCOPE };
+    const boundToken = await mintStsToken({ cnfJkt: dpopJkt });
+    const ath = await computeDpopAth(boundToken);
+    const firstProof = await signProof({ ath });
+    const secondProof = await signProof({ ath });
+    const request = (proof: string) =>
+      new Request(TARGET_URL, {
+        method: 'POST',
+        headers: { Authorization: `DPoP ${boundToken}`, DPoP: proof },
+      });
+
+    expect(await verifier.verify(request(firstProof), route, { waitUntil })).toMatchObject({
+      ok: true,
+    });
+    expect(await verifier.verify(request(firstProof), route, { waitUntil })).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'dpop_replayed',
+    });
+    expect(await verifier.verify(request(secondProof), route, { waitUntil })).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'dpop_replay_capacity',
+    });
+  });
+
+  it('applies direct DPoP proof replay decisions including asynchronous capacity', async () => {
+    const proof = await signProof({});
+    const replayCheck = (decision: DpopReplayDecision | string) =>
+      Object.assign(async () => true, {
+        async decide() {
+          return decision as DpopReplayDecision;
+        },
+      });
+
+    expect(
+      await verifyDpopProof({
+        proof,
+        method: 'POST',
+        url: TARGET_URL,
+        consumeJti: replayCheck('accepted'),
+      })
+    ).toMatchObject({ ok: true });
+    expect(
+      await verifyDpopProof({
+        proof,
+        method: 'POST',
+        url: TARGET_URL,
+        consumeJti: replayCheck('replayed'),
+      })
+    ).toEqual({ ok: false, reason: 'dpop_replayed' });
+    expect(
+      await verifyDpopProof({
+        proof,
+        method: 'POST',
+        url: TARGET_URL,
+        consumeJti: replayCheck('capacity'),
+      })
+    ).toEqual({ ok: false, reason: 'dpop_replay_capacity' });
+    expect(
+      await verifyDpopProof({
+        proof,
+        method: 'POST',
+        url: TARGET_URL,
+        consumeJti: replayCheck('unexpected'),
+      })
+    ).toEqual({ ok: false, reason: 'dpop_replayed' });
+  });
+
+  it('enforces a configured global replay cache limit', async () => {
+    clearStsCache();
+    const verifier = createVerifier({
+      audience: AUDIENCE,
+      environment: 'development',
+      sts: { issuer: ISSUER, jwks: signerJwks, scopeRegistry: { [AUDIENCE]: { scopes: [SCOPE] } } },
+      dpopReplayCache: { maxEntries: 1, maxEntriesPerKey: 5 },
+    });
+    const waitUntil = () => {};
+    const route = { issuer: 'sts' as const, scope: SCOPE };
+    const boundToken = await mintStsToken({ cnfJkt: dpopJkt });
+    const ath = await computeDpopAth(boundToken);
+    const firstProof = await signProof({ ath });
+    const secondProof = await signProof({ ath });
+
+    const request = (proof: string) =>
+      new Request(TARGET_URL, {
+        method: 'POST',
+        headers: { Authorization: `DPoP ${boundToken}`, DPoP: proof },
+      });
+
+    expect(await verifier.verify(request(firstProof), route, { waitUntil })).toMatchObject({
+      ok: true,
+    });
+    const capacityFailure = await verifier.verify(request(secondProof), route, { waitUntil });
+    expect(capacityFailure).toMatchObject({
+      ok: false,
+      status: 503,
+      reason: 'dpop_replay_capacity',
+    });
+    if (!capacityFailure.ok) {
+      expect(capacityFailure.headers['retry-after']).toBe(String(DPOP_REPLAY_LIFETIME_SECONDS));
+    }
   });
 
   it('reports per-key replay cache capacity separately and honors configured limits', async () => {

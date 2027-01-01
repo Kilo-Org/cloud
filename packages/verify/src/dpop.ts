@@ -48,12 +48,12 @@ export type DpopReplayDecision = 'accepted' | 'replayed' | 'capacity';
  * replay.
  */
 export type DpopReplayCheck = DpopReplayFunction & {
-  decide?(jti: string, iat: number, jkt?: string): DpopReplayDecision;
+  decide?(jti: string, iat: number, jkt?: string): DpopReplayDecision | Promise<DpopReplayDecision>;
 };
 
 /** A replay check that also reports capacity separately from a replay. */
 export type DpopReplayCache = DpopReplayFunction & {
-  decide(jti: string, iat: number, jkt?: string): DpopReplayDecision;
+  decide(jti: string, iat: number, jkt?: string): DpopReplayDecision | Promise<DpopReplayDecision>;
 };
 
 export type DpopReplayCacheOptions = {
@@ -243,7 +243,14 @@ async function decideDpopReplay(
   iat: number,
   jkt: string
 ): Promise<DpopReplayDecision> {
-  if (typeof consumeJti.decide === 'function') return consumeJti.decide(jti, iat, jkt);
+  if (typeof consumeJti.decide === 'function') {
+    const decision = await consumeJti.decide(jti, iat, jkt);
+    if (decision === 'accepted' || decision === 'replayed' || decision === 'capacity') {
+      return decision;
+    }
+    // Treat an unrecognized decision as a replay so a shared store's unexpected value is refused.
+    return 'replayed';
+  }
   return (await consumeJti(jti, iat, jkt)) ? 'accepted' : 'replayed';
 }
 

@@ -127,5 +127,6 @@ export const createKiloBrowserToolDefinitions = (mode: AgentMode): KiloGatewayTo
   entriesFor(mode).map(entry => toDefinition(entry));
 
 /** The prefixed read-only browser tool names, in upstream order — the safe-mode browser set. */
-export const KILO_SAFE_BROWSER_TOOL_NAMES: readonly string[] =
-  SAFE_BROWSER_TOOL_NAMES.map(toKiloBrowserToolName);
+export const KILO_SAFE_BROWSER_TOOL_NAMES: readonly string[] = SAFE_BROWSER_TOOL_NAMES.map(name =>
+  toKiloBrowserToolName(name)
+);

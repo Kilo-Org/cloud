@@ -1398,6 +1398,35 @@ describe('browser tool session', () => {
     expect(text).not.toContain('s-fixture-1');
   });
 
+  it('returns only the requested network request part when one is named', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: {
+        headers: { 'x-trace': 'trace-1' },
+        method: 'POST',
+        postData: 'request-body-fixture',
+        url: 'https://example.com/api',
+      },
+      requestId: 'r1',
+    });
+    debuggerApi.emitEvent(7, 'Network.responseReceived', {
+      requestId: 'r1',
+      response: { status: 200, statusText: 'OK' },
+    });
+
+    const result = await session.callTool('kilo_browser_network_request', {
+      index: 1,
+      part: 'request-headers',
+    });
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: 'request-headers for request #1:\n  x-trace: trace-1',
+    });
+  });
+
   it('records the frame id and scopes requests since load to the main-frame document', async () => {
     const { debuggerApi, session } = createSession();
 
@@ -4580,6 +4609,15 @@ describe('browser tool session scripting backend', () => {
     const { session } = createExecutingScriptingSession();
 
     await expect(session.callTool('kilo_browser_wait_for', { time: 0.2 })).resolves.toStrictEqual({
+      ok: true,
+      value: 'Waited 0 second(s).',
+    });
+  });
+
+  it('clamps a negative wait time to zero', async () => {
+    const { session } = createExecutingScriptingSession();
+
+    await expect(session.callTool('kilo_browser_wait_for', { time: -5 })).resolves.toStrictEqual({
       ok: true,
       value: 'Waited 0 second(s).',
     });

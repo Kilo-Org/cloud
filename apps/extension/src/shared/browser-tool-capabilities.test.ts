@@ -40,6 +40,21 @@ import {
 
 const contractEntries = new Map(BROWSER_TOOL_CONTRACT.map(entry => [entry.name, entry]));
 const contractNames = BROWSER_TOOL_CONTRACT.map(entry => entry.name);
+const legacyArgumentKeys: Readonly<Record<string, readonly string[]>> = {
+  browser_network_request: ['number', 'requestId'],
+};
+const legacyArgumentKeySet = new Set(
+  Object.entries(legacyArgumentKeys).flatMap(([tool, keys]) => keys.map(key => `${tool}.${key}`))
+);
+const contractKeysFor = (tool: string): string[] => {
+  const entry = contractEntries.get(tool);
+
+  if (entry === undefined) {
+    throw new Error(`Missing contract entry for ${tool}`);
+  }
+
+  return Object.keys(entry.inputSchema.properties).toSorted();
+};
 
 describe('browser tool capabilities', () => {
   it('keeps the three families pairwise disjoint and covering the contract exactly', () => {
@@ -74,18 +89,21 @@ describe('browser tool capabilities', () => {
     expect(canStartDownload('browser_reload')).toBe(false);
   });
 
-  it('derives Firefox-unsupported tools from the contract minus callable and tab-only sets', () => {
-    const excluded = new Set([
-      ...SCRIPTING_CALLABLE_BROWSER_TOOL_NAMES,
-      ...TAB_ONLY_BROWSER_TOOL_NAMES,
-    ]);
-    const derived = contractNames.filter(name => !excluded.has(name)).toSorted();
+  it('keeps the Firefox-unsupported tool set pinned to the platform gate', () => {
+    const expected = [
+      'browser_console_messages',
+      'browser_drag',
+      'browser_file_upload',
+      'browser_handle_dialog',
+      'browser_network_request',
+      'browser_network_requests',
+      'browser_run_code_unsafe',
+    ].toSorted();
 
-    expect([...FIREFOX_UNSUPPORTED_BROWSER_TOOL_NAMES].toSorted()).toStrictEqual(derived);
+    expect([...FIREFOX_UNSUPPORTED_BROWSER_TOOL_NAMES].toSorted()).toStrictEqual(expected);
     expect([...FIREFOX_UNSUPPORTED_BROWSER_TOOLS].toSorted()).toStrictEqual(
-      derived.map(name => `kilo_${name}`)
+      expected.map(name => `kilo_${name}`)
     );
-    expect(FIREFOX_UNSUPPORTED_BROWSER_TOOL_NAMES.has('browser_drag')).toBe(true);
     expect(FIREFOX_UNSUPPORTED_BROWSER_TOOL_NAMES.has('browser_navigate')).toBe(false);
     expect(FIREFOX_UNSUPPORTED_BROWSER_TOOL_NAMES.has('browser_tabs')).toBe(false);
   });
@@ -105,9 +123,6 @@ describe('browser tool capabilities', () => {
   });
 
   it('keeps exported argument schemas aligned with the contract fields', () => {
-    const legacyKeys: Readonly<Record<string, readonly string[]>> = {
-      browser_network_request: ['number', 'requestId'],
-    };
     const schemas = [
       ['browser_console_messages', browserConsoleMessagesArgumentsSchema],
       ['browser_find', browserFindArgumentsSchema],
@@ -127,13 +142,11 @@ describe('browser tool capabilities', () => {
     ] as const;
 
     for (const [tool, schema] of schemas) {
-      const entry = contractEntries.get(tool);
-      const contractKeys = Object.keys(entry?.inputSchema.properties ?? {}).toSorted();
       const schemaKeys = Object.keys(schema.shape)
-        .filter(key => !(legacyKeys[tool] ?? []).includes(key))
+        .filter(key => !legacyArgumentKeySet.has(`${tool}.${key}`))
         .toSorted();
 
-      expect(schemaKeys).toStrictEqual(contractKeys);
+      expect(schemaKeys).toStrictEqual(contractKeysFor(tool));
     }
   });
 });

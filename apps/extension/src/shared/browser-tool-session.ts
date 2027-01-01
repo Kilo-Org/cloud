@@ -50,12 +50,12 @@ import {
   browserSnapshotArgumentsSchema,
   browserTakeScreenshotArgumentsSchema,
   browserWaitForArgumentsSchema,
+  formatNetworkRequestPart,
 } from './browser-tool-read-actions';
 import {
   redactSensitiveBody,
   redactSensitiveHeaders,
   redactSensitiveUrl,
-  renderResponseBody,
 } from './browser-tool-redaction';
 import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-search-pattern';
 import {
@@ -1649,11 +1649,6 @@ const parseScriptingSnapshotResult = (value: unknown, maxLines: number) => {
     truncated: parsed.data.truncated === true || parsed.data.lines.length > maxLines,
   };
 };
-const networkBodySchema = z.object({
-  base64Encoded: z.boolean().optional(),
-  body: z.string(),
-});
-
 const downloadWillBeginSchema = z.object({
   guid: z.string().optional(),
   suggestedFilename: z.string().optional(),
@@ -4388,39 +4383,32 @@ export const createBrowserToolSession = ({
         };
       }
 
-      let detail = formatNetworkRequestDetail(request);
       const { part } = parsed.data;
 
-      if (part === 'request-headers') {
-        detail += `\nrequest headers: ${JSON.stringify(
-          redactSensitiveHeaders(request.requestHeaders) ?? {}
-        )}`;
-      } else if (part === 'request-body') {
-        detail +=
-          request.postData === undefined || request.postData === ''
-            ? '\nrequest body: (none)'
-            : `\nrequest body: ${redactSensitiveBody(request.postData) ?? request.postData}`;
-      } else if (part === 'response-headers') {
-        detail += `\nresponse headers: ${JSON.stringify(
-          redactSensitiveHeaders(request.responseHeaders) ?? {}
-        )}`;
-      } else if (part === 'response-body') {
-        try {
-          const body = await send('Network.getResponseBody', { requestId: request.requestId });
-          const parsedBody = networkBodySchema.safeParse(body);
-
-          detail += parsedBody.success
-            ? `\nresponse body: ${renderResponseBody(
-                parsedBody.data.body,
-                parsedBody.data.base64Encoded === true
-              )}`
-            : '\nresponse body: unavailable.';
-        } catch (error) {
-          detail += `\nresponse body: ${error instanceof Error ? error.message : 'unavailable'}`;
-        }
+      if (part === undefined) {
+        return { ok: true, value: formatNetworkRequestDetail(request) };
       }
 
-      return { ok: true, value: detail };
+      const resolvedPosition = position ?? requests.indexOf(request) + 1;
+
+      try {
+        const partText = await formatNetworkRequestPart(
+          request,
+          part,
+          resolvedPosition,
+          requestId => send('Network.getResponseBody', { requestId })
+        );
+
+        return {
+          ok: true,
+          value: `${part} for request #${String(resolvedPosition)}:\n${partText}`,
+        };
+      } catch (error) {
+        return {
+          error: error instanceof Error ? error.message : 'Response body unavailable.',
+          ok: false,
+        };
+      }
     }
 
     if (baseName === 'browser_handle_dialog') {
@@ -4593,7 +4581,7 @@ export const createBrowserToolSession = ({
 
           fieldFrameIds.add(resolved.frameId);
 
-          const value = field.value;
+          const { value } = field;
           const parsedBoolean = booleanValueSchema.safeParse(value);
 
           fields.push({
@@ -4930,7 +4918,7 @@ export const createBrowserToolSession = ({
         const waitMs =
           parsed.data.time === undefined
             ? MAX_BROWSER_TOOL_WAIT_MS
-            : Math.min(Math.round(parsed.data.time * 1000), MAX_BROWSER_TOOL_WAIT_MS);
+            : Math.max(0, Math.min(Math.round(parsed.data.time * 1000), MAX_BROWSER_TOOL_WAIT_MS));
 
         return runPageTool(
           buildWaitForPageScript({

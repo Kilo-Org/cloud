@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
+/* eslint-disable max-lines, import/max-dependencies -- One module owns the read-only browser tools; the shared helpers keep their shapes consistent. */
 import { z } from 'zod';
 import {
   MAX_BROWSER_TOOL_FIND_CONTEXT_LINES,
@@ -414,11 +414,11 @@ const positionOf = (
 };
 
 // eslint-disable-next-line max-params -- the four positional values keep every call site's intent obvious
-const requestPartText = async (
-  session: BrowserToolPageSession,
+export const formatNetworkRequestPart = async (
   request: BrowserNetworkRequest,
   part: (typeof ALL_NETWORK_REQUEST_PARTS)[number],
-  position: number
+  position: number,
+  getResponseBody: (requestId: string) => Promise<Record<string, unknown> | undefined>
 ): Promise<string> => {
   if (part === 'request-headers') {
     return formatHeaders(request.requestHeaders);
@@ -436,9 +436,7 @@ const requestPartText = async (
     return formatHeaders(request.responseHeaders);
   }
 
-  const parsed = responseBodySchema.safeParse(
-    await session.send('Network.getResponseBody', { requestId: request.requestId })
-  );
+  const parsed = responseBodySchema.safeParse(await getResponseBody(request.requestId));
   const body = parsed.success ? parsed.data.body : undefined;
 
   if (body === undefined) {
@@ -451,6 +449,17 @@ const requestPartText = async (
     ? `${text.slice(0, MAX_BROWSER_TOOL_RESPONSE_BODY_LENGTH)}... (body truncated)`
     : text;
 };
+
+// eslint-disable-next-line max-params -- the positional values match formatNetworkRequestPart's call shape
+const requestPartText = (
+  session: BrowserToolPageSession,
+  request: BrowserNetworkRequest,
+  part: (typeof ALL_NETWORK_REQUEST_PARTS)[number],
+  position: number
+): Promise<string> =>
+  formatNetworkRequestPart(request, part, position, requestId =>
+    session.send('Network.getResponseBody', { requestId })
+  );
 
 const formatRequestDetails = (request: BrowserNetworkRequest, position: number): string => {
   const status = formatDetailStatus(request);

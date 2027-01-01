@@ -1,8 +1,5 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
-import {
-  getUserDataExportDisplayStatus,
-  type UserDataExportDisplayStatus,
-} from '@kilocode/uts-contracts';
+import { getUserDataExportDisplayStatus } from '@kilocode/uts-contracts';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -19,10 +16,11 @@ type DataExport = inferRouterOutputs<MobileRouter>['userExports']['list']['expor
 const STATUS_KEYS = {
   queued: 'common.queued',
   processing: 'profile.dataExport.statusProcessing',
+  finalizing: 'profile.dataExport.statusFinalizing',
   ready: 'profile.dataExport.statusReady',
   failed: 'common.failed',
   expired: 'profile.dataExport.statusExpired',
-} as const satisfies Record<UserDataExportDisplayStatus, string>;
+} as const satisfies Record<DataExport['status'], string>;
 
 export function ExportRow({
   dataExport,

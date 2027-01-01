@@ -564,7 +564,7 @@ describe('PostHog internal read proxy', () => {
     ).post(PATHS.posthogFlagsList, {
       search: 'beta',
     });
-    expect(result.status).toBe(413);
+    expect(result.status).toBe(502);
     expect(result.body).toEqual({ status: 'response_too_large' });
     expect(fetchUpstream).toHaveBeenCalledTimes(100);
   });

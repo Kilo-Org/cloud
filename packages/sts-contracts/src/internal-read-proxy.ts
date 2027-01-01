@@ -499,7 +499,7 @@ export function serviceResultHttpStatus(
     case 'timeout':
       return 408;
     case 'response_too_large':
-      return 413;
+      return 502;
     case 'rate_limited':
       return 429;
     case 'unavailable':

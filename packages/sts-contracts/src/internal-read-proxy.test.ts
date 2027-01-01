@@ -974,6 +974,7 @@ describe('internal-read-proxy contracts', () => {
       serviceResultHttpStatus({ status: 'query_error', code: 'upstream_400', message: 'bad' })
     ).toBe(400);
     expect(serviceResultHttpStatus({ status: 'timeout' })).toBe(408);
+    expect(serviceResultHttpStatus({ status: 'response_too_large' })).toBe(502);
   });
 
   it('accepts attemptId on every query audit branch and rejects non-uuid attemptId', () => {

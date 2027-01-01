@@ -11,7 +11,6 @@ import {
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { SignJWT, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { vi } from 'vitest';
-import type { SecretCrudDO } from '../../src/dos/SecretCrudDO';
 import { serveSecretCrud, type SecretCrudDeps } from '../../src/secret-crud/serve';
 import type { StaffIdentity } from '../../src/secret-crud/staff-token';
 
@@ -36,72 +35,54 @@ export async function signToken(
     .sign(signer.privateKey);
 }
 
+type WithoutDisposable<T> = T extends object
+  ? { [K in keyof T as K extends typeof Symbol.dispose ? never : K]: T[K] }
+  : T;
+
+type LedgerOverrides = {
+  [K in keyof SecretCrudDeps['ledger']]?:
+    | ((
+        ...args: Parameters<SecretCrudDeps['ledger'][K]>
+      ) => ReturnType<SecretCrudDeps['ledger'][K]>)
+    | ((
+        ...args: Parameters<SecretCrudDeps['ledger'][K]>
+      ) => PromiseLike<WithoutDisposable<Awaited<ReturnType<SecretCrudDeps['ledger'][K]>>>>);
+};
+
 /**
  * The real ledger with selected methods replaced. A Durable Object stub's methods do not
  * survive a spread, so every method is forwarded explicitly.
  */
 export function ledgerWith(
   real: SecretCrudDeps['ledger'],
-  overrides: {
-    submit?: (params: Parameters<SecretCrudDeps['ledger']['submit']>[0]) => Promise<unknown>;
-    consumeSlot?: (
-      params: Parameters<SecretCrudDeps['ledger']['consumeSlot']>[0]
-    ) => Promise<unknown>;
-    claimDelete?: (
-      params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]
-    ) => Promise<unknown>;
-    markExecuted?: (
-      params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]
-    ) => Promise<unknown>;
-    markFailed?: (
-      params: Parameters<SecretCrudDeps['ledger']['markFailed']>[0]
-    ) => Promise<unknown>;
-    releaseDeleteClaim?: (
-      params: Parameters<SecretCrudDeps['ledger']['releaseDeleteClaim']>[0]
-    ) => Promise<unknown>;
-    target?: (params: Parameters<SecretCrudDeps['ledger']['target']>[0]) => Promise<unknown>;
-    releaseExecution?: (
-      params: Parameters<SecretCrudDeps['ledger']['releaseExecution']>[0]
-    ) => Promise<unknown>;
-    recordAudit?: (...params: Parameters<SecretCrudDO['recordAudit']>) => Promise<unknown>;
-    stillEntitled?: (
-      params: Parameters<SecretCrudDeps['ledger']['stillEntitled']>[0]
-    ) => Promise<unknown>;
-    authorizeDev?: (
-      params: Parameters<SecretCrudDeps['ledger']['authorizeDev']>[0]
-    ) => Promise<unknown>;
-  }
+  overrides: LedgerOverrides
 ): SecretCrudDeps['ledger'] {
-  return {
-    submit: (params: Parameters<SecretCrudDeps['ledger']['submit']>[0]) => real.submit(params),
-    list: (params: Parameters<SecretCrudDeps['ledger']['list']>[0]) => real.list(params),
-    issueChallenge: (params: Parameters<SecretCrudDeps['ledger']['issueChallenge']>[0]) =>
-      real.issueChallenge(params),
-    approve: (params: Parameters<SecretCrudDeps['ledger']['approve']>[0]) => real.approve(params),
-    reject: (params: Parameters<SecretCrudDeps['ledger']['reject']>[0]) => real.reject(params),
-    openSlot: (params: Parameters<SecretCrudDeps['ledger']['openSlot']>[0]) =>
-      real.openSlot(params),
-    consumeSlot: (params: Parameters<SecretCrudDeps['ledger']['consumeSlot']>[0]) =>
-      real.consumeSlot(params),
-    claimDelete: (params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]) =>
-      real.claimDelete(params),
-    stillEntitled: (params: Parameters<SecretCrudDeps['ledger']['stillEntitled']>[0]) =>
-      real.stillEntitled(params),
-    releaseDeleteClaim: (params: Parameters<SecretCrudDeps['ledger']['releaseDeleteClaim']>[0]) =>
-      real.releaseDeleteClaim(params),
-    releaseExecution: (params: Parameters<SecretCrudDeps['ledger']['releaseExecution']>[0]) =>
-      real.releaseExecution(params),
-    target: (params: Parameters<SecretCrudDeps['ledger']['target']>[0]) => real.target(params),
-    markExecuted: (params: Parameters<SecretCrudDeps['ledger']['markExecuted']>[0]) =>
-      real.markExecuted(params),
-    markFailed: (params: Parameters<SecretCrudDeps['ledger']['markFailed']>[0]) =>
-      real.markFailed(params),
-    recordAudit: (...params: Parameters<SecretCrudDO['recordAudit']>) =>
-      real.recordAudit(...params),
-    authorizeDev: (params: Parameters<SecretCrudDeps['ledger']['authorizeDev']>[0]) =>
-      real.authorizeDev(params),
-    ...overrides,
-  } as unknown as SecretCrudDeps['ledger'];
+  const ledger: SecretCrudDeps['ledger'] = {
+    submit: (...params) => real.submit(...params),
+    list: (...params) => real.list(...params),
+    issueChallenge: (...params) => real.issueChallenge(...params),
+    approve: (...params) => real.approve(...params),
+    reject: (...params) => real.reject(...params),
+    openSlot: (...params) => real.openSlot(...params),
+    consumeSlot: (...params) => real.consumeSlot(...params),
+    claimDelete: (...params) => real.claimDelete(...params),
+    stillEntitled: (...params) => real.stillEntitled(...params),
+    releaseDeleteClaim: (...params) => real.releaseDeleteClaim(...params),
+    releaseExecution: (...params) => real.releaseExecution(...params),
+    target: (...params) => real.target(...params),
+    markExecuted: (...params) => real.markExecuted(...params),
+    markFailed: (...params) => real.markFailed(...params),
+    recordAudit: (...params) => real.recordAudit(...params),
+    authorizeDev: (...params) => real.authorizeDev(...params),
+  };
+  return new Proxy(ledger, {
+    get(target, property) {
+      const override: unknown = Reflect.get(overrides, property);
+      if (typeof override === 'function') return override;
+      const forwarded: unknown = Reflect.get(target, property);
+      return forwarded;
+    },
+  });
 }
 
 export function createSecretCrudHarness(options: {

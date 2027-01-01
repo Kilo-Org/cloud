@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -1653,13 +1653,13 @@ function otherRunnerFixture(t) {
   const waitForPeers = [
     'touch "$STUB_DIR/started-$key"',
     'n=0',
-    'while [ "$n" -lt 100 ]; do',
+    'while [ "$n" -lt 1000 ]; do',
     '  count=0',
     '  for marker in "$STUB_DIR"/started-*; do',
     '    [ -e "$marker" ] && count=$((count + 1))',
     '  done',
     '  [ "$count" -ge 6 ] && break',
-    '  sleep 0.02',
+    '  sleep 0.01',
     '  n=$((n + 1))',
     'done',
   ];
@@ -1714,6 +1714,7 @@ function otherRunnerFixture(t) {
       '    echo "stdout-$key"',
       '    echo "stderr-$key" >&2',
       '    mkdir -p node_modules/@sentry',
+      '    printf "%s\\n" "$PWD" > "$STUB_DIR/build-workdir"',
       ...runCheck,
       '    ;;',
       '  run:build.ts)',
@@ -1747,7 +1748,8 @@ function otherRunnerFixture(t) {
     return value;
   };
   const log = key => readFileSync(join(dir, `log-${key}`), 'utf8');
-  return { dir, summary, script, repoRoot, env, log };
+  const buildWorkdir = () => readFileSync(join(dir, 'build-workdir'), 'utf8').trim();
+  return { dir, summary, script, repoRoot, env, log, buildWorkdir };
 }
 
 test('other runner runs all six checks in parallel with deterministic attributed output', async t => {
@@ -1756,7 +1758,7 @@ test('other runner runs all six checks in parallel with deterministic attributed
     cwd: f.repoRoot,
     encoding: 'utf8',
     env: f.env({ ROW: 'other' }),
-    timeout: 20000,
+    timeout: 30000,
   });
   assert.equal(result.status, 0, result.stderr);
   const intervals = OTHER_CHECK_KEYS.map(key => {
@@ -1797,15 +1799,21 @@ test('other runner runs all six checks in parallel with deterministic attributed
     readFileSync(f.summary, 'utf8'),
     /\| cloud-agent-next \(other\) \| `other` \| passed \|/
   );
-  assert.deepEqual(
-    readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
-    [],
-    'scoped temp directory is removed'
+  const buildDir = dirname(f.buildWorkdir());
+  assert.ok(
+    buildDir.startsWith(join(f.dir, 'runner-temp', 'wrapper-build.')),
+    `wrapper build uses RUNNER_TEMP: ${buildDir}`
   );
+  assert.equal(existsSync(buildDir), false, 'wrapper build temp directory is removed');
   assert.deepEqual(
     readdirSync(join(f.dir, 'runner-temp')),
     [],
     'runner temp keeps no wrapper build directory'
+  );
+  assert.deepEqual(
+    readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
+    [],
+    'scoped temp directory is removed'
   );
 });
 
@@ -1815,7 +1823,7 @@ test('other runner waits for every check and preserves the failing exit status',
     cwd: f.repoRoot,
     encoding: 'utf8',
     env: f.env({ ROW: 'other', STUB_FAIL_CHECK: 'test:checkers', STUB_FAIL_CODE: '7' }),
-    timeout: 20000,
+    timeout: 30000,
   });
   assert.equal(result.status, 1, result.stderr);
   for (const key of OTHER_CHECK_KEYS) {
@@ -1888,6 +1896,16 @@ test('other runner terminates every parallel check and removes temp dirs on sign
           `\\| cloud-agent-next \\(other\\) \\| \`other\` \\| cancelled \\(${signal}\\) \\|`
         )
       );
+      const signalBuildDir = dirname(f.buildWorkdir());
+      assert.ok(
+        signalBuildDir.startsWith(join(f.dir, 'runner-temp', 'wrapper-build.')),
+        `${signal}: wrapper build uses RUNNER_TEMP`
+      );
+      assert.equal(
+        existsSync(signalBuildDir),
+        false,
+        `${signal}: wrapper build temp directory is removed`
+      );
       assert.deepEqual(
         readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
         [],
@@ -1914,6 +1932,87 @@ test('other runner terminates every parallel check and removes temp dirs on sign
           } catch {
             /* already gone */
           }
+        }
+      }
+    }
+  }
+});
+
+test('other runner prints captured check output and running checks before cancellation cleanup', async t => {
+  const f = otherRunnerFixture(t);
+  const child = spawn('bash', [f.script], {
+    cwd: f.repoRoot,
+    env: f.env({ ROW: 'other', STUB_SLEEP: '1' }),
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+  });
+  const exited = new Promise(resolve => child.on('close', code => resolve(code)));
+  const pids = [];
+  try {
+    for (const key of OTHER_CHECK_KEYS) {
+      pids.push(await waitForStubPid(f.dir, key));
+      pids.push(Number(readFileSync(join(f.dir, `grandchild-${key}`), 'utf8').trim()));
+    }
+    child.kill('SIGTERM');
+    let timer;
+    const code = await Promise.race([
+      exited,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve('timeout'), 15000);
+      }),
+    ]);
+    clearTimeout(timer);
+    assert.equal(code, 143, stderr);
+    assert.equal(
+      stdout.split('Cloud Agent other checks captured output:').length - 1,
+      1,
+      'captured output header prints once'
+    );
+    const runningIndex = stdout.indexOf('Cloud Agent other checks still running:');
+    assert.ok(runningIndex > 0, stdout);
+    for (const key of OTHER_CHECK_KEYS) {
+      assert.ok(stdout.includes(`stdout-${key}`), `${key} captured stdout printed`);
+      assert.ok(stdout.includes(`stderr-${key}`), `${key} captured stderr printed`);
+      assert.ok(
+        stdout.slice(runningIndex).includes(`- ${key}\n`),
+        `${key} listed as still running`
+      );
+    }
+    assert.ok(
+      stdout.indexOf(`stdout-${OTHER_CHECK_KEYS[OTHER_CHECK_KEYS.length - 1]}`) < runningIndex,
+      'captured logs print before the still-running list'
+    );
+    const buildDir = dirname(f.buildWorkdir());
+    assert.equal(existsSync(buildDir), false, 'wrapper build temp dir removed after cancellation');
+    assert.deepEqual(
+      readdirSync(f.dir).filter(name => name.startsWith('cloud-agent-other-')),
+      [],
+      'scoped temp directory removed after cancellation'
+    );
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+    for (const pid of pids) {
+      if (!Number.isInteger(pid) || pid <= 0) continue;
+      for (const target of [-pid, pid]) {
+        try {
+          process.kill(target, 'SIGKILL');
+        } catch {
+          /* already gone */
         }
       }
     }

@@ -34,6 +34,12 @@ child_pid=""
 parallel_child_pids=()
 current_logical=""
 other_run_dir=""
+other_check_names=()
+other_check_logs=()
+other_check_statuses=()
+other_cancel_output_printed=0
+in_launch_loop=0
+pending_signal=""
 cancel_caught=""
 cancel_exit_code=""
 cleanup_other_run_dir() {
@@ -42,9 +48,54 @@ cleanup_other_run_dir() {
     other_run_dir=""
   fi
 }
+signal_exit_code() {
+  case "$1" in
+    SIGINT) printf '130' ;;
+    SIGTERM) printf '143' ;;
+    SIGHUP) printf '129' ;;
+    *) printf '1' ;;
+  esac
+}
+print_other_checks_before_cleanup() {
+  if [ "${other_cancel_output_printed}" -eq 1 ] || [ "${#other_check_names[@]}" -eq 0 ]; then
+    return 0
+  fi
+  other_cancel_output_printed=1
+  echo "Cloud Agent other checks captured output:"
+  local index
+  for index in "${!other_check_names[@]}"; do
+    printf -- '----- begin %s output -----\n' "${other_check_names[$index]}"
+    local log_path="${other_check_logs[$index]:-}"
+    if [ -n "${log_path}" ] && [ -s "${log_path}" ]; then
+      cat "${log_path}"
+      printf '\n'
+    else
+      printf '(no output)\n'
+    fi
+    printf -- '----- end %s output -----\n' "${other_check_names[$index]}"
+  done
+  echo "Cloud Agent other checks still running:"
+  local running=0
+  for index in "${!other_check_names[@]}"; do
+    if [ -z "${other_check_statuses[$index]:-}" ]; then
+      printf -- '- %s\n' "${other_check_names[$index]}"
+      running=1
+    fi
+  done
+  if [ "${running}" -eq 0 ]; then
+    echo '(none)'
+  fi
+}
 cancel_step() {
   local signal="$1"
-  local code="$2"
+  local code="${2:-}"
+  if [ -z "${code}" ]; then
+    code="$(signal_exit_code "${signal}")"
+  fi
+  if [ "${in_launch_loop:-0}" -eq 1 ]; then
+    pending_signal="${pending_signal:-${signal}}"
+    return 0
+  fi
   if [ -n "${cancel_caught}" ]; then
     # A second signal during the wait does not replace the first signal's
     # status; the cancelled result was already recorded below.
@@ -57,6 +108,7 @@ cancel_step() {
     record_part_cancelled "${current_logical}" "${signal}"
     current_logical=""
   fi
+  print_other_checks_before_cleanup
   local pid
   if [ -n "${child_pid}" ]; then
     # Background commands can inherit SIGINT ignored, so terminate the whole
@@ -242,7 +294,8 @@ run_wrapper_other_part() {
 }
 
 build_wrapper_bundles() {
-  build_dir=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/wrapper-build.XXXXXX")
+  RUNNER_TEMP="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+  build_dir=$(mktemp -d "$RUNNER_TEMP/wrapper-build.XXXXXX")
   cleanup_build_dir() {
     if [ -n "${build_dir:-}" ]; then
       rm -rf "${build_dir}"
@@ -264,7 +317,7 @@ build_wrapper_bundles() {
 }
 
 now_ms() {
-  date +%s%3N
+  node -p 'Date.now()'
 }
 
 format_duration_ms() {
@@ -277,12 +330,24 @@ format_duration_ms() {
 
 run_other_part() {
   local logical="$1"
-  other_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/cloud-agent-other-XXXXXX")
+  other_run_dir=""
+  pending_signal=""
+  in_launch_loop=0
+  other_cancel_output_printed=0
+  if ! other_run_dir=$(mktemp -d "${TMPDIR:-/tmp}/cloud-agent-other-XXXXXX"); then
+    echo "::error::Cloud Agent other could not create a temporary directory" >&2
+    other_run_dir=""
+    return 1
+  fi
   local logs_dir="${other_run_dir}/logs"
   local tmp_root="${other_run_dir}/tmp"
-  mkdir -p "${logs_dir}" "${tmp_root}"
+  if ! mkdir -p "${logs_dir}" "${tmp_root}"; then
+    echo "::error::Cloud Agent other could not prepare temporary directories" >&2
+    cleanup_other_run_dir
+    return 1
+  fi
 
-  local -a check_names=(
+  other_check_names=(
     'typecheck:fake-llm'
     'build-wrapper-bundles'
     'test:aws-runtime-bundle'
@@ -290,11 +355,15 @@ run_other_part() {
     'test:checkers'
     'check:duplication'
   )
-  local -a check_logs=()
+  other_check_logs=()
+  other_check_statuses=()
+  local index
+  for index in "${!other_check_names[@]}"; do
+    other_check_statuses[$index]="pending"
+  done
   local -a check_pids=()
   local -a check_starts=()
   local -a check_ends=()
-  local -a check_statuses=()
 
   local build_script
   build_script="$(declare -f build_wrapper_bundles)
@@ -303,65 +372,91 @@ build_wrapper_bundles"
   start_other_check() {
     local index="$1"
     shift
-    local log_path="${logs_dir}/${check_names[$index]}.log"
+    if [ -n "${pending_signal}" ]; then
+      in_launch_loop=0
+      local deferred_signal="${pending_signal}"
+      pending_signal=""
+      cancel_step "${deferred_signal}"
+    fi
+    local log_path="${logs_dir}/${other_check_names[$index]}.log"
     local scratch_path="${tmp_root}/${index}"
     mkdir -p "${scratch_path}"
-    check_logs[$index]="${log_path}"
+    other_check_logs[$index]="${log_path}"
+    other_check_statuses[$index]=""
     check_starts[$index]="$(now_ms)"
     spawn_cloud_agent_child_in "${repo_root}" "${logical}" "${log_path}" "${scratch_path}" "$@"
     check_pids[$index]="${spawned_child_pid}"
-    check_statuses[$index]=""
     parallel_child_pids+=("${spawned_child_pid}")
+    if [ -n "${pending_signal}" ]; then
+      in_launch_loop=0
+      local deferred_signal="${pending_signal}"
+      pending_signal=""
+      cancel_step "${deferred_signal}"
+    fi
   }
 
+  in_launch_loop=1
   start_other_check 0 pnpm --filter cloud-agent-next typecheck:fake-llm
-  local build_runner_temp="${tmp_root}/1/runner"
-  mkdir -p "${build_runner_temp}"
-  start_other_check 1 env RUNNER_TEMP="${build_runner_temp}" \
-    bash -euo pipefail -c "${build_script}"
+  start_other_check 1 bash -euo pipefail -c "${build_script}"
   start_other_check 2 pnpm --filter cloud-agent-next test:aws-runtime-bundle
   start_other_check 3 pnpm --filter cloud-agent-next test:aws-templates
   start_other_check 4 pnpm --filter cloud-agent-next test:checkers
   start_other_check 5 pnpm --filter cloud-agent-next check:duplication
+  in_launch_loop=0
+  if [ -n "${pending_signal}" ]; then
+    local deferred_signal="${pending_signal}"
+    pending_signal=""
+    cancel_step "${deferred_signal}"
+  fi
 
-  local -a pending=("${check_pids[@]}")
-  parallel_child_pids=("${pending[@]}")
   local i
-  while [ "${#pending[@]}" -gt 0 ]; do
-    local finished_pid=""
-    local finished_status=0
-    wait -n -p finished_pid "${pending[@]}" || finished_status=$?
-    local match_index=-1
-    for i in "${!check_pids[@]}"; do
-      if [ "${check_pids[$i]}" = "${finished_pid}" ] && [ -z "${check_statuses[$i]}" ]; then
-        match_index="$i"
-        break
-      fi
-    done
-    if [ "${match_index}" -lt 0 ]; then
-      echo "::error::Cloud Agent other could not match completed child '${finished_pid:-unknown}'" >&2
-      wait "${pending[@]}" 2>/dev/null || true
-      parallel_child_pids=()
-      cleanup_other_run_dir
-      return 1
-    fi
-    check_statuses[$match_index]="${finished_status}"
-    check_ends[$match_index]="$(now_ms)"
-    local -a next_pending=()
-    local pid
-    for pid in "${pending[@]}"; do
-      if [ "${pid}" != "${finished_pid}" ]; then
-        next_pending+=("${pid}")
-      fi
-    done
-    pending=("${next_pending[@]}")
+  if ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1))); then
+    local -a pending=("${check_pids[@]}")
     parallel_child_pids=("${pending[@]}")
-  done
+    while [ "${#pending[@]}" -gt 0 ]; do
+      local finished_pid=""
+      local finished_status=0
+      wait -n -p finished_pid "${pending[@]}" || finished_status=$?
+      local match_index=-1
+      for i in "${!check_pids[@]}"; do
+        if [ "${check_pids[$i]}" = "${finished_pid}" ] && [ -z "${other_check_statuses[$i]}" ]; then
+          match_index="$i"
+          break
+        fi
+      done
+      if [ "${match_index}" -lt 0 ]; then
+        echo "::error::Cloud Agent other could not match completed child '${finished_pid:-unknown}'" >&2
+        wait "${pending[@]}" 2>/dev/null || true
+        parallel_child_pids=()
+        cleanup_other_run_dir
+        return 1
+      fi
+      other_check_statuses[$match_index]="${finished_status}"
+      check_ends[$match_index]="$(now_ms)"
+      local -a next_pending=()
+      local pid
+      for pid in "${pending[@]}"; do
+        if [ "${pid}" != "${finished_pid}" ]; then
+          next_pending+=("${pid}")
+        fi
+      done
+      pending=("${next_pending[@]}")
+      parallel_child_pids=("${pending[@]}")
+    done
+  else
+    for i in "${!parallel_child_pids[@]}"; do
+      local fallback_status=0
+      wait "${parallel_child_pids[$i]}" || fallback_status=$?
+      other_check_statuses[$i]="${fallback_status}"
+      check_ends[$i]="$(now_ms)"
+    done
+    parallel_child_pids=()
+  fi
 
   local overall_status=0
-  for i in "${!check_names[@]}"; do
-    local name="${check_names[$i]}"
-    local status="${check_statuses[$i]}"
+  for i in "${!other_check_names[@]}"; do
+    local name="${other_check_names[$i]}"
+    local status="${other_check_statuses[$i]}"
     local elapsed_ms=$((check_ends[i] - check_starts[i]))
     if [ "${elapsed_ms}" -lt 0 ]; then
       elapsed_ms=0
@@ -377,8 +472,8 @@ build_wrapper_bundles"
       fi
     fi
     printf -- '----- begin %s output -----\n' "${name}"
-    if [ -s "${check_logs[$i]}" ]; then
-      cat "${check_logs[$i]}"
+    if [ -n "${other_check_logs[$i]:-}" ] && [ -s "${other_check_logs[$i]}" ]; then
+      cat "${other_check_logs[$i]}"
       printf '\n'
     else
       printf '(no output)\n'
@@ -387,10 +482,10 @@ build_wrapper_bundles"
   done
 
   if [ "${overall_status}" -ne 0 ]; then
-    for i in "${!check_names[@]}"; do
-      if [ "${check_statuses[$i]}" -ne 0 ]; then
+    for i in "${!other_check_names[@]}"; do
+      if [ "${other_check_statuses[$i]}" -ne 0 ]; then
         printf '::error::Cloud Agent other check %s failed (exit %s)\n' \
-          "${check_names[$i]}" "${check_statuses[$i]}" >&2
+          "${other_check_names[$i]}" "${other_check_statuses[$i]}" >&2
       fi
     done
   fi

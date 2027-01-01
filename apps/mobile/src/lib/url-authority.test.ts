@@ -4,6 +4,7 @@ import {
   formatHttpUrlHost,
   isAllowedArtifactUrl,
   isPublicHttpsUrl,
+  isSameOriginPathUrl,
   parseHttpUrlAuthority,
   resolveAllowedRedirectTarget,
 } from './url-authority';
@@ -200,6 +201,56 @@ describe('resolveAllowedRedirectTarget', () => {
         isAllowed
       )
     ).toBeNull();
+  });
+});
+
+describe('isSameOriginPathUrl', () => {
+  const ORIGIN = 'https://app.kilo.ai';
+  const PATH = '/passkey-approval';
+
+  it('accepts the configured origin and exact path with query or fragment', () => {
+    expect(isSameOriginPathUrl(`${ORIGIN}${PATH}?request=1`, ORIGIN, PATH)).toBe(true);
+    expect(isSameOriginPathUrl(`${ORIGIN}${PATH}#done`, ORIGIN, PATH)).toBe(true);
+    expect(isSameOriginPathUrl('https://APP.KILO.AI:443/passkey-approval', ORIGIN, PATH)).toBe(
+      true
+    );
+    expect(
+      isSameOriginPathUrl(
+        'http://app.example.test:3000/passkey-approval?request=1',
+        'http://app.example.test:3000',
+        PATH
+      )
+    ).toBe(true);
+  });
+
+  it.each([
+    ['a different origin', 'https://evil.example/passkey-approval?request=1'],
+    ['a downgraded scheme', 'http://app.kilo.ai/passkey-approval?request=1'],
+    ['a different port', 'https://app.kilo.ai:8443/passkey-approval?request=1'],
+    ['userinfo', 'https://user@app.example.test/passkey-approval?request=1'],
+    [
+      'an authority backslash',
+      `https://app.kilo.ai${String.fromCodePoint(92)}@evil.example/passkey-approval`,
+    ],
+    ['an unrelated path', 'https://app.kilo.ai/other'],
+    ['a subpath', 'https://app.kilo.ai/passkey-approval/extra'],
+    ['a trailing slash', 'https://app.kilo.ai/passkey-approval/'],
+    ['a parent segment', 'https://app.kilo.ai/passkey-approval/../other'],
+    ['an encoded slash', 'https://app.kilo.ai/passkey-approval%2Fextra'],
+  ])('refuses %s', (_label, url) => {
+    expect(isSameOriginPathUrl(url, ORIGIN, PATH)).toBe(false);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['malformed', 'not-a-url'],
+    ['unsupported scheme', 'ftp://app.kilo.ai'],
+    ['userinfo', 'https://user@app.example.test'],
+  ])('fails closed for a %s expected origin', (_label, expectedOrigin) => {
+    expect(isSameOriginPathUrl(`${ORIGIN}${PATH}`, expectedOrigin as unknown as string, PATH)).toBe(
+      false
+    );
   });
 });
 

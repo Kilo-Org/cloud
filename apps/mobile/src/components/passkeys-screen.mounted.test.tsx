@@ -665,6 +665,23 @@ describe('passkeys-screen.sso', () => {
       view.unmount();
     });
 
+    it.each([
+      ['another origin', 'https://evil.example/passkey-approval?request=request-1'],
+      ['unrelated path', 'https://app.kilo.ai/other?request=request-1'],
+    ])('refuses an approval URL with %s', async (_label, approvalUrl) => {
+      list.startSso.mockResolvedValue({ ...approvalRequest(), approvalUrl });
+      const view = await mountWithClock();
+      await requestProof(view);
+
+      expect(list.collectSso).not.toHaveBeenCalled();
+      expect(browser.open).not.toHaveBeenCalled();
+      expect(texts(view)).toContain('Single sign-on approval is unavailable right now. Try again.');
+      expect(hasButtonLabel(view, 'Retry')).toBe(true);
+      expect(hasButtonLabel(view, 'Cancel')).toBe(true);
+      expect(hasButtonLabel(view, 'Open the approval page')).toBe(false);
+      view.unmount();
+    });
+
     it('does not route a transient refusal into the browser approval', async () => {
       list.requestCode.mockResolvedValue({ status: 'error', failure: 'retryable' });
       const view = await mountWithClock();

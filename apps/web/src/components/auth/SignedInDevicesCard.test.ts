@@ -177,6 +177,72 @@ describe('SignedInDevicesCard', () => {
     });
   });
 
+  it('moves focus to the card container when the dialog is cancelled after the opener is detached', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      expect(disconnectBtn).toBeDefined();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const focusSpy = jest.spyOn(disconnectBtn as HTMLButtonElement, 'focus');
+      const card = container.querySelector('[tabindex="-1"]') as HTMLElement | null;
+      expect(card).not.toBeNull();
+      const cardFocusSpy = jest.spyOn(card as HTMLElement, 'focus');
+
+      mockQueryResult.data = { status: 'empty' };
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      expect(disconnectBtn?.isConnected).toBe(false);
+
+      const preventDefault = jest.fn();
+      act(() => {
+        mockAlertDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+      expect(cardFocusSpy).toHaveBeenCalled();
+    });
+  });
+
+  it('moves focus to the card container when the dialog is cancelled after the opener is disabled', async () => {
+    mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
+    await withDom(async (container, root) => {
+      await act(async () => {
+        root.render(createElement(SignedInDevicesCard, BASE));
+      });
+      const disconnectBtn = [...container.querySelectorAll('button')].find(
+        btn => btn.textContent?.trim() === 'Disconnect'
+      );
+      expect(disconnectBtn).toBeDefined();
+      await act(async () => {
+        disconnectBtn?.click();
+      });
+      const focusSpy = jest.spyOn(disconnectBtn as HTMLButtonElement, 'focus');
+      const card = container.querySelector('[tabindex="-1"]') as HTMLElement | null;
+      expect(card).not.toBeNull();
+      const cardFocusSpy = jest.spyOn(card as HTMLElement, 'focus');
+      (disconnectBtn as HTMLButtonElement).disabled = true;
+      expect((disconnectBtn as HTMLButtonElement).disabled).toBe(true);
+
+      const preventDefault = jest.fn();
+      act(() => {
+        mockAlertDialogCloseAutoFocus?.({ preventDefault });
+      });
+
+      expect(preventDefault).toHaveBeenCalled();
+      expect(focusSpy).not.toHaveBeenCalled();
+      expect(cardFocusSpy).toHaveBeenCalled();
+    });
+  });
+
   it('moves focus to the stable card container when a confirmed disconnect disables and removes the opener', async () => {
     mockQueryResult.data = { status: 'ready', devices: [DEVICE] };
     const pending = Promise.withResolvers<Response>();

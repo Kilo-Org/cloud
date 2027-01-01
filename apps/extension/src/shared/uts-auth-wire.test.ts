@@ -85,7 +85,9 @@ function accessToken(
     iss?: string;
     org?: string;
     scope?: string;
+    sid?: string;
     sso_org?: string;
+    sub?: string;
     future_claim?: string;
   } = {},
   scope = firstRequestedScope()
@@ -109,8 +111,9 @@ function accessToken(
 }
 
 function orgTokenBody(target: UtsTarget, organizationId: string) {
+  const sid = crypto.randomUUID();
   const issued = EXTENSION_ORG_AGENT_SCOPES.map(scope => {
-    const token = accessToken(target, target.environment, { org: organizationId }, scope);
+    const token = accessToken(target, target.environment, { org: organizationId, sid }, scope);
     return {
       access_token: token,
       audience: audienceOf(scope),
@@ -132,10 +135,25 @@ function orgTokenBody(target: UtsTarget, organizationId: string) {
   };
 }
 
+function tokenBodyWithForeignIdentity(
+  body: ReturnType<typeof tokenBody>,
+  override: { sid?: string; sub?: string }
+) {
+  const [first, second, ...rest] = body.issued_tokens;
+  if (first === undefined || second === undefined) {
+    throw new Error('expected at least two issued tokens');
+  }
+  const foreign = accessToken(production, production.environment, override, second.scope);
+  return { ...body, issued_tokens: [first, { ...second, access_token: foreign }, ...rest] };
+}
+
 function tokenBody(target: UtsTarget, withRefreshToken = false, jwt?: string) {
+  const sid = crypto.randomUUID();
   const issued = REQUESTED_SCOPES.map((scope, index) => {
     const token =
-      index === 0 && jwt !== undefined ? jwt : accessToken(target, target.environment, {}, scope);
+      index === 0 && jwt !== undefined
+        ? jwt
+        : accessToken(target, target.environment, { sid }, scope);
     return {
       access_token: token,
       audience: audienceOf(scope),
@@ -406,6 +424,20 @@ describe('token exchange per environment', () => {
     ).rejects.toMatchObject({ reason: 'issuer' });
   });
 
+  it.each([
+    ['grant', { sid: crypto.randomUUID() }],
+    ['subject', { sub: 'synthetic-other-account' }],
+  ])('refuses issued tokens whose %s names another identity', async (_claim, override) => {
+    const body = tokenBodyWithForeignIdentity(tokenBody(production), override);
+    vi.stubGlobal('fetch', () => Promise.resolve(Response.json(body)));
+    await expect(
+      mintTokens(production, await generateDeviceKey(), {
+        fields: { grant_type: 'refresh_token', refresh_token: canonical },
+        scopes: REQUESTED_SCOPES,
+      })
+    ).rejects.toMatchObject({ reason: 'issuer' });
+  });
+
   it('refuses a response that omits a requested scope', async () => {
     const body = tokenBody(production);
     vi.stubGlobal('fetch', () =>
@@ -483,11 +515,12 @@ describe('token exchange per environment', () => {
 
   it('accepts sso_org and unknown future claims on issued UTS access tokens', async () => {
     const organizationId = crypto.randomUUID();
+    const sid = crypto.randomUUID();
     const issued = REQUESTED_SCOPES.map(scope => ({
       access_token: accessToken(
         production,
         production.environment,
-        { future_claim: 'v2', sso_org: organizationId },
+        { future_claim: 'v2', sid, sso_org: organizationId },
         scope
       ),
       audience: audienceOf(scope),
@@ -701,8 +734,9 @@ function nonceOf(request: Request): string | undefined {
 describe('rfc 9449 dpop resource requests', () => {
   it('preserves each issued token_type in minted access tokens', async () => {
     const target = nonceTarget();
+    const sid = crypto.randomUUID();
     const tokens = REQUESTED_SCOPES.map(scope => ({
-      access_token: accessToken(target, target.environment, {}, scope),
+      access_token: accessToken(target, target.environment, { sid }, scope),
       audience: audienceOf(scope),
       expires_in: 600,
       scope,

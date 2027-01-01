@@ -102,6 +102,7 @@ const orgVisibilitySubscriptions = new WeakMap<EventTarget, Set<UtsTarget['envir
 const MAX_ORG_TOKEN_CACHE_ENTRIES = 512;
 const VERIFIED_ORG_GRANT_MAX_ENTRIES = 64;
 const VERIFIED_ORG_GRANT_TTL_MS = 30_000;
+const ORG_BATCH_ABORT_REASON = new Error('organization batch aborted');
 const orgChangeSchema = z.object({
   accountId: z.string().min(1),
   organizationId: z.string().min(1),
@@ -479,9 +480,11 @@ async function checkOrgGrant(
       async (): Promise<OrgGrantSnapshot> => {
         const current = await readOrgSession(target.environment, accountId, organizationId);
         if (current === undefined) {
+          invalidateOrgCache(org);
           return { kind: 'missing' };
         }
         if (current.kind === 'revoking') {
+          invalidateOrgCache(org);
           return { kind: 'revoking' };
         }
         rememberVerifiedOrgGrant(
@@ -560,8 +563,16 @@ async function checkOrgGrant(
       };
     } catch (error) {
       if (error instanceof UtsAuthError && error.reason === 'expired') {
-        // eslint-disable-next-line no-await-in-loop -- expiry cleanup must finish before the loop exits.
-        await expireOrgGrantIfCurrent(target, accountId, organizationId, expected);
+        let expired = false;
+        try {
+          // eslint-disable-next-line no-await-in-loop -- expiry cleanup must finish before the loop exits.
+          expired = await expireOrgGrantIfCurrent(target, accountId, organizationId, expected);
+        } catch {
+          // The stored grant is already refused; its caller still gets the expiry answer.
+        }
+        if (!expired) {
+          clearGrantCache(org, target, expected);
+        }
         return { kind: 'signedOut', reason: 'expired' };
       }
       return { kind: 'unavailable' };
@@ -960,9 +971,20 @@ async function mintOrgBatch(plan: OrgBatchPlan): Promise<void> {
   for (let start = 0; start < missing.length; start += UTS_MAX_TOKENS_PER_CALL) {
     const remaining = missing.slice(start);
     const chunk = remaining.slice(0, UTS_MAX_TOKENS_PER_CALL);
-    if (!remaining.some(entry => [...entry.waiters].some(waiter => waiter.isPending()))) {
-      releaseOrgScopeMints(remaining);
-      return;
+    const pending = chunk.filter(entry => [...entry.waiters].some(waiter => waiter.isPending()));
+    for (const entry of chunk) {
+      if (!pending.includes(entry)) {
+        releaseOrgScopeMint(entry);
+      }
+    }
+    if (pending.length === 0) {
+      const later = remaining.slice(chunk.length);
+      if (!later.some(entry => [...entry.waiters].some(waiter => waiter.isPending()))) {
+        releaseOrgScopeMints(remaining);
+        return;
+      }
+      // eslint-disable-next-line no-continue -- an aborted chunk never blocks a later pending chunk.
+      continue;
     }
     if ((orgCacheEpochs.get(org) ?? 0) !== epoch) {
       failOrgScopeMints(remaining, new UtsAuthError('expired'));
@@ -972,7 +994,7 @@ async function mintOrgBatch(plan: OrgBatchPlan): Promise<void> {
     const minted = await mintTokens(target, keys, {
       fields: { grant_type: 'refresh_token', refresh_token: refreshToken },
       organizationId,
-      scopes: chunk.map(entry => entry.scope),
+      scopes: pending.map(entry => entry.scope),
     });
     if (
       minted.account.grantId !== expected.grantId ||
@@ -985,7 +1007,7 @@ async function mintOrgBatch(plan: OrgBatchPlan): Promise<void> {
       token: { expiresAt: number; token: string };
     }[] = [];
     const ungranted: OrgScopeMint[] = [];
-    for (const entry of chunk) {
+    for (const entry of pending) {
       const token = minted.tokens.get(entry.scope);
       if (token === undefined) {
         ungranted.push(entry);
@@ -1058,9 +1080,14 @@ async function startOrgBatch(batch: PendingOrgBatch): Promise<void> {
     if (plan !== null) {
       releaseOrgScopeMints(plan.missing);
     }
-    if (error instanceof UtsAuthError && error.reason === 'expired') {
+    if (
+      !batch.controller.signal.aborted &&
+      error instanceof UtsAuthError &&
+      error.reason === 'expired'
+    ) {
+      let expired = false;
       try {
-        await expireOrgGrantIfCurrent(
+        expired = await expireOrgGrantIfCurrent(
           batch.target,
           batch.accountId,
           batch.organizationId,
@@ -1068,6 +1095,9 @@ async function startOrgBatch(batch: PendingOrgBatch): Promise<void> {
         );
       } catch {
         // The stored grant is already refused; its caller still gets the expiry answer.
+      }
+      if (!expired) {
+        clearGrantCache(batch.org, batch.target, batch.expected);
       }
     }
     if (plan === null) {
@@ -1162,7 +1192,7 @@ export function utsOrgAccessToken(
         if (pendingOrgBatches.get(key) === activeBatch) {
           pendingOrgBatches.delete(key);
         }
-        activeBatch.controller.abort(signal.reason);
+        activeBatch.controller.abort(ORG_BATCH_ABORT_REASON);
       }
     }
     signal.addEventListener('abort', onAbort, { once: true });

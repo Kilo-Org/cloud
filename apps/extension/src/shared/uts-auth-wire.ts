@@ -406,6 +406,12 @@ export async function mintTokens(
         throw new UtsAuthError('issuer');
       }
       const claims = claimsOf(target, issued.access_token, issued.scope, organizationId);
+      if (
+        account !== undefined &&
+        (account.grantId !== claims.grantId || account.subject !== claims.subject)
+      ) {
+        throw new UtsAuthError('issuer');
+      }
       tokens.set(issued.scope, {
         expiresAt: claims.expiresAt,
         token: issued.access_token,

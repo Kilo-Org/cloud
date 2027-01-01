@@ -794,6 +794,205 @@ describe('utsOrgAccessToken', () => {
     expect(store.writeOrgSession).not.toHaveBeenCalled();
   });
 
+  it('clears the warm cache when expiry cleanup finds a replacement grant', async () => {
+    const grantA = syntheticId(1);
+    const grantB = syntheticId(2);
+    const org = syntheticId(126);
+    let live = activeRecord(org, refreshTokenFor('3'), grantA);
+    store.readOrgSession.mockImplementation(async () => live);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      calls += 1;
+      if (calls === 1) {
+        return mintedResult(grantA, options.scopes, 'old');
+      }
+      started.resolve();
+      await release.promise;
+      throw new UtsAuthError('expired');
+    });
+
+    await expect(
+      utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        { grantId: grantA, subject: accountId },
+        new AbortController().signal
+      )
+    ).resolves.toBe('old-0');
+    const pending = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeB,
+      { grantId: grantA, subject: accountId },
+      new AbortController().signal
+    );
+    await started.promise;
+    live = activeRecord(org, refreshTokenFor('4'), grantB);
+    release.resolve();
+
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    expect(store.writeOrgSession).not.toHaveBeenCalled();
+    await expect(
+      utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        { grantId: grantA, subject: accountId },
+        new AbortController().signal
+      )
+    ).rejects.toMatchObject({ reason: 'expired' });
+  });
+
+  it('clears the warm cache when expiry cleanup fails', async () => {
+    const grant = syntheticId(1);
+    const org = syntheticId(127);
+    const live = activeRecord(org, refreshTokenFor('5'), grant);
+    store.readOrgSession.mockResolvedValue(live);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let calls = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      calls += 1;
+      if (calls === 1) {
+        return mintedResult(grant, options.scopes, 'old');
+      }
+      if (calls === 2) {
+        started.resolve();
+        await release.promise;
+        throw new UtsAuthError('expired');
+      }
+      return mintedResult(grant, options.scopes, 'new');
+    });
+
+    await expect(
+      utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        { grantId: grant, subject: accountId },
+        new AbortController().signal
+      )
+    ).resolves.toBe('old-0');
+    const pending = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeB,
+      { grantId: grant, subject: accountId },
+      new AbortController().signal
+    );
+    await started.promise;
+    store.readOrgSession.mockRejectedValueOnce(new Error('store unavailable'));
+    release.resolve();
+
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    await expect(
+      utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        { grantId: grant, subject: accountId },
+        new AbortController().signal
+      )
+    ).resolves.toBe('new-0');
+  });
+
+  it('keeps the stored grant when every waiter aborts with an expired reason', async () => {
+    const grant = syntheticId(1);
+    const org = syntheticId(128);
+    const live = activeRecord(org, refreshTokenFor('6'), grant);
+    store.readOrgSession.mockResolvedValue(live);
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'after-abort')
+    );
+    const abort = new AbortController();
+
+    const pending = utsOrgAccessToken(
+      production,
+      accountId,
+      org,
+      scopeA,
+      { grantId: grant, subject: accountId },
+      abort.signal
+    );
+    abort.abort(new UtsAuthError('expired'));
+
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      await Promise.resolve();
+    }
+    expect(store.writeOrgSession).not.toHaveBeenCalled();
+    await expect(
+      utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scopeA,
+        { grantId: grant, subject: accountId },
+        new AbortController().signal
+      )
+    ).resolves.toBe('after-abort-0');
+  });
+
+  it('skips an all-aborted chunk while a later chunk still has a pending waiter', async () => {
+    const grant = syntheticId(1);
+    const org = syntheticId(129);
+    const expected = { grantId: grant, subject: accountId };
+    store.readOrgSession.mockResolvedValue(activeRecord(org, refreshTokenFor('7'), grant));
+    const scopes = Array.from(
+      { length: 17 },
+      (_unused, index) => `kilo-api:synthetic-${String(index)}` as ExtensionUtsScope
+    );
+    const mintedScopes: ExtensionUtsScope[][] = [];
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let calls = 0;
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) => {
+      calls += 1;
+      mintedScopes.push([...options.scopes]);
+      if (calls === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      return mintedResult(grant, options.scopes, `chunk${String(calls)}`);
+    });
+    const controllers = scopes.map(() => new AbortController());
+    const pending = scopes.map((scope, index) =>
+      utsOrgAccessToken(
+        production,
+        accountId,
+        org,
+        scope,
+        expected,
+        controllers[index]?.signal ?? new AbortController().signal
+      )
+    );
+    await firstStarted.promise;
+    for (const controller of controllers.slice(8, 16)) {
+      controller.abort();
+    }
+    releaseFirst.resolve();
+    const results = await Promise.allSettled(pending);
+
+    expect(results.slice(0, 8).map(result => result.status)).toStrictEqual(
+      Array.from({ length: 8 }, () => 'fulfilled' as const)
+    );
+    expect(results.slice(8, 16).map(result => result.status)).toStrictEqual(
+      Array.from({ length: 8 }, () => 'rejected' as const)
+    );
+    expect(results[16]).toMatchObject({ status: 'fulfilled', value: 'chunk2-0' });
+    expect(mintedScopes.map(scopesInCall => scopesInCall.length)).toStrictEqual([8, 1]);
+    expect(mintedScopes[1]).toStrictEqual([scopes[16]]);
+  });
+
   it('clears the live slot under the store lock when the same grant expires during mint', async () => {
     const grant = syntheticId(1);
     const org = syntheticId(11);
@@ -1286,6 +1485,45 @@ describe('checkUtsOrgSession', () => {
       new AbortController().signal
     );
     expect(token).toBe('fresh-0');
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['revoking', revokingRecord(syntheticId(131), refreshTokenFor('8'))],
+  ])('clears the warm cache when check observes a %s live slot', async (_kind, nextRecord) => {
+    const grant = syntheticId(1);
+    const org = syntheticId(130);
+    const [scope] = EXTENSION_ORG_AGENT_SCOPES;
+    if (scope === undefined) {
+      throw new Error('an organization grant names at least one scope');
+    }
+    const expected = { grantId: grant, subject: accountId };
+    let live: ReturnType<typeof activeRecord> | ReturnType<typeof revokingRecord> | undefined =
+      activeRecord(org, refreshTokenFor('9'), grant);
+    store.readOrgSession.mockImplementation(async () => live);
+    authWire.mintTokens.mockImplementation(async (_target, _keys, options) =>
+      mintedResult(grant, options.scopes, 'prime')
+    );
+
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scope, expected, new AbortController().signal)
+    ).resolves.toBe('prime-0');
+    live = nextRecord;
+    const status = await checkUtsOrgSession(
+      production,
+      accountId,
+      org,
+      new AbortController().signal
+    );
+    expect(status).toStrictEqual({ kind: 'signedOut' });
+    store.readOrgSession.mockClear();
+    authWire.mintTokens.mockClear();
+
+    await expect(
+      utsOrgAccessToken(production, accountId, org, scope, expected, new AbortController().signal)
+    ).rejects.toMatchObject({ reason: 'expired' });
+    expect(store.readOrgSession.mock.calls).toStrictEqual([[env, accountId, org]]);
+    expect(authWire.mintTokens).not.toHaveBeenCalled();
   });
 
   it('recovers a revoking live record with revocation outside the store lock', async () => {

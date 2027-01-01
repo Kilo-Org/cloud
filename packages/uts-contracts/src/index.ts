@@ -14,6 +14,7 @@ export * from './clients';
 export * from './credential-recovery';
 export * from './environment';
 export * from './exchange';
+export * from './extension-procedures';
 export * from './feed-rpc-auth';
 export * from './discord-stream';
 export * from './display-name';

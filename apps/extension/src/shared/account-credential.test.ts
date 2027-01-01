@@ -1,4 +1,5 @@
 /* eslint-disable vitest/prefer-import-in-mock -- the mocks stand in for the two token minters */
+import { extensionTrpcProcedureMeta } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { utsOrgAccessToken } from './uts-org-session';
 import { utsAccessToken } from './uts-session';
@@ -101,6 +102,10 @@ describe('account credential', () => {
     ['cliSessionsV2.search', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.recentRepositories', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.get', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getPreviewStatus', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getShareIdentity', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getResumeTarget', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getSessionDiff', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.getWithRuntimeState', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.getSessionMessages', 'kilo-api:cloud-agent.sessions.read'],
     ['cliSessionsV2.getSessionMessagesPage', 'kilo-api:cloud-agent.sessions.read'],
@@ -133,6 +138,7 @@ describe('account credential', () => {
     'cliSessionsV2.delete',
     'cliSessionsV2.getSharedSession',
     'cloudAgentNext.getSession',
+    'organizations.cloudAgentNext.getPendingInteractions',
     'modelPreferences.get',
     'modelPreferences.setFavorites',
   ])('keeps the personal grant for the personal-only %s', async path => {
@@ -160,5 +166,44 @@ describe('account credential', () => {
     expect(trpcScopeFor('cliSessionsV2.getSessionMessagesPage')).toBe(
       'kilo-api:cloud-agent.sessions.read'
     );
+  });
+
+  it('classifies worktree refreshes as writes in both variants', () => {
+    for (const path of [
+      'cloudAgentNext.refreshWorktreeChanges',
+      'organizations.cloudAgentNext.refreshWorktreeChanges',
+    ]) {
+      expect(trpcScopeFor(path)).toBe('kilo-api:cloud-agent.sessions.write');
+    }
+  });
+
+  it('reads the previously omitted session queries with the read scope', () => {
+    for (const path of [
+      'cliSessionsV2.getSharedSession',
+      'cloudAgentNext.getWorktreeFile',
+      'cloudAgentNext.listWorkspaceArtifacts',
+      'cloudAgentNext.getWorkspaceArtifactDownloadUrl',
+      'cloudAgentNext.listPreviewServices',
+      'cloudAgentNext.getWorkspaceSnapshotRecovery',
+      'cloudAgentNext.getSandboxStatus',
+      'organizations.cloudAgentNext.getSandboxSelectionOptions',
+      'organizations.cloudAgentNext.getWorktreeFile',
+      'organizations.cloudAgentNext.getSandboxStatus',
+    ]) {
+      expect(trpcScopeFor(path)).toBe('kilo-api:cloud-agent.sessions.read');
+    }
+  });
+
+  it('does not classify the removed personal transcript procedure', () => {
+    expect(extensionTrpcProcedureMeta('cloudAgentNext.getSessionMessages')).toBeUndefined();
+    expect(trpcScopeFor('cloudAgentNext.getSessionMessages')).toBe(
+      'kilo-api:cloud-agent.sessions.write'
+    );
+  });
+
+  it('keeps model-preference scopes out of the Cloud Agent classifier', () => {
+    for (const path of ['modelPreferences.get', 'modelPreferences.setFavorites']) {
+      expect(cloudAgentScopeFor(path)).toBe('kilo-api:cloud-agent.sessions.write');
+    }
   });
 });

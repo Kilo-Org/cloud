@@ -4,7 +4,12 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MCP_READ_SCOPE,
+  KILO_EXTENSION_CLIENT_ID,
+  KILO_EXTENSION_TRPC_PROCEDURES,
+  KILO_EXTENSION_TRPC_SCOPES,
   MCP_DELEGATED_READ_PATHS,
+  UTS_SCOPE_REGISTRY,
+  extensionTrpcProcedureMeta,
   isGuardedMcpTarget,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -1049,5 +1054,65 @@ describe('policy table against the router', () => {
       const policy = kiloApiUtsProcedurePolicy(single(kind, path), KILO_API_MCP_CALL_SCOPE);
       expect(policy).toBeUndefined();
     }
+  });
+});
+
+describe('extension procedure contract', () => {
+  type ExtensionProcedure = {
+    _def: {
+      meta?: {
+        uts?: string;
+        utsAlternate?: string;
+        utsOrganizationBound?: boolean;
+      };
+    };
+  };
+  const routerProcedures = rootRouter._def.procedures as unknown as Record<
+    string,
+    ExtensionProcedure | undefined
+  >;
+  const namespaces = [
+    'activeSessions.',
+    'cliSessionsV2.',
+    'modelPreferences.',
+    'cloudAgentNext.',
+    'organizations.cloudAgentNext.',
+  ];
+  const extensionScopes = new Set<string>(KILO_EXTENSION_TRPC_SCOPES);
+
+  test.each(Object.entries(KILO_EXTENSION_TRPC_PROCEDURES))(
+    '%s matches the live router metadata',
+    (path, expected) => {
+      expect(Object.hasOwn(routerProcedures, path)).toBe(true);
+      const meta = routerProcedures[path]?._def.meta;
+      expect(meta).toBeDefined();
+      expect(UTS_SCOPE_REGISTRY[expected.scope]?.allowedClients).toContain(
+        KILO_EXTENSION_CLIENT_ID
+      );
+      expect([meta?.uts, meta?.utsAlternate]).toContain(expected.scope);
+      expect(expected.organizationBound).toBe(meta?.utsOrganizationBound === true);
+    }
+  );
+
+  test('lists every extension-admitted procedure in its namespaces', () => {
+    const admitted = Object.entries(routerProcedures)
+      .filter(([path, procedure]) => {
+        if (!namespaces.some(namespace => path.startsWith(namespace))) return false;
+        const meta = procedure?._def.meta;
+        return [meta?.uts, meta?.utsAlternate].some(
+          scope => scope !== undefined && extensionScopes.has(scope)
+        );
+      })
+      .map(([path]) => path)
+      .sort();
+    expect(admitted).toEqual(Object.keys(KILO_EXTENSION_TRPC_PROCEDURES).sort());
+  });
+
+  test('resolves shared metadata by own property only', () => {
+    expect(extensionTrpcProcedureMeta('toString')).toBeUndefined();
+    expect(extensionTrpcProcedureMeta('cloudAgentNext.refreshWorktreeChanges')).toEqual({
+      scope: KILO_API_UTS_SCOPES.cloudAgentSessionsWrite,
+      organizationBound: false,
+    });
   });
 });

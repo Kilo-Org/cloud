@@ -285,9 +285,9 @@ export const formatSelectedTabSystemEnvironment = ({
 /**
  * Whether a finished turn still owes its tab lease. It does when the run is
  * still the conversation's current one, or when the conversation has no run at
- * all — it was closed, deleted or stopped, and that path drops the run state
- * before this turn unwinds. A newer run of the same conversation keeps the
- * lease instead: it holds the same caller key and releases it at its own end.
+ * all — it was closed or deleted, and that path drops the run state before
+ * this turn unwinds. A newer run of the same conversation keeps the lease
+ * instead: it holds the same caller key and releases it at its own end.
  */
 export const runOwesTabLease = ({
   currentRunToken,
@@ -1194,15 +1194,15 @@ export const AgentChatPanel = ({
       });
     } finally {
       // Commit any pending streamed text into the store and persist the run's final transcript once.
-      // A deleted, stopped, or replaced run already committed on clearRunState and must not touch
-      // The newer run's live streaming atoms.
+      // A closed or deleted run already committed on clearRunState.
+      // Do not touch the newer run's live streaming atoms; a stopped run is still current here.
       if (runState.isCurrentRun()) {
         commitStreamingText(conversationId);
       }
       flushConversationStore();
       /*
-       * A closed, deleted or stopped run drops its state before this finally
-       * runs (abortConversationRun), so isCurrentRun is false and the lease would
+       * A closed or deleted run drops its state before this finally runs
+       * (abortConversationRun), so isCurrentRun is false and the lease would
        * never be released: another conversation then queues on the tab with no
        * timeout. Only a newer run of the same conversation keeps the lease.
        */
@@ -1729,8 +1729,8 @@ export const AgentChatPanel = ({
     (conversationId: string): void => {
       runStatesRef.current.get(conversationId)?.abort.abort();
       // The finally in startTurn still detects the owed lease via runOwesTabLease (a missing run
-      // Counts as owed), but release eagerly so a stopped turn does not keep the tab until its
-      // Last command unwinds; another conversation would queue on it with no timeout.
+      // Counts as owed), but release eagerly so a closed or deleted turn does not keep the tab
+      // Until its last command unwinds; another conversation would queue on it with no timeout.
       void releaseBrowserCaller({ conversationId, kind: 'panel', panelId });
       // Required: deleting run-state makes the run's later finally see isCurrentRun() === false
       // And skip cleanup; without this, close/delete mid-stream leaks a stale streaming id.

@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { asc, lte, sql } from 'drizzle-orm';
+import { asc, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
@@ -16,6 +16,9 @@ export const STREAM_TICKET_NONCE_ALARM_GRACE_MS = 60_000;
 
 /** Minimum spacing between sweeps of a shard once it has expired rows to collect. */
 export const STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS = 60_000;
+
+/** Maximum expired rows removed by one shard alarm sweep. */
+export const STREAM_TICKET_NONCE_EXPIRED_DELETE_BATCH_SIZE = 500;
 
 /** Fixed pool of warm Durable Object instances that hold nonce rows. */
 export const STREAM_TICKET_NONCE_SHARD_COUNT = 32;
@@ -98,7 +101,13 @@ function createPreparedStatements(db: DrizzleSqliteDODatabase) {
       .prepare(),
     deleteExpired: db
       .delete(streamTicketNonces)
-      .where(lte(streamTicketNonces.purge_at_ms, sql.placeholder('now')))
+      .where(
+        sql`"nonce" IN (
+          SELECT "nonce" FROM "stream_ticket_nonces" INDEXED BY stream_ticket_nonces_purge_at_ms_idx
+          WHERE "purge_at_ms" <= ${sql.placeholder('now')}
+          ORDER BY "purge_at_ms" ASC LIMIT ${sql.placeholder('batchSize')}
+        )`
+      )
       .prepare(),
     selectNextPurge: db
       .select({ purge_at_ms: streamTicketNonces.purge_at_ms })
@@ -213,7 +222,10 @@ export class StreamTicketNonceDO extends DurableObject<Env> {
       this.scheduledAlarmAt = null;
     }
     const now = Date.now();
-    this.statements.deleteExpired.run({ now });
+    this.statements.deleteExpired.run({
+      now,
+      batchSize: STREAM_TICKET_NONCE_EXPIRED_DELETE_BATCH_SIZE,
+    });
 
     const remaining = this.statements.selectNextPurge.get();
 

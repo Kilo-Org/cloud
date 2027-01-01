@@ -10,6 +10,7 @@ import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type { Env } from './types.js';
 import {
   STREAM_TICKET_NONCE_ALARM_GRACE_MS,
+  STREAM_TICKET_NONCE_EXPIRED_DELETE_BATCH_SIZE,
   STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS,
   STREAM_TICKET_NONCE_SHARD_COUNT,
   STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS,
@@ -963,6 +964,59 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
       expect(await storage.getAlarm()).toBeNull();
       expect(deleteAlarmCalls()).toBe(1);
       expect(deleteAllCalls()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds each alarm sweep to one batch and drains the remainder across alarms', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const batchSize = STREAM_TICKET_NONCE_EXPIRED_DELETE_BATCH_SIZE;
+      const expiredRemainder = 25;
+      const futureExpiresAt = now + STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS;
+      const futurePurgeAt = futureExpiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS;
+      const { instance, alarms, sqlite, storage, deleteAlarmCalls, statements } = createNonceDO();
+
+      expect((await instance.consume('future-nonce', futureExpiresAt)).consumed).toBe(true);
+
+      const insert = sqlite.prepare(
+        'INSERT INTO stream_ticket_nonces (nonce, purge_at_ms) VALUES (?, ?)'
+      );
+      for (let index = 0; index < batchSize + expiredRemainder; index += 1) {
+        insert.run(`expired-${index}`, now - batchSize - expiredRemainder + index);
+      }
+      const expiredCount = batchSize + expiredRemainder;
+
+      const beforeFirstSweep = statements.length;
+      await instance.alarm();
+      const firstSweepDeletes = statements
+        .slice(beforeFirstSweep)
+        .filter(statement => /^\s*delete\s+from/i.test(statement.sql));
+
+      expect(firstSweepDeletes).toHaveLength(1);
+      expect(rowCount(sqlite)).toBe(expiredCount + 1 - batchSize);
+      expect(
+        sqlite.prepare('SELECT nonce FROM stream_ticket_nonces WHERE nonce = ?').all('future-nonce')
+      ).toHaveLength(1);
+      expect(alarms.at(-1)).toBe(now + STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS);
+      expect(deleteAlarmCalls()).toBe(0);
+
+      vi.setSystemTime(now + STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS);
+      await instance.alarm();
+      expect(rowCount(sqlite)).toBe(1);
+      expect(
+        sqlite.prepare('SELECT nonce FROM stream_ticket_nonces WHERE nonce = ?').all('future-nonce')
+      ).toHaveLength(1);
+      expect(deleteAlarmCalls()).toBe(0);
+
+      vi.setSystemTime(futurePurgeAt);
+      await instance.alarm();
+      expect(rowCount(sqlite)).toBe(0);
+      expect(await storage.getAlarm()).toBeNull();
+      expect(deleteAlarmCalls()).toBe(1);
     } finally {
       vi.useRealTimers();
     }

@@ -1,9 +1,11 @@
 import {
+  flush,
   lifecycle,
   mount,
   native,
   platform,
   resetUnlockMocks,
+  storage,
   unlockRoot,
   unmountUnlock,
 } from '@/components/app-unlock-screen.test-helpers';
@@ -86,16 +88,22 @@ describe('app-root-providers.modal-veil', () => {
 
   /** The view that wraps the navigator, the app chrome and the offline banner. */
   function coveredContent(): ReactTestInstance {
-    const portalHost = unlockRoot().findByType('PortalHost' as never);
-    const holder = portalHost.parent;
-    if (!holder) {
-      throw new Error('PortalHost has no parent');
-    }
-    const [covered] = holder.children;
+    const holder = portalHostWrapper().parent;
+    const [covered] = holder?.children ?? [];
     if (typeof covered === 'string' || covered === undefined) {
       throw new Error('the covered view is not the first child of the touch guard');
     }
     return covered;
+  }
+
+  /** The view that hides the app-root portal host while App Lock is engaged. */
+  function portalHostWrapper(): ReactTestInstance {
+    const portalHost = unlockRoot().findByType('PortalHost' as never);
+    const wrapper = portalHost.parent;
+    if (!wrapper) {
+      throw new Error('PortalHost has no parent');
+    }
+    return wrapper;
   }
 
   it('leaves the navigator exposed and tappable while no surface is open', async () => {
@@ -147,13 +155,12 @@ describe('app-root-providers.modal-veil', () => {
     });
 
     const covered = coveredContent();
+    const wrapper = portalHostWrapper();
 
     expect(covered.findAllByType('PortalHost' as never)).toHaveLength(0);
-    expect(
-      unlockRoot()
-        .findByType('PortalHost' as never)
-        .parent?.children.some(child => child === covered)
-    ).toBe(true);
+    expect(wrapper.findAllByType('PortalHost' as never)).toHaveLength(1);
+    expect(wrapper.parent).toBe(covered.parent);
+    expect(wrapper.parent?.children).toContain(covered);
 
     act(() => {
       release();
@@ -186,5 +193,74 @@ describe('app-root-providers.modal-veil', () => {
     });
 
     expect(coveredContent().props.importantForAccessibility).toBe('auto');
+  });
+
+  it('hides the portal host while the lock is loading or locked without unmounting it', async () => {
+    let resolvePreference = (_value: string): void => undefined;
+    storage.getItemAsync.mockReturnValue(
+      new Promise<string>(resolve => {
+        resolvePreference = resolve;
+      })
+    );
+
+    await mount();
+
+    expect(portalHostWrapper().props).toMatchObject({
+      collapsable: false,
+      accessibilityElementsHidden: true,
+      importantForAccessibility: 'no-hide-descendants',
+      pointerEvents: 'none',
+      className: expect.stringContaining('opacity-0'),
+    });
+    expect(portalHostWrapper().findAllByType('PortalHost' as never)).toHaveLength(1);
+
+    native.authenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
+    await flush(() => {
+      resolvePreference('enabled');
+    });
+
+    expect(portalHostWrapper().props).toMatchObject({
+      collapsable: false,
+      accessibilityElementsHidden: true,
+      importantForAccessibility: 'no-hide-descendants',
+      pointerEvents: 'none',
+      className: expect.stringContaining('opacity-0'),
+    });
+    expect(portalHostWrapper().findAllByType('PortalHost' as never)).toHaveLength(1);
+  });
+
+  it('keeps the portal host interactive and accessible once unlocked', async () => {
+    await mount();
+
+    expect(portalHostWrapper().props).toMatchObject({
+      collapsable: false,
+      accessibilityElementsHidden: false,
+      importantForAccessibility: 'auto',
+      pointerEvents: 'box-none',
+      className: expect.stringContaining('absolute inset-0'),
+    });
+    expect(portalHostWrapper().props.className).not.toContain('opacity-0');
+  });
+
+  it('suspends the modal veil while locked so an open surface cannot cover the unlock scene', async () => {
+    storage.getItemAsync.mockResolvedValue('enabled');
+    native.authenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
+    await mount();
+
+    let release = (): void => undefined;
+    act(() => {
+      release = holdModalSurface();
+    });
+
+    expect(coveredContent().props).toMatchObject({
+      accessibilityElementsHidden: false,
+      importantForAccessibility: 'auto',
+      pointerEvents: 'auto',
+    });
+    expect(portalHostWrapper().props.pointerEvents).toBe('none');
+
+    act(() => {
+      release();
+    });
   });
 });

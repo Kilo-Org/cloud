@@ -13,6 +13,7 @@ import { OfflineBanner } from '@/components/offline-banner';
 import { SheetTouchGuard } from '@/components/sheet-touch-guard';
 import { KeyboardMotionProvider } from '@/components/keyboard-motion-provider';
 import { AppUnlockProvider } from '@/lib/app-unlock-context';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { SystemFontScaleProvider } from '@/lib/font-scale/system-font-scale';
 import { AuthProvider } from '@/lib/auth/auth-context';
 import { OrganizationProvider } from '@/lib/organization-context';
@@ -94,9 +95,14 @@ export function AppRootProviders({
  * while it is up. Native sheets are separate windows on Android, and on the
  * other platform they render their content inside the app tree, so they never
  * take this veil.
+ *
+ * The portal host is also hidden while App Lock is loading or locked, without
+ * unmounting it so native sheets keep their dormancy and drafts. The modal veil
+ * is suspended until unlocked so a held surface cannot cover the unlock scene.
  */
 function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
-  const modalSurface = useModalSurfacePresented();
+  const appUnlocked = useAppUnlocked();
+  const modalSurface = useModalSurfacePresented() && appUnlocked;
   return (
     <SheetTouchGuard>
       <View
@@ -112,7 +118,15 @@ function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
         {children}
         <OfflineBanner />
       </View>
-      <PortalHost />
+      <View
+        collapsable={false}
+        accessibilityElementsHidden={!appUnlocked}
+        importantForAccessibility={appUnlocked ? 'auto' : 'no-hide-descendants'}
+        pointerEvents={appUnlocked ? 'box-none' : 'none'}
+        className={appUnlocked ? 'absolute inset-0' : 'absolute inset-0 opacity-0'}
+      >
+        <PortalHost />
+      </View>
     </SheetTouchGuard>
   );
 }

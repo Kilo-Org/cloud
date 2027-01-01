@@ -31,6 +31,13 @@ describe('the effort a picked variant asks for', () => {
     expect(effortOfVariant(choices, 'curated')).toBeNull();
   });
 
+  it('maps legacy thinking and instant variant keys without catalog settings', () => {
+    const choices = { variants: ['thinking', 'instant'] };
+
+    expect(effortOfVariant(choices, 'thinking')).toBe('high');
+    expect(effortOfVariant(choices, 'instant')).toBe('none');
+  });
+
   it('takes a variant named for an effort as that effort', () => {
     const choices = { variants: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] };
 

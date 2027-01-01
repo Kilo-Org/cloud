@@ -1,4 +1,4 @@
-import { REASONING_EFFORTS } from '@kilocode/app-shared/model-variants';
+import { REASONING_EFFORTS, reasoningEffortOfVariant } from '@kilocode/app-shared/model-variants';
 import { type Effort } from '@kilocode/harness-sdk';
 import { z } from 'zod';
 
@@ -53,7 +53,7 @@ export function effortOfVariant(choices: EffortChoices, variant: string): Effort
   const switched = THINKING_SWITCH_VARIANTS.find(name => name === variant);
   return (
     choices.efforts?.[variant] ??
-    effortOf(variant) ??
+    reasoningEffortOfVariant(variant) ??
     (switched === undefined ? null : SWITCH_EFFORTS[switched])
   );
 }

@@ -191,8 +191,10 @@ export function createConversationSourceReader() {
       const previous = emittedMessages.get(rawMessage.id);
       const cached = previous !== undefined && now < previous.expiresAt ? previous : undefined;
       const message = projectKilo2Notification(rawMessage);
+      // Item projection gates assistant/compaction content, but user/synthetic items
+      // only cover files; any content references they carry need the whole-message gate.
       if (
-        message !== rawMessage &&
+        (message !== rawMessage || message.type === 'user' || message.type === 'synthetic') &&
         hasUnresolvedKilo2Assets(
           rawMessage,
           liveProjectionOptions.assetURLs,

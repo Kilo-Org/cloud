@@ -1348,6 +1348,49 @@ describe('unresolved native attachments degrade at message granularity', () => {
     expect(second).toHaveLength(2);
   });
 
+  it.each(['user', 'synthetic'] as const)(
+    'suppresses a %s message carrying an unresolved content reference in live updates',
+    type => {
+      const message = kilo2MessageSchema.parse({
+        id: 'msg_content_ref',
+        type,
+        time: { created: 2 },
+        text: 'attached',
+        content: [
+          {
+            type: 'tool',
+            id: 'call_content_ref',
+            name: 'read',
+            state: {
+              status: 'completed',
+              input: {},
+              content: [{ type: 'file', uri: `media:${'b'.repeat(64)}`, mime: 'image/png' }],
+            },
+          },
+        ],
+      });
+      expect(hasUnresolvedKilo2Assets(message)).toBe(true);
+
+      const display = cloudSessionMessagesPageSchema.parse({
+        ...page,
+        messages: [{ message: user }, { message, parentID: user.id }, { message: assistant }],
+      });
+      expect(display?.messages.map(item => item.info.id)).toEqual([user.id, assistant.id]);
+      expect(display?.omittedItemCount).toBe(1);
+
+      const reader = createConversationSourceReader();
+      expect(
+        reader.read(
+          wire('conversation.message.updated', {
+            sessionID: session.id,
+            source,
+            message,
+          })
+        ).events
+      ).toEqual([]);
+    }
+  );
+
   it('omits a message whose user file is storage-free and keeps its siblings', () => {
     // kilo2MessageSchema rejects a file with neither bytes nor a uri, so the
     // schema-guarded call sites degrade this message like an unresolved attachment.

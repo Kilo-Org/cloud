@@ -648,7 +648,11 @@ export const DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS = 3;
 export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS = RELAY_RETRY_MS;
 export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS = 60 * 60 * 1000;
 
-/** A deploy-token row stays this long after its token was deleted, for revoke answers and limits. */
+/**
+ * A deploy-token row stays this long after its token was deleted, for revoke answers and limits.
+ * A row is retained past this window while a deletion (`deleteCause IS NOT NULL`) or a window
+ * check (`windowCheck IS NULL` on a deleted row) is still owed.
+ */
 export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 /** Row-expiry pruning coalesces onto this cadence, so a wave of same-age rows fires one alarm. */

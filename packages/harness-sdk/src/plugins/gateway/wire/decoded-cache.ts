@@ -11,6 +11,7 @@ import {
   type StoredValue,
   type ToolArguments,
 } from './decoded-value.js';
+import { BlockedScopes } from './decoded-blocked.js';
 
 interface ToolArgumentsScope {
   readonly read: (source: string, decode: () => ToolArguments) => ToolArguments;
@@ -42,7 +43,7 @@ class DecodedCache {
   /** Insertion order is expiry order: hits never change an expiry and the clock is monotonic. */
   private readonly expirations = new Map<CachedEntry, true>();
   /** Scopes whose working set did not fit; they stay uncached until their deadline. */
-  private readonly blocked = new Map<string, number>();
+  private readonly blocked: BlockedScopes;
   private renders = 0;
   private totalBytes = 0;
   private lastNow = Number.NEGATIVE_INFINITY;
@@ -52,6 +53,7 @@ class DecodedCache {
     this.maxBytes = options.maxBytes ?? defaultMaxBytes;
     this.ttlMs = options.ttlMs ?? defaultTtlMs;
     this.now = options.now ?? (() => Date.now());
+    this.blocked = new BlockedScopes(this.maxEntries, this.ttlMs);
   }
 
   get entryCount(): number {
@@ -146,7 +148,7 @@ class DecodedCache {
   private lookup(scopeKey: string, request: Lookup): CachedValue | undefined {
     const now = this.clock();
     this.purgeExpired(now);
-    if (this.isBlocked(scopeKey, now)) {
+    if (this.blocked.isBlocked(scopeKey, now)) {
       return undefined;
     }
     const existing = this.scopes.get(scopeKey)?.get(request.source);
@@ -166,7 +168,7 @@ class DecodedCache {
 
   private store(scopeKey: string, request: StoredValue): void {
     const now = this.clock();
-    if (this.isBlocked(scopeKey, now)) {
+    if (this.blocked.isBlocked(scopeKey, now)) {
       return;
     }
     this.insert(scopeKey, request, now);
@@ -230,23 +232,7 @@ class DecodedCache {
   }
 
   private block(scopeKey: string): void {
-    const now = this.clock();
-    this.pruneBlocked(now);
-    this.blocked.set(scopeKey, now + this.ttlMs);
-    while (this.blocked.size > this.maxEntries) {
-      let oldestKey: string | undefined;
-      let oldestDeadline = Number.POSITIVE_INFINITY;
-      for (const [blockedKey, deadline] of this.blocked) {
-        if (blockedKey !== scopeKey && deadline < oldestDeadline) {
-          oldestKey = blockedKey;
-          oldestDeadline = deadline;
-        }
-      }
-      if (oldestKey === undefined) {
-        break;
-      }
-      this.blocked.delete(oldestKey);
-    }
+    this.blocked.block(scopeKey, this.clock());
     const scope = this.scopes.get(scopeKey);
     if (scope === undefined) {
       return;
@@ -254,23 +240,6 @@ class DecodedCache {
     for (const entry of scope.values()) {
       this.remove(entry);
     }
-  }
-
-  private pruneBlocked(now: number): void {
-    for (const [blockedKey, deadline] of this.blocked) {
-      if (now >= deadline) {
-        this.blocked.delete(blockedKey);
-      }
-    }
-  }
-
-  private isBlocked(scopeKey: string, now: number): boolean {
-    const until = this.blocked.get(scopeKey);
-    if (until === undefined || now < until) {
-      return until !== undefined;
-    }
-    this.blocked.delete(scopeKey);
-    return false;
   }
 
   private purgeExpired(now: number): void {

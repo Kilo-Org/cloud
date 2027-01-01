@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeJwt } from 'jose';
 import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import {
+  assertRuntimeAdmissionActive,
   checkRuntimeAuthorization,
   createRuntimeAuthorization,
   createRuntimeAuthorizationForAdmission,
@@ -213,6 +214,39 @@ describe('runtime authorization', () => {
       tokenPurpose: 'delegated-workload',
       runtimeAuthorization: { id: result.authorization.id },
     });
+  });
+
+  it('returns the verified principal from assertRuntimeAdmissionActive and refuses invalid admissions', async () => {
+    await expect(
+      assertRuntimeAdmissionActive({
+        ...commonInput,
+        admission: { userId: 'user', pepper: 'user-pepper', organizationId: 'org' },
+      })
+    ).resolves.toMatchObject({ id: 'user', apiTokenPepper: 'user-pepper' });
+
+    for (const admissionInput of [
+      { userId: 'missing', pepper: 'user-pepper', organizationId: 'org' },
+      { userId: 'user', pepper: 'rotated-away', organizationId: 'org' },
+      { userId: 'user', pepper: null, organizationId: 'org' },
+    ]) {
+      await expect(
+        assertRuntimeAdmissionActive({ ...commonInput, admission: admissionInput })
+      ).rejects.toThrow('Invalid runtime admission');
+    }
+
+    principals.set('user', {
+      id: 'user',
+      apiTokenPepper: 'user-pepper',
+      blockedAt: '2026-01-01T00:00:00.000Z',
+      blockedReason: 'blocked',
+      isBot: false,
+    });
+    await expect(
+      assertRuntimeAdmissionActive({
+        ...commonInput,
+        admission: { userId: 'user', pepper: 'user-pepper', organizationId: 'org' },
+      })
+    ).rejects.toThrow('Invalid runtime admission');
   });
 
   it('reuses one principal and membership lookup when a user authorizes itself', async () => {

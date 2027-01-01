@@ -2,6 +2,8 @@ import {
   assertRuntimeAdmissionActive,
   createRuntimeAuthorizationForAdmission,
   type RuntimeAuthorization,
+  type RuntimeAuthorizationAdapters,
+  type RuntimeAuthorizationPrincipal,
   type VerifiedRuntimeAdmission,
 } from '@kilocode/worker-utils/runtime-authorization';
 import type {
@@ -45,17 +47,32 @@ export function createWorktreeChatAdmission(input: {
     ...(input.organizationId === null ? {} : { organizationId: input.organizationId }),
     tokenSource: 'cloud-agent',
   };
+  let verifiedSnapshot: {
+    connectionString: string;
+    principal: RuntimeAuthorizationPrincipal;
+  } | null = null;
   return {
     kind: 'worktree-chat-browser',
     userId: input.userId,
     organizationId: input.organizationId,
     async assertStillAdmitted(lookup) {
-      await assertRuntimeAdmissionActive({
+      verifiedSnapshot = null;
+      const principal = await assertRuntimeAdmissionActive({
         connectionString: lookup.connectionString,
         admission: admitted,
       });
+      verifiedSnapshot = { connectionString: lookup.connectionString, principal };
     },
     async sealRuntimeAuthorization(seal) {
+      const snapshot = verifiedSnapshot;
+      verifiedSnapshot = null;
+      let adapters: RuntimeAuthorizationAdapters | undefined;
+      if (snapshot !== null && snapshot.connectionString === seal.connectionString) {
+        const principal = snapshot.principal;
+        adapters = {
+          getPrincipal: async ({ userId }) => (userId === principal.id ? principal : null),
+        };
+      }
       return await createRuntimeAuthorizationForAdmission({
         secret: seal.secret,
         connectionString: seal.connectionString,
@@ -67,6 +84,7 @@ export function createWorktreeChatAdmission(input: {
         audienceMode: seal.audienceMode,
         now: seal.now,
         admission: admitted,
+        ...(adapters === undefined ? {} : { adapters }),
       });
     },
   };

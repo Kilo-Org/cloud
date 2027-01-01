@@ -437,8 +437,8 @@ async function requireAdmittedPrincipal(
  */
 export async function assertRuntimeAdmissionActive(
   input: PrincipalLookup & { admission: VerifiedRuntimeAdmission }
-): Promise<void> {
-  await requireAdmittedPrincipal(input);
+): Promise<RuntimeAuthorizationPrincipal> {
+  return await requireAdmittedPrincipal(input);
 }
 
 /**

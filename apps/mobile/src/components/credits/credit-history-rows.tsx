@@ -15,6 +15,7 @@ import {
   type CreditGrantKind,
   creditGrantKind,
   type CreditGrantReason,
+  type CreditPurchaseChannel,
   creditPurchaseChannel,
   type CreditPurchaseEntry,
 } from '@/lib/credits/credit-history';
@@ -183,7 +184,7 @@ export const PurchaseHistoryRow = memo(function PurchaseHistoryRow({
 }: PurchaseHistoryRowProps) {
   const { t } = useTranslation();
   const colors = useThemeColors();
-  const channel = creditPurchaseChannel(entry.creditSource);
+  const channel: CreditPurchaseChannel = creditPurchaseChannel(entry.creditSource);
   // A kind this app predates still paints a title: the purchase label is the
   // generic row name, and an empty one reads as a broken row.
   const title = t(lookup(PURCHASE_TITLE_KEYS, entry.kind) ?? 'credits.history.purchaseFallback');

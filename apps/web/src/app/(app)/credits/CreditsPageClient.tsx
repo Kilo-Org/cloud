@@ -604,7 +604,7 @@ function CreditsPageContent() {
                               <span className="type-body text-muted-foreground">
                                 Receipt from Google Play
                               </span>
-                            ) : channel === 'card' ? (
+                            ) : (
                               <Button
                                 variant="link"
                                 className="h-auto p-0"
@@ -622,7 +622,7 @@ function CreditsPageContent() {
                                   </>
                                 )}
                               </Button>
-                            ) : null}
+                            )}
                           </TableCell>
                         </tr>
                       );

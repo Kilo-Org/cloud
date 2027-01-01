@@ -738,7 +738,7 @@ describe('CreditsPage', () => {
     expect(html).not.toContain('No credit purchases yet.');
   });
 
-  it('renders receipt actions by purchase channel and hides them for other channels', () => {
+  it('renders receipt notation by purchase channel and keeps the invoice action otherwise', () => {
     const entry = (id: string, amount_mUsd: number, creditSource: string | null) => ({
       id,
       date: '2026-09-01T00:00:00Z',
@@ -784,7 +784,7 @@ describe('CreditsPage', () => {
 
     const passRow = rowFor('$40.00');
     expect(passRow).not.toContain('Receipt from');
-    expect(passRow).not.toContain('View invoice');
+    expect(passRow).toContain('View invoice');
   });
 
   it('hides cached purchase history rows and pagination when the history query errors', () => {

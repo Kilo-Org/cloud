@@ -750,6 +750,54 @@ describe('OrganizationGuardrailsPage', () => {
     expect(mockUpdate.mock.calls[0][0].expected_version).toBe(newerVersion);
   });
 
+  it('disables Reload latest settings while a save is in flight', async () => {
+    const newerVersion = '2'.repeat(64);
+    let resolveSave: (() => void) | undefined;
+    mockUpdate.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          resolveSave = () => {
+            mockConfig = {
+              ...mockConfig,
+              enabled: input.enabled,
+              group_id: input.group_id,
+              detectors: input.detectors,
+              version: newerVersion,
+            };
+            resolve(mockConfig);
+          };
+        })
+    );
+    render();
+    choose('Prompt injection', 'Block');
+    await advance();
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+
+    mockConfig = { ...mockConfig, enabled: false, version: newerVersion };
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey });
+    });
+    await advance(0);
+    const reload = button('Reload latest settings') as HTMLButtonElement;
+    expect(reload.disabled).toBe(true);
+
+    await act(async () => {
+      reload.click();
+      resolveSave?.();
+    });
+    await advance(0);
+    expect(mockUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keys the saved response by its configuration without the response version', async () => {
+    render();
+    choose('Prompt injection', 'Block');
+    await advance();
+
+    const keyed = jest.mocked(configKey).mock.calls.map(([config]) => config);
+    expect(keyed.some(config => 'version' in config)).toBe(false);
+  });
+
   it('advances the version on save success so edits made during the save use the new version', async () => {
     const newerVersion = '2'.repeat(64);
     let resolveFirst: (() => void) | undefined;

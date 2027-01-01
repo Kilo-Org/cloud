@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertCircle, ChevronDown } from 'lucide-react';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
@@ -175,7 +175,6 @@ function GuardrailsForm({
   const [hasConflict, setHasConflict] = useState(false);
   const [isReloading, setIsReloading] = useState(false);
   const debouncedDraft = useDebouncedValue(draft, AUTOSAVE_DELAY_MS);
-  const attemptedKey = useRef<string | null>(null);
   const failedKey = useRef<string | null>(null);
   const draftConfig = useMemo(() => fromDraft(draft), [draft]);
   const draftKey = useMemo(() => configKey(draftConfig), [draftConfig]);
@@ -205,34 +204,48 @@ function GuardrailsForm({
             organizationId,
           }),
         }),
-      onSuccess: result => {
-        const {
-          invalid_saved_detectors: _invalid,
-          invalid_saved_output_detectors: _invalidOutput,
-          output_available: _outputAvailable,
-          output: _output,
-          groups: _groups,
-          ...savedConfig
-        } = result;
-        failedKey.current = null;
-        setHasConflict(false);
-        setSyncedKey(configKey(savedConfig));
-        setSyncedVersion(savedConfig.version);
-        setBaseVersion(savedConfig.version);
-        setSavedDraft(toDraft(savedConfig));
-        queryClient.setQueryData(
-          trpc.organizations.guardrails.get.queryKey({ organizationId }),
-          result
-        );
-      },
-      onError: error => {
-        failedKey.current = attemptedKey.current;
-        if (getQueryErrorCode(error) === 'CONFLICT') {
-          setHasConflict(true);
-          void onReload();
-        }
-      },
     })
+  );
+  const { isPending, mutate } = saveMutation;
+  const saveAttemptRef = useRef(0);
+  const submitSave = useCallback(
+    (config: EnkryptGuardrailsConfig, key: string) => {
+      const attempt = saveAttemptRef.current + 1;
+      saveAttemptRef.current = attempt;
+      failedKey.current = null;
+      mutate(
+        { organizationId, ...config, expected_version: baseVersion },
+        {
+          onSuccess: result => {
+            if (attempt !== saveAttemptRef.current) return;
+            const savedConfig: EnkryptGuardrailsConfig = {
+              enabled: result.enabled,
+              group_id: result.group_id,
+              detectors: result.detectors,
+            };
+            failedKey.current = null;
+            setHasConflict(false);
+            setSyncedKey(configKey(savedConfig));
+            setSyncedVersion(result.version);
+            setBaseVersion(result.version);
+            setSavedDraft(toDraft(savedConfig));
+            queryClient.setQueryData(
+              trpc.organizations.guardrails.get.queryKey({ organizationId }),
+              result
+            );
+          },
+          onError: error => {
+            if (attempt !== saveAttemptRef.current) return;
+            failedKey.current = key;
+            if (getQueryErrorCode(error) === 'CONFLICT') {
+              setHasConflict(true);
+              void onReload();
+            }
+          },
+        }
+      );
+    },
+    [baseVersion, mutate, onReload, organizationId, queryClient, trpc]
   );
 
   // A refetch that brings a configuration saved elsewhere moves the baseline. While local edits
@@ -252,16 +265,12 @@ function GuardrailsForm({
   const save = (toSave: EnkryptGuardrailsDraft) => {
     const config = toSave === draft ? draftConfig : fromDraft(toSave);
     const key = toSave === draft ? draftKey : configKey(config);
-    attemptedKey.current = key;
-    failedKey.current = null;
-    saveMutation.mutate({
-      organizationId,
-      ...config,
-      expected_version: baseVersion,
-    });
+    submitSave(config, key);
   };
 
   const reloadLatest = async () => {
+    if (saveMutation.isPending || isReloading) return;
+    saveAttemptRef.current += 1;
     setIsReloading(true);
     try {
       const latest = await onReload();
@@ -284,7 +293,6 @@ function GuardrailsForm({
   // it can hold edits the user has since undone or a configuration a refetch just replaced, and
   // saving it would overwrite newer settings. Invalid drafts wait for a fix, and a failed draft
   // is not retried until it changes or the user asks.
-  const { isPending, mutate } = saveMutation;
   useEffect(() => {
     if (isPending) return;
     if (isStaleDraft) return;
@@ -292,8 +300,7 @@ function GuardrailsForm({
     if (debouncedKey === savedDraftKey) return;
     if (debouncedIssues.size > 0) return;
     if (debouncedKey === failedKey.current) return;
-    attemptedKey.current = debouncedKey;
-    mutate({ organizationId, ...debouncedConfig, expected_version: baseVersion });
+    submitSave(debouncedConfig, debouncedKey);
   }, [
     debouncedKey,
     draftKey,
@@ -302,9 +309,7 @@ function GuardrailsForm({
     debouncedConfig,
     isPending,
     isStaleDraft,
-    baseVersion,
-    mutate,
-    organizationId,
+    submitSave,
   ]);
 
   const updateDetector: UpdateEnkryptDetector = (id, patch) =>
@@ -377,7 +382,7 @@ function GuardrailsForm({
               type="button"
               variant="outline"
               size="sm"
-              disabled={isReloading}
+              disabled={isReloading || isPending}
               onClick={() => void reloadLatest()}
             >
               Reload latest settings

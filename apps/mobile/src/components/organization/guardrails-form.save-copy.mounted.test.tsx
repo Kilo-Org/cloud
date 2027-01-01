@@ -12,8 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { GuardrailsForm } from './guardrails-form';
 import {
-  payload,
+  findLabelledButton,
   pressLabelledButton,
+  serverGuardrails,
   statusText,
   type TestNode,
 } from './guardrails-form.mounted.test-helpers';
@@ -21,7 +22,11 @@ import { i18n } from '@/i18n';
 import { resetLeaveSettle } from '@/lib/navigation/leave-settle';
 import type * as GuardrailsConfigKey from '@/lib/organization/guardrails-config-key';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
-import { type GuardrailsDraft, toDraft } from '@/lib/organization/guardrails-draft';
+import {
+  type GuardrailsDraft,
+  type OrgGuardrails,
+  toDraft,
+} from '@/lib/organization/guardrails-draft';
 import { act } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
@@ -34,6 +39,8 @@ const h = vi.hoisted(() => ({
   sectionDraft: null as GuardrailsDraft | null,
   /** Re-render the harness, so a mocked draft load can land after mount. */
   rerender: null as (() => void) | null,
+  /** Replace the server response the harness hands the form. */
+  setData: null as ((data: OrgGuardrails) => void) | null,
   /**
    * What the durable draft answers. Both states carry `save`/`clear`: the real
    * hook writes through while it still reports `loading`, before the identity
@@ -147,33 +154,57 @@ async function pressSave(renderer: { root: TestNode }): Promise<void> {
   });
 }
 
-/** The draft the form holds for its server payload, before any edit. */
-function serverDraft(): GuardrailsDraft {
-  const data = payload();
-  return toDraft({
-    enabled: data.enabled,
-    group_id: data.group_id,
-    detectors: data.detectors,
+async function flush(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
   });
 }
 
-async function mountForm(refusedMessage: string) {
+/** The draft the form holds for its server settings, before any edit. */
+function serverDraft(): GuardrailsDraft {
+  const data = serverGuardrails();
+  return toDraft(
+    {
+      enabled: data.enabled,
+      group_id: data.group_id,
+      detectors: data.detectors,
+    },
+    data.version
+  );
+}
+
+async function mountForm(
+  refusedMessage: string,
+  options: {
+    data?: OrgGuardrails;
+    onReload?: () => Promise<OrgGuardrails | undefined>;
+  } = {}
+) {
   h.mutateAsync.mockReset();
   h.mutateAsync.mockRejectedValue(
     Object.assign(new Error(refusedMessage), {
       data: { code: 'FORBIDDEN', message: refusedMessage },
     })
   );
+  const initialData = options.data ?? serverGuardrails();
   function Harness() {
-    const [data] = useState(() => payload());
+    const [data, setData] = useState(() => initialData);
     const [, setRevision] = useState(0);
     h.rerender = () => {
       setRevision(revision => revision + 1);
     };
+    h.setData = setData;
     // The screen hands the form the reader's role; this harness passes the money
     // role, because this surface's subject is the refusal copy a billing role
     // reads and no billing step is rendered here.
-    return createElement(GuardrailsForm, { organizationId: 'org-1', canManageBilling: true, data });
+    return createElement(GuardrailsForm, {
+      organizationId: 'org-1',
+      canManageBilling: true,
+      data,
+      ...(options.onReload ? { onReload: options.onReload } : {}),
+    });
   }
   const { renderer, unmount } = await renderWithProviders(createElement(Harness));
   openUnmounts.push(unmount);
@@ -188,6 +219,7 @@ beforeEach(() => {
   h.sectionOnChange = null;
   h.sectionDraft = null;
   h.rerender = null;
+  h.setData = null;
   h.formDraft.kind = 'loading';
   h.formDraft.value = null;
 });
@@ -279,7 +311,7 @@ describe('GuardrailsForm durable draft', () => {
   it('clears the stored draft when a save settles before the draft answers', async () => {
     const renderer = await mountForm('refused');
     h.mutateAsync.mockReset();
-    h.mutateAsync.mockResolvedValue({ ...payload(), enabled: false });
+    h.mutateAsync.mockResolvedValue({ ...serverGuardrails(), enabled: false });
 
     await pressSave(renderer);
 
@@ -314,10 +346,201 @@ describe('GuardrailsForm durable draft', () => {
     h.formDraft.value = null;
     const renderer = await mountForm('refused');
     h.mutateAsync.mockReset();
-    h.mutateAsync.mockResolvedValue({ ...payload(), enabled: false });
+    h.mutateAsync.mockResolvedValue({ ...serverGuardrails(), enabled: false });
 
     await pressSave(renderer);
 
     expect(h.formDraft.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the version its draft was based on', async () => {
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = null;
+    const renderer = await mountForm('refused');
+    h.mutateAsync.mockReset();
+    h.mutateAsync.mockResolvedValue(serverGuardrails());
+
+    await pressSave(renderer);
+
+    expect(h.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ expected_version: serverGuardrails().version })
+    );
+  });
+
+  it('keeps a restored draft based on the version it was stored with', async () => {
+    const olderVersion = '1'.repeat(64);
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = { ...serverDraft(), inputEnabled: false, version: olderVersion };
+    const renderer = await mountForm('refused');
+    h.mutateAsync.mockReset();
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(statusText(renderer.root)).toBe(i18n.t('prReview.mutationError.conflict'));
+
+    // The stale draft cannot overwrite the newer server settings.
+    pressLabelledButton(renderer.root, i18n.t('common.save'));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.mutateAsync).not.toHaveBeenCalled();
+  });
+
+  it('upgrades a stored draft without a version to the loaded server version', async () => {
+    const { version: _version, ...legacyDraft } = serverDraft();
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = { ...legacyDraft, inputEnabled: false };
+    const renderer = await mountForm('refused');
+    await flush();
+
+    expect(statusText(renderer.root)).not.toBe(i18n.t('prReview.mutationError.conflict'));
+
+    h.mutateAsync.mockReset();
+    h.mutateAsync.mockResolvedValue(serverGuardrails());
+    pressLabelledButton(renderer.root, i18n.t('common.save'));
+    await flush();
+    expect(h.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ expected_version: serverGuardrails().version })
+    );
+  });
+
+  it('keeps the draft and reports the conflict when the server version moved', async () => {
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = null;
+    const renderer = await mountForm('refused');
+    h.mutateAsync.mockReset();
+    h.mutateAsync.mockRejectedValue(
+      Object.assign(new Error('AI Guardrails changed since you loaded them.'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+
+    await pressSave(renderer);
+
+    expect(statusText(renderer.root)).toBe(i18n.t('prReview.mutationError.conflict'));
+    expect(h.formDraft.clear).not.toHaveBeenCalled();
+  });
+});
+
+describe('GuardrailsForm reload', () => {
+  const olderVersion = '1'.repeat(64);
+  const newerVersion = '2'.repeat(64);
+
+  function staleDraft(): GuardrailsDraft {
+    return { ...serverDraft(), inputEnabled: false, version: olderVersion };
+  }
+
+  function newerSnapshot(): OrgGuardrails {
+    return { ...serverGuardrails(), enabled: false, version: newerVersion };
+  }
+
+  it('adopts the latest snapshot, clears storage, and saves against its version', async () => {
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = staleDraft();
+    const latest = newerSnapshot();
+    const onReload = vi.fn(() => Promise.resolve(latest));
+    const renderer = await mountForm('refused', { onReload });
+    await flush();
+    expect(statusText(renderer.root)).toBe(i18n.t('prReview.mutationError.conflict'));
+    expect(findLabelledButton(renderer.root, i18n.t('common.refresh'))).toBeDefined();
+
+    pressLabelledButton(renderer.root, i18n.t('common.refresh'));
+    await flush();
+
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(findLabelledButton(renderer.root, i18n.t('common.refresh'))).toBeUndefined();
+    expect(statusText(renderer.root)).not.toBe(i18n.t('prReview.mutationError.conflict'));
+    expect(h.sectionDraft).toEqual(
+      toDraft(
+        { enabled: latest.enabled, group_id: latest.group_id, detectors: latest.detectors },
+        latest.version
+      )
+    );
+    expect(h.formDraft.clear).toHaveBeenCalledTimes(1);
+
+    h.mutateAsync.mockReset();
+    h.mutateAsync.mockResolvedValue(latest);
+    editInputToggle();
+    pressLabelledButton(renderer.root, i18n.t('common.save'));
+    await flush();
+    expect(h.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ expected_version: newerVersion })
+    );
+  });
+
+  it('ignores a newer prop while a save is in flight and keeps the save result', async () => {
+    let resolveSave: ((value: OrgGuardrails) => void) | undefined = undefined;
+    const renderer = await mountForm('refused');
+    h.mutateAsync.mockReset();
+    h.mutateAsync.mockImplementationOnce(
+      () =>
+        new Promise<OrgGuardrails>(resolve => {
+          resolveSave = resolve;
+        })
+    );
+    const latest = newerSnapshot();
+    editInputToggle();
+    pressLabelledButton(renderer.root, i18n.t('common.save'));
+    expect(h.mutateAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ expected_version: serverGuardrails().version })
+    );
+
+    await act(async () => {
+      h.setData?.(latest);
+      await Promise.resolve();
+    });
+    expect(findLabelledButton(renderer.root, i18n.t('common.refresh'))).toBeUndefined();
+    expect(statusText(renderer.root)).not.toBe(i18n.t('prReview.mutationError.conflict'));
+
+    await act(async () => {
+      resolveSave?.(latest);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(findLabelledButton(renderer.root, i18n.t('common.refresh'))).toBeUndefined();
+    expect(statusText(renderer.root)).not.toBe(i18n.t('prReview.mutationError.conflict'));
+    expect(h.sectionDraft?.version).toBe(newerVersion);
+    expect(h.formDraft.clear).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['returns no snapshot', (): Promise<OrgGuardrails | undefined> => Promise.resolve(undefined)],
+    ['rejects', (): Promise<OrgGuardrails | undefined> => Promise.reject(new Error('offline'))],
+  ])('keeps the stale draft when the reload %s', async (_case, onReload) => {
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = staleDraft();
+    const renderer = await mountForm('refused', { onReload });
+    await flush();
+
+    pressLabelledButton(renderer.root, i18n.t('common.refresh'));
+    await flush();
+
+    expect(statusText(renderer.root)).toBe(i18n.t('prReview.mutationError.conflict'));
+    expect(findLabelledButton(renderer.root, i18n.t('common.refresh'))).toBeDefined();
+    expect(h.sectionDraft).toEqual(staleDraft());
+    expect(h.formDraft.clear).not.toHaveBeenCalled();
+  });
+
+  it('keeps conflict state when the automatic refresh after a conflict fails', async () => {
+    h.formDraft.kind = 'ready';
+    h.formDraft.value = null;
+    const onReload = vi.fn((): Promise<OrgGuardrails | undefined> =>
+      Promise.reject(new Error('offline'))
+    );
+    const renderer = await mountForm('refused', { onReload });
+    h.mutateAsync.mockReset();
+    h.mutateAsync.mockRejectedValue(
+      Object.assign(new Error('AI Guardrails changed since you loaded them.'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+
+    await pressSave(renderer);
+    await flush();
+
+    expect(onReload).toHaveBeenCalledTimes(1);
+    expect(statusText(renderer.root)).toBe(i18n.t('prReview.mutationError.conflict'));
   });
 });

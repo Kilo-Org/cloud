@@ -17,7 +17,7 @@ export type TestNode = {
 };
 
 /** The saved configuration the form starts from, in the router's output shape. */
-export function payload(): OrgGuardrails {
+export function serverGuardrails(): OrgGuardrails {
   return {
     enabled: true,
     group_id: null,
@@ -107,8 +107,12 @@ export function statusText(root: TestNode): string | undefined {
   return typeof message === 'string' ? message : undefined;
 }
 
+export function findLabelledButton(root: TestNode, label: string): TestNode | undefined {
+  return findAll(root, 'Pressable').find(candidate => textOf(candidate) === label);
+}
+
 export function pressLabelledButton(root: TestNode, label: string): void {
-  const node = findAll(root, 'Pressable').find(candidate => textOf(candidate) === label);
+  const node = findLabelledButton(root, label);
   if (!node) {
     throw new Error(`no button labelled ${label}`);
   }

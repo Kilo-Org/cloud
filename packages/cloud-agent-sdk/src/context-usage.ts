@@ -114,7 +114,27 @@ function getAssistantContextUsage(info: unknown): AssistantContextUsageResult {
  * everything before the boundary is out of the session's current context.
  *
  * A failed compaction is not a boundary: the context it tried to compact is
- * still in force, so the reading before it stays valid.
+ * still in force, so the reading before it stays valid. Its summary is never a
+ * boundary: a failed summary marks its matching compaction part so that part
+ * does not end the walk.
+ *
+ * Non-summary assistant messages are handled as follows:
+ *
+ * - A message whose `tokens` is an object and whose `output` is `0` is
+ *   ineligible and is skipped, so the walk continues to older messages. This
+ *   check runs before `providerID`, `modelID`, `input`, `reasoning`, and
+ *   `cache` are validated.
+ * - A malformed payload fails closed: the walk stops immediately and returns
+ *   `undefined` instead of falling back to an older message. This covers a
+ *   non-object `tokens`; a non-finite or negative `output`; when `output > 0`,
+ *   a non-string `providerID` or `modelID`, non-finite or negative `input` or
+ *   `reasoning`, a non-object `cache` or non-finite/negative `cache.read` or
+ *   `cache.write`; and a non-finite (overflowing) summed `contextTokens`.
+ *
+ * Non-assistant messages and non-object `info` values are skipped as
+ * ineligible. Compaction summaries that are still in progress or failed are
+ * also skipped as ineligible (and a failed summary prevents its matching
+ * compaction part from acting as a boundary).
  */
 export function findLatestContextUsage(
   messages: readonly { info: unknown; parts?: readonly unknown[] }[]

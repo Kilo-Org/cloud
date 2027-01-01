@@ -264,6 +264,31 @@ describe('orderMessageIds', () => {
     expect(orderMessageIds(reorderedIds, messages, 2)).toBe(reorderedIds);
   });
 
+  test('expires a cached order after the fixed TTL', () => {
+    const infos = [timed('b', 20), timed('a', 10)];
+    const ids = infos.map(info => info.id);
+    const backing = new Map(infos.map(info => [info.id, info]));
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      const first = orderMessageIds(ids, backing, 1);
+      expect(first).toEqual(['a', 'b']);
+      expect(orderMessageIds(ids, backing, 1)).toBe(first);
+
+      const read = backing.get.bind(backing);
+      let reads = 0;
+      backing.get = id => {
+        reads += 1;
+        return read(id);
+      };
+      nowSpy.mockReturnValue(61_000);
+      const expired = orderMessageIds(ids, backing, 1);
+      expect(reads).toBe(ids.length);
+      expect(expired).toEqual(['a', 'b']);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   test('keeps cache entries independent per messages map', () => {
     const ids = ['b', 'a'];
     const firstMap = new Map([

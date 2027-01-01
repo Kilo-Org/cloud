@@ -5,14 +5,19 @@ function compareIds(left: string, right: string): number {
   return left > right ? 1 : 0;
 }
 
+const ORDERING_CACHE_TTL_MS = 60_000;
+
 type OrderingCacheEntry = {
   revision: number;
   ids: readonly string[];
   result: readonly string[];
+  expiresAt: number;
 };
 
 // Keyed by the messages map so a cache entry is collectable with the session
-// store that owns it. Each map holds at most the last ordered input pair.
+// store that owns it. Each map holds at most the last ordered input pair, and
+// the entry expires on a fixed TTL so a long-lived map cannot pin stale input
+// references indefinitely.
 const orderingCache = new WeakMap<ReadonlyMap<string, MessageInfo>, OrderingCacheEntry>();
 
 /**
@@ -66,23 +71,34 @@ function sameMessageOrdering(a: MessageInfo | undefined, b: MessageInfo | undefi
  * and a guess would reorder a transcript on data the store cannot place.
  *
  * With an `orderingRevision` token, the last result for this messages map,
- * ids array and revision is reused without reading rows or sorting. Callers
- * advance the token whenever an ordering-relevant field changes.
+ * ids array and revision is reused without reading rows or sorting until the
+ * entry expires. Callers advance the token whenever an ordering-relevant field
+ * changes.
  */
 function orderMessageIds(
   ids: readonly string[],
   messages: ReadonlyMap<string, MessageInfo>,
   orderingRevision?: number
 ): readonly string[] {
+  const now = orderingRevision === undefined ? 0 : Date.now();
   if (orderingRevision !== undefined) {
     const cached = orderingCache.get(messages);
-    if (cached !== undefined && cached.revision === orderingRevision && cached.ids === ids) {
-      return cached.result;
+    if (cached !== undefined) {
+      if (now >= cached.expiresAt) {
+        orderingCache.delete(messages);
+      } else if (cached.revision === orderingRevision && cached.ids === ids) {
+        return cached.result;
+      }
     }
   }
   const result = computeOrderedMessageIds(ids, messages);
   if (orderingRevision !== undefined) {
-    orderingCache.set(messages, { revision: orderingRevision, ids, result });
+    orderingCache.set(messages, {
+      revision: orderingRevision,
+      ids,
+      result,
+      expiresAt: now + ORDERING_CACHE_TTL_MS,
+    });
   }
   return result;
 }

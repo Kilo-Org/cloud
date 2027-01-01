@@ -410,12 +410,47 @@ describe('Session Sync descendant authorization', () => {
     return (await spyDescendantStatesFor(f, () => (owned ? 'owned' : 'missing'))).calls;
   }
 
-  /** Answers each root separately, so a test can prove the credential checks more than one root. */
-  async function spyDescendantFor(
+  /**
+   * Answers `owner` with `'owned'` only after `firstProbed` has run, so the concurrent probe batch
+   * deterministically exercises both roots before short-circuiting. The wait is bounded so a
+   * skipped probe fails the calls assertion instead of deadlocking until the test timeout.
+   */
+  async function spyRootOwnsAfterProbe(
     f: Awaited<ReturnType<typeof fixture>>,
-    ownedFor: (root: string) => boolean
+    order: { owner: string; firstProbed: string }
   ) {
-    return (await spyDescendantStatesFor(f, root => (ownedFor(root) ? 'owned' : 'missing'))).calls;
+    const calls: [string, string][] = [];
+    const firstProbeStarted = Promise.withResolvers<void>();
+    const waitForFirstProbe = async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          firstProbeStarted.promise,
+          new Promise<void>(resolve => {
+            timer = setTimeout(resolve, 2_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    await runInDurableObject(f.stub, instance => {
+      vi.spyOn(Object.getPrototypeOf(instance), 'getSessionSyncDescendantState').mockImplementation(
+        async (root: unknown, child: unknown) => {
+          const rootId = String(root);
+          const call: [string, string] = [rootId, String(child)];
+          if (rootId === order.firstProbed) {
+            calls.push(call);
+            firstProbeStarted.resolve();
+            return rootId === order.owner ? 'owned' : 'missing';
+          }
+          await waitForFirstProbe();
+          calls.push(call);
+          return rootId === order.owner ? 'owned' : 'missing';
+        }
+      );
+    });
+    return calls;
   }
 
   it('keeps the handle root when the scope view is empty', async () => {
@@ -436,7 +471,10 @@ describe('Session Sync descendant authorization', () => {
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     const statement = postgres({});
-    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    const calls = await spyRootOwnsAfterProbe(f, {
+      owner: memberRoot,
+      firstProbed: f.kiloSessionId,
+    });
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
@@ -468,7 +506,10 @@ describe('Session Sync descendant authorization', () => {
       memberRoots: [{ kiloSessionId: memberRoot, cloudAgentSessionId: memberCloudSessionId }],
     });
     postgres({});
-    const calls = await spyDescendantFor(f, root => root === memberRoot);
+    const calls = await spyRootOwnsAfterProbe(f, {
+      owner: memberRoot,
+      firstProbed: f.kiloSessionId,
+    });
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
@@ -639,14 +680,20 @@ describe('Session Sync descendant authorization', () => {
         manifest: [{ sessionId: childId, cloudAgentSessionId: memberCloudSessionId }],
       },
     });
-    // Only the handle root owns the descendant, so the assertion cannot depend on
-    // which concurrent probe wins the race to abort its siblings.
-    const calls = await spyDescendantFor(f, root => root === f.kiloSessionId);
+    // Only the handle root owns the descendant, and the member root probe finishes first, so the
+    // assertion cannot depend on which concurrent probe wins the race to abort its siblings.
+    const calls = await spyRootOwnsAfterProbe(f, {
+      owner: f.kiloSessionId,
+      firstProbed: memberRoot,
+    });
     expect(await f.service.authorizeUpload({ handle: f.handle, sessionID: childId })).toEqual({
       userID: f.userId,
       expiresAt: expect.any(Number),
     });
-    expect(calls).toContainEqual([f.kiloSessionId, childId]);
+    expect(calls).toEqual([
+      [memberRoot, childId],
+      [f.kiloSessionId, childId],
+    ]);
   });
 
   it('retries a pending lineage while another user manifest entry claims the session', async () => {

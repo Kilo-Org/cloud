@@ -15,6 +15,10 @@ import type * as Constants from '@kilocode/web-shared/lib/constants';
 import type { RootRouter } from '@/routers/root-router';
 import type { CodeReviewStreamView as CodeReviewStreamViewComponent } from './CodeReviewStreamView';
 import type { fetchStreamTicket } from './fetch-stream-ticket';
+import {
+  UtsBrowserStatusContext,
+  type UtsBrowserStatus,
+} from '@/components/auth/uts-browser-status-context';
 
 type ReviewInput = {
   reviewId: string;
@@ -79,14 +83,16 @@ const mockHistoryReplaceState =
 const mockTrpc = {
   codeReviews: {
     getReviewStreamInfo: {
+      queryKey: (input: ReviewInput) => ['codeReviews', 'getReviewStreamInfo', input],
       queryOptions: (input: ReviewInput) => ({
-        queryKey: ['codeReviews', 'getReviewStreamInfo', input],
+        queryKey: mockTrpc.codeReviews.getReviewStreamInfo.queryKey(input),
         queryFn: () => mockGetStreamInfo(input),
       }),
     },
     getSessionMessages: {
+      queryKey: (input: ReviewInput) => ['codeReviews', 'getSessionMessages', input],
       queryOptions: (input: ReviewInput) => ({
-        queryKey: ['codeReviews', 'getSessionMessages', input],
+        queryKey: mockTrpc.codeReviews.getSessionMessages.queryKey(input),
         queryFn: () => mockGetMessages(input),
       }),
     },
@@ -329,22 +335,61 @@ describe('CodeReviewStreamView', () => {
   let CodeReviewStreamView: typeof CodeReviewStreamViewComponent;
   let props: ViewProps;
   let committedText: string[];
+  let browserStatus: UtsBrowserStatus | null;
 
-  async function renderView(nextProps: Partial<ViewProps> = {}) {
+  function authenticatedStatus(overrides: Partial<UtsBrowserStatus> = {}): UtsBrowserStatus {
+    return {
+      status: 'authenticated',
+      family: 'uts',
+      isNewUser: false,
+      viewerAttempt: null,
+      checkSettled: true,
+      seedRetired: true,
+      viewerRetained: true,
+      identityReset: 0,
+      viewerSession: 'session-a',
+      viewerUser: {
+        id: '00000000-0000-4000-8000-000000000011',
+      } as unknown as NonNullable<UtsBrowserStatus['viewerUser']>,
+      ...overrides,
+    };
+  }
+
+  async function renderView(
+    nextProps: Partial<ViewProps> = {},
+    nextStatus?: UtsBrowserStatus | null
+  ) {
     props = { ...props, ...nextProps };
+    if (nextStatus !== undefined) browserStatus = nextStatus;
+    const content = createElement(
+      React.Profiler,
+      { id: 'review-stream', onRender: () => committedText.push(text()) },
+      createElement(CodeReviewStreamView, props)
+    );
+    const queryContent = createElement(QueryClientProvider, { client: queryClient }, content);
     await settle(() =>
       root.render(
-        createElement(
-          QueryClientProvider,
-          { client: queryClient },
-          createElement(
-            React.Profiler,
-            { id: 'review-stream', onRender: () => committedText.push(text()) },
-            createElement(CodeReviewStreamView, props)
-          )
-        )
+        browserStatus
+          ? createElement(UtsBrowserStatusContext.Provider, { value: browserStatus }, queryContent)
+          : queryContent
       )
     );
+  }
+
+  function dispatchStorage(
+    key: string | null,
+    newValue: string | null,
+    storageArea: Storage | null = null
+  ) {
+    const event = new dom.window.Event('storage');
+    Object.assign(event, { key, newValue, storageArea });
+    dom.window.dispatchEvent(event);
+  }
+
+  function dispatchPageShow(persisted: boolean) {
+    const event = new dom.window.Event('pageshow');
+    Object.assign(event, { persisted });
+    dom.window.dispatchEvent(event);
   }
 
   function text() {
@@ -371,6 +416,7 @@ describe('CodeReviewStreamView', () => {
     jest.clearAllMocks();
     eventId = 0;
     committedText = [];
+    browserStatus = null;
     mockSockets.length = 0;
     mockSearchParams = new URLSearchParams();
     mockGetStreamInfo.mockReset().mockResolvedValue(streamInfo());
@@ -1848,5 +1894,183 @@ describe('CodeReviewStreamView', () => {
     await settle(() => streamDeferred.resolve(streamInfo({ status: 'completed' })));
     expect(mockGetMessages).toHaveBeenCalledTimes(1);
     expect(text()).toContain('Persisted organization transcript.');
+  });
+
+  it('clears the transcript and cached queries when another tab announces sign-out', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue(transcript('Private review transcript.'));
+    await renderView({}, authenticatedStatus());
+    expect(text()).toContain('Private review transcript.');
+
+    await settle(() =>
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 1 })
+      )
+    );
+
+    expect(text()).not.toContain('Private review transcript.');
+    expect(text()).toContain('Session ended');
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: ['codeReviews', 'getReviewStreamInfo'],
+      })
+    ).toHaveLength(0);
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: ['codeReviews', 'getSessionMessages'],
+      })
+    ).toHaveLength(0);
+    const messageCalls = mockGetMessages.mock.calls.length;
+    await advanceTime(10_000);
+    expect(mockGetMessages).toHaveBeenCalledTimes(messageCalls);
+  });
+
+  it('ignores unrelated storage events and retains the transcript', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue(transcript('Private review transcript.'));
+    await renderView({}, authenticatedStatus());
+    expect(text()).toContain('Private review transcript.');
+
+    await settle(() => {
+      dispatchStorage('unrelated.key', 'value');
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'refresh' } })
+      );
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        {} as Storage
+      );
+    });
+
+    expect(text()).toContain('Private review transcript.');
+    expect(text()).not.toContain('Session ended');
+  });
+
+  it('retires the transcript when the page is restored from the back-forward cache', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue(transcript('Private review transcript.'));
+    await renderView({}, authenticatedStatus());
+
+    await settle(() => dispatchPageShow(true));
+
+    expect(text()).not.toContain('Private review transcript.');
+    expect(text()).toContain('Session ended');
+  });
+
+  it.each<[string, (status: UtsBrowserStatus) => UtsBrowserStatus]>([
+    ['unauthenticated status', status => ({ ...status, status: 'unauthenticated' })],
+    [
+      'identity reset change',
+      status => ({ ...status, identityReset: (status.identityReset ?? 0) + 1 }),
+    ],
+    [
+      'viewer change',
+      status => ({
+        ...status,
+        viewerUser: {
+          id: '00000000-0000-4000-8000-000000000012',
+        } as unknown as NonNullable<UtsBrowserStatus['viewerUser']>,
+      }),
+    ],
+    ['viewer session change', status => ({ ...status, viewerSession: 'session-b' })],
+    ['viewer retention loss', status => ({ ...status, viewerRetained: false })],
+  ])('clears the transcript when the browser context reports %s', async (_label, nextStatus) => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue(transcript('Private review transcript.'));
+    await renderView({}, authenticatedStatus());
+    expect(text()).toContain('Private review transcript.');
+
+    await renderView({}, nextStatus(authenticatedStatus()));
+
+    expect(text()).not.toContain('Private review transcript.');
+    expect(text()).toContain('Session ended');
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: ['codeReviews', 'getSessionMessages'],
+      })
+    ).toHaveLength(0);
+  });
+
+  it('keeps SSR-hydrated stream data through the initial loading-to-authenticated transition', async () => {
+    const input = { reviewId, attemptId: undefined };
+    const streamInfoKey = mockTrpc.codeReviews.getReviewStreamInfo.queryKey(input);
+    queryClient.setQueryData(streamInfoKey, streamInfo({ status: 'completed' }));
+    queryClient.setDefaultOptions({
+      queries: { staleTime: Infinity, retry: false, gcTime: Infinity },
+    });
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue(transcript('Hydrated review transcript.'));
+    const loadingStatus = authenticatedStatus({
+      status: 'loading',
+      family: null,
+      checkSettled: false,
+      seedRetired: false,
+      viewerRetained: false,
+      viewerSession: null,
+      viewerUser: undefined,
+    });
+
+    await renderView({}, loadingStatus);
+    await renderView({}, authenticatedStatus());
+
+    expect(text()).not.toContain('Session ended');
+    expect(queryClient.getQueryData(streamInfoKey)).toBeDefined();
+    expect(mockGetMessages).toHaveBeenCalledWith({
+      reviewId,
+      attemptId: undefined,
+      includeStreamInfo: true,
+    });
+  });
+
+  it('purges cached transcripts when remounting for another viewer on the same query client', async () => {
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockResolvedValue(transcript('First viewer transcript.'));
+    await renderView({}, authenticatedStatus());
+    expect(text()).toContain('First viewer transcript.');
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(dom.container);
+    mockGetMessages.mockResolvedValue(transcript('Second viewer transcript.'));
+    await renderView(
+      {},
+      authenticatedStatus({
+        viewerSession: 'session-b',
+        viewerUser: {
+          id: '00000000-0000-4000-8000-000000000012',
+        } as unknown as NonNullable<UtsBrowserStatus['viewerUser']>,
+      })
+    );
+
+    expect(text()).not.toContain('First viewer transcript.');
+    expect(text()).toContain('Second viewer transcript.');
+  });
+
+  it('ignores transcript responses that resolve after sign-out', async () => {
+    const messages = Promise.withResolvers<SessionMessages>();
+    mockGetStreamInfo.mockResolvedValue(streamInfo({ status: 'completed' }));
+    mockGetMessages.mockReturnValue(messages.promise);
+    await renderView({}, authenticatedStatus());
+    expect(mockGetMessages).toHaveBeenCalledTimes(1);
+
+    await settle(() =>
+      dispatchStorage(
+        'nextauth.message',
+        JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: 2 })
+      )
+    );
+    await settle(() => messages.resolve(transcript('Late transcript entry.')));
+
+    expect(text()).not.toContain('Late transcript entry.');
+    expect(text()).toContain('Session ended');
+    expect(
+      queryClient.getQueryCache().findAll({
+        queryKey: ['codeReviews', 'getSessionMessages'],
+      })
+    ).toHaveLength(0);
   });
 });

@@ -2047,7 +2047,23 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       const importProcess = spyOn(processUtils, 'runProcess').mockImplementation(
         async (_command, _args, options) => {
           options?.onOutput?.('stdout', `Imported session: ${reportedSession}\n`);
-          return { exitCode: 124, stdout: '', stderr: '', terminationReason: 'timeout' };
+          const aborted = await new Promise<boolean>(resolve => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              resolve(true);
+            };
+            const timer = setTimeout(() => {
+              options?.signal?.removeEventListener('abort', onAbort);
+              resolve(false);
+            }, 1_500);
+            options?.signal?.addEventListener('abort', onAbort, { once: true });
+          });
+          return {
+            exitCode: 124,
+            stdout: '',
+            stderr: '',
+            terminationReason: aborted ? 'abort' : 'timeout',
+          };
         }
       );
       try {

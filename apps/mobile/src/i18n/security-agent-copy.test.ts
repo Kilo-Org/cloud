@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { getSecurityAnalysisDetailDescription } from '../lib/security-agent-copy';
+import { i18n } from './index';
 import { CATALOG_LOADERS } from './catalogs';
 
 /**
@@ -70,5 +72,31 @@ describe('Security Agent copy', () => {
       }
     }
     expect(found).toEqual([]);
+  });
+
+  it('uses the shared dynamic-text precedence for analysis descriptions', () => {
+    const dynamic = {
+      sandboxSummary: '',
+      sandboxReasoning: 'reachability reasoning',
+    };
+    expect(getSecurityAnalysisDetailDescription('exploitable', dynamic)).toBe(
+      i18n.t('securityAgent.analysisState.exploitableDescription')
+    );
+    expect(getSecurityAnalysisDetailDescription('not-exploitable', dynamic)).toBe(
+      i18n.t('securityAgent.analysisState.notExploitableDescription')
+    );
+    expect(getSecurityAnalysisDetailDescription('unknown', dynamic)).toBe('reachability reasoning');
+    expect(
+      getSecurityAnalysisDetailDescription('exploitable', {
+        sandboxSummary: 'confirmed',
+        sandboxReasoning: 'reachability reasoning',
+      })
+    ).toBe('confirmed');
+    expect(
+      getSecurityAnalysisDetailDescription('failed', { analysisError: 'sandbox timed out' })
+    ).toBe('sandbox timed out');
+    expect(
+      getSecurityAnalysisDetailDescription('manual-review', { triageReasoning: 'triage reasoning' })
+    ).toBe('triage reasoning');
   });
 });

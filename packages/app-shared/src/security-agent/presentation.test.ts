@@ -26,6 +26,7 @@ import {
   isActiveRemediationStatus,
   isSupersededFinding,
   remediationNeedsAnalysisRefresh,
+  resolveSecurityAnalysisDynamicText,
   SECURITY_REMEDIATION_ADMISSION_REJECTION_REASONS,
   SECURITY_REMEDIATION_ORIGINS,
   type SecurityFinding,
@@ -273,6 +274,74 @@ describe('getSecurityAnalysisPresentation', () => {
   it('presents an unanalyzed finding as neutral', () => {
     const presentation = getSecurityAnalysisPresentation(makeFinding({ analysis_status: null }));
     expect(presentation).toMatchObject({ label: 'Not analyzed', tone: 'neutral', icon: 'brain' });
+  });
+});
+
+describe('resolveSecurityAnalysisDynamicText', () => {
+  const dynamic = {
+    analysisError: 'sandbox timed out',
+    sandboxSummary: '',
+    sandboxReasoning: 'reachability reasoning',
+    triageReasoning: 'triage reasoning',
+  };
+
+  it('uses analysisError only for failed', () => {
+    expect(resolveSecurityAnalysisDynamicText('failed', dynamic, 'fallback')).toBe(
+      'sandbox timed out'
+    );
+    expect(resolveSecurityAnalysisDynamicText('failed', {}, 'fallback')).toBe('fallback');
+    // Whitespace-only values are truthy to firstNonEmpty and pass through verbatim.
+    expect(resolveSecurityAnalysisDynamicText('failed', { analysisError: '   ' }, 'fallback')).toBe(
+      '   '
+    );
+  });
+
+  it('uses only sandboxSummary for exploitable and not-exploitable', () => {
+    expect(resolveSecurityAnalysisDynamicText('exploitable', dynamic, 'fallback')).toBe('fallback');
+    expect(resolveSecurityAnalysisDynamicText('not-exploitable', dynamic, 'fallback')).toBe(
+      'fallback'
+    );
+    expect(
+      resolveSecurityAnalysisDynamicText('exploitable', { sandboxSummary: 'confirmed' }, 'fallback')
+    ).toBe('confirmed');
+  });
+
+  it('uses sandboxSummary then sandboxReasoning for unknown', () => {
+    expect(resolveSecurityAnalysisDynamicText('unknown', dynamic, 'fallback')).toBe(
+      'reachability reasoning'
+    );
+    expect(
+      resolveSecurityAnalysisDynamicText(
+        'unknown',
+        { ...dynamic, sandboxSummary: 'summary wins' },
+        'fallback'
+      )
+    ).toBe('summary wins');
+  });
+
+  it('uses triageReasoning for triage states', () => {
+    expect(resolveSecurityAnalysisDynamicText('safe-to-dismiss', dynamic, 'fallback')).toBe(
+      'triage reasoning'
+    );
+    expect(resolveSecurityAnalysisDynamicText('manual-review', dynamic, 'fallback')).toBe(
+      'triage reasoning'
+    );
+    expect(resolveSecurityAnalysisDynamicText('analysis-required', dynamic, 'fallback')).toBe(
+      'triage reasoning'
+    );
+  });
+
+  it('returns the fallback for states without dynamic copy', () => {
+    for (const state of [
+      'queued',
+      'analyzing',
+      'extraction-failed',
+      'completed',
+      'not-analyzed',
+    ] as const) {
+      expect(resolveSecurityAnalysisDynamicText(state, dynamic, 'fallback')).toBe('fallback');
+      expect(resolveSecurityAnalysisDynamicText(state)).toBeUndefined();
+    }
   });
 });
 

@@ -1,4 +1,5 @@
 import { KILO_API_INDEXING_SCOPES } from '@kilocode/uts-contracts';
+import { isExemptNonInteractiveCredential } from '@kilocode/web-shared/lib/organizations/organization-sso-context';
 import type { KiloApiUtsRoute } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 type CodeIndexingSsoContext = {
@@ -26,18 +27,7 @@ export function codeIndexingSsoContext<T extends CodeIndexingSsoContext>(ctx: T)
   ) {
     return ctx;
   }
-  // A derived `delegated_workload` kind can come from a user-mintable legacy token source, so
-  // only explicit bot, scoped-authority, and service-assertion provenance stays exempt.
-  // The explicit fields below come from the verified credential or account, not its token
-  // metadata.
-  if (
-    ctx.user.is_bot ||
-    ctx.botId !== undefined ||
-    ctx.delegatedWorkload === true ||
-    ctx.cloudAgentAuthority !== undefined ||
-    ctx.credential === 'service_assertion' ||
-    ctx.internalApiUse === true
-  ) {
+  if (isExemptNonInteractiveCredential(ctx)) {
     return ctx;
   }
   return { ...ctx, browserSso: {} };

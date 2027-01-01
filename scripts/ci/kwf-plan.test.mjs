@@ -549,7 +549,7 @@ for (const caseDef of CASES) {
       .filter(Boolean);
 
     const policyChanged = changedFiles.some(file =>
-      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
+      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/(?!(?:.+\/)?[^/]+\.(?:test|spec)\.[cm]?[jt]sx?$).+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
         file
       )
     );
@@ -899,6 +899,40 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
       );
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
     }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('test-only scripts/ci changes do not trigger conservative full planning', () => {
+  const { dir, base, git } = fixture;
+  const rel = 'scripts/ci/find-green-main-sha.test.mjs';
+  try {
+    const target = join(dir, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, '// changed test\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', `touch ${rel}`]);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: base,
+        policySha: base,
+        prNumber: 1,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    const suites = normalizeSuites(plan);
+    assert.equal(suites['extension-ci'].disposition, 'not_applicable');
+    assert.deepEqual(suites['extension-ci'].obligations, []);
+    assert.equal(suites['kilo-app-ci'].disposition, 'not_applicable');
+    assert.notEqual(suites.ci.obligations.length, 0, 'the changed script test still runs ci');
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

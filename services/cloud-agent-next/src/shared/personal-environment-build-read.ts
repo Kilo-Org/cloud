@@ -4,7 +4,7 @@
  * token only on these two GET paths.
  * Build, cancel and the deletion notice stay on the customer token, because they mutate.
  */
-export const PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE = 'cloud-agent-next:environment-build.read';
+export { PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE } from '@kilocode/uts-contracts';
 
 /** The permitted personal environment-build read procedures, in contract order. */
 export const PERSONAL_ENVIRONMENT_BUILD_READ_PROCEDURE_NAMES = [

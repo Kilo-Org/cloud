@@ -326,6 +326,8 @@ export const CLOUD_AGENT_TERMINAL_TICKET_SCOPE = 'cloud-agent-next:terminal';
 export const CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE = 'cloud-agent-next:sessions.read';
 /** The control-token scope to preview a Cloud Agent session. */
 export const CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE = 'cloud-agent-next:sessions.preview';
+/** The control-token scope to read a personal environment's build status and logs. */
+export const PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE = 'cloud-agent-next:environment-build.read';
 
 /**
  * The exact scopes of an extension grant for one selected organization's Cloud Agents. Kept in
@@ -1266,7 +1268,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     browserSessionMint: true,
   }),
   // The caller's own personal environment's build status and logs.
-  'cloud-agent-next:environment-build.read': firstPartyScope('cloud-agent-next', [BFF], {
+  [PERSONAL_ENVIRONMENT_BUILD_READ_SCOPE]: firstPartyScope('cloud-agent-next', [BFF], {
     requiresSession: true,
     browserSessionMint: true,
     browserSessionCoalescable: true,

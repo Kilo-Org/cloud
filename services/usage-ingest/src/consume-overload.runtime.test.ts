@@ -1,18 +1,8 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import type { RequestListener } from 'node:http';
 import { expect, it } from 'vitest';
-import { unstable_readConfig, unstable_startWorker } from 'wrangler';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
-import {
-  STS_STAND_IN_BROKER_KEY,
-  STS_STAND_IN_TOKEN,
-  devOptions,
-  startStsStandIn,
-  stsService,
-} from './sts-stand-in.test-fixture';
+import { withLocalUsageRuntime, type LocalUsageRuntime } from './local-runtime.test-fixture';
+import { STS_STAND_IN_TOKEN } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 type WireEvent = ReturnType<typeof toUsageRecordWireBody>;
@@ -29,7 +19,7 @@ async function testQueueRetryDelay(randomValue: number) {
   let preBatch = false;
   let active = 0;
   let peak = 0;
-  const writer = createServer(async (request, response) => {
+  const handler: RequestListener = async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
     const event = JSON.parse(body) as RequestBody;
@@ -83,59 +73,8 @@ async function testQueueRetryDelay(randomValue: number) {
       return;
     }
     response.end(JSON.stringify(resultFor(planned[0]!, records[0]!)));
-  });
-  const directory = await mkdtemp(join(tmpdir(), 'usage-overload-'));
-  const registry = join(directory, 'registry');
-  const stsName = 'usage-overload-sts';
-  let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
-  let sts: Awaited<ReturnType<typeof startStsStandIn>> | undefined;
-  const logs: unknown[] = [];
-  try {
-    await new Promise<void>((resolve, reject) => {
-      writer.once('error', reject);
-      writer.listen(0, '127.0.0.1', resolve);
-    });
-    const address = writer.address();
-    if (!address || typeof address === 'string') throw new Error('Expected loopback writer');
-    const service = unstable_readConfig({
-      config: fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href),
-    });
-    const config = join(directory, 'wrangler.json');
-    const main = join(directory, 'entry.ts');
-    await writeFile(
-      main,
-      `import worker from ${JSON.stringify(fileURLToPath(new URL('./index.ts', import.meta.url).href))}; Math.random = () => ${randomValue}; export default worker;`
-    );
-    // Compile the production entrypoint with its compatibility settings, without remote bindings.
-    await writeFile(
-      config,
-      JSON.stringify({
-        name: 'usage-overload-runtime',
-        main,
-        compatibility_date: service.compatibility_date,
-        compatibility_flags: service.compatibility_flags,
-        vars: {
-          ...service.vars,
-          // A loopback writer is a local destination: the production environment refuses it.
-          STS_ENVIRONMENT: 'development',
-          STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
-          USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-          USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',
-        },
-        services: [stsService(stsName)],
-      })
-    );
-    sts = await startStsStandIn(stsName, registry);
-    worker = await unstable_startWorker({
-      config,
-      dev: { ...devOptions(registry), structuredLogsHandler: (log: unknown) => logs.push(log) },
-    });
-    // ready only waits for Wrangler's proxy, so observe the production Worker before using its runtime.
-    expect((await worker.fetch('http://usage-ingest.test/')).status).toBe(404);
-    // Wrangler's direct queue helper targets its HTTP proxy rather than the local runtime.
-    const runtime = worker.raw.runtimes.find(runtime => runtime.mf)?.mf;
-    if (!runtime) throw new Error('Expected local workerd runtime');
-    const entrypoint = await runtime.getWorker();
+  };
+  const run = async ({ entrypoint, logs }: LocalUsageRuntime) => {
     const events = Array.from({ length: 6 }, (_, index) => ({
       ...usage,
       core: { ...usage.core, id: `00000000-0000-4000-8000-00000000000${index}` },
@@ -255,27 +194,23 @@ async function testQueueRetryDelay(randomValue: number) {
     expect(serialized).toContain('writer_overloaded');
     for (const sensitive of [
       STS_STAND_IN_TOKEN,
-      'synthetic-bypass-secret',
+      'synthetic-writer-header',
       'synthetic-private-header',
       'synthetic-private-body',
       usage.metadata.http_user_agent,
     ]) {
       expect(serialized).not.toContain(sensitive);
     }
-  } finally {
-    try {
-      await worker?.dispose();
-    } finally {
-      await sts?.dispose();
-      writer.closeAllConnections();
-      if (writer.listening) {
-        await new Promise<void>((resolve, reject) =>
-          writer.close(error => (error ? reject(error) : resolve()))
-        );
-      }
-      await rm(directory, { recursive: true, force: true });
-    }
-  }
+  };
+  await withLocalUsageRuntime({
+    name: 'usage-overload-runtime',
+    stsName: 'usage-overload-sts',
+    writer: handler,
+    mainSource: indexPath =>
+      `import worker from ${JSON.stringify(indexPath)}; Math.random = () => ${randomValue}; export default worker;`,
+    vars: { USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-writer-header' },
+    run,
+  });
 }
 
 it.each([0, 0.25, 0.5, 0.99])(

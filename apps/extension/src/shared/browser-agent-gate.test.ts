@@ -1708,6 +1708,86 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.frameUnverified);
   });
 
+  it('refuses a later fill_form target on an OAuth consent page', async () => {
+    const consentUrl = 'https://github.com/login/oauth/authorize';
+    const frames = [
+      { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+      { id: 'f1', origin: 'https://github.com', parentId: 'main', url: consentUrl },
+    ];
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'A', target: 'e5', type: 'textbox', value: 'a' },
+          { name: 'B', target: 'e12', type: 'textbox', value: 'b' },
+        ],
+      },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: 'https://github.com' },
+      ],
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [
+          { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+          { id: 'f1', origin: 'https://github.com', parentId: 'main', url: consentUrl },
+        ],
+      }),
+      readFrames: async () => ({ childSessions: new Map(), complete: true, frames }),
+      session: createSession({ frameIdForBackendNode: frameIdForTestNode }),
+      toolName: 'browser_fill_form',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://github.com',
+          reason: SENSITIVE_REASON.oauthConsent,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+  });
+
+  it('refuses a later fill_form target whose frame the action-time read cannot place', async () => {
+    const frames = [
+      { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+      { id: 'f1', origin: 'https://pay.example.com', parentId: 'main', url: FRAME_URL },
+    ];
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'A', target: 'e5', type: 'textbox', value: 'a' },
+          { name: 'B', target: 'e12', type: 'textbox', value: 'b' },
+        ],
+      },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: frames.slice(0, 1),
+      }),
+      readFrames: async () => ({ childSessions: new Map(), complete: true, frames }),
+      session: createSession({ frameIdForBackendNode: frameIdForTestNode }),
+      toolName: 'browser_fill_form',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [
+        {
+          class: 'sensitive',
+          origin: 'https://pay.example.com',
+          reason: SENSITIVE_REASON.frameUnverified,
+        },
+      ],
+      kind: 'needs_permission',
+    });
+  });
+
   it('classifies a file upload as sensitive', async () => {
     const result = await run({
       args: { paths: ['/tmp/receipt.pdf'] },
@@ -1904,6 +1984,81 @@ describe('script calls', () => {
     });
 
     expect(result).toMatchObject({ ok: true });
+  });
+
+  it('probes an act-only target frame for a protected field', async () => {
+    const result = await run({
+      args: { function: '() => 1', target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({
+        frameIdForBackendNode: frameIdForTestNode,
+        presentFieldFrames: ['f1'],
+      }),
+      toolName: 'browser_evaluate',
+    });
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [
+        { class: 'sensitive', origin: 'https://pay.example.com', reason: SENSITIVE_REASON.script },
+      ],
+      kind: 'needs_permission',
+    });
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.script);
+  });
+
+  it('fails closed when an act-only target frame cannot be inspected', async () => {
+    const result = await run({
+      args: { function: '() => 1', target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({
+        fieldProbeFailureFrames: ['f1'],
+        frameIdForBackendNode: frameIdForTestNode,
+      }),
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.scriptUnverified);
+  });
+
+  it('probes an act-only iframe owner frame for a protected field', async () => {
+    const ownerOrigin = 'https://owner.example.com';
+    const result = await run({
+      args: { function: '() => 1', target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: ownerOrigin },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({
+        frameIdForBackendNode: backendNodeId => (backendNodeId === 12 ? 'f0' : 'main'),
+        nestedFrames: [
+          {
+            frameId: 'f0',
+            ownerBackendNodeId: 40,
+            securityOrigin: ownerOrigin,
+            url: `${ownerOrigin}/host`,
+          },
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 12,
+            parentId: 'f0',
+            securityOrigin: 'https://pay.example.com',
+            url: FRAME_URL,
+          },
+        ],
+        presentFieldFrames: ['f0'],
+        targetNodeName: 'IFRAME',
+      }),
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.script);
   });
 
   it('probes a readable out-of-process frame through its child session', async () => {

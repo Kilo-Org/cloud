@@ -613,7 +613,8 @@ export const tabsNewDestinationCheck = (
  * page, typing into or submitting a password/one-time-code/payment field, or a
  * call that runs page code — model-authored code or a page-registered tool — on
  * a page whose script can reach such a field. A call that runs page code probes
- * the tab's own origin plus every frame with a `read` grant, one probe per frame.
+ * the tab's own origin, every targeted origin (including targeted iframe owner
+ * frames) and every frame with a `read` grant, one probe per frame.
  * A download that the call starts is classified after it ran, by the runtime.
  */
 const sensitiveStepFor = async (input: {
@@ -621,13 +622,17 @@ const sensitiveStepFor = async (input: {
   readonly authorized: readonly BrowserGrant[];
   readonly childSessions: ReadonlyMap<string, string>;
   readonly frames: readonly BrowserAgentFrame[];
-  /** The target is a frame whose own document this read could not place, so its page is unknown. */
-  readonly framePageUnknown?: boolean;
   /** Handles the main frame's isolated world resolved for ref targets during this preflight. */
   readonly mainNodeObjectIds: ReadonlyMap<number, string>;
   readonly memo: PreflightMemo;
   readonly origin: string;
-  readonly pageUrl: string | undefined;
+  /** Every document the call acts in (or the tab's main document when untargeted), with its action-time page URL. */
+  readonly pages: readonly {
+    readonly framePageUnknown: boolean;
+    readonly origin: string;
+    readonly pageUrl: string | undefined;
+  }[];
+  readonly requiredOrigins: ReadonlySet<string>;
   readonly resolveTarget: TargetResolver;
   readonly session: GateSession;
   readonly toolName: string;
@@ -636,21 +641,27 @@ const sensitiveStepFor = async (input: {
     return { origin: input.origin, reason: SENSITIVE_REASON.fileUpload };
   }
 
-  if (isOAuthConsentUrl(input.pageUrl)) {
-    return { origin: input.origin, reason: SENSITIVE_REASON.oauthConsent };
+  const oauthPage = input.pages.find(page => isOAuthConsentUrl(page.pageUrl));
+
+  if (oauthPage !== undefined) {
+    return { origin: oauthPage.origin, reason: SENSITIVE_REASON.oauthConsent };
   }
 
   // The call acts in a frame this read cannot place, so no page can be ruled out: a consent screen inside it would go unnoticed.
-  if (input.framePageUnknown === true) {
-    return { origin: input.origin, reason: SENSITIVE_REASON.frameUnverified };
+  const unverifiedPage = input.pages.find(page => page.framePageUnknown);
+
+  if (unverifiedPage !== undefined) {
+    return { origin: unverifiedPage.origin, reason: SENSITIVE_REASON.frameUnverified };
   }
 
   if (runsPageCode(input.toolName)) {
-    // Model-authored code and page-registered code reach every field a page script can reach: the tab's own origin, and every frame with a `read` grant. One probe per such frame.
+    // Model-authored code and page-registered code reach every field a page script can reach: the tab's own origin, every targeted origin, and every frame with a `read` grant. One probe per such frame.
     const mainOrigin = mainFrameOf(input.frames)?.origin;
     const reachable = input.frames.filter(
       frame =>
-        frame.origin === mainOrigin || isOriginGranted(input.authorized, 'read', frame.origin)
+        frame.origin === mainOrigin ||
+        input.requiredOrigins.has(frame.origin) ||
+        isOriginGranted(input.authorized, 'read', frame.origin)
     );
     const parents = frameParentMap(input.frames);
     // Probe every reachable frame concurrently, then judge the verdicts in frame-tree order.
@@ -779,12 +790,10 @@ const sensitiveStepFor = async (input: {
  * judged by another document's page would hide a consent screen inside it, so
  * a frame this read cannot place has no page instead of the top page's.
  */
-const pageUrlFor = async (
-  frame: TargetFrame | undefined,
-  readFrames: () => Promise<AgentFrameInventory>
-): Promise<string | undefined> => {
-  const { frames } = await readFrames();
-
+const pageUrlIn = (
+  frames: readonly BrowserAgentFrame[],
+  frame: TargetFrame | undefined
+): string | undefined => {
   if (frame === undefined || !frame.frame) {
     return mainFrameOf(frames)?.url;
   }
@@ -1079,17 +1088,26 @@ const evaluateResolvedPreflight = async (
     return { class: grantClass, ok: true, origin, targetOriginFrame };
   }
 
-  const pageUrl = await pageUrlFor(targetFrame, readActionFrames);
+  const { frames: actionFrames } = await readActionFrames();
+  const pages = (requiredFrames.length === 0 ? [undefined] : requiredFrames).map(frame => {
+    const pageUrl = pageUrlIn(actionFrames, frame);
+
+    return {
+      framePageUnknown: frame?.frame === true && pageUrl === undefined,
+      origin: frame?.origin ?? mainOrigin,
+      pageUrl,
+    };
+  });
   const sensitive = await sensitiveStepFor({
     args: input.args,
     authorized: input.authorized,
     childSessions,
-    ...(targetFrame?.frame === true && pageUrl === undefined ? { framePageUnknown: true } : {}),
     frames,
     mainNodeObjectIds: memo.mainNodeObjectIds,
     memo,
     origin,
-    pageUrl,
+    pages,
+    requiredOrigins,
     resolveTarget,
     session: input.session,
     toolName: input.toolName,

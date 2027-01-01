@@ -19,6 +19,8 @@ export type BufferedPartText = BufferedRow & {
   kind: 'part';
   part: Record<string, unknown>;
   text: string;
+  /** UTF-8 byte length of the matching slimmed `message.part.updated` payload. */
+  serializedBytes?: number;
 };
 
 /** A kilo2 message row (`message/...`) whose content grows by deltas. */

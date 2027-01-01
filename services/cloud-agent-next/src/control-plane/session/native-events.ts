@@ -6,7 +6,13 @@ import {
   publicEventProperties,
   type SandboxControlSessionEventInput,
 } from '../../sandbox-session/sandbox-control-event.js';
-import { isWithinIngestEventLimit, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
+import {
+  isWithinIngestEventLimit,
+  jsonStringAppendByteLength,
+  MAX_INGEST_EVENT_BYTES,
+  slimPersistedKilocodeEvent,
+  utf8ByteLength,
+} from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { persistConversationEvent } from './conversation-events.js';
@@ -40,6 +46,18 @@ const persistedNames = new Set([
 ]);
 
 export const nativeEventPayloadSchema = storedEventEnvelopeSchema;
+
+function slimPartUpdatedPayloadBytes(part: Record<string, unknown>, text: string): number {
+  return utf8ByteLength(
+    JSON.stringify(
+      slimPersistedKilocodeEvent({
+        type: 'message.part.updated',
+        event: 'message.part.updated',
+        properties: { part: { ...part, text } },
+      })
+    )
+  );
+}
 
 export function readNativeEventPayload(payload: string) {
   try {
@@ -102,8 +120,11 @@ export function persistSessionEvent(input: {
     const slimmed = testPayload(type, properties);
     return isWithinIngestEventLimit(slimmed) ? slimmed : null;
   };
-  const stored = (id: number, cursor: number): StoredEvent | null => {
-    const payload = livePayload();
+  const stored = (
+    id: number,
+    cursor: number,
+    payload: string | null = livePayload()
+  ): StoredEvent | null => {
     if (payload === null) return null;
     return {
       id,
@@ -169,37 +190,37 @@ export function persistSessionEvent(input: {
       const priorPayload = previous === null ? undefined : readNativeEventPayload(previous.payload);
       if (priorPayload?.type === 'message.part.removed') return null;
       const prior = partSchema.safeParse(priorPayload?.properties.part);
-      if (previous !== null && prior.success)
+      if (previous !== null && prior.success) {
+        const text = typeof prior.data.text === 'string' ? prior.data.text : '';
         buffered = {
           kind: 'part',
           rowId: previous.id,
           sessionId: input.sessionId,
           part: prior.data,
-          text: typeof prior.data.text === 'string' ? prior.data.text : '',
+          text,
+          serializedBytes: slimPartUpdatedPayloadBytes(prior.data, text),
           timestamp,
         };
+      }
     }
     if (buffered !== undefined) {
       if (buffered.part.sessionID !== parsed.data.sessionID) return null;
       const nextText = buffered.text + parsed.data.delta;
-      if (
-        !isWithinIngestEventLimit(
-          testPayload('message.part.updated', {
-            part: { ...buffered.part, text: nextText },
-          })
-        ) ||
-        livePayload() === null
-      )
-        return null;
+      const nextBytes =
+        (buffered.serializedBytes ?? slimPartUpdatedPayloadBytes(buffered.part, buffered.text)) +
+        jsonStringAppendByteLength(buffered.text, parsed.data.delta);
+      if (nextBytes > MAX_INGEST_EVENT_BYTES) return null;
       // Take the cursor before the in-memory append: a failed write must not keep the text.
       const cursor = queries.advanceCursor();
       input.partText.set(entityId, {
         ...buffered,
         text: nextText,
+        serializedBytes: nextBytes,
         timestamp,
       });
       input.onBuffered?.();
-      return stored(buffered.rowId, cursor);
+      // The delta live payload was already validated above and is unchanged by buffering.
+      return stored(buffered.rowId, cursor, initialLive);
     }
     // No stored part to extend: store this text now so the delta has a row.
     type = 'message.part.updated';

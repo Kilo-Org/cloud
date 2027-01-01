@@ -17,6 +17,23 @@ import { requireRunning } from './workspaces.js';
 
 export type PreviewLink = { url: string; expiresAt: string };
 
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+function settle<T>(value: T): Promise<Settled<Awaited<T>>> {
+  return Promise.resolve(value).then(
+    resolved => ({ ok: true, value: resolved }),
+    (error: unknown) => ({ ok: false, error })
+  );
+}
+
+function start<T>(run: () => T): Promise<Settled<Awaited<T>>> {
+  try {
+    return settle(run());
+  } catch (error) {
+    return Promise.resolve({ ok: false, error });
+  }
+}
+
 /**
  * Mints the 60-second, single-use entry link for one listening port. The ticket is the same
  * signed `stream_ticket` the web app mints, so the preview host validates it unchanged; the
@@ -32,13 +49,25 @@ export async function createPreview(
   if (auth.factory)
     throw new V1Failure(403, 'insufficient_scope', 'Workflow previews are not permitted');
   requireRunning(handle);
-  await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
+  const entitlement = start(() =>
+    assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null)
+  );
   const { sandboxId } = handle;
-  const target = await getSandboxControlStub(env, sandboxId).previewTarget({
-    ownerId: auth.principal.userId,
-    organizationId: auth.principal.orgId,
-    scopeId: handle.row.worktreeId,
-  });
+  const targetLookup = start(() =>
+    getSandboxControlStub(env, sandboxId).previewTarget({
+      ownerId: auth.principal.userId,
+      organizationId: auth.principal.orgId,
+      scopeId: handle.row.worktreeId,
+    })
+  );
+  const secretRead = start(() => readCloudAgentStreamTicketSecret(env));
+
+  const entitlementResult = await entitlement;
+  if (!entitlementResult.ok) throw entitlementResult.error;
+
+  const targetResult = await targetLookup;
+  if (!targetResult.ok) throw targetResult.error;
+  const target = targetResult.value;
   if (target.status !== 'ok' || target.allocationGeneration === undefined) {
     throw new V1Failure(409, 'sandbox_not_running', 'The sandbox is not ready for this preview');
   }
@@ -63,7 +92,9 @@ export async function createPreview(
       retryAfterSeconds: 2,
     });
   }
-  const secret = await readCloudAgentStreamTicketSecret(env);
+  const secretResult = await secretRead;
+  if (!secretResult.ok) throw secretResult.error;
+  const secret = secretResult.value;
   if (!secret) {
     throw new V1Failure(503, 'preview_unavailable', 'Previews are not configured', {
       retryable: true,

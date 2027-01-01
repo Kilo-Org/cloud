@@ -7,6 +7,7 @@ import { Plus, X } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { useOrgWithMembers } from '@/lib/hooks/use-organization-queries';
 import { type UsageScope } from '@/lib/hooks/use-usage-analytics';
+import { scopeIncludesUserDimension, singleOrgIdForUserLabels } from './usage-scope';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 import {
@@ -130,8 +131,7 @@ function UsageFiltersBarView({
 
 function ResolvedUserFiltersBar(props: Readonly<UsageFiltersBarProps>) {
   const active = useMemo(() => activeUsageFilters(props.filters), [props.filters]);
-  const organizationId =
-    props.scope.kind === 'organization' && props.scope.orgWide ? props.scope.organizationId : null;
+  const organizationId = singleOrgIdForUserLabels(props.scope);
   const orgWithMembers = useOrgWithMembers(organizationId);
   const labels = useMemo(
     () => buildUsageUserLabelMap(orgWithMembers.data?.members),
@@ -156,9 +156,7 @@ function ResolvedUserFiltersBar(props: Readonly<UsageFiltersBarProps>) {
 export function UsageFiltersBar(props: Readonly<UsageFiltersBarProps>) {
   const active = activeUsageFilters(props.filters);
   const hasUserFilter =
-    active.some(filter => filter.dimension === 'user') &&
-    props.scope.kind === 'organization' &&
-    props.scope.orgWide;
+    active.some(filter => filter.dimension === 'user') && scopeIncludesUserDimension(props.scope);
   if (hasUserFilter) {
     return <ResolvedUserFiltersBar {...props} />;
   }

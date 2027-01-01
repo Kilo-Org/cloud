@@ -3,13 +3,12 @@ import {
   ORG_SCOPE_SELF,
   PERSONAL_VIEW_ALL_USAGE,
   PERSONAL_VIEW_PERSONAL_ONLY,
-} from './dashboard-state';
+  resolvePersonalScopeSelection,
+  type UsageScopeOrganization,
+} from '@kilocode/app-shared/analytics';
 import { USAGE_DIMENSIONS, type Dimension } from './types';
 
-export type OrganizationSummary = {
-  organizationId: string;
-  organizationName: string;
-};
+export type OrganizationSummary = UsageScopeOrganization;
 
 /**
  * Personal-scope selector value. Semantically it is one of:
@@ -33,12 +32,7 @@ export function resolvePersonalView(
   personalView: PersonalView,
   organizations: readonly OrganizationSummary[]
 ): PersonalView {
-  if (personalView === PERSONAL_VIEW_PERSONAL_ONLY || personalView === PERSONAL_VIEW_ALL_USAGE) {
-    return personalView;
-  }
-  return organizations.some(o => o.organizationId === personalView)
-    ? personalView
-    : PERSONAL_VIEW_PERSONAL_ONLY;
+  return resolvePersonalScopeSelection(personalView, organizations);
 }
 
 export function personalViewLabelFor(

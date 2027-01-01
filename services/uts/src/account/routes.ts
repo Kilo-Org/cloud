@@ -89,6 +89,8 @@ export type AccountDeps = {
    * own statements share one connection.
    */
   withStoreScope: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the reuse scope's held connection before an outbound call or a request body read. */
+  releaseStore?: () => void;
   keys: AccessTokenKeys;
   notices: CredentialNotices | null;
   /** Writes a committed revoke's feed entries to the feed objects (src/revocation/publish.ts). */
@@ -229,6 +231,7 @@ async function newCredential(kind: SecretKind) {
 }
 
 async function createPat(request: Request, caller: AccountCaller, deps: AccountDeps) {
+  deps.releaseStore?.();
   const body = await readJson(request, CreatePatRequestSchema);
   if (body.status === 'invalid') return body.response;
   const { name } = body.value;
@@ -320,6 +323,7 @@ async function createBotKey(
   orgId: string,
   deps: AccountDeps
 ) {
+  deps.releaseStore?.();
   const body = await readJson(request, CreateBotKeyRequestSchema);
   if (body.status === 'invalid') return body.response;
   const { name, scope } = body.value;
@@ -412,6 +416,7 @@ async function revokeResponse(result: RevokeBotKeyResult, deps: AccountDeps): Pr
   switch (result.outcome) {
     case 'revoked':
     case 'already_revoked':
+      deps.releaseStore?.();
       if ((await deps.publish(result.feedEntries)) === 'unpublished') {
         return dependencyUnavailable(UNPUBLISHED_RETRY_SECONDS);
       }
@@ -545,6 +550,7 @@ async function botKeyRoute(
         );
       }
       if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+      deps.releaseStore?.();
       const body = await readJson(request, CreateOidcTrustPolicyRequestSchema);
       if (body.status === 'invalid') return body.response;
       const result = await deps.account(store =>

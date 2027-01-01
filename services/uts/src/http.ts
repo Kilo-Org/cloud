@@ -641,6 +641,7 @@ function accountDeps(
         personalDomainSsoMode: config.personalDomainSsoMode,
       })(work),
     withStoreScope: work => session.scope(work),
+    releaseStore: () => session.release(),
     keys: shardAccessTokenKeys(env, config),
     notices,
     publish: feedPublisher(env, config, ctx),

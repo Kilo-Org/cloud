@@ -45,6 +45,41 @@ describe('createDpopReplayCache', () => {
     vi.advanceTimersByTime(60 * 60 * 1000);
     expect(consume('second', 0, 'key')).toBe(true);
   });
+
+  it('caps a single key without exhausting capacity for other keys', () => {
+    vi.useFakeTimers();
+    const consume = createDpopReplayCache(10, 2);
+    expect(consume('first', 0, 'key')).toBe(true);
+    expect(consume('second', 0, 'key')).toBe(true);
+    expect(consume('third', 0, 'key')).toBe(false);
+    // Live entries of the capped key still register as replays.
+    expect(consume('first', 0, 'key')).toBe(false);
+    expect(consume('second', 0, 'key')).toBe(false);
+    // Other keys can still use the remaining global capacity.
+    expect(consume('first', 0, 'other-key')).toBe(true);
+    expect(consume('second', 0, 'other-key')).toBe(true);
+    expect(consume('third', 0, 'other-key')).toBe(false);
+  });
+
+  it('applies a default per-key cap below the global cap', () => {
+    vi.useFakeTimers();
+    const consume = createDpopReplayCache();
+    for (let i = 0; i < 1_000; i += 1) {
+      expect(consume(`jti-${i}`, 0, 'key')).toBe(true);
+    }
+    expect(consume('overflow', 0, 'key')).toBe(false);
+    expect(consume('other', 0, 'other-key')).toBe(true);
+  });
+
+  it('reclaims per-key quota after entries expire', () => {
+    vi.useFakeTimers();
+    const consume = createDpopReplayCache(10, 2);
+    expect(consume('first', 0, 'key')).toBe(true);
+    expect(consume('second', 0, 'key')).toBe(true);
+    expect(consume('third', 0, 'key')).toBe(false);
+    vi.advanceTimersByTime(60 * 60 * 1000);
+    expect(consume('third', 0, 'key')).toBe(true);
+  });
 });
 
 const ISSUER = STS_ISSUERS.development;

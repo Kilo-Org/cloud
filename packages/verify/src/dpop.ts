@@ -49,31 +49,50 @@ export type DpopReplayCheck = (
 /**
  * Bounded, per-isolate DPoP `(jkt, jti)` replay cache covering the ±`TOKEN_CLOCK_SKEW_SECONDS`
  * proof validity window. An unexpired entry is never evicted: at capacity the cache refuses new
- * proofs, because evicting one would accept its replay. Because Workers run multiple isolates,
- * callers requiring deployment-wide single-use guarantees should pass a shared `dpopReplay` store
- * or enforce RFC 9449 §8 server nonces.
+ * proofs, because evicting one would accept its replay. Each key is additionally capped at
+ * `maxEntriesPerKey` live entries so a single key cannot exhaust the shared cache. Because Workers
+ * run multiple isolates, callers requiring deployment-wide single-use guarantees should pass a
+ * shared `dpopReplay` store or enforce RFC 9449 §8 server nonces.
  */
-export function createDpopReplayCache(maxEntries = 50_000): DpopReplayCheck {
-  const seen = new Map<string, number>();
+export const DEFAULT_DPOP_REPLAY_MAX_ENTRIES_PER_KEY = 1_000;
+
+const MISSING_JKT_BUCKET = Symbol('missing-jkt');
+
+export function createDpopReplayCache(
+  maxEntries = 50_000,
+  maxEntriesPerKey = Math.min(maxEntries, DEFAULT_DPOP_REPLAY_MAX_ENTRIES_PER_KEY)
+): DpopReplayCheck {
+  const seen = new Map<string, { expiresAt: number; bucket: string | symbol }>();
+  const perKeyCounts = new Map<string | symbol, number>();
+  const decrementBucket = (bucket: string | symbol) => {
+    const next = (perKeyCounts.get(bucket) ?? 0) - 1;
+    if (next > 0) perKeyCounts.set(bucket, next);
+    else perKeyCounts.delete(bucket);
+  };
   return (jti: string, _iat: number, jkt?: string): boolean => {
     const nowSeconds = Math.floor(Date.now() / 1000);
+    const bucket = jkt ?? MISSING_JKT_BUCKET;
     const entryKey = jkt !== undefined ? `${jkt}.${jti}` : jti;
     const existing = seen.get(entryKey);
     if (existing !== undefined) {
-      if (existing > nowSeconds) return false;
+      if (existing.expiresAt > nowSeconds) return false;
       // Delete before re-inserting so Map insertion order stays strictly monotonic with expiry.
       seen.delete(entryKey);
+      decrementBucket(existing.bucket);
     }
-    for (const [key, exp] of seen) {
-      if (exp > nowSeconds) break;
+    for (const [key, entry] of seen) {
+      if (entry.expiresAt > nowSeconds) break;
       seen.delete(key);
+      decrementBucket(entry.bucket);
     }
     if (seen.size >= maxEntries) return false;
+    if ((perKeyCounts.get(bucket) ?? 0) >= maxEntriesPerKey) return false;
     // Every accepted proof satisfies |nowSeconds - iat| <= TOKEN_CLOCK_SKEW_SECONDS, so
     // `nowSeconds + DPOP_REPLAY_LIFETIME_SECONDS` covers the full inclusive ±skew window
     // while keeping Map insertion order strictly monotonic with expiry.
     const expiresAt = nowSeconds + DPOP_REPLAY_LIFETIME_SECONDS;
-    seen.set(entryKey, expiresAt);
+    seen.set(entryKey, { expiresAt, bucket });
+    perKeyCounts.set(bucket, (perKeyCounts.get(bucket) ?? 0) + 1);
     return true;
   };
 }

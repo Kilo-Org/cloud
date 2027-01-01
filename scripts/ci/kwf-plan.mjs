@@ -1454,8 +1454,12 @@ export function validateNativePlan(plan) {
   return { ok: problems.length === 0, problems };
 }
 
-function readStdinJson() {
-  const raw = readFileSync(0, 'utf8').trim();
+async function readStdinJson() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) throw new Error('stdin JSON must not be empty');
   const parsed = JSON.parse(raw);
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
@@ -1469,7 +1473,9 @@ if (isMainModule(import.meta.url, process.argv[1])) {
     if (process.argv.includes('--check')) {
       const file = process.argv[process.argv.indexOf('--check') + 1];
       const doc =
-        file && !file.startsWith('-') ? JSON.parse(readFileSync(file, 'utf8')) : readStdinJson();
+        file && !file.startsWith('-')
+          ? JSON.parse(readFileSync(file, 'utf8'))
+          : await readStdinJson();
       const result = validateNativePlan(doc);
       if (!result.ok) {
         for (const problem of result.problems) process.stderr.write(`invalid: ${problem}\n`);
@@ -1477,7 +1483,7 @@ if (isMainModule(import.meta.url, process.argv[1])) {
       }
       process.stdout.write('ok\n');
     } else {
-      const plan = buildNativePlan(readStdinJson());
+      const plan = buildNativePlan(await readStdinJson());
       process.stdout.write(`${JSON.stringify(plan)}\n`);
     }
   } catch (error) {

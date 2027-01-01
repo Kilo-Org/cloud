@@ -2,11 +2,10 @@ import { z } from 'zod';
 import {
   cloudAgentSessionIdSchema,
   cloudToolPartDetailWireSchema,
-  kilo2MessageSchema,
   toolPartDetailRequestSchema,
 } from '@kilocode/session-ingest-contracts';
 import { cloudMessagePartSchema } from './cloud-conversation-schemas';
-import { projectKilo2Message } from './kilo2-source-messages';
+import { projectKilo2ToolDetailPart } from './kilo2-source-messages';
 import type { Part, ToolPart } from './types';
 import { readToolDetailMarker } from './tool-detail-marker';
 import {
@@ -166,12 +165,8 @@ export function readToolPartDetail(wire: unknown, preview: Part): ToolPartDetail
     const parsed = cloudMessagePartSchema.safeParse(detail.part);
     part = parsed.success ? parsed.data : undefined;
   } else {
-    const message = kilo2MessageSchema.safeParse(detail.message);
-    // A message with no possible display keeps the preview on screen instead.
-    if (message.success)
-      part = projectKilo2Message(detail.source.session, message.data)?.parts.find(
-        item => item.id === preview.id
-      );
+    // Only the requested native tool entry is validated and projected.
+    part = projectKilo2ToolDetailPart(detail.source.session, detail.message, preview);
   }
   if (
     part === undefined ||

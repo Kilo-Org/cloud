@@ -147,6 +147,255 @@ describe('readToolPartDetail', () => {
     });
   });
 
+  test('isolates the target native tool from malformed or unresolved sibling content', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_native',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const message = {
+      id: 'msg_isolated',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [
+        { type: 'tool', id: 'call_bad', name: 'shell', state: { status: 'bogus', input: {} } },
+        {
+          type: 'tool',
+          id: 'call_unresolved',
+          name: 'browser',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [{ type: 'file', uri: 'media:///private/sibling.png', mime: 'image/png' }],
+          },
+        },
+        {
+          type: 'tool',
+          id: 'call_target',
+          name: 'subagent',
+          state: {
+            status: 'completed',
+            input: { agent: 'explore' },
+            metadata: { sessionID: 'child_session' },
+            content: [
+              { type: 'text', text: 'line 1' },
+              { type: 'text', text: 'line 2' },
+            ],
+          },
+          time: { created: 1, completed: 3 },
+        },
+      ],
+    };
+    const preview = {
+      id: 'msg_isolated_000002',
+      messageID: 'msg_isolated',
+      sessionID: 'ses_native',
+      type: 'tool',
+      callID: 'call_target',
+      tool: 'task',
+      state: {
+        status: 'completed',
+        input: {},
+        output: 'preview',
+        title: 'subagent',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+      cloudDetail: marker,
+    } as Part;
+    const detail = readToolPartDetail({ kind: 'found', source, revision: 12, message }, preview);
+    expect(detail).toEqual({
+      kind: 'found',
+      revision: 12,
+      part: {
+        id: preview.id,
+        messageID: preview.messageID,
+        sessionID: preview.sessionID,
+        type: 'tool',
+        callID: 'call_target',
+        tool: 'task',
+        state: {
+          status: 'completed',
+          input: { agent: 'explore', subagent_type: 'explore' },
+          metadata: { sessionID: 'child_session', sessionId: 'child_session' },
+          title: 'subagent',
+          output: 'line 1\nline 2',
+          time: { start: 1, end: 3 },
+        },
+      },
+    });
+  });
+
+  test('degrades malformed or unsupported target native entries to absent', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_native',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const preview = {
+      id: 'msg_target_000000',
+      messageID: 'msg_target',
+      sessionID: 'ses_native',
+      type: 'tool',
+      callID: 'call_target',
+      tool: 'bash',
+      state: {
+        status: 'completed',
+        input: {},
+        output: 'preview',
+        title: 'shell',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+      cloudDetail: marker,
+    } as Part;
+    for (const target of [
+      { type: 'tool', id: 'call_target', name: 'shell', state: { status: 'bogus', input: {} } },
+      { type: 'text', text: 'not a tool' },
+      { type: 'tool', id: 'call_target', name: 'shell' },
+    ]) {
+      expect(
+        readToolPartDetail(
+          {
+            kind: 'found',
+            source,
+            revision: 12,
+            message: {
+              id: 'msg_target',
+              type: 'assistant',
+              time: { created: 1 },
+              content: [target],
+            },
+          },
+          preview
+        )
+      ).toEqual({ kind: 'not_found' });
+    }
+  });
+
+  test('withholds a permanent target attachment without blocking the tool part', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_native',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    const message = {
+      id: 'msg_permanent',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_permanent',
+          name: 'browser',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [
+              { type: 'file', uri: 'https://example.com/shot.png', mime: 'image/png' },
+              { type: 'text', text: 'browser result' },
+            ],
+          },
+        },
+      ],
+    };
+    const preview = {
+      id: 'msg_permanent_000000',
+      messageID: 'msg_permanent',
+      sessionID: 'ses_native',
+      type: 'tool',
+      callID: 'call_permanent',
+      tool: 'browser',
+      state: {
+        status: 'completed',
+        input: {},
+        output: 'preview',
+        title: 'browser',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+      cloudDetail: marker,
+    } as Part;
+    expect(
+      readToolPartDetail({ kind: 'found', source, revision: 12, message }, preview)
+    ).toMatchObject({
+      kind: 'found',
+      part: { id: preview.id, state: { status: 'completed', output: 'browser result' } },
+    });
+  });
+
+  test('does not inspect sibling content entries when reading a native detail', () => {
+    const source = {
+      version: 'v2' as const,
+      session: {
+        id: 'ses_native',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      },
+    };
+    let siblingReads = 0;
+    const sibling = new Proxy(
+      {
+        type: 'tool',
+        id: 'call_sibling',
+        name: 'shell',
+        state: {
+          status: 'completed',
+          input: { command: 'echo sibling' },
+          content: [{ type: 'text', text: 'sibling' }],
+        },
+      },
+      {
+        get(target, property, receiver) {
+          siblingReads += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      }
+    );
+    const content = Array.from({ length: 50 }, () => sibling);
+    content.push({
+      type: 'tool',
+      id: 'call_target',
+      name: 'shell',
+      state: {
+        status: 'completed',
+        input: { command: 'echo target' },
+        content: [{ type: 'text', text: 'target' }],
+      },
+    });
+    const message = { id: 'msg_work', type: 'assistant', time: { created: 1 }, content };
+    const preview = {
+      id: 'msg_work_000050',
+      messageID: 'msg_work',
+      sessionID: 'ses_native',
+      type: 'tool',
+      callID: 'call_target',
+      tool: 'bash',
+      state: {
+        status: 'completed',
+        input: {},
+        output: 'preview',
+        title: 'shell',
+        metadata: {},
+        time: { start: 1, end: 2 },
+      },
+      cloudDetail: marker,
+    } as Part;
+    expect(
+      readToolPartDetail({ kind: 'found', source, revision: 12, message }, preview)
+    ).toMatchObject({ kind: 'found', part: { id: preview.id } });
+    expect(siblingReads).toBe(0);
+  });
+
   test('degrades a native detail with an unresolved attachment to absent', () => {
     const source = {
       version: 'v2' as const,

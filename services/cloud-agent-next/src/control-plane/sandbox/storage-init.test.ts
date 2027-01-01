@@ -16,6 +16,9 @@ import {
   deleteRoutes,
   hasAnyRoute,
   hasPreparingRoute,
+  listPreparingRouteAttemptDeadlines,
+  listPreparingRouteCohortHints,
+  listPreparingRoutes,
   listRoutes,
   listRouteSessionIds,
 } from './routes.js';
@@ -78,6 +81,8 @@ type RouteSeed = {
   grant?: string | null;
   credentialSource?: string | null;
   attemptId?: string;
+  attemptDeadlineAt?: number | null;
+  spec?: string;
 };
 
 type GrantSeed = { id: string; grant: string };
@@ -174,16 +179,17 @@ async function fixture(
     sqlite
       .prepare(
         `INSERT INTO routes
-          (session_id, spec, grant, credential_source, state, attempt_id, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+          (session_id, spec, grant, credential_source, state, attempt_id, attempt_deadline_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         route.sessionId ?? `workspace_${String(index).padStart(8, '0')}`,
-        spec,
+        route.spec ?? spec,
         route.grant === undefined ? null : route.grant,
         route.credentialSource === undefined ? null : route.credentialSource,
         route.state ?? 'ready',
         route.attemptId ?? `attempt-${index}`,
+        route.attemptDeadlineAt === undefined ? null : route.attemptDeadlineAt,
         1
       );
   }
@@ -843,5 +849,193 @@ describe('readWorkspaceTeardownSpec', () => {
     seedWorkspace(f, { specJson: '{not json' });
 
     expect(() => readWorkspaceTeardownSpec(f.db)).toThrow(WorkspaceSpecUnreadableError);
+  });
+});
+
+describe('preparing route projections', () => {
+  const routeSelects = (f: Awaited<ReturnType<typeof fixture>>) =>
+    f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+
+  it('extracts only org and billing origin for preparing routes', async () => {
+    const f = await fixture({
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [
+        {
+          sessionId: 'workspace_preparing',
+          state: 'preparing',
+          grant: 'scope-a',
+          credentialSource: JSON.stringify({
+            userId: 'user-1',
+            kiloSessionId: 'ses_1',
+            orgId: 'org-1',
+            billingOrigin: 'cloud-agent-web',
+            kiloToken: 'secret',
+            mcpServers: { large: 'value' },
+            encryptedSecrets: 'ciphertext',
+          }),
+        },
+        {
+          sessionId: 'workspace_ready',
+          state: 'ready',
+          credentialSource: '{',
+        },
+      ],
+    });
+
+    expect(listPreparingRouteCohortHints(f.db)).toEqual([
+      { orgId: 'org-1', billingOrigin: 'cloud-agent-web' },
+    ]);
+    const selects = routeSelects(f);
+    expect(selects).toHaveLength(1);
+    expect(selects[0].sql).toMatch(/\bjson_extract\b/i);
+    expect(selects[0].sql).toMatch(/\$\.orgId/);
+    expect(selects[0].sql).toMatch(/\$\.billingOrigin/);
+    expect(selects[0].sql).not.toMatch(/\bspec\b|\bmcpServers\b|\bencryptedSecrets\b/i);
+    expect(selects[0].sql).not.toMatch(/json_extract\([^)]*kiloToken/i);
+    expect(selects[0].params).toContain('preparing');
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+  });
+
+  it('throws for an unreadable preparing credential source', async () => {
+    const f = await fixture({
+      routes: [{ state: 'preparing', credentialSource: '{' }],
+    });
+
+    expect(() => listPreparingRouteCohortHints(f.db)).toThrow();
+  });
+
+  it.each(['[]', 'null'])(
+    'throws for a valid non-object preparing credential source: %s',
+    async credentialSource => {
+      const f = await fixture({
+        routes: [{ state: 'preparing', credentialSource }],
+      });
+
+      expect(() => listPreparingRouteCohortHints(f.db)).toThrow('Invalid route credential source');
+    }
+  );
+
+  it.each([
+    { field: 'orgId', value: { nested: true } },
+    { field: 'billingOrigin', value: ['cloud-agent-web'] },
+  ])('throws for a non-string preparing $field', async ({ field, value }) => {
+    const f = await fixture({
+      routes: [
+        {
+          state: 'preparing',
+          credentialSource: JSON.stringify({
+            userId: 'user-1',
+            kiloSessionId: 'ses_1',
+            runtimeCredentialKind: 'uts-inference',
+            [field]: value,
+          }),
+        },
+      ],
+    });
+
+    expect(() => listPreparingRouteCohortHints(f.db)).toThrow(
+      `Invalid route credential source: ${field}`
+    );
+  });
+
+  it('throws for a preparing source missing required identity fields', async () => {
+    const f = await fixture({
+      routes: [{ state: 'preparing', credentialSource: JSON.stringify({ orgId: 'org-1' }) }],
+    });
+
+    expect(() => listPreparingRouteCohortHints(f.db)).toThrow();
+  });
+
+  it('reads only attempt identity and deadline for preparing routes', async () => {
+    const f = await fixture({
+      routes: [
+        {
+          sessionId: 'workspace_a',
+          state: 'preparing',
+          attemptId: 'attempt-a',
+          attemptDeadlineAt: 500,
+        },
+        {
+          sessionId: 'workspace_b',
+          state: 'preparing',
+          attemptId: 'attempt-b',
+          attemptDeadlineAt: null,
+        },
+        {
+          sessionId: 'workspace_c',
+          state: 'ready',
+          attemptId: 'attempt-c',
+          attemptDeadlineAt: 100,
+        },
+        {
+          sessionId: 'workspace_d',
+          state: 'failed',
+          attemptId: 'attempt-d',
+          attemptDeadlineAt: 200,
+        },
+      ],
+    });
+
+    const deadlines = listPreparingRouteAttemptDeadlines(f.db).sort((a, b) =>
+      a.attemptId.localeCompare(b.attemptId)
+    );
+
+    expect(deadlines).toEqual([
+      { state: 'preparing', attemptId: 'attempt-a', attemptDeadlineAt: 500 },
+      { state: 'preparing', attemptId: 'attempt-b', attemptDeadlineAt: 0 },
+    ]);
+    const selects = routeSelects(f);
+    expect(selects).toHaveLength(1);
+    expect(selects[0].sql).toMatch(/\battempt_id\b/i);
+    expect(selects[0].sql).toMatch(/\battempt_deadline_at\b/i);
+    expect(selects[0].sql).not.toMatch(/\bspec\b|\bcredential_source\b|\bgrant\b|\benvironment\b/i);
+    expect(selects[0].params).toContain('preparing');
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+  });
+
+  it('filters preparing routes in SQL before loading grants and decoding rows', async () => {
+    const f = await fixture({
+      grants: [
+        { id: 'scope-preparing', grant: JSON.stringify(grant(true, 'scope-preparing')) },
+        { id: 'scope-ready', grant: JSON.stringify(grant(true, 'scope-ready')) },
+      ],
+      routes: [
+        {
+          sessionId: 'workspace_preparing',
+          state: 'preparing',
+          grant: 'scope-preparing',
+          credentialSource: null,
+        },
+        {
+          sessionId: 'workspace_ready',
+          state: 'ready',
+          grant: 'scope-ready',
+          credentialSource: null,
+          spec: '{',
+        },
+        {
+          sessionId: 'workspace_failed',
+          state: 'failed',
+          grant: null,
+          credentialSource: '{',
+          spec: '{',
+        },
+      ],
+    });
+
+    const routes = listPreparingRoutes(f.db);
+
+    expect(routes.map(route => route.sessionId)).toEqual(['workspace_preparing']);
+    expect(routes[0].grant?.scopeId).toBe('scope-preparing');
+    const selects = routeSelects(f);
+    expect(selects).toHaveLength(1);
+    expect(selects[0].sql).toMatch(/\bwhere\b/i);
+    expect(selects[0].params).toContain('preparing');
+    const grantSelects = f.scopeGrantSelects();
+    expect(grantSelects).toHaveLength(1);
+    expect(grantSelects[0].params).toContain('scope-preparing');
+    expect(grantSelects[0].params).not.toContain('scope-ready');
   });
 });

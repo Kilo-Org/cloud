@@ -15,6 +15,7 @@ import {
   runIdleSnapshotCapture,
   selectWorkspaceSnapshot,
   workspaceSnapshotStatus,
+  workspaceSpecSnapshotOwner,
   writeWorkspaceSnapshot,
   writeWorkspaceSnapshotAllocation,
   type CaptureOwners,
@@ -107,6 +108,44 @@ describe('retainedWorkspaceRestore', () => {
     expect(
       retainedWorkspaceRestore(previous, { ...owner, directory: '/workspace/other' })
     ).toBeUndefined();
+  });
+});
+
+describe('workspaceSpecSnapshotOwner', () => {
+  it('owns the snapshot identity from the workspace spec', () => {
+    expect(
+      workspaceSpecSnapshotOwner('sbx-1', {
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+        spec: {
+          directory: '/workspace/app',
+          owner: { userId: 'user-1', orgId: 'org-1' },
+        },
+      } as never)
+    ).toEqual({
+      sandboxId: 'sbx-1',
+      directory: '/workspace/app',
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+      userId: 'user-1',
+      orgId: 'org-1',
+    });
+  });
+
+  it('omits an absent org and leaves legacy workspaces to routes', () => {
+    expect(
+      workspaceSpecSnapshotOwner('sbx-1', {
+        workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+        spec: {
+          directory: '/workspace/app',
+          owner: { userId: 'user-1', orgId: null },
+        },
+      } as never)
+    ).toEqual({
+      sandboxId: 'sbx-1',
+      directory: '/workspace/app',
+      workspaceId: 'worktree_00000000-0000-4000-8000-000000000000',
+      userId: 'user-1',
+    });
+    expect(workspaceSpecSnapshotOwner('sbx-1', null)).toBeNull();
   });
 });
 

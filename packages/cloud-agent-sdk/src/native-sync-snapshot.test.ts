@@ -1,4 +1,8 @@
-import { fetchNativeSnapshot, projectNativeSnapshot } from './native-sync-snapshot';
+import {
+  fetchNativeSnapshot,
+  projectNativeSnapshot,
+  type NativeSnapshot,
+} from './native-sync-snapshot';
 import { NativeSnapshotBlobCache } from './native-snapshot-blobs';
 import {
   readKilo2Messages,
@@ -8,6 +12,7 @@ import {
   kilo2AssetKey,
 } from './kilo2-source-messages';
 import {
+  kilo2FileContentSchema,
   kilo2MessageSchema,
   kilo2PartId,
   type Kilo2Message,
@@ -1221,6 +1226,52 @@ describe('canonical native snapshot projection', () => {
         .find(message => message.info.id === 'msg_remote_result')
         ?.parts.filter(part => part.type === 'file')
     ).toEqual([]);
+  });
+
+  it('parses each native message file reference set once across guards and projection', () => {
+    const mediaHash = 'b'.repeat(64);
+    const message = kilo2MessageSchema.parse({
+      id: 'msg_snapshot_reused_refs',
+      type: 'assistant',
+      time: { created: 1, completed: 2 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_snapshot_reused_files',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [
+              { type: 'file', uri: 'data:image/png;base64,AQID', mime: 'image/png' },
+              { type: 'file', uri: `media:${mediaHash}`, mime: 'application/pdf' },
+            ],
+          },
+        },
+      ],
+    });
+    const unavailableAssetKeys = [
+      kilo2AssetKey(kilo2ToolFileId(message.id, 0, 1), `media:${mediaHash}`, 'application/pdf'),
+    ];
+    const snapshot: NativeSnapshot = {
+      position: 20,
+      revision: 4,
+      session: nativeSession,
+      messages: [{ message, seq: 1 }],
+      entities: [],
+      unavailableAssetKeys,
+    };
+    const safeParse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+    try {
+      const projection = projectNativeSnapshot(snapshot);
+      expect(projection.incompleteMessageIDs).toEqual([message.id]);
+      expect(projection.messages[0]?.parts.filter(part => part.type === 'file')).toMatchObject([
+        { id: kilo2ToolFileId(message.id, 0, 0), type: 'file', mime: 'image/png' },
+      ]);
+      expect(safeParse).toHaveBeenCalledTimes(2);
+    } finally {
+      safeParse.mockRestore();
+    }
   });
 
   it('retains incomplete native metadata but does not project it as an empty complete answer', async () => {

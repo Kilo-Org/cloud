@@ -6,8 +6,7 @@ import {
   type Kilo2Session,
 } from '@kilocode/session-ingest-contracts';
 import {
-  hasUnresolvedKilo2Assets,
-  hasIncompleteKilo2Assets,
+  classifyKilo2MessageAssets,
   kilo2AssetKey,
   readKilo2FileReferences,
   readKilo2Messages,
@@ -183,14 +182,22 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
   const unavailable = new Set(snapshot.unavailableAssetKeys ?? []);
   const messages: Kilo2Message[] = [];
   const incompleteMessageIDs: string[] = [];
+  const referencesByMessage = new Map<Kilo2Message, readonly Kilo2FileReference[]>();
   for (const item of snapshot.messages) {
     if (item.incomplete) {
       incompleteMessageIDs.push(item.message.id);
       continue;
     }
+    // Parse each message's references once and reuse the classification for both guards
+    // and the projection below.
+    const classification = classifyKilo2MessageAssets(
+      item.message,
+      snapshot.assetURLs,
+      unavailable
+    );
     // A reference a later snapshot can still authorize withholds the message: this reader
     // has no retry, so it reports the message instead of showing it half-authorized.
-    if (hasUnresolvedKilo2Assets(item.message, snapshot.assetURLs, unavailable)) {
+    if (classification.unresolved) {
       incompleteMessageIDs.push(item.message.id);
       continue;
     }
@@ -198,18 +205,23 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
     // text, reasoning and tool output; its withheld attachment is reported, never hidden.
     // An absolute `http(s)` reference is never fetched on purpose, so it is not reported
     // unless the snapshot declared its key unavailable.
-    if (hasIncompleteKilo2Assets(item.message, snapshot.assetURLs, unavailable))
-      incompleteMessageIDs.push(item.message.id);
+    if (classification.incomplete) incompleteMessageIDs.push(item.message.id);
+    referencesByMessage.set(item.message, classification.references);
     messages.push(item.message);
   }
   return {
     session,
     position: snapshot.position,
     revision: snapshot.revision,
-    messages: readKilo2Messages(session, messages, {
-      assetURLs: snapshot.assetURLs,
-      unavailable,
-    }),
+    messages: readKilo2Messages(
+      session,
+      messages,
+      {
+        assetURLs: snapshot.assetURLs,
+        unavailable,
+      },
+      referencesByMessage
+    ),
     incompleteMessageIDs,
   };
 }

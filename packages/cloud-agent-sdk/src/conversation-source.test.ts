@@ -9,9 +9,11 @@ import {
   kilo2AssetKey,
   kilo2PartPosition,
   kilo2ToolFileId,
+  projectKilo2Message,
   readKilo2Messages,
 } from './kilo2-source-messages';
 import {
+  kilo2FileContentSchema,
   kilo2MessageSchema,
   kilo2PartFileId,
   kilo2PartId,
@@ -1065,6 +1067,43 @@ describe('native file result projection', () => {
       expect(hasUnresolvedKilo2Assets(message)).toBe(false);
     }
   );
+
+  it('parses each native tool file content part once across the guard and projection', () => {
+    const mediaHash = 'b'.repeat(64);
+    const message = kilo2MessageSchema.parse({
+      id: 'msg_reused_file_refs',
+      type: 'assistant',
+      time: { created: 1, completed: 2 },
+      content: [
+        {
+          type: 'tool',
+          id: 'call_reused_files',
+          name: 'read',
+          state: {
+            status: 'completed',
+            input: {},
+            content: [
+              { type: 'file', uri: 'data:image/png;base64,AQID', mime: 'image/png' },
+              { type: 'file', uri: `media:${mediaHash}`, mime: 'image/png' },
+            ],
+          },
+        },
+      ],
+    });
+    const unavailable = new Set([
+      kilo2AssetKey(kilo2ToolFileId(message.id, 0, 1), `media:${mediaHash}`, 'image/png'),
+    ]);
+    const safeParse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+    try {
+      const projected = projectKilo2Message(session, message, undefined, { unavailable });
+      expect(projected?.parts.filter(part => part.type === 'file')).toMatchObject([
+        { id: kilo2ToolFileId(message.id, 0, 0), type: 'file', mime: 'image/png' },
+      ]);
+      expect(safeParse).toHaveBeenCalledTimes(2);
+    } finally {
+      safeParse.mockRestore();
+    }
+  });
 
   it('checks inline data URIs before building asset keys or probing asset URLs', () => {
     const userMessage = kilo2MessageSchema.parse({

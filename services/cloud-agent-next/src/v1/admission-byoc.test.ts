@@ -11,6 +11,10 @@ import {
   assertContainerAccountAvailable,
   createAccountAdmissionContext,
 } from '../container-account-admission.js';
+import {
+  ContainerAccountBlockedError,
+  ContainerCapacityUnavailableError,
+} from '../container-concurrency.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import { logger } from '../logger.js';
 import {
@@ -860,6 +864,69 @@ describe('BYOC entitlement lookup diagnostics', () => {
       )
     ).resolves.toBeUndefined();
     expect(disabledRead).not.toHaveBeenCalled();
+  });
+
+  it('shares one fresh account read for an org-billed launch along the covered owner', async () => {
+    const read = vi.fn(async () => ({ blocked: false }));
+    const context = createAccountAdmissionContext(env, read);
+    const billing = {
+      subject: { type: 'org' as const, id: 'org-shared' },
+      actor: { type: 'user' as const, id: 'user-shared' },
+    };
+    await expect(
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-shared',
+      })
+    ).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('postgres://unused', 'user-shared');
+  });
+
+  it('falls back to the full check when a distinct user identity is not covered', async () => {
+    const read = vi.fn(async () => ({ blocked: false }));
+    const context = createAccountAdmissionContext(env, read);
+    const billing = {
+      subject: { type: 'user' as const, id: 'user-payer' },
+      actor: { type: 'user' as const, id: 'user-shared' },
+    };
+    await expect(
+      assertContainerAccountAvailable(env, billing, {
+        accountAdmission: context,
+        coveredPersonalUserId: 'user-shared',
+      })
+    ).rejects.toBeInstanceOf(ContainerCapacityUnavailableError);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('keeps shared-read blocks and failure state observable for org-billed launches', async () => {
+    const blockedContext = createAccountAdmissionContext(env, async () => ({ blocked: true }));
+    await expect(
+      assertContainerAccountAvailable(
+        env,
+        {
+          subject: { type: 'org', id: 'org-shared' },
+          actor: { type: 'user', id: 'user-shared' },
+        },
+        { accountAdmission: blockedContext, coveredPersonalUserId: 'user-shared' }
+      )
+    ).rejects.toBeInstanceOf(ContainerAccountBlockedError);
+    expect(blockedContext.peek?.('user-shared')).toEqual({ exists: true, blocked: true });
+
+    const failingContext = createAccountAdmissionContext(env, async () => {
+      throw new Error('account lookup failed');
+    });
+    await expect(
+      assertContainerAccountAvailable(
+        env,
+        {
+          subject: { type: 'org', id: 'org-shared' },
+          actor: { type: 'user', id: 'user-shared' },
+        },
+        { accountAdmission: failingContext, coveredPersonalUserId: 'user-shared' }
+      )
+    ).rejects.toBeInstanceOf(ContainerCapacityUnavailableError);
+    expect(failingContext.failed?.('user-shared')).toBe(true);
   });
 
   it('does not log an absent BYOC connection as a lookup failure', async () => {

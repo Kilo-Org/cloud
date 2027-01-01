@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import type * as WorkspaceSpecModule from './workspace-spec.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import * as WorkspaceSpecModule from './workspace-spec.js';
 import { previewWorkspaceComputeAdmission, workspaceComputeAdmission } from './workspace-lease.js';
 
 const spec = vi.hoisted(() => ({
@@ -11,11 +11,19 @@ const spec = vi.hoisted(() => ({
   },
 }));
 
+const readWorkspaceSpec = vi.hoisted(() => vi.fn());
+
 vi.mock('./workspace-spec.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSpecModule>()),
-  readWorkspaceSpec: () => spec,
-  isSandboxV1Workspace: () => true,
+  readWorkspaceSpec,
+  isSandboxV1Workspace: (record: unknown) =>
+    (record as { contract?: string } | null)?.contract === 'sandbox_v1',
 }));
+
+beforeEach(() => {
+  readWorkspaceSpec.mockReset();
+  readWorkspaceSpec.mockReturnValue(spec);
+});
 
 function harness(options?: {
   recorded?: {
@@ -63,6 +71,79 @@ function harness(options?: {
 }
 
 describe('workspaceComputeAdmission recorded admission', () => {
+  it('reads and validates the workspace spec once per admission evaluation', async () => {
+    const h = harness();
+    h.lease.admit.mockResolvedValue({ ok: true });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toEqual({ ok: true });
+    expect(readWorkspaceSpec).toHaveBeenCalledTimes(1);
+
+    readWorkspaceSpec.mockClear();
+    await expect(
+      previewWorkspaceComputeAdmission(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        'alloc-1'
+      )
+    ).resolves.toEqual({ ok: true });
+    expect(readWorkspaceSpec).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the workspace spec once for a factory admission evaluation', async () => {
+    const factorySpec = {
+      ...spec,
+      spec: {
+        ...spec.spec,
+        factoryGrantId: '00000000-0000-4000-8000-000000000002',
+      },
+    };
+    readWorkspaceSpec.mockReturnValue(factorySpec);
+    const h = harness();
+    h.lease.admit.mockResolvedValue({ ok: true });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toEqual({ ok: true });
+    expect(readWorkspaceSpec).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves missing and legacy workspace admission with one spec read', async () => {
+    const h = harness();
+
+    for (const workspace of [
+      null,
+      {
+        contract: 'legacy_chat_workspace',
+        spec: spec.spec,
+      },
+    ]) {
+      readWorkspaceSpec.mockReturnValue(workspace);
+      readWorkspaceSpec.mockClear();
+      await expect(
+        workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+      ).resolves.toEqual({ ok: true });
+      expect(readWorkspaceSpec).toHaveBeenCalledTimes(1);
+    }
+    expect(h.lease.admit).not.toHaveBeenCalled();
+    expect(h.getBillingProjection).not.toHaveBeenCalled();
+  });
+
+  it('propagates an unreadable workspace spec after one read', async () => {
+    readWorkspaceSpec.mockImplementation(() => {
+      throw new WorkspaceSpecModule.WorkspaceSpecUnreadableError();
+    });
+    const h = harness();
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).rejects.toBeInstanceOf(WorkspaceSpecModule.WorkspaceSpecUnreadableError);
+    expect(readWorkspaceSpec).toHaveBeenCalledTimes(1);
+    expect(h.lease.admit).not.toHaveBeenCalled();
+  });
+
   it('reuses a recorded admission while the admitted billing generation is current', async () => {
     const h = harness({
       recorded: {

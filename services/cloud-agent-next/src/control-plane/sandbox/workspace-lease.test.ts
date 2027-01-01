@@ -1,10 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
 import type * as WrapperLinkModule from './wrapper-link.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
+import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import {
   createWorkspaceLeaseState,
   recheckWorkspaceLease,
+  renewWorkspaceLease,
   workspaceComputeAdmission,
   workspaceReconnectAdmission,
   workspaceTick,
@@ -728,6 +730,111 @@ describe('workspace lease stops', () => {
       stopping
     );
     expect(setLease).toHaveBeenCalledWith(null);
+  });
+
+  describe('activity-driven renewal throttling', () => {
+    beforeEach(() => {
+      vi.spyOn(Date, 'now').mockReturnValue(AT);
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    function renewalHarness(options: {
+      initialLease?: { allocationId: string; expiresAt?: number; retryUntil?: number };
+      checkAt?: number;
+    }) {
+      const ensureLeaseAtLeast = vi.fn(async () => {});
+      const h = deniedHarness({
+        state: connected,
+        admission: { ok: true },
+        ensureLeaseAtLeast,
+        ...(options.initialLease === undefined ? {} : { initialLease: options.initialLease }),
+      });
+      if (options.checkAt !== undefined) h.lease.scheduleCheck(options.checkAt);
+      return { h, ensureLeaseAtLeast };
+    }
+
+    it('skips sequential activity renewals while the confirmed lease has ample margin and its check is scheduled', async () => {
+      const expiresAt = AT + DEADLINE_MS.idleStopLeaseMargin + INTERVAL_MS / 2 + 1;
+      const checkAt = AT + INTERVAL_MS;
+      const { h, ensureLeaseAtLeast } = renewalHarness({
+        initialLease: { allocationId: 'alloc-1', expiresAt },
+        checkAt,
+      });
+
+      for (let index = 0; index < 5; index += 1)
+        await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+
+      expect(h.owners.lease.admit).not.toHaveBeenCalled();
+      expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
+      expect(h.owners.allocation.read).not.toHaveBeenCalled();
+      expect(h.lease.nextCheckAt()).toBe(checkAt);
+      expect(h.lease.read('alloc-1')).toEqual({ allocationId: 'alloc-1', expiresAt });
+    });
+
+    const renewalCases: Array<[string, Parameters<typeof renewalHarness>[0]]> = [
+      [
+        'at the sufficient-margin boundary',
+        {
+          initialLease: { allocationId: 'alloc-1', expiresAt: AT + 90_000 },
+          checkAt: AT + INTERVAL_MS,
+        },
+      ],
+      [
+        'without a scheduled check',
+        { initialLease: { allocationId: 'alloc-1', expiresAt: AT + 200_000 } },
+      ],
+      [
+        'with a due check',
+        { initialLease: { allocationId: 'alloc-1', expiresAt: AT + 200_000 }, checkAt: AT },
+      ],
+      [
+        'with a past check',
+        { initialLease: { allocationId: 'alloc-1', expiresAt: AT + 200_000 }, checkAt: AT - 1 },
+      ],
+      ['without a confirmed lease', { checkAt: AT + INTERVAL_MS }],
+      [
+        'for another allocation lease',
+        {
+          initialLease: { allocationId: 'alloc-other', expiresAt: AT + 200_000 },
+          checkAt: AT + INTERVAL_MS,
+        },
+      ],
+      [
+        'without a lease expiry',
+        { initialLease: { allocationId: 'alloc-1' }, checkAt: AT + INTERVAL_MS },
+      ],
+    ];
+
+    it.each(renewalCases)('renews on activity %s', async (_case, options) => {
+      const { h, ensureLeaseAtLeast } = renewalHarness(options);
+
+      await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+
+      expect(h.owners.lease.admit).toHaveBeenCalledTimes(1);
+      expect(ensureLeaseAtLeast).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['with a scheduled check', AT + INTERVAL_MS],
+      ['without a scheduled check', undefined],
+    ] as const)('keeps the retry-window skip %s', async (_case, checkAt) => {
+      const { h, ensureLeaseAtLeast } = renewalHarness({
+        initialLease: {
+          allocationId: 'alloc-1',
+          expiresAt: AT + 200_000,
+          retryUntil: AT + 10_000,
+        },
+        ...(checkAt === undefined ? {} : { checkAt }),
+      });
+
+      await renewWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
+
+      expect(h.owners.lease.admit).not.toHaveBeenCalled();
+      expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
+    });
   });
 
   describe('finishWrapperHello reconnect admission', () => {

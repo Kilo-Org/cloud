@@ -88,6 +88,7 @@ function serialQueue() {
 async function sqliteFixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
+  const statements: string[] = [];
   const kvStore = new Map<string, unknown>();
   const kv = {
     get<T>(key: string): T | undefined {
@@ -122,6 +123,7 @@ async function sqliteFixture() {
     },
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
+        statements.push(query);
         const statement = sqlite.prepare(query);
         const columns = statement.columns();
         const rows = statement.all(...params);
@@ -146,7 +148,7 @@ async function sqliteFixture() {
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
   await migrate(db, migrations);
-  return { db, sqlite, kvStore, kv, storage };
+  return { db, sqlite, kvStore, kv, storage, statements };
 }
 
 function workspaceSpec(factoryGrantId?: string) {
@@ -830,6 +832,62 @@ describe('workspace compute admission deadlines', () => {
 
     expect(computeAdmissionTimeoutMs(nonFactory.db as never)).toBe(COMPUTE_ADMISSION_TIMEOUT_MS);
     expect(computeAdmissionTimeoutMs(factory.db as never)).toBe(10_000);
+  });
+
+  it('reads and parses the workspace spec once per admission evaluation', async () => {
+    const f = await sqliteFixture();
+    seedWorkspace(f.db);
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    onTestFinished(() => parseSpy.mockRestore());
+    const lease = {
+      readBillingAdmission: vi.fn(() => undefined),
+      recordBillingAdmission: vi.fn(),
+      admit: vi.fn(async () => ({
+        ok: true as const,
+        freshAdmission: { policy: 'charged' as const, admitted: true as const },
+      })),
+    };
+    const owners = {
+      lease,
+      allocation: { read: vi.fn(async () => connectedState()) },
+      provider: { adapter: () => ({}) },
+    };
+    const workspaceSpecReads = (statements: string[]) =>
+      statements.filter(statement => statement.includes('workspace_spec')).length;
+    const specParses = () =>
+      parseSpy.mock.calls.filter(
+        ([value]) => typeof value === 'string' && value.includes('"provider":"kilo-managed"')
+      ).length;
+
+    f.statements.length = 0;
+    parseSpy.mockClear();
+    await workspaceComputeAdmission(admissionPlatform(), f.db, owners as never, ALLOCATION_ID);
+    expect(workspaceSpecReads(f.statements)).toBe(1);
+    expect(specParses()).toBe(1);
+
+    f.statements.length = 0;
+    parseSpy.mockClear();
+    await previewWorkspaceComputeAdmission(
+      admissionPlatform(),
+      f.db,
+      { lease, provider: owners.provider } as never,
+      ALLOCATION_ID
+    );
+    expect(workspaceSpecReads(f.statements)).toBe(1);
+    expect(specParses()).toBe(1);
+
+    const factory = await sqliteFixture();
+    seedWorkspace(factory.db, { factoryGrantId: '00000000-0000-4000-8000-000000000002' });
+    factory.statements.length = 0;
+    parseSpy.mockClear();
+    await workspaceComputeAdmission(
+      admissionPlatform(),
+      factory.db,
+      owners as never,
+      ALLOCATION_ID
+    );
+    expect(workspaceSpecReads(factory.statements)).toBe(1);
+    expect(specParses()).toBe(1);
   });
 
   it('caps a stalled non-factory admission at its internal bound when the caller deadline is later', async () => {

@@ -101,6 +101,7 @@ async function createFixture(
     allocationGeneration?: string;
     providerKind?: 'vercel' | 'cloudflare-containers' | 'cloudflare' | 'aws-ec2';
     prepareReady?: boolean;
+    lease?: { allocationId?: string; expiresAt?: number; retryUntil?: number; checkAt?: number };
   } = {}
 ) {
   const contract = input.contract ?? 'sandbox_v1';
@@ -234,8 +235,17 @@ async function createFixture(
       allocationName: () => 'test',
     },
     lease: {
-      read: () => undefined,
-      nextCheckAt: () => undefined,
+      read: (allocationId: string | null) => {
+        if (input.lease === undefined) return undefined;
+        const leaseAllocationId = input.lease.allocationId ?? 'alloc-1';
+        if (leaseAllocationId !== allocationId) return undefined;
+        return {
+          allocationId: leaseAllocationId,
+          ...(input.lease.expiresAt === undefined ? {} : { expiresAt: input.lease.expiresAt }),
+          ...(input.lease.retryUntil === undefined ? {} : { retryUntil: input.lease.retryUntil }),
+        };
+      },
+      nextCheckAt: () => input.lease?.checkAt,
       join: (allocationId: string, renew: boolean) => {
         leaseJoins.push({ allocationId, renew });
         return Promise.resolve();
@@ -349,6 +359,31 @@ async function drainWaitUntil(promises: Promise<unknown>[]): Promise<void> {
 }
 
 describe('WorkspaceIo activity touch', () => {
+  it('moves idle activity and alarm without redundant provider renewals while the lease has ample margin', async () => {
+    const now = 1_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    onTestFinished(() => nowSpy.mockRestore());
+    const fixture = await createFixture({
+      providerKind: 'cloudflare-containers',
+      lease: {
+        expiresAt: now + 200_000,
+        checkAt: now + 60_000,
+      },
+    });
+
+    for (const requestId of ['req-seq-1', 'req-seq-2', 'req-seq-3']) {
+      await expect(fixture.io.request(removeFrame(requestId), 1_000)).resolves.toMatchObject({
+        ok: true,
+      });
+      await drainWaitUntil(fixture.waitUntilPromises);
+    }
+
+    expect(fixture.touchCount).toBe(3);
+    expect(fixture.state.lastActivityAt).toBe(now);
+    expect(fixture.rescheduleCalls).toHaveLength(3);
+    expect(fixture.leaseJoins).toEqual([]);
+  });
+
   it('returns a mutation reply before the deferred activity touch runs', async () => {
     const fixture = await createFixture({ providerKind: 'cloudflare-containers' });
     fixture.setHoldReschedules(true);

@@ -49,8 +49,7 @@ type DeniedReason = BundleDenial['reason'];
 const CallerPropsSchema = z.strictObject({ caller: WorkloadNameSchema });
 
 /**
- * The challenge lookup's opt-in, the RPC equivalent of the
- * `STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER` HTTP header (`x-sts-challenge-context: 1`):
+ * The challenge lookup's opt-in, and the sole mechanism for requesting challenge context:
  * only an explicit `includeContext: true` asks STS for requester/reason/ticket, so a caller
  * on an older binary (which ignores this second argument) and an older consumer of the
  * answer both stay on the legacy six-field view.

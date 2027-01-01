@@ -383,6 +383,41 @@ describe('boundIngestEvent', () => {
     expect(boundIngestEvent(event)).toBe(event);
   });
 
+  it('records the exact serialized UTF-8 byte length of the returned event', () => {
+    const encoded = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
+    const event = { type: 'kilo.chunk', properties: { text: 'é😀"\\\n', nested: [1, null] } };
+    const measured = { bytes: 0 };
+    expect(boundIngestEvent(event, measured)).toBe(event);
+    expect(measured.bytes).toBe(encoded(event));
+
+    const projected = boundIngestEvent(
+      {
+        type: 'session.error',
+        properties: {
+          error: { name: 'APIError', data: { message: 'failed', responseBody: huge } },
+        },
+      },
+      measured
+    );
+    expect(projected).not.toBeNull();
+    expect(measured.bytes).toBe(encoded(projected));
+  });
+
+  it('measures each payload property once while bounding', () => {
+    let reads = 0;
+    const properties = {
+      get text() {
+        reads++;
+        return 'hello';
+      },
+    };
+    const event = { type: 'kilo.chunk', properties };
+    const measured = { bytes: 0 };
+    expect(boundIngestEvent(event, measured)).toBe(event);
+    expect(reads).toBe(1);
+    expect(measured.bytes).toBe(new TextEncoder().encode(JSON.stringify(event)).byteLength);
+  });
+
   it('serializes an unchanged oversized payload only once', () => {
     const stringify = vi.spyOn(JSON, 'stringify');
     try {
@@ -392,6 +427,12 @@ describe('boundIngestEvent', () => {
     } finally {
       stringify.mockRestore();
     }
+  });
+
+  it('rejects oversized envelopes without scanning UTF-8 bytes', () => {
+    measureCalls.utf8 = 0;
+    expect(boundIngestEvent({ type: 'kilo.chunk', properties: { text: huge } })).toBeNull();
+    expect(measureCalls.utf8).toBe(0);
   });
 
   it('projects an oversized provider error to the bounded public form', () => {

@@ -1,6 +1,32 @@
 const MAX_CAUSE_DEPTH = 5;
 const REDACTED = '[redacted]';
 
+export const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
+export const ERROR_CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** Bounded error-name metadata for structured logs; never a non-Error or invalid name. */
+export function sanitizedErrorName(error: unknown): string {
+  if (!(error instanceof Error)) return 'NonError';
+  return typeof error.name === 'string' && ERROR_NAME_PATTERN.test(error.name)
+    ? error.name
+    : 'Error';
+}
+
+function rawErrorCode(error: unknown): unknown {
+  if (typeof error !== 'object' || error === null) return undefined;
+  if ('code' in error && error.code !== undefined) return error.code;
+  const cause = 'cause' in error ? error.cause : undefined;
+  if (typeof cause === 'object' && cause !== null && 'code' in cause) return cause.code;
+  return undefined;
+}
+
+/** Bounded error-code metadata for structured logs, falling back to `cause.code`. */
+export function sanitizedErrorCode(error: unknown): string | undefined {
+  const code = rawErrorCode(error);
+  if (code === undefined || code === null) return undefined;
+  return typeof code === 'string' && ERROR_CODE_PATTERN.test(code) ? code : 'Unknown';
+}
+
 /**
  * The subset of a failed error that may reach telemetry: what happened, where,
  * and the database diagnostics Sentry groups on. Every other property is

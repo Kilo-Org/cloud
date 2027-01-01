@@ -93,8 +93,10 @@ function blockedSince(cutoff: Date) {
 
 /**
  * Detaches the profiles and queues their remote deletes in one transaction,
- * after rechecking under row locks that nothing still needs them. Returns each
- * profile's queue reason, or null when it is kept or already queued.
+ * after rechecking that nothing still needs them. Matching user rows are
+ * locked for update during the recheck; organization and billing-connection
+ * rows are read without locks. Returns each profile's queue reason, or null
+ * when it is kept or already queued.
  */
 async function queueDeletions(
   profiles: UserProfile[],

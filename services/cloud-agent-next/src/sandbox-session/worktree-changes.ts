@@ -31,6 +31,11 @@ import { parseReportedSnapshot, type RouteRepository } from '../shared/worktree-
 import {
   MAX_WORKTREE_CHANGES_BYTES,
   MAX_WORKTREE_CHANGES_FILES,
+  MAX_WORKTREE_FILE_BYTES,
+  WORKTREE_FILE_SCHEMA_VERSION,
+  jsonStringUtf8ByteLength,
+  worktreeFileOmissionReasonSchema,
+  worktreeFileRecordJsonByteLength,
   worktreeRecoverySchema,
   type WorktreeRecovery,
 } from '../shared/worktree-changes-wire.js';
@@ -41,6 +46,119 @@ export const WORKTREE_RECOVERY_KEY = 'worktree_recovery';
 export const WORKTREE_STATES_KEY = 'worktree_states';
 
 const worktreeTextEncoder = new TextEncoder();
+const worktreeOmissionReasons = new Set<string>(worktreeFileOmissionReasonSchema.options);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actual = Object.keys(value);
+  if (actual.length !== keys.length) return false;
+  return keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function hasRequiredKeysWithOptional(
+  value: Record<string, unknown>,
+  required: readonly string[],
+  optional: readonly string[]
+): boolean {
+  for (const key of Object.keys(value)) {
+    if (!required.includes(key) && !optional.includes(key)) return false;
+  }
+  return required.every(key => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+function reusablePriorDiff(raw: unknown, captured: WorktreeFileRecord['diff']): boolean {
+  if (!isPlainRecord(raw)) return false;
+  const status = raw.status;
+  if (status !== captured.status) return false;
+  if (status === 'available') {
+    if (captured.status !== 'available') return false;
+    if (!hasExactKeys(raw, ['status', 'patch'])) return false;
+    const patch = raw.patch;
+    return typeof patch === 'string' && patch.length > 0 && patch === captured.patch;
+  }
+  if (status === 'omitted') {
+    if (captured.status !== 'omitted') return false;
+    if (!hasExactKeys(raw, ['status', 'reason'])) return false;
+    const reason = raw.reason;
+    return (
+      typeof reason === 'string' &&
+      worktreeOmissionReasons.has(reason) &&
+      reason === captured.reason
+    );
+  }
+  return false;
+}
+
+function reusablePriorContent(
+  raw: unknown,
+  captured: WorktreeFileRecord['content'],
+  listed: WorktreeChangesSnapshot['files'][number]
+): boolean {
+  if (!isPlainRecord(raw)) return false;
+  const status = raw.status;
+  if (status !== captured.status) return false;
+  if (status === 'available') {
+    if (captured.status !== 'available') return false;
+    if (!hasExactKeys(raw, ['status', 'source', 'text'])) return false;
+    const expectedSource = listed.status === 'deleted' ? 'deleted-original' : 'current';
+    const source = raw.source;
+    const text = raw.text;
+    return (
+      source === expectedSource &&
+      source === captured.source &&
+      typeof text === 'string' &&
+      text === captured.text
+    );
+  }
+  if (status === 'unavailable') {
+    if (captured.status !== 'unavailable') return false;
+    if (!hasExactKeys(raw, ['status', 'reason'])) return false;
+    const reason = raw.reason;
+    return (
+      typeof reason === 'string' &&
+      worktreeOmissionReasons.has(reason) &&
+      reason === captured.reason
+    );
+  }
+  return false;
+}
+
+function isReusablePriorRecord(
+  raw: unknown,
+  listed: WorktreeChangesSnapshot['files'][number],
+  captured: WorktreeFileRecord
+): boolean {
+  if (!isPlainRecord(raw)) return false;
+  if (
+    !hasRequiredKeysWithOptional(
+      raw,
+      ['schemaVersion', 'revision', 'path', 'diff', 'content'],
+      ['scope']
+    )
+  ) {
+    return false;
+  }
+  if (raw.schemaVersion !== WORKTREE_FILE_SCHEMA_VERSION) return false;
+  const rawRevision = raw.revision;
+  if (typeof rawRevision !== 'number' || rawRevision !== listed.revision) return false;
+  const rawPath = raw.path;
+  if (typeof rawPath !== 'string' || rawPath !== listed.path) return false;
+  if (raw.scope !== listed.scope) return false;
+  if (captured.diff.status !== 'available' && captured.content.status !== 'available') return false;
+  if (!reusablePriorDiff(raw.diff, captured.diff)) return false;
+  if (!reusablePriorContent(raw.content, captured.content, listed)) return false;
+  const capturedBytes = worktreeFileRecordJsonByteLength(captured);
+  const priorBytes =
+    capturedBytes -
+    String(captured.revision).length +
+    String(rawRevision).length -
+    jsonStringUtf8ByteLength(captured.path) +
+    jsonStringUtf8ByteLength(rawPath);
+  return priorBytes <= MAX_WORKTREE_FILE_BYTES;
+}
 
 const worktreeRecoverySnapshotSchema = z
   .object({
@@ -372,6 +490,14 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     return records;
   }
 
+  function listRawRecords(): Map<string, unknown> {
+    const records = new Map<string, unknown>();
+    for (const [key, value] of deps.storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
+      records.set(key.slice(WORKTREE_FILE_PREFIX.length), value);
+    }
+    return records;
+  }
+
   function findRecord(
     listed: WorktreeChangesSnapshot['files'][number],
     records: Map<string, WorktreeFileRecord | null>
@@ -458,35 +584,6 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     }
     const parsed = worktreeRecoverySchema.safeParse({ files });
     return parsed.success ? parsed.data : undefined;
-  }
-
-  function sameDiff(left: WorktreeFileRecord['diff'], right: WorktreeFileRecord['diff']): boolean {
-    if (left.status !== right.status) return false;
-    if (left.status === 'available') {
-      return right.status === 'available' && left.patch === right.patch;
-    }
-    return right.status === 'omitted' && left.reason === right.reason;
-  }
-
-  function sameContent(
-    left: WorktreeFileRecord['content'],
-    right: WorktreeFileRecord['content']
-  ): boolean {
-    if (left.status !== right.status) return false;
-    if (left.status === 'available') {
-      return (
-        right.status === 'available' && left.source === right.source && left.text === right.text
-      );
-    }
-    return right.status === 'unavailable' && left.reason === right.reason;
-  }
-
-  function canReuseFileRevision(previous: WorktreeFileRecord, next: WorktreeFileRecord): boolean {
-    return (
-      (next.diff.status === 'available' || next.content.status === 'available') &&
-      sameDiff(previous.diff, next.diff) &&
-      sameContent(previous.content, next.content)
-    );
   }
 
   async function capture(trigger: CaptureTrigger): Promise<WorktreeChangesRefreshResult> {
@@ -594,83 +691,75 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       const capturedRecords = new Map(
         captured.files.map(file => [worktreeFileIdentity(file), file])
       );
-      const persisted = (() => {
-        snapshotCache.invalidate(snapshotCacheKey);
-        try {
-          return deps.storage.transactionSync(() => {
-            const stored = listRecords();
-            const previousRecords = new Map<string, WorktreeFileRecord>();
-            for (const listed of snapshot?.files ?? []) {
-              const identity = worktreeFileIdentity(listed);
-              const record = findRecord(listed, stored);
-              if (record) previousRecords.set(identity, record);
-            }
-            const selectedFiles = captured.summary.files.map(file => {
-              const identity = worktreeFileIdentity(file);
-              const capturedRecord = capturedRecords.get(identity);
-              const previousRecord = previousRecords.get(identity);
-              const selectedRevision =
-                previousRecord &&
-                capturedRecord &&
-                canReuseFileRevision(previousRecord, capturedRecord)
-                  ? previousRecord.revision
-                  : requestedRevision;
-              return { ...file, revision: selectedRevision };
-            });
-            const saved = finalizeWorktreeChangesSnapshot({
-              ...captured.summary,
-              schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,
-              capturedAt: new Date().toISOString(),
-              files: selectedFiles,
-              ...(repositories === undefined ? {} : { repositories }),
-            });
-            if (!saved) return null;
-            const retainedRevisions = new Map(
-              saved.files.map(file => [worktreeFileIdentity(file), file.revision])
-            );
-            const records = captured.files.flatMap(file => {
-              const selectedRevision = retainedRevisions.get(worktreeFileIdentity(file));
-              return selectedRevision === undefined
-                ? []
-                : [{ ...file, revision: selectedRevision }];
-            });
-            const keys = new Set(
-              records.map(file => `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`)
-            );
-            for (const identity of stored.keys()) {
-              const key = `${WORKTREE_FILE_PREFIX}${identity}`;
-              if (!keys.has(key)) deps.storage.kv.delete(key);
-            }
-            for (const file of records) {
-              const identity = worktreeFileIdentity(file);
-              const previousRecord = previousRecords.get(identity);
-              if (
-                previousRecord &&
-                file.revision === previousRecord.revision &&
-                canReuseFileRevision(previousRecord, file)
-              ) {
-                continue;
-              }
-              deps.storage.kv.put(`${WORKTREE_FILE_PREFIX}${identity}`, file);
-            }
-            const states = worktreeChangeStatesFromRecords(saved, records);
-            deps.storage.kv.put(WORKTREE_CHANGES_KEY, saved);
-            deps.storage.kv.put(WORKTREE_STATES_KEY, {
-              revision: saved.revision,
-              states,
-            });
-            if (captured.recovery === undefined) deps.storage.kv.delete(WORKTREE_RECOVERY_KEY);
-            else
-              deps.storage.kv.put(WORKTREE_RECOVERY_KEY, {
-                revision: saved.revision,
-                recovery: captured.recovery,
-              });
-            return { saved, broadcast: deps.saveSnapshotEvent?.(saved), states };
+      const stored = listRawRecords();
+      const previousListings = new Map(
+        (snapshot?.files ?? []).map(listed => [worktreeFileIdentity(listed), listed])
+      );
+      const reusableRawRevisions = new Map<string, number>();
+      const selectedFiles = captured.summary.files.map(file => {
+        const identity = worktreeFileIdentity(file);
+        const capturedRecord = capturedRecords.get(identity);
+        const listed = previousListings.get(identity);
+        const raw = stored.get(identity);
+        const reusable =
+          capturedRecord !== undefined &&
+          listed !== undefined &&
+          raw !== undefined &&
+          isReusablePriorRecord(raw, listed, capturedRecord);
+        if (reusable) reusableRawRevisions.set(identity, listed.revision);
+        return { ...file, revision: reusable ? listed.revision : requestedRevision };
+      });
+      const saved = finalizeWorktreeChangesSnapshot({
+        ...captured.summary,
+        schemaVersion: WORKTREE_CHANGES_SCHEMA_VERSION,
+        capturedAt: new Date().toISOString(),
+        files: selectedFiles,
+        ...(repositories === undefined ? {} : { repositories }),
+      });
+      if (!saved) return local({ status: 'failed', snapshot });
+      const retainedRevisions = new Map(
+        saved.files.map(file => [worktreeFileIdentity(file), file.revision])
+      );
+      const records = captured.files.flatMap(file => {
+        const selectedRevision = retainedRevisions.get(worktreeFileIdentity(file));
+        return selectedRevision === undefined ? [] : [{ ...file, revision: selectedRevision }];
+      });
+      const keys = new Set(records.map(file => worktreeFileIdentity(file)));
+      const deletedIdentities = [...stored.keys()].filter(identity => !keys.has(identity));
+      const filesToPut = records.filter(
+        file => reusableRawRevisions.get(worktreeFileIdentity(file)) !== file.revision
+      );
+      const states = worktreeChangeStatesFromRecords(saved, records);
+      snapshotCache.invalidate(snapshotCacheKey);
+      let persisted: {
+        saved: WorktreeChangesSnapshot;
+        broadcast?: () => void;
+        states: HostedWorkspaceChangeState[];
+      } | null;
+      try {
+        persisted = deps.storage.transactionSync(() => {
+          for (const identity of deletedIdentities) {
+            deps.storage.kv.delete(`${WORKTREE_FILE_PREFIX}${identity}`);
+          }
+          for (const file of filesToPut) {
+            deps.storage.kv.put(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file)}`, file);
+          }
+          deps.storage.kv.put(WORKTREE_CHANGES_KEY, saved);
+          deps.storage.kv.put(WORKTREE_STATES_KEY, {
+            revision: saved.revision,
+            states,
           });
-        } finally {
-          snapshotCache.invalidate(snapshotCacheKey);
-        }
-      })();
+          if (captured.recovery === undefined) deps.storage.kv.delete(WORKTREE_RECOVERY_KEY);
+          else
+            deps.storage.kv.put(WORKTREE_RECOVERY_KEY, {
+              revision: saved.revision,
+              recovery: captured.recovery,
+            });
+          return { saved, broadcast: deps.saveSnapshotEvent?.(saved), states };
+        });
+      } finally {
+        snapshotCache.invalidate(snapshotCacheKey);
+      }
       if (!persisted) return local({ status: 'failed', snapshot });
       persisted.broadcast?.();
       return local({ status: 'refreshed', snapshot: persisted.saved }, persisted.states);

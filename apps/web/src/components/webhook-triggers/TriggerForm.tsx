@@ -100,6 +100,10 @@ const TRIGGER_MODE_OPTIONS = [
 
 type CloudAgentTarget = Exclude<WebhookTriggerTarget, 'kiloclaw_chat'>;
 
+function normalizeWebhookAuthHeader(header: string | undefined): string {
+  return (header ?? '').trim().toLowerCase();
+}
+
 function getInitialDataKey(initialData: TriggerFormProps['initialData']): string | null {
   if (!initialData) return null;
   return JSON.stringify({
@@ -149,7 +153,7 @@ export type TriggerFormData = {
   condenseOnComplete?: boolean;
   skipIfRunning?: boolean;
   isActive?: boolean;
-  webhookAuth: {
+  webhookAuth?: {
     enabled: boolean;
     header?: string;
     secret?: string;
@@ -386,6 +390,10 @@ export function TriggerForm({
   const [isSaveAndInvoking, setIsSaveAndInvoking] = useState(false);
   const initialDataKey = useMemo(() => getInitialDataKey(initialData), [initialData]);
   const previousInitialDataKeyRef = useRef<string | null | undefined>(undefined);
+  const [webhookAuthBaseline, setWebhookAuthBaseline] = useState({
+    configured: initialData?.webhookAuthConfigured ?? false,
+    header: normalizeWebhookAuthHeader(initialData?.webhookAuthHeader),
+  });
 
   // Reset form when initialData values change (for edit mode)
   useEffect(() => {
@@ -416,6 +424,10 @@ export function TriggerForm({
       setIsActive(initialData.isActive ?? true);
       setWebhookAuthEnabled(initialData.webhookAuthConfigured ?? false);
       setWebhookAuthHeader(initialData.webhookAuthHeader ?? '');
+      setWebhookAuthBaseline({
+        configured: initialData.webhookAuthConfigured ?? false,
+        header: normalizeWebhookAuthHeader(initialData.webhookAuthHeader),
+      });
     }
     if (!initialData) {
       setRunAsCreator(false);
@@ -423,6 +435,7 @@ export function TriggerForm({
       setWebhookAuthEnabled(false);
       setWebhookAuthHeader('');
       setSandboxAllocation('automatic');
+      setWebhookAuthBaseline({ configured: false, header: '' });
     }
     setWebhookAuthSecret('');
   }, [initialData, initialDataKey]);
@@ -609,14 +622,22 @@ export function TriggerForm({
         toast.error('Please fix form errors before submitting');
         return undefined;
       }
-      const webhookAuthData: TriggerFormData['webhookAuth'] =
-        !isScheduled && webhookAuthEnabled
-          ? {
-              enabled: true,
-              header: trimmedWebhookAuthHeader,
-              secret: trimmedWebhookAuthSecret ? trimmedWebhookAuthSecret : undefined,
-            }
-          : { enabled: false };
+      const webhookAuthData: TriggerFormData['webhookAuth'] = (() => {
+        if (isEditMode && isScheduled) return undefined;
+        if (!isScheduled && webhookAuthEnabled) {
+          const headerUnchanged =
+            webhookAuthBaseline.configured &&
+            normalizeWebhookAuthHeader(trimmedWebhookAuthHeader) === webhookAuthBaseline.header;
+          if (isEditMode && headerUnchanged && !trimmedWebhookAuthSecret) return undefined;
+          return {
+            enabled: true,
+            header: trimmedWebhookAuthHeader,
+            secret: trimmedWebhookAuthSecret ? trimmedWebhookAuthSecret : undefined,
+          };
+        }
+        if (isEditMode && !webhookAuthBaseline.configured) return undefined;
+        return { enabled: false };
+      })();
 
       const submittedVariant = isEditMode
         ? variant === initialData?.variant
@@ -664,8 +685,8 @@ export function TriggerForm({
         autoCommit,
         condenseOnComplete,
         skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
-        isActive: isEditMode ? isActive : undefined,
-        webhookAuth: webhookAuthData,
+        isActive: isEditMode && isActive !== (initialData?.isActive ?? true) ? isActive : undefined,
+        ...(webhookAuthData !== undefined ? { webhookAuth: webhookAuthData } : {}),
       };
     },
     [
@@ -691,6 +712,7 @@ export function TriggerForm({
       variant,
       initialData?.variant,
       initialData?.profileId,
+      initialData?.isActive,
       sandboxAllocation,
       initialSandboxAllocation,
       promptTemplate,
@@ -703,6 +725,7 @@ export function TriggerForm({
       webhookAuthEnabled,
       trimmedWebhookAuthHeader,
       trimmedWebhookAuthSecret,
+      webhookAuthBaseline,
     ]
   );
 

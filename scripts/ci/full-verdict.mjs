@@ -205,7 +205,7 @@ function workspaceSteps(identity) {
     return ['Run STS repo and runtime tests'];
   }
   if (name === 'cloudflare-uts') {
-    return suite === 'repo-script'
+    return suite.startsWith('repo-script-')
       ? ['Run UTS repo, script, and unit tests']
       : ['Run UTS Worker test shards'];
   }

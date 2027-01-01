@@ -828,7 +828,11 @@ const EXCEPTIONS = {
       },
       {
         file: 'packages/sts-contracts/src/issuers.ts',
-        contains: 'export const LOCAL_STS_PORT = 8825 + LOCAL_PORT_OFFSET;',
+        contains: 'export const LOCAL_STS_BASE_PORT = 8825;',
+      },
+      {
+        file: 'packages/sts-contracts/src/issuers.ts',
+        contains: 'export const LOCAL_STS_PORT = LOCAL_STS_BASE_PORT + LOCAL_PORT_OFFSET;',
       },
       {
         file: 'packages/sts-contracts/src/issuers.ts',

@@ -239,7 +239,6 @@ export async function admitGitAssertion(
     assertion !== null &&
     assertion.length <= 2048 &&
     family === 'uts' &&
-    utsRoute !== undefined &&
     request.headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER)
   ) {
     try {
@@ -268,18 +267,10 @@ export async function admitGitAssertion(
   }
   if (refusal !== null) return { kind: 'refused', response: refusal };
   if (workload === undefined || !assertion) return refused(401, 'unauthorized');
-  if (assertion.length <= 2048 && family === 'uts') {
-    if (utsRoute === undefined) return refused(401, 'unauthorized');
-    let decision: Awaited<ReturnType<typeof utsGate.decide>>;
-    if (pendingUtsDecision !== undefined) {
-      const outcome = await pendingUtsDecision;
-      if (outcome.kind === 'rejected') throw outcome.error;
-      decision = outcome.decision;
-    } else {
-      decision = await utsGate.decide(assertion, utsGateEnv(env), path, promise =>
-        ctx?.waitUntil(promise)
-      );
-    }
+  if (assertion.length <= 2048 && family === 'uts' && pendingUtsDecision !== undefined) {
+    const outcome = await pendingUtsDecision;
+    if (outcome.kind === 'rejected') throw outcome.error;
+    const decision = outcome.decision;
     if (decision.kind === 'refused') return { kind: 'refused', response: decision.response };
     // `legacy` here is a row that does not accept UTS assertions yet.
     if (decision.kind !== 'uts' || decision.claims.bot_user !== undefined) {

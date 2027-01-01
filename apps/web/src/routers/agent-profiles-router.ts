@@ -134,6 +134,43 @@ async function resolveProfileOwner(
   return getOwner(organizationId, ctx.user.id);
 }
 
+type CombinedListContext = Parameters<typeof ensureOrganizationAccess>[0] & {
+  signedOrganizationId?: string;
+  utsSignedOrganizationId?: string;
+};
+
+/**
+ * List an organization's profiles alongside the caller's personal profiles.
+ * An organization-delegated credential reads only its organization's
+ * collection: the personal collection is another tenant's data.
+ */
+async function listCombinedProfiles<T extends { id: string; isDefault: boolean }>(
+  ctx: CombinedListContext,
+  organizationId: string,
+  listProfiles: (owner: ProfileOwner) => Promise<T[]>
+) {
+  await ensureOrganizationAccess(ctx, organizationId);
+
+  const organizationDelegated =
+    ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
+  const [orgProfiles, personalProfiles] = await Promise.all([
+    listProfiles({ type: 'organization', id: organizationId }),
+    organizationDelegated ? [] : listProfiles({ type: 'user', id: ctx.user.id }),
+  ]);
+
+  const effectiveDefaultId = profileService.resolveEffectiveDefaultProfileId({
+    personalDefaultProfileId: personalProfiles.find(p => p.isDefault)?.id ?? null,
+    organizationDefaultProfileId: orgProfiles.find(p => p.isDefault)?.id ?? null,
+    includePersonalDefault: !organizationDelegated,
+  });
+
+  return {
+    orgProfiles: orgProfiles.map(p => ({ ...p, ownerType: 'organization' as const })),
+    personalProfiles: personalProfiles.map(p => ({ ...p, ownerType: 'user' as const })),
+    effectiveDefaultId,
+  };
+}
+
 /**
  * Decode the base64 archive supplied by the client. The encoded-length budget
  * is enforced on the raw string before any base64 decoding or archive work, so
@@ -204,30 +241,9 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid() }))
     .output(combinedProfilesResultSchema)
     .query(async ({ ctx, input }) => {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-
-      // An organization-delegated credential reads only its organization's
-      // collection: the personal collection is another tenant's data.
-      const organizationDelegated =
-        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
-      const [orgProfiles, personalProfiles] = await Promise.all([
-        profileService.listProfiles(db, { type: 'organization', id: input.organizationId }),
-        organizationDelegated
-          ? []
-          : profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
-      ]);
-
-      const effectiveDefaultId = profileService.resolveEffectiveDefaultProfileId({
-        personalDefaultProfileId: personalProfiles.find(p => p.isDefault)?.id ?? null,
-        organizationDefaultProfileId: orgProfiles.find(p => p.isDefault)?.id ?? null,
-        includePersonalDefault: !organizationDelegated,
-      });
-
-      return {
-        orgProfiles: orgProfiles.map(p => ({ ...p, ownerType: 'organization' as const })),
-        personalProfiles: personalProfiles.map(p => ({ ...p, ownerType: 'user' as const })),
-        effectiveDefaultId,
-      };
+      return listCombinedProfiles(ctx, input.organizationId, owner =>
+        profileService.listProfiles(db, owner)
+      );
     }),
 
   /**
@@ -239,30 +255,9 @@ export const agentProfilesRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid() }))
     .output(combinedProfileMetadataResultSchema)
     .query(async ({ ctx, input }) => {
-      await ensureOrganizationAccess(ctx, input.organizationId);
-
-      // An organization-delegated credential reads only its organization's
-      // collection: the personal collection is another tenant's data.
-      const organizationDelegated =
-        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
-      const [orgProfiles, personalProfiles] = await Promise.all([
-        profileService.listProfileMetadata(db, { type: 'organization', id: input.organizationId }),
-        organizationDelegated
-          ? []
-          : profileService.listProfileMetadata(db, { type: 'user', id: ctx.user.id }),
-      ]);
-
-      const effectiveDefaultId = profileService.resolveEffectiveDefaultProfileId({
-        personalDefaultProfileId: personalProfiles.find(p => p.isDefault)?.id ?? null,
-        organizationDefaultProfileId: orgProfiles.find(p => p.isDefault)?.id ?? null,
-        includePersonalDefault: !organizationDelegated,
-      });
-
-      return {
-        orgProfiles: orgProfiles.map(p => ({ ...p, ownerType: 'organization' as const })),
-        personalProfiles: personalProfiles.map(p => ({ ...p, ownerType: 'user' as const })),
-        effectiveDefaultId,
-      };
+      return listCombinedProfiles(ctx, input.organizationId, owner =>
+        profileService.listProfileMetadata(db, owner)
+      );
     }),
 
   /**
@@ -304,7 +299,8 @@ export const agentProfilesRouter = createTRPCRouter({
   agents: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(
-      ProfileIdSchema.extend({
+      z.object({
+        profileId: z.uuid().optional(),
         organizationId: z.uuid().optional(),
         includePersonal: z.boolean().optional(),
       })

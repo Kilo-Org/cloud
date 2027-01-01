@@ -15,6 +15,7 @@ import {
   ContainerAccountBlockedError,
   ContainerCapacityUnavailableError,
 } from '../container-concurrency.js';
+import { readContainerAccountBlocked } from '../container-account-admission.js';
 import { fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import { logger } from '../logger.js';
 import {
@@ -850,7 +851,7 @@ describe('BYOC entitlement lookup diagnostics', () => {
         accountAdmission: context,
         coveredPersonalUserId: 'user-missing',
       })
-    ).resolves.toBeUndefined();
+    ).rejects.toBeInstanceOf(ContainerAccountBlockedError);
     expect(read).toHaveBeenCalledTimes(1);
 
     const disabledRead = vi.fn();
@@ -929,6 +930,40 @@ describe('BYOC entitlement lookup diagnostics', () => {
       )
     ).rejects.toBeInstanceOf(ContainerCapacityUnavailableError);
     expect(failingContext.failed?.('user-shared')).toBe(true);
+  });
+
+  it('treats missing account rows as blocked and all-present rows as unblocked', async () => {
+    const dbWithRows = (
+      rows: Array<{ id: string; blocked_at: string | null; blocked_reason: string | null }>
+    ) => ({ select: () => ({ from: () => ({ where: async () => rows }) }) }) as never;
+    const unblocked = { id: 'user-1', blocked_at: null, blocked_reason: null };
+    await expect(
+      readContainerAccountBlocked(dbWithRows([]), {
+        subject: { type: 'org', id: 'org-1' },
+        actor: { type: 'bot', id: 'automation' },
+      })
+    ).resolves.toBe(false);
+    await expect(
+      readContainerAccountBlocked(dbWithRows([unblocked]), {
+        subject: { type: 'user', id: 'user-1' },
+        actor: { type: 'user', id: 'user-1' },
+      })
+    ).resolves.toBe(false);
+    await expect(
+      readContainerAccountBlocked(dbWithRows([]), {
+        subject: { type: 'user', id: 'user-1' },
+        actor: { type: 'user', id: 'user-1' },
+      })
+    ).resolves.toBe(true);
+    await expect(
+      readContainerAccountBlocked(
+        dbWithRows([{ id: 'user-1', blocked_at: '2026-01-01', blocked_reason: null }]),
+        {
+          subject: { type: 'user', id: 'user-1' },
+          actor: { type: 'user', id: 'user-1' },
+        }
+      )
+    ).resolves.toBe(true);
   });
 
   it('does not log an absent BYOC connection as a lookup failure', async () => {

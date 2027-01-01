@@ -160,6 +160,7 @@ const NamedPolicyUpdateSchema = NamedPolicyTargetSchema.extend({
   name: z.string().min(1).max(80).optional(),
   document: NamedPolicyV2DraftDocumentSchema.optional(),
   restrictToOrganization: z.boolean().optional(),
+  expectedPolicyRevision: z.number().int().min(0).optional(),
 }).strict();
 
 function modelPolicies(policies: OrganizationGroupPolicies): OrganizationGroupModelAccessPolicy[] {

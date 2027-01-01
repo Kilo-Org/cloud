@@ -80,10 +80,46 @@ it('scopes organization role lookups to live organizations and active service ac
   expect(whereSql).toMatch(/deleted_at.*is not null/i);
 });
 
-it('restricts personal environment access to the owner', async () => {
+function dbWithUser(userId: string | undefined, onQuery?: () => void): WorkerDb {
+  return {
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => {
+            onQuery?.();
+            return userId === undefined ? [] : [{ id: userId }];
+          },
+        }),
+      }),
+    }),
+  } as unknown as WorkerDb;
+}
+
+it('restricts personal environment access to an existing owner row', async () => {
   const owner = { type: 'user', id: 'actor' } as const;
-  await expect(environmentActorAccess({} as WorkerDb, owner, 'actor')).resolves.toBe('manage');
-  await expect(environmentActorAccess({} as WorkerDb, owner, 'other')).resolves.toBe('none');
+  let queries = 0;
+  await expect(
+    environmentActorAccess(
+      dbWithUser('actor', () => {
+        queries += 1;
+      }),
+      owner,
+      'actor'
+    )
+  ).resolves.toBe('manage');
+  expect(queries).toBe(1);
+  await expect(environmentActorAccess(dbWithUser(undefined), owner, 'actor')).resolves.toBe('none');
+  let nonOwnerQueries = 0;
+  await expect(
+    environmentActorAccess(
+      dbWithUser(undefined, () => {
+        nonOwnerQueries += 1;
+      }),
+      owner,
+      'other'
+    )
+  ).resolves.toBe('none');
+  expect(nonOwnerQueries).toBe(0);
 });
 
 function envWith(getCloudAgentAuthForRepo: GitTokenService['getCloudAgentAuthForRepo']) {

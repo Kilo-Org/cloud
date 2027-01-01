@@ -37,7 +37,13 @@ import {
 import { AuditDO } from './audit-do';
 import { signDoRpcCall } from './do-rpc-auth';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
-import { findRoute, type AuthenticatedToken, type RouteDeps } from './routes';
+import {
+  findRoute,
+  type AuthenticatedToken,
+  type RouteConnectionRefusal,
+  type RouteDeps,
+  type RouteExecutor,
+} from './routes';
 import {
   buildQueryAuditEvent,
   jsonResponse,
@@ -107,6 +113,33 @@ async function recordQueryAuditShard(
   }
 }
 
+function classifyPreparedDispatch(
+  connection: RouteExecutor | RouteConnectionRefusal | undefined,
+  requestAttributes: AuditEvent['data']['attributes'] | undefined
+): PreparedDispatch {
+  return typeof connection === 'function' && requestAttributes !== undefined
+    ? { kind: 'ready', executor: connection, requestAttributes }
+    : {
+        kind: 'refused',
+        refusal:
+          connection === undefined || typeof connection === 'function'
+            ? { status: 'unavailable', retryAfterSeconds: 30 }
+            : connection,
+      };
+}
+
+function queryAuditRecorder(
+  env: Env,
+  config: ProxyConfig,
+  tokenId: string
+): (event: AuditEvent) => Promise<void> {
+  return async event => {
+    if (!(await recordQueryAuditShard(env, config, tokenId, event))) {
+      throw new Error('audit_record_refused');
+    }
+  };
+}
+
 // Bounded isolate cache of strictly immutable token metadata (tokenId, subject, service,
 // permissionGeneration, createdAt, allowedBuckets) and per-token rate-window deadlines. NEVER
 // caches authorization, liveness, revocation, or eligibility: every request still verifies live
@@ -122,6 +155,16 @@ type CachedTokenMeta = {
 };
 const tokenMetaCache = new Map<string, CachedTokenMeta>();
 
+/** Reads an entry and marks it most recently used so eviction follows LRU, not insertion order. */
+function getCachedTokenMeta(tokenHash: string): CachedTokenMeta | undefined {
+  const entry = tokenMetaCache.get(tokenHash);
+  if (entry !== undefined) {
+    tokenMetaCache.delete(tokenHash);
+    tokenMetaCache.set(tokenHash, entry);
+  }
+  return entry;
+}
+
 function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
   if (tokenMetaCache.has(tokenHash)) {
     tokenMetaCache.delete(tokenHash);
@@ -133,7 +176,7 @@ function setCachedTokenMeta(tokenHash: string, entry: CachedTokenMeta): void {
 }
 
 function rememberTokenMeta(tokenHash: string, token: AuthenticatedToken): void {
-  const existing = tokenMetaCache.get(tokenHash);
+  const existing = getCachedTokenMeta(tokenHash);
   setCachedTokenMeta(tokenHash, {
     token,
     service: token.service,
@@ -148,7 +191,7 @@ function rememberRateLimited(
   service: InternalReadProxyKnownService,
   rateLimitedUntilMs: number
 ): void {
-  const existing = tokenMetaCache.get(tokenHash);
+  const existing = getCachedTokenMeta(tokenHash);
   if (existing !== undefined) {
     existing.rateLimitedUntilMs = rateLimitedUntilMs;
     setCachedTokenMeta(tokenHash, existing);
@@ -680,16 +723,7 @@ async function handleRequestWithTrace(
           .catch(() => undefined),
         workloadRouteRequest.buildAuditMetadata().catch(() => undefined),
       ]);
-      const dispatch: PreparedDispatch =
-        typeof connection === 'function' && requestAttributes !== undefined
-          ? { kind: 'ready', executor: connection, requestAttributes }
-          : {
-              kind: 'refused',
-              refusal:
-                connection === undefined || typeof connection === 'function'
-                  ? { status: 'unavailable', retryAfterSeconds: 30 }
-                  : connection,
-            };
+      const dispatch = classifyPreparedDispatch(connection, requestAttributes);
       const admittedEvent =
         dispatch.kind === 'ready'
           ? buildQueryAuditEvent(
@@ -812,11 +846,7 @@ async function handleRequestWithTrace(
         auditTokenId: workloadTokenId,
         lease: fencedLease,
         dispatch,
-        recordAudit: async event => {
-          if (!(await recordQueryAuditShard(env, config, workloadTokenId, event))) {
-            throw new Error('audit_record_refused');
-          }
-        },
+        recordAudit: queryAuditRecorder(env, config, workloadTokenId),
         waitUntil,
         releaseLease: async (outcomeEvent, options) => {
           try {
@@ -972,11 +1002,7 @@ async function handleRequestWithTrace(
         auditTokenId: authToken.tokenId,
         lease,
         dispatch,
-        recordAudit: async event => {
-          if (!(await recordQueryAuditShard(env, config, authToken.tokenId, event))) {
-            throw new Error('audit_record_refused');
-          }
-        },
+        recordAudit: queryAuditRecorder(env, config, authToken.tokenId),
         waitUntil,
         releaseLease: async (outcomeEvent, options) => {
           try {
@@ -1033,16 +1059,7 @@ async function handleRequestWithTrace(
       }
 
       const [connection, requestAttributes] = await Promise.all([connectPromise, metadataPromise]);
-      const dispatch: PreparedDispatch =
-        typeof connection === 'function' && requestAttributes !== undefined
-          ? { kind: 'ready', executor: connection, requestAttributes }
-          : {
-              kind: 'refused',
-              refusal:
-                connection === undefined || typeof connection === 'function'
-                  ? { status: 'unavailable', retryAfterSeconds: 30 }
-                  : connection,
-            };
+      const dispatch = classifyPreparedDispatch(connection, requestAttributes);
       return { kind: 'authorized', authority, dispatch };
     };
 
@@ -1060,7 +1077,7 @@ async function handleRequestWithTrace(
           )
         : undefined;
 
-    let liveCachedMeta = tokenMetaCache.get(tokenHash);
+    let liveCachedMeta = getCachedTokenMeta(tokenHash);
     if (liveCachedMeta !== undefined) {
       if (liveCachedMeta.token !== undefined && effectiveNowMs >= liveCachedMeta.token.expiresAt) {
         tokenMetaCache.delete(tokenHash);

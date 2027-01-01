@@ -48,7 +48,7 @@ const nonWhitespaceString = (field: string, maxLength?: number): z.ZodType<strin
 
 /**
  * The JSON-RPC 2.0 request envelope. Arrays (batch requests) and `null` are
- * rejected by construction. `id` may be absent, `null`, a string, or a number;
+ * rejected by construction. `id` may be absent, a string, or an integer;
  * `params` stays unknown because its shape depends on `method`.
  */
 export const jsonRpcEnvelopeSchema = z

@@ -1,6 +1,48 @@
-import * as route from './route';
+import * as agentsRoute from './agents/route';
+import * as mcpsRoute from './mcps/route';
+import * as modesRoute from './modes/route';
+import * as pluginsRoute from './plugins/route';
+import * as skillsRoute from './skills/route';
 
-describe('GET /api/marketplace/plugins', () => {
+const catalogRoutes = [
+  {
+    name: 'agents',
+    route: agentsRoute,
+    catalogUrl:
+      'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/agents/marketplace.yaml',
+    sampleYaml: 'items:\n  - id: architect\n    name: Architect\n',
+  },
+  {
+    name: 'mcps',
+    route: mcpsRoute,
+    catalogUrl:
+      'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/mcps/marketplace.yaml',
+    sampleYaml: 'items:\n  - id: github\n    name: GitHub\n',
+  },
+  {
+    name: 'modes',
+    route: modesRoute,
+    catalogUrl:
+      'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/modes/marketplace.yaml',
+    sampleYaml: 'items:\n  - id: architect\n    name: Architect\n',
+  },
+  {
+    name: 'plugins',
+    route: pluginsRoute,
+    catalogUrl:
+      'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/plugins/marketplace.yaml',
+    sampleYaml: 'items:\n  - id: example-plugin\n    name: Example Plugin\n',
+  },
+  {
+    name: 'skills',
+    route: skillsRoute,
+    catalogUrl:
+      'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/skills/marketplace.yaml',
+    sampleYaml: 'items:\n  - id: example\n',
+  },
+] as const;
+
+describe.each(catalogRoutes)('GET /api/marketplace/$name', ({ route, catalogUrl, sampleYaml }) => {
   const originalFetch = globalThis.fetch;
   const originalConsoleError = console.error;
 
@@ -23,7 +65,7 @@ describe('GET /api/marketplace/plugins', () => {
     const timeoutSignal = new AbortController().signal;
     const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timeoutSignal);
     const fetchMock = jest.fn().mockResolvedValue(
-      new Response('items:\n  - id: example-plugin\n    name: Example Plugin\n', {
+      new Response(sampleYaml, {
         status: 200,
         headers: { 'Content-Type': 'application/x-yaml' },
       })
@@ -34,17 +76,13 @@ describe('GET /api/marketplace/plugins', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0];
-    expect(url).toBe(
-      'https://raw.githubusercontent.com/Kilo-Org/kilo-marketplace/main/plugins/marketplace.yaml'
-    );
+    expect(url).toBe(catalogUrl);
     expect(init).toMatchObject({ next: { revalidate: 3600 }, signal: timeoutSignal });
     expect(timeoutSpy).toHaveBeenCalledWith(10_000);
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Content-Type')).toBe('application/x-yaml');
-    expect(await response.text()).toBe(
-      'items:\n  - id: example-plugin\n    name: Example Plugin\n'
-    );
+    expect(await response.text()).toBe(sampleYaml);
     const cacheControl = response.headers.get('Cache-Control');
     expect(cacheControl).toContain('public');
     expect(cacheControl).toContain('max-age=3600');

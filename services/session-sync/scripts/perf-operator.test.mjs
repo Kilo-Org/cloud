@@ -75,6 +75,29 @@ async function stub(handler) {
   };
 }
 
+test('operator API cancels unread 404 response bodies before reporting absence', async () => {
+  let canceled = false;
+  const api = operatorAPI('synthetic-only', {
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('not found'));
+          },
+          cancel() {
+            canceled = true;
+          },
+        }),
+        { status: 404 }
+      ),
+  });
+  assert.deepEqual(
+    await api('GET', `/accounts/${approvedAccountID}/workers/scripts/synthetic/settings`),
+    { absent: true }
+  );
+  assert.equal(canceled, true);
+});
+
 test('remote observability defaults reject any explicit logging or tracing enablement', () => {
   for (const value of [
     undefined,

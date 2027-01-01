@@ -1067,6 +1067,12 @@ export function assertSignedOrganizationScope(
   assertSignedOrganizationTarget(ctx, organizationId);
 }
 
+/** A personal procedure: an organization-bound credential is refused before input parsing. */
+export const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export { assertOrganizationSso };
 
 /**

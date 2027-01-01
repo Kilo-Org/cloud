@@ -1179,6 +1179,8 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // @kilocode/env-config cold so reconciled engines never trust a mutable cache.
   'reconcile-env-vars.yml:prepare-engine',
   'validate-env-vars.yml:validate',
+  // The seed producer installs offline from the store its previous step fetched.
+  'publish-ci-pnpm-seed.yml:prepare',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
@@ -8362,7 +8364,10 @@ test('the UTS suite partitions are in the required test fan-in', () => {
     'shard-10',
     'shard-11',
     'shard-12',
-    'repo-script',
+    'repo-script-1',
+    'repo-script-2',
+    'repo-script-3',
+    'repo-script-4',
   ];
   for (const suite of suites) {
     assert.match(matrix.run, new RegExp(`suite:"${suite}"`));
@@ -8391,7 +8396,7 @@ test('the workspace matrix narrows STS and UTS to the repository suites for Work
   );
   assert.match(
     matrix.run,
-    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/uts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \.suite == "repo-script"/
+    /test_only_files \/\/ \[\]\) \| map\(select\(startswith\("services\/uts\/test\/repo\/"\)\)\) \| length\) > 0\)\s+then \(\.suite \| startswith\("repo-script-"\)\)/
   );
 });
 
@@ -10366,10 +10371,10 @@ test('packed commands and install filters match the legacy workflow steps', () =
       { name: 'cloudflare-uts', dir: 'services/uts', suite: 'shard-12' },
       'Run UTS Worker test shards',
     ],
-    [
-      { name: 'cloudflare-uts', dir: 'services/uts', suite: 'repo-script' },
+    ...[1, 2, 3, 4].map(shard => [
+      { name: 'cloudflare-uts', dir: 'services/uts', suite: `repo-script-${shard}` },
       'Run UTS repo, script, and unit tests',
-    ],
+    ]),
     [
       { name: 'auto-routing-benchmark', dir: 'services/auto-routing-benchmark', suite: 'vitest-4' },
       'Run auto-routing-benchmark vitest tests',

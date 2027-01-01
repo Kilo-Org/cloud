@@ -565,6 +565,52 @@ describe('runner callbacks after asynchronous credential verification', () => {
   });
 });
 
+describe('environment build status target caching', () => {
+  it('opts into connection caching only while a build is active', async () => {
+    const inputs: Parameters<CoordinatorEnvironment['buildTarget']>[0][] = [];
+    const harness = await createHarness({
+      environment: {
+        buildTarget: async input => {
+          inputs.push(input);
+          return TARGET_RESOLUTION;
+        },
+      },
+    });
+
+    await harness.coordinator.status(SCOPE.configurationRevision, OWNER);
+    expect(inputs[inputs.length - 1]?.cacheConnection).toBe(false);
+
+    seedBuild(harness.store);
+    await harness.coordinator.status(SCOPE.configurationRevision, OWNER);
+    expect(inputs[inputs.length - 1]?.cacheConnection).toBe(true);
+  });
+
+  it('reads the active build after target resolution for the returned status', async () => {
+    const targetGate = deferred<BuildTargetResolution>();
+    let targetStarted = false;
+    const harness = await createHarness({
+      environment: {
+        buildTarget: async () => {
+          targetStarted = true;
+          return targetGate.promise;
+        },
+      },
+    });
+    seedBuild(harness.store);
+
+    const pending = harness.coordinator.status(SCOPE.configurationRevision, OWNER);
+    await waitFor(() => targetStarted);
+    harness.store.transition(BUILD_ID, ['preparing'], {
+      state: 'failed',
+      outcome: 'failed',
+      finished_at: NOW,
+    });
+    targetGate.resolve(TARGET_RESOLUTION);
+
+    await expect(pending).resolves.toMatchObject({ activeBuild: null });
+  });
+});
+
 describe('admission transaction re-checks', () => {
   it('rejects a manual build when the environment is deleted while admission is in flight', async () => {
     const runtime = deferred<string | null>();

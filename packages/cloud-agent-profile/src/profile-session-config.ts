@@ -1,15 +1,14 @@
 import type { WorkerDb } from '@kilocode/db';
 import {
-  agent_environment_profile_agents,
+  agent_environment_profile_vars,
   agent_environment_profile_commands,
-  agent_environment_profile_instructions,
-  agent_environment_profile_kilo_commands,
   agent_environment_profile_mcp_servers,
   agent_environment_profile_skills,
-  agent_environment_profile_vars,
-  agent_environment_profiles,
+  agent_environment_profile_agents,
+  agent_environment_profile_kilo_commands,
+  agent_environment_profile_instructions,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 import {
   anyEncryptedEnvelopeSchema,
   bindEnvelopeAad,
@@ -18,30 +17,28 @@ import {
   type AadBoundEnvelope,
 } from '@kilocode/encryption';
 import type { AgentConfig } from '@kilocode/db/schema-types';
-import { getEffectiveDefaultProfileId, getDefaultProfileId } from './profile-service';
-import { getBindingForRepo } from './repo-binding-service';
+import { resolveSessionProfileSelection } from './profile-service';
 import type { VarForSession } from './profile-vars-service';
 import {
-  mapMcpServerForSession,
+  materializeMcpServerForSession,
   type McpServerForSession,
-  type McpServerForSessionRow,
   type SessionMcpSecretValue,
+  type StoredMcpServerForSessionRow,
 } from './profile-mcp-service';
 import {
-  mapSkillForSession,
+  materializeSkillForSession,
   type SkillForSession,
-  type SkillForSessionRow,
+  type StoredSkillForSessionRow,
 } from './profile-skills-service';
 import {
-  mapAgentsForSession,
+  materializeAgentsForSession,
   type AgentForSession,
-  type AgentForSessionRow,
   type SessionAgents,
+  type StoredAgentForSessionRow,
 } from './profile-agents-service';
 import type { KiloCommandForSession } from './profile-kilo-commands-service';
 import type { InstructionForSession } from './profile-instructions-service';
 import { appliesRepoBindings, resolveProfileLayers } from './profile-resolution';
-import { buildOwnershipCondition } from './profile-utils';
 import type { EnvironmentSessionLayer } from './environment-contracts';
 import type { ProfileOwner } from './types';
 import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
@@ -160,28 +157,6 @@ export type MergeProfileConfigurationResult = {
   instructions?: MergedInstructionForSession[];
 };
 
-/** Ensure a profileId belongs to the given owner (or, for org context, to the user personally). */
-async function verifyProfileIdAccessible(
-  db: WorkerDb,
-  profileId: string,
-  owner: ProfileOwner,
-  userId?: string
-): Promise<void> {
-  // In org context, a user may also select their personal profile.
-  const ownership =
-    owner.type === 'organization' && userId
-      ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
-      : buildOwnershipCondition(owner);
-  const [accessible] = await db
-    .select({ id: agent_environment_profiles.id })
-    .from(agent_environment_profiles)
-    .where(and(eq(agent_environment_profiles.id, profileId), ownership))
-    .limit(1);
-  if (accessible) return;
-
-  throw new ProfileNotFoundError(profileId);
-}
-
 /**
  * Normalized per-source contribution. Profile rows and inline args are both
  * shaped into this so the merge becomes a single reduce.
@@ -209,102 +184,171 @@ type ProfileLayerData = {
   instructions: InstructionForSession[];
 };
 
-// Each child collection is aggregated in a correlated subquery of one SELECT
-// against the profile rows. PostgreSQL evaluates that statement against one
-// MVCC snapshot, so every layer and child table is read atomically without a
-// multi-statement transaction. Filters and ordering mirror the per-profile
-// get*ForSession helpers.
-// Drizzle renders a bare column reference unqualified when it is embedded in
-// a raw sql fragment, which inside a correlated subquery would resolve to the
-// child table's own column instead of the outer profile row. Qualify every
-// column explicitly so each correlation points at the intended table.
-function columnRef(table: string, column: string) {
-  return sql.raw(`"${table}"."${column}"`);
+type SessionCollectionRow = {
+  profile_id: string;
+  kind: 'vars' | 'commands' | 'mcpServers' | 'skills' | 'agents' | 'kiloCommands' | 'instructions';
+  items: unknown;
+};
+
+function sessionCollectionQuery(profileIds: string[]) {
+  const ids = () =>
+    sql.join(
+      profileIds.map(id => sql`${id}::uuid`),
+      sql`, `
+    );
+
+  return sql.join(
+    [
+      sql`
+        select ${agent_environment_profile_vars.profile_id} as profile_id, 'vars' as kind,
+          jsonb_agg(jsonb_build_object(
+            'key', ${agent_environment_profile_vars.key},
+            'value', ${agent_environment_profile_vars.value},
+            'isSecret', ${agent_environment_profile_vars.is_secret},
+            'delivery', ${agent_environment_profile_vars.delivery},
+            'allowedHosts', ${agent_environment_profile_vars.allowed_hosts},
+            'locations', ${agent_environment_profile_vars.injection_locations}
+          )) as items
+        from ${agent_environment_profile_vars}
+        where ${agent_environment_profile_vars.profile_id} in (${ids()})
+        group by ${agent_environment_profile_vars.profile_id}
+      `,
+      sql`
+        select ${agent_environment_profile_commands.profile_id} as profile_id, 'commands' as kind,
+          jsonb_agg(${agent_environment_profile_commands.command} order by ${agent_environment_profile_commands.sequence}) as items
+        from ${agent_environment_profile_commands}
+        where ${agent_environment_profile_commands.profile_id} in (${ids()})
+        group by ${agent_environment_profile_commands.profile_id}
+      `,
+      sql`
+        select ${agent_environment_profile_mcp_servers.profile_id} as profile_id, 'mcpServers' as kind,
+          jsonb_agg(jsonb_build_object(
+            'id', ${agent_environment_profile_mcp_servers.id},
+            'name', ${agent_environment_profile_mcp_servers.name},
+            'type', ${agent_environment_profile_mcp_servers.type},
+            'enabled', ${agent_environment_profile_mcp_servers.enabled},
+            'timeout', ${agent_environment_profile_mcp_servers.timeout},
+            'config', ${agent_environment_profile_mcp_servers.config}
+          )) as items
+        from ${agent_environment_profile_mcp_servers}
+        where ${agent_environment_profile_mcp_servers.profile_id} in (${ids()})
+        group by ${agent_environment_profile_mcp_servers.profile_id}
+      `,
+      sql`
+        select ${agent_environment_profile_skills.profile_id} as profile_id, 'skills' as kind,
+          jsonb_agg(jsonb_build_object(
+            'name', ${agent_environment_profile_skills.name},
+            'sourceType', ${agent_environment_profile_skills.source_type},
+            'sourceUrl', ${agent_environment_profile_skills.source_url},
+            'rawMarkdown', ${agent_environment_profile_skills.raw_markdown},
+            'files', ${agent_environment_profile_skills.files}
+          ) order by ${agent_environment_profile_skills.name}) as items
+        from ${agent_environment_profile_skills}
+        where ${agent_environment_profile_skills.profile_id} in (${ids()})
+          and ${agent_environment_profile_skills.enabled} = true
+        group by ${agent_environment_profile_skills.profile_id}
+      `,
+      sql`
+        select ${agent_environment_profile_agents.profile_id} as profile_id, 'agents' as kind,
+          jsonb_agg(jsonb_build_object(
+            'slug', ${agent_environment_profile_agents.slug},
+            'name', ${agent_environment_profile_agents.name},
+            'config', ${agent_environment_profile_agents.config}
+          ) order by ${agent_environment_profile_agents.slug}) as items
+        from ${agent_environment_profile_agents}
+        where ${agent_environment_profile_agents.profile_id} in (${ids()})
+        group by ${agent_environment_profile_agents.profile_id}
+      `,
+      sql`
+        select ${agent_environment_profile_kilo_commands.profile_id} as profile_id, 'kiloCommands' as kind,
+          jsonb_agg(jsonb_build_object(
+            'name', ${agent_environment_profile_kilo_commands.name},
+            'description', ${agent_environment_profile_kilo_commands.description},
+            'template', ${agent_environment_profile_kilo_commands.template},
+            'agent', ${agent_environment_profile_kilo_commands.agent},
+            'model', ${agent_environment_profile_kilo_commands.model},
+            'subtask', ${agent_environment_profile_kilo_commands.subtask}
+          ) order by ${agent_environment_profile_kilo_commands.sort_order}, ${agent_environment_profile_kilo_commands.name}) as items
+        from ${agent_environment_profile_kilo_commands}
+        where ${agent_environment_profile_kilo_commands.profile_id} in (${ids()})
+          and ${agent_environment_profile_kilo_commands.enabled} = true
+        group by ${agent_environment_profile_kilo_commands.profile_id}
+      `,
+      sql`
+        select ${agent_environment_profile_instructions.profile_id} as profile_id, 'instructions' as kind,
+          jsonb_agg(jsonb_build_object(
+            'name', ${agent_environment_profile_instructions.name},
+            'content', ${agent_environment_profile_instructions.content}
+          ) order by ${agent_environment_profile_instructions.name}) as items
+        from ${agent_environment_profile_instructions}
+        where ${agent_environment_profile_instructions.profile_id} in (${ids()})
+          and ${agent_environment_profile_instructions.enabled} = true
+        group by ${agent_environment_profile_instructions.profile_id}
+      `,
+    ],
+    sql` union all `
+  );
 }
 
-const profileIdRef = columnRef('agent_environment_profiles', 'id');
+async function loadSessionProfileData(
+  db: WorkerDb,
+  profileIds: string[]
+): Promise<ProfileLayerData[]> {
+  // Run inside a transaction so Worker DB clients apply the same lock bound
+  // (`SET LOCAL lock_timeout`) as the previous session-layer transaction.
+  const result = await db.transaction(tx => tx.execute(sessionCollectionQuery(profileIds)));
+  const byProfile = new Map<string, ProfileLayerData>();
+  const profileData: ProfileLayerData[] = [];
+  for (const id of profileIds) {
+    const data: ProfileLayerData = {
+      profileId: id,
+      vars: [],
+      commands: [],
+      mcpServers: [],
+      skills: [],
+      agents: { agents: [], skippedSlugs: [] },
+      kiloCommands: [],
+      instructions: [],
+    };
+    byProfile.set(id.toLowerCase(), data);
+    profileData.push(data);
+  }
 
-const varsForSessionSql = sql<VarForSession[]>`coalesce((
-  select json_agg(json_build_object(
-    'key', ${columnRef('agent_environment_profile_vars', 'key')},
-    'value', ${columnRef('agent_environment_profile_vars', 'value')},
-    'isSecret', ${columnRef('agent_environment_profile_vars', 'is_secret')},
-    'delivery', ${columnRef('agent_environment_profile_vars', 'delivery')},
-    'allowedHosts', ${columnRef('agent_environment_profile_vars', 'allowed_hosts')},
-    'locations', ${columnRef('agent_environment_profile_vars', 'injection_locations')}
-  ))
-  from ${agent_environment_profile_vars}
-  where ${columnRef('agent_environment_profile_vars', 'profile_id')} = ${profileIdRef}
-), '[]'::json)`;
+  for (const row of result.rows as unknown as SessionCollectionRow[]) {
+    const entry = byProfile.get(row.profile_id.toLowerCase());
+    if (!entry) continue;
+    const items = (row.items ?? []) as unknown[];
+    switch (row.kind) {
+      case 'vars':
+        entry.vars = items as VarForSession[];
+        break;
+      case 'commands':
+        entry.commands = items as string[];
+        break;
+      case 'mcpServers':
+        entry.mcpServers = items.map(server =>
+          materializeMcpServerForSession(row.profile_id, server as StoredMcpServerForSessionRow)
+        );
+        break;
+      case 'skills':
+        entry.skills = items.map(skill =>
+          materializeSkillForSession(skill as StoredSkillForSessionRow)
+        );
+        break;
+      case 'agents':
+        entry.agents = materializeAgentsForSession(items as StoredAgentForSessionRow[]);
+        break;
+      case 'kiloCommands':
+        entry.kiloCommands = items as KiloCommandForSession[];
+        break;
+      case 'instructions':
+        entry.instructions = items as InstructionForSession[];
+        break;
+    }
+  }
 
-const commandsForSessionSql = sql<string[]>`coalesce((
-  select json_agg(
-    ${columnRef('agent_environment_profile_commands', 'command')}
-    order by ${columnRef('agent_environment_profile_commands', 'sequence')}
-  )
-  from ${agent_environment_profile_commands}
-  where ${columnRef('agent_environment_profile_commands', 'profile_id')} = ${profileIdRef}
-), '[]'::json)`;
-
-const mcpServersForSessionSql = sql<McpServerForSessionRow[]>`coalesce((
-  select json_agg(json_build_object(
-    'id', ${columnRef('agent_environment_profile_mcp_servers', 'id')},
-    'name', ${columnRef('agent_environment_profile_mcp_servers', 'name')},
-    'type', ${columnRef('agent_environment_profile_mcp_servers', 'type')},
-    'enabled', ${columnRef('agent_environment_profile_mcp_servers', 'enabled')},
-    'timeout', ${columnRef('agent_environment_profile_mcp_servers', 'timeout')},
-    'config', ${columnRef('agent_environment_profile_mcp_servers', 'config')}
-  ))
-  from ${agent_environment_profile_mcp_servers}
-  where ${columnRef('agent_environment_profile_mcp_servers', 'profile_id')} = ${profileIdRef}
-), '[]'::json)`;
-
-const skillsForSessionSql = sql<SkillForSessionRow[]>`coalesce((
-  select json_agg(json_build_object(
-    'name', ${columnRef('agent_environment_profile_skills', 'name')},
-    'sourceType', ${columnRef('agent_environment_profile_skills', 'source_type')},
-    'sourceUrl', ${columnRef('agent_environment_profile_skills', 'source_url')},
-    'rawMarkdown', ${columnRef('agent_environment_profile_skills', 'raw_markdown')},
-    'files', ${columnRef('agent_environment_profile_skills', 'files')}
-  ) order by ${columnRef('agent_environment_profile_skills', 'name')})
-  from ${agent_environment_profile_skills}
-  where ${columnRef('agent_environment_profile_skills', 'profile_id')} = ${profileIdRef}
-    and ${columnRef('agent_environment_profile_skills', 'enabled')} = true
-), '[]'::json)`;
-
-const agentsForSessionSql = sql<AgentForSessionRow[]>`coalesce((
-  select json_agg(json_build_object(
-    'slug', ${columnRef('agent_environment_profile_agents', 'slug')},
-    'name', ${columnRef('agent_environment_profile_agents', 'name')},
-    'config', ${columnRef('agent_environment_profile_agents', 'config')}
-  ) order by ${columnRef('agent_environment_profile_agents', 'slug')})
-  from ${agent_environment_profile_agents}
-  where ${columnRef('agent_environment_profile_agents', 'profile_id')} = ${profileIdRef}
-), '[]'::json)`;
-
-const kiloCommandsForSessionSql = sql<KiloCommandForSession[]>`coalesce((
-  select json_agg(json_build_object(
-    'name', ${columnRef('agent_environment_profile_kilo_commands', 'name')},
-    'description', ${columnRef('agent_environment_profile_kilo_commands', 'description')},
-    'template', ${columnRef('agent_environment_profile_kilo_commands', 'template')},
-    'agent', ${columnRef('agent_environment_profile_kilo_commands', 'agent')},
-    'model', ${columnRef('agent_environment_profile_kilo_commands', 'model')},
-    'subtask', ${columnRef('agent_environment_profile_kilo_commands', 'subtask')}
-  ) order by ${columnRef('agent_environment_profile_kilo_commands', 'sort_order')}, ${columnRef('agent_environment_profile_kilo_commands', 'name')})
-  from ${agent_environment_profile_kilo_commands}
-  where ${columnRef('agent_environment_profile_kilo_commands', 'profile_id')} = ${profileIdRef}
-    and ${columnRef('agent_environment_profile_kilo_commands', 'enabled')} = true
-), '[]'::json)`;
-
-const instructionsForSessionSql = sql<InstructionForSession[]>`coalesce((
-  select json_agg(json_build_object(
-    'name', ${columnRef('agent_environment_profile_instructions', 'name')},
-    'content', ${columnRef('agent_environment_profile_instructions', 'content')}
-  ) order by ${columnRef('agent_environment_profile_instructions', 'name')})
-  from ${agent_environment_profile_instructions}
-  where ${columnRef('agent_environment_profile_instructions', 'profile_id')} = ${profileIdRef}
-    and ${columnRef('agent_environment_profile_instructions', 'enabled')} = true
-), '[]'::json)`;
+  return profileData;
+}
 
 function profileToLayer(data: ProfileLayerData): Layer {
   const envVars: Record<string, string> = {};
@@ -543,97 +587,43 @@ async function mergeProfileLayers(
   // A V2 environment has no single repository, so the repository binding does
   // not apply. The implicit default still does.
   const binds = appliesRepoBindings(args.environment);
+  const includeBinding = Boolean(implicit && binds && repoFullName && platform);
 
-  // Look up the inputs to resolution. The repository binding is independent of
-  // the top-profile lookup, so run them concurrently.
-  const repoBindingLookup =
-    implicit && binds && repoFullName && platform
-      ? getBindingForRepo(db, owner, repoFullName, platform)
-      : Promise.resolve(null);
+  // Resolve the binding, explicit access, or default in one statement. An
+  // explicit-only resolution that names no profile never reads.
+  const selection = await resolveSessionProfileSelection(db, {
+    profileId,
+    owner,
+    userId,
+    includePersonalDefault: args.includePersonalDefault,
+    repoFullName,
+    platform,
+    includeBinding,
+    resolveDefault: implicit && !profileId,
+  });
 
-  const topProfileLookup = (async () => {
-    if (profileId) {
-      await verifyProfileIdAccessible(db, profileId, owner, userId);
-      return { explicitOverrideProfileId: profileId, effectiveDefaultProfileId: null };
-    }
-
-    // Default fills the top slot when no explicit pick is made — even if a
-    // repo binding is also present, in which case the default layers on top.
-    // The environment version does not affect the default. An explicit-only
-    // resolution never reads one.
-    const effectiveDefaultProfileId = implicit
-      ? owner.type === 'organization' && userId
-        ? await getEffectiveDefaultProfileId(db, userId, owner.id, {
-            includePersonalDefault: args.includePersonalDefault,
-          })
-        : await getDefaultProfileId(db, owner)
-      : null;
-    return { explicitOverrideProfileId: null, effectiveDefaultProfileId };
-  })();
-
-  const [repoBindingProfileId, topProfile] = await Promise.all([
-    repoBindingLookup,
-    topProfileLookup,
-  ]);
-  const { explicitOverrideProfileId, effectiveDefaultProfileId } = topProfile;
+  if (profileId && !selection.explicitProfileId) {
+    throw new ProfileNotFoundError(profileId);
+  }
 
   const { base, top } = resolveProfileLayers({
-    repoBindingProfileId,
-    effectiveDefaultProfileId,
-    explicitOverrideProfileId,
+    repoBindingProfileId: selection.repoBindingProfileId,
+    effectiveDefaultProfileId: selection.defaultProfileId,
+    explicitOverrideProfileId: selection.explicitProfileId,
   });
 
   const profilesToLoad: string[] = [];
   if (base) profilesToLoad.push(base.profileId);
   if (top) profilesToLoad.push(top.profileId);
+  const distinctProfileIds = [
+    ...new Map(profilesToLoad.map(id => [id.toLowerCase(), id])).values(),
+  ];
 
-  // Load all resolved profile layers and their child tables in one SELECT.
-  // PostgreSQL evaluates a single statement against a single MVCC snapshot, so
-  // a session prepared during a profile import still sees either the complete
-  // old or the complete new bundle. The outer transaction only supplies the
-  // Worker DB transaction bounds (lock and idle-in-transaction timeouts); it
-  // does not add other read statements.
-  const profileRows =
-    profilesToLoad.length === 0
-      ? []
-      : await db.transaction(tx =>
-          tx
-            .select({
-              profileId: agent_environment_profiles.id,
-              vars: varsForSessionSql,
-              commands: commandsForSessionSql,
-              mcpServers: mcpServersForSessionSql,
-              skills: skillsForSessionSql,
-              agents: agentsForSessionSql,
-              kiloCommands: kiloCommandsForSessionSql,
-              instructions: instructionsForSessionSql,
-            })
-            .from(agent_environment_profiles)
-            .where(inArray(agent_environment_profiles.id, profilesToLoad))
-        );
-
-  // PostgreSQL returns uuid columns in canonical lowercase, while callers may
-  // pass the same UUID with uppercase or mixed-case hex. Key by lowercase so
-  // the row lookup cannot silently miss a non-canonical spelling.
-  const layerRowsById = new Map(profileRows.map(row => [row.profileId.toLowerCase(), row]));
-  // Keep profileData in layer order regardless of the row order Postgres
-  // returns, so layer and skipped-agent ordering stay deterministic.
-  const profileData: ProfileLayerData[] = profilesToLoad.flatMap(id => {
-    const row = layerRowsById.get(id.toLowerCase());
-    if (!row) return [];
-    return [
-      {
-        profileId: id,
-        vars: row.vars,
-        commands: row.commands,
-        mcpServers: row.mcpServers.map(server => mapMcpServerForSession(id, server)),
-        skills: row.skills.map(mapSkillForSession),
-        agents: mapAgentsForSession(row.agents),
-        kiloCommands: row.kiloCommands,
-        instructions: row.instructions,
-      },
-    ];
-  });
+  // One statement reads every collection for every resolved profile, so a
+  // session prepared during an import sees one shared statement snapshot and
+  // the same per-collection filters and orderings, without cross-product rows.
+  const profileData =
+    distinctProfileIds.length === 0 ? [] : await loadSessionProfileData(db, distinctProfileIds);
 
   // Stack layers in precedence order: environment < repo-binding base <
   // explicit/default top < inline. The inline layer is built from the args and

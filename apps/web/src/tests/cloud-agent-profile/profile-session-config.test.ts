@@ -797,6 +797,23 @@ describe('mergeProfileConfiguration', () => {
       expect(result.envVars).toEqual({ SOURCE: 'personal' });
     });
 
+    test("rejects another user's personal profile in org context via profileId", async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const org = await createTestOrganization('test-org', user.id, 0);
+      const orgOwner: ProfileOwner = { type: 'organization', id: org.id };
+      const otherProfileId = await createProfile({ type: 'user', id: other.id }, 'other-personal');
+      await addVar(otherProfileId, 'SOURCE', 'other');
+
+      await expect(
+        mergeProfileConfiguration(db, {
+          owner: orgOwner,
+          userId: user.id,
+          profileId: otherProfileId,
+        })
+      ).rejects.toThrow(ProfileNotFoundError);
+    });
+
     test('member can select an org profile in org context via profileId', async () => {
       const user = await insertTestUser();
       const org = await createTestOrganization('test-org', user.id, 0);
@@ -853,6 +870,21 @@ describe('mergeProfileConfiguration', () => {
     const result = await mergeProfileConfiguration(db, { owner, profileId });
 
     expect(result.envVars).toEqual({ KEY: 'value' });
+  });
+
+  test('resolves profile by uppercase profileId', async () => {
+    const user = await insertTestUser();
+    const owner: ProfileOwner = { type: 'user', id: user.id };
+    const profileId = await createProfile(owner, 'by-uppercase-id');
+    await addVar(profileId, 'KEY', 'value');
+
+    const result = await mergeProfileConfiguration(db, {
+      owner,
+      profileId: profileId.toUpperCase(),
+    });
+
+    expect(result.envVars).toEqual({ KEY: 'value' });
+    expect(result.resolvedProfileId).toBe(profileId);
   });
 
   test('throws ProfileNotFoundError when profileId is not owned by the caller', async () => {
@@ -1160,20 +1192,40 @@ describe('mergeProfileConfiguration', () => {
     ] as const;
 
     /**
-     * A drizzle client over the shared test pool whose query logger records
-     * every SQL statement, so a test can count how often the merge reads
-     * each profile collection table.
+     * A drizzle client over the shared test pool whose client records every
+     * SQL statement sent through pg, including raw `execute` statements. That
+     * makes both per-table reads and the total statement count observable.
      */
     function createQueryCountingDb() {
       const statements: string[] = [];
-      const countingDb = drizzle(pool, {
-        schema,
-        logger: {
-          logQuery: (query: string) => {
-            statements.push(query);
-          },
+      const record = (query: unknown) => {
+        statements.push(typeof query === 'string' ? query : (query as { text: string }).text);
+      };
+      const client = {
+        query: (query: string | { text: string }, params?: unknown[]) => {
+          record(query);
+          return (pool.query as (...args: unknown[]) => unknown).apply(pool, [query, params]);
         },
-      });
+        connect: async () => {
+          const connection = await pool.connect();
+          const originalQuery = connection.query.bind(connection);
+          const originalRelease = connection.release.bind(connection);
+          const transactionClient = connection as unknown as {
+            query: (...args: unknown[]) => unknown;
+            release: (...args: unknown[]) => unknown;
+          };
+          transactionClient.query = (query: unknown, ...args: unknown[]) => {
+            record(query);
+            return (originalQuery as (...a: unknown[]) => unknown)(query, ...args);
+          };
+          transactionClient.release = (...args: unknown[]) => {
+            transactionClient.query = originalQuery as (...a: unknown[]) => unknown;
+            return (originalRelease as (...a: unknown[]) => unknown)(...args);
+          };
+          return connection;
+        },
+      };
+      const countingDb = drizzle(client as unknown as typeof pool, { schema });
       return { countingDb, statements };
     }
 
@@ -1197,6 +1249,10 @@ describe('mergeProfileConfiguration', () => {
       await addCommands(profileId, ['profile-setup-command']);
       await addSkill(profileId, 'reviewer-skill', 'profile skill body', { enabled: true });
       await addAgent(profileId, 'reviewer', 'Reviewer', 'profile reviewer prompt');
+      await addMcpLocal(profileId, 'reviewer-mcp', ['mcp-command'], {
+        environment: { PLAIN: 'value' },
+      });
+      await addInstruction(profileId, 'reviewer-instruction', 'profile instruction body');
 
       const { countingDb, statements } = createQueryCountingDb();
 
@@ -1211,37 +1267,95 @@ describe('mergeProfileConfiguration', () => {
       expect(result.envVars).toEqual({ PROFILE_VAR: 'profile-var-value' });
       expect(result.setupCommands).toEqual(['profile-setup-command']);
       expect(result.agents?.map(a => a.slug)).toEqual(['reviewer']);
+      expect(result.mcpServers?.map(server => server.name)).toEqual(['reviewer-mcp']);
+      expect(result.instructions?.map(instruction => instruction.name)).toEqual([
+        'reviewer-instruction',
+      ]);
 
-      // The single layer SELECT reads every child collection table once; the
-      // default-profile lookup adds one more read of the parent profile table.
-      for (const name of profileCollectionTables) {
-        const expectedReads = name === 'agent_environment_profiles' ? 2 : 1;
-        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: ${expectedReads}`);
-      }
+      // One statement resolves selection and one reads every collection for
+      // the resolved profile, with each table read exactly once.
       expect(statements.length).toBeGreaterThanOrEqual(2);
+      for (const name of profileCollectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
     });
 
     test('an explicit profileId reads its collections once', async () => {
       const user = await insertTestUser();
       const owner: ProfileOwner = { type: 'user', id: user.id };
       const defaultId = await createProfile(owner, 'unused-default', { isDefault: true });
+      await addVar(defaultId, 'DEFAULT_VAR', 'default-var-value');
+      await addCommands(defaultId, ['default-setup-command']);
       await addSkill(defaultId, 'default-skill', 'default skill body');
       const selectedId = await createProfile(owner, 'selected-profile');
+      await addVar(selectedId, 'SELECTED_VAR', 'selected-var-value');
+      await addCommands(selectedId, ['selected-setup-command']);
       await addSkill(selectedId, 'selected-skill', 'selected skill body', { enabled: true });
+      await addAgent(selectedId, 'selected-agent', 'Selected', 'selected agent prompt');
 
       const { countingDb, statements } = createQueryCountingDb();
 
       const result = await mergeProfileConfiguration(countingDb, { owner, profileId: selectedId });
 
+      expect(result.envVars).toEqual({ SELECTED_VAR: 'selected-var-value' });
+      expect(result.setupCommands).toEqual(['selected-setup-command']);
       expect(result.skills?.map(s => s.name)).toEqual(['selected-skill']);
-
-      // The access check and the single layer SELECT each read the parent
-      // profile table; every child collection table is read once.
-      for (const name of profileCollectionTables) {
-        const expectedReads = name === 'agent_environment_profiles' ? 2 : 1;
-        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: ${expectedReads}`);
-      }
+      expect(result.agents?.map(a => a.slug)).toEqual(['selected-agent']);
       expect(statements.length).toBeGreaterThanOrEqual(2);
+      for (const name of profileCollectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
+    });
+
+    test('two resolved layers merge their collections in one statement per table', async () => {
+      const user = await insertTestUser();
+      const owner: ProfileOwner = { type: 'user', id: user.id };
+      const baseProfileId = await createProfile(owner, 'repo-bound-base');
+      await addVar(baseProfileId, 'SHARED_VAR', 'base-value');
+      await addVar(baseProfileId, 'BASE_ONLY_VAR', 'base-only-value');
+      await addCommands(baseProfileId, ['base-setup-command']);
+      await addSkill(baseProfileId, 'base-skill', 'base skill body');
+      await addAgent(baseProfileId, 'base-agent', 'Base Agent', 'base agent prompt');
+      await bindRepo(owner, 'org/repo', 'github', baseProfileId);
+
+      const overrideProfileId = await createProfile(owner, 'explicit-override');
+      await addVar(overrideProfileId, 'SHARED_VAR', 'override-value');
+      await addVar(overrideProfileId, 'OVERRIDE_ONLY_VAR', 'override-only-value');
+      await addCommands(overrideProfileId, ['override-setup-command']);
+      await addSkill(overrideProfileId, 'override-skill', 'override skill body');
+      await addAgent(overrideProfileId, 'override-agent', 'Override Agent', 'override prompt');
+
+      const { countingDb, statements } = createQueryCountingDb();
+
+      const result = await mergeProfileConfiguration(countingDb, {
+        owner,
+        profileId: overrideProfileId,
+        repoFullName: ' ORG/Repo ',
+        platform: 'github',
+      });
+
+      expect(result.envVars).toEqual({
+        SHARED_VAR: 'override-value',
+        BASE_ONLY_VAR: 'base-only-value',
+        OVERRIDE_ONLY_VAR: 'override-only-value',
+      });
+      expect(result.setupCommands).toEqual(['base-setup-command', 'override-setup-command']);
+      expect(result.skills?.map(skill => skill.name).sort()).toEqual([
+        'base-skill',
+        'override-skill',
+      ]);
+      expect(result.agents?.map(agent => agent.slug).sort()).toEqual([
+        'base-agent',
+        'override-agent',
+      ]);
+      expect(result.resolvedProfileId).toBe(overrideProfileId);
+
+      // Selection resolves both layers at once and one collection statement
+      // spans both profiles, reading each table exactly once.
+      expect(statements.length).toBeGreaterThanOrEqual(2);
+      for (const name of profileCollectionTables) {
+        expect(`${name}: ${countTableReads(statements, name)}`).toBe(`${name}: 1`);
+      }
     });
   });
 });

@@ -1163,7 +1163,7 @@ describe('providerReviewRouter inline anchors', () => {
         instanceHint: undefined,
         number: 7,
         event: 'approve',
-        expectedHeadSha,
+        commitSha: expectedHeadSha,
       }
     );
     expect(mockAdmitOperation).toHaveBeenCalledWith(
@@ -1297,6 +1297,10 @@ describe('providerReviewRouter merge head fence', () => {
     );
     expect(gitlabRead.getMergeRequest).not.toHaveBeenCalled();
     expect(gitlabWrite.mergePullRequest).not.toHaveBeenCalled();
+    expect(mockAdmitOperation).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ intent: 'merge' })
+    );
     expect(mockSettleOperation).toHaveBeenCalledWith(
       {},
       expect.objectContaining({

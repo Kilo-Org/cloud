@@ -94,7 +94,7 @@ describe('token metadata cache recency', () => {
       {
         targetEnv,
         executeQuery,
-        nowMs = baseNow + 1_000,
+        nowMs = Date.now(),
       }: {
         targetEnv: Env;
         executeQuery?: HandlerDeps['executeQuery'];

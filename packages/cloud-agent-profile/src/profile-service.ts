@@ -9,10 +9,11 @@ import {
   agent_environment_profile_agents,
   agent_environment_profile_kilo_commands,
   agent_environment_profile_instructions,
+  agent_environment_profile_repo_bindings,
   cli_sessions_v2,
   type AgentEnvironmentProfile,
 } from '@kilocode/db/schema';
-import { eq, and, or, sql } from 'drizzle-orm';
+import { eq, and, or, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { TRPCError } from '@trpc/server';
 import type {
@@ -24,7 +25,10 @@ import type {
   ProfileSummary,
   ProfileSelectorSummary,
   ProfileResponse,
+  RepositoryPlatform,
 } from './types';
+import { buildBindingOwnerCondition } from './repo-binding-db';
+import { canonicalRepoFullName } from './profile-resolution';
 import {
   assertOwnerProfileLimit,
   buildOwnershipCondition,
@@ -783,4 +787,119 @@ export async function getEffectiveDefaultProfileId(
     .limit(1);
 
   return defaultProfile?.id ?? null;
+}
+
+export type SessionProfileSelection = {
+  explicitProfileId: string | null;
+  repoBindingProfileId: string | null;
+  defaultProfileId: string | null;
+};
+
+export type ResolveSessionProfileSelectionArgs = {
+  profileId?: string;
+  owner: ProfileOwner;
+  userId?: string;
+  includePersonalDefault?: boolean;
+  repoFullName?: string;
+  platform?: RepositoryPlatform;
+  includeBinding: boolean;
+  resolveDefault: boolean;
+};
+
+/**
+ * Resolve every profile-selection input for session preparation in one
+ * parameterized statement. Only the applicable subqueries are emitted, so an
+ * explicit-only resolution with no profile named reads nothing. The binding,
+ * explicit-access, and default lookups share that statement's snapshot.
+ */
+export async function resolveSessionProfileSelection(
+  db: WorkerDb,
+  args: ResolveSessionProfileSelectionArgs
+): Promise<SessionProfileSelection> {
+  const { profileId, owner, userId } = args;
+  const selections: SQL[] = [];
+
+  if (profileId) {
+    // In org context, a user may also select their personal profile.
+    const ownership =
+      owner.type === 'organization' && userId
+        ? or(buildOwnershipCondition(owner), buildOwnershipCondition({ type: 'user', id: userId }))
+        : buildOwnershipCondition(owner);
+    selections.push(sql`(
+      select ${agent_environment_profiles.id}
+      from ${agent_environment_profiles}
+      where ${and(eq(agent_environment_profiles.id, profileId), ownership)}
+      limit 1
+    ) as "explicit_profile_id"`);
+  }
+
+  if (args.includeBinding && args.repoFullName && args.platform) {
+    const bindingCondition = and(
+      eq(
+        agent_environment_profile_repo_bindings.repo_full_name,
+        canonicalRepoFullName(args.repoFullName)
+      ),
+      eq(agent_environment_profile_repo_bindings.platform, args.platform),
+      buildBindingOwnerCondition(owner)
+    );
+    selections.push(sql`(
+      select ${agent_environment_profile_repo_bindings.profile_id}
+      from ${agent_environment_profile_repo_bindings}
+      where ${bindingCondition}
+      limit 1
+    ) as "repo_binding_profile_id"`);
+  }
+
+  if (args.resolveDefault && !profileId) {
+    if (owner.type === 'organization' && userId) {
+      const includePersonalDefault = args.includePersonalDefault ?? true;
+      const defaultCondition = and(
+        eq(agent_environment_profiles.is_default, true),
+        includePersonalDefault
+          ? or(
+              eq(agent_environment_profiles.owned_by_user_id, userId),
+              eq(agent_environment_profiles.owned_by_organization_id, owner.id)
+            )
+          : eq(agent_environment_profiles.owned_by_organization_id, owner.id)
+      );
+      selections.push(sql`(
+        select ${agent_environment_profiles.id}
+        from ${agent_environment_profiles}
+        where ${defaultCondition}
+        order by case when ${agent_environment_profiles.owned_by_user_id} = ${userId} then 0 else 1 end
+        limit 1
+      ) as "default_profile_id"`);
+    } else {
+      const defaultCondition = and(
+        buildOwnershipCondition(owner),
+        eq(agent_environment_profiles.is_default, true)
+      );
+      selections.push(sql`(
+        select ${agent_environment_profiles.id}
+        from ${agent_environment_profiles}
+        where ${defaultCondition}
+        limit 1
+      ) as "default_profile_id"`);
+    }
+  }
+
+  if (selections.length === 0) {
+    return { explicitProfileId: null, repoBindingProfileId: null, defaultProfileId: null };
+  }
+
+  const result = await db.transaction(tx =>
+    tx.execute(sql`select ${sql.join(selections, sql`, `)}`)
+  );
+  const row = result.rows[0] as unknown as
+    | {
+        explicit_profile_id?: string | null;
+        repo_binding_profile_id?: string | null;
+        default_profile_id?: string | null;
+      }
+    | undefined;
+  return {
+    explicitProfileId: row?.explicit_profile_id ?? null,
+    repoBindingProfileId: row?.repo_binding_profile_id ?? null,
+    defaultProfileId: row?.default_profile_id ?? null,
+  };
 }

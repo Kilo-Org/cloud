@@ -68,6 +68,7 @@ import {
   retryDelayMs,
 } from '@/lib/auto-routing-usage-hourly-rollup';
 import { autoRoutingUsageHourRetryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { collectPlanNodes, type PlanNode } from '@/tests/helpers/pg-explain.helper';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getAutoRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
 import { isAutoRoutingUsageRollupRow } from '@/lib/usage-analytics/auto-routing-usage-cohort';
@@ -512,28 +513,6 @@ test('merges unmapped users and excludes unmapped and sales demo organizations w
   `);
   expect(markers[0]).toEqual({ general_usage_matches: true });
 });
-
-type PlanNode = {
-  'Node Type'?: string;
-  'Relation Name'?: string;
-  'Actual Rows'?: number;
-  'Actual Loops'?: number;
-  Plans?: PlanNode[];
-};
-
-function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) collectPlanNodes(item, nodes);
-    return nodes;
-  }
-  if (value === null || typeof value !== 'object') return nodes;
-  const record = value as Record<string, unknown>;
-  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-  for (const [key, child] of Object.entries(record)) {
-    if (key !== 'Node Type') collectPlanNodes(child, nodes);
-  }
-  return nodes;
-}
 
 test('pre-aggregates routing slices before joining user and organization lookups', async () => {
   const org = await createOrganization('Routing plan org');

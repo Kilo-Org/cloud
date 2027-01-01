@@ -850,6 +850,8 @@ function createHarness(
     supportsGitFailureEvidence?: boolean;
     /** The trusted startup env the manager reads the launch gate from. */
     inheritedEnv?: NodeJS.ProcessEnv;
+    /** Opts real-git fixture tests into temporary file:// origins. */
+    allowFileProtocolForTest?: boolean;
   } = {}
 ): Harness {
   const frames: ControlPlaneWrapperFrame[] = [];
@@ -1048,6 +1050,7 @@ function createHarness(
     inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
     allocationId: options.allocationId ?? 'alloc-current',
+    ...(options.allowFileProtocolForTest ? { allowFileProtocolForTest: true } : {}),
     readRecentHistory: options.readRecentHistory,
     readHistoryPage: options.readHistoryPage,
     ...(options.releaseCleanupDeadlineMs === undefined
@@ -1767,6 +1770,7 @@ describe('createPreparationManager', () => {
     expect(harness.gitCalls).toContainEqual([
       'clone',
       '--progress',
+      '--',
       expect.any(String),
       spec.directory,
     ]);
@@ -1830,7 +1834,9 @@ describe('createPreparationManager', () => {
             processUtils.git(args, { ...options, env, inheritEnv: false });
           if (distance === 250) {
             // Fail after clone but before the target alias and merge-base check.
-            const first = createHarness(timers({ cloneMs: 10_000 }));
+            const first = createHarness(timers({ cloneMs: 10_000 }), {
+              allowFileProtocolForTest: true,
+            });
             first.setGit((args, options) =>
               args[0] === 'show-ref' ? result(128) : runGit(args, options)
             );
@@ -1839,6 +1845,7 @@ describe('createPreparationManager', () => {
           }
           const harness = createHarness(timers({ cloneMs: 10_000 }), {
             hasGit: existsSync(path.join(directory, '.git')),
+            allowFileProtocolForTest: true,
           });
           harness.setGit(runGit);
           await harness.manager.prepare(spec);
@@ -1917,6 +1924,7 @@ describe('createPreparationManager', () => {
           const prepare = async (reviewBaseBranch: string, expectedHeadSha?: string) => {
             const harness = createHarness(timers({ cloneMs: 10_000 }), {
               hasGit: existsSync(path.join(directory, '.git')),
+              allowFileProtocolForTest: true,
             });
             harness.setGit((args, options) =>
               processUtils.git(args, { ...options, env, inheritEnv: false })
@@ -2095,6 +2103,7 @@ describe('createPreparationManager', () => {
           '--single-branch',
           '--no-tags',
           '--no-checkout',
+          '--',
           `https://${platform}.com/acme/repo.git`,
           spec.directory,
         ]);
@@ -2620,6 +2629,7 @@ describe('createPreparationManager', () => {
       expect(harness.gitCalls[0]).toEqual([
         'clone',
         '--progress',
+        '--',
         'https://github.com/acme/repo.git',
         spec.directory,
       ]);
@@ -6946,6 +6956,59 @@ describe('workspace-first preparation reuse', () => {
     };
   }
 
+  it('fails a sandbox prepare of an unsupported repository URL as a non-retryable setup failure', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-invalid-url-'));
+    const directory = path.join(root, 'workspace');
+    const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
+    const sessionId = `workspace_${workspaceId.slice('worktree_'.length)}` as `workspace_${string}`;
+    try {
+      const harness = createHarness(FAST_TIMERS, {
+        homeRoot: root,
+        realWorkspaceStamps: true,
+        sandboxWorkload: testWorkload(root),
+      });
+      const failed = await harness.manager
+        .prepareSandbox(
+          {
+            workspaceId,
+            sessionId,
+            directory,
+            rootAlias: '/workspace',
+            mode: 'repository',
+            specRevision: 1,
+            attemptId: 'prepare-invalid-url',
+            git: { url: 'ftp://example.test/acme/widgets.git', platform: 'github' },
+          },
+          {
+            sessionId,
+            git: { token: 'fixture-d', platform: 'github' },
+          }
+        )
+        .catch(error => error);
+
+      expect(failed).toBeInstanceOf(SandboxPrepareError);
+      expect(failed).toMatchObject({
+        reason: 'workspace_setup_failed',
+        subtype: 'workspace_setup_unknown',
+        retryable: false,
+        message: 'Repository URL is not supported',
+      });
+      expect(harness.gitCalls).toEqual([]);
+      const credentialFile = path.join(
+        directoryHome(directory, root),
+        '.local/share/kilo/cloud-agent/git-credentials'
+      );
+      expect(
+        await fs.access(credentialFile).then(
+          () => true,
+          () => false
+        )
+      ).toBe(false);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['unstamped after failure', 'stamped after a lost reply'] as const)(
     'prepares the same retained root when it is %s',
     async mode => {
@@ -7167,7 +7230,9 @@ describe('runPrepare LFS filter disablement', () => {
     const fixture = await createPoisonedOrigin();
     try {
       const directory = path.join(fixture.root, 'workspace');
-      const harness = createHarness(timers({ cloneMs: 10_000 }));
+      const harness = createHarness(timers({ cloneMs: 10_000 }), {
+        allowFileProtocolForTest: true,
+      });
       harness.setGit(poisonedRunGit(fixture.systemConfig));
       await harness.manager.prepare(
         routeSpec({
@@ -7188,7 +7253,9 @@ describe('runPrepare LFS filter disablement', () => {
     const fixture = await createPoisonedOrigin({ lfsFileOnMain: false });
     try {
       const directory = path.join(fixture.root, 'review-workspace');
-      const harness = createHarness(timers({ cloneMs: 10_000 }));
+      const harness = createHarness(timers({ cloneMs: 10_000 }), {
+        allowFileProtocolForTest: true,
+      });
       harness.setGit(poisonedRunGit(fixture.systemConfig));
       await harness.manager.prepare(
         routeSpec({

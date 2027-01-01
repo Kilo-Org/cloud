@@ -14,6 +14,7 @@ import {
   githubLfsLockVerificationSchema,
 } from '@kilocode/worker-utils/github-task-lfs';
 import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
+import { parseBufferedJsonBody } from './lib/bounded-read.js';
 import {
   commentSchema,
   issueCreateSchema,
@@ -67,20 +68,13 @@ function parseUrl(value: string): URL | null {
 }
 
 function jsonBody(request: GitHubTaskRequest, contentType = 'application/json'): unknown {
-  if (
-    request.contentType?.split(';', 1)[0].trim().toLowerCase() !== contentType ||
-    !request.body ||
-    request.body.byteLength > MAX_GITHUB_TASK_JSON_BYTES
-  ) {
-    return undefined;
-  }
-  try {
-    return JSON.parse(
-      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(request.body)
-    );
-  } catch {
-    return undefined;
-  }
+  const result = parseBufferedJsonBody(
+    request.contentType,
+    request.body,
+    MAX_GITHUB_TASK_JSON_BYTES,
+    contentType
+  );
+  return result.ok ? result.value : undefined;
 }
 
 function repositoryRead(owner: string, name: string, grant: GitHubTaskGrant): GitHubTaskDecision {

@@ -263,6 +263,7 @@ export function PrReviewSubmit(props: PrReviewSubmitProps) {
               event: selectProviderReviewEvent(event),
               ...(provider.body.length > 0 ? { body: provider.body } : {}),
               ...(provider.comments.length > 0 ? { comments: provider.comments } : {}),
+              ...(headSha.length > 0 ? { expectedHeadSha: headSha } : {}),
             }
           : buildSubmitReviewInput({
               owner,

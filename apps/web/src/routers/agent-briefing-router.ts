@@ -66,23 +66,19 @@ const safeguardInput = {
 async function assertBriefingTenant(
   ctx: TRPCContext,
   organizationId: string | null,
-  options?: { membershipRole: OrganizationRole | null }
+  options: { membershipRole: OrganizationRole | null }
 ): Promise<void> {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (!organizationId) return;
-  if (options) {
-    if (!options.membershipRole) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'Briefing context is no longer accessible',
-      });
-    }
-    await ensureOrganizationAccess(ctx, organizationId, undefined, [
-      { role: options.membershipRole },
-    ]);
-    return;
+  if (!options.membershipRole) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Briefing context is no longer accessible',
+    });
   }
-  await ensureOrganizationAccess(ctx, organizationId);
+  await ensureOrganizationAccess(ctx, organizationId, undefined, [
+    { role: options.membershipRole },
+  ]);
 }
 
 function briefingTargetContextAccessible(target: BriefingSnapshotTarget): boolean {

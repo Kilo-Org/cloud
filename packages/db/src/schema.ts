@@ -10881,6 +10881,10 @@ export const security_finding_notifications = pgTable(
     index('idx_security_finding_notifications_pending')
       .on(table.next_attempt_at, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`),
+    index('idx_security_finding_notifications_pending_created_at')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     index('idx_security_finding_notifications_staged')
       .on(table.created_at, table.id)
       .where(sql`${table.status} = 'staged'`),
@@ -15355,6 +15359,7 @@ export type WebhookTriggerErasureOutboxPayload = {
 
 export type KFactoryOrganizationErasureOutboxPayload = {
   organizationId: string;
+  cursor?: string;
 };
 
 export type ExternalSideEffectOutboxPayload =

@@ -27,6 +27,8 @@ export type BufferedPartText = BufferedRow & {
 export type BufferedMessageText = BufferedRow & {
   kind: 'message';
   properties: z.infer<typeof kilo2ConversationMessageSchema>;
+  /** UTF-8 byte length of the matching `conversation.message.updated` payload. */
+  serializedBytes?: number;
 };
 
 type Buffered = BufferedPartText | BufferedMessageText;

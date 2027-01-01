@@ -1,5 +1,7 @@
+import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { SQL } from 'drizzle-orm';
+import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   cloud_agent_environment_setup_runs,
@@ -7,11 +9,15 @@ import {
   cloud_agent_environments,
 } from '@kilocode/db/schema';
 import {
+  bindNetworkSecretPolicyAad,
+  NETWORK_SECRET_POLICY_AAD_VERSION,
   networkSecretAllocationStore,
+  networkSecretColumns,
   networkSecretWrites,
   parseStoredNetworkValue,
   storedNetworkSecret,
 } from './network-secret-storage';
+import { inMemoryKmsSealer } from './kms-test-double';
 import type { EnvironmentOwner } from './environment-contracts';
 
 const installation = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
@@ -35,6 +41,22 @@ const kmsEnvelope = {
   ciphertext: Buffer.from('sealed').toString('base64'),
 } as const;
 const policy = { allowedHosts: ['api.example.com'], locations: ['header'] };
+const multiHostPolicy: { allowedHosts: string[]; locations: 'header'[] } = {
+  allowedHosts: ['api.example.com', 'cdn.example.com'],
+  locations: ['header'],
+};
+const baseAad = () => 'agent-network-secret:v1:env-1:NPM_TOKEN';
+const { publicKey: rsaPublicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const RSA_PUBLIC_KEY = Buffer.from(rsaPublicKey.export({ type: 'spki', format: 'pem' })).toString(
+  'base64'
+);
+
+function boundKmsEnvelope(value: ReturnType<typeof storedNetworkSecret>) {
+  const envelope = 'envelope' in value ? value.envelope : undefined;
+  if (!envelope || !('aad' in envelope)) throw new Error('expected a bound KMS envelope');
+  const { aad, ...raw } = envelope;
+  return { aad, raw };
+}
 
 describe('storedNetworkSecret', () => {
   it('binds the row AAD to a KMS envelope', () => {
@@ -76,6 +98,155 @@ describe('storedNetworkSecret', () => {
         () => 'aad'
       )
     ).toThrow();
+  });
+
+  it('restricts aadVersion: 2 to KMS envelopes and rejects other versions', () => {
+    expect(() =>
+      parseStoredNetworkValue(
+        JSON.stringify({
+          network: kmsEnvelope,
+          aadVersion: NETWORK_SECRET_POLICY_AAD_VERSION,
+        })
+      )
+    ).not.toThrow();
+    expect(() =>
+      parseStoredNetworkValue(JSON.stringify({ network: envelope.network, aadVersion: 2 }))
+    ).toThrow();
+    for (const aadVersion of [1, 3, '2']) {
+      expect(() =>
+        parseStoredNetworkValue(JSON.stringify({ network: kmsEnvelope, aadVersion }))
+      ).toThrow();
+    }
+  });
+});
+
+describe('networkSecretColumns', () => {
+  const input = { key: 'NPM_TOKEN', value: 'the-network-plaintext', ...multiHostPolicy };
+
+  it('seals KMS rows under a policy-bound AAD and reads them back', async () => {
+    const { sealer, decrypter } = inMemoryKmsSealer();
+    const columns = await networkSecretColumns(sealer, input, baseAad);
+
+    expect(columns.allowed_hosts).toEqual(multiHostPolicy.allowedHosts);
+    expect(columns.injection_locations).toEqual(['header']);
+    const stored = parseStoredNetworkValue(columns.value);
+    expect(stored).toMatchObject({
+      network: { scheme: 'gcp-kms-aes-256-gcm' },
+      aadVersion: NETWORK_SECRET_POLICY_AAD_VERSION,
+    });
+
+    const loaded = storedNetworkSecret(
+      {
+        value: columns.value,
+        allowedHosts: columns.allowed_hosts,
+        locations: columns.injection_locations,
+      },
+      baseAad
+    );
+    expect(loaded).toMatchObject(multiHostPolicy);
+    const { aad, raw } = boundKmsEnvelope(loaded);
+    expect(aad).toBe(bindNetworkSecretPolicyAad(baseAad(), multiHostPolicy));
+    await expect(decrypter.decrypt(raw, aad)).resolves.toBe('the-network-plaintext');
+  });
+
+  it('keeps legacy RSA rows unversioned and never derives their AAD', async () => {
+    const aad = vi.fn(() => 'unused');
+    const columns = await networkSecretColumns(RSA_PUBLIC_KEY, input, aad);
+
+    const stored = JSON.parse(columns.value) as Record<string, unknown>;
+    expect(stored).toHaveProperty('network');
+    expect(stored).not.toHaveProperty('aadVersion');
+    const loaded = storedNetworkSecret(
+      {
+        value: columns.value,
+        allowedHosts: columns.allowed_hosts,
+        locations: columns.injection_locations,
+      },
+      aad
+    );
+    expect('envelope' in loaded && 'aad' in loaded.envelope).toBe(false);
+    expect(aad).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['adds a host', ['api.example.com', 'cdn.example.com', 'extra.example.com']],
+    ['removes a host', ['api.example.com']],
+    ['replaces a host', ['api.example.com', 'evil.example.com']],
+    ['reorders hosts', ['cdn.example.com', 'api.example.com']],
+    ['duplicates a host', ['api.example.com', 'cdn.example.com', 'api.example.com']],
+    ['changes host casing', ['API.example.com', 'cdn.example.com']],
+  ] as const)(
+    'fails ciphertext authentication when the stored policy %s',
+    async (_label, allowedHosts) => {
+      const { sealer, decrypter } = inMemoryKmsSealer();
+      const columns = await networkSecretColumns(sealer, input, baseAad);
+      const loaded = storedNetworkSecret(
+        {
+          value: columns.value,
+          allowedHosts: [...allowedHosts],
+          locations: ['header'],
+        },
+        baseAad
+      );
+      const { aad, raw } = boundKmsEnvelope(loaded);
+      expect(aad).not.toBe(bindNetworkSecretPolicyAad(baseAad(), multiHostPolicy));
+      await expect(decrypter.decrypt(raw, aad)).rejects.toThrow();
+    }
+  );
+
+  it('binds destination locations into the AAD', async () => {
+    const { sealer } = inMemoryKmsSealer();
+    const columns = await networkSecretColumns(sealer, input, baseAad);
+
+    expect(() =>
+      storedNetworkSecret(
+        {
+          value: columns.value,
+          allowedHosts: columns.allowed_hosts,
+          locations: [],
+        },
+        baseAad
+      )
+    ).toThrow();
+    expect(bindNetworkSecretPolicyAad(baseAad(), { ...policy, locations: ['body'] })).not.toBe(
+      bindNetworkSecretPolicyAad(baseAad(), policy)
+    );
+  });
+
+  it('rejects downgrading a v2 row by stripping aadVersion', async () => {
+    const { sealer, decrypter } = inMemoryKmsSealer();
+    const columns = await networkSecretColumns(sealer, input, baseAad);
+    const stored = JSON.parse(columns.value) as {
+      network: unknown;
+      aadVersion: number;
+    };
+    const { aadVersion: _aadVersion, ...downgraded } = stored;
+
+    const loaded = storedNetworkSecret(
+      {
+        value: JSON.stringify(downgraded),
+        allowedHosts: columns.allowed_hosts,
+        locations: columns.injection_locations,
+      },
+      baseAad
+    );
+    const { aad, raw } = boundKmsEnvelope(loaded);
+    expect(aad).toBe(baseAad());
+    await expect(decrypter.decrypt(raw, aad)).rejects.toThrow();
+  });
+
+  it('keeps the policy-bound AAD bounded below the envelope limit at maximum hosts', () => {
+    const allowedHosts = Array.from(
+      { length: NETWORK_SECRET_LIMITS.MAX_HOSTS },
+      (_, index) => `${String(index)}.${'a'.repeat(NETWORK_SECRET_LIMITS.MAX_HOST_LENGTH - 2)}`
+    );
+    expect(allowedHosts.every(host => host.length === NETWORK_SECRET_LIMITS.MAX_HOST_LENGTH)).toBe(
+      true
+    );
+
+    const bound = bindNetworkSecretPolicyAad(baseAad(), { allowedHosts, locations: ['header'] });
+    expect(bound.length).toBeLessThanOrEqual(2_048);
+    expect(bound).toMatch(/:policy:[0-9a-f]{64}$/);
   });
 });
 

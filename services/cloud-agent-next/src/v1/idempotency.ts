@@ -1,6 +1,7 @@
 import {
   admitOperation,
   formatSandboxV1OperationKey,
+  getOperation,
   MAX_CANONICAL_RESULT_BYTES,
   settleOperation,
 } from '@kilocode/db/operation-ledger';
@@ -115,6 +116,36 @@ export function readIdempotencyKey(request: Request): string | null {
   return key;
 }
 
+type ExistingAdmission = Extract<
+  Awaited<ReturnType<typeof admitOperation>>,
+  {
+    admission: 'duplicate_settled' | 'duplicate_in_flight' | 'duplicate_reconcile_in_progress';
+  }
+>;
+
+function liveDuplicateFromSnapshot(
+  row: Awaited<ReturnType<typeof getOperation>> | null,
+  request: IdempotencyRequest,
+  requestSha256: string,
+  nowMs: number
+): ExistingAdmission | null {
+  if (!row) return null;
+  if (Date.parse(row.expires_at) < nowMs) return null;
+  if (row.organization_id !== (request.orgId ?? null)) return null;
+  if (row.canonical_result?.requestSha256 !== requestSha256) return null;
+  const leaseExpiresAt = Date.parse(row.lease_expires_at);
+  switch (row.status) {
+    case 'completed':
+      return { admission: 'duplicate_settled', row };
+    case 'admitted':
+      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_in_flight', row } : null;
+    case 'reconcile_pending':
+      return leaseExpiresAt >= nowMs ? { admission: 'duplicate_reconcile_in_progress', row } : null;
+    default:
+      return null;
+  }
+}
+
 /**
  * Claims one idempotency key. A fresh claim runs the operation and stores its answer in the same
  * 24-hour window; a repeated key replays that answer only when the client intent hashes equal,
@@ -127,13 +158,22 @@ export async function claimIdempotency(
 ): Promise<IdempotencyClaim> {
   const db = getPgDb(env);
   const requestSha256 = await requestHash(request.intent);
+  const operationKey = formatSandboxV1OperationKey({ ...request, idempotencyKey: request.key });
+  const existing = await getOperation(db, {
+    userId: request.userId,
+    domain: 'sandbox_v1',
+    operationKey,
+  });
+  const duplicate = liveDuplicateFromSnapshot(existing, request, requestSha256, Date.now());
+  if (duplicate) return duplicateClaim(env, request, duplicate);
+
   const claimToken = crypto.randomUUID();
   const claim = await admitOperation(db, {
     userId: request.userId,
     orgId: request.orgId,
     domain: 'sandbox_v1',
     intent: request.operation,
-    operationKey: formatSandboxV1OperationKey({ ...request, idempotencyKey: request.key }),
+    operationKey,
     resourceKey: request.parentId,
     taxonomy: 'reconcile-first',
     leaseSeconds: Math.ceil((request.activeForMs ?? STALE_CLAIM_MS) / 1000),
@@ -147,6 +187,47 @@ export async function claimIdempotency(
     retryFailed: true,
   });
 
+  return handleAdmission(env, db, request, claimToken, requestSha256, claim);
+}
+
+async function duplicateClaim(
+  env: Env,
+  request: IdempotencyRequest,
+  claim: ExistingAdmission
+): Promise<IdempotencyClaim> {
+  switch (claim.admission) {
+    case 'duplicate_settled': {
+      const parsed = replayReceipt.safeParse(claim.row.canonical_result);
+      if (!parsed.success) throw replayUnavailable();
+      const receipt = parsed.data;
+      // Authorize the stored resource before the stored answer is read: a
+      // deleted sandbox answers 404 even when its artifact is already gone.
+      await request.beforeReplay?.(receipt.responseResourceId);
+      const body =
+        'responseArtifactKey' in receipt
+          ? await readArtifact(env, receipt.responseArtifactKey, receipt.responseArtifactSha256)
+          : receipt.responseBody;
+      return {
+        kind: 'replay',
+        status: receipt.responseStatus,
+        body,
+        resourceId: receipt.responseResourceId,
+      };
+    }
+    case 'duplicate_in_flight':
+    case 'duplicate_reconcile_in_progress':
+      throw inFlight();
+  }
+}
+
+async function handleAdmission(
+  env: Env,
+  db: ReturnType<typeof getPgDb>,
+  request: IdempotencyRequest,
+  claimToken: string,
+  requestSha256: string,
+  claim: Awaited<ReturnType<typeof admitOperation>>
+): Promise<IdempotencyClaim> {
   switch (claim.admission) {
     case 'canonical_mismatch':
     case 'organization_mismatch':
@@ -169,27 +250,10 @@ export async function claimIdempotency(
         expiresAt: Date.parse(claim.row.expires_at),
       });
     }
-    case 'duplicate_settled': {
-      const parsed = replayReceipt.safeParse(claim.row.canonical_result);
-      if (!parsed.success) throw replayUnavailable();
-      const receipt = parsed.data;
-      // Authorize the stored resource before the stored answer is read: a
-      // deleted sandbox answers 404 even when its artifact is already gone.
-      await request.beforeReplay?.(receipt.responseResourceId);
-      const body =
-        'responseArtifactKey' in receipt
-          ? await readArtifact(env, receipt.responseArtifactKey, receipt.responseArtifactSha256)
-          : receipt.responseBody;
-      return {
-        kind: 'replay',
-        status: receipt.responseStatus,
-        body,
-        resourceId: receipt.responseResourceId,
-      };
-    }
+    case 'duplicate_settled':
     case 'duplicate_in_flight':
     case 'duplicate_reconcile_in_progress':
-      throw inFlight();
+      return duplicateClaim(env, request, claim);
   }
 }
 

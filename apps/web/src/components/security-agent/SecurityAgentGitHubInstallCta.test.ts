@@ -125,6 +125,7 @@ describe('SecurityAgentGitHubInstallCta', () => {
     expect(html).toContain('Connect GitHub to get started');
     expect(html).toContain('GitHub onboarding');
     expect(html).toContain('bg-card');
+    expect(html).not.toContain('sm:flex-row sm:items-end sm:justify-between');
     expect(html).not.toContain('border-dashed');
     expect(html).not.toContain('bg-brand-primary');
     expect(html).toContain('Install GitHub App');

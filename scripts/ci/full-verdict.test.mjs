@@ -444,6 +444,24 @@ test('a workspace row proves by its suite-specific command step', () => {
   assert.equal(mcp.verdict, 'complete-green');
 });
 
+test('all four UTS repo-script shards prove by the repo, script, and unit step', () => {
+  nextJobId = 850;
+  const workspaces = Array.from(
+    { length: 4 },
+    (_, index) => `cloudflare-uts#repo-script-${index + 1}`
+  );
+  const verdict = observe({
+    inventory: miniInventory({ workspaces }),
+    jobs: workspaces.map((_, index) =>
+      job(`test (cloudflare-uts repo-script-${index + 1})`, 'success', [
+        ['Run UTS repo, script, and unit tests'],
+      ])
+    ),
+  });
+  assert.equal(verdict.verdict, 'complete-green');
+  assert.equal(verdict.totals.proven, 4);
+});
+
 test('workspace cache-skip of the command step is reported distinctly', () => {
   nextJobId = 900;
   const verdict = observe({

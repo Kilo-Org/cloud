@@ -4,11 +4,16 @@ import type { EditorProps, OnChange } from '@monaco-editor/react';
 import { checkDraftProviders } from './draft-providers';
 
 const mockUpsertMutateAsync = jest.fn<Promise<unknown>, [unknown]>();
+const mockUpsertReset = jest.fn();
 let mockItems: Array<{ public_id: string; definition: Record<string, unknown> }> = [];
 let mockProviderSlugs: { existing: string[]; byokOnly: string[] } = {
   existing: ['deepinfra'],
   byokOnly: [],
 };
+let mockViewerStatus = 'authenticated';
+let mockKiloUserId: string | undefined = 'user-1';
+let mockViewerAttempt = 'attempt-1';
+let mockViewerSession = 'session-1';
 
 jest.mock('@/components/monaco/monaco-react', () => {
   const ReactActual = jest.requireActual('react') as typeof React;
@@ -36,7 +41,11 @@ jest.mock('./draft-providers', () => {
 jest.mock('@/app/admin/api/custom-llms/hooks', () => ({
   useCustomLlms: () => ({ data: { items: mockItems }, isLoading: false }),
   useProviderSlugs: () => ({ data: mockProviderSlugs }),
-  useUpsertCustomLlm: () => ({ mutateAsync: mockUpsertMutateAsync, isPending: false }),
+  useUpsertCustomLlm: () => ({
+    mutateAsync: mockUpsertMutateAsync,
+    reset: mockUpsertReset,
+    isPending: false,
+  }),
   useCopyCustomLlm: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useDeleteCustomLlm: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useSetCustomLlmEnabled: () => ({
@@ -64,16 +73,30 @@ jest.mock('@/components/ui/dialog', () => {
   };
 });
 
-jest.mock('@/components/ui/alert-dialog', () => ({
-  AlertDialog: () => null,
-  AlertDialogAction: () => null,
-  AlertDialogCancel: () => null,
-  AlertDialogContent: () => null,
-  AlertDialogDescription: () => null,
-  AlertDialogFooter: () => null,
-  AlertDialogHeader: () => null,
-  AlertDialogTitle: () => null,
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: mockViewerStatus, kiloUserId: mockKiloUserId }),
+  useUtsBrowserStatus: () => ({
+    viewerAttempt: mockViewerAttempt,
+    viewerSession: mockViewerSession,
+  }),
 }));
+
+jest.mock('@/components/ui/alert-dialog', () => {
+  const ReactActual = jest.requireActual('react') as typeof React;
+  const PassThrough = ({ children }: { children?: React.ReactNode }) =>
+    ReactActual.createElement(ReactActual.Fragment, null, children);
+  return {
+    AlertDialog: ({ open, children }: { open?: boolean; children?: React.ReactNode }) =>
+      open ? ReactActual.createElement(ReactActual.Fragment, null, children) : null,
+    AlertDialogAction: PassThrough,
+    AlertDialogCancel: PassThrough,
+    AlertDialogContent: PassThrough,
+    AlertDialogDescription: PassThrough,
+    AlertDialogFooter: PassThrough,
+    AlertDialogHeader: PassThrough,
+    AlertDialogTitle: PassThrough,
+  };
+});
 
 // Linkedom dispatches input events but does not emulate the browser change-event plugin.
 jest.mock('@/components/ui/input', () => {
@@ -92,6 +115,15 @@ const VALID_DEFINITION = {
   disable_url_suffix: false,
   organization_ids: [],
   group_ids: [],
+};
+
+const PUBLIC_DEFINITION = {
+  display_name: 'Test Model',
+  context_length: 8192,
+  max_completion_tokens: 1024,
+  base_url: 'https://api.example.com/v1',
+  disable_url_suffix: false,
+  public: { inference_providers: ['deepinfra'], description: 'Public model' },
 };
 
 async function withEditor(
@@ -192,8 +224,13 @@ async function clickSave(container: HTMLElement) {
 
 beforeEach(() => {
   mockUpsertMutateAsync.mockReset().mockResolvedValue({});
+  mockUpsertReset.mockClear();
   mockItems = [];
   mockProviderSlugs = { existing: ['deepinfra'], byokOnly: [] };
+  mockViewerStatus = 'authenticated';
+  mockKiloUserId = 'user-1';
+  mockViewerAttempt = 'attempt-1';
+  mockViewerSession = 'session-1';
   (checkDraftProviders as jest.MockedFunction<typeof checkDraftProviders>).mockClear();
 });
 
@@ -336,6 +373,73 @@ it('re-checks draft providers when the definition or provider slugs change', asy
     });
     expect(checkDraftProvidersMock).toHaveBeenCalledTimes(3);
     expect(container.textContent).toContain('Custom LLMs cannot use BYOK-only providers');
+  });
+});
+
+it('retires credential drafts and staged public confirmation on peer-tab sign-out', async () => {
+  await withEditor(async container => {
+    await openCreateDialog(container);
+    const publicId = container.querySelector<HTMLInputElement>('input#public-id');
+    const credentials = editorByLabel(container, 'Custom LLM credentials JSON');
+    const definition = editorByLabel(container, 'Custom LLM definition JSON');
+    if (!publicId) throw new Error('Missing public ID input');
+
+    await act(async () => {
+      setInput(publicId, 'acme/test-model');
+      setInput(credentials, '{"type": "api_key", "api_key": "secret-key"}');
+      setInput(definition, JSON.stringify(PUBLIC_DEFINITION));
+    });
+    await clickSave(container);
+    expect(container.textContent).toContain('Make this custom LLM public?');
+    expect(mockUpsertMutateAsync).not.toHaveBeenCalled();
+    mockUpsertReset.mockClear();
+
+    await act(async () => {
+      const event = new Event('storage');
+      Object.defineProperty(event, 'key', { value: 'nextauth.message' });
+      Object.defineProperty(event, 'newValue', {
+        value: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      });
+      window.dispatchEvent(event);
+    });
+
+    expect(
+      container.querySelector('textarea[aria-label="Custom LLM credentials JSON"]')
+    ).toBeNull();
+    expect(container.textContent).not.toContain('secret-key');
+    expect(container.textContent).not.toContain('Make this custom LLM public?');
+    expect(mockUpsertReset).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('retires credential drafts and staged public confirmation when the viewer changes', async () => {
+  await withEditor(async (container, rerender) => {
+    await openCreateDialog(container);
+    const publicId = container.querySelector<HTMLInputElement>('input#public-id');
+    const credentials = editorByLabel(container, 'Custom LLM credentials JSON');
+    const definition = editorByLabel(container, 'Custom LLM definition JSON');
+    if (!publicId) throw new Error('Missing public ID input');
+
+    await act(async () => {
+      setInput(publicId, 'acme/test-model');
+      setInput(credentials, '{"type": "api_key", "api_key": "secret-key"}');
+      setInput(definition, JSON.stringify(PUBLIC_DEFINITION));
+    });
+    await clickSave(container);
+    expect(container.textContent).toContain('Make this custom LLM public?');
+    mockUpsertReset.mockClear();
+
+    mockKiloUserId = 'user-2';
+    mockViewerAttempt = 'attempt-2';
+    mockViewerSession = 'session-2';
+    await rerender();
+
+    expect(
+      container.querySelector('textarea[aria-label="Custom LLM credentials JSON"]')
+    ).toBeNull();
+    expect(container.textContent).not.toContain('secret-key');
+    expect(container.textContent).not.toContain('Make this custom LLM public?');
+    expect(mockUpsertReset).toHaveBeenCalledTimes(1);
   });
 });
 

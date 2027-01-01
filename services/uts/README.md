@@ -551,9 +551,27 @@ its code exchange answering 503 and `Retry-After`.
 | `PLAY_INTEGRITY_GCP` | federated credential binding (production, required) | Cloudflare GCP Workload Identity Federation binding impersonating `kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com` with scope `https://www.googleapis.com/auth/playintegrity` |
 | `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` | development only (local bundle `UTS_LOCAL_SECRETS`) | the JSON key of the local stand-in service account (`scripts/attest-e2e.ts`); retired from STS, never granted by `services/sts/policy/uts.yaml` and never read in production; unused when `PLAY_INTEGRITY_GCP` is bound |
 | `ATTEST_DEV_ENDPOINTS` | development only | a stand-in App Attest root and Play Integrity origin on loopback; refused outside development or whenever `PLAY_INTEGRITY_GCP` is bound |
+| `ATTEST_E2E_ED25519_PUBLIC_KEY` | var (optional synthetic E2E) | a base64 SPKI-encoded Ed25519 public key (44 bytes); for `e2e_ed25519` only |
+| `ATTEST_E2E_ALLOWED_ACCOUNT_IDS` | var (optional synthetic E2E) | 1 to 16 comma-separated trimmed lowercase UUIDs of accounts allowed to use `e2e_ed25519` |
+
+The two synthetic E2E vars must be set and valid together, or neither. Setting either alone enables
+attestation and reports the missing or invalid partner as misconfigured.
 
 The Apple App Attestation Root CA is pinned in code (`APPLE_APP_ATTEST_ROOT`, checked by its
 SHA-256). Google's token endpoint and API URLs are fixed; the key file's `token_uri` is ignored.
+
+**Browser admission.** `kilo-mobile` can request Turnstile-verified interactive browser admission
+instead of device attestation at `/token` by adding `mobile_admission=browser_verified`
+(`UTS_MOBILE_BROWSER_ADMISSION_PARAM` / `UTS_MOBILE_BROWSER_ADMISSION_VALUE`) to `/authorize`.
+Only `kilo-mobile` accepts the parameter; another client, a repeated parameter, or another value
+answers `invalid_request`. Interactive confirmation verifies Turnstile with action `mobile-authorize`
+(`TURNSTILE_MOBILE_AUTHORIZE_ACTION`). Approved codes store immutable
+`uts.authorization_codes.mobile_browser_verified` provenance (migrations `0184` and `0185`,
+constrained by `authorization_codes_mobile_browser_verified_shape` to first-party `kilo-mobile`
+codes with a browser session). For such a code, a proof-less `/token` claim answers
+`browser_verified` (`reused` when a consumed code is replayed) and the exchange succeeds without
+device attestation while no `uts.code_attestations` row exists for the code;
+`uts.require_code_attestation()` allows proofless consumption only in that state.
 
 **App contract.** The challenge is the lowercase hex SHA-256 of
 `kilo-uts-attestation-v1:<code>` (`@kilocode/uts-contracts` `attestation.ts`), with the code as the
@@ -564,17 +582,23 @@ redirect delivered it. The token request adds:
 | `app_attest_key` (the install holds no key for UTS: first sign-in, or after `attestation_required`) | the new key's id, standard base64 | `attestKey(keyId, challenge)`, standard base64 |
 | `app_attest_assertion` (every other sign-in) | the stored key's id | `generateAssertion(keyId, challenge)`, standard base64 |
 | `play_integrity` | absent | the token of a standard request whose `requestHash` is the challenge itself (`requestIntegrityCheckAsync(challenge)`), as returned |
+| `e2e_ed25519` (synthetic E2E only) | absent | a base64url 64-byte Ed25519 signature over the UTF-8 challenge bytes; keyless and skips Play Integrity |
 
 App Attest signs `SHA-256(UTF-8(challenge))` as its client data hash. Once `attestKey` ran for a
 key, the app stores its id and sends only assertions for it, also when the attestation's answer
 was lost; it attests a new key only after `attestation_required`. An exchange without an
 attestation, an assertion of a key UTS does not hold, or an attestation of a key UTS holds
 already answers `attestation_required` (400) and leaves the code usable while its 60 seconds
-last. A refused attestation answers `invalid_grant` and the code never exchanges. A dependency
-failure answers 503 with `Retry-After`; the app retries the same exchange. A retry of an attested
-exchange (same code, verifier and DPoP key, a fresh proof) needs no attestation and gets the same
-grant. UTS treats the Play Integrity token as opaque (base64url characters and dots, at most 16
-KiB); `decodeIntegrityToken` decides.
+last. A refused attestation answers `invalid_grant` and the code never exchanges. A terminal device
+attestation refusal also carries `X-Kilo-Attestation-Refused: 1`
+(`UTS_ATTESTATION_REFUSAL_HEADER`) so mobile clients can distinguish it from an unrelated
+`invalid_grant`; the header is returned alongside `400 invalid_grant` for terminal attestation
+refusals at `/token` (`src/attest/gate.ts`) and for malformed or refused email start proofs
+(`src/signin/native/routes.ts`), and is omitted on unrelated `invalid_grant` responses. A
+dependency failure answers 503 with `Retry-After`; the app retries the same exchange. A retry of an
+attested exchange (same code, verifier and DPoP key, a fresh proof) needs no attestation and gets
+the same grant. UTS treats the Play Integrity token as opaque (base64url characters and dots, at
+most 16 KiB); `decodeIntegrityToken` decides.
 
 **Checks.** App Attest: the chain to the pinned root with each certificate valid now, the nonce
 `SHA-256(authData || clientDataHash)` in the credential certificate, the key id as the SHA-256 of
@@ -583,6 +607,10 @@ its key, the App ID hash, counter 0, the production AAGUID (development also acc
 signature over `SHA-256(authenticatorData || clientDataHash)`, its App ID hash, and a counter above
 the stored one. Play Integrity: `requestHash`, the package (request and app), a verdict under 5
 minutes old, `PLAY_RECOGNIZED`, an accepted signing certificate and `MEETS_DEVICE_INTEGRITY`.
+`e2e_ed25519`: a keyless base64url 64-byte Ed25519 signature over the UTF-8 challenge bytes; it
+skips Play Integrity and is accepted only when both synthetic E2E vars are configured, the client
+is `kilo-mobile`, the account is allowlisted, and the signature verifies (native email start
+refuses it).
 
 **Statements and calls per mobile sign-in.** `claimCodeAttestation` (`src/attest/statements.ts`) checks the code against
 the request (client, redirect URI, PKCE challenge, DPoP key, lifetime) before any verification, so
@@ -1055,11 +1083,12 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
   sandbox destination allowlist or the organization role), `401 invalid_token`, `403
   insufficient_scope` (another scope or workload), `403 access_denied` with the closed reason from
   `SANDBOX_GRANT_DENIALS` (`account_inactive`, `membership_denied`, `session_conflict`,
-  `subject_reset`) or `SANDBOX_TOKEN_DENIALS` (`unknown_grant`, `grant_ended`,
-  `scope_not_granted`, `account_inactive`, `membership_denied`); a mint whose grant expires before
-  the answer is `grant_ended`. `404 not_found` (off), `503 temporarily_unavailable` with
-  `Retry-After` (identity store, signer, or a mint in the second of an account reset), `500
-  server_error`.
+  `sso_required`, `subject_reset`) or `SANDBOX_TOKEN_DENIALS` (`unknown_grant`, `grant_ended`,
+  `scope_not_granted`, `account_inactive`, `membership_denied`, `sso_required`); sandbox grants
+  carry no SSO proof and are unconditionally refused with `sso_required` whenever the organization
+  requires SSO. A mint whose grant expires before the answer is `grant_ended`. `404 not_found`
+  (off), `503 temporarily_unavailable` with `Retry-After` (identity store, signer, or a mint in the
+  second of an account reset), `500 server_error`.
 
 ## Account API, PATs and org bot keys
 

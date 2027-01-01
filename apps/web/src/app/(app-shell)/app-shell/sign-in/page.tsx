@@ -22,10 +22,12 @@ export const metadata: Metadata = {
 /**
  * Device auth runs before the app has a session, so it cannot mint a hand-off token. This is the
  * one shell page that starts from an unauthenticated browser, with a callback path restricted to
- * the shell and device auth. On unregistered deployments where UTS is not served it is the NextAuth
- * SSO form, with no marketing aside and no link that leaves the shell, as before; where UTS serves, a
- * button navigates to the UTS sign-in start, which returns to that callback path. Like the SSO
- * form, it renders no link.
+ * the shell and device auth. When a session cookie is present, signed-in browsers redirect
+ * directly to that callback path and unavailable session checks render a retry message. Otherwise,
+ * non-speculative direct (`none`) and `same-origin` arrivals with no NextAuth session to reconnect
+ * redirect immediately to `/api/auth/uts/start` with the resolved callback URL and SSO routing
+ * hint. Reconnect arrivals, speculative prefetches/prerenders, and other arrivals render a button
+ * (not a link) that navigates to the same UTS sign-in start route.
  */
 type PageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;

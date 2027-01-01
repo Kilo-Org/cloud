@@ -1,6 +1,4 @@
-import { connection, type NextRequest } from 'next/server';
 import * as z from 'zod';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { api_request_log_2 } from '@kilocode/db/schema';
 import { and, eq, asc, count, inArray, like, type SQL } from 'drizzle-orm';
@@ -9,27 +7,15 @@ import {
   apiRequestLogBlobSchema,
   getApiRequestLogBlob,
 } from '@kilocode/web-shared/lib/r2/api-request-log';
-import { canCurrentUserExportApiRequestLogs } from '@/lib/admin/admin-permissions';
-import { isAppOriginRequest } from '@kilocode/web-shared/lib/admin/admin-guard';
-import {
-  adminActionContextFromHeaders,
-  auditedAdminRoute,
-  recordAdminAction,
-  setAdminAuditActor,
-} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import {
   buildLogExportFilterConditions,
   formatExportPayload,
   formatTimestamp,
   jsonError,
   keysetAfterCondition,
-  logExportAuditDetails,
-  logExportFilename,
-  parseLogExportFilters,
-  streamBatchedZipExport,
-  zipDownloadResponse,
   type LogExportFilters,
 } from '@/lib/admin/log-export';
+import { createAdminLogExportRoute } from '@/lib/admin/log-export-route';
 import { escapeLikePattern } from '@/lib/sql-like';
 import { MAX_LOG_EXPORT_IDS, splitIdList } from '@/lib/admin/log-export-ids';
 
@@ -115,28 +101,22 @@ const keysetColumns = {
   createdAt: api_request_log_2.created_at,
 };
 
+type Params = { ids: string[]; generationIds: string[] };
+
 // A GET that writes: the export records its own row once it has matches.
-export const GET = auditedAdminRoute(
-  { kind: 'handler', actions: ['api_request_log.download'] },
-  async (request: NextRequest) => {
-    if (!isAppOriginRequest(request.headers)) {
-      return jsonError('Cross-origin request refused', 403);
-    }
-    const startedAt = Date.now();
-    await connection();
-
-    const { user, authFailedResponse, webSessionPepper } = await getUserFromAuth({
-      adminOnly: true,
-    });
-    if (authFailedResponse) {
-      return authFailedResponse;
-    }
-    setAdminAuditActor(user);
-    if (!(await canCurrentUserExportApiRequestLogs(user.id, { webSessionPepper }))) {
-      return jsonError('API request log export access required', 403);
-    }
-
-    const searchParams = request.nextUrl.searchParams;
+export const GET = createAdminLogExportRoute<Params, Row>({
+  auditAction: 'api_request_log.download',
+  trpcPath: '/admin/api/api-request-log/download',
+  auditMessage: 'Started API request log ZIP export',
+  filenamePrefix: 'api-request-log',
+  maxDurationSeconds: maxDuration,
+  auditMetadata: ({ ids, generationIds }) => ({
+    logIds: ids.length > 0 ? ids : null,
+    generationIdCount: generationIds.length,
+  }),
+  filenameSuffix: ({ ids }) =>
+    ids.length === 1 ? `_id-${ids[0]}` : ids.length > 1 ? `_${ids.length}-ids` : '',
+  parseParams: searchParams => {
     const ids = splitIdList(...searchParams.getAll('id'));
     const generationIds = splitIdList(...searchParams.getAll('generationId'));
     if (ids.length > MAX_LOG_EXPORT_IDS || generationIds.length > MAX_LOG_EXPORT_IDS) {
@@ -149,12 +129,9 @@ export const GET = auditedAdminRoute(
     if (invalidId !== undefined) {
       return jsonError(`Invalid log ID ${JSON.stringify(invalidId)}. Use the usage UUID.`, 400);
     }
-
-    const parsedFilters = await parseLogExportFilters(searchParams);
-    if (!parsedFilters.ok) {
-      return parsedFilters.response;
-    }
-    const { filters } = parsedFilters;
+    return { ids, generationIds };
+  },
+  prepare: (filters, { ids, generationIds }) => {
     const filter = buildFilter(filters, ids, generationIds);
     const fetchBatch = (lastRow: Row | null): Promise<Row[]> =>
       db
@@ -164,40 +141,8 @@ export const GET = auditedAdminRoute(
         .orderBy(asc(api_request_log_2.created_at), asc(api_request_log_2.id))
         .limit(BATCH_SIZE);
 
-    const firstBatch = await fetchBatch(null);
-    if (firstBatch.length === 0) {
-      return jsonError('No records found for the given criteria', 404);
-    }
-
-    const audit = logExportAuditDetails(filters);
-    await recordAdminAction(
-      {
-        ...adminActionContextFromHeaders(user, request.headers),
-        trpcPath: '/admin/api/api-request-log/download',
-      },
-      {
-        action: 'api_request_log.download',
-        target: audit.target,
-        message: 'Started API request log ZIP export',
-        metadata: {
-          logIds: ids.length > 0 ? ids : null,
-          generationIdCount: generationIds.length,
-          ...audit.metadata,
-        },
-      }
-    );
-
-    const stream = streamBatchedZipExport<Row>({
-      startedAt,
-      maxDurationSeconds: maxDuration,
-      order: 'creation time',
-      firstBatch,
+    return {
       fetchBatch,
-      assertAuthorized: async () => {
-        if (!(await canCurrentUserExportApiRequestLogs(user.id, { webSessionPepper }))) {
-          throw new Error('API request log export access required');
-        }
-      },
       remainingRows: async lastRow => {
         const [remaining] = await db
           .select({ total: count() })
@@ -247,9 +192,6 @@ export const GET = auditedAdminRoute(
           }
         }
       },
-    });
-
-    const suffix = ids.length === 1 ? `_id-${ids[0]}` : ids.length > 1 ? `_${ids.length}-ids` : '';
-    return zipDownloadResponse(stream, logExportFilename('api-request-log', filters, suffix));
-  }
-);
+    };
+  },
+});

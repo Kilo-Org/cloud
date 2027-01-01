@@ -2,7 +2,11 @@
 import { atom, createStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type GlanceableAgentsSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
+import {
+  buildGlanceableSnapshot,
+  buildOpaqueScopeKey,
+  type GlanceableAgentsSnapshot,
+} from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { type SessionManager } from '@kilocode/cloud-agent-sdk';
 
@@ -40,20 +44,55 @@ import {
   unregisterGlanceableSink,
 } from './sink-registry';
 
+const persistMock = vi.hoisted(() => ({
+  restore: vi.fn<() => Promise<void>>(async () => undefined),
+  lastSnapshot: null as GlanceableAgentsSnapshot | null,
+  localScopeKey: null as string | null,
+  authenticatedScopeKey: null as string | null,
+}));
+const askBindingMock = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  let settle: () => Promise<void> = async () => undefined;
+  return {
+    listeners,
+    setSettle(next: () => Promise<void>) {
+      settle = next;
+    },
+    settle: () => settle(),
+    reset() {
+      listeners.clear();
+      settle = async () => undefined;
+    },
+  };
+});
+const fenceMock = vi.hoisted(() => ({ blankEpoch: 0, orgLost: false }));
+
 // The refresh restores the persisted snapshot so the publisher fences against
-// it; the restore is mocked so this pure suite drives the derive itself.
+// it; the restore and fences are mocked so this pure suite drives the derive.
 vi.mock('./persist', async importOriginal => {
   const actual = await importOriginal<typeof PersistModule>();
   return {
     ...actual,
-    restorePersistedGlanceable: vi.fn(async () => undefined),
-    getLastGlanceableSnapshot: () => null,
+    restorePersistedGlanceable: persistMock.restore,
+    getLastGlanceableSnapshot: () => persistMock.lastSnapshot,
+    getLocalScopeKey: () => persistMock.localScopeKey,
+    getRestoredSignedInScope: () => null,
+    getAuthenticatedGlanceableScopeKey: async () => persistMock.authenticatedScopeKey,
   };
 });
+vi.mock('./cleanup', () => ({
+  getTerminalBlankEpoch: () => fenceMock.blankEpoch,
+  isGlanceableOrgLost: () => fenceMock.orgLost,
+}));
 vi.mock('./ask-binding', () => ({
   recordSelectedAsk: vi.fn(),
-  subscribeAskBound: () => () => undefined,
-  whenAskBindingSettled: async () => undefined,
+  subscribeAskBound: (listener: () => void) => {
+    askBindingMock.listeners.add(listener);
+    return () => {
+      askBindingMock.listeners.delete(listener);
+    };
+  },
+  whenAskBindingSettled: () => askBindingMock.settle(),
 }));
 // The ack store's hydration read, so a case can hold the store in `loading`.
 vi.mock('@/lib/persist/encrypted-kv', async () => {
@@ -555,6 +594,16 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     _resetHomeWidgetDataForTests();
     resetSessionAttentionKvFake();
     __resetSessionAttentionForTests();
+    fenceMock.blankEpoch = 0;
+    fenceMock.orgLost = false;
+    persistMock.localScopeKey = null;
+    persistMock.lastSnapshot = null;
+    persistMock.authenticatedScopeKey = buildOpaqueScopeKey({
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+    });
+    persistMock.restore.mockReset().mockResolvedValue(undefined);
+    askBindingMock.reset();
     // Settle the store first, so the wait below resolves at once unless a case
     // deliberately holds it, instead of every case paying the deadline.
     await __hydrateSessionAttentionForTests();
@@ -642,5 +691,107 @@ describe('refreshGlanceableSurfacesFromRows', () => {
       waitingAgents: [{ title: 'Fix flaky test', kind: 'permission' }],
     });
     release();
+  });
+
+  it('drops a stale-scope refresh when a privacy blank lands while restore is pending', async () => {
+    const { snapshots, release } = collectSink();
+    persistMock.restore.mockImplementationOnce(async () => {
+      fenceMock.blankEpoch += 1;
+    });
+
+    await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('drops a refresh when the local scope key belongs to another scope', async () => {
+    persistMock.localScopeKey = 'terminal:privacy';
+    const { snapshots, release } = collectSink();
+
+    await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('drops a refresh when the signed-in identity moved to another scope', async () => {
+    persistMock.authenticatedScopeKey = buildOpaqueScopeKey({
+      userId: 'user-2',
+      organizationId: 'org-2',
+    });
+    const { snapshots, release } = collectSink();
+
+    await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('keeps a newer local snapshot when the caller clock predates it', async () => {
+    persistMock.lastSnapshot = buildGlanceableSnapshot({
+      sessions: [],
+      userId: scope.userId,
+      organizationId: scope.organizationId,
+      now: 1000,
+    });
+    const { snapshots, release } = collectSink();
+
+    await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+
+    expect(snapshots).toEqual([]);
+    release();
+  });
+
+  it('waits for the ask bind and redraws once its request binding lands', async () => {
+    const { snapshots, release } = collectSink();
+    askBindingMock.setSettle(() => {
+      for (const listener of askBindingMock.listeners) {
+        listener();
+      }
+      return Promise.resolve();
+    });
+
+    await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]?.revision).toBeGreaterThan(snapshots[0]?.revision ?? 0);
+    expect(askBindingMock.listeners.size).toBe(0);
+    release();
+  });
+
+  it('holds the run open until native start and terminal submissions settle', async () => {
+    const snapshots: GlanceableAgentsSnapshot[] = [];
+    const start = Promise.withResolvers<undefined>();
+    const terminal = Promise.withResolvers<undefined>();
+    const sink: GlanceableSink = {
+      publish: snapshot => {
+        snapshots.push(snapshot);
+      },
+      startOrUpdate: () => undefined,
+      endImmediate: () => undefined,
+      waitForNativeStart: () => start.promise,
+      waitForNativeTerminal: () => terminal.promise,
+    };
+    registerGlanceableSink(sink);
+    let settled = false;
+    try {
+      const run = (async () => {
+        await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+        settled = true;
+      })();
+      await vi.waitFor(() => {
+        expect(snapshots).toHaveLength(1);
+      });
+      expect(settled).toBe(false);
+      start.resolve(undefined);
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      terminal.resolve(undefined);
+      await run;
+      expect(settled).toBe(true);
+    } finally {
+      unregisterGlanceableSink(sink);
+    }
   });
 });

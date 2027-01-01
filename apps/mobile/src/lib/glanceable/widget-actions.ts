@@ -11,9 +11,11 @@ import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
+import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 
 import { answerSessionPermission } from './approve-ask';
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
+import { subscribeAskBound, whenAskBindingSettled } from './ask-binding';
 import { resolveAnsweredRaises } from './attention-rows';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
 import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
@@ -21,6 +23,7 @@ import { createGlanceablePublisher } from './create-publisher';
 import { rankApprovableSessions } from './front-approval';
 import { matchPendingPermissionId } from './pending-permission';
 import { readSignedInScope } from './scope';
+import { getGlanceableSinks } from './sink-registry';
 
 /**
  * The widget's in-place Approve and the headless tRPC work behind it. The
@@ -186,6 +189,24 @@ function readPending(
     : trpcClient.cloudAgentNext.getPendingInteractions.query({ cloudAgentSessionId });
 }
 
+/** The scope/credential refusals shared by the session and pending reads. */
+function classifyScopeRefusal(
+  organizationId: string | null,
+  error: unknown
+): 'stale' | 'open-app' | null {
+  if (error instanceof MobileUtsError && error.code === 'invalid_scope') {
+    return 'stale';
+  }
+  // The organization read needs an organization-bound grant this personal
+  // grant cannot mint: the receiver refuses it before the procedure runs.
+  // The permission may well still be pending, so the press is not stale:
+  // the caller opens the app, where the permission can be answered.
+  if (organizationId !== null && isUnauthorizedTrpcError(error)) {
+    return 'open-app';
+  }
+  return null;
+}
+
 async function readPendingInteractions(
   organizationId: string | null,
   cloudAgentSessionId: string
@@ -193,14 +214,11 @@ async function readPendingInteractions(
   try {
     return { kind: 'read', pending: await readPending(organizationId, cloudAgentSessionId) };
   } catch (error) {
-    if (error instanceof MobileUtsError && error.code === 'invalid_scope') {
+    const refusal = classifyScopeRefusal(organizationId, error);
+    if (refusal === 'stale') {
       return { kind: 'stale' };
     }
-    // The organization read needs an organization-bound grant this personal
-    // grant cannot mint: the receiver refuses it before the procedure runs.
-    // The permission may well still be pending, so the press is not stale:
-    // the caller opens the app, where the permission can be answered.
-    if (organizationId !== null && isUnauthorizedTrpcError(error)) {
+    if (refusal === 'open-app') {
       return { kind: 'open-app' };
     }
     throw error;
@@ -261,6 +279,19 @@ async function approveVisiblePermission(
         cloudAgentSessionId = await resolveCloudAgentSessionId(row.id);
       } catch (error) {
         if (error instanceof NotApprovableError) {
+          return { outcome: STALE_APPROVAL, sessions };
+        }
+        const refusal = classifyScopeRefusal(organizationId, error);
+        if (refusal === 'open-app') {
+          return {
+            outcome: { kind: 'no-permission', answeredSessionId: null },
+            sessions,
+          };
+        }
+        // A deleted session or a lost scope/credential is a terminal lookup:
+        // the displayed request is gone, so report it stale and republish
+        // instead of failing the press.
+        if (refusal === 'stale' || isTerminalTrpcCode(readTrpcErrorField(error, 'code'))) {
           return { outcome: STALE_APPROVAL, sessions };
         }
         throw error;
@@ -366,11 +397,33 @@ async function republishTray(
     redrawOnAskBound: false,
     replayOnSignOutCleared: false,
   });
-  // `handleSessions` republishes through the registered sinks with the scoped
-  // emit shape (`publish` plus `startOrUpdate`) for eligible work, so even a
-  // fresh headless process re-posts or updates the ongoing card instead of
-  // leaving the pre-action snapshot. It also preserves the held approval key.
-  publisher.handleSessions(resolvedSessions, context);
+  // Subscribe before the select starts its bind: the bind settles
+  // asynchronously, and the headless caller must not end while the ask's
+  // request binding is still reading, or the card would keep Approve hidden.
+  const binding = { landed: false };
+  const unsubscribeAskBound = subscribeAskBound(() => {
+    binding.landed = true;
+  });
+  try {
+    // `handleSessions` republishes through the registered sinks with the scoped
+    // emit shape (`publish` plus `startOrUpdate`) for eligible work, so even a
+    // fresh headless process re-posts or updates the ongoing card instead of
+    // leaving the pre-action snapshot. It also preserves the held approval key.
+    publisher.handleSessions(resolvedSessions, context);
+    await whenAskBindingSettled();
+  } finally {
+    unsubscribeAskBound();
+  }
+  if (binding.landed) {
+    publisher.redraw();
+  }
+  // The headless caller's process can end as soon as this resolves: hold it
+  // open until the native surfaces accepted the card start or terminal end.
+  await Promise.all(
+    getGlanceableSinks()
+      .flatMap(sink => [sink.waitForNativeStart?.(), sink.waitForNativeTerminal?.()])
+      .filter((pending): pending is Promise<void> => pending !== undefined)
+  );
 }
 
 /**

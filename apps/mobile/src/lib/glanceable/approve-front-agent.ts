@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- the injected-deps contract, the bounded ask wait, and the wired defaults stay together. */
+import { buildOpaqueScopeKey } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type KiloSessionId,
   type SessionManager,
@@ -6,14 +7,26 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 
 import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
+import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
+import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
+import { subscribeAskBound, whenAskBindingSettled } from './ask-binding';
 import { resolveAnsweredRaises } from './attention-rows';
+import { getTerminalBlankEpoch, isGlanceableOrgLost } from './cleanup';
 import { createGlanceablePublisher } from './create-publisher';
 import { type FrontApprovableRow, pickFrontApprovableSession } from './front-approval';
 import { isPermissionNotPendingError } from './permission-not-pending';
+import {
+  getAuthenticatedGlanceableScopeKey,
+  getLastGlanceableSnapshot,
+  getLocalScopeKey,
+  getRestoredSignedInScope,
+  restorePersistedGlanceable,
+} from './persist';
+import { getGlanceableSinks } from './sink-registry';
 
 /**
  * One waiting ask replayed by the wrapper. Only the id matters: the wrist
@@ -263,25 +276,103 @@ export async function refreshGlanceableSurfacesFromRows(input: {
     // there is nothing honest to publish.
     return;
   }
-  const { restorePersistedGlanceable } = await import('@/lib/glanceable/persist');
+  const context = { userId: scope.userId, organizationId: scope.organizationId };
+  const expectedScopeKey = buildOpaqueScopeKey(context);
+  // Capture the fences before the awaits below: a terminal blank (sign-out,
+  // org/account switch) or auth transition that lands while the restore or
+  // hydration is pending must keep this stale-scope refresh off the surface.
+  const blankEpochAtStart = getTerminalBlankEpoch();
+  const authEpochAtStart = currentAuthEpoch();
+  const capturedSnapshot = getLastGlanceableSnapshot();
   await Promise.all([
     // A freshly launched (headless) process has no in-memory fence yet; the
     // persisted one is what every pushed snapshot is fenced against.
     restorePersistedGlanceable(),
     whenGlanceableAckHydrationSettled(),
   ]);
-  const context = { userId: scope.userId, organizationId: scope.organizationId };
+  const fencesStillHold = () =>
+    getTerminalBlankEpoch() === blankEpochAtStart &&
+    isCurrentAuthEpoch(authEpochAtStart) &&
+    !isSignOutActive() &&
+    !isGlanceableOrgLost();
+  if (!fencesStillHold()) {
+    return;
+  }
+  // A local frame of another scope (including a terminal blank) owns the
+  // surface now: this refresh belongs to a scope the process no longer acts
+  // for, so it must not adopt its key or mirror its ask over that frame.
+  const localScopeKey = getLocalScopeKey();
+  if (localScopeKey !== null && localScopeKey !== expectedScopeKey) {
+    return;
+  }
+  // Re-read the signed-in identity after the awaits too: the caller captured
+  // its scope before the bounded ask wait, and a switch in between must not
+  // republish the old scope's rows over the privacy blank. The restore just
+  // cached the scope it read, so only a restore that could not confirm one
+  // repeats the keychain reads.
+  const restoredScope = getRestoredSignedInScope();
+  const authenticatedScopeKey =
+    restoredScope?.status === 'known'
+      ? buildOpaqueScopeKey({
+          userId: restoredScope.userId,
+          organizationId: restoredScope.organizationId,
+        })
+      : await getAuthenticatedGlanceableScopeKey();
+  if (authenticatedScopeKey !== expectedScopeKey) {
+    return;
+  }
+  if (!fencesStillHold()) {
+    return;
+  }
+  const currentLocalScopeKey = getLocalScopeKey();
+  if (currentLocalScopeKey !== null && currentLocalScopeKey !== expectedScopeKey) {
+    return;
+  }
+  // The caller captured `now` before the awaits above. A newer local
+  // publication during those awaits keeps the surface: the publisher would
+  // otherwise bump the revision over it with an older timestamp.
+  const current = getLastGlanceableSnapshot();
+  const frameUpdatedAt = new Date(input.now).toISOString();
+  if (
+    current !== null &&
+    (frameUpdatedAt < current.updatedAt ||
+      (current !== capturedSnapshot && frameUpdatedAt === current.updatedAt))
+  ) {
+    return;
+  }
   const publisher = createGlanceablePublisher({
     context,
     now: () => input.now,
     redrawOnAskBound: false,
     replayOnSignOutCleared: false,
   });
-  // A raise the user answered from the needs-input notification is no longer
-  // waiting: count it the way the in-app list does, or the republished surface
-  // contradicts the result notification. The publisher preserves held Home
-  // widget details instead of wiping saved titles and approval keys.
-  publisher.handleSessions(resolveAnsweredRaises(rows), context);
+  // Subscribe before the select starts its bind: the bind settles
+  // asynchronously, and the headless caller must not end while the ask's
+  // request binding is still reading, or the card would keep Approve hidden.
+  const binding = { landed: false };
+  const unsubscribeAskBound = subscribeAskBound(() => {
+    binding.landed = true;
+  });
+  try {
+    // A raise the user answered from the needs-input notification is no longer
+    // waiting: count it the way the in-app list does, or the republished surface
+    // contradicts the result notification. The publisher preserves held Home
+    // widget details instead of wiping saved titles and approval keys.
+    publisher.handleSessions(resolveAnsweredRaises(rows), context);
+    await whenAskBindingSettled();
+  } finally {
+    unsubscribeAskBound();
+  }
+  if (binding.landed) {
+    publisher.redraw();
+  }
+  // The headless caller's process can end as soon as this resolves: hold it
+  // open until the native surfaces accepted the card start or terminal end.
+  await Promise.all(
+    getGlanceableSinks()
+      .flatMap(sink => [sink.waitForNativeStart?.(), sink.waitForNativeTerminal?.()])
+      .filter((pending): pending is Promise<void> => pending !== undefined)
+  );
 }
 
 /**

@@ -8,6 +8,7 @@ import { buildHomeWidgetDetails } from '@kilocode/app-shared/home-widget';
 import { digestStringAsync } from 'expo-crypto';
 
 import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import { MobileUtsError } from '@/lib/auth/uts-error';
 import {
   __hydrateSessionAttentionForTests,
   __resetSessionAttentionForTests,
@@ -135,10 +136,31 @@ vi.mock('@/lib/persist/encrypted-kv', async () => {
   return sessionAttentionKvFake;
 });
 
+const askBindingMock = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  let settle: () => Promise<void> = () => Promise.resolve();
+  return {
+    listeners,
+    setSettle(next: () => Promise<void>) {
+      settle = next;
+    },
+    settle: () => settle(),
+    reset() {
+      listeners.clear();
+      settle = () => Promise.resolve();
+    },
+  };
+});
+
 vi.mock('./ask-binding', () => ({
   recordSelectedAsk: vi.fn(),
-  subscribeAskBound: () => () => undefined,
-  whenAskBindingSettled: () => Promise.resolve(undefined),
+  subscribeAskBound: (listener: () => void) => {
+    askBindingMock.listeners.add(listener);
+    return () => {
+      askBindingMock.listeners.delete(listener);
+    };
+  },
+  whenAskBindingSettled: () => askBindingMock.settle(),
 }));
 
 vi.mock('./persist', async importOriginal => {
@@ -326,6 +348,7 @@ describe('runWidgetApprove', () => {
     mocks.signOutActive = false;
     mocks.isDeviceLocked.mockReset().mockReturnValue(false);
     mocks.republishReadFails = false;
+    askBindingMock.reset();
     // An approve records the same session-attention ack the other answer paths
     // do, and the store is module-level: drop it so one case's answer cannot
     // resolve another case's raise. Then settle it, so the republish's bounded
@@ -985,6 +1008,45 @@ describe('runWidgetApprove', () => {
     expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a deleted session', Object.assign(new Error('not found'), { data: { code: 'NOT_FOUND' } })],
+    ['an invalid scope', new MobileUtsError('invalid_scope')],
+  ])('treats %s from the cloud session lookup as stale and republishes', async (_label, error) => {
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission', cloudAgentSessionId: null }],
+      cloudAgentSessionId: null,
+    });
+    rpc.cliSessionsV2.get.query.mockRejectedValueOnce(error);
+    const { snapshots, release } = collectSink();
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+    expect(rpc.answerPermission.mutate).not.toHaveBeenCalled();
+    expect(snapshots).toHaveLength(1);
+    release();
+  });
+
+  it('opens the app when an organization cloud session lookup needs a refreshed grant', async () => {
+    mocks.secure.set(ORGANIZATION_KEY, 'org-1');
+    const rpc = wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission', cloudAgentSessionId: null }],
+      cloudAgentSessionId: null,
+    });
+    rpc.cliSessionsV2.get.query.mockRejectedValueOnce(
+      Object.assign(new Error('unauthorized'), {
+        data: { code: 'UNAUTHORIZED', httpStatus: 401, authRequired: true },
+      })
+    );
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'no-permission',
+    });
+    expect(rpc.getPendingInteractions.query).not.toHaveBeenCalled();
+  });
+
   it('does not inspect a later candidate once an earlier one matches', async () => {
     const rpc = wireTrpc({
       sessions: [
@@ -1224,6 +1286,30 @@ describe('runWidgetApprove', () => {
     // Eligible work reaches the start/update sink path too, so a fresh
     // headless process raises the ongoing card instead of only publishing.
     expect(started).toEqual(snapshots);
+    release();
+  });
+
+  it('waits for the republished ask bind and redraws once it lands', async () => {
+    wireTrpc({
+      sessions: [{ id: 'waiting', status: 'permission' }],
+      cloudAgentSessionId: 'workspace_agent_1',
+      permissions: [{ id: 'perm-2' }],
+    });
+    const { snapshots, release } = collectSink();
+    askBindingMock.setSettle(() => {
+      for (const listener of askBindingMock.listeners) {
+        listener();
+      }
+      return Promise.resolve();
+    });
+
+    await expect(runWidgetApprove(keyFor('waiting', 'perm-1'))).resolves.toEqual({
+      kind: 'stale',
+    });
+
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[1]?.revision).toBeGreaterThan(snapshots[0]?.revision ?? 0);
+    expect(askBindingMock.listeners.size).toBe(0);
     release();
   });
 

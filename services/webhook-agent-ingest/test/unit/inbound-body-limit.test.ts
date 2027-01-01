@@ -59,7 +59,6 @@ function createInboundApp() {
     TRIGGER_DO: {
       idFromName,
       get: () => ({
-        getAuthConfig: async () => null,
         captureRequest: async (request: { body: string }) => {
           captured.push(request);
           return { success: true, requestId: 'request-1' };

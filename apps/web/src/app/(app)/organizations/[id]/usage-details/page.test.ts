@@ -226,11 +226,16 @@ describe('OrganizationUsageStatsPage prefetch', () => {
     expect(mockDashboardOptions).toHaveBeenCalledWith(dashboardInput, QUERY_OPTIONS);
 
     expect(
-      hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
+      hydratedQueryData(content, [
+        'usageAnalytics',
+        'getCoverage',
+        { organizationId: ORG_ID },
+        'user-1',
+      ])
     ).toEqual(COVERAGE_DATA);
-    expect(hydratedQueryData(content, ['usageAnalytics', 'getDashboard', dashboardInput])).toEqual(
-      DASHBOARD_DATA
-    );
+    expect(
+      hydratedQueryData(content, ['usageAnalytics', 'getDashboard', dashboardInput, 'user-1'])
+    ).toEqual(DASHBOARD_DATA);
 
     expect(dashboard?.props).toEqual({
       context: 'organization',
@@ -366,7 +371,12 @@ describe('OrganizationUsageStatsPage prefetch', () => {
 
     expect(mockCaptureException).toHaveBeenCalledWith(failure);
     expect(
-      hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
+      hydratedQueryData(content, [
+        'usageAnalytics',
+        'getCoverage',
+        { organizationId: ORG_ID },
+        'user-1',
+      ])
     ).toEqual(COVERAGE_DATA);
   });
 
@@ -387,6 +397,7 @@ describe('OrganizationUsageStatsPage prefetch', () => {
         'usageAnalytics',
         'getDashboard',
         mockDashboardOptions.mock.calls[0]?.[0],
+        'user-1',
       ])
     ).toEqual(DASHBOARD_DATA);
   });
@@ -507,6 +518,7 @@ describe('OrganizationUsageStatsPage prefetch', () => {
         'usageAnalytics',
         'getDashboard',
         mockDashboardOptions.mock.calls[0]?.[0],
+        'user-1',
       ])
     ).toEqual(DASHBOARD_DATA);
   });
@@ -536,7 +548,12 @@ describe('OrganizationUsageStatsPage prefetch', () => {
 
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(
-        hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
+        hydratedQueryData(content, [
+          'usageAnalytics',
+          'getCoverage',
+          { organizationId: ORG_ID },
+          'user-1',
+        ])
       ).toBeUndefined();
     }
   );
@@ -558,6 +575,7 @@ describe('OrganizationUsageStatsPage prefetch', () => {
           'usageAnalytics',
           'getCoverage',
           { organizationId: 'stale-child' },
+          'user-1',
         ])
       ).toEqual(COVERAGE_DATA);
     }
@@ -617,7 +635,12 @@ describe('OrganizationUsageStatsPage prefetch', () => {
       )
     ).toBe(true);
     expect(
-      hydratedQueryData(content, ['usageAnalytics', 'getCoverage', { organizationId: ORG_ID }])
+      hydratedQueryData(content, [
+        'usageAnalytics',
+        'getCoverage',
+        { organizationId: ORG_ID },
+        'user-1',
+      ])
     ).toBeUndefined();
     expect(jest.getTimerCount()).toBe(0);
   });

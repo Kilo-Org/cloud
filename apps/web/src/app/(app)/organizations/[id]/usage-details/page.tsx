@@ -23,6 +23,7 @@ import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import {
   USAGE_BREAKDOWN_LIMITS,
   commonFilters,
+  withUsageViewerKey,
 } from '@/components/usage-analytics/usage-query-inputs';
 import { resolveUsageView, usageViewTabs } from '@/components/usage-analytics/usage-view';
 
@@ -125,6 +126,8 @@ async function OrganizationUsageStatsPageContent({
       // already resolved by the layout instead of authenticating again.
       const auth = await getServerComponentAuth();
       if (isTimedOut() || Date.now() >= deadlineAt) return;
+      const viewerId = auth.user?.id;
+      if (!viewerId) return;
       await withUsageReadScope(
         async () => {
           const ctx = await createTRPCContext({ resolvedAuth: auth });
@@ -133,14 +136,16 @@ async function OrganizationUsageStatsPageContent({
           const requestOptions = { trpc: { abortOnUnmount: true } };
           const queries: Array<() => Promise<unknown>> = [];
           if (!isAllOrgsScope && effectiveOrgId !== null) {
-            queries.push(() =>
-              queryClient.query(
-                trpc.usageAnalytics.getCoverage.queryOptions(
-                  { organizationId: effectiveOrgId },
-                  requestOptions
-                )
-              )
-            );
+            queries.push(() => {
+              const coverageOptions = trpc.usageAnalytics.getCoverage.queryOptions(
+                { organizationId: effectiveOrgId },
+                requestOptions
+              );
+              return queryClient.query({
+                ...coverageOptions,
+                queryKey: withUsageViewerKey(coverageOptions.queryKey, viewerId),
+              });
+            });
           }
           if (isOrgAdmin) {
             queries.push(() =>
@@ -167,25 +172,27 @@ async function OrganizationUsageStatsPageContent({
             });
             const splitBy = state.groupBy === 'none' ? undefined : state.groupBy;
             const tableGroupBy = state.groupBy === 'none' ? [] : [state.groupBy];
-            queries.push(() =>
-              queryClient.query(
-                trpc.usageAnalytics.getDashboard.queryOptions(
-                  {
-                    ...common,
-                    metric: state.chartMetric,
-                    splitBy,
-                    tableGroupBy,
-                    tableLimit: USAGE_BREAKDOWN_LIMITS.table,
-                    includeUserBreakdown: isOrgWideView,
-                    featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
-                    modelLimit: USAGE_BREAKDOWN_LIMITS.model,
-                    projectLimit: USAGE_BREAKDOWN_LIMITS.project,
-                    userLimit: USAGE_BREAKDOWN_LIMITS.user,
-                  },
-                  requestOptions
-                )
-              )
-            );
+            queries.push(() => {
+              const dashboardOptions = trpc.usageAnalytics.getDashboard.queryOptions(
+                {
+                  ...common,
+                  metric: state.chartMetric,
+                  splitBy,
+                  tableGroupBy,
+                  tableLimit: USAGE_BREAKDOWN_LIMITS.table,
+                  includeUserBreakdown: isOrgWideView,
+                  featureLimit: USAGE_BREAKDOWN_LIMITS.feature,
+                  modelLimit: USAGE_BREAKDOWN_LIMITS.model,
+                  projectLimit: USAGE_BREAKDOWN_LIMITS.project,
+                  userLimit: USAGE_BREAKDOWN_LIMITS.user,
+                },
+                requestOptions
+              );
+              return queryClient.query({
+                ...dashboardOptions,
+                queryKey: withUsageViewerKey(dashboardOptions.queryKey, viewerId),
+              });
+            });
           }
           const results = await Promise.allSettled(queries.map(run => run()));
           for (const result of results) {

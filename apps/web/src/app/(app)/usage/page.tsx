@@ -10,7 +10,10 @@ import { UsageAnalyticsDashboard } from '@/components/usage-analytics/UsageAnaly
 import { ChatGptUsageLink } from '@/components/chatgpt/ChatGptUsageLink';
 import { parseDashboardStateFromParams } from '@/components/usage-analytics/dashboard-state';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
-import { personalUsageQueryInputs } from '@/components/usage-analytics/usage-query-inputs';
+import {
+  personalUsageQueryInputs,
+  withUsageViewerKey,
+} from '@/components/usage-analytics/usage-query-inputs';
 import { resolveUsageView, usageViewTabs } from '@/components/usage-analytics/usage-view';
 import {
   PERSONAL_VIEW_ALL_USAGE,
@@ -117,8 +120,12 @@ export default async function UsagePage({
           const ctx = await createTRPCContext({ resolvedAuth: auth });
           if (Date.now() >= deadlineAt) return;
           const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
+          const dashboardOptions = trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard);
           const results = await Promise.allSettled([
-            queryClient.query(trpc.usageAnalytics.getDashboard.queryOptions(inputs.dashboard)),
+            queryClient.query({
+              ...dashboardOptions,
+              queryKey: withUsageViewerKey(dashboardOptions.queryKey, user.id),
+            }),
           ]);
           for (const result of results) {
             if (

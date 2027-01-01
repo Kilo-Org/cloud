@@ -25,11 +25,12 @@ import {
   QueryClientProvider,
   environmentManager,
   focusManager,
+  useQuery,
 } from '@tanstack/react-query';
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { useUser } from '@/hooks/useUser';
-import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
+import { UtsSessionProvider, useBrowserViewer, useUtsBrowserStatus } from './UtsSessionProvider';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
@@ -959,5 +960,116 @@ describe('UtsSessionProvider revalidation', () => {
       await jest.advanceTimersByTimeAsync(25);
     });
     expect(requested).toEqual([SESSION_PATH]);
+  });
+
+  test('a signed-in session replacement keeps active viewer-scoped observers fetching', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const firstExpiry = '2026-12-27T00:00:00.000Z';
+    const nextExpiry = '2026-12-28T00:00:00.000Z';
+    answerInOrder(
+      () => signedInAnswer(firstExpiry),
+      () => signedInAnswer(nextExpiry)
+    );
+
+    function ScopedQueryProbe() {
+      const status = useUtsBrowserStatus();
+      const session = status?.viewerSession ?? 'none';
+      const query = useQuery({
+        queryKey: ['auto-routing-custom-routers', 'personal', `viewer:${session}`],
+        queryFn: async () => `routers:${session}`,
+      });
+      return createElement(
+        'p',
+        { 'data-testid': 'scoped-query', 'data-status': query.status },
+        query.data ?? 'none'
+      );
+    }
+
+    await render(createElement(ScopedQueryProbe));
+    await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
+    const scopedQuery = () => {
+      const node = dom?.container.querySelector('[data-testid="scoped-query"]');
+      if (!node) throw new Error('Scoped query probe is missing');
+      return {
+        status: node.getAttribute('data-status') ?? '',
+        text: node.textContent ?? '',
+      };
+    };
+    await settle(
+      () => scopedQuery().text === `routers:uts:${firstExpiry}`,
+      'the first session router query'
+    );
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => requested.length === 2, 'the replacement session answer');
+    await settle(
+      () =>
+        scopedQuery().status === 'success' && scopedQuery().text === `routers:uts:${nextExpiry}`,
+      'the replacement session router query'
+    );
+  });
+
+  function viewerScopedKeys() {
+    return [
+      ['auto-routing-custom-routers', 'personal', 'u1:session-a:0'],
+      [['usageAnalytics', 'getDashboard'], { input: {}, type: 'query' }, 'u1'],
+      [['organizations', 'subOrganizations', 'usage'], { input: {}, type: 'query' }, 'u1'],
+      [['cloudEnvironments', 'buildLogs'], { input: {}, type: 'query' }, 'u1'],
+    ] as const;
+  }
+
+  test('peer sign-out evicts viewer-scoped router, usage, and build-log caches immediately', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await mount();
+    for (const key of viewerScopedKeys()) client?.setQueryData(key, { ok: true });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    expect(probe().status).toBe('authenticated');
+    for (const key of viewerScopedKeys()) {
+      expect(client?.getQueryData(key)).toBeUndefined();
+    }
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
+  });
+
+  test('a back-forward cache restore evicts viewer-scoped caches', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(signedInAnswer);
+    await mount();
+    for (const key of viewerScopedKeys()) client?.setQueryData(key, { ok: true });
+
+    await act(async () => {
+      dispatchPageShow(false);
+    });
+    for (const key of viewerScopedKeys()) {
+      expect(client?.getQueryData(key)).toEqual({ ok: true });
+    }
+
+    await act(async () => {
+      dispatchPageShow(true);
+    });
+    for (const key of viewerScopedKeys()) {
+      expect(client?.getQueryData(key)).toBeUndefined();
+    }
   });
 });

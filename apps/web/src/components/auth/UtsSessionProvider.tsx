@@ -41,6 +41,12 @@ const QUERY_KEY = ['browser-session'] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
+const VIEWER_SCOPED_QUERY_KEYS: ReadonlyArray<readonly unknown[]> = [
+  ['auto-routing-custom-routers'],
+  [['usageAnalytics']],
+  [['organizations', 'subOrganizations', 'usage']],
+  [['cloudEnvironments', 'buildLogs']],
+];
 
 type BrowserStatusAttempt = {
   check: BrowserSessionCheck;
@@ -234,11 +240,32 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
   }, [queryClient]);
 
+  const clearViewerScopedQueries = useCallback(() => {
+    for (const queryKey of VIEWER_SCOPED_QUERY_KEYS) {
+      void queryClient.cancelQueries({ queryKey });
+      queryClient.removeQueries({ queryKey });
+    }
+  }, [queryClient]);
+
+  // A signed-in session replacement mounts new viewer-scoped observers in the same commit as this
+  // effect, so removing their active queries would leave them without a fetch. Reset active
+  // observers (which refetches them for the new session) and remove only inactive cache entries.
+  const resetViewerScopedQueries = useCallback(() => {
+    for (const queryKey of VIEWER_SCOPED_QUERY_KEYS) {
+      void queryClient.resetQueries({ queryKey });
+      queryClient.removeQueries({
+        queryKey,
+        predicate: query => query.getObserversCount() === 0,
+      });
+    }
+  }, [queryClient]);
+
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       clearSignedInDevices();
+      clearViewerScopedQueries();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -268,7 +295,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       void refetch();
     };
     const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) clearSignedInDevices();
+      if (event.persisted) {
+        clearSignedInDevices();
+        clearViewerScopedQueries();
+      }
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onPageShow);
@@ -276,7 +306,14 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices]);
+  }, [
+    enabled,
+    queryClient,
+    refetch,
+    retireSeededUser,
+    clearSignedInDevices,
+    clearViewerScopedQueries,
+  ]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
@@ -329,9 +366,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     if (signedOut && !previouslySignedOutRef.current) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       clearSignedInDevices();
+      clearViewerScopedQueries();
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient, clearSignedInDevices]);
+  }, [enabled, check, queryClient, clearSignedInDevices, clearViewerScopedQueries]);
 
   const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
   const lastSignedInViewerSessionRef = useRef<string | null>(null);
@@ -345,12 +383,13 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       lastSignedInViewerSessionRef.current = viewerSession;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
         clearSignedInDevices();
+        resetViewerScopedQueries();
       }
     }
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
     }
-  }, [viewerSession, queryClient, clearSignedInDevices]);
+  }, [viewerSession, queryClient, clearSignedInDevices, resetViewerScopedQueries]);
 
   useEffect(() => {
     if (

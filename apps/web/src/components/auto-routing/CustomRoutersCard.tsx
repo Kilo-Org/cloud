@@ -7,18 +7,21 @@ import type {
 } from '@kilocode/auto-routing-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, Plus, Workflow } from 'lucide-react';
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTRPC } from '@/lib/trpc/utils';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { showErrorToast } from '@/lib/observability/error-toast';
 import { CustomRouterDialog } from './CustomRouterDialog';
 import { PoolBenchmarkButton } from './PoolBenchmarkButton';
 import {
   CUSTOM_ROUTERS_POLL_INTERVAL_MS,
+  clearCustomRoutersQueries,
   customRoutersQueryKey,
   deleteCustomRouter,
   fetchCustomRouters,
@@ -36,19 +39,80 @@ type EditorState = { router: CustomRouterSummary | undefined } | null;
 export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const queryKey = customRoutersQueryKey(organizationId);
+  const viewer = useBrowserViewer();
+  const utsStatus = useUtsBrowserStatus();
+  const viewerId = viewer.kiloUserId ?? viewer.id;
+  const hasViewerIdentity = viewer.status === 'authenticated' && Boolean(viewerId);
+  const viewerScopeKey = hasViewerIdentity
+    ? `${viewerId}:${utsStatus?.viewerSession ?? 'none'}:${utsStatus?.identityReset ?? 0}`
+    : 'signed-out';
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const clearedAfterPeerNoticeRef = useRef(false);
+  const peerNoticeIdentityRef = useRef<string | null | undefined>(undefined);
+  const currentViewerIdentityRef = useRef<string>('signed-out');
+  currentViewerIdentityRef.current = viewerScopeKey;
+  useEffect(() => {
+    if (!peerSignedOut) {
+      clearedAfterPeerNoticeRef.current = false;
+      return;
+    }
+    if (!hasViewerIdentity) {
+      clearedAfterPeerNoticeRef.current = true;
+      return;
+    }
+    if (clearedAfterPeerNoticeRef.current || peerNoticeIdentityRef.current !== viewerScopeKey) {
+      peerNoticeIdentityRef.current = undefined;
+      clearedAfterPeerNoticeRef.current = false;
+      setPeerSignedOut(false);
+    }
+  }, [peerSignedOut, hasViewerIdentity, viewerScopeKey]);
+  const effectiveViewerKey = hasViewerIdentity && !peerSignedOut ? viewerScopeKey : 'signed-out';
+  const queryKey = useMemo(
+    () => customRoutersQueryKey(organizationId, effectiveViewerKey),
+    [organizationId, effectiveViewerKey]
+  );
   const scope: OwnerType = organizationId ? 'org' : 'user';
   const [editor, setEditor] = useState<EditorState>(null);
+  const previousViewerKeyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const previous = previousViewerKeyRef.current;
+    previousViewerKeyRef.current = effectiveViewerKey;
+    if (previous !== undefined && previous !== effectiveViewerKey) {
+      clearCustomRoutersQueries(
+        queryClient,
+        hasViewerIdentity && !peerSignedOut ? effectiveViewerKey : undefined
+      );
+      setEditor(null);
+    }
+  }, [effectiveViewerKey, hasViewerIdentity, peerSignedOut, queryClient]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      clearCustomRoutersQueries(queryClient);
+      peerNoticeIdentityRef.current = currentViewerIdentityRef.current;
+      setPeerSignedOut(true);
+      setEditor(null);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [queryClient]);
 
   const query = useQuery({
     queryKey,
     queryFn: () => fetchCustomRouters(organizationId),
+    enabled: hasViewerIdentity && !peerSignedOut,
     refetchInterval: current =>
+      hasViewerIdentity &&
+      !peerSignedOut &&
       current.state.data &&
       hasUnsettledEntries(current.state.data.routers.filter(router => router.scope === scope))
         ? CUSTOM_ROUTERS_POLL_INTERVAL_MS
         : false,
   });
+  useEffect(() => {
+    if (query.isError) setEditor(null);
+  }, [query.isError]);
 
   const deleteMutation = useMutation({
     mutationFn: (router: CustomRouterSummary) => deleteCustomRouter(router, organizationId),
@@ -64,7 +128,12 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
   });
 
   const routers = (query.data?.routers ?? []).filter(router => router.scope === scope);
-  const canCreate = !readonly && query.data?.canCreate !== false;
+  const canCreate =
+    !readonly &&
+    hasViewerIdentity &&
+    !peerSignedOut &&
+    !query.isError &&
+    query.data?.canCreate !== false;
 
   const header = (
     <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -92,7 +161,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
     </CardHeader>
   );
 
-  if (query.isLoading) {
+  if (!hasViewerIdentity || peerSignedOut || query.isLoading) {
     return (
       <Card className="w-full">
         {header}
@@ -104,7 +173,7 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
     );
   }
 
-  if (query.isError && query.data === undefined) {
+  if (query.isError) {
     return (
       <Card className="w-full">
         {header}
@@ -125,12 +194,6 @@ export function CustomRoutersCard({ organizationId, readonly = false }: Props) {
     <Card className="w-full" id={`custom-routers-${scope}`}>
       {header}
       <CardContent className="space-y-3">
-        {query.isRefetchError ? (
-          <Alert variant="destructive">
-            <AlertTitle>Could not refresh custom routers</AlertTitle>
-            <AlertDescription>{query.error.message}</AlertDescription>
-          </Alert>
-        ) : null}
         {routers.length === 0 ? (
           <div className="bg-muted/30 space-y-3 rounded-md border border-dashed p-4" role="status">
             <p className="text-muted-foreground text-sm">

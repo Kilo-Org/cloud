@@ -14,6 +14,7 @@ import {
   type OwnerType,
   type CustomRouterSummary,
 } from '@kilocode/auto-routing-contracts';
+import type { QueryClient } from '@tanstack/react-query';
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
 export const BASE_ROUTER_OPTIONS: Array<{ value: AutoRouter; label: string }> = [
@@ -28,9 +29,31 @@ export const MODE_OPTIONS: Array<{ value: AutoRoutingMode; label: string }> = [
 ];
 
 export const CUSTOM_ROUTERS_POLL_INTERVAL_MS = 15_000;
+export const CUSTOM_ROUTERS_QUERY_KEY_PREFIX = 'auto-routing-custom-routers' as const;
 
-export function customRoutersQueryKey(organizationId: string | undefined) {
-  return ['auto-routing-custom-routers', organizationId ?? 'personal'] as const;
+export function customRoutersQueryKey(
+  organizationId: string | undefined,
+  viewerKey?: string | null
+) {
+  const base = [CUSTOM_ROUTERS_QUERY_KEY_PREFIX, organizationId ?? 'personal'] as const;
+  return viewerKey === undefined ? base : ([...base, viewerKey ?? 'signed-out'] as const);
+}
+
+/** Clears every custom-router list cache, optionally keeping entries for the active viewer key. */
+export function clearCustomRoutersQueries(
+  queryClient: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
+  keepViewerKey?: string
+): void {
+  const predicate = keepViewerKey
+    ? (query: { queryKey: readonly unknown[] }) =>
+        query.queryKey.length < 3 || query.queryKey[query.queryKey.length - 1] !== keepViewerKey
+    : undefined;
+  const filters = {
+    queryKey: [CUSTOM_ROUTERS_QUERY_KEY_PREFIX],
+    ...(predicate ? { predicate } : {}),
+  };
+  void queryClient.cancelQueries(filters);
+  queryClient.removeQueries(filters);
 }
 
 function withOrganization(path: string, organizationId: string | undefined): string {

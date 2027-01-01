@@ -11,7 +11,26 @@ import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
 import type { EnvironmentBuildLogs } from '@cloud-agent-shared/environment-build-status';
 import type { RootRouter } from '@/routers/root-router';
 import { TRPCProvider } from '@/lib/trpc/utils';
-import { useEnvironmentBuildLogs, useEnvironmentBuildMutations } from './useCloudAgentEnvironments';
+import type * as CloudAgentEnvironmentsModule from './useCloudAgentEnvironments';
+
+const mockViewerState: {
+  status: string;
+  id?: string;
+  kiloUserId?: string;
+} = { status: 'authenticated', id: 'viewer-1', kiloUserId: 'viewer-1' };
+const mockUtsState: { viewerSession: string | null; identityReset: number } = {
+  viewerSession: 'session-a',
+  identityReset: 0,
+};
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockViewerState,
+  useUtsBrowserStatus: () => mockUtsState,
+}));
+
+const { useEnvironmentBuildLogs, useEnvironmentBuildMutations } = createRequire(__filename)(
+  './useCloudAgentEnvironments'
+) as typeof CloudAgentEnvironmentsModule;
 
 const requireFromHere = createRequire(__filename);
 const { parseHTML } = requireFromHere('linkedom') as {
@@ -31,6 +50,25 @@ const ENVIRONMENT_ID = '00000000-0000-4000-8000-000000000010';
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000020';
 const BUILD_ID = '00000000-0000-4000-8000-000000000001';
 const OTHER_BUILD_ID = '00000000-0000-4000-8000-000000000002';
+const VIEWER_SCOPE_A = 'viewer-1:session-a:0';
+
+function scopedBuildLogsKey(
+  trpc: {
+    cloudEnvironments: {
+      buildLogs: {
+        queryKey: (input: {
+          organizationId?: string;
+          environmentId: string;
+          buildId: string;
+        }) => readonly unknown[];
+      };
+    };
+  },
+  input: { organizationId: string; environmentId: string; buildId: string },
+  viewerScope = VIEWER_SCOPE_A
+) {
+  return [...trpc.cloudEnvironments.buildLogs.queryKey(input), viewerScope];
+}
 
 function logLines(start: number, count: number) {
   return Array.from({ length: count }, (_, offset) => ({
@@ -89,6 +127,11 @@ describe('useEnvironmentBuildLogs', () => {
   let root: Root | undefined;
 
   beforeEach(() => {
+    mockViewerState.status = 'authenticated';
+    mockViewerState.id = 'viewer-1';
+    mockViewerState.kiloUserId = 'viewer-1';
+    mockUtsState.viewerSession = 'session-a';
+    mockUtsState.identityReset = 0;
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: Infinity } },
     });
@@ -171,20 +214,15 @@ describe('useEnvironmentBuildLogs', () => {
     });
     const { trpcClient, calls } = createBuildLogsClient([firstPage, secondPage]);
     const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
-    const queryKey = trpc.cloudEnvironments.buildLogs.queryKey({
-      organizationId: ORGANIZATION_ID,
-      environmentId: ENVIRONMENT_ID,
-      buildId: BUILD_ID,
-    });
-
-    const { getResult } = renderHook(trpcClient);
-    await flush();
-
     const baseInput = {
       organizationId: ORGANIZATION_ID,
       environmentId: ENVIRONMENT_ID,
       buildId: BUILD_ID,
     };
+    const queryKey = scopedBuildLogsKey(trpc, baseInput);
+
+    const { getResult } = renderHook(trpcClient);
+    await flush();
     expect(calls).toEqual([baseInput]);
     expect(getResult().data).toEqual(firstPage);
     expect(getRefetchInterval(queryKey)).toBe(3_000);
@@ -214,7 +252,7 @@ describe('useEnvironmentBuildLogs', () => {
     });
     const { trpcClient, calls } = createBuildLogsClient([latestPage]);
     const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
-    const queryKey = trpc.cloudEnvironments.buildLogs.queryKey({
+    const queryKey = scopedBuildLogsKey(trpc, {
       organizationId: ORGANIZATION_ID,
       environmentId: ENVIRONMENT_ID,
       buildId: BUILD_ID,
@@ -246,7 +284,7 @@ describe('useEnvironmentBuildLogs', () => {
     });
     const { trpcClient, calls } = createBuildLogsClient([runningPage, completePage]);
     const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
-    const queryKey = trpc.cloudEnvironments.buildLogs.queryKey({
+    const queryKey = scopedBuildLogsKey(trpc, {
       organizationId: ORGANIZATION_ID,
       environmentId: ENVIRONMENT_ID,
       buildId: BUILD_ID,
@@ -277,6 +315,485 @@ describe('useEnvironmentBuildLogs', () => {
       lines: runningPage.lines,
     });
     expect(getRefetchInterval(queryKey)).toBe(false);
+  });
+
+  it('isolates build-log caches by viewer and never merges another viewer lines', async () => {
+    const viewerAPage = logsResponse({
+      lines: logLines(1, 2),
+      nextCursor: 2,
+    });
+    const viewerBPage = logsResponse({
+      lines: logLines(10, 2),
+      nextCursor: 12,
+      complete: true,
+    });
+    const { trpcClient, calls } = createBuildLogsClient([viewerAPage, viewerBPage]);
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+    const viewerAKey = scopedBuildLogsKey(trpc, input, 'viewer-1:session-a:0');
+
+    const { setLive } = renderHook(trpcClient);
+    await flush();
+    expect(calls).toEqual([input]);
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(viewerAKey)?.lines).toEqual(
+      logLines(1, 2)
+    );
+
+    mockViewerState.id = 'viewer-2';
+    mockViewerState.kiloUserId = 'viewer-2';
+    setLive(true);
+    await flush();
+
+    const viewerBKey = scopedBuildLogsKey(trpc, input, 'viewer-2:session-a:0');
+    expect(calls).toEqual([input, input]);
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(viewerBKey)?.lines).toEqual(
+      logLines(10, 2)
+    );
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(viewerAKey)).toBeUndefined();
+  });
+
+  it('keeps a shared scoped build-log entry when sibling hooks switch viewer session', async () => {
+    const sessionAPage = logsResponse({
+      lines: logLines(1, 2),
+      nextCursor: 2,
+      complete: true,
+    });
+    const sessionBPage = logsResponse({
+      lines: logLines(10, 2),
+      nextCursor: 12,
+      complete: true,
+    });
+    const { trpcClient, calls } = createBuildLogsClient([sessionAPage, sessionBPage]);
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+    let latest: Array<ReturnType<typeof useEnvironmentBuildLogs>> = [];
+    function Probe({ tick = 0 }: { tick?: number }) {
+      latest = [
+        useEnvironmentBuildLogs(ENVIRONMENT_ID, BUILD_ID, {
+          organizationId: ORGANIZATION_ID,
+        }),
+        useEnvironmentBuildLogs(ENVIRONMENT_ID, BUILD_ID, {
+          organizationId: ORGANIZATION_ID,
+        }),
+      ] as Array<ReturnType<typeof useEnvironmentBuildLogs>>;
+      return createElement('span', { 'data-tick': tick });
+    }
+    const container = dom.document.getElementById('root');
+    if (!container) throw new Error('Missing build logs test root');
+    root = createRoot(container);
+    const renderProbe = (tick: number) => {
+      act(() => {
+        root?.render(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(TRPCProvider, {
+              trpcClient,
+              queryClient,
+              children: createElement(Probe, { tick }),
+            })
+          )
+        );
+      });
+    };
+    renderProbe(0);
+    await flush();
+    expect(calls).toEqual([input]);
+    expect(latest.map(result => result.data?.lines)).toEqual([logLines(1, 2), logLines(1, 2)]);
+
+    mockUtsState.viewerSession = 'session-b';
+    renderProbe(1);
+    await flush();
+
+    const sessionBKey = scopedBuildLogsKey(trpc, input, 'viewer-1:session-b:0');
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(sessionBKey)?.lines).toEqual(
+      logLines(10, 2)
+    );
+    expect(latest.map(result => result.data?.lines)).toEqual([logLines(10, 2), logLines(10, 2)]);
+    expect(latest.map(result => result.status)).toEqual(['success', 'success']);
+  });
+
+  it('keeps distinct sibling build-log entries for the active viewer session on switch', async () => {
+    const secondEnvironmentId = '00000000-0000-4000-8000-000000000003';
+    const secondBuildId = '00000000-0000-4000-8000-000000000004';
+    const inputA = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+    const inputB = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: secondEnvironmentId,
+      buildId: secondBuildId,
+    };
+    const responses = [
+      logsResponse({ buildId: BUILD_ID, lines: logLines(1, 2), nextCursor: 2, complete: true }),
+      logsResponse({
+        buildId: secondBuildId,
+        lines: logLines(20, 2),
+        nextCursor: 22,
+        complete: true,
+      }),
+      logsResponse({ buildId: BUILD_ID, lines: logLines(10, 2), nextCursor: 12, complete: true }),
+      logsResponse({
+        buildId: secondBuildId,
+        lines: logLines(30, 2),
+        nextCursor: 32,
+        complete: true,
+      }),
+    ];
+    const { trpcClient } = createBuildLogsClient(responses);
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    let latest: Array<ReturnType<typeof useEnvironmentBuildLogs>> = [];
+    function Probe({ tick = 0 }: { tick?: number }) {
+      latest = [
+        useEnvironmentBuildLogs(ENVIRONMENT_ID, BUILD_ID, {
+          organizationId: ORGANIZATION_ID,
+        }),
+        useEnvironmentBuildLogs(secondEnvironmentId, secondBuildId, {
+          organizationId: ORGANIZATION_ID,
+        }),
+      ] as Array<ReturnType<typeof useEnvironmentBuildLogs>>;
+      return createElement('span', { 'data-tick': tick });
+    }
+    const container = dom.document.getElementById('root');
+    if (!container) throw new Error('Missing build logs test root');
+    root = createRoot(container);
+    const renderProbe = (tick: number) => {
+      act(() => {
+        root?.render(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(TRPCProvider, {
+              trpcClient,
+              queryClient,
+              children: createElement(Probe, { tick }),
+            })
+          )
+        );
+      });
+    };
+    renderProbe(0);
+    await flush();
+    expect(latest.map(result => result.status)).toEqual(['success', 'success']);
+
+    mockUtsState.viewerSession = 'session-b';
+    renderProbe(1);
+    await flush();
+
+    const oldKeyA = scopedBuildLogsKey(trpc, inputA, 'viewer-1:session-a:0');
+    const oldKeyB = scopedBuildLogsKey(trpc, inputB, 'viewer-1:session-a:0');
+    const newKeyA = scopedBuildLogsKey(trpc, inputA, 'viewer-1:session-b:0');
+    const newKeyB = scopedBuildLogsKey(trpc, inputB, 'viewer-1:session-b:0');
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(oldKeyA)).toBeUndefined();
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(oldKeyB)).toBeUndefined();
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(newKeyA)?.lines).toEqual(logLines(10, 2));
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(newKeyB)?.lines).toEqual(logLines(30, 2));
+    expect(latest.map(result => result.status)).toEqual(['success', 'success']);
+  });
+
+  it('does not commit a mid-flight delta when the scoped entry is evicted', async () => {
+    const firstPage = logsResponse({
+      lines: logLines(1, 5),
+      nextCursor: 5,
+    });
+    const secondPage = logsResponse({
+      lines: logLines(6, 5),
+      nextCursor: 10,
+      complete: true,
+    });
+    const fullPage = logsResponse({
+      lines: logLines(1, 10),
+      nextCursor: 10,
+      complete: true,
+    });
+    const pending = Promise.withResolvers<EnvironmentBuildLogs>();
+    const calls: Array<Record<string, unknown>> = [];
+    const trpcClient = createTRPCClient<RootRouter>({
+      links: [
+        () =>
+          ({ op }) =>
+            observable(observer => {
+              if (op.path !== 'cloudEnvironments.buildLogs') {
+                observer.next({ result: { data: { success: true } } });
+                observer.complete();
+                return;
+              }
+              calls.push(op.input as Record<string, unknown>);
+              if (calls.length === 1) {
+                observer.next({ result: { data: firstPage } });
+                observer.complete();
+                return;
+              }
+              if (calls.length === 2) {
+                void pending.promise.then(data => {
+                  observer.next({ result: { data } });
+                  observer.complete();
+                });
+                return;
+              }
+              observer.next({ result: { data: fullPage } });
+              observer.complete();
+            }),
+      ],
+    });
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+    const queryKey = scopedBuildLogsKey(trpc, input);
+
+    renderHook(trpcClient);
+    await flush();
+    expect(calls).toHaveLength(1);
+
+    let refetchPromise: Promise<void> | undefined;
+    await act(async () => {
+      refetchPromise = queryClient.refetchQueries({ queryKey, exact: true });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(calls).toHaveLength(2);
+    queryClient.getQueryCache().find({ queryKey })?.setState({ data: undefined });
+    await act(async () => {
+      pending.resolve(secondPage);
+      await refetchPromise;
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(calls).toHaveLength(3);
+    expect(calls[2]).toEqual(input);
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(queryKey)?.lines).toEqual(
+      logLines(1, 10)
+    );
+  });
+
+  it('stops polling and clears cached build logs on peer sign-out', async () => {
+    const firstPage = logsResponse({
+      lines: logLines(1, 2),
+      nextCursor: 2,
+    });
+    const { trpcClient } = createBuildLogsClient([firstPage]);
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+    const queryKey = scopedBuildLogsKey(trpc, input);
+    const { getResult } = renderHook(trpcClient, true);
+    await flush();
+    expect(getResult().data?.lines).toEqual(logLines(1, 2));
+    expect(getRefetchInterval(queryKey)).toBe(3_000);
+    const logsQuery = queryClient.getQueryCache().find({ queryKey });
+    const observer = (
+      logsQuery as unknown as {
+        observers: Array<{ options: { refetchInterval?: unknown } }>;
+      }
+    ).observers[0];
+    const observerRefetchInterval = () => {
+      const interval = observer?.options.refetchInterval;
+      return typeof interval === 'function'
+        ? (interval as (current: unknown) => number | false | undefined)(logsQuery)
+        : interval;
+    };
+    expect(observerRefetchInterval()).toBe(3_000);
+
+    const event = new dom.window.Event('storage');
+    Object.assign(event, {
+      key: 'nextauth.message',
+      newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      storageArea: null,
+    });
+    await act(async () => {
+      dom.window.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    expect(queryClient.getQueryData<EnvironmentBuildLogs>(queryKey)).toBeUndefined();
+    expect(getResult().data).toBeUndefined();
+    expect(queryClient.getQueryCache().find({ queryKey })).toBeUndefined();
+    expect(observerRefetchInterval()).toBe(false);
+  });
+
+  it('resumes fetching when a peer sign-out is followed by a direct session replacement', async () => {
+    const firstPage = logsResponse({
+      lines: logLines(1, 2),
+      nextCursor: 2,
+      complete: true,
+    });
+    const secondPage = logsResponse({
+      lines: logLines(10, 2),
+      nextCursor: 12,
+      complete: true,
+    });
+    const { trpcClient, calls } = createBuildLogsClient([firstPage, secondPage]);
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+
+    const { getResult, setLive } = renderHook(trpcClient);
+    await flush();
+    expect(calls).toEqual([input]);
+
+    const event = new dom.window.Event('storage');
+    Object.assign(event, {
+      key: 'nextauth.message',
+      newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      storageArea: null,
+    });
+    await act(async () => {
+      dom.window.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    expect(getResult().data).toBeUndefined();
+
+    mockUtsState.viewerSession = 'session-b';
+    setLive(true);
+    await flush();
+
+    expect(calls).toEqual([input, input]);
+    expect(getResult().data?.lines).toEqual(logLines(10, 2));
+  });
+
+  it('resumes fetching when a peer sign-out is followed by an identity-reset revalidation', async () => {
+    const firstPage = logsResponse({
+      lines: logLines(1, 2),
+      nextCursor: 2,
+      complete: true,
+    });
+    const secondPage = logsResponse({
+      lines: logLines(10, 2),
+      nextCursor: 12,
+      complete: true,
+    });
+    const { trpcClient, calls } = createBuildLogsClient([firstPage, secondPage]);
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+
+    const { getResult, setLive } = renderHook(trpcClient);
+    await flush();
+    expect(calls).toEqual([input]);
+
+    const event = new dom.window.Event('storage');
+    Object.assign(event, {
+      key: 'nextauth.message',
+      newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      storageArea: null,
+    });
+    await act(async () => {
+      dom.window.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    expect(getResult().data).toBeUndefined();
+
+    mockUtsState.identityReset = 1;
+    setLive(true);
+    await flush();
+
+    expect(calls).toEqual([input, input]);
+    expect(getResult().data?.lines).toEqual(logLines(10, 2));
+  });
+
+  it('does not reload the full log after a canceled delta request resolves', async () => {
+    const firstPage = logsResponse({
+      lines: logLines(1, 5),
+      nextCursor: 5,
+    });
+    const secondPage = logsResponse({
+      lines: logLines(6, 5),
+      nextCursor: 10,
+      complete: true,
+    });
+    const fullPage = logsResponse({
+      lines: logLines(1, 10),
+      nextCursor: 10,
+      complete: true,
+    });
+    const pending = Promise.withResolvers<EnvironmentBuildLogs>();
+    const calls: Array<Record<string, unknown>> = [];
+    const trpcClient = createTRPCClient<RootRouter>({
+      links: [
+        () =>
+          ({ op }) =>
+            observable(observer => {
+              if (op.path !== 'cloudEnvironments.buildLogs') {
+                observer.next({ result: { data: { success: true } } });
+                observer.complete();
+                return;
+              }
+              calls.push(op.input as Record<string, unknown>);
+              if (calls.length === 1) {
+                observer.next({ result: { data: firstPage } });
+                observer.complete();
+                return;
+              }
+              if (calls.length === 2) {
+                void pending.promise.then(data => {
+                  observer.next({ result: { data } });
+                  observer.complete();
+                });
+                return;
+              }
+              observer.next({ result: { data: fullPage } });
+              observer.complete();
+            }),
+      ],
+    });
+    const trpc = createTRPCOptionsProxy<RootRouter>({ client: trpcClient, queryClient });
+    const input = {
+      organizationId: ORGANIZATION_ID,
+      environmentId: ENVIRONMENT_ID,
+      buildId: BUILD_ID,
+    };
+    const queryKey = scopedBuildLogsKey(trpc, input);
+
+    renderHook(trpcClient);
+    await flush();
+    expect(calls).toHaveLength(1);
+
+    let refetchPromise: Promise<void> | undefined;
+    await act(async () => {
+      refetchPromise = queryClient.refetchQueries({ queryKey, exact: true });
+      await Promise.resolve();
+    });
+    await flush();
+    expect(calls).toHaveLength(2);
+
+    const event = new dom.window.Event('storage');
+    Object.assign(event, {
+      key: 'nextauth.message',
+      newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      storageArea: null,
+    });
+    await act(async () => {
+      dom.window.dispatchEvent(event);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pending.resolve(secondPage);
+      await refetchPromise;
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(calls).toHaveLength(2);
   });
 });
 

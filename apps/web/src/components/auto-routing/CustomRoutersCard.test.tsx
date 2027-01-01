@@ -9,6 +9,28 @@ import type { CustomRouterSummary } from '@kilocode/auto-routing-contracts';
 globalThis.React = React;
 
 const mockListState: { routers: CustomRouterSummary[] } = { routers: [] };
+const mockViewerState: {
+  status: string;
+  id?: string;
+  kiloUserId?: string;
+} = { status: 'authenticated', id: 'viewer-1', kiloUserId: 'viewer-1' };
+const mockUtsState: { viewerSession?: string | null; identityReset?: number } = {
+  viewerSession: 'session-a',
+  identityReset: 0,
+};
+const mockQueryOverrides: {
+  data?: { routers: CustomRouterSummary[]; canCreate: boolean } | undefined;
+  isError?: boolean;
+  isRefetchError?: boolean;
+  error?: { message: string } | null;
+} = {};
+const mockClearedQueryKeys: unknown[] = [];
+const mockRemoveQueryFilters: Array<{
+  queryKey?: unknown;
+  predicate?: (query: { queryKey: readonly unknown[] }) => boolean;
+}> = [];
+const mockCancelledQueryKeys: unknown[] = [];
+const mockViewerScopedKey = 'viewer-1:session-a:0';
 const mockModelsState: {
   data: Array<{ id: string; alias_target?: string }>;
 } = { data: [] };
@@ -16,6 +38,7 @@ const mockWarningState: { aliasTargets?: ReadonlyMap<string, string> } = {};
 const mockModelSelectorEnabled: Array<boolean | undefined> = [];
 const mockQueries: Array<{
   queryKey?: unknown;
+  enabled?: boolean;
   refetchInterval?: (current: {
     state: { data?: { routers?: CustomRouterSummary[] } };
   }) => number | false;
@@ -24,26 +47,39 @@ const mockInvalidatedQueryKeys: unknown[] = [];
 const mockMutationState: {
   onSuccess?: (result: unknown, router: CustomRouterSummary) => void;
 } = {};
-const mockDialogState: { onSaved?: (router: CustomRouterSummary) => void } = {};
+const mockDialogState: {
+  onSaved?: (router: CustomRouterSummary) => void;
+  onClose?: () => void;
+} = {};
 
 jest.mock('sonner', () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }));
 
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockViewerState,
+  useUtsBrowserStatus: () => mockUtsState,
+}));
+
 jest.mock('@tanstack/react-query', () => ({
   useQuery: (options: {
     queryKey?: unknown;
+    enabled?: boolean;
     refetchInterval?: (current: {
       state: { data?: { routers?: CustomRouterSummary[] } };
     }) => number | false;
   }) => {
     mockQueries.push(options);
+    const data =
+      'data' in mockQueryOverrides
+        ? mockQueryOverrides.data
+        : { routers: mockListState.routers, canCreate: true };
     return {
-      data: { routers: mockListState.routers, canCreate: true },
+      data,
       isLoading: false,
-      isError: false,
-      isRefetchError: false,
-      error: null,
+      isError: mockQueryOverrides.isError ?? false,
+      isRefetchError: mockQueryOverrides.isRefetchError ?? false,
+      error: mockQueryOverrides.error ?? null,
       refetch: async () => undefined,
     };
   },
@@ -59,6 +95,19 @@ jest.mock('@tanstack/react-query', () => ({
   },
   useQueryClient: () => ({
     setQueryData: jest.fn(),
+    cancelQueries: jest.fn((filters: { queryKey?: unknown }) => {
+      mockCancelledQueryKeys.push(filters.queryKey);
+      return Promise.resolve();
+    }),
+    removeQueries: jest.fn(
+      (filters: {
+        queryKey?: unknown;
+        predicate?: (query: { queryKey: readonly unknown[] }) => boolean;
+      }) => {
+        mockClearedQueryKeys.push(filters.queryKey);
+        mockRemoveQueryFilters.push(filters);
+      }
+    ),
     invalidateQueries: jest.fn((filters: { queryKey?: unknown }) => {
       mockInvalidatedQueryKeys.push(filters.queryKey);
       return Promise.resolve();
@@ -105,9 +154,16 @@ jest.mock('./PoolBenchmarkWarnings', () => ({
 }));
 
 jest.mock('./CustomRouterDialog', () => ({
-  CustomRouterDialog: (props: { onSaved?: (router: CustomRouterSummary) => void }) => {
+  CustomRouterDialog: (props: {
+    onSaved?: (router: CustomRouterSummary) => void;
+    onClose?: () => void;
+  }) => {
     mockDialogState.onSaved = props.onSaved;
-    return null;
+    mockDialogState.onClose = props.onClose;
+    const react = (globalThis as { React?: typeof React }).React;
+    return react
+      ? react.createElement('div', { 'data-testid': 'custom-router-editor' }, 'editor')
+      : null;
   },
 }));
 
@@ -213,7 +269,11 @@ describe('CustomRoutersCard paused benchmark status', () => {
       expect(dom.container.textContent).toContain('insufficient funds');
       // Only the list query, never a per-router progress query with its own poll timer.
       expect(mockQueries).toHaveLength(1);
-      expect(mockQueries[0]?.queryKey).toEqual(['auto-routing-custom-routers', 'personal']);
+      expect(mockQueries[0]?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        mockViewerScopedKey,
+      ]);
     } finally {
       if (root) act(() => root?.unmount());
       dom.cleanup();
@@ -259,7 +319,11 @@ describe('CustomRoutersCard paused benchmark status', () => {
         mockDialogState.onSaved?.(router);
         await Promise.resolve();
       });
-      expect(mockInvalidatedQueryKeys).toContainEqual(['auto-routing-custom-routers', 'personal']);
+      expect(mockInvalidatedQueryKeys).toContainEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        mockViewerScopedKey,
+      ]);
       expect(mockInvalidatedQueryKeys).toContainEqual(['models', 'selector-list']);
     } finally {
       if (root) act(() => root?.unmount());
@@ -446,6 +510,413 @@ describe('CustomRoutersCard paused benchmark status', () => {
       expect(intervalFor([paused])).toBe(false);
       expect(intervalFor([empty])).toBe(false);
     } finally {
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+});
+
+describe('CustomRoutersCard viewer scope and errors', () => {
+  it('hides cached routers and edit controls on a refetch error', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    mockQueryOverrides.isError = true;
+    mockQueryOverrides.isRefetchError = true;
+    mockQueryOverrides.error = { message: 'refresh failed' };
+    mockQueries.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      expect(dom.container.textContent).toContain('Could not load custom routers');
+      expect(dom.container.textContent).toContain('refresh failed');
+      expect(dom.container.textContent).not.toContain('My Router');
+      expect(dom.container.textContent).not.toContain('Create router');
+      expect(dom.container.textContent).not.toContain('Edit');
+    } finally {
+      delete mockQueryOverrides.data;
+      delete mockQueryOverrides.isError;
+      delete mockQueryOverrides.isRefetchError;
+      delete mockQueryOverrides.error;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('keys queries by viewer session and hides routers while signed out', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    mockQueries.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, { organizationId: 'org-1' }));
+        await Promise.resolve();
+      });
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'org-1',
+        mockViewerScopedKey,
+      ]);
+      expect(mockQueries.at(-1)?.enabled).toBe(true);
+
+      mockViewerState.status = 'unauthenticated';
+      mockViewerState.id = undefined;
+      mockViewerState.kiloUserId = undefined;
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, { organizationId: 'org-1' }));
+        await Promise.resolve();
+      });
+      expect(mockQueries.at(-1)?.enabled).toBe(false);
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'org-1',
+        'signed-out',
+      ]);
+      expect(dom.container.textContent).not.toContain('My Router');
+      expect(dom.container.textContent).not.toContain('Create router');
+      expect(dom.container.textContent).not.toContain('Edit');
+    } finally {
+      mockViewerState.status = 'authenticated';
+      mockViewerState.id = 'viewer-1';
+      mockViewerState.kiloUserId = 'viewer-1';
+      delete mockQueryOverrides.data;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('clears cached queries and closes the editor on peer sign-out and session changes', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    mockClearedQueryKeys.length = 0;
+    mockCancelledQueryKeys.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+
+      const createButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Create router')
+      );
+      await act(async () => {
+        createButton?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).not.toBeNull();
+
+      const storage = new dom.window.Event('storage');
+      Object.assign(storage, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        storageArea: null,
+      });
+      mockClearedQueryKeys.length = 0;
+      mockCancelledQueryKeys.length = 0;
+      await act(async () => {
+        dom.window.dispatchEvent(storage);
+        await Promise.resolve();
+      });
+      expect(mockClearedQueryKeys).toContainEqual(['auto-routing-custom-routers']);
+      expect(mockCancelledQueryKeys).toContainEqual(['auto-routing-custom-routers']);
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).toBeNull();
+    } finally {
+      delete mockQueryOverrides.data;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('clears cached queries and rekeys on viewer session change', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    mockClearedQueryKeys.length = 0;
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        mockViewerScopedKey,
+      ]);
+
+      mockUtsState.viewerSession = 'session-b';
+      mockClearedQueryKeys.length = 0;
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(mockClearedQueryKeys).toContainEqual(['auto-routing-custom-routers']);
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        'viewer-1:session-b:0',
+      ]);
+    } finally {
+      mockUtsState.viewerSession = 'session-a';
+      delete mockQueryOverrides.data;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('recovers when a peer sign-out is followed by a direct session replacement', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(dom.container.textContent).toContain('My Router');
+
+      const storage = new dom.window.Event('storage');
+      Object.assign(storage, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        storageArea: null,
+      });
+      await act(async () => {
+        dom.window.dispatchEvent(storage);
+        await Promise.resolve();
+      });
+      expect(mockQueries.at(-1)?.enabled).toBe(false);
+      expect(dom.container.textContent).not.toContain('My Router');
+
+      mockUtsState.viewerSession = 'session-b';
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(mockQueries.at(-1)?.enabled).toBe(true);
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        'viewer-1:session-b:0',
+      ]);
+      expect(dom.container.textContent).toContain('My Router');
+    } finally {
+      mockUtsState.viewerSession = 'session-a';
+      delete mockQueryOverrides.data;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('recovers when a peer sign-out is followed by an identity-reset revalidation', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(dom.container.textContent).toContain('My Router');
+
+      const storage = new dom.window.Event('storage');
+      Object.assign(storage, {
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+        storageArea: null,
+      });
+      await act(async () => {
+        dom.window.dispatchEvent(storage);
+        await Promise.resolve();
+      });
+      expect(mockQueries.at(-1)?.enabled).toBe(false);
+      expect(dom.container.textContent).not.toContain('My Router');
+
+      mockUtsState.identityReset = 1;
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(mockQueries.at(-1)?.enabled).toBe(true);
+      expect(mockQueries.at(-1)?.queryKey).toEqual([
+        'auto-routing-custom-routers',
+        'personal',
+        'viewer-1:session-a:1',
+      ]);
+      expect(dom.container.textContent).toContain('My Router');
+    } finally {
+      mockUtsState.identityReset = 0;
+      delete mockQueryOverrides.data;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('keeps the editor closed when a successful refetch follows an error', async () => {
+    mockListState.routers = [routerWith()];
+    mockQueryOverrides.data = { routers: mockListState.routers, canCreate: true };
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      const createButton = Array.from(dom.container.querySelectorAll('button')).find(button =>
+        button.textContent?.includes('Create router')
+      );
+      await act(async () => {
+        createButton?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).not.toBeNull();
+
+      mockQueryOverrides.isError = true;
+      mockQueryOverrides.error = { message: 'refresh failed' };
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(dom.container.textContent).toContain('Could not load custom routers');
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).toBeNull();
+
+      mockQueryOverrides.isError = false;
+      mockQueryOverrides.error = null;
+      await act(async () => {
+        root?.render(createElement(card.CustomRoutersCard, {}));
+        await Promise.resolve();
+      });
+      expect(dom.container.querySelector('[data-testid="custom-router-editor"]')).toBeNull();
+    } finally {
+      delete mockQueryOverrides.data;
+      delete mockQueryOverrides.isError;
+      delete mockQueryOverrides.error;
+      mockListState.routers = [];
+      if (root) act(() => root?.unmount());
+      dom.cleanup();
+    }
+  });
+
+  it('keeps distinct organization scopes for the active viewer session on switch', async () => {
+    const dom = installDom();
+    let root: Root | undefined;
+    try {
+      const [{ createRoot }, card] = await Promise.all([
+        import('react-dom/client'),
+        import('./CustomRoutersCard'),
+      ]);
+
+      root = createRoot(dom.container);
+      await act(async () => {
+        root?.render(
+          createElement(
+            'div',
+            null,
+            createElement(card.CustomRoutersCard, {}),
+            createElement(card.CustomRoutersCard, { organizationId: 'org-1' })
+          )
+        );
+        await Promise.resolve();
+      });
+
+      mockRemoveQueryFilters.length = 0;
+      mockUtsState.viewerSession = 'session-b';
+      await act(async () => {
+        root?.render(
+          createElement(
+            'div',
+            null,
+            createElement(card.CustomRoutersCard, {}),
+            createElement(card.CustomRoutersCard, { organizationId: 'org-1' })
+          )
+        );
+        await Promise.resolve();
+      });
+
+      expect(mockRemoveQueryFilters.length).toBeGreaterThan(0);
+      const filters = mockRemoveQueryFilters.at(-1)!;
+      expect(filters.queryKey).toEqual(['auto-routing-custom-routers']);
+      expect(filters.predicate).toBeDefined();
+      expect(
+        filters.predicate?.({
+          queryKey: ['auto-routing-custom-routers', 'personal', 'viewer-1:session-b:0'],
+        })
+      ).toBe(false);
+      expect(
+        filters.predicate?.({
+          queryKey: ['auto-routing-custom-routers', 'org-1', 'viewer-1:session-b:0'],
+        })
+      ).toBe(false);
+      expect(
+        filters.predicate?.({
+          queryKey: ['auto-routing-custom-routers', 'personal', 'viewer-1:session-a:0'],
+        })
+      ).toBe(true);
+      expect(
+        filters.predicate?.({
+          queryKey: ['auto-routing-custom-routers', 'personal'],
+        })
+      ).toBe(true);
+    } finally {
+      mockUtsState.viewerSession = 'session-a';
       if (root) act(() => root?.unmount());
       dom.cleanup();
     }

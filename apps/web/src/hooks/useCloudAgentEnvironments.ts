@@ -1,8 +1,8 @@
 /** React Query hooks for managing cloud agent repository environments. */
 'use client';
 
-import { useRef } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import {
   environmentRepositoryMembers,
   type EnvironmentRepositoryFilter,
@@ -13,6 +13,8 @@ import {
   type EnvironmentSummary,
 } from '@kilocode/cloud-agent-profile';
 import type { EnvironmentBuildLogs } from '@cloud-agent-shared/environment-build-status';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 
 export type { EnvironmentResponse, EnvironmentSecretChange, EnvironmentSummary };
@@ -129,6 +131,31 @@ export function useCloudAgentEnvironmentMutations() {
 
 const BUILD_POLL_MS = 3_000;
 const BUILD_LOG_WINDOW = 500;
+const BUILD_LOGS_QUERY_KEY = [['cloudEnvironments', 'buildLogs']] as const;
+
+function withBuildLogsViewerKey<TKey extends readonly unknown[]>(
+  queryKey: TKey,
+  viewerScopeKey: string
+): TKey {
+  return [...queryKey, viewerScopeKey] as unknown as TKey;
+}
+
+function clearBuildLogsQueries(
+  queryClient: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>,
+  keepViewerScopeKey?: string
+): void {
+  const predicate = keepViewerScopeKey
+    ? (query: { queryKey: readonly unknown[] }) =>
+        query.queryKey.length < 3 ||
+        query.queryKey[query.queryKey.length - 1] !== keepViewerScopeKey
+    : undefined;
+  const filters = {
+    queryKey: BUILD_LOGS_QUERY_KEY,
+    ...(predicate ? { predicate } : {}),
+  };
+  void queryClient.cancelQueries(filters);
+  queryClient.removeQueries(filters);
+}
 
 function mergeBuildLogs(
   cached: EnvironmentBuildLogs,
@@ -180,27 +207,105 @@ export function useEnvironmentBuildLogs(
   const trpc = useTRPC();
   const trpcClient = useRawTRPCClient();
   const queryClient = useQueryClient();
-  const input = { organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' };
-  const queryOptions = trpc.cloudEnvironments.buildLogs.queryOptions(input, {
-    enabled: enabled && !!environmentId && !!buildId,
+  const viewer = useBrowserViewer();
+  const utsStatus = useUtsBrowserStatus();
+  const viewerId = viewer.kiloUserId ?? viewer.id;
+  const hasViewerIdentity = viewer.status === 'authenticated' && Boolean(viewerId);
+  const viewerSession = utsStatus?.viewerSession ?? null;
+  const identityReset = utsStatus?.identityReset ?? 0;
+  const viewerIdentityKey = hasViewerIdentity ? `${viewerId}:${viewerSession ?? 'none'}` : null;
+  const viewerScopeKey = hasViewerIdentity ? `${viewerIdentityKey}:${identityReset}` : 'signed-out';
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const clearedAfterPeerNoticeRef = useRef(false);
+  const peerNoticeIdentityRef = useRef<string | null | undefined>(undefined);
+  const currentViewerIdentityRef = useRef<string>('signed-out');
+  currentViewerIdentityRef.current = viewerScopeKey;
+  useEffect(() => {
+    if (!peerSignedOut) {
+      clearedAfterPeerNoticeRef.current = false;
+      return;
+    }
+    if (!hasViewerIdentity) {
+      clearedAfterPeerNoticeRef.current = true;
+      return;
+    }
+    if (clearedAfterPeerNoticeRef.current || peerNoticeIdentityRef.current !== viewerScopeKey) {
+      peerNoticeIdentityRef.current = undefined;
+      clearedAfterPeerNoticeRef.current = false;
+      setPeerSignedOut(false);
+    }
+  }, [peerSignedOut, hasViewerIdentity, viewerScopeKey]);
+  const effectiveViewerScopeKey =
+    hasViewerIdentity && !peerSignedOut ? viewerScopeKey : 'signed-out';
+  const input = useMemo(
+    () => ({ organizationId, environmentId: environmentId ?? '', buildId: buildId ?? '' }),
+    [organizationId, environmentId, buildId]
+  );
+  const baseQueryOptions = trpc.cloudEnvironments.buildLogs.queryOptions(input);
+  const scopedQueryKey = useMemo(
+    () => withBuildLogsViewerKey(baseQueryOptions.queryKey, effectiveViewerScopeKey),
+    [baseQueryOptions.queryKey, effectiveViewerScopeKey]
+  );
+  const active = enabled && !!environmentId && !!buildId && hasViewerIdentity && !peerSignedOut;
+  const previousViewerScopeRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const previous = previousViewerScopeRef.current;
+    previousViewerScopeRef.current = effectiveViewerScopeKey;
+    if (previous !== undefined && previous !== effectiveViewerScopeKey) {
+      clearBuildLogsQueries(
+        queryClient,
+        hasViewerIdentity && !peerSignedOut ? effectiveViewerScopeKey : undefined
+      );
+    }
+  }, [effectiveViewerScopeKey, hasViewerIdentity, peerSignedOut, queryClient]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      clearBuildLogsQueries(queryClient);
+      peerNoticeIdentityRef.current = currentViewerIdentityRef.current;
+      setPeerSignedOut(true);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [queryClient]);
+
+  return useQuery({
+    ...baseQueryOptions,
+    queryKey: scopedQueryKey,
+    enabled: active,
     refetchInterval: query => {
+      if (!active) return false;
       if (query.state.data?.complete === true) return false;
       return live || query.state.data !== undefined ? BUILD_POLL_MS : false;
     },
-  });
-
-  return useQuery({
-    ...queryOptions,
     queryFn: async ({ signal }) => {
-      const cached = queryClient.getQueryData<EnvironmentBuildLogs>(queryOptions.queryKey);
+      const cached = queryClient.getQueryData<EnvironmentBuildLogs>(scopedQueryKey);
       if (!cached || cached.buildId !== input.buildId) {
         return trpcClient.cloudEnvironments.buildLogs.query(input, { signal });
       }
+      const cachedNextCursor = cached.nextCursor;
       const latest = await trpcClient.cloudEnvironments.buildLogs.query(
-        { ...input, cursor: cached.nextCursor },
+        { ...input, cursor: cachedNextCursor },
         { signal }
       );
-      return mergeBuildLogs(cached, latest);
+      const current = queryClient.getQueryData<EnvironmentBuildLogs>(scopedQueryKey);
+      if (
+        !current ||
+        current.buildId !== input.buildId ||
+        current.nextCursor !== cachedNextCursor
+      ) {
+        // The scoped cache entry was evicted or replaced while the cursor page was in flight,
+        // so the delta cannot be committed as the complete log. Skip the reload when this
+        // request was aborted, such as by the eviction's own cancellation.
+        if (signal.aborted) {
+          throw Object.assign(new Error('Environment build logs request aborted'), {
+            name: 'AbortError',
+          });
+        }
+        return trpcClient.cloudEnvironments.buildLogs.query(input, { signal });
+      }
+      return mergeBuildLogs(current, latest);
     },
   });
 }

@@ -5,6 +5,7 @@ import {
   type UsageFilterKey,
   type UsageFilters,
 } from '@kilocode/app-shared/utils';
+import type { QueryClient } from '@tanstack/react-query';
 
 import {
   DEFAULT_DASHBOARD_BREAKDOWN_LIMITS,
@@ -23,6 +24,28 @@ import {
 export type { UsageFilterKey, UsageFilters };
 
 export const EMPTY_FILTERS: UsageFilters = createEmptyUsageFilters();
+
+export const USAGE_ANALYTICS_QUERY_KEY = [['usageAnalytics']] as const;
+export const SUB_ORGANIZATION_USAGE_QUERY_KEY = [
+  ['organizations', 'subOrganizations', 'usage'],
+] as const;
+
+/** Adds the signed-in viewer to a usage query key while keeping its tRPC prefix intact. */
+export function withUsageViewerKey<const TKey extends readonly unknown[]>(
+  queryKey: TKey,
+  viewerKey: string | null | undefined
+): TKey {
+  return [...queryKey, viewerKey ?? 'signed-out'] as unknown as TKey;
+}
+
+export function clearUsageAnalyticsQueries(
+  queryClient: Pick<QueryClient, 'cancelQueries' | 'removeQueries'>
+): void {
+  for (const queryKey of [USAGE_ANALYTICS_QUERY_KEY, SUB_ORGANIZATION_USAGE_QUERY_KEY]) {
+    void queryClient.cancelQueries({ queryKey });
+    queryClient.removeQueries({ queryKey });
+  }
+}
 
 /** The filter key a dimension and direction read or write. */
 export function filterKeyForDimension(

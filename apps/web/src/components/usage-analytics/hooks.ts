@@ -1,5 +1,8 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import type { ClientUser } from '@/lib/user/client-user';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode, NON_RETRYABLE_QUERY_ERROR_CODES } from '@/lib/trpc/query-error';
 import {
@@ -13,18 +16,113 @@ import {
 import type { Dimension, Granularity, MetricKey, PeriodOption } from './types';
 import type { DateRange } from './date-range';
 import {
+  clearUsageAnalyticsQueries,
   commonFilters,
   USAGE_BREAKDOWN_LIMITS,
   USAGE_TABLE_EXPORT_ROWS,
+  withUsageViewerKey,
   type UsageQueryCommonArgs,
 } from './usage-query-inputs';
 
 export { periodToDateRange, type DateRange } from './date-range';
 export { defaultGranularityForPeriod } from './dashboard-state';
-export { EMPTY_FILTERS } from './usage-query-inputs';
+export { EMPTY_FILTERS, withUsageViewerKey } from './usage-query-inputs';
 export type { PersonalScope, UsageFilters, ViewAs } from './usage-query-inputs';
 
 export const USAGE_STALE_TIME_MS = 5 * 60 * 1000;
+
+const peerSignOutListeners = new Set<() => void>();
+let peerSignOutListenerInstalled = false;
+let peerSignOutEpoch = 0;
+
+function handlePeerSignOutStorage(event: StorageEvent) {
+  if (event.storageArea && event.storageArea !== window.localStorage) return;
+  if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+  // Bumped synchronously so in-flight reads can refuse before React commits the
+  // sign-out state update.
+  peerSignOutEpoch += 1;
+  for (const listener of [...peerSignOutListeners]) listener();
+}
+
+function subscribeUsagePeerSignOut(listener: () => void): () => void {
+  peerSignOutListeners.add(listener);
+  if (!peerSignOutListenerInstalled && typeof window !== 'undefined') {
+    window.addEventListener('storage', handlePeerSignOutStorage);
+    peerSignOutListenerInstalled = true;
+  }
+  return () => {
+    peerSignOutListeners.delete(listener);
+    if (peerSignOutListeners.size === 0 && peerSignOutListenerInstalled) {
+      window.removeEventListener('storage', handlePeerSignOutStorage);
+      peerSignOutListenerInstalled = false;
+    }
+  };
+}
+
+/**
+ * The viewer scope every usage query is keyed by. A peer sign-out notice
+ * disables fetching immediately, and the SSR-seeded `['user']` entry is only
+ * consulted under the same guards as `useUser`.
+ */
+export function useUsageViewerScope(): {
+  viewerId: string | null;
+  viewerIdentityKey: string | null;
+  active: boolean;
+  peerSignedOut: boolean;
+} {
+  const utsStatus = useUtsBrowserStatus();
+  const viewer = useBrowserViewer();
+  const queryClient = useQueryClient();
+  const [peerSignedOut, setPeerSignedOut] = useState(false);
+  const clearedAfterPeerNoticeRef = useRef(false);
+  const peerNoticeIdentityRef = useRef<string | null | undefined>(undefined);
+  const resolvedViewerId = viewer.kiloUserId ?? viewer.id;
+  const hasAuthenticatedViewer = viewer.status === 'authenticated' && Boolean(resolvedViewerId);
+  const viewerIdentityKey = hasAuthenticatedViewer
+    ? `${resolvedViewerId}:${utsStatus?.viewerSession ?? 'none'}:${utsStatus?.identityReset ?? 0}`
+    : null;
+  const currentViewerIdentityRef = useRef<string | null>(null);
+  currentViewerIdentityRef.current = viewerIdentityKey;
+  useEffect(() => {
+    return subscribeUsagePeerSignOut(() => {
+      clearUsageAnalyticsQueries(queryClient);
+      peerNoticeIdentityRef.current = currentViewerIdentityRef.current;
+      setPeerSignedOut(true);
+    });
+  }, [queryClient]);
+  useEffect(() => {
+    if (!peerSignedOut) {
+      clearedAfterPeerNoticeRef.current = false;
+      return;
+    }
+    if (!hasAuthenticatedViewer) {
+      clearedAfterPeerNoticeRef.current = true;
+      return;
+    }
+    if (clearedAfterPeerNoticeRef.current || peerNoticeIdentityRef.current !== viewerIdentityKey) {
+      peerNoticeIdentityRef.current = undefined;
+      clearedAfterPeerNoticeRef.current = false;
+      setPeerSignedOut(false);
+    }
+  }, [peerSignedOut, hasAuthenticatedViewer, viewerIdentityKey]);
+  const seedVisible =
+    !peerSignedOut &&
+    utsStatus?.seedRetired !== true &&
+    (utsStatus?.checkSettled === false ||
+      (utsStatus?.status === 'authenticated' && utsStatus?.viewerRetained !== false));
+  const seedViewerId = seedVisible
+    ? (queryClient.getQueryData<ClientUser | null>(['user'])?.id ?? null)
+    : null;
+  const authenticatedViewerId =
+    !peerSignedOut && hasAuthenticatedViewer ? (resolvedViewerId ?? null) : null;
+  const viewerId = authenticatedViewerId ?? (peerSignedOut ? null : seedViewerId);
+  return {
+    viewerId,
+    viewerIdentityKey,
+    active: !peerSignedOut && viewerId !== null,
+    peerSignedOut,
+  };
+}
 
 /**
  * Usage analytics queries stay out of tRPC batches: each procedure carries its
@@ -133,18 +231,21 @@ export function useUsageCoverage(scope: {
   enabled?: boolean;
 }) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
   const organizationIds =
     scope.organizationIds && scope.organizationIds.length > 0 ? scope.organizationIds : undefined;
+  const options = trpc.usageAnalytics.getCoverage.queryOptions(
+    organizationIds
+      ? { organizationIds }
+      : scope.organizationId
+        ? { organizationId: scope.organizationId }
+        : undefined,
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.usageAnalytics.getCoverage.queryOptions(
-      organizationIds
-        ? { organizationIds }
-        : scope.organizationId
-          ? { organizationId: scope.organizationId }
-          : undefined,
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
-    enabled: scope.enabled ?? true,
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    enabled: (scope.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     // The coverage start only moves as the backfill grows, and its end is the current hour.
     staleTime: USAGE_STALE_TIME_MS,
@@ -179,9 +280,15 @@ type CommonArgs = UsageQueryCommonArgs;
 
 export function useUsageSummary(args: CommonArgs & { enabled?: boolean }) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
+  const options = trpc.usageAnalytics.getSummary.queryOptions(
+    commonFilters(args),
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.usageAnalytics.getSummary.queryOptions(commonFilters(args), USAGE_QUERY_TRPC_OPTIONS),
-    enabled: args.enabled ?? true,
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
@@ -200,17 +307,20 @@ export function useUsageTimeseries(
   }
 ) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
+  const options = trpc.usageAnalytics.getTimeseries.queryOptions(
+    {
+      ...commonFilters(args),
+      metric: args.metric,
+      splitBy: args.splitBy,
+      includeUserLabels: args.includeUserLabels ?? false,
+    },
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.usageAnalytics.getTimeseries.queryOptions(
-      {
-        ...commonFilters(args),
-        metric: args.metric,
-        splitBy: args.splitBy,
-        includeUserLabels: args.includeUserLabels ?? false,
-      },
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
-    enabled: args.enabled ?? true,
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
@@ -225,17 +335,20 @@ export function useUsageBreakdown(
   }
 ) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
+  const options = trpc.usageAnalytics.getBreakdown.queryOptions(
+    {
+      ...commonFilters(args),
+      dimension: args.dimension,
+      metric: args.metric,
+      limit: args.limit ?? DEFAULT_BREAKDOWN_LIMIT,
+    },
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.usageAnalytics.getBreakdown.queryOptions(
-      {
-        ...commonFilters(args),
-        dimension: args.dimension,
-        metric: args.metric,
-        limit: args.limit ?? DEFAULT_BREAKDOWN_LIMIT,
-      },
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
-    enabled: args.enabled ?? true,
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
@@ -248,17 +361,20 @@ export function useSubOrganizationUsage(args: {
   enabled?: boolean;
 }) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
+  const options = trpc.organizations.subOrganizations.usage.queryOptions(
+    {
+      organizationId: args.organizationId,
+      startDate: args.dateRange.startDate,
+      endDate: args.dateRange.endDate,
+      granularity: args.granularity,
+    },
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.organizations.subOrganizations.usage.queryOptions(
-      {
-        organizationId: args.organizationId,
-        startDate: args.dateRange.startDate,
-        endDate: args.dateRange.endDate,
-        granularity: args.granularity,
-      },
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
-    enabled: args.enabled ?? true,
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
@@ -277,17 +393,20 @@ export function useUsageTable(
   }
 ) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
+  const options = trpc.usageAnalytics.getTable.queryOptions(
+    {
+      ...commonFilters(args),
+      groupBy: args.groupBy,
+      limit: args.limit ?? DEFAULT_TABLE_LIMIT,
+      includeUserLabels: args.includeUserLabels ?? false,
+    },
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.usageAnalytics.getTable.queryOptions(
-      {
-        ...commonFilters(args),
-        groupBy: args.groupBy,
-        limit: args.limit ?? DEFAULT_TABLE_LIMIT,
-        includeUserLabels: args.includeUserLabels ?? false,
-      },
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
-    enabled: args.enabled ?? true,
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
@@ -306,15 +425,38 @@ export function useLoadUsageExport(
 ) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const viewerScope = useUsageViewerScope();
+  const viewerScopeRef = useRef(viewerScope);
+  viewerScopeRef.current = viewerScope;
   return useCallback(async () => {
+    if (!viewerScope.active || viewerScope.viewerId === null) {
+      throw new Error('Usage export requires an active viewer session');
+    }
+    const viewerId = viewerScope.viewerId;
+    const viewerIdentityKey = viewerScope.viewerIdentityKey;
+    const peerSignOutEpochAtStart = peerSignOutEpoch;
+    const isViewerScopeStale = () => {
+      const latestScope = viewerScopeRef.current;
+      return (
+        peerSignOutEpoch !== peerSignOutEpochAtStart ||
+        !latestScope.active ||
+        latestScope.viewerId !== viewerId ||
+        latestScope.viewerIdentityKey !== viewerIdentityKey
+      );
+    };
+    const tableOptions = trpc.usageAnalytics.getTable.queryOptions(
+      { ...commonFilters(args), groupBy: args.groupBy, limit: USAGE_TABLE_EXPORT_ROWS },
+      USAGE_QUERY_TRPC_OPTIONS
+    );
     const { rows, users: tableUsers } = await queryClient.query({
-      ...trpc.usageAnalytics.getTable.queryOptions(
-        { ...commonFilters(args), groupBy: args.groupBy, limit: USAGE_TABLE_EXPORT_ROWS },
-        USAGE_QUERY_TRPC_OPTIONS
-      ),
+      ...tableOptions,
+      queryKey: withUsageViewerKey(tableOptions.queryKey, viewerId),
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
+    if (isViewerScopeStale()) {
+      throw new Error('Usage export requires an active viewer session');
+    }
     const inlineUsers = tableUsers ?? [];
     const inlineUserIds = new Set(inlineUsers.map(user => user.id));
     const userIds = [...new Set(rows.flatMap(row => row.dimensions.user || []))]
@@ -323,16 +465,28 @@ export function useLoadUsageExport(
     if (userIds.length === 0 || args.userOrganizationIds.length === 0) {
       return { rows, users: inlineUsers };
     }
+    const resolveOptions = trpc.usageAnalytics.resolveOrgUsers.queryOptions(
+      { organizationIds: args.userOrganizationIds, userIds },
+      USAGE_QUERY_TRPC_OPTIONS
+    );
     const { users } = await queryClient.query({
-      ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(
-        { organizationIds: args.userOrganizationIds, userIds },
-        USAGE_QUERY_TRPC_OPTIONS
-      ),
+      ...resolveOptions,
+      queryKey: withUsageViewerKey(resolveOptions.queryKey, viewerId),
       retry: shouldRetryUsageQuery,
       staleTime: USAGE_STALE_TIME_MS,
     });
+    if (isViewerScopeStale()) {
+      throw new Error('Usage export requires an active viewer session');
+    }
     return { rows, users: [...inlineUsers, ...users] };
-  }, [trpc, queryClient, args]);
+  }, [
+    trpc,
+    queryClient,
+    args,
+    viewerScope.active,
+    viewerScope.viewerId,
+    viewerScope.viewerIdentityKey,
+  ]);
 }
 
 function firstRetryableDashboardWidgetError(
@@ -403,7 +557,8 @@ export function useUsageDashboard(
   }
 ) {
   const trpc = useTRPC();
-  const queryOptions = trpc.usageAnalytics.getDashboard.queryOptions(
+  const viewerScope = useUsageViewerScope();
+  const baseQueryOptions = trpc.usageAnalytics.getDashboard.queryOptions(
     {
       ...commonFilters(args),
       metric: args.metric,
@@ -418,13 +573,17 @@ export function useUsageDashboard(
     },
     USAGE_QUERY_TRPC_OPTIONS
   );
-  const fetchDashboard = queryOptions.queryFn;
+  const fetchDashboard = baseQueryOptions.queryFn;
   return useQuery({
-    ...queryOptions,
+    ...baseQueryOptions,
+    queryKey: withUsageViewerKey(baseQueryOptions.queryKey, viewerScope.viewerId),
     // Per-widget failures arrive inside a successful dashboard response, so
     // handle transport and widget retries in one bounded budget here instead
     // of letting React Query start a fresh budget after a transport failure.
     queryFn: async context => {
+      if (!viewerScope.active || viewerScope.viewerId === null) {
+        throw new Error('Usage dashboard requires an active viewer session');
+      }
       if (typeof fetchDashboard !== 'function') {
         throw new Error('Dashboard query function is unavailable');
       }
@@ -465,7 +624,7 @@ export function useUsageDashboard(
         failureCount += 1;
       }
     },
-    enabled: args.enabled ?? true,
+    enabled: (args.enabled ?? true) && viewerScope.active,
     retry: false,
     staleTime: query =>
       hasRetryableUsageDashboardWidgetError(query.state.data) ? 0 : USAGE_STALE_TIME_MS,
@@ -474,15 +633,18 @@ export function useUsageDashboard(
 
 export function useBenchmarkCharges(args: CommonArgs & { enabled?: boolean }) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
   // Every sidebar filter applies, including the project filter. A project
   // filter that names a real workspace therefore leaves this view empty
   // instead of showing pools that the filter excluded.
+  const options = trpc.usageAnalytics.getBenchmarkCharges.queryOptions(
+    commonFilters(args),
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.usageAnalytics.getBenchmarkCharges.queryOptions(
-      commonFilters(args),
-      USAGE_QUERY_TRPC_OPTIONS
-    ),
-    enabled: args.enabled ?? true,
+    ...options,
+    queryKey: withUsageViewerKey(options.queryKey, viewerScope.viewerId),
+    enabled: (args.enabled ?? true) && viewerScope.active,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,
   });
@@ -494,6 +656,7 @@ export function useResolveOrgUsers(
   options?: { enabled?: boolean }
 ) {
   const trpc = useTRPC();
+  const viewerScope = useUsageViewerScope();
   const dedupedIds = useMemo(
     () => (userIds === undefined ? undefined : Array.from(new Set(userIds)).sort()),
     [userIds]
@@ -502,7 +665,7 @@ export function useResolveOrgUsers(
     () => Array.from(new Set(organizationIds)).sort(),
     [organizationIds]
   );
-  const enabled = options?.enabled ?? true;
+  const enabled = (options?.enabled ?? true) && viewerScope.active;
   // Pass the real input only when we have a legitimate org scope and a
   // non-empty id list (or an explicit request to preload all visible members).
   // Using `skipToken` (instead of a placeholder UUID + `enabled: false`)
@@ -514,8 +677,13 @@ export function useResolveOrgUsers(
         ? { organizationIds: dedupedOrgIds }
         : { organizationIds: dedupedOrgIds, userIds: dedupedIds }
       : skipToken;
+  const queryOptions = trpc.usageAnalytics.resolveOrgUsers.queryOptions(
+    input,
+    USAGE_QUERY_TRPC_OPTIONS
+  );
   return useQuery({
-    ...trpc.usageAnalytics.resolveOrgUsers.queryOptions(input, USAGE_QUERY_TRPC_OPTIONS),
+    ...queryOptions,
+    queryKey: withUsageViewerKey(queryOptions.queryKey, viewerScope.viewerId),
     enabled,
     retry: shouldRetryUsageQuery,
     staleTime: USAGE_STALE_TIME_MS,

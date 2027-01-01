@@ -186,6 +186,28 @@ export function createAwsEc2Lifecycle(deps: {
     return workspace;
   }
   /**
+   * Best-effort compensation write whose failure must not replace the error that caused it.
+   */
+  async function writeCompensating(
+    workspace: AwsEc2Workspace,
+    logTag: string,
+    message: string
+  ): Promise<void> {
+    try {
+      await write(workspace);
+    } catch (writeError) {
+      logger
+        .withFields({
+          logTag,
+          provider: 'aws-ec2',
+          sandboxId: deps.sandboxId,
+          allocationId: workspace.allocation.id,
+          errorName: writeError instanceof Error ? writeError.name : 'unknown',
+        })
+        .warn(message);
+    }
+  }
+  /**
    * One stable line per teardown step transition, addressed by the logical
    * sandbox id because the provider call can run outside the Durable Object log
    * context. It carries no account, instance or volume id. A `coalesce` report
@@ -396,17 +418,11 @@ export function createAwsEc2Lifecycle(deps: {
         // a fresh sandbox instead of reporting this teardown. A failed write keeps the
         // conservative marker and the original error still reaches the caller.
         if (awsEc2RequestRejected(error))
-          await write({ ...workspace, submittedAt: undefined }).catch(writeError => {
-            logger
-              .withFields({
-                logTag: 'aws_ec2_submission_marker_clear_failed',
-                provider: 'aws-ec2',
-                sandboxId: deps.sandboxId,
-                allocationId: workspace.allocation.id,
-                errorName: writeError instanceof Error ? writeError.name : 'unknown',
-              })
-              .warn('AWS EC2 submission marker clear failed');
-          });
+          await writeCompensating(
+            { ...workspace, submittedAt: undefined },
+            'aws_ec2_submission_marker_clear_failed',
+            'AWS EC2 submission marker clear failed'
+          );
         throw error;
       }
     }
@@ -482,10 +498,14 @@ export function createAwsEc2Lifecycle(deps: {
         deps.assertLaunchActive?.();
       } catch (error) {
         if (readyNeeded)
-          await write({
-            ...workspace,
-            allocation: { ...workspace.allocation, document: 'ready' },
-          });
+          await writeCompensating(
+            {
+              ...workspace,
+              allocation: { ...workspace.allocation, document: 'ready' },
+            },
+            'aws_ec2_launch_document_ready_write_failed',
+            'AWS EC2 launch document ready write failed'
+          );
         throw error;
       }
       const grantPending = !workspace.allocation.grantPending;
@@ -526,14 +546,18 @@ export function createAwsEc2Lifecycle(deps: {
         deps.assertLaunchActive?.();
       } catch (error) {
         if (grantedThisPass)
-          await write({
-            ...workspace,
-            allocation: {
-              ...workspace.allocation,
-              granted: true as const,
-              grantPending: undefined,
+          await writeCompensating(
+            {
+              ...workspace,
+              allocation: {
+                ...workspace.allocation,
+                granted: true as const,
+                grantPending: undefined,
+              },
             },
-          });
+            'aws_ec2_launch_grant_commit_failed',
+            'AWS EC2 launch egress grant commit failed'
+          );
         throw error;
       }
       workspace = await write({

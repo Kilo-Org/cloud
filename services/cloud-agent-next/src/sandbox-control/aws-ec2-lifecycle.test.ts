@@ -365,6 +365,95 @@ describe('EC2 retained workspace lifecycle', () => {
     }
   });
 
+  it('preserves cancellation when the ready-document compensation write fails', async () => {
+    let active = true;
+    let failCompensation = false;
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const f = fixture(
+        () => {
+          if (!active) throw new Error('Build cancelled');
+        },
+        {
+          beforePut: value => {
+            if (!failCompensation || value.allocation.document !== 'ready') return;
+            failCompensation = false;
+            throw new Error('storage unavailable');
+          },
+        }
+      );
+      const ref = await f.controller.reserve(firstAllocation);
+      f.objects.putLaunch.mockImplementationOnce(async () => {
+        active = false;
+        failCompensation = true;
+      });
+      await expect(f.controller.launch(ref, startup, 5000)).rejects.toThrow('Build cancelled');
+      expect(f.workspace().allocation.document).toBe('pending');
+      expect(fields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'aws_ec2_launch_document_ready_write_failed',
+          provider: 'aws-ec2',
+          sandboxId: 'sbx_test',
+          allocationId: firstAllocation,
+          errorName: 'Error',
+        })
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
+
+  it('preserves cancellation when the granted compensation write fails before a stopped start', async () => {
+    let armed = false;
+    let checks = 0;
+    let failCompensation = false;
+    const fields = vi.spyOn(logger, 'withFields');
+    try {
+      const f = fixture(
+        () => {
+          if (!armed) return;
+          checks += 1;
+          if (checks === 2) throw new Error('Build cancelled');
+        },
+        {
+          beforePut: value => {
+            if (
+              !failCompensation ||
+              value.allocation.granted !== true ||
+              value.allocation.resumeSubmittedAt !== undefined
+            )
+              return;
+            failCompensation = false;
+            throw new Error('storage unavailable');
+          },
+        }
+      );
+      const firstRef = await f.controller.reserve(firstAllocation);
+      await f.controller.launch(firstRef, startup, 5000);
+      await f.controller.confirmAdmission(firstRef);
+      f.state('stopped');
+      expect(await f.controller.stop(firstAllocation)).toBe('ready');
+      const resumeRef = await f.controller.reserve(nextAllocation);
+      armed = true;
+      failCompensation = true;
+      await expect(f.controller.launch(resumeRef, startup, 5000)).rejects.toThrow(
+        'Build cancelled'
+      );
+      expect(f.workspace().allocation.resumeSubmittedAt).toBeUndefined();
+      expect(fields).toHaveBeenCalledWith(
+        expect.objectContaining({
+          logTag: 'aws_ec2_launch_grant_commit_failed',
+          provider: 'aws-ec2',
+          sandboxId: 'sbx_test',
+          allocationId: nextAllocation,
+          errorName: 'Error',
+        })
+      );
+    } finally {
+      fields.mockRestore();
+    }
+  });
+
   it('keeps the submission marker for a proxy 408 or a generic 5xx', async () => {
     for (const error of [
       new AwsRequestError(408, 'RequestTimeout'),

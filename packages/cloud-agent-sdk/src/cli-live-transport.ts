@@ -83,9 +83,9 @@ type CliLiveTransportConfig = {
     | undefined;
   /**
    * Called once per attach with the first successful page that applies — the
-   * connect() read, a reconnect catch-up that supersedes it, or the delayed
-   * resync. Later replays do NOT call this so the user's already-advanced
-   * older-messages cursor is never reset to the latest 50.
+   * connect() read, a reconnect catch-up, or the delayed resync. Later replays
+   * do NOT call this so the user's already-advanced older-messages cursor is
+   * never reset to the latest 50.
    */
   onInitialPageLoaded?: ((page: SessionSnapshotPage) => void) | undefined;
   onError?: ((message: string, failure?: SessionSnapshotFailure) => void) | undefined;
@@ -1177,7 +1177,14 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           if (snapshotRead && readSessionId !== config.kiloSessionId) {
             pendingRefreshes.set(readSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
           }
-          replayCurrentSnapshot(false);
+          // Reuse an active root read across reconnects: aborting it would
+          // restart the bounded deadline/retry budget and duplicate the
+          // cursorless first-page fetch. A completed read (no active episode)
+          // still starts a fresh immediate catch-up.
+          const rootReadActive = snapshotRead !== null && readSessionId === config.kiloSessionId;
+          if (!rootReadActive) {
+            replayCurrentSnapshot(false);
+          }
           // The snapshot store lags the live stream, and the CLI only forwards
           // events "from now" after a resubscribe — parts finalized while the
           // socket was dead are in neither. One delayed re-sync picks them up

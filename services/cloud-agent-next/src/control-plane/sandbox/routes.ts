@@ -8,6 +8,7 @@ import { readCustomerBillingFailure } from '../../persistence/customer-billing-f
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { z } from 'zod';
 import {
   controlPlaneCredentialSourceSchema,
   controlPlaneFailureReasonSchema,
@@ -298,6 +299,83 @@ export function hasRoute(db: RouteDatabase, sessionId: string): boolean {
 
 export async function listRoutes(db: RouteDatabase): Promise<RouteRecord[]> {
   const rows = await db.select().from(routesTable);
+  const grants = readScopeGrantsByIds(
+    db,
+    rows.flatMap(row => (row.grant === null ? [] : [row.grant]))
+  );
+  return rows.map(row => routeFromRow(db, row, grants));
+}
+
+export type PreparingRouteCohortHint = {
+  orgId?: string;
+  billingOrigin?: string;
+};
+
+const preparingRouteCohortHintSchema = z.object({
+  orgId: z
+    .string()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+    .optional(),
+  billingOrigin: z.string().max(100).optional(),
+});
+
+/**
+ * The org and billing origin of each preparing route. SQLite extracts only
+ * these two fields, leaving the rest of the credential source unread, and an
+ * unreadable non-null source still throws instead of being skipped.
+ */
+export function listPreparingRouteCohortHints(db: RouteDatabase): PreparingRouteCohortHint[] {
+  const source = routesTable.credential_source;
+  const rows = db
+    .select({
+      sourceType: sql<unknown>`json_type(${source})`,
+      orgIdType: sql<unknown>`json_type(${source}, '$.orgId')`,
+      orgId: sql<unknown>`json_extract(${source}, '$.orgId')`,
+      billingOriginType: sql<unknown>`json_type(${source}, '$.billingOrigin')`,
+      billingOrigin: sql<unknown>`json_extract(${source}, '$.billingOrigin')`,
+    })
+    .from(routesTable)
+    .where(eq(routesTable.state, 'preparing'))
+    .all();
+  return rows.map(row => {
+    if (row.sourceType !== null && row.sourceType !== 'object') {
+      throw new Error('Invalid route credential source');
+    }
+    const hint = preparingRouteCohortHintSchema.parse({
+      ...(row.orgIdType === null ? {} : { orgId: row.orgId }),
+      ...(row.billingOriginType === null ? {} : { billingOrigin: row.billingOrigin }),
+    });
+    return {
+      ...(hint.orgId === undefined ? {} : { orgId: hint.orgId }),
+      ...(hint.billingOrigin === undefined ? {} : { billingOrigin: hint.billingOrigin }),
+    };
+  });
+}
+
+/** The deadlines of preparing routes, read without parsing route payloads. */
+export function listPreparingRouteAttemptDeadlines(db: RouteDatabase): {
+  state: 'preparing';
+  attemptId: string;
+  attemptDeadlineAt: number;
+}[] {
+  return db
+    .select({
+      attemptId: routesTable.attempt_id,
+      attemptDeadlineAt: routesTable.attempt_deadline_at,
+    })
+    .from(routesTable)
+    .where(eq(routesTable.state, 'preparing'))
+    .all()
+    .map(row => ({
+      state: 'preparing' as const,
+      attemptId: row.attemptId,
+      attemptDeadlineAt: row.attemptDeadlineAt ?? 0,
+    }));
+}
+
+/** Routes still preparing, filtered in SQL before scope grants and specs are read. */
+export function listPreparingRoutes(db: RouteDatabase): RouteRecord[] {
+  const rows = db.select().from(routesTable).where(eq(routesTable.state, 'preparing')).all();
   const grants = readScopeGrantsByIds(
     db,
     rows.flatMap(row => (row.grant === null ? [] : [row.grant]))

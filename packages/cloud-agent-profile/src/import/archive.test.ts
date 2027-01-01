@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'vitest';
+import type * as Fflate from 'fflate';
+import { describe, expect, test, vi } from 'vitest';
 import {
   decodeConfigArchive,
   decodeSkillBundleArchive,
@@ -22,6 +23,47 @@ import {
   isImportEncodedWithinLimit,
 } from './limits';
 import { buildStoredZip, buildZip } from './test-fixtures';
+
+const inflatePushCounter = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock('fflate', async importOriginal => {
+  const actual = await importOriginal<typeof Fflate>();
+  class CountingInflate {
+    private readonly inner: InstanceType<typeof actual.Inflate>;
+
+    constructor(options: Fflate.InflateStreamOptions, callback?: Fflate.FlateStreamHandler) {
+      this.inner = new actual.Inflate(options);
+      if (callback !== undefined) this.inner.ondata = callback;
+    }
+
+    push(chunk: Uint8Array, final?: boolean): void {
+      inflatePushCounter.count += 1;
+      this.inner.push(chunk, final);
+    }
+  }
+  return { ...actual, Inflate: CountingInflate };
+});
+
+function firstDeflatedEntryCompressedSize(zipBytes: Uint8Array): number {
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  const eocdOffset = zipBytes.byteLength - 22;
+  const centralOffset = view.getUint32(eocdOffset + 16, true);
+  expect(view.getUint32(centralOffset, true)).toBe(0x02014b50);
+  return view.getUint32(centralOffset + 20, true);
+}
+
+function firstEntryDataStart(zipBytes: Uint8Array): number {
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  const eocdOffset = zipBytes.byteLength - 22;
+  const centralOffset = view.getUint32(eocdOffset + 16, true);
+  const localOffset = view.getUint32(centralOffset + 42, true);
+  return (
+    localOffset +
+    30 +
+    view.getUint16(localOffset + 26, true) +
+    view.getUint16(localOffset + 28, true)
+  );
+}
 
 function expectArchiveError(run: () => unknown, code: ImportArchiveErrorCode): void {
   try {
@@ -330,6 +372,100 @@ describe('decodeConfigArchive', () => {
       junk[`__MACOSX/junk-${index}.txt`] = 'junk';
     }
     expectArchiveError(() => decodeConfigArchive(buildZip(junk)), 'archive-entry-count-exceeded');
+  });
+
+  test('uses bounded 8192-byte inflate input chunks on seeded incompressible data', () => {
+    let state = 0x9e3779b9;
+    let content = '';
+    for (let index = 0; index < 32768; index += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      content += String.fromCharCode(0x20 + ((state >>> 12) % 95));
+    }
+    const zip = buildZip({ 'agent/seed.md': content });
+    const compressedSize = firstDeflatedEntryCompressedSize(zip);
+    expect(compressedSize).toBeGreaterThan(16 * 1024);
+
+    inflatePushCounter.count = 0;
+    const decoded = decodeConfigArchive(zip);
+    expect(decoded.entries).toEqual([{ path: 'agent/seed.md', content }]);
+    expect(decoded.issues).toEqual([]);
+    expect(inflatePushCounter.count).toBe(Math.max(1, Math.ceil(compressedSize / 8192)));
+  });
+
+  test('streams multibyte UTF-8 across DEFLATE chunks and strips a leading BOM', () => {
+    let state = 0x12345678;
+    const parts: string[] = [];
+    for (let index = 0; index < 32768; index += 1) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      parts.push(String.fromCharCode(0x20 + ((state >>> 12) % 95)));
+      if (index % 7 === 0) parts.push('€');
+    }
+    const content = `\uFEFF${parts.join('')}`;
+    const decoded = decodeConfigArchive(buildZip({ 'agent/unicode.md': content }));
+    expect(decoded.issues).toEqual([]);
+    expect(decoded.entries).toEqual([{ path: 'agent/unicode.md', content: content.slice(1) }]);
+  });
+
+  test('reports truncated trailing UTF-8 from a deflated entry as unreadable', () => {
+    const decoded = decodeConfigArchive(
+      buildZip({
+        'agent/ok.md': 'ok',
+        'agent/truncated.bin': new Uint8Array([0x61, 0x62, 0xe2, 0x82]),
+      })
+    );
+    expect(decoded.entries).toEqual([{ path: 'agent/ok.md', content: 'ok' }]);
+    expect(decoded.issues).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        code: 'unreadable-entry',
+        path: 'agent/truncated.bin',
+      }),
+    ]);
+  });
+
+  test('decodes stored entries from a subarray and strips a leading BOM', () => {
+    const decoded = decodeConfigArchive(
+      buildStoredZip([
+        { path: 'agent/bom.md', content: new Uint8Array([0xef, 0xbb, 0xbf, 0x61]) },
+        { path: 'agent/bad.bin', content: new Uint8Array([0xff]) },
+      ])
+    );
+    expect(decoded.entries).toEqual([{ path: 'agent/bom.md', content: 'a' }]);
+    expect(decoded.issues).toEqual([
+      expect.objectContaining({
+        severity: 'warning',
+        code: 'unreadable-entry',
+        path: 'agent/bad.bin',
+      }),
+    ]);
+  });
+
+  test('rejects a declared-size mismatch before reporting streamed invalid UTF-8', () => {
+    const zip = buildZip({ 'agent/bad.md': new Uint8Array([0xff]) });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const eocdOffset = zip.byteLength - 22;
+    const centralOffset = view.getUint32(eocdOffset + 16, true);
+    view.setUint32(centralOffset + 24, 2, true);
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('rejects a malformed deflated stream instead of reporting invalid UTF-8', () => {
+    const zip = buildZip({ 'agent/bad.md': new Uint8Array([0xff, 0xff, 0xff, 0xff]) });
+    const dataStart = firstEntryDataStart(zip);
+    const firstByte = zip[dataStart] ?? 0;
+    zip[dataStart] = (firstByte & 0xf8) | 0x07;
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
+  });
+
+  test('rejects a deflated member expanding beyond its declared size during streaming', () => {
+    const zip = buildZip({
+      'instructions/big.md': new Uint8Array(MAX_IMPORT_ENTRY_EXPANDED_BYTES + 1).fill(0xff),
+    });
+    const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+    const eocdOffset = zip.byteLength - 22;
+    const centralOffset = view.getUint32(eocdOffset + 16, true);
+    view.setUint32(centralOffset + 24, 1, true);
+    expectArchiveError(() => decodeConfigArchive(zip), 'invalid-archive');
   });
 
   test('exposes typed archive error codes', () => {

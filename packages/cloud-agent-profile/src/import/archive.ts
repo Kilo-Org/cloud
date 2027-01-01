@@ -41,8 +41,6 @@ export class ImportArchiveError extends Error {
   }
 }
 
-const textDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
-
 function archiveIssue(
   severity: ImportIssue['severity'],
   code: ImportIssue['code'],
@@ -136,7 +134,7 @@ type CentralDirectory = {
 };
 
 const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
-const INFLATE_INPUT_CHUNK_BYTES = 512;
+const INFLATE_INPUT_CHUNK_BYTES = 8192;
 
 function invalidArchive(message: string): ImportArchiveError {
   return new ImportArchiveError('invalid-archive', message);
@@ -273,19 +271,37 @@ function validateCentralDirectoryEntries(zipBytes: Uint8Array, central: CentralD
   }
 }
 
+type DecodedEntryText = {
+  byteLength: number;
+  /** Decoded text, or `null` when the entry is not valid UTF-8. */
+  content: string | null;
+};
+
+function decodeStoredEntry(zipBytes: Uint8Array, entry: CentralDirectoryEntry): DecodedEntryText {
+  const bytes = zipBytes.subarray(entry.dataStart, entry.dataEnd);
+  try {
+    const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+    return { byteLength: bytes.byteLength, content };
+  } catch {
+    return { byteLength: bytes.byteLength, content: null };
+  }
+}
+
 function inflateEntry(
   zipBytes: Uint8Array,
   path: string,
   entry: CentralDirectoryEntry,
   actualExpandedTotal: number
-): Uint8Array {
+): DecodedEntryText {
   const maxOutputBytes = Math.min(
     entry.originalSize,
     MAX_IMPORT_ENTRY_EXPANDED_BYTES,
     MAX_IMPORT_ARCHIVE_EXPANDED_BYTES - actualExpandedTotal
   );
-  const output = new Uint8Array(entry.originalSize);
   let outputLength = 0;
+  let decoderFailed = false;
+  const chunks: string[] = [];
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
   const inflate = new Inflate({}, chunk => {
     if (chunk.length === 0) return;
@@ -293,8 +309,14 @@ function inflateEntry(
     if (nextLength > maxOutputBytes) {
       throw invalidArchive(`${path} expands beyond its declared size`);
     }
-    output.set(chunk, outputLength);
     outputLength = nextLength;
+    if (decoderFailed) return;
+    try {
+      chunks.push(decoder.decode(chunk, { stream: true }));
+    } catch {
+      decoderFailed = true;
+      chunks.length = 0;
+    }
   });
 
   try {
@@ -312,7 +334,15 @@ function inflateEntry(
   if (outputLength !== entry.originalSize) {
     throw invalidArchive(`${path} does not match its declared size`);
   }
-  return output;
+  if (decoderFailed) {
+    return { byteLength: outputLength, content: null };
+  }
+  try {
+    chunks.push(decoder.decode());
+    return { byteLength: outputLength, content: chunks.join('') };
+  } catch {
+    return { byteLength: outputLength, content: null };
+  }
 }
 
 function decodeArchive(
@@ -394,14 +424,12 @@ function decodeArchive(
   const decoded: ArchiveEntry[] = [];
   let actualExpandedTotal = 0;
   for (const item of inventory) {
-    const bytes =
+    const result =
       item.entry.compression === 0
-        ? zipBytes.slice(item.entry.dataStart, item.entry.dataEnd)
+        ? decodeStoredEntry(zipBytes, item.entry)
         : inflateEntry(zipBytes, item.path, item.entry, actualExpandedTotal);
-    actualExpandedTotal += bytes.byteLength;
-    try {
-      decoded.push({ path: item.path, content: textDecoder.decode(bytes) });
-    } catch {
+    actualExpandedTotal += result.byteLength;
+    if (result.content === null) {
       issues.push(
         archiveIssue(
           'warning',
@@ -410,6 +438,8 @@ function decodeArchive(
           `${item.path} is not valid UTF-8 text`
         )
       );
+    } else {
+      decoded.push({ path: item.path, content: result.content });
     }
   }
 

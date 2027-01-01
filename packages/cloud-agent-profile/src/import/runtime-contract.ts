@@ -102,7 +102,43 @@ const PermissionActionContractSchema = agentPermissionActionSchema;
 
 const jsonByteEncoder = new TextEncoder();
 
+/** UTF-8 byte length of a string as it appears inside JSON.stringify output. */
+function jsonStringByteLength(value: string): number {
+  let byteLength = 2;
+
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit === 0x22 || codeUnit === 0x5c || codeUnit === 0x08 || codeUnit === 0x09) {
+      byteLength += 2;
+    } else if (codeUnit === 0x0a || codeUnit === 0x0c || codeUnit === 0x0d) {
+      byteLength += 2;
+    } else if (codeUnit <= 0x1f) {
+      byteLength += 6;
+    } else if (codeUnit <= 0x7f) {
+      byteLength += 1;
+    } else if (codeUnit <= 0x7ff) {
+      byteLength += 2;
+    } else if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+      const nextCodeUnit = value.charCodeAt(index + 1);
+      if (nextCodeUnit >= 0xdc00 && nextCodeUnit <= 0xdfff) {
+        byteLength += 4;
+        index += 1;
+      } else {
+        byteLength += 6;
+      }
+    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
+      byteLength += 6;
+    } else {
+      byteLength += 3;
+    }
+  }
+
+  return byteLength;
+}
+
+/** Native serialization measurement for values whose JSON shape is not plain data. */
 function serializedJsonByteLength(value: unknown): number {
+  if (typeof value === 'string') return jsonStringByteLength(value);
   return jsonByteEncoder.encode(JSON.stringify(value) ?? '').length;
 }
 
@@ -112,28 +148,100 @@ function isPlainJsonObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function permissionRuleIssue(rule: unknown): string | null {
-  if (rule === null || agentPermissionActionSchema.safeParse(rule).success) return null;
+function hasToJsonMethod(value: object): boolean {
+  let current: object | null = value;
+  while (current !== null) {
+    const descriptor = Reflect.getOwnPropertyDescriptor(current, 'toJSON');
+    if (descriptor !== undefined) {
+      if ('get' in descriptor || 'set' in descriptor) return true;
+      return typeof descriptor.value === 'function';
+    }
+    current = Reflect.getPrototypeOf(current);
+  }
+  return false;
+}
+
+function readOrdinaryProperty(
+  target: Record<string, unknown>,
+  key: string
+): { value: unknown; ordinary: boolean } {
+  const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+  if (descriptor === undefined || 'get' in descriptor || 'set' in descriptor) {
+    return { value: target[key], ordinary: false };
+  }
+  return { value: descriptor.value, ordinary: true };
+}
+
+type PermissionRuleValidation = {
+  issue: string | null;
+  byteLength: number;
+  usesNativeSerialization: boolean;
+};
+
+function validatePermissionRule(rule: unknown): PermissionRuleValidation {
+  if (rule === null) {
+    return { issue: null, byteLength: 4, usesNativeSerialization: false };
+  }
+  if (agentPermissionActionSchema.safeParse(rule).success) {
+    return {
+      issue: null,
+      byteLength: jsonStringByteLength(rule as string),
+      usesNativeSerialization: false,
+    };
+  }
   if (!isPlainJsonObject(rule)) {
-    return 'Permission rules must be an action, null, or a pattern map';
+    return {
+      issue: 'Permission rules must be an action, null, or a pattern map',
+      byteLength: 0,
+      usesNativeSerialization: false,
+    };
   }
   const keys = Object.keys(rule);
   if (keys.length > RUNTIME_LIMITS.MAX_PERMISSION_PATTERN_ENTRIES) {
-    return `Permission rules may contain at most ${RUNTIME_LIMITS.MAX_PERMISSION_PATTERN_ENTRIES} patterns`;
+    return {
+      issue: `Permission rules may contain at most ${RUNTIME_LIMITS.MAX_PERMISSION_PATTERN_ENTRIES} patterns`,
+      byteLength: 0,
+      usesNativeSerialization: false,
+    };
   }
   if (keys.some(key => key.length > RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH)) {
-    return `Permission keys may be at most ${RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH} characters`;
+    return {
+      issue: `Permission keys may be at most ${RUNTIME_LIMITS.MAX_PERMISSION_KEY_LENGTH} characters`,
+      byteLength: 0,
+      usesNativeSerialization: false,
+    };
   }
+
+  let entriesBytes = 0;
+  let useNativeSerialization = hasToJsonMethod(rule);
   for (const key of keys) {
-    const action = rule[key];
+    const property = readOrdinaryProperty(rule, key);
+    if (!property.ordinary) useNativeSerialization = true;
+    const action = property.value;
     if (action !== null && !agentPermissionActionSchema.safeParse(action).success) {
-      return 'Permission rule values must be an action or null';
+      return {
+        issue: 'Permission rule values must be an action or null',
+        byteLength: 0,
+        usesNativeSerialization: false,
+      };
     }
+    entriesBytes +=
+      jsonStringByteLength(key) +
+      1 +
+      (action === null ? 4 : jsonStringByteLength(action as string));
   }
-  if (serializedJsonByteLength(rule) > RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES) {
-    return `Permission rules must serialize to at most ${RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES} bytes`;
+
+  const byteLength = useNativeSerialization
+    ? serializedJsonByteLength(rule)
+    : 2 + entriesBytes + Math.max(0, keys.length - 1);
+  if (byteLength > RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES) {
+    return {
+      issue: `Permission rules must serialize to at most ${RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES} bytes`,
+      byteLength,
+      usesNativeSerialization: useNativeSerialization,
+    };
   }
-  return null;
+  return { issue: null, byteLength, usesNativeSerialization: useNativeSerialization };
 }
 
 function permissionConfigIssues(permission: Record<string, unknown>, ctx: z.RefinementCtx): void {
@@ -152,14 +260,25 @@ function permissionConfigIssues(permission: Record<string, unknown>, ctx: z.Refi
     });
     return;
   }
+
+  let entriesBytes = 0;
+  let useNativeSerialization = hasToJsonMethod(permission);
   for (const key of keys) {
-    const issue = permissionRuleIssue(permission[key]);
-    if (issue !== null) {
-      ctx.addIssue({ code: 'custom', path: [key], message: issue });
+    const property = readOrdinaryProperty(permission, key);
+    if (!property.ordinary) useNativeSerialization = true;
+    const validation = validatePermissionRule(property.value);
+    if (validation.issue !== null) {
+      ctx.addIssue({ code: 'custom', path: [key], message: validation.issue });
       return;
     }
+    if (validation.usesNativeSerialization) useNativeSerialization = true;
+    entriesBytes += jsonStringByteLength(key) + 1 + validation.byteLength;
   }
-  if (serializedJsonByteLength(permission) > RUNTIME_LIMITS.MAX_PERMISSION_CONFIG_JSON_BYTES) {
+
+  const byteLength = useNativeSerialization
+    ? serializedJsonByteLength(permission)
+    : 2 + entriesBytes + Math.max(0, keys.length - 1);
+  if (byteLength > RUNTIME_LIMITS.MAX_PERMISSION_CONFIG_JSON_BYTES) {
     ctx.addIssue({
       code: 'custom',
       message: `Permission config must serialize to at most ${RUNTIME_LIMITS.MAX_PERMISSION_CONFIG_JSON_BYTES} bytes`,
@@ -215,7 +334,7 @@ function validateAgentOptions(root: Record<string, unknown>): string | null {
       if (value.length + 2 > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES - bytes) {
         return `Agent options must serialize to at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
       }
-      bytes += serializedJsonByteLength(value);
+      bytes += jsonStringByteLength(value);
     } else if (typeof value === 'number') {
       if (!Number.isFinite(value)) return 'Agent options must contain only JSON-compatible values';
       bytes += String(value).length;
@@ -255,7 +374,7 @@ function validateAgentOptions(root: Record<string, unknown>): string | null {
           if (key.length > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_KEY_LENGTH) {
             return `Agent option keys may be at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_KEY_LENGTH} characters`;
           }
-          bytes += serializedJsonByteLength(key) + 1;
+          bytes += jsonStringByteLength(key) + 1;
           if (bytes > RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES) {
             return `Agent options must serialize to at most ${RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES} bytes`;
           }

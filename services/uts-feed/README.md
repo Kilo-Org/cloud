@@ -44,9 +44,10 @@ Worker drops them from the keys it holds, also while their signer fails.
   `UTS_MINT` service binding. The binding carries this Worker's deployed name as `props.caller`;
   the mint Worker refuses any other caller. When the direct Worker secret `UTS_FEED_RPC_HMAC_KEY`
   is provisioned on `uts-feed`, every call to `UTS_MINT` (`SignerKeys/jwks`), `UTS_FEED_READS`
-  (`FeedReads/head`, `FeedReads/list`), and `UTS_WIDGET_GRANTS` (`WidgetGrantReads/status`)
-  attaches a fresh 30-second pairwise HMAC proof as a trailing argument; an unset key preserves the
-  legacy argument count, and a malformed key fails closed (`unavailable`) without contacting `uts`. Placement does not apply to a named entrypoint, so the
+  (`FeedReads/head`, `FeedReads/list`, `FeedReads/lists`), and `UTS_WIDGET_GRANTS`
+  (`WidgetGrantReads/status`) attaches a fresh 30-second pairwise HMAC proof as a trailing
+  argument; an unset key preserves the legacy argument count, and a malformed key fails closed
+  (`unavailable`) without contacting `uts`. Placement does not apply to a named entrypoint, so the
   entrypoint runs where this Worker runs and asks one of the mint Worker's 8 key-set shards in the
   EU (`services/uts/README.md`). The two active cohort shards each serve an in-memory copy for 5
   seconds with one read in flight, so the 16 signer objects normally see at most 2 reads per 5

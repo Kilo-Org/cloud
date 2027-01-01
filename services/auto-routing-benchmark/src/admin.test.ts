@@ -291,7 +291,11 @@ async function authedPut(path: string, body: unknown, extraHeaders: Record<strin
 }
 
 afterEach(() => {
-  vi.restoreAllMocks();
+  for (const method of ['log', 'warn', 'error'] as const) {
+    if (vi.isMockFunction(console[method])) {
+      vi.mocked(console[method]).mockRestore();
+    }
+  }
   vi.unstubAllGlobals();
   sqlite.close();
 });

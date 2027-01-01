@@ -77,6 +77,7 @@ import {
 import {
   ENVIRONMENT_SETUP_LIMITS,
   effectiveEgressAllowlist,
+  isOpenSetupRunStatus,
   OPEN_SETUP_RUN_STATUSES,
 } from './environment-setup-contracts';
 
@@ -119,6 +120,7 @@ async function lockDraftSetupRun(
   const [run] = await tx
     .select({
       id: cloud_agent_environment_setup_runs.id,
+      status: cloud_agent_environment_setup_runs.status,
       data: cloud_agent_environment_setup_runs.data,
     })
     .from(cloud_agent_environment_setup_runs)
@@ -1028,7 +1030,12 @@ async function updateEnvironmentInternal(
     }
   }
 
-  if (draftSetupRun && environment.is_draft && ownerSecretKeys !== undefined) {
+  if (
+    draftSetupRun &&
+    isOpenSetupRunStatus(draftSetupRun.status) &&
+    environment.is_draft &&
+    ownerSecretKeys !== undefined
+  ) {
     const currentKeys = draftSetupRun.data.generated_secret_keys ?? [];
     const nextKeys = currentKeys.filter(key => !ownerSecretKeys.has(key));
     if (nextKeys.length !== currentKeys.length) {

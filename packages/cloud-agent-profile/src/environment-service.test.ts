@@ -301,10 +301,11 @@ function environmentRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAg
 
 const SETUP_RUN_ID = '33333333-3333-4333-8333-333333333333';
 
-function setupRunRow(overrides: { generatedSecretKeys?: string[] } = {}) {
+function setupRunRow(overrides: { generatedSecretKeys?: string[]; status?: string | null } = {}) {
   return {
     id: SETUP_RUN_ID,
     draft_environment_id: ENV_ID,
+    status: overrides.status === undefined ? 'running' : overrides.status,
     owned_by_user_id: 'user-1',
     owned_by_organization_id: null,
     data: {
@@ -1472,6 +1473,50 @@ describe('environment service statement work', () => {
     for (const status of TERMINAL_SETUP_RUN_STATUSES) {
       expect(rendered.params).not.toContain(status);
     }
+  });
+
+  test('updateEnvironment ignores terminal draft setup runs', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [setupRunRow({ generatedSecretKeys: ['TOUCHED'], status: 'published' })];
+        }
+        if (table === cloud_agent_environments) return [environmentRow({ is_draft: true })];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOUCHED', value: 'owner-value' }],
+    });
+
+    expect(setupRunUpdateValues(fake)).toEqual([]);
+  });
+
+  test('updateEnvironment ignores draft setup runs with a missing status', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [setupRunRow({ generatedSecretKeys: ['TOUCHED'], status: null })];
+        }
+        if (table === cloud_agent_environments) return [environmentRow({ is_draft: true })];
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOUCHED', value: 'owner-value' }],
+    });
+
+    expect(setupRunUpdateValues(fake)).toEqual([]);
   });
 
   test('updateEnvironment revokes deleted secret keys even when no stored secret row changed', async () => {

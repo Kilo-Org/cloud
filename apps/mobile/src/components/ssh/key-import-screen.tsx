@@ -21,6 +21,7 @@ import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { currentAuthEpoch, isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { setCreatedKeyId } from '@/lib/ssh/created-key';
+import { failureMessageKey, type ImportFailure } from '@/lib/ssh/key-import-failure';
 import { importedKeyInput } from '@/lib/ssh/key-input';
 import { nativeErrorCode, sshPackage } from '@/lib/ssh/native';
 import { useStackSafeReplace } from '@/lib/navigation/stack-safe-replace';

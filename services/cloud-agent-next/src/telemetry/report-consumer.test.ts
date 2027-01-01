@@ -1178,6 +1178,46 @@ describe('Cloud Agent report consumer', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it('refreshes unchanged applied reports on redelivery', async () => {
+    const kiloSessionId = 'synthetic-kilo-session';
+    const saveReports = vi.fn(async (reports: CloudAgentQueueReport[]) =>
+      reports.map(() => ({
+        outcome: 'applied' as const,
+        kiloSessionId,
+        changed: false,
+      }))
+    );
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReports } as never);
+    const lookup = vi.fn(async () => [{ userId: 'user-a', cliSessionId: kiloSessionId }]);
+    vi.mocked(getPgDb).mockReturnValue({
+      select() {
+        return {
+          from() {
+            return { where: lookup };
+          },
+        };
+      },
+    } as never);
+    const refresh = vi.fn(async () => undefined);
+    const message = makeMessage(report, 2);
+    const envWithNotifications = {
+      NOTIFICATIONS: { refreshGlanceableSessions: refresh },
+    } as never;
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      envWithNotifications
+    );
+
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+    expect(lookup).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({
+      userId: 'user-a',
+      cliSessionIds: [kiloSessionId],
+    });
+  });
+
   it('retries every message in a group when the outer transaction or commit fails', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const saveReports = vi.fn(async (_reports: CloudAgentQueueReport[]) => {

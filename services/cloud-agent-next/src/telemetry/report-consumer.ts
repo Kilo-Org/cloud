@@ -187,7 +187,13 @@ export async function consumeCloudAgentReportBatch(
           message.ack();
           continue;
         }
-        if (result.outcome === 'applied' && result.changed && result.kiloSessionId) {
+        // A redelivered message may have committed before crashing prior to ack or refresh,
+        // so re-publish even when the retry finds no new persisted changes.
+        if (
+          result.outcome === 'applied' &&
+          (result.changed || message.attempts > 1) &&
+          result.kiloSessionId
+        ) {
           applied.push({
             cloudAgentSessionId: report.session.cloudAgentSessionId,
             kiloSessionId: result.kiloSessionId,

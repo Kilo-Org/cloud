@@ -115,9 +115,10 @@ const report: CloudAgentQueueReport = {
   run: { messageId: 'msg_1', status: 'accepted', dispatchAcceptedAt: occurredAt },
 };
 
-function messageFor(body: unknown) {
+function messageFor(body: unknown, attempts = 1) {
   return {
     body,
+    attempts,
     outcome: 'pending',
     ack() {
       this.outcome = 'ack';
@@ -278,8 +279,8 @@ function setup(options: { beforeCommit?: () => Promise<void>; refreshError?: Err
       status_updated_at: occurredAt,
     });
   }
-  async function consume(body: unknown = report) {
-    const message = messageFor(body);
+  async function consume(body: unknown = report, attempts = 1) {
+    const message = messageFor(body, attempts);
     await consumeCloudAgentReportBatch({ messages: [message] } as never, env as never);
     return message.outcome;
   }
@@ -463,6 +464,18 @@ describe('committed cloud eligibility refresh', () => {
       { running: 1 },
       { running: 0 },
     ]);
+  });
+
+  it('refreshes the glanceable snapshot when an unchanged report is redelivered', async () => {
+    fixture = setup();
+    await fixture.seed();
+    const refresh = vi.spyOn(fixture.env.NOTIFICATIONS, 'refreshGlanceableSessions');
+
+    expect(await fixture.consume(report)).toBe('ack');
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    expect(await fixture.consume(report, 2)).toBe('ack');
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('keeps the session counted until its last nonterminal run ends', async () => {

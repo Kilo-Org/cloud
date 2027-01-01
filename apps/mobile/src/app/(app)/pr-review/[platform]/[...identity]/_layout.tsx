@@ -6,7 +6,7 @@ import {
   useGlobalSearchParams,
   useLocalSearchParams,
 } from 'expo-router';
-import { useCallback, useMemo } from 'react';
+import { type ReactNode, useCallback, useMemo } from 'react';
 import { Platform } from 'react-native';
 
 import { appScreenLayout } from '@/components/app-screen-layout';
@@ -16,16 +16,19 @@ import { FeedbackPromptProvider } from '@/components/use-feedback-prompt';
 import { useFormSheetScreenOptions } from '@/lib/form-sheet';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
+import { providerStatusOrganizationId } from '@/lib/hooks/provider-status-query';
 import { useOrganization } from '@/lib/organization-context';
 import {
   PendingReviewProvider,
-  providerPendingReviewDraftKey,
+  resolveProviderPendingReviewDraftKey,
 } from '@/lib/pr-review/pending-review-provider';
 import { prMergeSheetOptions } from '@/lib/pr-review/merge/merge-sheet-options';
 import {
   parseProviderPrRoute,
+  type ProviderPrRef,
   providerPrRoutePath,
   ProviderPrScopeProvider,
+  useResolvedGitLabInstanceUrl,
 } from '@/lib/pr-review/provider-pr-ref';
 import { reconcileFirstPage } from '@/lib/query/infinite-retention';
 import { parseParam } from '@/lib/route-params';
@@ -49,6 +52,34 @@ const PROVIDER_PR_DETAIL_FOREGROUND_REFRESH_EXCLUDE: readonly (readonly unknown[
   [['providerReview', 'getFileLines']],
   [['providerReview', 'listInbox']],
 ];
+
+function ProviderPendingReviewBoundary({
+  ref,
+  organizationId,
+  userId,
+  children,
+}: Readonly<{
+  ref: ProviderPrRef;
+  organizationId: string | null;
+  userId?: string;
+  children: ReactNode;
+}>) {
+  const resolvedInstanceUrl = useResolvedGitLabInstanceUrl();
+  const normalizedOrgId = providerStatusOrganizationId(organizationId);
+  const draftEntityKey = resolveProviderPendingReviewDraftKey(ref, {
+    organizationId: normalizedOrgId,
+    resolvedInstanceUrl,
+  });
+  return (
+    <PendingReviewProvider
+      key={JSON.stringify([draftEntityKey ?? '', userId ?? '', normalizedOrgId ?? ''])}
+      userId={userId}
+      draftEntityKey={draftEntityKey}
+    >
+      {children}
+    </PendingReviewProvider>
+  );
+}
 
 /**
  * Param guard + scope hoist for the provider PR-review surface.
@@ -119,27 +150,18 @@ export default function ProviderPrReviewLayout() {
     return <Redirect href={providerPrRoutePath(ref)} />;
   }
 
-  // One draft queue per PR/MR: the shared provider-scoped key the store uses,
-  // so a GitLab MR and a GitHub PR that share `owner/repo#number` — and one
-  // project reached on two GitLab instances — never share a queue.
-  const draftEntityKey = providerPendingReviewDraftKey(ref);
-
   return (
     // The prompt provider sits outside the gate: the review-submit sheet
     // requests the one-time post-submit prompt through it, and the host must
     // stay mounted across that sheet's dismissal (see `FeedbackPromptProvider`).
     <FeedbackPromptProvider>
       <ProviderPrScopeProvider value={scope}>
-        <PendingReviewProvider
-          key={`${draftEntityKey}:${userId ?? ''}`}
-          userId={userId}
-          draftEntityKey={draftEntityKey}
-        >
-          {/* The provider-aware connect gate (s7): a disconnected reader can
-              never reach the authenticated queries and mutations below, and a
-              Bitbucket personal scope gets the terminal org-only explanation
-              instead of a retry that could not succeed. */}
-          <PrReviewConnectGate platform={ref.platform} organizationId={organizationId} prRef={ref}>
+        {/* The provider-aware connect gate (s7): a disconnected reader can
+            never reach the authenticated queries and mutations below, and a
+            Bitbucket personal scope gets the terminal org-only explanation
+            instead of a retry that could not succeed. */}
+        <PrReviewConnectGate platform={ref.platform} organizationId={organizationId} prRef={ref}>
+          <ProviderPendingReviewBoundary ref={ref} organizationId={organizationId} userId={userId}>
             <Stack screenLayout={appScreenLayout} screenOptions={{ headerShown: false }}>
               {/* Register the overview first, exactly like the GitHub layout:
                   unregistered routes sort after registered siblings, so without
@@ -159,8 +181,8 @@ export default function ProviderPrReviewLayout() {
               <Stack.Screen name="merge" options={mergeSheetOptions} />
               <Stack.Screen name="file-navigator" options={sheetOptions} />
             </Stack>
-          </PrReviewConnectGate>
-        </PendingReviewProvider>
+          </ProviderPendingReviewBoundary>
+        </PrReviewConnectGate>
       </ProviderPrScopeProvider>
     </FeedbackPromptProvider>
   );

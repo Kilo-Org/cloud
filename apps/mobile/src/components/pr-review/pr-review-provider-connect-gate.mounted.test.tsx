@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { act, TestRenderer } from '@/test/renderer';
+import { useResolvedGitLabInstanceUrl } from '@/lib/pr-review/provider-pr-ref';
 import { PrReviewConnectGate } from './pr-review-connect-gate';
 import { PrReviewOverviewSkeleton } from './pr-review-overview-skeleton';
 
@@ -49,6 +50,11 @@ const organizationState = vi.hoisted(() => ({
 // tests can assert which status reads are active in each gate state.
 const queryEnabledState = vi.hoisted(() => ({
   values: [] as { query: string; enabled: boolean }[],
+}));
+// Mutable so a test can present a form-sheet route and keep the review subtree
+// mounted across a status change.
+const segmentsState = vi.hoisted(() => ({
+  value: ['(app)', 'pr-review', 'gitlab', 'group', 'repo', '3'] as string[],
 }));
 vi.mock('@/lib/organization-context', () => ({
   useOrganization: () => organizationState.value,
@@ -107,7 +113,7 @@ vi.mock('@/lib/trpc', () => ({
 vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://web.example' }));
 const router = vi.hoisted(() => ({ dismissTo: vi.fn() }));
 vi.mock('expo-router', () => ({
-  useSegments: () => ['(app)', 'pr-review', 'gitlab', 'group', 'repo', '3'],
+  useSegments: () => segmentsState.value,
   usePathname: () => '/pr-review/gitlab/group/repo/3',
   useRouter: () => router,
   useFocusEffect: (effect: () => undefined | (() => void)) => {
@@ -220,6 +226,7 @@ beforeEach(() => {
   permissionState.value = { status: 'ready', canEdit: false, canManage: false };
   organizationState.value = { organizationId: 'org-1', isLoaded: true, error: null };
   queryEnabledState.values = [];
+  segmentsState.value = ['(app)', 'pr-review', 'gitlab', 'group', 'repo', '3'];
 });
 
 describe('provider gate instance hint', () => {
@@ -417,6 +424,99 @@ describe('organization GitLab reconnect state', () => {
     queryState.status = { connected: false, reconnectRequired: true };
     const renderer = mount('gitlab', 'org-1');
     expect(renderer.root.findAllByType('StateAction')).toHaveLength(1);
+  });
+});
+
+describe('resolved GitLab instance context', () => {
+  it('publishes the connected GitLab instance URL to the review subtree', () => {
+    scopeState.value = {
+      ref: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+    };
+    queryState.status = {
+      connected: true,
+      revoked: false,
+      integration: { instanceUrl: 'https://gitlab.example.com' },
+    };
+    const seen: (string | null)[] = [];
+    function Probe() {
+      seen.push(useResolvedGitLabInstanceUrl());
+      return React.createElement('Probe');
+    }
+    act(() => {
+      mounted = TestRenderer.create(
+        <PrReviewConnectGate platform="gitlab" organizationId="org-1">
+          <Probe />
+        </PrReviewConnectGate>
+      );
+    });
+    expect(seen.at(-1)).toBe('https://gitlab.example.com');
+  });
+
+  it('publishes null while the selection is unrestored or the connection is gone', () => {
+    segmentsState.value = ['(app)', 'pr-review', 'gitlab', 'group', 'repo', '3', 'review-submit'];
+    scopeState.value = {
+      ref: { platform: 'gitlab', projectPath: 'group/repo', mrIid: 3 },
+    };
+    queryState.status = {
+      connected: true,
+      revoked: false,
+      integration: { instanceUrl: 'https://gitlab.example.com' },
+    };
+    const seen: (string | null)[] = [];
+    function Probe() {
+      seen.push(useResolvedGitLabInstanceUrl());
+      return React.createElement('Probe');
+    }
+    act(() => {
+      mounted = TestRenderer.create(
+        <PrReviewConnectGate platform="gitlab" organizationId="org-1">
+          <Probe />
+        </PrReviewConnectGate>
+      );
+    });
+    expect(seen.at(-1)).toBe('https://gitlab.example.com');
+
+    organizationState.value = { organizationId: null, isLoaded: false, error: null };
+    act(() => {
+      mounted?.update(
+        <PrReviewConnectGate platform="gitlab" organizationId={null}>
+          <Probe />
+        </PrReviewConnectGate>
+      );
+    });
+    expect(seen.at(-1)).toBeNull();
+
+    organizationState.value = { organizationId: 'org-1', isLoaded: true, error: null };
+    queryState.status = { connected: false, revoked: false };
+    act(() => {
+      mounted?.update(
+        <PrReviewConnectGate platform="gitlab" organizationId="org-1">
+          <Probe />
+        </PrReviewConnectGate>
+      );
+    });
+    expect(seen.at(-1)).toBeNull();
+  });
+
+  it('never publishes a GitLab instance URL for Bitbucket', () => {
+    queryState.status = {
+      connected: true,
+      revoked: false,
+      integration: { instanceUrl: 'https://gitlab.example.com' },
+    };
+    const seen: (string | null)[] = [];
+    function Probe() {
+      seen.push(useResolvedGitLabInstanceUrl());
+      return React.createElement('Probe');
+    }
+    act(() => {
+      mounted = TestRenderer.create(
+        <PrReviewConnectGate platform="bitbucket" organizationId="org-1">
+          <Probe />
+        </PrReviewConnectGate>
+      );
+    });
+    expect(seen.at(-1)).toBeNull();
   });
 });
 

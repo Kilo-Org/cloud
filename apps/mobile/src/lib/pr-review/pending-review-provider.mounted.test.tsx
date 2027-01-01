@@ -9,6 +9,7 @@ import {
   type PendingReviewItem,
   PendingReviewProvider,
   providerPendingReviewDraftKey,
+  resolveProviderPendingReviewDraftKey,
   usePendingReview,
 } from './pending-review-provider';
 
@@ -787,5 +788,119 @@ describe('providerPendingReviewDraftKey (s6, identity rule 17)', () => {
       prId: 7,
     });
     expect(one).not.toBe(other);
+  });
+
+  it('scopes non-GitHub keys by normalized organization and keeps GitHub bytes', () => {
+    const gitlab = {
+      platform: 'gitlab' as const,
+      projectPath: 'group/app',
+      mrIid: 7,
+      instanceHint: 'https://gitlab.example.com',
+    };
+    const github = {
+      platform: 'github' as const,
+      owner: 'Group',
+      repo: 'App',
+      number: 7,
+    };
+    const personal = providerPendingReviewDraftKey(gitlab, { organizationId: null });
+    const blank = providerPendingReviewDraftKey(gitlab, { organizationId: '   ' });
+    const marker = providerPendingReviewDraftKey(gitlab, { organizationId: ' personal ' });
+    const orgA = providerPendingReviewDraftKey(gitlab, { organizationId: ' org-1 ' });
+    const orgB = providerPendingReviewDraftKey(gitlab, { organizationId: 'org-2' });
+
+    expect(personal).toBe(blank);
+    expect(personal).toBe(marker);
+    expect(orgA).not.toBe(personal);
+    expect(orgA).not.toBe(orgB);
+    expect(personal.endsWith('@["scope",null]')).toBe(true);
+    expect(orgA.endsWith('@["scope","org-1"]')).toBe(true);
+
+    expect(providerPendingReviewDraftKey(github, { organizationId: 'org-1' })).toBe(
+      pendingReviewDraftKey('Group', 'App', 7)
+    );
+
+    const bitbucket = {
+      platform: 'bitbucket' as const,
+      workspace: 'acme',
+      repoSlug: 'app',
+      prId: 7,
+    };
+    expect(providerPendingReviewDraftKey(bitbucket, { organizationId: 'org-1' })).not.toBe(
+      providerPendingReviewDraftKey(bitbucket, { organizationId: 'org-2' })
+    );
+  });
+
+  it('folds the resolved GitLab instance origin over a missing route hint', () => {
+    const hintless = {
+      platform: 'gitlab' as const,
+      projectPath: 'group/app',
+      mrIid: 7,
+    };
+    const atA = providerPendingReviewDraftKey(hintless, {
+      organizationId: 'org-1',
+      resolvedInstanceUrl: 'https://gitlab-a.example.com/group/app',
+    });
+    const atB = providerPendingReviewDraftKey(hintless, {
+      organizationId: 'org-1',
+      resolvedInstanceUrl: 'https://gitlab-b.example.com',
+    });
+    const hintedA = providerPendingReviewDraftKey(
+      { ...hintless, instanceHint: 'https://gitlab-a.example.com' },
+      { organizationId: 'org-1', resolvedInstanceUrl: 'https://GitLab-A.example.com/' }
+    );
+
+    expect(atA).not.toBe(atB);
+    expect(atA).toBe(hintedA);
+  });
+
+  it('refuses a draft key for a GitLab MR with no unambiguous instance', () => {
+    const hintless = {
+      platform: 'gitlab' as const,
+      projectPath: 'group/app',
+      mrIid: 7,
+    };
+    expect(resolveProviderPendingReviewDraftKey(hintless, { organizationId: 'org-1' })).toBe(
+      undefined
+    );
+    expect(
+      resolveProviderPendingReviewDraftKey(hintless, {
+        organizationId: 'org-1',
+        resolvedInstanceUrl: '   ',
+      })
+    ).toBe(undefined);
+    expect(
+      resolveProviderPendingReviewDraftKey(
+        { ...hintless, instanceHint: 'https://gitlab-a.example.com' },
+        {
+          organizationId: 'org-1',
+          resolvedInstanceUrl: 'https://gitlab-b.example.com',
+        }
+      )
+    ).toBe(undefined);
+  });
+
+  it('resolves a draft key when the hint or resolved instance is valid', () => {
+    const hintless = {
+      platform: 'gitlab' as const,
+      projectPath: 'group/app',
+      mrIid: 7,
+    };
+    const resolved = resolveProviderPendingReviewDraftKey(hintless, {
+      organizationId: 'org-1',
+      resolvedInstanceUrl: 'https://gitlab-a.example.com',
+    });
+    const hinted = resolveProviderPendingReviewDraftKey(
+      { ...hintless, instanceHint: 'https://gitlab-a.example.com' },
+      { organizationId: 'org-1' }
+    );
+    expect(resolved).toBeDefined();
+    expect(resolved).toBe(hinted);
+    expect(
+      resolveProviderPendingReviewDraftKey(
+        { platform: 'github', owner: 'Group', repo: 'App', number: 7 },
+        { organizationId: 'org-1' }
+      )
+    ).toBe(pendingReviewDraftKey('Group', 'App', 7));
   });
 });

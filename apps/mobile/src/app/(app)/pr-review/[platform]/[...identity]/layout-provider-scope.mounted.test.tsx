@@ -29,6 +29,14 @@ const captured = vi.hoisted(
     indexProps: { owner: string; repo: string; number: number } | null;
   } => ({ scope: null, indexProps: null })
 );
+const providerState = vi.hoisted(() => ({
+  organizationId: 'org-1' as string | null,
+  userId: 'user-1',
+  resolvedInstanceUrl: null as string | null,
+  calls: [] as { ref: ProviderPrScope['ref']; options: unknown }[],
+  captured: [] as { draftEntityKey?: string; userId?: string; mountId: number }[],
+  mountCount: 0,
+}));
 
 const appState = vi.hoisted(() => {
   const listeners = new Set<(state: string) => void>();
@@ -87,7 +95,12 @@ vi.mock('@/components/pr-review/pr-review-connect-gate', async () => {
     // itself reads.
     PrReviewConnectGate: ({ children }: { children: React.ReactNode }) => {
       captured.scope = providerRef.useProviderPrScopeOrNull();
-      return React.createElement('ConnectGate', null, children);
+      const InstanceProvider = providerRef.ResolvedGitLabInstanceProvider;
+      return (
+        <InstanceProvider value={providerState.resolvedInstanceUrl}>
+          {React.createElement('ConnectGate', null, children)}
+        </InstanceProvider>
+      );
     },
   };
 });
@@ -99,15 +112,47 @@ vi.mock('@/lib/form-sheet', () => ({
   useFormSheetScreenOptions: () => ({ sheetAllowedDetents: [0.5, 0.94] }),
 }));
 vi.mock('@/lib/hooks/use-current-user-id', () => ({
-  useCurrentUserId: () => ({ userId: 'user-1' }),
+  useCurrentUserId: () => ({ userId: providerState.userId }),
 }));
 vi.mock('@/lib/organization-context', () => ({
-  useOrganization: () => ({ organizationId: 'org-1' }),
+  useOrganization: () => ({ organizationId: providerState.organizationId }),
 }));
 vi.mock('@/lib/pr-review/pending-review-provider', () => ({
-  providerPendingReviewDraftKey: () => 'owner/repo#3',
-  PendingReviewProvider: ({ children }: { children: React.ReactNode }) =>
-    React.createElement('PendingReviewProvider', null, children),
+  resolveProviderPendingReviewDraftKey: (
+    ref: ProviderPrScope['ref'],
+    options: {
+      organizationId?: string | null;
+      resolvedInstanceUrl?: string | null;
+    } = {}
+  ) => {
+    providerState.calls.push({ ref, options });
+    const organizationId = options.organizationId ?? null;
+    const resolvedInstanceUrl = options.resolvedInstanceUrl ?? null;
+    if (ref.platform === 'gitlab' && !ref.instanceHint && !resolvedInstanceUrl) {
+      return undefined;
+    }
+    const hint = ref.platform === 'gitlab' ? (ref.instanceHint ?? '') : '';
+    const orgKey = organizationId ?? 'personal';
+    const instanceKey = resolvedInstanceUrl ?? 'none';
+    return `provider-key:${orgKey}:${instanceKey}:${hint}`;
+  },
+  PendingReviewProvider: ({
+    children,
+    draftEntityKey,
+    userId,
+  }: {
+    children: React.ReactNode;
+    draftEntityKey?: string;
+    userId?: string;
+  }) => {
+    const mountIdRef = React.useRef<number | null>(null);
+    if (mountIdRef.current === null) {
+      providerState.mountCount += 1;
+      mountIdRef.current = providerState.mountCount;
+    }
+    providerState.captured.push({ draftEntityKey, userId, mountId: mountIdRef.current });
+    return React.createElement('PendingReviewProvider', null, children);
+  },
 }));
 vi.mock('react-native', () => ({
   AppState: { addEventListener: appState.addEventListener },
@@ -153,6 +198,12 @@ beforeEach(() => {
   appState.clear();
   captured.scope = null;
   captured.indexProps = null;
+  providerState.organizationId = 'org-1';
+  providerState.userId = 'user-1';
+  providerState.resolvedInstanceUrl = null;
+  providerState.calls = [];
+  providerState.captured = [];
+  providerState.mountCount = 0;
 });
 
 describe('provider PR-review layout scope', () => {
@@ -169,6 +220,73 @@ describe('provider PR-review layout scope', () => {
     route.query = { instance: 'gitlab.example.com' };
     const scope = mount();
     expect(scope.ref.platform === 'gitlab' && scope.ref.instanceHint).toBeUndefined();
+  });
+});
+
+describe('provider PR-review pending review boundary', () => {
+  it('resolves the draft key with the normalized organization and resolved GitLab instance', () => {
+    route.query = {};
+    providerState.organizationId = ' org-1 ';
+    providerState.resolvedInstanceUrl = 'https://gitlab.example.com';
+    render();
+
+    expect(providerState.calls.at(-1)?.options).toEqual({
+      organizationId: 'org-1',
+      resolvedInstanceUrl: 'https://gitlab.example.com',
+    });
+    expect(providerState.captured.at(-1)?.draftEntityKey).toBe(
+      'provider-key:org-1:https://gitlab.example.com:'
+    );
+  });
+
+  it('keeps a hintless GitLab route memory-only when no instance is resolved', () => {
+    route.query = {};
+    providerState.resolvedInstanceUrl = null;
+    render();
+
+    expect(providerState.captured.at(-1)?.draftEntityKey).toBeUndefined();
+  });
+
+  it('remounts the provider when the organization, user, or resolved instance changes', () => {
+    route.query = {};
+    providerState.resolvedInstanceUrl = 'https://gitlab.example.com';
+    const queryClient = new QueryClient();
+    const renderer = render(queryClient);
+    const initial = providerState.captured.at(-1);
+    expect(initial?.mountId).toBe(1);
+
+    providerState.organizationId = 'org-2';
+    act(() => {
+      renderer.update(
+        <QueryClientProvider client={queryClient}>
+          <ProviderPrReviewLayout />
+        </QueryClientProvider>
+      );
+    });
+    const organizationChanged = providerState.captured.at(-1);
+    expect(organizationChanged?.mountId).toBeGreaterThan(initial?.mountId ?? 0);
+    expect(organizationChanged?.draftEntityKey).not.toBe(initial?.draftEntityKey);
+
+    providerState.resolvedInstanceUrl = 'https://gitlab-other.example.com';
+    act(() => {
+      renderer.update(
+        <QueryClientProvider client={queryClient}>
+          <ProviderPrReviewLayout />
+        </QueryClientProvider>
+      );
+    });
+    const instanceChanged = providerState.captured.at(-1);
+    expect(instanceChanged?.mountId).toBeGreaterThan(organizationChanged?.mountId ?? 0);
+
+    providerState.userId = 'user-2';
+    act(() => {
+      renderer.update(
+        <QueryClientProvider client={queryClient}>
+          <ProviderPrReviewLayout />
+        </QueryClientProvider>
+      );
+    });
+    expect(providerState.captured.at(-1)?.mountId).toBeGreaterThan(instanceChanged?.mountId ?? 0);
   });
 });
 

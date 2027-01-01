@@ -10,6 +10,7 @@ import {
   type MintRequest,
   type MintResult,
 } from '@kilocode/sts-contracts';
+import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
   createExecutionContext,
@@ -29,6 +30,54 @@ import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src
 import { handleRequest, sweepActiveTokensAgainstUtsFeed } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps, withMintBinding, withMintBindingFor } from './fake-auth';
+
+/** Minimal `FeedReaderBinding` stub for tests that only need `createProxyVerifier` to succeed. */
+function feedBindingStub(): FeedReaderBinding {
+  const notFound = async () => ({ status: 'not_found' });
+  return {
+    head: notFound,
+    list: notFound,
+    bootstrap: notFound,
+    jwks: notFound,
+  };
+}
+
+type RecordingDoNamespace = {
+  idFromName(name: string): DurableObjectId;
+  get(id: DurableObjectId): DurableObjectStub;
+};
+
+/** Records calls to `methods` on DO stubs obtained from `namespace`, forwarding arguments. */
+function recordDoCalls<T extends RecordingDoNamespace>(
+  namespace: T,
+  methods: readonly string[],
+  onCall?: (method: string, input: unknown) => void
+): T {
+  return new Proxy(namespace, {
+    get(target, prop) {
+      if (prop === 'idFromName') {
+        return (name: string) => target.idFromName(name);
+      }
+      if (prop === 'get') {
+        return (id: DurableObjectId) => {
+          const real = target.get(id);
+          return new Proxy(real, {
+            get(stub, stubProp) {
+              if (typeof stubProp !== 'string' || !methods.includes(stubProp)) {
+                return Reflect.get(stub, stubProp, stub);
+              }
+              return async (...args: unknown[]) => {
+                onCall?.(stubProp, args[0]);
+                return await Reflect.apply(Reflect.get(stub, stubProp, stub), stub, args);
+              };
+            },
+          });
+        };
+      }
+      return Reflect.get(target, prop, target);
+    },
+  });
+}
 
 describe('internal-read-proxy HTTP handler', () => {
   it('mints, queries with live feed+eligibility checks, blocks stale generation/revoked account, and revokes', async () => {
@@ -145,54 +194,21 @@ describe('internal-read-proxy HTTP handler', () => {
 
   it('rejects stale passkey auth_time on mint with 403 step_up_required', async () => {
     const staleStepUpAuth = fakeAuthDeps();
-    vi.mocked(staleStepUpAuth.verifier.verify).mockImplementation(async (_input, route) => {
-      const now = Math.floor(Date.now() / 1000);
-      if (route.issuer === 'sts') {
+    const verify = vi.mocked(staleStepUpAuth.verifier.verify);
+    const orig = verify.getMockImplementation();
+    verify.mockImplementation(async (input, route, ctx) => {
+      if (orig === undefined) throw new Error('expected fake verify implementation');
+      const res = await orig(input, route, ctx);
+      if (res.ok && res.issuerKind === 'uts' && res.credential === 'access_token') {
         return {
-          ok: true as const,
-          issuerKind: 'sts' as const,
-          credential: 'access_token' as const,
-          caller: { kind: 'service' as const, workload: 'web' },
+          ...res,
           claims: {
-            iss: 'http://localhost:8825',
-            aud: 'internal-read-proxy',
-            sub: 'service:web',
-            client_id: 'web',
-            jti: 'jti-sts',
-            iat: now,
-            exp: now + 300,
-            env: 'development' as const,
-            scope: route.scope,
+            ...res.claims,
+            auth_time: Math.floor(Date.now() / 1000) - 900, // 15 min old (> 10 min)
           },
         };
       }
-      return {
-        ok: true as const,
-        issuerKind: 'uts' as const,
-        credential: 'access_token' as const,
-        caller: {
-          kind: 'user' as const,
-          subject: 'admin-1',
-          clientId: 'kilo-web',
-          org: null,
-          sessionId: 'sid-1',
-          actor: null,
-        },
-        claims: {
-          iss: 'http://localhost:8826',
-          sub: 'admin-1',
-          aud: 'internal-read-proxy',
-          scope: 'internal-read-proxy:staff.manage',
-          client_id: 'kilo-web',
-          sid: '00000000-0000-4000-8000-000000000003',
-          jti: '00000000-0000-4000-8000-000000000004',
-          iat: now,
-          exp: now + 300,
-          env: 'development' as const,
-          auth_time: now - 900, // 15 min old (> 10 min)
-          amr: ['passkey'],
-        },
-      };
+      return res;
     });
     const ctx = createExecutionContext();
     const res = await handleRequest(
@@ -286,56 +302,7 @@ describe('internal-read-proxy HTTP handler', () => {
       environment: 'development',
     });
 
-    const baseAuth = fakeAuthDeps();
-    vi.mocked(baseAuth.verifier.verify).mockImplementation(async (_input, route) => {
-      const now = Math.floor(Date.now() / 1000);
-      if (route.issuer === 'sts') {
-        return {
-          ok: true as const,
-          issuerKind: 'sts' as const,
-          credential: 'access_token' as const,
-          caller: { kind: 'service' as const, workload: 'web' },
-          claims: {
-            iss: 'http://localhost:8825',
-            aud: 'internal-read-proxy',
-            sub: 'service:web',
-            client_id: 'web',
-            jti: 'jti-sts-real',
-            iat: now,
-            exp: now + 300,
-            env: 'development' as const,
-            scope: route.scope,
-          },
-        };
-      }
-      return {
-        ok: true as const,
-        issuerKind: 'uts' as const,
-        credential: 'access_token' as const,
-        caller: {
-          kind: 'user' as const,
-          subject: 'admin-real',
-          clientId: 'kilo-web',
-          org: null,
-          sessionId: 'sid-real',
-          actor: null,
-        },
-        claims: {
-          iss: 'http://localhost:8826',
-          sub: 'admin-real',
-          aud: 'internal-read-proxy',
-          scope: 'internal-read-proxy:staff.manage',
-          client_id: 'kilo-web',
-          sid: '00000000-0000-4000-8000-000000000005',
-          jti: '00000000-0000-4000-8000-000000000006',
-          iat: now,
-          exp: now + 300,
-          env: 'development' as const,
-          auth_time: now - 30,
-          amr: ['passkey'],
-        },
-      };
-    });
+    const baseAuth = fakeAuthDeps({}, 'admin-real');
     const realSessionAuthDeps: AuthDeps = {
       verifier: {
         ...baseAuth.verifier,
@@ -488,56 +455,7 @@ describe('internal-read-proxy HTTP handler', () => {
   });
 
   it('bounds in-flight concurrency per subject to 2 overlapping queries and releases on completion', async () => {
-    const authDeps = fakeAuthDeps();
-    vi.mocked(authDeps.verifier.verify).mockImplementation(async (_input, route) => {
-      const now = Math.floor(Date.now() / 1000);
-      if (route.issuer === 'sts') {
-        return {
-          ok: true as const,
-          issuerKind: 'sts' as const,
-          credential: 'access_token' as const,
-          caller: { kind: 'service' as const, workload: 'web' },
-          claims: {
-            iss: 'http://localhost:8825',
-            aud: 'internal-read-proxy',
-            sub: 'service:web',
-            client_id: 'web',
-            jti: 'jti-sts-conc',
-            iat: now,
-            exp: now + 300,
-            env: 'development' as const,
-            scope: route.scope,
-          },
-        };
-      }
-      return {
-        ok: true as const,
-        issuerKind: 'uts' as const,
-        credential: 'access_token' as const,
-        caller: {
-          kind: 'user' as const,
-          subject: 'admin-conc',
-          clientId: 'kilo-web',
-          org: null,
-          sessionId: 'sid-conc',
-          actor: null,
-        },
-        claims: {
-          iss: 'http://localhost:8826',
-          sub: 'admin-conc',
-          aud: 'internal-read-proxy',
-          scope: 'internal-read-proxy:staff.manage',
-          client_id: 'kilo-web',
-          sid: '00000000-0000-4000-8000-000000000007',
-          jti: '00000000-0000-4000-8000-000000000008',
-          iat: now,
-          exp: now + 300,
-          env: 'development' as const,
-          auth_time: now - 30,
-          amr: ['passkey'],
-        },
-      };
-    });
+    const authDeps = fakeAuthDeps({}, 'admin-conc');
     const testEnv = {
       ...env,
       DB_REPLICA: {
@@ -1075,15 +993,10 @@ describe('internal-read-proxy HTTP handler', () => {
       return Response.json({ keys: [] });
     }) as typeof fetch;
     try {
-      const fakeFeed = {
-        getJwks: vi.fn(async () => ({ body: '{"keys":[]}', status: 200 })),
-        getRevocations: vi.fn(async () => ({ body: '{"events":[]}', status: 200 })),
-        getBootstrap: vi.fn(async () => ({ body: '{}', status: 200 })),
-      };
       const testEnv = {
         ...env,
         STS_ISSUER: 'https://sts.test',
-        UTS_FEED: fakeFeed as unknown as NonNullable<typeof env.UTS_FEED>,
+        UTS_FEED: feedBindingStub(),
       };
       const verifier = createProxyVerifier(testEnv, readConfig(testEnv));
       expect(verifier).not.toBeNull();
@@ -1657,9 +1570,8 @@ describe('internal-read-proxy HTTP handler', () => {
       });
     });
     try {
-      const fakeFeed = {} as NonNullable<Env['UTS_FEED']>;
       const verifier = createProxyVerifier(
-        { ...env, UTS_FEED: fakeFeed },
+        { ...env, UTS_FEED: feedBindingStub() },
         {
           environment: 'production',
           stsIssuer: 'https://sts.kilo-sts.dev',
@@ -1741,60 +1653,21 @@ describe('internal-read-proxy HTTP handler', () => {
     const auditDoCalls: string[] = [];
     const countedEnv = {
       ...testEnv,
-      AUDIT_DO: {
-        ...testEnv.AUDIT_DO,
-        idFromName: (name: string) => testEnv.AUDIT_DO.idFromName(name),
-        get: (id: DurableObjectId) => {
-          const real = testEnv.AUDIT_DO.get(id);
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === 'record') {
-                return async (...args: Parameters<typeof real.record>) => {
-                  auditDoCalls.push('record');
-                  return await target.record(...args);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        },
-      } as typeof testEnv.AUDIT_DO,
-      TOKEN_LEDGER_DO: {
-        ...testEnv.TOKEN_LEDGER_DO,
-        idFromName: (name: string) => testEnv.TOKEN_LEDGER_DO.idFromName(name),
-        get: (id: DurableObjectId) => {
-          const real = testEnv.TOKEN_LEDGER_DO.get(id);
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === 'authenticateAndConsumeRate') {
-                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAndConsumeRate(input);
-                };
-              }
-              if (prop === 'admitExecution') {
-                return async (input: Parameters<typeof real.admitExecution>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.admitExecution(input);
-                };
-              }
-              if (prop === 'authenticateAdmitAndConfirm') {
-                return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAdmitAndConfirm(input);
-                };
-              }
-              if (prop === 'releaseConcurrencyLease') {
-                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.releaseConcurrencyLease(input);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        },
-      } as typeof testEnv.TOKEN_LEDGER_DO,
+      AUDIT_DO: recordDoCalls(testEnv.AUDIT_DO, ['record'], method => {
+        auditDoCalls.push(method);
+      }),
+      TOKEN_LEDGER_DO: recordDoCalls(
+        testEnv.TOKEN_LEDGER_DO,
+        [
+          'authenticateAndConsumeRate',
+          'admitExecution',
+          'authenticateAdmitAndConfirm',
+          'releaseConcurrencyLease',
+        ],
+        method => {
+          ledgerCalls.push(method);
+        }
+      ),
     };
 
     // Cold cache miss: authenticate, admit, and release (3 RPCs).
@@ -1917,43 +1790,21 @@ describe('internal-read-proxy HTTP handler', () => {
     const combinedInputs: { admittedEvent?: unknown }[] = [];
     const countedEnv = {
       ...testEnv,
-      TOKEN_LEDGER_DO: {
-        ...testEnv.TOKEN_LEDGER_DO,
-        idFromName: (name: string) => testEnv.TOKEN_LEDGER_DO.idFromName(name),
-        get: (id: DurableObjectId) => {
-          const real = testEnv.TOKEN_LEDGER_DO.get(id);
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === 'authenticateAndConsumeRate') {
-                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAndConsumeRate(input);
-                };
-              }
-              if (prop === 'admitExecution') {
-                return async (input: Parameters<typeof real.admitExecution>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.admitExecution(input);
-                };
-              }
-              if (prop === 'authenticateAdmitAndConfirm') {
-                return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
-                  ledgerCalls.push(prop);
-                  combinedInputs.push(input);
-                  return await target.authenticateAdmitAndConfirm(input);
-                };
-              }
-              if (prop === 'releaseConcurrencyLease') {
-                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.releaseConcurrencyLease(input);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        },
-      } as typeof testEnv.TOKEN_LEDGER_DO,
+      TOKEN_LEDGER_DO: recordDoCalls(
+        testEnv.TOKEN_LEDGER_DO,
+        [
+          'authenticateAndConsumeRate',
+          'admitExecution',
+          'authenticateAdmitAndConfirm',
+          'releaseConcurrencyLease',
+        ],
+        (method, input) => {
+          ledgerCalls.push(method);
+          if (method === 'authenticateAdmitAndConfirm') {
+            combinedInputs.push(input as { admittedEvent?: unknown });
+          }
+        }
+      ),
     };
     const fetchImpl = vi.fn(
       async () =>
@@ -2239,42 +2090,18 @@ describe('internal-read-proxy HTTP handler', () => {
       DB_REPLICA: {
         connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
       } as Hyperdrive,
-      TOKEN_LEDGER_DO: {
-        ...env.TOKEN_LEDGER_DO,
-        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
-        get: (id: DurableObjectId) => {
-          const real = env.TOKEN_LEDGER_DO.get(id);
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === 'authenticateAndConsumeRate') {
-                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAndConsumeRate(input);
-                };
-              }
-              if (prop === 'admitExecution') {
-                return async (input: Parameters<typeof real.admitExecution>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.admitExecution(input);
-                };
-              }
-              if (prop === 'authenticateAdmitAndConfirm') {
-                return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAdmitAndConfirm(input);
-                };
-              }
-              if (prop === 'releaseConcurrencyLease') {
-                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.releaseConcurrencyLease(input);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        },
-      } as typeof env.TOKEN_LEDGER_DO,
+      TOKEN_LEDGER_DO: recordDoCalls(
+        env.TOKEN_LEDGER_DO,
+        [
+          'authenticateAndConsumeRate',
+          'admitExecution',
+          'authenticateAdmitAndConfirm',
+          'releaseConcurrencyLease',
+        ],
+        method => {
+          ledgerCalls.push(method);
+        }
+      ),
     };
     const query = async (atMs: number) => {
       const ctx = createExecutionContext();
@@ -2362,30 +2189,13 @@ describe('internal-read-proxy HTTP handler', () => {
       DB_REPLICA: {
         connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
       } as Hyperdrive,
-      TOKEN_LEDGER_DO: {
-        ...env.TOKEN_LEDGER_DO,
-        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
-        get: (id: DurableObjectId) => {
-          const real = env.TOKEN_LEDGER_DO.get(id);
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === 'authenticateAndConsumeRate') {
-                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAndConsumeRate(input);
-                };
-              }
-              if (prop === 'admitExecution') {
-                return async (input: Parameters<typeof real.admitExecution>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.admitExecution(input);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        },
-      } as typeof env.TOKEN_LEDGER_DO,
+      TOKEN_LEDGER_DO: recordDoCalls(
+        env.TOKEN_LEDGER_DO,
+        ['authenticateAndConsumeRate', 'admitExecution'],
+        method => {
+          ledgerCalls.push(method);
+        }
+      ),
     };
     const query = async (atMs: number) => {
       const ctx = createExecutionContext();
@@ -2482,36 +2292,13 @@ describe('internal-read-proxy HTTP handler', () => {
       DB_REPLICA: {
         connectionString: 'test-db-replica',
       } as Hyperdrive,
-      TOKEN_LEDGER_DO: {
-        ...env.TOKEN_LEDGER_DO,
-        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
-        get: (id: DurableObjectId) => {
-          const real = env.TOKEN_LEDGER_DO.get(id);
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === 'authenticateAndConsumeRate') {
-                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAndConsumeRate(input);
-                };
-              }
-              if (prop === 'authenticateAdmitAndConfirm') {
-                return async (input: Parameters<typeof real.authenticateAdmitAndConfirm>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAdmitAndConfirm(input);
-                };
-              }
-              if (prop === 'releaseConcurrencyLease') {
-                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.releaseConcurrencyLease(input);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        },
-      } as typeof env.TOKEN_LEDGER_DO,
+      TOKEN_LEDGER_DO: recordDoCalls(
+        env.TOKEN_LEDGER_DO,
+        ['authenticateAndConsumeRate', 'authenticateAdmitAndConfirm', 'releaseConcurrencyLease'],
+        method => {
+          ledgerCalls.push(method);
+        }
+      ),
     };
     const query = async (token: string, atMs: number) => {
       const ctx = createExecutionContext();
@@ -2627,30 +2414,13 @@ describe('internal-read-proxy HTTP handler', () => {
       DB_REPLICA: {
         connectionString: 'test-db-replica',
       } as Hyperdrive,
-      TOKEN_LEDGER_DO: {
-        ...env.TOKEN_LEDGER_DO,
-        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
-        get: (id: DurableObjectId) => {
-          const real = env.TOKEN_LEDGER_DO.get(id);
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === 'authenticateAndConsumeRate') {
-                return async (input: Parameters<typeof real.authenticateAndConsumeRate>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.authenticateAndConsumeRate(input);
-                };
-              }
-              if (prop === 'releaseConcurrencyLease') {
-                return async (input: Parameters<typeof real.releaseConcurrencyLease>[0]) => {
-                  ledgerCalls.push(prop);
-                  return await target.releaseConcurrencyLease(input);
-                };
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        },
-      } as typeof env.TOKEN_LEDGER_DO,
+      TOKEN_LEDGER_DO: recordDoCalls(
+        env.TOKEN_LEDGER_DO,
+        ['authenticateAndConsumeRate', 'releaseConcurrencyLease'],
+        method => {
+          ledgerCalls.push(method);
+        }
+      ),
     };
     const query = async (token: string, atMs: number) => {
       const ctx = createExecutionContext();

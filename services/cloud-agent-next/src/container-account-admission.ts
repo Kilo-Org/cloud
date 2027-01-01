@@ -127,14 +127,14 @@ export async function assertContainerAccountAvailable(
 ): Promise<void> {
   if (!requiresContainerAccountAdmission(env, input)) return;
   const sharedAdmission = options?.accountAdmission;
+  const covered = options?.coveredPersonalUserId;
+  const userIds = containerAccountUserIds(input);
   const coveredUserId =
     sharedAdmission !== undefined &&
-    options?.coveredPersonalUserId !== undefined &&
-    input.actor.type === 'user' &&
-    input.subject.type === 'user' &&
-    input.actor.id === input.subject.id &&
-    input.actor.id === options.coveredPersonalUserId
-      ? input.actor.id
+    covered !== undefined &&
+    userIds.length > 0 &&
+    userIds.every(userId => userId === covered)
+      ? covered
       : undefined;
   let blocked: boolean;
   try {

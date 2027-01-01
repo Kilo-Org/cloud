@@ -5645,8 +5645,10 @@ export const createBrowserRuntime = ({
         // Guard: a tab opened at the destination lets the browser start the download before any guard exists, and
         // The file is then kept with no approval. This is the one path that must not reach the tool as written.
         // An approved repeat already owns the tab its step opened: opening a second one would download the file twice.
-        // Without the optional `downloads` permission nothing can stop the file, so the step still runs and the
-        // Announcement it produces is reported as possibly saved: a blank tab costs less than refusing every call.
+        // Without the optional `downloads` permission the response-interceptor tier still fails the response that would
+        // Become a file; only a download no response carries is announced and reported as possibly saved. A call with
+        // Neither the permission nor a debugger is refused earlier; otherwise a blank tab costs less than refusing
+        // Every call.
         const opensGuardedTab =
           couldGuard && !downloadApproved && toolName === 'browser_tabs' && stepOpensTab;
 

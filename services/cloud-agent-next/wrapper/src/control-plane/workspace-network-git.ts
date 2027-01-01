@@ -29,6 +29,8 @@ const SNAPSHOT_DIRECTORY_MODE = 0o750;
 const SNAPSHOT_FILE_MODE = 0o640;
 const SNAPSHOT_YIELD_INTERVAL = 64;
 const SNAPSHOT_MAX_ENTRIES = 10_000;
+const SNAPSHOT_DIRECTORY_WORKERS = 4;
+const SNAPSHOT_FILE_WORKERS = 4;
 
 type LocalSeed = {
   objects: string;
@@ -72,10 +74,80 @@ async function placeSnapshotFile(
   await fs.chmod(destination, SNAPSHOT_FILE_MODE);
 }
 
+/**
+ * Runs a fixed number of workers over the items. A failing or invalid item
+ * stops new work from being scheduled, but every worker already in flight is
+ * awaited before the failure is reported so descriptors and partial copies are
+ * settled before callers fall back or remove the scratch directory.
+ */
+async function runSnapshotPool<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<boolean>
+): Promise<boolean> {
+  let next = 0;
+  let stopped = false;
+  let invalid = false;
+  let processed = 0;
+  const runnerCount = Math.min(limit, items.length);
+  const runners = Array.from({ length: runnerCount }, async () => {
+    while (!stopped) {
+      const index = next;
+      next += 1;
+      if (index >= items.length) return;
+      try {
+        if (!(await worker(items[index]))) {
+          invalid = true;
+          stopped = true;
+          return;
+        }
+      } catch (error) {
+        stopped = true;
+        throw error;
+      }
+      processed += 1;
+      if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
+    }
+  });
+  let hasError = false;
+  let firstError: unknown;
+  for (const result of await Promise.allSettled(runners)) {
+    if (result.status === 'rejected' && !hasError) {
+      hasError = true;
+      firstError = result.reason;
+    }
+  }
+  if (hasError) throw firstError;
+  return !invalid;
+}
+
 async function snapshotInfoDirectory(infoFd: number): Promise<boolean> {
   const entries = await readSnapshotDirectory(infoFd);
   if (entries === null) return false;
   return !entries.includes('alternates') && !entries.includes('http-alternates');
+}
+
+async function snapshotFiles(
+  sourceFd: number,
+  destinationDirectory: string,
+  entries: string[],
+  gid: number,
+  reject: (entry: string) => boolean,
+  copy: (entry: string) => boolean
+): Promise<boolean> {
+  return runSnapshotPool(entries, SNAPSHOT_FILE_WORKERS, async entry => {
+    if (reject(entry)) return false;
+    const fileFd = openPinnedFileAt(sourceFd, entry);
+    if (fileFd === null) return false;
+    try {
+      const stat = await fs.stat(pinnedDescriptorPath(fileFd));
+      if (!stat.isFile()) return false;
+      if (copy(entry)) await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
+      return true;
+    } finally {
+      closePinnedDescriptor(fileFd);
+    }
+  });
 }
 
 async function snapshotPackDirectory(
@@ -86,22 +158,14 @@ async function snapshotPackDirectory(
   await createSnapshotDirectory(destinationDirectory, gid);
   const entries = await readSnapshotDirectory(sourceFd);
   if (entries === null) return false;
-  let processed = 0;
-  for (const entry of entries) {
-    if (entry.endsWith('.promisor')) return false;
-    const fileFd = openPinnedFileAt(sourceFd, entry);
-    if (fileFd === null) return false;
-    try {
-      const stat = await fs.stat(pinnedDescriptorPath(fileFd));
-      if (!stat.isFile()) return false;
-      await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
-    } finally {
-      closePinnedDescriptor(fileFd);
-    }
-    processed += 1;
-    if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
-  }
-  return true;
+  return snapshotFiles(
+    sourceFd,
+    destinationDirectory,
+    entries,
+    gid,
+    entry => entry.endsWith('.promisor'),
+    () => true
+  );
 }
 
 async function snapshotLooseDirectory(
@@ -117,27 +181,20 @@ async function snapshotLooseDirectory(
     await createSnapshotDirectory(destinationDirectory, gid);
     const entries = await readSnapshotDirectory(sourceFd);
     if (entries === null) return false;
-    let processed = 0;
-    for (const entry of entries) {
-      const fileFd = openPinnedFileAt(sourceFd, entry);
-      if (fileFd === null) return false;
-      try {
-        const stat = await fs.stat(pinnedDescriptorPath(fileFd));
-        if (!stat.isFile()) return false;
-        if (LOOSE_OBJECT.test(entry)) {
-          await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
-        }
-      } finally {
-        closePinnedDescriptor(fileFd);
-      }
-      processed += 1;
-      if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
-    }
-    return true;
+    return await snapshotFiles(
+      sourceFd,
+      destinationDirectory,
+      entries,
+      gid,
+      () => false,
+      entry => LOOSE_OBJECT.test(entry)
+    );
   } finally {
     closePinnedDescriptor(sourceFd);
   }
 }
+
+type SnapshotDirectoryTask = { kind: 'pack' } | { kind: 'loose'; name: string };
 
 /**
  * Snapshot the checkout's object store through descriptor-pinned, no-follow
@@ -154,41 +211,43 @@ async function snapshotObjectStore(
   if (objectsFd === null) return false;
   try {
     await createSnapshotDirectory(destination, gid);
-    let sawInfo = false;
-    let sawPack = false;
-    let processed = 0;
     const entries = await readSnapshotDirectory(objectsFd);
     if (entries === null) return false;
+    let sawInfo = false;
+    let sawPack = false;
+    const directories: SnapshotDirectoryTask[] = [];
     for (const entry of entries) {
       if (entry === 'info') {
-        const infoFd = openPinnedDirectoryAt(objectsFd, entry);
-        if (infoFd === null) return false;
-        try {
-          if (!(await snapshotInfoDirectory(infoFd))) return false;
-        } finally {
-          closePinnedDescriptor(infoFd);
-        }
         sawInfo = true;
       } else if (entry === 'pack') {
-        const packFd = openPinnedDirectoryAt(objectsFd, entry);
-        if (packFd === null) return false;
-        try {
-          if (!(await snapshotPackDirectory(packFd, path.join(destination, 'pack'), gid))) {
-            return false;
-          }
-        } finally {
-          closePinnedDescriptor(packFd);
-        }
         sawPack = true;
+        directories.push({ kind: 'pack' });
       } else if (LOOSE_DIRECTORY.test(entry)) {
-        if (!(await snapshotLooseDirectory(objectsFd, entry, destination, gid))) return false;
+        directories.push({ kind: 'loose', name: entry });
       } else {
         return false;
       }
-      processed += 1;
-      if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
     }
-    return sawInfo && sawPack;
+    if (!sawInfo || !sawPack) return false;
+    const infoFd = openPinnedDirectoryAt(objectsFd, 'info');
+    if (infoFd === null) return false;
+    try {
+      if (!(await snapshotInfoDirectory(infoFd))) return false;
+    } finally {
+      closePinnedDescriptor(infoFd);
+    }
+    return await runSnapshotPool(directories, SNAPSHOT_DIRECTORY_WORKERS, async task => {
+      if (task.kind === 'pack') {
+        const packFd = openPinnedDirectoryAt(objectsFd, 'pack');
+        if (packFd === null) return false;
+        try {
+          return await snapshotPackDirectory(packFd, path.join(destination, 'pack'), gid);
+        } finally {
+          closePinnedDescriptor(packFd);
+        }
+      }
+      return await snapshotLooseDirectory(objectsFd, task.name, destination, gid);
+    });
   } finally {
     closePinnedDescriptor(objectsFd);
   }

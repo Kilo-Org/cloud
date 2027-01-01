@@ -97,6 +97,71 @@ it('parses a fresh entity copy on every read and distinguishes JSON null from a 
   expect(cache.readEntity('ses_a', hash, 4)).toBeUndefined();
 });
 
+it('preserves JSON negative zero through cache reads', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.writeEntity('ses_a', hash, 4, -0);
+  const scalar = cache.readEntity('ses_a', hash, 4);
+  expect(scalar && Object.is(scalar.value, -0)).toBe(true);
+  cache.writeEntity('ses_a', other, 10, { values: [-0, 0] });
+  const nested = cache.readEntity('ses_a', other, 10);
+  expect(nested && Object.is((nested.value as { values: number[] }).values[0], -0)).toBe(true);
+  expect(nested && Object.is((nested.value as { values: number[] }).values[1], 0)).toBe(true);
+});
+
+it('preserves an own __proto__ key without changing the value prototype', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  const value = JSON.parse('{"__proto__":{"polluted":true},"safe":1}') as Record<string, unknown>;
+  cache.writeEntity('ses_a', hash, 25, value);
+  const cached = cache.readEntity('ses_a', hash, 25);
+  expect(cached).toBeDefined();
+  if (!cached) throw new Error('expected cached entity');
+  expect(Object.getPrototypeOf(cached.value)).toBe(Object.prototype);
+  expect(Object.prototype.hasOwnProperty.call(cached.value, '__proto__')).toBe(true);
+  expect(cached.value).toEqual(value);
+  expect(({} as { polluted?: boolean }).polluted).toBeUndefined();
+});
+
+it('normalizes non-JSON values like a JSON round-trip on cache reads', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.writeEntity('ses_a', hash, 10, {
+    keep: 1,
+    drop: undefined,
+    nan: NaN,
+    infinite: Infinity,
+    negativeInfinite: -Infinity,
+    list: [undefined, 1],
+  });
+  expect(cache.readEntity('ses_a', hash, 10)).toEqual({
+    value: {
+      keep: 1,
+      nan: null,
+      infinite: null,
+      negativeInfinite: null,
+      list: [null, 1],
+    },
+  });
+  const date = new Date('2020-01-02T03:04:05.000Z');
+  cache.writeEntity('ses_a', other, 3, date);
+  expect(cache.readEntity('ses_a', other, 3)).toEqual({ value: date.toISOString() });
+  cache.writeEntity('ses_a', other, 3, undefined);
+  expect(cache.readEntity('ses_a', other, 3)).toEqual({ value: date.toISOString() });
+  cache.writeEntity('ses_a', third, 3, undefined);
+  expect(cache.readEntity('ses_a', third, 3)).toBeUndefined();
+});
+
+it('unboxes boxed primitives like a JSON round-trip on cache reads', () => {
+  const cache = new NativeSnapshotBlobCache(1024);
+  cache.writeEntity('ses_a', hash, 10, {
+    no: new Boolean(false),
+    yes: new Boolean(true),
+    text: new String('value'),
+    number: new Number(-0),
+  });
+  const cached = cache.readEntity('ses_a', hash, 10);
+  expect(cached).toEqual({ value: { no: false, yes: true, text: 'value', number: -0 } });
+  expect(cached && Object.is((cached.value as { number: number }).number, -0)).toBe(true);
+});
+
 it('shares one budget between attachments and entity entries, evicting the least recently read', () => {
   // Attachment costs 146 bytes; each `"x"` entity costs 3 * 2 + 138 = 144 bytes.
   const cache = new NativeSnapshotBlobCache(300);

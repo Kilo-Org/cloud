@@ -47,6 +47,65 @@ function entryRetained(sessionID: string, hash: string, body: string): number {
   return body.length * 2 + (sessionID.length + hash.length) * 2;
 }
 
+/** Serialize one JSON value exactly like `JSON.stringify`, except that negative zero stays `-0`. */
+function serializeEntityJson(
+  value: unknown,
+  key = '',
+  stack = new Set<object>()
+): string | undefined {
+  let current = value;
+  if (current !== null && (typeof current === 'object' || typeof current === 'bigint')) {
+    const toJSON = (current as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === 'function') current = toJSON.call(current, key);
+  }
+  if (current instanceof Number) current = Number(current);
+  else if (current instanceof String) current = String(current);
+  else if (current instanceof Boolean) current = Boolean.prototype.valueOf.call(current);
+  if (current === null) return 'null';
+  switch (typeof current) {
+    case 'undefined':
+    case 'function':
+    case 'symbol':
+      return undefined;
+    case 'boolean':
+      return current ? 'true' : 'false';
+    case 'string':
+      return JSON.stringify(current);
+    case 'number':
+      if (!Number.isFinite(current)) return 'null';
+      return Object.is(current, -0) ? '-0' : String(current);
+    case 'bigint':
+      throw new TypeError('Do not know how to serialize a BigInt');
+    case 'object': {
+      if (stack.has(current)) throw new TypeError('Converting circular structure to JSON');
+      stack.add(current);
+      try {
+        if (Array.isArray(current)) {
+          const items: string[] = [];
+          for (let index = 0; index < current.length; index++) {
+            const item = serializeEntityJson(current[index], String(index), stack);
+            items.push(item === undefined ? 'null' : item);
+          }
+          return `[${items.join(',')}]`;
+        }
+        const entries: string[] = [];
+        for (const property of Object.keys(current)) {
+          const child = serializeEntityJson(
+            (current as Record<string, unknown>)[property],
+            property,
+            stack
+          );
+          if (child !== undefined) entries.push(`${JSON.stringify(property)}:${child}`);
+        }
+        return `{${entries.join(',')}}`;
+      } finally {
+        stack.delete(current);
+      }
+    }
+  }
+  return undefined;
+}
+
 /** One key per retained body, namespaced so attachments and entity JSON never collide. */
 function entryKey(kind: Entry['kind'], sessionID: string, hash: string): string {
   return `${kind}\u0000${sessionID}\u0000${hash}`;
@@ -134,7 +193,7 @@ export class NativeSnapshotBlobCache {
 
   /** Retain one entity JSON blob, serialized so caller mutation cannot corrupt the cache. */
   writeEntity(sessionID: string, hash: string, bytes: number, value: unknown): void {
-    const json = JSON.stringify(value);
+    const json = serializeEntityJson(value);
     if (json === undefined) return;
     const retained = entryRetained(sessionID, hash, json);
     if (retained > this.budgetBytes) return;

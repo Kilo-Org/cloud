@@ -393,12 +393,22 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     return readWorktreeChangeStatesProjection(stored, snapshot);
   }
 
-  function statesForSnapshot(snapshot: WorktreeChangesSnapshot): HostedWorkspaceChangeState[] {
+  function statesForSnapshot(
+    snapshot: WorktreeChangesSnapshot,
+    verifyStored = false
+  ): HostedWorkspaceChangeState[] {
     const projected = readProjection(snapshot);
     if (projected !== undefined) return projected;
     const states = readStates(snapshot);
     try {
       deps.storage.transactionSync(() => {
+        if (suppressed) return;
+        if (verifyStored) {
+          const stored = worktreeChangesSnapshotSchema.safeParse(
+            deps.storage.kv.get(WORKTREE_CHANGES_KEY)
+          );
+          if (!stored.success || stored.data.revision !== snapshot.revision) return;
+        }
         const existingRevision = worktreeStatesProjectionRevision(
           deps.storage.kv.get(WORKTREE_STATES_KEY)
         );
@@ -489,7 +499,9 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       return {
         ...result,
         states:
-          result.snapshot === null ? [] : (precomputedStates ?? statesForSnapshot(result.snapshot)),
+          result.snapshot === null
+            ? []
+            : (precomputedStates ?? statesForSnapshot(result.snapshot, true)),
       };
     }
     try {

@@ -62,6 +62,7 @@ function fixture() {
   let omittedRecords = false;
   let recovery: WorktreeRecovery | undefined;
   let captureFailure: { code: string; message: string; retryable: boolean } | undefined;
+  let onCapture: (() => void | Promise<void>) | undefined;
   const waitUntilTasks: Promise<unknown>[] = [];
   const flush = async () => {
     while (waitUntilTasks.length > 0) {
@@ -109,6 +110,7 @@ function fixture() {
     },
     readContext: async () => context,
     requestCapture: async (_context, { revision }) => {
+      await onCapture?.();
       if (captureFailure) return { ok: false, ...captureFailure };
       return {
         ok: true,
@@ -153,6 +155,9 @@ function fixture() {
     },
     failCapture: (code = 'failed') => {
       captureFailure = { code, message: 'capture failed', retryable: true };
+    },
+    setOnCapture: (next: (() => void | Promise<void>) | undefined) => {
+      onCapture = next;
     },
     kvReads: () => kvReads,
     kvLists: () => kvLists,
@@ -890,6 +895,57 @@ describe('saved workspace change states', () => {
 
     expect((await manager.refresh()).status).toBe('refreshed');
     expect(values.get(WORKTREE_STATES_KEY)).toMatchObject({ revision: 3 });
+  });
+
+  it('does not recreate the states projection when the snapshot is purged during a failed refresh', async () => {
+    const { manager, values, setOnCapture, failCapture } = fixture();
+    await manager.refresh();
+    setOnCapture(() => {
+      values.clear();
+      failCapture('not_ready');
+    });
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('offline');
+    expect(result.snapshot?.revision).toBe(1);
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
+    expect(values.has(WORKTREE_CHANGES_KEY)).toBe(false);
+  });
+
+  it('does not recreate the states projection when suppressed during a failed refresh', async () => {
+    const { manager, values, setOnCapture } = fixture();
+    await manager.refresh();
+    setOnCapture(() => {
+      values.delete(WORKTREE_STATES_KEY);
+      manager.suppress();
+    });
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('failed');
+    expect(result.snapshot?.revision).toBe(1);
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
+    expect(values.get(WORKTREE_CHANGES_KEY)).toMatchObject({ revision: 1 });
+  });
+
+  it('does not recreate the states projection at an old revision after the stored snapshot advances during a failed refresh', async () => {
+    const { manager, values, setOnCapture, failCapture } = fixture();
+    await manager.refresh();
+    setOnCapture(() => {
+      const stored = values.get(WORKTREE_CHANGES_KEY) as Record<string, unknown>;
+      values.set(WORKTREE_CHANGES_KEY, { ...stored, revision: 2 });
+      values.delete(WORKTREE_STATES_KEY);
+      failCapture('failed');
+    });
+
+    const result = await manager.refresh({ includeChangeStates: true });
+
+    expect(result.status).toBe('failed');
+    expect(result.snapshot?.revision).toBe(1);
+    expect(result.states).toHaveLength(2);
+    expect(values.has(WORKTREE_STATES_KEY)).toBe(false);
+    expect(values.get(WORKTREE_CHANGES_KEY)).toMatchObject({ revision: 2 });
   });
 
   it('serves no snapshot and does not repopulate storage after suppress and wipe', async () => {

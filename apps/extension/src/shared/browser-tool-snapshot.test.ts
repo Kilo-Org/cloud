@@ -1038,6 +1038,83 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(capture.text).toBe('(no accessibility nodes)');
   });
 
+  it('preserves nested nth-of-type selectors for duplicate and mixed tags', async () => {
+    document.body.innerHTML =
+      '<main><section><button>A</button><span role="button">S</span><button>B</button></section><section><div role="button">D</div></section></main>';
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    const capture = await captureBrowserAriaSnapshot(session, {});
+
+    expect(capture.refs).toStrictEqual([
+      {
+        ref: 'e1',
+        selector: 'html > body > main > section:nth-of-type(1) > button:nth-of-type(1)',
+      },
+      {
+        ref: 'e2',
+        selector: 'html > body > main > section:nth-of-type(1) > span',
+      },
+      {
+        ref: 'e3',
+        selector: 'html > body > main > section:nth-of-type(1) > button:nth-of-type(2)',
+      },
+      {
+        ref: 'e4',
+        selector: 'html > body > main > section:nth-of-type(2) > div',
+      },
+    ]);
+  });
+
+  it('observes sibling changes between snapshot invocations', async () => {
+    document.body.innerHTML = '<main><button>Go</button></main>';
+
+    const first = await captureBrowserAriaSnapshot(
+      createFakeSession({ axUnsupported: true }).session,
+      {}
+    );
+    expect(first.refs).toStrictEqual([{ ref: 'e1', selector: 'html > body > main > button' }]);
+
+    document.body.innerHTML = '<main><button>Go</button><button>Stop</button></main>';
+    const second = await captureBrowserAriaSnapshot(
+      createFakeSession({ axUnsupported: true }).session,
+      {}
+    );
+    expect(second.refs).toStrictEqual([
+      { ref: 'e1', selector: 'html > body > main > button:nth-of-type(1)' },
+      { ref: 'e2', selector: 'html > body > main > button:nth-of-type(2)' },
+    ]);
+  });
+
+  it('builds sibling metadata once per parent across all refs in a snapshot', async () => {
+    const buttonCount = 60;
+    const buttons = '<button>Go</button>'.repeat(buttonCount);
+    document.body.innerHTML = `<main><div>${buttons}</div></main>`;
+    const container = document.querySelector('div');
+    if (container === null) {
+      throw new Error('Expected the snapshot container element.');
+    }
+    const children = vi.spyOn(Element.prototype, 'children', 'get');
+    const { session } = createFakeSession({ axUnsupported: true });
+
+    try {
+      const capture = await captureBrowserAriaSnapshot(session, {});
+      const containerReads = children.mock.contexts.filter(node => node === container).length;
+
+      expect(containerReads).toBe(2);
+      expect(capture.refs).toHaveLength(buttonCount);
+      expect(capture.refs[0]).toStrictEqual({
+        ref: 'e1',
+        selector: 'html > body > main > div > button:nth-of-type(1)',
+      });
+      expect(capture.refs[buttonCount - 1]).toStrictEqual({
+        ref: `e${buttonCount}`,
+        selector: `html > body > main > div > button:nth-of-type(${buttonCount})`,
+      });
+    } finally {
+      children.mockRestore();
+    }
+  });
+
   it('surfaces an uninspectable tab instead of an empty result', async () => {
     const session: BrowserToolPageSession = {
       attach: async () => undefined,

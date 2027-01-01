@@ -1019,6 +1019,33 @@ export const buildDomAriaSnapshotFunction = ({
     }
     return textOf(element).slice(0, maxNameLength);
   };
+  var siblingCache = new Map();
+  var siblingData = function (parent, element) {
+    var cached = siblingCache.get(parent);
+    if (cached === undefined) {
+      cached = { counts: new Map(), positions: new Map() };
+      var siblings = parent.children;
+      for (var index = 0; index < siblings.length; index++) {
+        var sibling = siblings[index];
+        var key = sibling.tagName;
+        var count = (cached.counts.get(key) || 0) + 1;
+        cached.counts.set(key, count);
+        var byNode = cached.positions.get(key);
+        if (byNode === undefined) {
+          byNode = new Map();
+          cached.positions.set(key, byNode);
+        }
+        byNode.set(sibling, count);
+      }
+      siblingCache.set(parent, cached);
+    }
+    var tag = element.tagName;
+    var positions = cached.positions.get(tag);
+    return {
+      count: cached.counts.get(tag) || 0,
+      position: positions === undefined ? 0 : (positions.get(element) || 0)
+    };
+  };
   var selectorOf = function (element) {
     var parts = [];
     var node = element;
@@ -1029,9 +1056,8 @@ export const buildDomAriaSnapshotFunction = ({
         parts.unshift(tag);
         break;
       }
-      var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
-      var position = siblings.indexOf(node) + 1;
-      parts.unshift(siblings.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
+      var sibling = siblingData(parent, node);
+      parts.unshift(sibling.count > 1 ? tag + ':nth-of-type(' + sibling.position + ')' : tag);
       node = parent;
     }
     return parts.join(' > ');

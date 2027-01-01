@@ -140,6 +140,12 @@ function conditions(filters: EventQueryFilters): SQL[] {
   return result;
 }
 
+/**
+ * Size of the `event_mutation_cursor` range reserved in memory for buffered
+ * streaming text deltas. Each reservation is one durable cursor write.
+ */
+export const BUFFERED_CURSOR_BLOCK_SIZE = 64;
+
 /** Hooks the Session DO supplies so a growing log schedules its own sweep. */
 export type SessionEventQueryOptions = {
   /** Called when a prunable write leaves the log above the retention window. */
@@ -271,7 +277,19 @@ export function createSessionEventQueries(
     return true;
   }
 
+  // A buffered delta reserves a cursor block durably once, then issues the
+  // cursors inside that block from memory. Any durable cursor write clears the
+  // reservation so later deltas always allocate above the committed cursor.
+  let bufferedCursorNext: number | null = null;
+  let bufferedCursorEnd: number | null = null;
+
+  const resetBufferedCursor = (): void => {
+    bufferedCursorNext = null;
+    bufferedCursorEnd = null;
+  };
+
   const advanceCursor = (by = 1): number => {
+    resetBufferedCursor();
     const { cursor } = db
       .insert(eventMutationCursor)
       .values({ id: 1, cursor: by })
@@ -283,6 +301,17 @@ export function createSessionEventQueries(
       .get();
     if (!Number.isSafeInteger(cursor)) throw new Error('Session mutation cursor exhausted');
     return cursor;
+  };
+
+  const advanceBufferedCursor = (): number => {
+    let next = bufferedCursorNext;
+    if (next === null || bufferedCursorEnd === null || next > bufferedCursorEnd) {
+      const end = advanceCursor(BUFFERED_CURSOR_BLOCK_SIZE);
+      bufferedCursorEnd = end;
+      next = end - BUFFERED_CURSOR_BLOCK_SIZE + 1;
+    }
+    bufferedCursorNext = next + 1;
+    return next;
   };
 
   const write = (
@@ -380,6 +409,14 @@ export function createSessionEventQueries(
     ...createEventQueries(db, storage.sql),
     /** A new revision with no row write, for a live change whose row is written later. */
     advanceCursor,
+    /**
+     * The next cursor for a buffered streaming text delta. Reserves a block of
+     * `BUFFERED_CURSOR_BLOCK_SIZE` durable cursors on first use and issues the
+     * block's cursors in memory, failing closed before the caller buffers text.
+     */
+    advanceBufferedCursor,
+    /** Drop any in-memory cursor reservation, e.g. after a rolled-back transaction. */
+    resetBufferedCursor,
     insertWithCursor,
     insert(params: InsertEventParams): number {
       return insertWithCursor(params).id;
@@ -470,13 +507,18 @@ export function createSessionEventQueries(
     /** The highest mutation cursor retention has deleted, or 0. */
     getPrunedThrough: readPrunedThrough,
     getUpdateCursor(): number {
-      return (
+      const stored =
         db
           .select({ cursor: eventMutationCursor.cursor })
           .from(eventMutationCursor)
           .where(eq(eventMutationCursor.id, 1))
-          .get()?.cursor ?? 0
-      );
+          .get()?.cursor ?? 0;
+      const next = bufferedCursorNext;
+      const end = bufferedCursorEnd;
+      if (next !== null && end !== null && next <= end && stored === end) {
+        return next - 1;
+      }
+      return stored;
     },
     getLatestEventId(): number | null {
       return (

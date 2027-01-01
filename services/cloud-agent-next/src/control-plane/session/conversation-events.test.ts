@@ -12,7 +12,7 @@ import {
 } from '../../session/preparation-history.js';
 import type { PreparingEventDataV2 } from '../../shared/protocol.js';
 import migrations from './drizzle/migrations.js';
-import { createSessionEventQueries } from './event-queries.js';
+import { BUFFERED_CURSOR_BLOCK_SIZE, createSessionEventQueries } from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
 import { createPartTextBuffer } from './part-text-buffer.js';
 
@@ -272,6 +272,66 @@ it('reuses the cursor from advanceCursor for buffered v1 deltas without a cursor
   );
   expect(cursorReads).toHaveLength(0);
   expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('bounds event_mutation_cursor writes across a burst of buffered v1 deltas', async () => {
+  const { queries, statements, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_burst',
+        messageID: 'msg_burst',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'seed',
+      },
+    },
+  });
+  const before = queries.getUpdateCursor();
+  statements.length = 0;
+  const deltaCount = BUFFERED_CURSOR_BLOCK_SIZE * 3 + 5;
+  const cursors: number[] = [];
+  for (let index = 0; index < deltaCount; index++) {
+    const stored = publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_burst',
+        sessionID: kiloSessionId,
+        partID: 'prt_burst',
+        field: 'text',
+        delta: 'a',
+      },
+    });
+    if (stored === null || stored.mutation_cursor === undefined)
+      throw new Error(`delta ${index} was not buffered`);
+    cursors.push(stored.mutation_cursor);
+  }
+
+  const cursorWrites = statements.filter(statement =>
+    insertInto(statement.sql, 'event_mutation_cursor')
+  );
+  expect(cursorWrites).toHaveLength(Math.ceil(deltaCount / BUFFERED_CURSOR_BLOCK_SIZE));
+  let previous = before;
+  for (const cursor of cursors) {
+    expect(cursor).toBeGreaterThan(previous);
+    previous = cursor;
+  }
+  expect(queries.getUpdateCursor()).toBe(previous);
+});
+
+it('clears buffered cursor blocks on durable writes and resets', async () => {
+  const { queries } = await fixture();
+  expect(queries.advanceBufferedCursor()).toBe(1);
+  expect(queries.advanceBufferedCursor()).toBe(2);
+  const durable = queries.advanceCursor();
+  expect(durable).toBe(BUFFERED_CURSOR_BLOCK_SIZE + 1);
+  expect(queries.advanceBufferedCursor()).toBe(durable + 1);
+  expect(queries.getUpdateCursor()).toBe(durable + 1);
+  queries.resetBufferedCursor();
+  const stored = queries.getUpdateCursor();
+  expect(stored).toBe(durable + BUFFERED_CURSOR_BLOCK_SIZE);
+  expect(queries.advanceBufferedCursor()).toBe(stored + 1);
 });
 
 it('returns the persisted mutation cursor without reading event_mutation_cursor on event writes', async () => {

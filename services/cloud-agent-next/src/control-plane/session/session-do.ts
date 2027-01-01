@@ -5494,24 +5494,31 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const rootRename = this.nativeRootRename(event);
         // A retried batch can be partially applied; commit its receipt with the row mutation.
         let buffered = false;
-        const stored = this.partText.transaction(() =>
-          this.ctx.storage.transactionSync(() => {
-            const persisted = persistSessionEvent({
-              sessionId: this.sessionId,
-              event,
-              queries: this.eventQueries,
-              partText: this.partText,
-              rootKiloSessionId: this.registration?.spec.kiloSessionId,
-              onBuffered: () => {
-                buffered = true;
-              },
-            });
-            if (persisted !== null && persisted.id !== 0 && this.registration !== null)
-              this.nativeLiveSummary.observe(event, this.registration.spec.kiloSessionId);
-            if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
-            return persisted;
-          })
-        );
+        let stored: StoredEvent | null = null;
+        try {
+          stored = this.partText.transaction(() =>
+            this.ctx.storage.transactionSync(() => {
+              const persisted = persistSessionEvent({
+                sessionId: this.sessionId,
+                event,
+                queries: this.eventQueries,
+                partText: this.partText,
+                rootKiloSessionId: this.registration?.spec.kiloSessionId,
+                onBuffered: () => {
+                  buffered = true;
+                },
+              });
+              if (persisted !== null && persisted.id !== 0 && this.registration !== null)
+                this.nativeLiveSummary.observe(event, this.registration.spec.kiloSessionId);
+              if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
+              return persisted;
+            })
+          );
+        } catch (error) {
+          // The transaction rolled back, so its durable cursor reservation did too.
+          this.eventQueries.resetBufferedCursor();
+          throw error;
+        }
         if (stored !== null && stored.id !== 0 && TRANSCRIPT_EVENT_TYPES.has(event.type))
           this.transcriptActivityAt = Date.now();
         if (rootRename !== undefined && stored !== null) this.pendingRootRename = rootRename;

@@ -140,7 +140,7 @@ export function persistConversationEvent(input: {
     if (!isWithinIngestEventLimit(payload('conversation.message.updated', next))) return null;
     if (delta) {
       // Take the cursor before the buffer change: a failed write must not keep the text.
-      const cursor = queries.advanceCursor();
+      const cursor = queries.advanceBufferedCursor();
       input.partText.set(messageEntityId, { ...buffered, properties: next, timestamp });
       input.onBuffered?.();
       return stored(buffered.rowId, cursor);

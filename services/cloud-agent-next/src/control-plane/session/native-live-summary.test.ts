@@ -244,7 +244,11 @@ describe('native live summary', () => {
     try {
       summary.observe(event, root, parsed);
       expect(parseSpy).not.toHaveBeenCalled();
-      summary.observe(event, root, { ...parsed, sessionID: 'ses_child' });
+      summary.observe(event, root, {
+        ...parsed,
+        sessionID: 'ses_child',
+        message: assistant([tool('read', 'running', { filePath: 'b.ts' })]),
+      });
       expect(parseSpy).not.toHaveBeenCalled();
     } finally {
       parseSpy.mockRestore();

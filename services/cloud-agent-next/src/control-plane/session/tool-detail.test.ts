@@ -170,9 +170,15 @@ it('decodes a native tool detail payload once and rejects another event literal'
     expect(envelopeParse).not.toHaveBeenCalled();
 
     payloadParse.mockClear();
-    expect(read(payload('conversation.message.updated', { sessionID: 'ses_other' }))).toEqual({
-      kind: 'not_found',
-    });
+    const otherSource = { ...source, session: { ...source.session, id: 'ses_other' } };
+    expect(
+      read(
+        payload('conversation.message.updated', {
+          sessionID: 'ses_other',
+          source: otherSource,
+        })
+      )
+    ).toEqual({ kind: 'not_found' });
     expect(payloadParse).toHaveBeenCalledTimes(1);
     expect(envelopeParse).not.toHaveBeenCalled();
   } finally {

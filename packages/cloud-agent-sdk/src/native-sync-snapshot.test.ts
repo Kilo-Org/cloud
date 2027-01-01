@@ -45,8 +45,8 @@ function state(revision = 4, position = 20) {
   };
 }
 
-function pagePath(revision = 4, cursor?: string) {
-  return `${sessionPath}/entities?revision=${revision}&limit=100${cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
+function pagePath(revision = 4, cursor?: string, maxRevision?: number) {
+  return `${sessionPath}/entities?revision=${revision}&limit=100${maxRevision === undefined ? '' : `&maxRevision=${maxRevision}`}${cursor === undefined ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
 }
 
 function page(entities: unknown[], next: string | null = null, revision = 4, position = 20) {
@@ -296,7 +296,7 @@ describe('fetchNativeSnapshot', () => {
     const { request } = fakeFetch([
       { path: sessionPath, body: state(6, 2) },
       {
-        path: pagePath(6),
+        path: pagePath(6, undefined, 4),
         body: page(
           [renamedSession, publishedMessage, publishedPart, lateMessage, latePart],
           null,
@@ -318,6 +318,53 @@ describe('fetchNativeSnapshot', () => {
     expect(snapshot.messages.map(item => item.message.id)).toEqual(['msg_published']);
     expect(snapshot.session).toBeUndefined();
     expect(snapshot.entities.every(item => item.revision <= 4)).toBe(true);
+  });
+
+  it('forwards maxRevision on every continuation page and omits it when not older than state', async () => {
+    const published = entity(
+      'message',
+      'msg_published',
+      {
+        seq: 0,
+        message: native('msg_published', 'user', { text: 'published' }),
+      },
+      2
+    );
+    const late = entity(
+      'message',
+      'msg_late',
+      {
+        seq: 1,
+        message: native('msg_late', 'assistant', { text: 'late', time: { created: 1 } }),
+      },
+      6
+    );
+    const cursor = 'next-page';
+    const paged = fakeFetch([
+      { path: sessionPath, body: state(6, 2) },
+      { path: pagePath(6, undefined, 4), body: page([published], cursor, 6, 2) },
+      { path: pagePath(6, cursor, 4), body: page([late], null, 6, 2) },
+    ]);
+    const snapshot = await fetchNativeSnapshot(
+      paged.request,
+      sessionID,
+      undefined,
+      undefined,
+      undefined,
+      { maxRevision: 4 }
+    );
+    expect(snapshot.entities).toEqual([published]);
+    expect(snapshot.messages.map(item => item.message.id)).toEqual(['msg_published']);
+    expect(paged.fetch).toHaveBeenCalledTimes(3);
+
+    const unchanged = fakeFetch([
+      { path: sessionPath, body: state(4, 2) },
+      { path: pagePath(4), body: page([published], null, 4, 2) },
+    ]);
+    await fetchNativeSnapshot(unchanged.request, sessionID, undefined, undefined, undefined, {
+      maxRevision: 4,
+    });
+    expect(unchanged.fetch).toHaveBeenCalledTimes(2);
   });
 
   it('retains non-chat native messages and empty user text', async () => {

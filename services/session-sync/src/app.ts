@@ -389,6 +389,7 @@ app.get('/v1/sessions/:id/entities', sessionRead, async c => {
     cursor,
     limit: query.data.limit ?? LIMITS.pageDefault,
     revision: query.data.revision,
+    maxRevision: query.data.maxRevision,
   };
   const result = await call(
     c,

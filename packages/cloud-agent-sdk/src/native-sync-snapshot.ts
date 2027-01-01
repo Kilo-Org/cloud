@@ -521,9 +521,12 @@ async function readSnapshot(
   const entities: NativeEntity[] = [];
   const identities = new Set<string>();
   const cursors = new Set<string>();
+  const maxRevision = options.maxRevision;
+  const maxRevisionQuery =
+    maxRevision !== undefined && maxRevision < state.revision ? `&maxRevision=${maxRevision}` : '';
   let cursor: string | null = null;
   do {
-    const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
+    const query = `revision=${state.revision}&limit=100${maxRevisionQuery}${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
     const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
     if (page.sessionID !== sessionID)
       throw new Error('Native entity page session identity mismatch');
@@ -551,7 +554,6 @@ async function readSnapshot(
   // A frozen publication reads the current snapshot and then drops everything committed after its
   // publication revision. Filtering here, before reconstruction, keeps every post-publication
   // message, part, attachment and metadata update out regardless of the producer's own timestamps.
-  const maxRevision = options.maxRevision;
   const included =
     maxRevision === undefined
       ? entities

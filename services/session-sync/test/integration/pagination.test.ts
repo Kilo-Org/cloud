@@ -71,3 +71,79 @@ it('seeks across kinds and byte-truncated pages without skipping or repeating ro
   expect(pages).toBe(3);
   expect(seen).toEqual(expected);
 });
+
+it('filters post-publication rows before limit slicing, byte accounting, and cursors', async () => {
+  const api = client(personal(`max-revision-${crypto.randomUUID()}`));
+  const id = newSessionID();
+  const source = crypto.randomUUID();
+  await api.register(id, source);
+  expect(
+    (
+      await api.apply(
+        id,
+        batch(source, 0, 1, [
+          { op: 'put', kind: 'message', id: 'a', value: 'published-first' },
+          { op: 'put', kind: 'message', id: 'c', value: 'published-last' },
+        ])
+      )
+    ).status
+  ).toBe(200);
+  expect(
+    (
+      await api.apply(
+        id,
+        batch(source, 1, 2, [{ op: 'put', kind: 'message', id: 'b', value: 'published-later' }])
+      )
+    ).status
+  ).toBe(200);
+
+  const firstResponse = await api.entities(id, {
+    limit: '1',
+    revision: '2',
+    maxRevision: '1',
+  });
+  expect(firstResponse.status).toBe(200);
+  const first = pageSchema.parse(await firstResponse.json());
+  expect(first.entities.map(entity => `${entity.kind}/${entity.id}`)).toEqual(['message/a']);
+  expect(first.entities.every(entity => entity.revision <= 1)).toBe(true);
+  if (first.next === null) throw new Error('The remaining published entity needs a cursor');
+
+  const secondResponse = await api.entities(id, {
+    limit: '1',
+    cursor: first.next,
+    revision: '2',
+    maxRevision: '1',
+  });
+  expect(secondResponse.status).toBe(200);
+  const second = pageSchema.parse(await secondResponse.json());
+  expect(second.entities.map(entity => `${entity.kind}/${entity.id}`)).toEqual(['message/c']);
+  expect(second.entities.every(entity => entity.revision <= 1)).toBe(true);
+  expect(second.next).toBeNull();
+
+  const withoutFilter = pageSchema.parse(
+    await (await api.entities(id, { limit: '1', revision: '2' })).json()
+  );
+  expect(withoutFilter.entities.map(entity => entity.id)).toEqual(['a']);
+  expect(withoutFilter.next).not.toBeNull();
+});
+
+it('validates maxRevision and keeps snapshot revision checks unchanged', async () => {
+  const api = client(personal(`max-revision-check-${crypto.randomUUID()}`));
+  const id = newSessionID();
+  const source = crypto.randomUUID();
+  await api.register(id, source);
+  expect(
+    (await api.apply(id, batch(source, 0, 1, [{ op: 'put', kind: 'message', id: 'a', value: 1 }])))
+      .status
+  ).toBe(200);
+
+  for (const invalid of ['-1', '1.5', 'not-a-number', '9007199254740992']) {
+    const response = await api.entities(id, { maxRevision: invalid });
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: 'invalid_request' } });
+  }
+
+  const changed = await api.entities(id, { revision: '0', maxRevision: '1' });
+  expect(changed.status).toBe(409);
+  expect(await changed.json()).toMatchObject({ error: { code: 'revision_changed' } });
+});

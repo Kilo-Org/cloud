@@ -90,6 +90,7 @@ const pageInput = z.strictObject({
   cursor: cursorSchema.optional(),
   limit: z.number().int().min(1).max(LIMITS.pageItems),
   revision: z.number().int().min(0).optional(),
+  maxRevision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 });
 const blobInput = z.strictObject({ ...target, blob: blobRefSchema });
 const attemptInput = z.strictObject({ ...target, blob: blobRefSchema, attempt: z.uuid() });

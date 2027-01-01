@@ -671,6 +671,129 @@ describe('organization modes tRPC router', () => {
       expect(result.mode.config.groups).toEqual(['read', 'edit', 'browser']);
     });
 
+    it('records mode update audit message and structured fields', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization('Mode Audit Org', owner.id, 0, {}, false);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Audit Original',
+        slug: 'audit-original',
+        config: {
+          roleDefinition: 'Original role',
+          whenToUse: 'x'.repeat(60),
+          groups: ['read'],
+        },
+      });
+
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        name: 'Audit Updated',
+        slug: 'audit-updated',
+        config: {
+          roleDefinition: 'Updated role',
+          whenToUse: 'y'.repeat(60),
+          groups: ['read', 'edit'],
+        },
+      });
+
+      const [audit] = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, freshOrg.id),
+            eq(organization_audit_logs.action, 'organization.mode.update')
+          )
+        );
+
+      expect(audit?.message).toBe(
+        `Updated mode "Audit Original": name: "Audit Original" → "Audit Updated", slug: "audit-original" → "audit-updated", roleDefinition: "Original role" → "Updated role", whenToUse: "${'x'.repeat(50)}..." → "${'y'.repeat(50)}...", groups: ["read"] → ["read","edit"]`
+      );
+      expect(audit?.details).toMatchObject({
+        id: 'mode.update',
+        name: 'Audit Updated',
+        slug: 'audit-updated',
+        fields: [
+          {
+            field: 'name',
+            previous: 'Audit Original',
+            next: 'Audit Updated',
+          },
+          {
+            field: 'slug',
+            previous: 'audit-original',
+            next: 'audit-updated',
+          },
+          { field: 'roleDefinition' },
+          { field: 'whenToUse' },
+          { field: 'groups' },
+        ],
+      });
+      const fields = (audit?.details as { fields: unknown[] } | undefined)?.fields;
+      expect(fields).toHaveLength(5);
+    });
+
+    it('omits phantom structured fields for absent versus empty prose values', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization('Mode Audit Empty Org', owner.id, 0, {}, false);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Audit Empty',
+        slug: 'audit-empty',
+      });
+
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        config: { description: '' },
+      });
+
+      const [audit] = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, freshOrg.id),
+            eq(organization_audit_logs.action, 'organization.mode.update')
+          )
+        );
+
+      expect(audit?.message).toBe('Updated mode "Audit Empty": description: "(empty)" → "(empty)"');
+      expect(audit?.details).toMatchObject({ fields: [] });
+    });
+
+    it('records the config fallback message when no property changes', async () => {
+      const caller = await createCallerForUser(owner.id);
+      const freshOrg = await createTestOrganization('Mode Audit No-op Org', owner.id, 0, {}, false);
+      const created = await caller.organizations.modes.create({
+        organizationId: freshOrg.id,
+        name: 'Audit No-op',
+        slug: 'audit-noop',
+      });
+
+      await caller.organizations.modes.update({
+        organizationId: freshOrg.id,
+        modeId: created.mode.id,
+        config: { roleDefinition: 'default' },
+      });
+
+      const [audit] = await db
+        .select()
+        .from(organization_audit_logs)
+        .where(
+          and(
+            eq(organization_audit_logs.organization_id, freshOrg.id),
+            eq(organization_audit_logs.action, 'organization.mode.update')
+          )
+        );
+
+      expect(audit?.message).toBe(
+        'Updated mode "Audit No-op": config updated (no property changes detected)'
+      );
+      expect(audit?.details).toMatchObject({ fields: [] });
+    });
+
     it('should allow members to update modes', async () => {
       const caller = await createCallerForUser(owner.id);
 

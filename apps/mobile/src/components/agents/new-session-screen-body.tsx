@@ -792,15 +792,16 @@ export function NewSessionScreenBody() {
   ]);
 
   // The chosen target is a snapshot of the row. `followLiveRunOn` only matches
-  // on connectionId, so a target the live list no longer represents (including
-  // a host that reconnected under a new connectionId) keeps its value here; the
-  // spawn path fails closed and reports that case.
+  // on connectionId, so a target still in the live list follows the fresh row
+  // (refreshed capabilities and metadata); a target the live list no longer
+  // represents (including a host that reconnected under a new connectionId)
+  // keeps its value here and the spawn path reports that case.
   useEffect(() => {
     if (instancesData === undefined || runOnInstance === null) {
       return;
     }
     const live = followLiveRunOn(runOnInstance, instanceList);
-    if (live !== null && live.connectionId !== runOnInstance.connectionId) {
+    if (live !== null && live !== runOnInstance) {
       setRunOnInstance(live);
     }
   }, [instanceList, instancesData, runOnInstance]);

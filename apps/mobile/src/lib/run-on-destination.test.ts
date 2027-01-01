@@ -84,8 +84,9 @@ describe('followLiveRunOn', () => {
     expect(followLiveRunOn(selected, [other, live])).toBe(selected);
   });
 
-  it('keeps the selection unchanged while the live list still holds it', () => {
-    expect(followLiveRunOn(live, [other, live])).toBe(live);
+  it('follows the fresh row while the live list still holds its connection id', () => {
+    const fresh: InstancePickerInstance = { ...live, gitBranch: 'feature' };
+    expect(followLiveRunOn(live, [other, fresh])).toBe(fresh);
   });
 
   it('keeps the selection when no live row represents it', () => {

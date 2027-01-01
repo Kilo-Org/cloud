@@ -1020,7 +1020,7 @@ describe('useRemoteSpawnDispatch live-instance resolution', () => {
     ]);
   });
 
-  it('fails closed when a same-named live row has a different connectionId', async () => {
+  it('resets the selection with the disconnected note when a same-named live row has a different connectionId', async () => {
     const onSpawnFailedMock = vi.fn();
     const setRunOnInstanceMock = vi.fn();
     const { onStart } = runHook({
@@ -1039,12 +1039,10 @@ describe('useRemoteSpawnDispatch live-instance resolution', () => {
     await vi.waitFor(() => {
       expect(onSpawnFailedMock).toHaveBeenCalledTimes(1);
     });
-    expect(rerenderLastHook().remoteSpawnFailure).toEqual({
-      retryable: true,
-      message: remoteSpawnRetryableToast(),
-    });
+    expect(rerenderLastHook().remoteSpawnFailure).toBeNull();
     expect(spawnMock).not.toHaveBeenCalled();
-    expect(setRunOnInstanceMock).not.toHaveBeenCalled();
+    expect(setRunOnInstanceMock).toHaveBeenCalledWith(null);
+    expect(rerenderLastHook().showInstanceDisconnectedNote).toBe(true);
   });
 
   it('falls back to the last-known instanceList when the refetch throws', async () => {
@@ -1096,6 +1094,7 @@ describe('useRemoteSpawnDispatch live-instance resolution', () => {
     });
 
     expect(setRunOnInstanceMock).toHaveBeenCalledWith(null);
+    expect(rerenderLastHook().remoteSpawnFailure).toBeNull();
     expect(rerenderLastHook().showInstanceDisconnectedNote).toBe(true);
   });
 
@@ -1138,7 +1137,7 @@ describe('useRemoteSpawnDispatch live-instance resolution', () => {
     expect(rerenderLastHook().showInstanceDisconnectedNote).toBe(false);
   });
 
-  it('renders the retryable failure and calls onSpawnFailed when no live instance resolves', async () => {
+  it('resets the selection with the disconnected note when no live instance resolves', async () => {
     const onSpawnFailedMock = vi.fn();
     const setRunOnInstanceMock = vi.fn();
     const { onStart } = runHook({
@@ -1157,13 +1156,55 @@ describe('useRemoteSpawnDispatch live-instance resolution', () => {
     await vi.waitFor(() => {
       expect(onSpawnFailedMock).toHaveBeenCalledTimes(1);
     });
-    expect(rerenderLastHook().remoteSpawnFailure).toEqual({
-      retryable: true,
-      message: remoteSpawnRetryableToast(),
-    });
+    expect(rerenderLastHook().remoteSpawnFailure).toBeNull();
     expect(spawnMock).not.toHaveBeenCalled();
-    expect(setRunOnInstanceMock).not.toHaveBeenCalled();
+    expect(setRunOnInstanceMock).toHaveBeenCalledWith(null);
+    expect(rerenderLastHook().showInstanceDisconnectedNote).toBe(true);
   });
+
+  it.each([
+    ['another connection id', { ...LIVE_INSTANCE, connectionId: 'conn-new' }],
+    ['Cloud Agent', null],
+  ] as const)(
+    'leaves a selection changed to %s while the refetch is in flight intact',
+    async (_label, nextSelection) => {
+      const refetch = Promise.withResolvers<{
+        data: { instances: InstancePickerInstance[] };
+      }>();
+      const setRunOnInstanceMock = vi.fn();
+      const onSpawnFailed = vi.fn();
+      const refetchInstancesMock = vi.fn(() => refetch.promise);
+      const { onStart, onChangeRunOnInstance } = runHook({
+        organizationId: 'org-xyz',
+        setRunOnInstance: next => {
+          setRunOnInstanceMock(next);
+        },
+        // eslint-disable-next-line promise-function-async -- passthrough of an existing deferred promise, not a new async procedure
+        refetchInstances: refetchInstancesMock,
+        onSpawnFailed: () => {
+          onSpawnFailed();
+        },
+      });
+
+      onStart();
+      await vi.waitFor(() => {
+        expect(refetchInstancesMock).toHaveBeenCalledTimes(1);
+      });
+      onChangeRunOnInstance(nextSelection);
+      expect(setRunOnInstanceMock).toHaveBeenCalledTimes(1);
+      expect(setRunOnInstanceMock).toHaveBeenLastCalledWith(nextSelection);
+
+      refetch.resolve({ data: { instances: [] } });
+      await vi.waitFor(() => {
+        expect(onSpawnFailed).toHaveBeenCalledTimes(1);
+      });
+
+      expect(setRunOnInstanceMock).toHaveBeenCalledTimes(1);
+      expect(setRunOnInstanceMock).toHaveBeenLastCalledWith(nextSelection);
+      expect(rerenderLastHook().showInstanceDisconnectedNote).toBe(false);
+      expect(rerenderLastHook().remoteSpawnFailure).toBeNull();
+    }
+  );
 });
 
 describe('useRemoteSpawnDispatch cached-list freshness', () => {
@@ -1343,7 +1384,7 @@ describe('useRemoteSpawnDispatch cached-list freshness', () => {
     expect(setRunOnInstanceMock).not.toHaveBeenCalled();
   });
 
-  it('refetches once before reporting a retryable failure when the fresh list cannot resolve', async () => {
+  it('refetches once before resetting the selection with the disconnected note when the fresh list cannot resolve', async () => {
     const refetchInstancesMock = vi.fn(() => Promise.resolve({ data: { instances: [] } }));
     const onSpawnFailed = vi.fn();
     const { onStart } = runHook({
@@ -1359,11 +1400,9 @@ describe('useRemoteSpawnDispatch cached-list freshness', () => {
     onStart();
     await vi.waitFor(() => {
       expect(onSpawnFailed).toHaveBeenCalledTimes(1);
-      expect(rerenderLastHook().remoteSpawnFailure).toEqual({
-        retryable: true,
-        message: remoteSpawnRetryableToast(),
-      });
+      expect(rerenderLastHook().showInstanceDisconnectedNote).toBe(true);
     });
+    expect(rerenderLastHook().remoteSpawnFailure).toBeNull();
     expect(refetchInstancesMock).toHaveBeenCalledTimes(1);
     expect(spawnMock).not.toHaveBeenCalled();
   });

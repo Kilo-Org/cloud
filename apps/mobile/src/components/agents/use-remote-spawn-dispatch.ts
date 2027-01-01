@@ -243,11 +243,17 @@ export function useRemoteSpawnDispatch({
         }
         if (live === null) {
           // The selected connectionId is not in the live list (disconnected
-          // or reconnected under a new connectionId). Fail closed with the
-          // retryable copy and let the user retry or re-select.
+          // or reconnected under a new connectionId). Reset the stale
+          // selection to Cloud Agent with the disconnected note, which owns
+          // the recovery copy, so the next Start does not replay the same
+          // missing target. A selection the user changed meanwhile stays put.
           settle();
-          setRemoteSpawnFailure({ retryable: true, message: remoteSpawnRetryableToast() });
           onSpawnFailedRef.current?.();
+          if (runOnInstanceRef.current?.connectionId === runOnInstance.connectionId) {
+            setRemoteSpawnFailure(null);
+            setRunOnInstance(null);
+            setShowInstanceDisconnectedNote(true);
+          }
           return;
         }
         // The live row can carry fresh capabilities the press-time row did
@@ -365,6 +371,7 @@ export function useRemoteSpawnDispatch({
         // above). Without this check, a stale tail's reset could clobber a
         // newer, unrelated selection the user already made.
         if (runOnInstanceRef.current?.connectionId === selectedConnectionId) {
+          setRemoteSpawnFailure(null);
           setRunOnInstance(null);
           setShowInstanceDisconnectedNote(settlement.showInstanceDisconnectedNote);
         }
@@ -403,11 +410,9 @@ export function useRemoteSpawnDispatch({
       setRunOnInstance(next);
       // A new target invalidates the previous attempt's failure.
       setRemoteSpawnFailure(null);
-      if (showInstanceDisconnectedNote) {
-        setShowInstanceDisconnectedNote(false);
-      }
+      setShowInstanceDisconnectedNote(false);
     },
-    [setRunOnInstance, showInstanceDisconnectedNote]
+    [setRunOnInstance]
   );
 
   return {

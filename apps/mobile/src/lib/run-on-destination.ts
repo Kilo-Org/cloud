@@ -74,7 +74,7 @@ export function resolvePersistedRunOn<T extends { connectionId: string }>(
  * matches on `connectionId`, so a selection that is still live follows the
  * fresh row; a selection missing from the live list (including a host that
  * reconnected under a new connectionId) leaves the snapshot unchanged, because
- * the spawn path fails closed and reports that case to the user.
+ * the spawn path reports that case to the user.
  */
 export function followLiveRunOn(
   selected: InstancePickerInstance | null,

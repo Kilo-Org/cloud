@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
 import { dirname } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -661,6 +662,99 @@ export type ProxyReconcileResult =
   | { action: 'reclaimed' }
   | { action: 'reassociated_eip' };
 
+export const DEFAULT_RECONCILE_INTERVAL_MS = 15_000;
+
+export interface ProxyClaimReconcileLoopOptions {
+  intervalMs?: number;
+  signal?: AbortSignal;
+  onResult?: (result: ProxyReconcileResult) => void;
+  onError?: (error: unknown) => void;
+}
+
+const RECONCILE_ABORTED = Symbol('reconcile-aborted');
+
+function abortable<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal
+): Promise<T | typeof RECONCILE_ABORTED> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.resolve(RECONCILE_ABORTED);
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      promise.catch(() => {});
+      resolve(RECONCILE_ABORTED);
+    };
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        cleanup();
+        resolve(value);
+      },
+      error => {
+        cleanup();
+        reject(error);
+      }
+    );
+  });
+}
+
+function waitForReconcileInterval(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve(true);
+    }, ms);
+    const onAbort = () => {
+      cleanup();
+      resolve(false);
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export async function proxyClaimReconcileLoop(
+  deps: ProxyClaimDeps,
+  options: ProxyClaimReconcileLoopOptions | AbortSignal = {}
+): Promise<void> {
+  const resolved: ProxyClaimReconcileLoopOptions =
+    options instanceof AbortSignal ? { signal: options } : options;
+  const intervalMs = resolved.intervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS;
+  if (!Number.isFinite(intervalMs) || intervalMs < 0) {
+    throw new Error('Reconcile interval must be a non-negative finite number');
+  }
+  const signal = resolved.signal;
+  while (!signal?.aborted) {
+    try {
+      const result = await abortable(proxyClaimReconcile(deps), signal);
+      if (result === RECONCILE_ABORTED) break;
+      resolved.onResult?.(result);
+    } catch (error) {
+      if (signal?.aborted) break;
+      if (resolved.onError) {
+        resolved.onError(error);
+      } else {
+        console.error(
+          `proxy-claim: reconcile failed: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+    }
+    if (signal?.aborted) break;
+    if (!(await waitForReconcileInterval(intervalMs, signal))) break;
+  }
+}
+
 /**
  * Periodic reconciliation (15s timer):
  * - Zero AWS API calls in steady state (checks IMDS only).
@@ -736,14 +830,55 @@ async function defaultNetworkDevice(): Promise<string> {
   return match[1];
 }
 
-async function configureKernelAddress(address: string) {
-  const dev = await defaultNetworkDevice();
+export function hasKernelAddress(
+  address: string,
+  interfaces: ReturnType<typeof networkInterfaces> = networkInterfaces()
+): boolean {
+  return Object.values(interfaces).some(entries =>
+    entries?.some(entry => entry.address === address)
+  );
+}
+
+async function replaceKernelAddress(address: string, dev: string) {
   await execFileAsync('ip', ['addr', 'replace', `${address}/32`, 'dev', dev, 'noprefixroute']);
+}
+
+export async function configureKernelAddress(
+  address: string,
+  options: {
+    interfaces?: ReturnType<typeof networkInterfaces>;
+    defaultDevice?: () => Promise<string>;
+    replaceAddress?: (address: string, dev: string) => Promise<void>;
+  } = {}
+) {
+  if (hasKernelAddress(address, options.interfaces)) return;
+  const dev = await (options.defaultDevice ?? defaultNetworkDevice)();
+  await (options.replaceAddress ?? replaceKernelAddress)(address, dev);
 }
 
 async function removeKernelAddress(address: string) {
   const dev = await defaultNetworkDevice();
   await execFileAsync('ip', ['addr', 'del', `${address}/32`, 'dev', dev]).catch(() => {});
+}
+
+async function checkProxySystemdActive(): Promise<boolean> {
+  try {
+    await execFileAsync('systemctl', ['is-active', '--quiet', 'kilo-proxy.service']);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function isProxyServiceRunning(
+  readyFile: string,
+  options: {
+    fileExists?: (path: string) => boolean;
+    systemdActive?: () => Promise<boolean>;
+  } = {}
+): Promise<boolean> {
+  if ((options.fileExists ?? existsSync)(readyFile)) return true;
+  return (options.systemdActive ?? checkProxySystemdActive)();
 }
 
 async function writeFileAtomically(path: string, content: string) {
@@ -789,13 +924,14 @@ const envSchema = awsStackProxyEnvV2Schema
   });
 
 async function runCli(mode: string | undefined) {
-  if (mode !== 'boot' && mode !== 'signal' && mode !== 'reconcile') {
-    throw new Error('Usage: proxy-claim <boot|signal|reconcile>');
+  if (mode !== 'boot' && mode !== 'signal' && mode !== 'reconcile' && mode !== 'watch') {
+    throw new Error('Usage: proxy-claim <boot|signal|reconcile|watch>');
   }
   const env = envSchema.parse(process.env);
   const role = createInstanceRole();
   const identity = await role.identity();
   const aws = createProxyControlAws({ role, identity });
+  const readyFile = env.KILO_READY_FILE ?? DEFAULT_READY_FILE;
   const deps: ProxyClaimDeps = {
     config: {
       installationId: env.KILO_INSTALLATION_ID,
@@ -836,14 +972,7 @@ async function runCli(mode: string | undefined) {
     restartProxy: async () => {
       await execFileAsync('systemctl', ['restart', 'kilo-proxy.service']);
     },
-    proxyRunning: async () => {
-      try {
-        await execFileAsync('systemctl', ['is-active', '--quiet', 'kilo-proxy.service']);
-        return true;
-      } catch {
-        return false;
-      }
-    },
+    proxyRunning: async () => isProxyServiceRunning(readyFile),
     hasClaimConfirmed: async path => existsSync(path),
     writeClaimConfirmed: async path => {
       await writeFileAtomically(path, `${new Date().toISOString()}\n`);
@@ -862,9 +991,23 @@ async function runCli(mode: string | undefined) {
   } else if (mode === 'signal') {
     const result = await proxyClaimSignal(deps);
     console.log(JSON.stringify(result));
-  } else {
+  } else if (mode === 'reconcile') {
     const result = await proxyClaimReconcile(deps);
     console.log(JSON.stringify(result));
+  } else {
+    const controller = new AbortController();
+    const stop = () => controller.abort();
+    process.once('SIGTERM', stop);
+    process.once('SIGINT', stop);
+    try {
+      await proxyClaimReconcileLoop(deps, {
+        signal: controller.signal,
+        onResult: result => console.log(JSON.stringify(result)),
+      });
+    } finally {
+      process.off('SIGTERM', stop);
+      process.off('SIGINT', stop);
+    }
   }
 }
 

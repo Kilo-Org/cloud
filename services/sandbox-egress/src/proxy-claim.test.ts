@@ -4,8 +4,13 @@ import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-prox
 import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
 import { createProxyControlAws } from './proxy-aws.js';
 import {
+  configureKernelAddress,
+  DEFAULT_RECONCILE_INTERVAL_MS,
+  hasKernelAddress,
+  isProxyServiceRunning,
   proxyClaimBoot,
   proxyClaimReconcile,
+  proxyClaimReconcileLoop,
   proxyClaimSignal,
   type ProxyClaimDeps,
 } from './proxy-claim.js';
@@ -1902,5 +1907,149 @@ describe('Option B re-verification, rollback, and seeded EC2 fault injection', (
     expect(f.files.has(PERSISTENT_YIELDED_FILE)).toBe(true);
     expect(f.getEipOwner()).toBe('new');
     expect(f.aws.signalResource).not.toHaveBeenCalled();
+  });
+});
+
+describe('proxy reconcile loop and steady-state work guards', () => {
+  const healthyState: InstanceNetworkState = {
+    interfaceId: 'eni-0123456789abcdef0',
+    primaryPrivateIp: '10.84.0.25',
+    localIpv4s: ['10.84.0.25', '10.84.0.10'],
+    publicIp: '203.0.113.7',
+  };
+
+  it('runs reconciliation on a configurable interval and stops promptly on abort', async () => {
+    vi.useFakeTimers();
+    try {
+      const f = createFixture({ initialState: healthyState, expectedIpFile: '203.0.113.7' });
+      const originalNetworkState = f.deps.networkState;
+      const ticks = vi.fn(() => originalNetworkState());
+      f.deps.networkState = ticks;
+      const results = vi.fn();
+      const controller = new AbortController();
+
+      const loop = proxyClaimReconcileLoop(f.deps, {
+        intervalMs: 500,
+        signal: controller.signal,
+        onResult: results,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      expect(results).toHaveBeenCalledWith({ action: 'healthy' });
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ticks).toHaveBeenCalledTimes(2);
+
+      controller.abort();
+      await loop;
+      expect(ticks).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses a 15s default interval and keeps running after transient per-tick errors', async () => {
+    vi.useFakeTimers();
+    try {
+      expect(DEFAULT_RECONCILE_INTERVAL_MS).toBe(15_000);
+      const f = createFixture({ initialState: healthyState, expectedIpFile: '203.0.113.7' });
+      const original = f.deps.networkState;
+      let calls = 0;
+      const ticks = vi.fn(async () => {
+        calls++;
+        if (calls === 2) throw new Error('transient IMDS failure');
+        return original();
+      });
+      f.deps.networkState = ticks;
+      const onResult = vi.fn();
+      const onError = vi.fn();
+      const controller = new AbortController();
+
+      const loop = proxyClaimReconcileLoop(f.deps, {
+        signal: controller.signal,
+        onResult,
+        onError,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(ticks).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(ticks).toHaveBeenCalledTimes(2);
+      expect(onError).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(ticks).toHaveBeenCalledTimes(3);
+      expect(onResult).toHaveBeenCalledTimes(2);
+
+      controller.abort();
+      await loop;
+      expect(ticks).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips spawning ip when the configured address is already on an interface', async () => {
+    const withAddress = {
+      eth0: [
+        {
+          address: '10.84.0.10',
+          netmask: '255.255.255.255',
+          family: 'IPv4' as const,
+          mac: '12:34:56:78:9a:bc',
+          internal: false,
+          cidr: '10.84.0.10/32',
+        },
+      ],
+    };
+    expect(hasKernelAddress('10.84.0.10', withAddress)).toBe(true);
+    expect(hasKernelAddress('10.84.0.10', {})).toBe(false);
+
+    const defaultDevice = vi.fn(async () => 'eth0');
+    const replaceAddress = vi.fn(async () => {});
+    await configureKernelAddress('10.84.0.10', {
+      interfaces: withAddress,
+      defaultDevice,
+      replaceAddress,
+    });
+    expect(defaultDevice).not.toHaveBeenCalled();
+    expect(replaceAddress).not.toHaveBeenCalled();
+
+    await configureKernelAddress('10.84.0.10', {
+      interfaces: {},
+      defaultDevice,
+      replaceAddress,
+    });
+    expect(defaultDevice).toHaveBeenCalledTimes(1);
+    expect(replaceAddress).toHaveBeenCalledWith('10.84.0.10', 'eth0');
+  });
+
+  it('trusts the ready marker before falling back to systemctl for proxy liveness', async () => {
+    const systemdActive = vi.fn(async () => true);
+    await expect(
+      isProxyServiceRunning('/run/kilo-proxy/ready', {
+        fileExists: () => true,
+        systemdActive,
+      })
+    ).resolves.toBe(true);
+    expect(systemdActive).not.toHaveBeenCalled();
+
+    await expect(
+      isProxyServiceRunning('/run/kilo-proxy/ready', {
+        fileExists: () => false,
+        systemdActive,
+      })
+    ).resolves.toBe(true);
+    expect(systemdActive).toHaveBeenCalledTimes(1);
+
+    systemdActive.mockResolvedValue(false);
+    await expect(
+      isProxyServiceRunning('/run/kilo-proxy/ready', {
+        fileExists: () => false,
+        systemdActive,
+      })
+    ).resolves.toBe(false);
   });
 });

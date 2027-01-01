@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -28,7 +29,6 @@ const values = (text, key) =>
 // A timer with a failing condition is skipped at boot and never retried. kilo-role writes
 // proxy.env after the timers start on a first boot, so the condition belongs to the service.
 for (const [timerName, serviceName] of [
-  ['kilo-proxy-reclaim.timer', 'kilo-proxy-reclaim.service'],
   ['kilo-proxy-updater.timer', 'kilo-proxy-updater.service'],
 ]) {
   test(`${timerName} starts on a clean boot and leaves the proxy.env gate to its service`, () => {
@@ -43,6 +43,29 @@ for (const [timerName, serviceName] of [
     ]);
   });
 }
+
+test('proxy reclaim runs as a persistent watch service ordered after role and claim', () => {
+  const service = read('kilo-proxy-reclaim.service');
+  const unit = section(service, 'Unit');
+  const words = key => values(unit, key).flatMap(value => value.split(/\s+/));
+
+  assert.equal(existsSync(new URL('kilo-proxy-reclaim.timer', import.meta.url)), false);
+  assert.deepEqual(values(unit, 'ConditionPathExists'), ['/etc/kilo/proxy.env']);
+  assert.deepEqual(words('Requires'), ['kilo-role.service']);
+  assert.ok(words('After').includes('kilo-role.service'));
+  assert.ok(words('After').includes('kilo-proxy-claim.service'));
+  assert.equal(words('Requires').includes('kilo-proxy-claim.service'), false);
+
+  const body = section(service, 'Service');
+  assert.deepEqual(values(body, 'Type'), ['simple']);
+  assert.deepEqual(values(body, 'Restart'), ['on-failure']);
+  assert.deepEqual(values(body, 'RestartSec'), ['15s']);
+  assert.deepEqual(values(section(service, 'Install'), 'WantedBy'), ['multi-user.target']);
+  const [start, extra] = values(body, 'ExecStart');
+  assert.equal(extra, undefined);
+  assert.match(start, /proxy-claim\.mjs watch'$/);
+  assert.match(start, /\$\$\{KILO_EGRESS_ALLOCATION_ID:-\}/);
+});
 
 test('the readiness signal runs once per creation and never again on a completed stack', () => {
   const service = read('kilo-proxy-signal.service');
@@ -82,7 +105,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
   const onDisk = readdirSync(new URL('./', import.meta.url))
     .filter(name => /\.(service|timer)$/.test(name))
     .sort();
-  assert.equal(manifest.length, 11);
+  assert.equal(manifest.length, 10);
   assert.deepEqual(manifest.map(({ unit }) => unit).sort(), onDisk);
   assert.deepEqual(
     manifest.filter(({ mode }) => mode === 'enable').map(({ unit }) => unit),
@@ -93,7 +116,7 @@ test('the manifest lists every unit on disk with [Install] matching its enableme
       'kilo-proxy-resolver.service',
       'kilo-proxy-claim.service',
       'kilo-proxy-signal.service',
-      'kilo-proxy-reclaim.timer',
+      'kilo-proxy-reclaim.service',
       'kilo-proxy-updater.timer',
       'kilo-sandbox.service',
     ]

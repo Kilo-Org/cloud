@@ -1525,6 +1525,11 @@ describe('MessageBubble worktree review messages', () => {
 
       const card = findElementByType(tree, 'WorktreeReviewMessageCard');
       expect(card).not.toBeNull();
+      const onLongPressDetails = vi.fn<(m: StoredMessage) => void>();
+      const treeWithDetails = await renderBubbleWithHandlers(message, { onLongPressDetails });
+      const cardWithDetails = findElementByType(treeWithDetails, 'WorktreeReviewMessageCard');
+      (cardWithDetails?.props.onLongPress as (() => void) | undefined)?.();
+      expect(onLongPressDetails).toHaveBeenCalledWith(message);
       expect(card?.props.review).toMatchObject({
         overall: 'Keep the boundary small.',
         comments: [

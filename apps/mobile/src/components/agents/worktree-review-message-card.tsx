@@ -68,7 +68,12 @@ function formatRange(range: WorktreeReviewRange, t: TFunction): string {
 export function WorktreeReviewMessageCard({
   review,
   initialOpen = false,
-}: Readonly<{ review: ParsedWorktreeReview; initialOpen?: boolean }>) {
+  onLongPress,
+}: Readonly<{
+  review: ParsedWorktreeReview;
+  initialOpen?: boolean;
+  onLongPress?: () => void;
+}>) {
   const { t } = useTranslation();
   const colors = useThemeColors();
   const [open, setOpen] = useState(initialOpen);
@@ -86,6 +91,7 @@ export function WorktreeReviewMessageCard({
         onPress={() => {
           setOpen(true);
         }}
+        onLongPress={onLongPress}
         accessibilityRole="button"
         accessibilityLabel={t('agentChat.worktreeReviewMessage.accessibilityLabel', { summary })}
         className={cn(
@@ -108,6 +114,7 @@ export function WorktreeReviewMessageCard({
       <TextClassContext.Provider value={undefined}>
         <Sheet
           visible={open}
+          dismissGestures={false}
           onClose={() => {
             setOpen(false);
           }}

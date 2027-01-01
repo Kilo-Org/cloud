@@ -80,13 +80,14 @@ const REVIEW: ParsedWorktreeReview = {
 
 async function mountCard(
   review: ParsedWorktreeReview,
-  initialOpen = false
+  initialOpen = false,
+  onLongPress?: () => void
 ): Promise<TestRenderer.ReactTestRenderer> {
   const holder: { current?: TestRenderer.ReactTestRenderer } = {};
   await act(async () => {
     await Promise.resolve();
     holder.current = TestRenderer.create(
-      createElement(WorktreeReviewMessageCard, { review, initialOpen })
+      createElement(WorktreeReviewMessageCard, { review, initialOpen, onLongPress })
     );
   });
   if (!holder.current) {
@@ -120,6 +121,7 @@ describe('WorktreeReviewMessageCard mounted', () => {
       i18n.t('agentChat.worktreeReviewMessage.accessibilityLabel', { summary })
     );
     expect(renderer.root.findByType('Sheet').props.visible).toBe(false);
+    expect(renderer.root.findByType('Sheet').props.dismissGestures).toBe(false);
 
     act(() => {
       (pressable.props.onPress as () => void)();
@@ -169,6 +171,19 @@ describe('WorktreeReviewMessageCard mounted', () => {
     act(() => {
       (header.props.onDone as () => void)();
     });
+    expect(renderer.root.findByType('Sheet').props.visible).toBe(false);
+  });
+
+  it('forwards long press to the row gesture', async () => {
+    const onLongPress = vi.fn<() => void>();
+    const renderer = await mountCard(REVIEW, false, onLongPress);
+    const pressable = renderer.root.findByType('Pressable');
+    expect(pressable.props.onLongPress).toBe(onLongPress);
+
+    act(() => {
+      (pressable.props.onLongPress as () => void)();
+    });
+    expect(onLongPress).toHaveBeenCalledTimes(1);
     expect(renderer.root.findByType('Sheet').props.visible).toBe(false);
   });
 

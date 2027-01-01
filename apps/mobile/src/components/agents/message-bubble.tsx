@@ -457,7 +457,10 @@ function MessageBubbleImpl({
       callbackBubble = (
         <View className="items-end gap-1">
           <Bubble side="user">
-            <WorktreeReviewMessageCard review={worktreeReview} />
+            <WorktreeReviewMessageCard
+              review={worktreeReview}
+              onLongPress={onLongPressDetails ? handleLongPress : undefined}
+            />
           </Bubble>
           {fileParts.length > 0 ? (
             <Bubble side="user">

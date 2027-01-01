@@ -218,6 +218,9 @@ vi.mock('@/lib/external-link', () => ({ openExternalUrl: vi.fn() }));
 vi.mock('@/components/agents/file-part-renderer', () => ({
   FilePartRenderer: 'FilePartRenderer',
 }));
+vi.mock('@/components/agents/worktree-review-message-card', () => ({
+  WorktreeReviewMessageCard: 'WorktreeReviewMessageCard',
+}));
 vi.mock('@/components/agents/child-session-callback-card', () => ({
   ChildSessionCallbackCard: 'ChildSessionCallbackCard',
 }));

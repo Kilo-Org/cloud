@@ -103,12 +103,16 @@ export const ProtectedResourceMetadataSchema = z.looseObject({
 export type ProtectedResourceMetadata = z.infer<typeof ProtectedResourceMetadataSchema>;
 
 /**
- * The RFC 9728 metadata of `audience` in `environment`, which the resource serves at
- * `/.well-known/oauth-protected-resource` on its origin: the resource is the audience's origin in
- * `UTS_RESOURCE_ORIGINS` (the one resource indicator besides `urn:kilo:service:<audience>` that UTS
- * accepts for it there), the authorization server is the environment's UTS issuer, and the scopes
- * are the registry's scopes of that audience. Null when the table names no origin for the audience
- * in the environment.
+ * The RFC 9728 metadata of `audience` in `environment`, served at the matching RFC 9728 well-known
+ * URI (`/.well-known/oauth-protected-resource` for an origin, or
+ * `/.well-known/oauth-protected-resource<path>` for a path-specific resource). The resource is the
+ * matching entry of `UTS_RESOURCE_ORIGINS`—not always an origin: the table also holds path-specific
+ * resources such as the Kilo MCP `/mcp` endpoint. `authorization_servers` names the environment's
+ * UTS issuer. `scopes_supported` contains only the `UTS_SCOPE_REGISTRY` scopes of that audience
+ * with issuance `grant`; scopes that only broker exchange can mint, or that otherwise cannot be
+ * requested at `/authorize`, are omitted. This entry is one accepted resource indicator for the
+ * audience alongside `urn:kilo:service:<audience>`; path-specific AI gateway endpoint resources
+ * are also accepted. Null when the table names no resource for the audience in the environment.
  */
 export function protectedResourceMetadataFor(
   environment: UtsEnvironment,

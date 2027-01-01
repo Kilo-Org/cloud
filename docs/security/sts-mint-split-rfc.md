@@ -100,9 +100,11 @@ issuers longer than the drain window.
 
 - Infisical folder grants and the STS policy documents remain the source of truth; only the
   identity that reads them is split.
-- Verifiers, token formats, `kid` sets and revocation mechanisms are untouched. The end-user token
-  signing keys stay in `sts`, and `sts-mint` does not sign end-user tokens; it does need its own
-  relay service-token signer/keyset for `GithubAppTokenDO`'s `github-app-relay` calls.
+- Verifiers, token formats, `kid` sets and revocation mechanisms for end-user tokens are untouched.
+  The end-user token signing keys stay in `sts`, and `sts-mint` does not sign end-user tokens;
+  however, `github-app-relay`'s verifier trust (issuer, audience, and JWKS source) must be updated
+  for `sts-mint`'s separate relay service-token signer/keyset used by `GithubAppTokenDO`'s
+  `github-app-relay` calls, as described above.
 - The audit relay and `kilo-audit` dataset are unchanged; `sts-mint` is one more producer with
   its own stream names. Minting audit rows go through `AUDIT_QUEUE` to R2 and Axiom, never through
   Web's `writeAdminActions`; verification is the Axiom `deploy_token.*`, `github_app_token.*` and
@@ -117,7 +119,7 @@ accounted for:
 | Object | State | Bound |
 |---|---|---|
 | `DeployTokenDO` | one row per mint in flight, its audit rows and stream; retained `deploy_token` rows (including owed deletions, unchecked windows, and `outcome_unknown` rows); `deploy_token_sweep` and `deploy_token_sweep_retry`; `deploy_token_credential_hold`; and `deploy_token_route` / `deploy_token_route_zone` baselines | Cloudflare token TTL is up to 3600 s (1 h), but rows are retained for 24 h (`DEPLOY_TOKEN_ROW_RETENTION_MS`); owed deletions, unchecked windows, `outcome_unknown` rows, sweep retries, credential holds and route baselines can outlive that window and must drain (or be proven unnecessary) before deletion |
-| `GithubAppTokenDO` | the mint rows, the cached installation token and its stream; AES-GCM sealed outstanding tokens in `github_app_token.sealed_token` and legacy `github-token-revoke:` KV keys | Rows are retained for 1 h (`GITHUB_APP_TOKEN_ROW_RETENTION_MS`); GitHub installation token lifetime is 1 h; sealed tokens and legacy revoke keys block row pruning until the token expires or is confirmed revoked |
+| `GithubAppTokenDO` | the mint rows, its transient caches (the App JWT `#appJwt`, the installation-lookup record `#installation` with its 24 h TTL, mirrored in KV, and the short-lived relay service token `#relayToken`), and its stream; AES-GCM sealed outstanding tokens in `github_app_token.sealed_token` and legacy `github-token-revoke:` KV keys | Rows are retained for 1 h (`GITHUB_APP_TOKEN_ROW_RETENTION_MS`); GitHub installation token lifetime is 1 h; sealed tokens and legacy revoke keys block row pruning until the token expires or is confirmed revoked |
 | `DbMigrationLeaseDO` | lease rows, revocation retries and the stream | lease TTL is clamped to 1800 s; the sweeper alarm handles revocations, and owed or `unconfirmed` rows can outlive 24 h |
 
 Steps:

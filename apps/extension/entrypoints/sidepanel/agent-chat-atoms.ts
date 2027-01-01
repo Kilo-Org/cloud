@@ -70,8 +70,22 @@ export interface ConversationHistoryActions {
 // Stable callbacks from the chat panel so the header slot does not re-render on store updates.
 export const conversationHistoryActionsAtom = atom<ConversationHistoryActions | undefined>();
 
+export interface ActiveConversationRun {
+  readonly abort: AbortController;
+  readonly selectedTabId: number;
+  readonly selectedTabTitle: string;
+  readonly selectedTabUrl: string;
+  readonly token: number;
+}
+
+// Canonical in-memory registry of in-flight runs, keyed by conversation id.
+// Holds each run's abort controller, run token, and selected-tab snapshot.
+export const activeConversationRunsAtom = atom<ReadonlyMap<string, ActiveConversationRun>>(
+  new Map()
+);
+
 // Ids of conversations with an in-flight run / compaction.
-export const runningConversationIdsAtom = atom<readonly string[]>([]);
+export const runningConversationIdsAtom = atom(get => [...get(activeConversationRunsAtom).keys()]);
 export const compactingConversationIdsAtom = atom<readonly string[]>([]);
 
 // Evict a single conversation's in-memory atoms (draft + usage + session cost + streaming state + queued message).
@@ -107,7 +121,7 @@ export const clearPerConversationAtoms = (): void => {
     evictConversationAtoms(id);
   }
   const store = getDefaultStore();
-  store.set(runningConversationIdsAtom, []);
+  store.set(activeConversationRunsAtom, new Map());
   store.set(compactingConversationIdsAtom, []);
   // The shared remote MCP servers carry the previous account's credentials.
   // The next account must start from an empty store and hydrate its own.

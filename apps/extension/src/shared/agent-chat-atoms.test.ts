@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 // Atoms module lives under entrypoints/ but has no #imports dependency.
 // Imported here, under src/, because that is where the vitest glob runs.
 import {
+  activeConversationRunsAtom,
   clearPerConversationAtoms,
   compactingConversationIdsAtom,
   contextUsageAtomFamily,
@@ -59,11 +60,28 @@ describe('per-conversation atom eviction', () => {
 
   it('clearPerConversationAtoms clears run-state on sign-out', () => {
     const store = getDefaultStore();
-    store.set(runningConversationIdsAtom, ['conversation-1']);
+    store.set(
+      activeConversationRunsAtom,
+      new Map([
+        [
+          'conversation-1',
+          {
+            abort: new AbortController(),
+            selectedTabId: 1,
+            selectedTabTitle: 'Tab',
+            selectedTabUrl: 'https://example.test',
+            token: 1,
+          },
+        ],
+      ])
+    );
     store.set(compactingConversationIdsAtom, ['conversation-2']);
+
+    expect(store.get(runningConversationIdsAtom)).toStrictEqual(['conversation-1']);
 
     clearPerConversationAtoms();
 
+    expect(store.get(activeConversationRunsAtom).size).toBe(0);
     expect(store.get(runningConversationIdsAtom)).toStrictEqual([]);
     expect(store.get(compactingConversationIdsAtom)).toStrictEqual([]);
   });

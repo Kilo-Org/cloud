@@ -131,22 +131,37 @@ interface DestinationPolicy {
 }
 
 /**
+ * A hostname whose resolved addresses passed the destination policy, kept so
+ * the outbound transport can dial exactly the addresses that were checked.
+ */
+interface RemoteMcpResolvedDestination {
+  readonly hostname: string;
+  readonly addresses: readonly string[];
+}
+
+/**
  * Applies the destination policy, including checking every address a hostname
- * resolves to when the caller supplied a resolver.
+ * resolves to when the caller supplied a resolver. Answers the validated
+ * hostname and a frozen copy of its addresses, or `undefined` when no lookup
+ * was performed.
  */
 const assertAllowedResolvedDestination = async (
   parsed: URL,
   policy: DestinationPolicy
-): Promise<void> => {
+): Promise<RemoteMcpResolvedDestination | undefined> => {
   const hostname = assertAllowedDestination(parsed, policy.loopbackOrigin);
   if (hostname === undefined || policy.resolveHostAddresses === undefined) {
-    return;
+    return undefined;
   }
   const addresses = await policy.resolveHostAddresses(hostname, policy.signal);
   if (addresses.length === 0 || !addresses.every(address => isPublicAddress(address))) {
     throw nonPublicError(hostname);
   }
+  return Object.freeze({
+    hostname,
+    addresses: Object.freeze([...addresses]),
+  });
 };
 
-export type { DestinationPolicy, ResolveHostAddresses };
+export type { DestinationPolicy, RemoteMcpResolvedDestination, ResolveHostAddresses };
 export { assertAllowedDestination, assertAllowedResolvedDestination, loopbackOriginOf };

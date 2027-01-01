@@ -63,6 +63,7 @@ const connectionKey = (
     canonicalEntries(server.headers),
     identityAt(deps, 'fetch'),
     identityAt(deps, 'resolveHostAddresses'),
+    identityAt(deps, 'fetchPinned'),
     identityAt(deps, 'jsonSchemaValidator'),
     identityAt(deps, 'authProvider'),
     canonicalEntries(credential),

@@ -237,6 +237,7 @@ export async function openSystemFeedStream(params: {
   if (initialIdentity === 'unavailable') {
     return systemFeedStartupFailure({ upstream: 'unavailable' });
   }
+  const initialIdentityVerifiedAt = Date.now();
 
   const pendingFrames: Uint8Array[] = [];
   let bufferedFrames = 0;
@@ -300,7 +301,7 @@ export async function openSystemFeedStream(params: {
   let streamDone = false;
   let cancelled = false;
   let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
-  let identityVerifiedAt: number | null = Date.now();
+  let identityVerifiedAt: number | null = initialIdentityVerifiedAt;
   let revalidation: Promise<boolean> | null = null;
   const closeUpstream = (): void => {
     if (closed) return;

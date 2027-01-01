@@ -542,6 +542,29 @@ describe('openSystemFeedStream', () => {
     expect(requests).toHaveLength(0);
   });
 
+  it('revalidates before the first emission when opening the upstream outlasts the identity window', async () => {
+    vi.useFakeTimers();
+    const resolveRootSession = vi
+      .fn<RootResolver>()
+      .mockResolvedValueOnce({ cloudAgentSessionId })
+      .mockResolvedValueOnce(null);
+    const upstream = socketDouble();
+    const onClose = vi.fn();
+    const opened = Promise.withResolvers<Response>();
+    const responsePromise = openFeed(() => opened.promise, undefined, onClose, undefined, {
+      resolveRootSession,
+    });
+    await vi.advanceTimersByTimeAsync(1_500);
+    opened.resolve(upstream.upgrade);
+    const reader = streamReader(await responsePromise);
+    upstream.push({ streamEventType: 'preparing', data: { step: 'ready' } });
+
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(resolveRootSession).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(upstream.socket.close).toHaveBeenCalledOnce();
+  });
+
   it('buffers live frames during revalidation and drops them without emitting when access is revoked', async () => {
     vi.useFakeTimers();
     let deny!: (root: { cloudAgentSessionId: string } | null) => void;

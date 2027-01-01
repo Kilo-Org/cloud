@@ -32,7 +32,7 @@ export type SearchPattern =
 
 /**
  * Accepts a plain pattern or Playwright's `/pattern/flags` form. A plain text
- * search is case-insensitive; a regex keeps its own flags (upstream semantics).
+ * search is case-sensitive by default; a regex keeps its own flags (upstream semantics).
  */
 export const compileFindPattern = (query: string): SearchPattern => {
   const slashWrapped = /^\/(.*)\/([dgimsuvy]*)$/su.exec(query);

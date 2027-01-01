@@ -999,6 +999,8 @@ export function projectNativeEvent(
     let contentReplacement: NativeSnapshotMessage['message']['content'];
     // The one part a content-only frame replaces or adds.
     let touched = -1;
+    // Exact length change of a streamed delta, computed without rescanning the part.
+    let deltaGrowth: number | undefined;
     let next: Record<string, unknown> = { ...message };
     if (event.type === 'session.step.started') {
       const { data } = event;
@@ -1074,6 +1076,7 @@ export function projectNativeEvent(
       ) {
         const ordinal = event.data.ordinal;
         let index: number | undefined;
+        let createdBaseLength: number | undefined;
         let seen = 0;
         for (let position = 0; position < content.length; position++) {
           if (content[position]?.type === kind && seen++ === ordinal) {
@@ -1102,6 +1105,8 @@ export function projectNativeEvent(
               : readEventField(event.data, 'native');
           if (frontierNative === undefined) {
             content.push(basePart);
+            if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta')
+              createdBaseLength = valueLength(basePart);
           } else {
             const delta = readEventField(event.data, 'delta');
             const reserved =
@@ -1119,6 +1124,8 @@ export function projectNativeEvent(
                 ? boundRecord(frontierNative as Record<string, unknown>, budget)
                 : boundJson(frontierNative, budget);
             content.push({ ...basePart, native: bounded.value });
+            if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta')
+              createdBaseLength = valueLength(basePart) + 'native'.length + bounded.length;
           }
         }
         touched = index;
@@ -1127,10 +1134,14 @@ export function projectNativeEvent(
         if (event.type === 'session.text.delta' || event.type === 'session.reasoning.delta') {
           // The stored part was validated when it entered the projection; a delta only appends
           // to its text, so re-validating the accumulated part would cost what it grew to.
-          content[index] = {
-            ...previous,
-            text: appendPartText(message, previous.text ?? '', event.data.delta),
-          };
+          const previousText = previous.text ?? '';
+          const text = appendPartText(message, previousText, event.data.delta);
+          content[index] = { ...previous, text };
+          deltaGrowth =
+            (createdBaseLength ?? 0) +
+            text.length -
+            previousText.length +
+            ('text' in previous ? 0 : 'text'.length);
         } else if (
           event.type === 'session.text.started' ||
           event.type === 'session.reasoning.started'
@@ -1211,12 +1222,13 @@ export function projectNativeEvent(
         const part = { ...previous };
         content[index] = part;
         const state = previous.state;
-        if (event.type === 'session.tool.input.delta' && state.status === 'streaming')
-          part.state = {
-            ...state,
-            input: appendPartText(message, z.string().parse(state.input), event.data.delta),
-          };
-        else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
+        if (event.type === 'session.tool.input.delta') deltaGrowth = 0;
+        if (event.type === 'session.tool.input.delta' && state.status === 'streaming') {
+          const previousInput = z.string().parse(state.input);
+          const input = appendPartText(message, previousInput, event.data.delta);
+          part.state = { ...state, input };
+          deltaGrowth = input.length - previousInput.length;
+        } else if (event.type === 'session.tool.input.ended' && state.status === 'streaming')
           part.state = {
             ...state,
             input: replacePartText(message, z.string().parse(state.input), event.data.text),
@@ -1332,6 +1344,7 @@ export function projectNativeEvent(
         : validateMessageWithoutContent(next, contentToKeep);
     if (contentReplacement !== undefined) {
       const growth =
+        deltaGrowth ??
         valueLength(contentReplacement[touched]) - valueLength(message.content?.[touched]);
       liveLengths.set(validated, Math.max(0, (liveLengths.get(message) ?? 0) + growth));
     } else if (event.type === 'session.message.content.updated') {

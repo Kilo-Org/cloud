@@ -1156,6 +1156,85 @@ function trackedAnswer(
   };
 }
 
+function trackedNative(reads: string[]): Record<string, unknown> {
+  const nested = new Proxy(
+    { retained: 'payload' },
+    {
+      ownKeys(target) {
+        reads.push('ownKeys');
+        return Reflect.ownKeys(target);
+      },
+      get(target, key, receiver) {
+        if (typeof key === 'string') reads.push(key);
+        return Reflect.get(target, key, receiver);
+      },
+    }
+  );
+  return { nested };
+}
+
+function answerWithNative(reads: string[]): NativeSnapshotMessage {
+  return {
+    seq: 1,
+    message: {
+      id: 'msg_answer',
+      type: 'assistant',
+      agent: 'plan',
+      model: { providerID: 'vendor', id: 'model' },
+      time: { created: 1 },
+      content: [
+        { type: 'text', text: 'answer', native: trackedNative(reads) } as unknown as ContentPart,
+        {
+          type: 'reasoning',
+          text: 'thought',
+          native: trackedNative(reads),
+        } as unknown as ContentPart,
+        {
+          type: 'tool',
+          id: 'call',
+          name: 'shell',
+          time: { created: 1 },
+          state: { status: 'streaming', input: 'a' },
+          native: trackedNative(reads),
+        } as unknown as ContentPart,
+      ],
+    },
+  };
+}
+
+type DeltaCase = [string, Record<string, unknown>, (content: readonly ContentPart[]) => void];
+
+test('streamed deltas do not read nested retained payloads of the touched part', () => {
+  const cases: DeltaCase[] = [
+    [
+      'session.text.delta',
+      { ordinal: 0, delta: '!' },
+      content => expect(content[0]?.text).toBe('answer!'),
+    ],
+    [
+      'session.reasoning.delta',
+      { ordinal: 0, delta: '?' },
+      content => expect(content[1]?.text).toBe('thought?'),
+    ],
+    [
+      'session.tool.input.delta',
+      { id: 'call', delta: 'x' },
+      content => expect(content[2]?.state).toEqual({ status: 'streaming', input: 'ax' }),
+    ],
+  ];
+  for (const [type, payload, assertContent] of cases) {
+    const reads: string[] = [];
+    const messages = [answerWithNative(reads)];
+    const projection = projectNativeEvent(
+      messages,
+      frame(type, { assistantMessageID: 'msg_answer', ...payload }, 2)
+    );
+    expect(reads).toEqual([]);
+    expect(projection.changed).toHaveLength(1);
+    assertContent(projection.changed?.[0]?.message.content ?? []);
+  }
+});
+
 test('content-only frames preserve untouched part references without reading them', () => {
   const cases: Array<[string, Record<string, unknown>, 'streaming' | 'running']> = [
     ['session.text.started', { ordinal: 0 }, 'streaming'],

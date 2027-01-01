@@ -223,6 +223,56 @@ describe('frame tree reading', () => {
     await expect(readAgentFrameTree(session)).resolves.toStrictEqual(FRAMES);
   });
 
+  it('omits empty loader ids from the frame tree', async () => {
+    const session = createFakeSession({
+      'Page.getFrameTree': () => ({
+        frameTree: {
+          childFrames: [
+            {
+              frame: {
+                id: 'f1',
+                loaderId: '',
+                parentId: 'main',
+                securityOrigin: 'https://pay.example.com',
+                url: 'https://pay.example.com/widget',
+              },
+            },
+          ],
+          frame: {
+            id: 'main',
+            loaderId: '',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      }),
+    });
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.loaderIds?.size).toBe(0);
+  });
+
+  it('reports the inventory incomplete when a nested frame entry is malformed', async () => {
+    const session = createFakeSession({
+      'Page.getFrameTree': () => ({
+        frameTree: {
+          childFrames: [{ frame: { id: 'broken', parentId: 'main' } }],
+          frame: {
+            id: 'main',
+            securityOrigin: 'https://app.example.com',
+            url: 'https://app.example.com/dashboard',
+          },
+        },
+      }),
+    });
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.complete).toBe(false);
+    expect(inventory.frames.map(frame => frame.id)).toStrictEqual(['main']);
+  });
+
   it('gives a sandboxed child frame an opaque origin, whatever its url says', async () => {
     const session = createFakeSession({
       'Page.getFrameTree': () => ({
@@ -283,6 +333,7 @@ describe('withheld frame detection', () => {
 });
 
 describe('a page that changes while it is read', () => {
+  /* eslint-disable vitest/no-conditional-in-test -- fake CDP handlers branch on frame id and post-read state to model navigation between reads */
   const grants = { readableOrigins: ['https://app.example.com', 'https://pay.example.com'] };
   /** Frames that show `after` once the first accessibility tree was read. */
   const navigatingSession = (after: readonly BrowserAgentFrame[]) => {
@@ -348,6 +399,7 @@ describe('a page that changes while it is read', () => {
     expect(JSON.stringify(view.lines)).not.toMatch(/SYN.{0,2}VALUE/u);
   });
 
+  // eslint-disable-next-line max-params -- frame fixtures stay positional for readable frame trees
   const frameWithLoader = (
     id: string,
     parentId: string | undefined,
@@ -396,6 +448,7 @@ describe('a page that changes while it is read', () => {
         }),
       });
 
+      // eslint-disable-next-line no-await-in-loop -- each after-loader variant owns its fake session.
       await expect(captureAgentAriaSnapshot(session, grants)).rejects.toThrow(
         'The tab’s page changed while it was being read'
       );
@@ -434,6 +487,7 @@ describe('a page that changes while it is read', () => {
         }),
       });
 
+      // eslint-disable-next-line no-await-in-loop -- each after-loader variant owns its fake session.
       const capture = await captureAgentAriaSnapshot(session, grants, { rootFrameId: 'f1' });
 
       expect(capture.text).toBe('(no accessibility nodes)');
@@ -474,6 +528,7 @@ describe('a page that changes while it is read', () => {
         }),
       });
 
+      // eslint-disable-next-line no-await-in-loop -- each after-loader variant owns its fake session.
       const capture = await captureAgentAriaSnapshot(session, grants);
 
       expect(capture.text).toContain('- button "Submit" [ref=e2]');
@@ -500,7 +555,7 @@ describe('a page that changes while it is read', () => {
         },
       ],
     };
-    const captureWithOwner = async (owner: number | undefined) => {
+    const captureWithOwner = async (owner?: number) => {
       let treeReads = 0;
 
       return captureAgentAriaSnapshot(
@@ -554,15 +609,26 @@ describe('a page that changes while it is read', () => {
 
     const anchored = await captureWithOwner(10);
 
-    expect(anchored.text).toContain('- button "Submit" [ref=e2]');
-    expect(anchored.text).toContain(`- iframe [ref=e10] [origin withheld: ${newOrigin}]`);
-    expect(anchored.text).not.toContain('new frame secret text');
+    expect([
+      anchored.text.includes('- button "Submit" [ref=e2]'),
+      anchored.text.includes(`- iframe [ref=e10] [origin withheld: ${newOrigin}]`),
+      anchored.text.includes('new frame secret text'),
+      anchored.withheldFrames,
+    ]).toStrictEqual([true, true, false, [newOrigin]]);
 
-    const unanchored = await captureWithOwner(undefined);
+    const unanchored = await captureWithOwner();
 
-    expect(unanchored.text).toBe('(no accessibility nodes)');
-    expect(unanchored.text).not.toContain('new frame secret text');
-    expect(unanchored.readableFrameIds).toStrictEqual([]);
+    expect({
+      readableFrameIds: unanchored.readableFrameIds,
+      secretShown: unanchored.text.includes('new frame secret text'),
+      text: unanchored.text,
+      withheldFrames: unanchored.withheldFrames,
+    }).toStrictEqual({
+      readableFrameIds: [],
+      secretShown: false,
+      text: '(no accessibility nodes)',
+      withheldFrames: [newOrigin],
+    });
   });
 
   it('withholds a newly attached nested frame under a readable frame', async () => {
@@ -585,7 +651,7 @@ describe('a page that changes while it is read', () => {
         },
       ],
     };
-    const captureWithNestedOwner = async (owner: number | undefined) => {
+    const captureWithNestedOwner = async (owner?: number) => {
       let treeReads = 0;
 
       return captureAgentAriaSnapshot(
@@ -669,14 +735,20 @@ describe('a page that changes while it is read', () => {
 
     const anchored = await captureWithNestedOwner(60);
 
-    expect(anchored.text).toContain('- text: card marker-42');
-    expect(anchored.text).toContain(`[origin withheld: ${secretOrigin}]`);
-    expect(anchored.text).not.toContain('nested new secret');
+    expect([
+      anchored.text.includes('- text: card marker-42'),
+      anchored.text.includes(`[origin withheld: ${secretOrigin}]`),
+      anchored.text.includes('nested new secret'),
+      anchored.withheldFrames.includes(secretOrigin),
+    ]).toStrictEqual([true, true, false, true]);
 
-    const unanchored = await captureWithNestedOwner(undefined);
+    const unanchored = await captureWithNestedOwner();
 
-    expect(unanchored.text).not.toContain('nested new secret');
-    expect(unanchored.text).toContain('[origin withheld: https://pay.example.com]');
+    expect([
+      unanchored.text.includes('nested new secret'),
+      unanchored.text.includes('[origin withheld: https://pay.example.com]'),
+      unanchored.withheldFrames.includes(secretOrigin),
+    ]).toStrictEqual([false, true, true]);
   });
 
   it('withholds a frame whose child session changed on the post-read recheck', async () => {
@@ -737,6 +809,7 @@ describe('a page that changes while it is read', () => {
     expect(capture.readableFrameIds).toStrictEqual(['main']);
   });
 });
+/* eslint-enable vitest/no-conditional-in-test */
 
 describe('scoped snapshot', () => {
   it('replaces a withheld frame subtree with its origin line', async () => {
@@ -2396,12 +2469,13 @@ describe('out-of-process iframes', () => {
     expect(boxes).toStrictEqual({ boxes: [{ height: 200, left: 40, top: 120, width: 400 }] });
   });
 
-  it('reports the inventory incomplete while an OOPIF frame tree is unreadable and recovers after', async () => {
-    let childTree: () => Record<string, unknown> = () => {
+  it('reports the inventory incomplete while an OOPIF frame tree is unreadable', async () => {
+    const childTree: () => Record<string, unknown> = () => {
       throw new Error('Target closed.');
     };
     const session = oopifSession({
       'Page.getFrameTree': (_params, sessionId) => {
+        // eslint-disable-next-line vitest/no-conditional-in-test -- the fake routes the main and child session frame trees.
         if (sessionId === OOPIF_SESSION) {
           return childTree();
         }
@@ -2430,8 +2504,82 @@ describe('out-of-process iframes', () => {
     await expect(readWithheldFrameBoxes(session, failed.frames, withheld)).resolves.toStrictEqual({
       boxes: [{ height: 200, left: 40, top: 120, width: 400 }],
     });
+  });
 
-    childTree = () => ({ frameTree: { frame: { id: OOPIF_ID } } });
+  it('reports no loader ids when the frame tree call fails', async () => {
+    const inventory = await readAgentFrames(
+      createFakeSession({
+        'Page.getFrameTree': () => {
+          throw new Error('Target closed.');
+        },
+      })
+    );
+
+    expect(inventory.complete).toBe(false);
+    expect(inventory.loaderIds?.size).toBe(0);
+  });
+
+  it('reports the inventory incomplete when only one of several OOPIF frame trees is unreadable', async () => {
+    const secondFrameId = 'oopif-2';
+    const secondSession = 'child-session-2';
+    const childFrames = new Map([
+      [OOPIF_ID, { sessionId: OOPIF_SESSION, url: `${OOPIF_ORIGIN}/frame` }],
+      [secondFrameId, { sessionId: secondSession, url: `${OOPIF_ORIGIN}/second` }],
+    ]);
+    const session = createFakeSession(
+      {
+        'Page.getFrameTree': (_params, sessionId) => {
+          // eslint-disable-next-line vitest/no-conditional-in-test -- the fake routes the main and child session frame trees.
+          if (sessionId === OOPIF_SESSION) {
+            return {
+              frameTree: {
+                frame: {
+                  id: OOPIF_ID,
+                  loaderId: 'oopif-loader',
+                  parentId: 'main',
+                  url: `${OOPIF_ORIGIN}/frame`,
+                },
+              },
+            };
+          }
+
+          // eslint-disable-next-line vitest/no-conditional-in-test -- the fake routes the main and child session frame trees.
+          if (sessionId === secondSession) {
+            throw new Error('Target closed.');
+          }
+
+          return {
+            frameTree: {
+              frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+            },
+          };
+        },
+      },
+      childFrames
+    );
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.complete).toBe(false);
+    expect(inventory.frames.map(frame => frame.id)).toContain(secondFrameId);
+    expect(inventory.loaderIds?.get(OOPIF_ID)).toBe('oopif-loader');
+  });
+
+  it('recovers the inventory once an unreadable OOPIF frame tree becomes readable', async () => {
+    let childTree: () => Record<string, unknown> = () => ({
+      frameTree: { frame: { id: OOPIF_ID } },
+    });
+    const session = oopifSession({
+      'Page.getFrameTree': (_params, sessionId) =>
+        // eslint-disable-next-line vitest/no-conditional-in-test -- the fake routes the main and child session frame trees.
+        sessionId === OOPIF_SESSION
+          ? childTree()
+          : {
+              frameTree: {
+                frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+              },
+            },
+    });
 
     const malformed = await readAgentFrames(session);
 
@@ -2482,6 +2630,136 @@ describe('out-of-process iframes', () => {
     expect(inventory.frames).toStrictEqual([
       { id: 'main', origin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
     ]);
+  });
+
+  it('records loader ids from a child frame tree under its attached frame id and nested frames', async () => {
+    const attachedFrameId = 'attached-child';
+    const rootFrameId = 'child-root';
+    const frameTrees = new Map<string | undefined, Record<string, unknown>>([
+      [
+        undefined,
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        OOPIF_SESSION,
+        {
+          frameTree: {
+            childFrames: [
+              {
+                frame: {
+                  id: 'child-nested',
+                  loaderId: 'nested-loader',
+                  parentId: rootFrameId,
+                  securityOrigin: OOPIF_ORIGIN,
+                  url: `${OOPIF_ORIGIN}/nested`,
+                },
+              },
+            ],
+            frame: {
+              id: rootFrameId,
+              loaderId: 'root-loader',
+              parentId: 'main',
+              securityOrigin: OOPIF_ORIGIN,
+              url: `${OOPIF_ORIGIN}/frame`,
+            },
+          },
+        },
+      ],
+    ]);
+    const session = createFakeSession(
+      { 'Page.getFrameTree': (_params, sessionId) => frameTrees.get(sessionId) },
+      new Map([[attachedFrameId, { sessionId: OOPIF_SESSION, url: `${OOPIF_ORIGIN}/frame` }]])
+    );
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.frames.map(frame => frame.id)).toStrictEqual([
+      'main',
+      attachedFrameId,
+      'child-nested',
+    ]);
+    expect(inventory.loaderIds?.get(attachedFrameId)).toBe('root-loader');
+    expect(inventory.loaderIds?.get('child-nested')).toBe('nested-loader');
+  });
+
+  it('reports the inventory incomplete when an out-of-process frame tree has a malformed nested frame', async () => {
+    const frameTrees = new Map<string | undefined, Record<string, unknown>>([
+      [
+        undefined,
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        OOPIF_SESSION,
+        {
+          frameTree: {
+            childFrames: [{ frame: { id: 'broken' } }],
+            frame: { id: OOPIF_ID, parentId: 'main', url: `${OOPIF_ORIGIN}/frame` },
+          },
+        },
+      ],
+    ]);
+    const session = oopifSession({
+      'Page.getFrameTree': (_params, sessionId) => frameTrees.get(sessionId),
+    });
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.complete).toBe(false);
+    expect(inventory.frames.map(frame => frame.id)).toStrictEqual(['main', OOPIF_ID]);
+  });
+
+  it('keeps a newly attached out-of-process frame in the returned child sessions', async () => {
+    const attached = new Map<string, { readonly sessionId: string; readonly url: string }>();
+    const frameTrees = new Map<string | undefined, Record<string, unknown>>([
+      [
+        undefined,
+        {
+          frameTree: {
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+          },
+        },
+      ],
+      [
+        OOPIF_SESSION,
+        {
+          frameTree: {
+            frame: {
+              id: OOPIF_ID,
+              loaderId: 'oopif-loader',
+              parentId: 'main',
+              url: `${OOPIF_ORIGIN}/frame`,
+            },
+          },
+        },
+      ],
+    ]);
+    const session = oopifSession(
+      {
+        'Accessibility.getFullAXTree': () => {
+          attached.set(OOPIF_ID, { sessionId: OOPIF_SESSION, url: `${OOPIF_ORIGIN}/frame` });
+
+          return OOPIF_MAIN_TREE;
+        },
+        'Page.getFrameTree': (_params, sessionId) => frameTrees.get(sessionId),
+      },
+      attached
+    );
+
+    const capture = await captureAgentAriaSnapshot(session, {
+      readableOrigins: [MAIN_ORIGIN],
+    });
+
+    expect(capture.childSessions?.get(OOPIF_ID)).toBe(OOPIF_SESSION);
+    expect(capture.text).toContain(`- iframe [ref=e5] [origin withheld: ${OOPIF_ORIGIN}]`);
+    expect(capture.withheldFrames).toStrictEqual([OOPIF_ORIGIN]);
   });
 
   it('discovers same-process subframes hosted inside an out-of-process iframe', async () => {

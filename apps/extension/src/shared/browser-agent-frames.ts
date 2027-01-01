@@ -87,6 +87,7 @@ const frameOriginOf = (frame: z.infer<typeof framePayloadSchema>, childFrame: bo
 };
 
 interface FlattenedFrameTree {
+  readonly complete: boolean;
   readonly frames: readonly BrowserAgentFrame[];
   readonly loaderIds: ReadonlyMap<string, string>;
 }
@@ -98,6 +99,7 @@ const flattenFrameTree = (
 ): FlattenedFrameTree => {
   const frames: BrowserAgentFrame[] = [];
   const loaderIds = new Map<string, string>();
+  let complete = true;
   const visit = (tree: z.infer<typeof frameTreeChildSchema>): void => {
     frames.push({
       id: tree.frame.id,
@@ -117,13 +119,15 @@ const flattenFrameTree = (
 
       if (nested.success) {
         visit(nested.data);
+      } else {
+        complete = false;
       }
     }
   };
 
   visit(root);
 
-  return { frames, loaderIds };
+  return { complete, frames, loaderIds };
 };
 
 /**
@@ -168,8 +172,9 @@ export interface AgentFrameInventory {
   /** Flattened child session per out-of-process iframe frame id. */
   readonly childSessions: ReadonlyMap<string, string>;
   /**
-   * False when the browser reported no same-process frame tree at all, or
-   * refused to report out-of-process iframes. A snapshot can still render the
+   * False when the browser reported no same-process frame tree at all,
+   * refused to report out-of-process iframes, or reported a frame tree with
+   * a malformed nested frame. A snapshot can still render the
    * main frame's own tree then, but no capture can prove which regions belong
    * to frames it never saw — so a screenshot must fail closed instead of
    * shipping pixels.
@@ -232,7 +237,7 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
 
   const sameProcess = await readSameProcessFrames(session);
   const frames: BrowserAgentFrame[] = [...(sameProcess?.frames ?? [])];
-  const loaderIds = new Map<string, string>(sameProcess?.loaderIds ?? []);
+  const loaderIds = new Map<string, string>(sameProcess?.loaderIds);
   const main = mainFrameOf(frames);
   const childSessions = new Map<string, string>();
 
@@ -258,7 +263,7 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
     }))
   );
 
-  const childReadFailed = childFrames.some(({ tree }) => tree === undefined);
+  const childReadFailed = childFrames.some(({ tree }) => tree === undefined || !tree.complete);
 
   for (const { child, frameId, tree } of childFrames) {
     const root = tree?.frames[0];
@@ -297,7 +302,10 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
 
   return {
     childSessions,
-    complete: !sessionsWithoutChildTargets.has(session) && !childReadFailed,
+    complete:
+      !sessionsWithoutChildTargets.has(session) &&
+      sameProcess?.complete === true &&
+      !childReadFailed,
     frames,
     loaderIds,
   };

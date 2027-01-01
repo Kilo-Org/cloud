@@ -46,8 +46,9 @@ export type ParseRpcResult<T> =
 /**
  * Validates one RPC answer against `schema` and disposes it exactly once, whatever the parse
  * said: the parse copies the plain data out first, and disposal runs in the `finally`, so a
- * malformed answer (including `null` or a primitive, whose disposer read would throw) answers
- * `ok: false` beside `errorMessage` instead of throwing a raw `TypeError` here.
+ * malformed or rejected answer (including `null` or a primitive, whose disposer read would throw)
+ * answers `ok: false` with `message` set to `errorMessage` instead of throwing a raw `TypeError`
+ * here.
  */
 export function parseRpcResult<T>(
   raw: unknown,

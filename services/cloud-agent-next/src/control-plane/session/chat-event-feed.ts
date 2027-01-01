@@ -1,7 +1,7 @@
+import { Buffer } from 'node:buffer';
 import { asc, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { serializedJsonByteLength } from '../../callbacks/queue-payload.js';
 import { projectKilocodeEventForDisplay } from '../../shared/tool-display-projection.js';
 import type { SessionMessage } from './messages.js';
 import { PART_TEXT_FLUSH_MS } from './part-text-buffer.js';
@@ -236,8 +236,8 @@ export function readChatEventPage(
   let lastCursor: number | null = null;
   for (const row of storage.sql.exec<FeedRow>(query.sql, ...query.params)) {
     if (items.length >= input.limit) return { items, lastCursor, hasMore: true };
-    const item = feedItem(row);
-    const size = serializedJsonByteLength(item) ?? 0;
+    const { item, dataJson } = feedItem(row);
+    const size = feedItemByteLength(item, dataJson);
     if (items.length > 0 && bytes + size > input.maxBytes) {
       return { items, lastCursor, hasMore: true };
     }
@@ -248,20 +248,51 @@ export function readChatEventPage(
   return { items, lastCursor, hasMore: false };
 }
 
-function feedItem(row: FeedRow): ChatEventItem {
+/**
+ * A compact JSON item is the envelope object with its closing `}` replaced by `,"data":<data>}`.
+ * The stored payload is already compact JSON for `data` when parsing and projection preserved it,
+ * so its UTF-8 byte length is measured directly without re-serializing the data.
+ */
+const FEED_DATA_OVERHEAD_BYTES = Buffer.byteLength(',"data":}', 'utf8') - 1;
+
+function feedItemByteLength(item: ChatEventItem, dataJson: string | undefined): number {
+  if (dataJson !== undefined) {
+    const envelope = JSON.stringify({
+      entityId: item.entityId,
+      type: item.type,
+      timestamp: item.timestamp,
+    });
+    return (
+      Buffer.byteLength(envelope, 'utf8') +
+      FEED_DATA_OVERHEAD_BYTES +
+      Buffer.byteLength(dataJson, 'utf8')
+    );
+  }
+  return Buffer.byteLength(JSON.stringify(item) ?? '', 'utf8');
+}
+
+function feedItem(row: FeedRow): { item: ChatEventItem; dataJson: string | undefined } {
   let data: unknown;
+  let dataJson: string | undefined;
   try {
     data = JSON.parse(row.payload);
+    dataJson = row.payload;
   } catch {
     data = null;
   }
-  if (row.stream_event_type === 'kilocode')
-    data = projectKilocodeEventForDisplay(data, row.mutation_cursor);
+  if (row.stream_event_type === 'kilocode') {
+    const projected = projectKilocodeEventForDisplay(data, row.mutation_cursor);
+    if (projected !== data) dataJson = undefined;
+    data = projected;
+  }
   return {
-    entityId: row.entity_id,
-    type: row.stream_event_type,
-    timestamp: new Date(row.timestamp).toISOString(),
-    data,
+    item: {
+      entityId: row.entity_id,
+      type: row.stream_event_type,
+      timestamp: new Date(row.timestamp).toISOString(),
+      data,
+    },
+    dataJson,
   };
 }
 

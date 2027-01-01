@@ -703,54 +703,75 @@ type CaptureContext = {
   routes: RouteRecord[] | (() => Promise<RouteRecord[]>);
   capable: boolean;
 };
-export async function captureIdleWorkspaceSnapshot(input: {
-  db: RouteDatabase;
-  sandboxId: string;
-  provider: NonNullable<ProviderAdapter['workspaceSnapshots']>;
-  signal?: AbortSignal;
-  /**
-   * Client-side bound on one provider capture. A stalled provider that ignores
-   * the abort signal still fails the capture when this deadline passes. A
-   * function is evaluated at admission and again right before the timer starts,
-   * so a deadline clamped to an absolute time stays strict across queue delay.
-   */
-  timeoutMs?: number | (() => number);
-  /**
-   * Rechecked inside the queued fence before the attempt is recorded, so two
-   * overlapping idle calls cannot both claim the in-flight capture.
-   */
-  canCapture?: () => boolean;
-  /**
-   * Runs inside the queued fence only after the capture is admitted, returning
-   * the abort signal provider capture observes. Rejected captures never activate.
-   */
-  activate?: () => AbortSignal | Promise<AbortSignal>;
-  idleMs: number | (() => number);
-  read(): Promise<CaptureContext>;
-  enqueue<T>(operation: () => Promise<T>): Promise<T>;
-  /**
-   * Per-route eligibility callback. Callers with a `createEligible` factory
-   * should use that instead so one pass shares its workspace spec read.
-   */
-  eligible?(route: RouteRecord): boolean;
-  /**
-   * Builds a fresh route evaluator for each eligibility pass, so a pass over
-   * many routes reads the workspace spec at most once while async passes do
-   * not reuse stale state.
-   */
-  createEligible?(): (route: RouteRecord) => boolean;
-  /**
-   * A workspace-first sandbox has no chat route yet, and its persisted spec
-   * owns the disk identity, so it is a capture candidate on its own.
-   */
-  allowNoRoutes?: boolean;
-  /**
-   * A stop capture ignores the idle clock and the idle-connection marker: the
-   * caller is about to release compute and must know whether the disk is safe.
-   */
-  stopCapture?: boolean;
-  stored(): Promise<void>;
-}): Promise<'stored' | 'skipped' | 'failed'> {
+type CaptureEligibilityPolicy =
+  | {
+      /**
+       * Per-route eligibility callback. Callers with a `createEligible` factory
+       * should use that instead so one pass shares its workspace spec read.
+       */
+      eligible(route: RouteRecord): boolean;
+      createEligible?: never;
+    }
+  | {
+      /**
+       * Builds a fresh route evaluator for each eligibility pass, so a pass over
+       * many routes reads the workspace spec at most once while async passes do
+       * not reuse stale state.
+       */
+      createEligible(): (route: RouteRecord) => boolean;
+      eligible?: never;
+    };
+
+/**
+ * Exactly one eligibility policy must be supplied so a call site cannot omit
+ * both and silently reject every capture with `route_ineligible`.
+ */
+function resolveCaptureEligibility(
+  input: CaptureEligibilityPolicy
+): (route: RouteRecord) => boolean {
+  if (input.createEligible !== undefined) return input.createEligible();
+  return route => input.eligible(route);
+}
+
+export async function captureIdleWorkspaceSnapshot(
+  input: {
+    db: RouteDatabase;
+    sandboxId: string;
+    provider: NonNullable<ProviderAdapter['workspaceSnapshots']>;
+    signal?: AbortSignal;
+    /**
+     * Client-side bound on one provider capture. A stalled provider that ignores
+     * the abort signal still fails the capture when this deadline passes. A
+     * function is evaluated at admission and again right before the timer starts,
+     * so a deadline clamped to an absolute time stays strict across queue delay.
+     */
+    timeoutMs?: number | (() => number);
+    /**
+     * Rechecked inside the queued fence before the attempt is recorded, so two
+     * overlapping idle calls cannot both claim the in-flight capture.
+     */
+    canCapture?: () => boolean;
+    /**
+     * Runs inside the queued fence only after the capture is admitted, returning
+     * the abort signal provider capture observes. Rejected captures never activate.
+     */
+    activate?: () => AbortSignal | Promise<AbortSignal>;
+    idleMs: number | (() => number);
+    read(): Promise<CaptureContext>;
+    enqueue<T>(operation: () => Promise<T>): Promise<T>;
+    /**
+     * A workspace-first sandbox has no chat route yet, and its persisted spec
+     * owns the disk identity, so it is a capture candidate on its own.
+     */
+    allowNoRoutes?: boolean;
+    /**
+     * A stop capture ignores the idle clock and the idle-connection marker: the
+     * caller is about to release compute and must know whether the disk is safe.
+     */
+    stopCapture?: boolean;
+    stored(): Promise<void>;
+  } & CaptureEligibilityPolicy
+): Promise<'stored' | 'skipped' | 'failed'> {
   const providerCapture = input.provider.capture?.bind(input.provider);
   if (providerCapture === undefined) return 'skipped';
   const logCapture = (
@@ -823,13 +844,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
     });
     if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
     if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
-    const eligible = input.createEligible
-      ? input.createEligible()
-      : input.eligible === undefined
-        ? undefined
-        : (route: RouteRecord) => Boolean(input.eligible?.(route));
-    if (eligible === undefined || !workspaceSnapshotRoutesEligible(routes, eligible))
-      return reject('route_ineligible');
+    const eligible = resolveCaptureEligibility(input);
+    if (!workspaceSnapshotRoutesEligible(routes, eligible)) return reject('route_ineligible');
     return { ...current, routes, live };
   };
   const candidate = async () => {

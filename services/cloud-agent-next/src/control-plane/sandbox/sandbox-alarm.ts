@@ -61,6 +61,7 @@ import {
 import {
   isSandboxV1Workspace,
   readWorkspaceSpec,
+  readWorkspaceSpecState,
   workspacePrepareDeadlineAt,
 } from './workspace-spec.js';
 import {
@@ -628,9 +629,9 @@ function allocationAlarmAt(
   if (factoryStopAt !== null) return null;
   const leaseStopAt = workspaceLeaseStopAt(owners, state);
   if (leaseStopAt !== null) return null;
-  const workspaceSpec = readWorkspaceSpec(db);
+  const workspaceState = readWorkspaceSpecState(db);
   const workspaceOwned =
-    isSandboxV1Workspace(workspaceSpec) && workspaceSpec?.desiredState !== 'deleted';
+    workspaceState?.contract === 'sandbox_v1' && workspaceState.desiredState !== 'deleted';
   if (workspaceOwned && owners.provider.durable() && state.kind === 'disconnected') {
     const reconnectAt = workspaceReconnectAt(platform, owners, state);
     const reconnectAlarmAt =
@@ -804,7 +805,7 @@ async function alarmCandidates(
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
-      at: await workspaceDeletionRetryAt(storage, db, owners),
+      at: await workspaceDeletionRetryAt(storage, db, owners, workspaceSpec),
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],

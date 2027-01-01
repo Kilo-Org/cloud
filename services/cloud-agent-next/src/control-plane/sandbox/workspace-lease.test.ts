@@ -24,6 +24,19 @@ const workspaceSpec = vi.hoisted(() => ({ current: null as unknown }));
 vi.mock('./workspace-spec.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSpecModule>()),
   readWorkspaceSpec: () => workspaceSpec.current,
+  readWorkspaceSpecState: () => {
+    const record = workspaceSpec.current as
+      | { contract?: string; desiredState?: string }
+      | null
+      | undefined;
+    return record == null
+      ? null
+      : {
+          contract: record.contract,
+          desiredState: record.desiredState ?? 'ready',
+          allocationGeneration: null,
+        };
+  },
   isSandboxV1Workspace: (record: unknown) =>
     (record as { contract?: string } | null)?.contract === 'sandbox_v1',
   workspaceMutable: () => true,

@@ -679,23 +679,28 @@ describe('idle workspace snapshot capture activation', () => {
       enqueue?: <T>(operation: () => Promise<T>) => Promise<T>;
       routes?: RouteRecord[] | (() => Promise<RouteRecord[]>);
       timeoutMs?: number;
+      createEligible?: () => (route: RouteRecord) => boolean;
     } = {}
-  ): Parameters<typeof captureIdleWorkspaceSnapshot>[0] => ({
-    db,
-    sandboxId: 'sbx-1',
-    provider: {
-      provider: 'cloudflare-containers',
-      capture,
-      compatibleBase: async () => ({ currentBaseImage: 'image-1' }),
-    },
-    idleMs: 60_000,
-    read: async () => ({ state, routes: options.routes ?? [route()], capable: true }),
-    enqueue: options.enqueue ?? (operation => operation()),
-    eligible: () => true,
-    stored: async () => {},
-    ...(options.activate === undefined ? {} : { activate: options.activate }),
-    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-  });
+  ): Parameters<typeof captureIdleWorkspaceSnapshot>[0] => {
+    const base = {
+      db,
+      sandboxId: 'sbx-1',
+      provider: {
+        provider: 'cloudflare-containers' as const,
+        capture,
+        compatibleBase: async () => ({ currentBaseImage: 'image-1' }),
+      },
+      idleMs: 60_000,
+      read: async () => ({ state, routes: options.routes ?? [route()], capable: true }),
+      enqueue: options.enqueue ?? (operation => operation()),
+      stored: async () => {},
+      ...(options.activate === undefined ? {} : { activate: options.activate }),
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    };
+    return options.createEligible === undefined
+      ? { ...base, eligible: () => true }
+      : { ...base, createEligible: options.createEligible };
+  };
 
   it('does not activate or call provider capture when the fence rejects', async () => {
     const { db } = fakeDatabase({
@@ -1122,10 +1127,9 @@ describe('idle workspace snapshot capture activation', () => {
       return storedResult;
     });
 
-    const result = await captureIdleWorkspaceSnapshot({
-      ...captureInput(db, connectedState(Date.now() - 120_000), capture),
-      createEligible,
-    });
+    const result = await captureIdleWorkspaceSnapshot(
+      captureInput(db, connectedState(Date.now() - 120_000), capture, { createEligible })
+    );
 
     expect(result).toBe('failed');
     expect(createEligible).toHaveBeenCalledTimes(3);

@@ -6,7 +6,11 @@ import {
   type RouteContext,
 } from './routes.js';
 import { armSandboxAlarm, runSandboxAlarm, type SandboxAlarmBackoff } from './sandbox-alarm.js';
-import { routes as routesTable, workspaceDiskAllocation } from './sqlite-schema.js';
+import {
+  routes as routesTable,
+  workspaceDiskAllocation,
+  workspaceSpec as workspaceSpecTable,
+} from './sqlite-schema.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { SANDBOX_ALARM_OBLIGATIONS } from '../alarm-failure-backoff.js';
 
@@ -40,13 +44,28 @@ function conditionValue(condition: unknown): string | undefined {
 
 type RouteRow = Record<string, unknown>;
 
-function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
+function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow, workspaceSpec?: RouteRow) {
   const rows = [...initialRows];
   let routeSelects = 0;
-  const selectQuery = (table: unknown, condition?: unknown) => {
+  let fullWorkspaceSpecReads = 0;
+  const selectQuery = (table: unknown, condition?: unknown, fields?: unknown) => {
     const selected = () => {
       if (table === workspaceDiskAllocation) {
         return diskAllocation === undefined ? [] : [{ id: 'current', data: diskAllocation }];
+      }
+      if (table === workspaceSpecTable) {
+        if (workspaceSpec === undefined) return [];
+        if (fields !== undefined) {
+          return [
+            {
+              contract: workspaceSpec.contract,
+              desiredState: workspaceSpec.desired_state,
+              allocationGeneration: workspaceSpec.allocation_generation,
+            },
+          ];
+        }
+        fullWorkspaceSpecReads += 1;
+        return [workspaceSpec];
       }
       if (table !== routesTable) return [];
       if (condition === undefined) {
@@ -58,7 +77,7 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
     };
     const query = {
       where(next: unknown) {
-        return selectQuery(table, next);
+        return selectQuery(table, next, fields);
       },
       get: () => selected()[0],
       all: () => selected(),
@@ -68,8 +87,8 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
   };
   const db = {
     $client: {},
-    select: () => ({
-      from: (table: unknown) => selectQuery(table),
+    select: (fields?: unknown) => ({
+      from: (table: unknown) => selectQuery(table, undefined, fields),
     }),
     insert: (table: unknown) => ({
       values: (row: RouteRow) => ({
@@ -92,13 +111,17 @@ function fakeDb(initialRows: RouteRow[] = [], diskAllocation?: RouteRow) {
     get routeSelects() {
       return routeSelects;
     },
+    get fullWorkspaceSpecReads() {
+      return fullWorkspaceSpecReads;
+    },
   };
 }
 
 function alarmHarness(
   stateOverrides: Partial<AllocationState> = {},
   routeRows: RouteRow[] = [],
-  diskAllocation?: RouteRow
+  diskAllocation?: RouteRow,
+  workspaceSpec?: RouteRow
 ) {
   const state: AllocationState = {
     ...initialAllocationState(),
@@ -161,7 +184,7 @@ function alarmHarness(
     reschedule: vi.fn(async () => {}),
     armBy: vi.fn(async () => {}),
   };
-  const fake = fakeDb(routeRows, diskAllocation);
+  const fake = fakeDb(routeRows, diskAllocation, workspaceSpec);
   const db = fake.db;
   const adapter: Record<string, unknown> = {};
   const owners = {
@@ -268,6 +291,9 @@ function alarmHarness(
     get routeSelects() {
       return fake.routeSelects;
     },
+    get fullWorkspaceSpecReads() {
+      return fake.fullWorkspaceSpecReads;
+    },
     get queueDepth() {
       return queueDepth;
     },
@@ -315,6 +341,54 @@ afterEach(() => {
 });
 
 describe('sandbox alarm external obligations', () => {
+  it('parses the workspace spec at most once per alarm evaluation', async () => {
+    const workspaceSpec = {
+      id: 'current',
+      workspace_id: 'worktree_00000000-0000-4000-8000-000000000001',
+      contract: 'sandbox_v1',
+      harness: 'kilo2',
+      origin: null,
+      idle_timeout_ms: null,
+      spec_json: JSON.stringify({
+        mode: 'blank',
+        directory: '/workspace/app',
+        owner: { userId: 'user-1', orgId: null },
+        provider: 'kilo-managed',
+        providerBinding: null,
+        allocation: 'cloudflare-containers-standard-3',
+        payer: { type: 'user', id: 'user-1' },
+        placement: {},
+      }),
+      prepare_spec_json: null,
+      spec_revision: 0,
+      desired_state: 'ready',
+      allocation_generation: null,
+      prepare_attempt: 0,
+      prepare_deadline_at: null,
+      ready_generation: null,
+      setup_executed_generation: null,
+      last_error: null,
+      updated_at: 1,
+    };
+    const h = alarmHarness(
+      { kind: 'connected', connectionId: 'conn-1', lastActivityAt: Date.now() },
+      [],
+      undefined,
+      workspaceSpec
+    );
+
+    await armSandboxAlarm(
+      h.platform as never,
+      h.storage as never,
+      h.db,
+      h.owners as never,
+      new Map(),
+      h.state
+    );
+
+    expect(h.fullWorkspaceSpecReads).toBe(1);
+  });
+
   it('runs reconcile, SCM renewal, status recheck, and provider deadline concurrently off the serial queue', async () => {
     const h = alarmHarness();
     const reconcile = deferred<void>();

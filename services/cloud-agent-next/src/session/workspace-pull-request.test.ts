@@ -326,7 +326,7 @@ describe('readWorkspacePullRequestSummaries', () => {
 
     const { sql: rendered } = renderedQuery();
     // An empty manifest is allowed only when the retired row names a live chat of that workspace.
-    expect(rendered).toContain('jsonb_array_length(w.session_manifest) > 0');
+    expect(rendered).toContain('jsonb_array_length(cloud_agent_worktrees.session_manifest) > 0');
     expect(rendered).toContain('s.session_id IS NOT NULL');
     expect(rendered).toContain('s.cloud_agent_session_id IS NOT NULL');
     expect(rendered).toContain('s.parent_session_id IS NULL');
@@ -349,8 +349,10 @@ describe('readWorkspacePullRequestSummaries', () => {
     const { sql: rendered, params } = renderedQuery();
     expect(rendered).toMatch(/FROM\s+unnest\s*\(/i);
     expect(rendered).toContain('SELECT DISTINCT workspace_id, organization_id');
-    expect(rendered).toContain('JOIN cloud_agent_worktrees AS w');
-    expect(rendered).toContain('w.organization_id IS NOT DISTINCT FROM requested.organization_id');
+    expect(rendered).toContain('JOIN "cloud_agent_worktrees"');
+    expect(rendered).toContain(
+      'cloud_agent_worktrees.organization_id IS NOT DISTINCT FROM requested.organization_id'
+    );
     expect(rendered).toContain(
       'g.owned_by_organization_id = eligible.organization_id AND g.owned_by_user_id IS NULL'
     );
@@ -360,6 +362,30 @@ describe('readWorkspacePullRequestSummaries', () => {
     // Duplicate targets collapse before binding, and a personal tenant binds as null.
     expect(params[0]).toEqual(['worktree_a', 'worktree_b']);
     expect(params[1]).toEqual([null, 'org-1']);
+  });
+
+  it('requires active organization access on eligible workspaces', async () => {
+    const { db, renderedQuery } = fakeDb([]);
+    mocks.getPgDb.mockReturnValue(db);
+
+    await readWorkspacePullRequestSummaries(env, {
+      userId: 'user-1',
+      workspaces: [{ workspaceId: 'worktree_a', organizationId: 'org-1' }],
+    });
+
+    const { sql: rendered } = renderedQuery();
+    const eligibleEnd = rendered.indexOf('SELECT\n      eligible.workspace_id');
+    const eligible = rendered.slice(0, eligibleEnd);
+    // Organization workspaces require a direct membership in a live organization or inherited
+    // access from a live parent; suspended or deleted service accounts never qualify.
+    expect(eligible).toContain('"active_member_membership"."organization_id" =');
+    expect(eligible).toContain('"active_member_membership"."kilo_user_id" =');
+    expect(eligible).toContain('"active_member_organization"."deleted_at" is null');
+    expect(eligible).toContain('"active_target_organization"."deleted_at" is null');
+    expect(eligible).toContain('"active_parent_organization"."deleted_at" is null');
+    expect(eligible).toContain('"active_parent_membership"."kilo_user_id" =');
+    expect(eligible).toContain('"organization_service_accounts"."status" <> \'active\'');
+    expect(eligible).toContain('"organization_service_accounts"."deleted_at" IS NOT NULL');
   });
 
   it('short-circuits the verified-link lookup when the branch PR is already open or draft', async () => {

@@ -8,22 +8,28 @@ covers the signed-in user's Personal workspace and every organization where they
 membership. Omit `X-KiloCode-OrganizationId` for Personal (`user:<caller id>`) or send the canonical
 lowercase organization UUID in `X-KiloCode-OrganizationId` for an organization (`org:<organization id>`)
 on every call, including list pages, cursors, downloads and idempotent retries; organization calls
-must match any signed credential binding and live membership. A missing, duplicated, malformed,
-mismatched, foreign or ambiguous scope, an ungranted account or a wrong-workspace reference returns
-the same non-disclosing `404` and never falls back to Personal. Identity and workspace ownership come
-only from authentication and the explicit scope selection; owner, actor and user IDs are never
-accepted from request parameters or bodies, and content IDs, object keys and provider URLs are never
-accepted or returned. The signed-in user remains the actor for authorship, assertions, receipts and
+must match any signed credential binding and live membership and must satisfy the organization's
+live SSO policy. The SSO policy is enforced on every organization-scoped call against the
+credential's verified SSO provenance: device-session bearer tokens without SSO proof and browser
+sessions without matching SSO provenance are refused. An SSO policy refusal returns the same
+non-disclosing `404` and never falls back to Personal; an unavailable SSO policy check returns an
+empty `503`. A missing, duplicated, malformed, mismatched, foreign or ambiguous scope, an ungranted
+account or a wrong-workspace reference returns the same non-disclosing `404` and never falls back to
+Personal. Identity and workspace ownership come only from authentication and the explicit scope
+selection; owner, actor and user IDs are never accepted from request parameters or bodies, and
+content IDs, object keys and provider URLs are never accepted or returned. The signed-in user remains the actor for authorship, assertions, receipts and
 journal entries. Responses use `Cache-Control: private, no-store`.
 
 Authentication failures preserve the shared auth response (status `400`, `401`, `403`, or `503`
 with its JSON body such as `{ "success": false, "error": "..." }` and any retry metadata) under
 `private, no-store`. KFactory-off, denied-permission and unavailable admission refusals are empty
-`404` or `503` responses. Browser-session configuration writes additionally require the app-origin
-proof (an `Origin` matching the app origin with no `Sec-Fetch-Site` or `Sec-Fetch-Site: same-origin`,
-or no `Origin` with `Sec-Fetch-Site: same-origin`; a matching `Origin` with a conflicting
-`Sec-Fetch-Site` is refused) and `Content-Type: application/json`; device-session bearer tokens are exempt
-from that browser-only check.
+`404` or `503` responses; an organization SSO policy refusal returns an empty `404` and an
+unavailable SSO policy check returns an empty `503`. Browser-session configuration writes
+additionally require the app-origin proof (an `Origin` matching the app origin with no
+`Sec-Fetch-Site` or `Sec-Fetch-Site: same-origin`, or no `Origin` with `Sec-Fetch-Site: same-origin`;
+a matching `Origin` with a conflicting `Sec-Fetch-Site` is refused) and
+`Content-Type: application/json`; device-session bearer tokens are exempt from that browser-only
+check.
 
 A configuration is a workspace-owned planning setup: one current immutable revision references an
 editable orchestrator prompt, named skills and optional declarative workflow defaults. Prompt and
@@ -330,9 +336,10 @@ curl -sS -X POST "$KILO_API_BASE/api/kfactory/configurations/$CONFIGURATION_ID/p
   the stored confirmed result without duplicate writes.
 - `503 unavailable` during `create`: repeat the same request and idempotency key; the server checks
   the preallocated profile ID in Cloud before creating again.
-- A revoked `can_access_factory` grant, lost organization membership, or a mismatched, malformed or
-  foreign scope returns an empty `404`; unavailable storage returns an empty `503`. Existing bindings
-  and Cloud profile content are not modified.
+- A revoked `can_access_factory` grant, lost organization membership, an organization SSO policy
+  refusal, or a mismatched, malformed or foreign scope returns an empty `404`; an unavailable SSO
+  policy check or unavailable storage returns an empty `503`. Existing bindings and Cloud profile
+  content are not modified.
 
 ### `GET /api/kfactory/configurations/{configurationId}/journal`
 
@@ -787,12 +794,13 @@ from the shared auth layer and preserve their own status and JSON body shape (fo
 | 400 | `invalid_request`, `invalid_idempotency_key`, `invalid_cursor` (or preserved shared auth failure body) |
 | 400, 401, 403, 503 | Shared auth failure response body (preserved JSON such as `{ "success": false, "error": "..." }`; private no-store; may include retry metadata) |
 | 403 | `cross_origin_request` (browser-session write origin proof missing or mismatched) |
-| 404 | `not_found` (missing or foreign IDs, or invalid path configuration ID; malformed body IDs return `400 invalid_request`) or empty disabled/denied admission refusal |
+| 404 | `not_found` (missing or foreign IDs, or invalid path configuration ID; malformed body IDs return `400 invalid_request`) or empty disabled/denied admission refusal, including an organization SSO policy refusal |
 | 409 | `stale_version`, `idempotency_conflict`, `configuration_already_bound`, `profile_already_bound`, `profile_not_personal`, `profile_name_conflict`, `profile_limit_reached`, `profile_not_bound`, `profile_deleted`, `profile_personal_only`, `reconciliation_required`, `name_collision`, `outside_edit` |
 | 413 | `payload_too_large` |
 | 415 | `unsupported_media_type` (browser-session write requires JSON) |
-| 503 | `unavailable` (storage dependency unavailable; details are never disclosed) or empty access unavailable |
+| 503 | `unavailable` (storage dependency unavailable; details are never disclosed) or empty access unavailable, including an unavailable organization SSO policy check |
 
 `HEAD` is rejected with `405` on the configuration routes. KFactory-off, denied-permission and
-unavailable admission refusals are empty private `404`/`503` responses; authentication failures
-return the shared auth response described above.
+unavailable admission refusals are empty private `404`/`503` responses; an organization SSO policy
+refusal is an empty private `404` and an unavailable SSO policy check is an empty private `503`.
+Authentication failures return the shared auth response described above.

@@ -52,6 +52,13 @@ const CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES = 100;
 // metadata around the serialized sendBatch request.
 const CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES = 200_000;
 const utf8Encoder = new TextEncoder();
+// JSON.stringify of a batch array adds the brackets, one comma between entries,
+// and the `{"body":…,"contentType":"json"}` wrapper around each message.
+const CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES = 2;
+const CALLBACK_QUEUE_SEND_BATCH_ENTRY_SEPARATOR_BYTES = 1;
+const CALLBACK_QUEUE_SEND_BATCH_ENTRY_OVERHEAD_BYTES = utf8Encoder.encode(
+  '{"body":,"contentType":"json"}'
+).byteLength;
 
 const QUESTION_CALLBACK_OUTBOX_PREFIX = `${CALLBACK_OUTBOX_PREFIX}question:`;
 
@@ -656,13 +663,6 @@ export function createMessageCallbacks(
       return entries.map(entry => ({ body: entry.message, contentType: 'json' }));
     }
 
-    function batchFits(entries: ReadyEntry[]): boolean {
-      const serialized = JSON.stringify(buildBatchMessages(entries));
-      return (
-        utf8Encoder.encode(serialized).byteLength <= CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES
-      );
-    }
-
     async function flush(entries: ReadyEntry[]): Promise<void> {
       try {
         await batchSender.call(queue, buildBatchMessages(entries));
@@ -677,35 +677,35 @@ export function createMessageCallbacks(
       }
     }
 
-    for (
-      let groupStart = 0;
-      groupStart < ready.length;
-      groupStart += CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES
-    ) {
-      const group = ready.slice(groupStart, groupStart + CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES);
-      let start = 0;
-      while (start < group.length) {
-        let end = group.length;
-        if (!batchFits(group.slice(start, end))) {
-          // Find the largest prefix that fits; a single message always fits
-          // because outbox jobs are already bounded below the queue limit.
-          let low = start + 1;
-          let high = group.length - 1;
-          let best = start + 1;
-          while (low <= high) {
-            const middle = (low + high) >> 1;
-            if (batchFits(group.slice(start, middle))) {
-              best = middle;
-              low = middle + 1;
-            } else {
-              high = middle - 1;
-            }
-          }
-          end = best;
-        }
-        await flush(group.slice(start, end));
-        start = end;
+    const prepared = ready.map(entry => ({
+      entry,
+      serializedBytes: utf8Encoder.encode(JSON.stringify(entry.message)).byteLength,
+    }));
+
+    let batch: ReadyEntry[] = [];
+    let batchBytes = CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES;
+    for (const { entry, serializedBytes } of prepared) {
+      if (
+        batch.length > 0 &&
+        (batch.length >= CALLBACK_QUEUE_SEND_BATCH_MAX_MESSAGES ||
+          batchBytes +
+            CALLBACK_QUEUE_SEND_BATCH_ENTRY_SEPARATOR_BYTES +
+            CALLBACK_QUEUE_SEND_BATCH_ENTRY_OVERHEAD_BYTES +
+            serializedBytes >
+            CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES)
+      ) {
+        await flush(batch);
+        batch = [];
+        batchBytes = CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES;
       }
+      if (batch.length > 0) {
+        batchBytes += CALLBACK_QUEUE_SEND_BATCH_ENTRY_SEPARATOR_BYTES;
+      }
+      batch.push(entry);
+      batchBytes += CALLBACK_QUEUE_SEND_BATCH_ENTRY_OVERHEAD_BYTES + serializedBytes;
+    }
+    if (batch.length > 0) {
+      await flush(batch);
     }
   }
 

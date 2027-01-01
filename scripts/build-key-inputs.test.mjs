@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { dump, load } from 'js-yaml';
 
 import { lockfileInput, packageClosureInput } from './build-key-inputs.mjs';
+import { declarationWorkspaceDirectories, trpcDeclarationKey } from './trpc-declaration-key.mjs';
 
 function repository(lockfile, workspace = { packages: ['apps/*', 'packages/*'] }) {
   const root = mkdtempSync(join(tmpdir(), 'build-key-inputs-'));
@@ -263,4 +264,104 @@ test('the repository lockfile keys on its closures, and keeps them when an unrel
     'typescript',
   ]);
   assert.ok(pluginBefore.startsWith('packages\0'), 'the real lockfile resolves the plugin closure');
+});
+
+function trpcLockfile() {
+  const lock = lockfile();
+  lock.importers['apps/web'] = {
+    dependencies: { react: { specifier: '19.0.0', version: '19.0.0' } },
+  };
+  lock.importers['packages/web-shared'] = {
+    dependencies: { shareddep: { specifier: '1.0.0', version: '1.0.0' } },
+  };
+  lock.importers['packages/db'] = {};
+  lock.packages['react@19.0.0'] = { resolution: { integrity: 'react-integrity' } };
+  lock.packages['shareddep@1.0.0'] = { resolution: { integrity: 'shareddep-integrity' } };
+  lock.snapshots['react@19.0.0'] = {};
+  lock.snapshots['shareddep@1.0.0'] = {};
+  return lock;
+}
+
+function trpcRepository(lock) {
+  const root = repository(lock);
+  const write = (path, body) => {
+    const target = join(root, path);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  for (const path of [
+    'packages/trpc/package.json',
+    'packages/trpc/tsconfig.json',
+    'packages/trpc/tsconfig.build.json',
+    'packages/trpc/rollup.config.mjs',
+    '.github/actions/trpc-declarations/action.yml',
+    'scripts/trpc-declaration-key.mjs',
+    'scripts/build-key-inputs.mjs',
+    'packages/trpc/src/index.ts',
+    'packages/trpc/src/mobile.ts',
+    'apps/web/src/route.ts',
+    'packages/web-shared/src/index.ts',
+    'packages/db/src/index.ts',
+  ]) {
+    write(path, `${path} fixture\n`);
+  }
+  return root;
+}
+
+test('the trpc declaration key covers every workspace represented in its listing', () => {
+  const listing = [
+    'packages/trpc/src/index.ts',
+    'packages/trpc/src/mobile.ts',
+    'apps/web/src/route.ts',
+    'packages/web-shared/src/index.ts',
+    'packages/db/src/index.ts',
+  ];
+  const beforeRoot = trpcRepository(trpcLockfile());
+  assert.deepEqual(declarationWorkspaceDirectories(beforeRoot, listing), [
+    'apps/web',
+    'packages/db',
+    'packages/trpc',
+    'packages/web-shared',
+  ]);
+  const beforeKey = trpcDeclarationKey(beforeRoot, listing);
+  assert.match(beforeKey, /^[0-9a-f]{64}$/);
+
+  const changedWeb = trpcLockfile();
+  changedWeb.importers['apps/web'].dependencies.react = {
+    specifier: '19.1.0',
+    version: '19.1.0',
+  };
+  changedWeb.packages['react@19.1.0'] = { resolution: { integrity: 'react-19.1-integrity' } };
+  changedWeb.snapshots['react@19.1.0'] = {};
+  assert.notEqual(
+    trpcDeclarationKey(trpcRepository(changedWeb), listing),
+    beforeKey,
+    'an apps/web dependency-only lockfile change moves the tRPC declaration key'
+  );
+
+  const changedShared = trpcLockfile();
+  changedShared.importers['packages/web-shared'].dependencies.shareddep = {
+    specifier: '1.1.0',
+    version: '1.1.0',
+  };
+  changedShared.packages['shareddep@1.1.0'] = {
+    resolution: { integrity: 'shareddep-1.1-integrity' },
+  };
+  changedShared.snapshots['shareddep@1.1.0'] = {};
+  assert.notEqual(
+    trpcDeclarationKey(trpcRepository(changedShared), listing),
+    beforeKey,
+    'a packages/web-shared dependency-only lockfile change moves the tRPC declaration key'
+  );
+
+  const changedOther = trpcLockfile();
+  changedOther.importers['apps/other'].dependencies.router = {
+    specifier: '2.0.0',
+    version: '2.0.0',
+  };
+  assert.equal(
+    trpcDeclarationKey(trpcRepository(changedOther), listing),
+    beforeKey,
+    'a workspace absent from the listing leaves the tRPC declaration key'
+  );
 });

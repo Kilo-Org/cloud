@@ -10,6 +10,7 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -3804,6 +3805,32 @@ test('tryRestorePrewarmedDist rejects corrupted or unsafe dist cache entries', (
     },
     spec => assert.throws(() => tryRestorePrewarmedDist(spec), /manifest path is unsafe/)
   );
+  withEntry(
+    baseFiles,
+    ({ distDir }) => truncateSync(join(distDir, 'index.js'), 32 * 1024 * 1024 + 1),
+    spec =>
+      assert.throws(
+        () => tryRestorePrewarmedDist(spec),
+        /cached dist file index\.js exceeds 33554432 bytes/
+      )
+  );
+  withEntry(
+    {
+      'a.js': baseFiles['index.js'],
+      'b.js': baseFiles['index.js'],
+      'c.js': baseFiles['index.js'],
+      'd.js': baseFiles['index.js'],
+      'e.js': baseFiles['index.js'],
+      'index.d.ts': baseFiles['index.d.ts'],
+    },
+    ({ distDir }) => {
+      for (const name of ['a.js', 'b.js', 'c.js', 'd.js', 'e.js']) {
+        truncateSync(join(distDir, name), 32 * 1024 * 1024);
+      }
+    },
+    spec =>
+      assert.throws(() => tryRestorePrewarmedDist(spec), /cached dist exceeds 134217728 bytes/)
+  );
 
   const symlinkCacheDir = join(rootDir, 'prewarmed-dist-invalid-namespace-cache');
   mkdirSync(symlinkCacheDir, { recursive: true });
@@ -4012,6 +4039,11 @@ test('executeTask falls back to normal builds on every invalid prewarmed dist ca
       'manifest missing file',
       ({ distDir }) => rmSync(join(distDir, 'index.d.ts')),
       /miss namespace=harness-sdk-dist[^\n]*missing dist file index\.d\.ts/,
+    ],
+    [
+      'oversized cached dist file',
+      ({ distDir }) => truncateSync(join(distDir, 'index.js'), 32 * 1024 * 1024 + 1),
+      /miss namespace=harness-sdk-dist[^\n]*exceeds 33554432 bytes/,
     ],
     [
       'key mismatch after source change',

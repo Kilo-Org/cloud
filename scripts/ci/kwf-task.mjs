@@ -92,6 +92,8 @@ const DEFAULT_SEED_STORE_DIR = '/run/kwf-seed/store';
 const TTSC_PLUGIN_CACHE_ENV = 'KWF_TTSC_PLUGIN_CACHE_DIR';
 const TTSC_PLUGIN_KEY_RE = /^[0-9a-f]{64}$/;
 const DIST_MANIFEST_MAX_BYTES = 16 * 1024 * 1024;
+const MAX_CACHED_DIST_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_CACHED_DIST_TOTAL_BYTES = 128 * 1024 * 1024;
 const PREWARMED_DIST_CACHE = Object.freeze({
   harnessSdk: Object.freeze({
     packageName: '@kilocode/harness-sdk',
@@ -401,8 +403,33 @@ function computeDistCacheKey(workDir, keyScript) {
   return matches[0][1];
 }
 
+function assertDistTreeWithinBounds(rootDir, label) {
+  let totalBytes = 0;
+  const walk = directory => {
+    for (const entry of readdirSync(directory)) {
+      const full = resolve(directory, entry);
+      const stats = lstatSync(full);
+      if (stats.isSymbolicLink()) throw new Error(`symlink in ${label}: ${entry}`);
+      if (stats.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!stats.isFile()) throw new Error(`unsupported ${label} entry ${entry}`);
+      if (stats.size > MAX_CACHED_DIST_FILE_BYTES) {
+        throw new Error(`${label} file ${entry} exceeds ${MAX_CACHED_DIST_FILE_BYTES} bytes`);
+      }
+      totalBytes += stats.size;
+      if (totalBytes > MAX_CACHED_DIST_TOTAL_BYTES) {
+        throw new Error(`${label} exceeds ${MAX_CACHED_DIST_TOTAL_BYTES} bytes`);
+      }
+    }
+  };
+  walk(rootDir);
+}
+
 function verifyStagedDist(stagingDir, manifest, requiredEntries) {
   const seen = new Set();
+  let totalBytes = 0;
   const walk = (directory, prefix) => {
     for (const entry of readdirSync(directory).sort()) {
       const full = resolve(directory, entry);
@@ -414,6 +441,13 @@ function verifyStagedDist(stagingDir, manifest, requiredEntries) {
         continue;
       }
       if (!stats.isFile()) throw new Error(`unsupported dist entry ${rel}`);
+      if (stats.size > MAX_CACHED_DIST_FILE_BYTES) {
+        throw new Error(`cached dist file ${rel} exceeds ${MAX_CACHED_DIST_FILE_BYTES} bytes`);
+      }
+      totalBytes += stats.size;
+      if (totalBytes > MAX_CACHED_DIST_TOTAL_BYTES) {
+        throw new Error(`cached dist exceeds ${MAX_CACHED_DIST_TOTAL_BYTES} bytes`);
+      }
       const expected = manifest.get(rel);
       if (expected === undefined) throw new Error(`unlisted dist file ${rel}`);
       const digest = createHash('sha256').update(readFileSync(full)).digest('hex');
@@ -480,6 +514,7 @@ export function tryRestorePrewarmedDist({
       'cached dist'
     );
     if (!distDir.exists) throw new Error('cached dist is missing');
+    assertDistTreeWithinBounds(distDir.real, 'cached dist');
     const required = requiredEntries.map(entry =>
       normalizeDistRelativePath(entry, 'required entry')
     );
@@ -518,11 +553,11 @@ export function tryRestorePrewarmedDist({
         }
         throw error;
       }
-      backupMoved = false;
       try {
         rmSync(backupDir, { recursive: true, force: true });
+        backupMoved = false;
       } catch {
-        // Best-effort cleanup of the previous dist backup.
+        // The finally block retries removing the previous dist backup.
       }
       return { hit: true, key };
     } finally {
@@ -2551,6 +2586,7 @@ export async function executeTask(
       failureOutput = '';
       break;
     }
+    let remainingAfterRestore = remaining;
     if (current.prewarmDistCache) {
       const descriptor = current.prewarmDistCache;
       if (pluginCacheDir === null) {
@@ -2593,8 +2629,16 @@ export async function executeTask(
           );
         }
       }
+      remainingAfterRestore = deadline === null ? undefined : deadline - Date.now();
+      if (remainingAfterRestore !== undefined && remainingAfterRestore <= 0) {
+        status = 'timed_out';
+        exitCode = 124;
+        failureCwd = annotationCwd;
+        failureOutput = '';
+        break;
+      }
     }
-    const run = await runStepWithFallback(current, stepCwd, remaining);
+    const run = await runStepWithFallback(current, stepCwd, remainingAfterRestore);
     appendOutput(run.output);
     stepIndex++;
     if (run.timedOutBeforeRun) {

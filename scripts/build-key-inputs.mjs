@@ -45,13 +45,22 @@ function widen(read, message, error) {
 
 // The lockfile input of one build key. When the closure cannot be computed the
 // whole lockfile stands in: a wider key costs a cache miss, a narrower one could
-// restore an artifact built from other sources.
+// restore an artifact built from other sources. A build that reads several
+// workspaces passes their directory names as an array so every represented
+// workspace's dependency graph is covered.
 export function lockfileInput(root, directory) {
   const read = path => readFileSync(resolve(root, path), 'utf8');
+  const directories = Array.isArray(directory) ? [...new Set(directory)].sort() : [directory];
+  const label = directories.join(', ');
   try {
-    return `closure\0${digest(importerClosure(readDependencySnapshot(read), directory))}`;
+    const snapshot = readDependencySnapshot(read);
+    if (directories.length === 1) {
+      return `closure\0${digest(importerClosure(snapshot, directories[0]))}`;
+    }
+    const closures = directories.map(name => [name, digest(importerClosure(snapshot, name))]);
+    return `closures\0${digest(closures)}`;
   } catch (error) {
-    return widen(read, `Cannot hash the ${directory} importer closure`, error);
+    return widen(read, `Cannot hash the ${label} importer closure`, error);
   }
 }
 

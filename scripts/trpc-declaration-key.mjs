@@ -3,14 +3,16 @@
 //
 // The key covers every file the declaration program reads that lives in the
 // repository (from `tsrs --listFilesOnly`), the build configuration, and the
-// lockfile entries of the package's importer closure, which pin every file the
-// build reads under node_modules. A dependency change in another workspace does
-// not move it. Any failure exits non-zero: a key that misses an input would
-// restore stale declarations.
+// lockfile entries of the importer closures of every workspace represented in
+// that listing, which pin every file the build reads under node_modules. Any
+// failure exits non-zero: a key that misses an input would restore stale
+// declarations.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 
 import { buildKeyInput } from './build-key-inputs.mjs';
+import { readDependencySnapshot } from './changed-dependencies.mjs';
 import { isMainModule } from './validate.mjs';
 
 export function declarationListing(root = process.cwd()) {
@@ -34,8 +36,30 @@ export function declarationListing(root = process.cwd()) {
     .filter(path => !path.startsWith('..') && !path.split('/').includes('node_modules'));
 }
 
-function main() {
-  const root = process.cwd();
+export function declarationWorkspaceDirectories(root, listing) {
+  const read = path => readFileSync(resolve(root, path), 'utf8');
+  const directories = new Set(['packages/trpc']);
+  let importers;
+  try {
+    importers = Object.keys(readDependencySnapshot(read).lockfile.importers ?? {});
+  } catch {
+    return [...directories];
+  }
+  for (const file of listing) {
+    const matches = importers.filter(
+      directory => directory !== '.' && (file === directory || file.startsWith(`${directory}/`))
+    );
+    if (matches.length === 0) {
+      if (importers.includes('.')) directories.add('.');
+      continue;
+    }
+    matches.sort((left, right) => right.length - left.length);
+    directories.add(matches[0]);
+  }
+  return [...directories].sort();
+}
+
+export function trpcDeclarationKey(root, listing = declarationListing(root)) {
   const files = new Set([
     'packages/trpc/package.json',
     'packages/trpc/tsconfig.json',
@@ -47,14 +71,21 @@ function main() {
     'scripts/trpc-declaration-key.mjs',
     'scripts/build-key-inputs.mjs',
   ]);
+  for (const path of listing) files.add(path);
+  return buildKeyInput(root, declarationWorkspaceDirectories(root, listing), files);
+}
+
+function main() {
+  const root = process.cwd();
+  let listing;
   try {
-    for (const path of declarationListing(root)) files.add(path);
+    listing = declarationListing(root);
   } catch {
     console.error('Failed to list tRPC declaration inputs');
     process.exitCode = 1;
     return;
   }
-  console.log(`key=${buildKeyInput(root, 'packages/trpc', files)}`);
+  console.log(`key=${trpcDeclarationKey(root, listing)}`);
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) main();

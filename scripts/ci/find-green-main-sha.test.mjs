@@ -422,6 +422,68 @@ test('require-check-name walks main commits for the newest commit with both kwf/
   }
 });
 
+test('require-check-name forwards ancestor and maxCommits to the commit scan', () => {
+  const newer = sha(3);
+  const target = sha(2);
+  const older = sha(1);
+  const cases = [
+    {
+      description: 'explicit ancestor and maxCommits',
+      options: { ancestor: 'refs/remotes/origin/main', maxCommits: 12 },
+      expected: ['refs/remotes/origin/main', 12],
+    },
+    {
+      description: 'empty ancestor falls back to HEAD',
+      options: { ancestor: '', maxCommits: 12 },
+      expected: ['HEAD', 12],
+    },
+    {
+      description: 'omitted ancestor and maxCommits use defaults',
+      options: {},
+      expected: ['HEAD', 40],
+    },
+  ];
+  for (const { description, options, expected } of cases) {
+    const ghApi = fakeGh({
+      workflowRuns: [
+        legacyRun(newer, { conclusion: 'failure' }),
+        legacyRun(target),
+        legacyRun(older),
+      ],
+      checkRunsBySha: {
+        [newer]: [checkRun()],
+        [target]: [checkRun()],
+        [older]: [checkRun()],
+      },
+    });
+    const listCalls = [];
+    assert.equal(
+      findLatestGreenMainSha(
+        {
+          repo: REPO,
+          workflow: 'ci.yml',
+          checkName: 'kwf/ci',
+          requireCheckName: true,
+          ...options,
+        },
+        {
+          ghApi,
+          isAncestor: () => {
+            throw new Error('isAncestor must not be called');
+          },
+          listCommits: (ref, maxCommits) => {
+            listCalls.push([ref, maxCommits]);
+            return [newer, target, older];
+          },
+        }
+      ),
+      target,
+      `${description}: must return the newest commit green in both systems`
+    );
+    assert.deepEqual(listCalls, [expected], `${description}: must forward exact scan arguments`);
+  }
+});
+
 test('require-check-name requires both kwf/ci and ci.yml success on the exact-sha path', () => {
   const target = sha(2);
   const options = {

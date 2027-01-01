@@ -206,25 +206,31 @@ export async function readKilo2BackgroundActivity(
     return items.slice(start, start + size);
   }
 
+  async function takeOwned<T>(
+    items: readonly T[],
+    isOwned: (item: T) => Promise<boolean>
+  ): Promise<T[]> {
+    const acceptedItems: T[] = [];
+    for (let index = 0; index < items.length && acceptedItems.length < LIMIT;) {
+      const chunk = takeChunk(items, index, LIMIT - acceptedItems.length);
+      index += chunk.length;
+      const accepted = await Promise.all(chunk.map(isOwned));
+      for (let offset = 0; offset < chunk.length && acceptedItems.length < LIMIT; offset++) {
+        if (accepted[offset]) acceptedItems.push(chunk[offset]);
+      }
+    }
+    return acceptedItems;
+  }
+
   const clearOnAbort = () => clearPrefetchedSessions();
   signal.addEventListener('abort', clearOnAbort, { once: true });
   try {
-    const jobs: typeof readable = [];
-    for (let index = 0; index < readable.length && jobs.length < LIMIT;) {
-      const chunk = takeChunk(readable, index, LIMIT - jobs.length);
-      index += chunk.length;
-      const accepted = await Promise.all(
-        chunk.map(async job => {
-          if (!(await owns(job.sessionID))) return false;
-          if (job.kind !== 'subagent') return true;
-          if (!(await owns(job.childSessionID))) return false;
-          return sessions.get(job.childSessionID)?.parentID === job.sessionID;
-        })
-      );
-      for (let offset = 0; offset < chunk.length && jobs.length < LIMIT; offset++) {
-        if (accepted[offset]) jobs.push(chunk[offset]);
-      }
-    }
+    const jobs = await takeOwned(readable, async job => {
+      if (!(await owns(job.sessionID))) return false;
+      if (job.kind !== 'subagent') return true;
+      if (!(await owns(job.childSessionID))) return false;
+      return sessions.get(job.childSessionID)?.parentID === job.sessionID;
+    });
 
     const waitRequests = [
       ...questions.map(request => ({ sessionID: request.sessionID, kind: 'question' as const })),
@@ -233,15 +239,7 @@ export async function readKilo2BackgroundActivity(
         kind: 'permission' as const,
       })),
     ];
-    const waits: Array<{ sessionID: string; kind: 'question' | 'permission' }> = [];
-    for (let index = 0; index < waitRequests.length && waits.length < LIMIT;) {
-      const chunk = takeChunk(waitRequests, index, LIMIT - waits.length);
-      index += chunk.length;
-      const accepted = await Promise.all(chunk.map(request => owns(request.sessionID)));
-      for (let offset = 0; offset < chunk.length && waits.length < LIMIT; offset++) {
-        if (accepted[offset]) waits.push(chunk[offset]);
-      }
-    }
+    const waits = await takeOwned(waitRequests, request => owns(request.sessionID));
 
     const owned: Array<{ id: string; parentID?: string; title?: string }> = [];
     for (const id of sessionOrder) {

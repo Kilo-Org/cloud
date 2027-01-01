@@ -57,7 +57,7 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
 }
 
 beforeEach(() => {
-  vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
+  vi.mocked(findKiloUserPepper).mockReset().mockResolvedValue({ pepper: null, blocked: false });
   vi.mocked(fetchAwsByocConnection).mockReset();
   vi.mocked(hasEffectiveOrganizationAccess).mockReset().mockResolvedValue(true);
 });
@@ -944,5 +944,191 @@ describe('BYOC entitlement lookup diagnostics', () => {
     } finally {
       withFields.mockRestore();
     }
+  });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+describe('live identity admission concurrency', () => {
+  const binding = { kind: 'cloudflare-containers' as const };
+  const recordedAdmission = {
+    admitted: true as const,
+    policy: 'charged' as const,
+    billingGeneration: 'gen-1',
+  };
+  const healthyAccount = { pepper: null, blocked: false };
+
+  function orgAdmission(userId: string, orgId: string | null = 'org-concurrent') {
+    return admitWorkspaceCompute({
+      env,
+      owner: { userId, orgId },
+      providerBinding: binding,
+      allocation: 'cloudflare-containers-standard-3',
+      recordedAdmission,
+    });
+  }
+
+  it('starts the account and membership reads without awaiting either first', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-overlap');
+    await flushMicrotasks();
+
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+
+    account.resolve(healthyAccount);
+    membership.resolve(true);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('resolves when membership finishes before the account read', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-membership-first');
+    membership.resolve(true);
+    await flushMicrotasks();
+
+    account.resolve(healthyAccount);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('resolves when the account read finishes before membership', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-account-first');
+    account.resolve(healthyAccount);
+    await flushMicrotasks();
+
+    membership.resolve(true);
+    await expect(pending).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a blocked account refusal ahead of a revoked membership', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-precedence-blocked');
+    membership.resolve(false);
+    await flushMicrotasks();
+    account.resolve({ pepper: null, blocked: true });
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+    });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an account lookup failure ahead of a membership lookup failure', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-precedence-failure');
+    membership.reject(new Error('membership unavailable'));
+    await flushMicrotasks();
+    account.reject(new Error('account unavailable'));
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_check_unavailable',
+      retryable: true,
+    });
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('returns an account refusal promptly while membership is still pending', async () => {
+    const account = deferred<typeof healthyAccount>();
+    const membership = deferred<boolean>();
+    vi.mocked(findKiloUserPepper).mockReturnValueOnce(account.promise);
+    vi.mocked(hasEffectiveOrganizationAccess).mockReturnValueOnce(membership.promise);
+
+    const pending = orgAdmission('user-prompt-refusal');
+    account.resolve({ pepper: null, blocked: true });
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+    });
+
+    membership.reject(new Error('late membership failure'));
+    await flushMicrotasks();
+  });
+
+  it('handles a synchronous membership setup failure as retryable', async () => {
+    vi.mocked(hasEffectiveOrganizationAccess).mockImplementationOnce(() => {
+      throw new Error('synchronous membership setup failure');
+    });
+
+    await expect(orgAdmission('user-sync-membership')).resolves.toEqual({
+      ok: false,
+      reason: 'organization_membership_unavailable',
+      retryable: true,
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledOnce();
+  });
+
+  it('keeps account refusal ahead of a synchronous membership setup failure', async () => {
+    vi.mocked(findKiloUserPepper).mockResolvedValueOnce({ pepper: null, blocked: true });
+    vi.mocked(hasEffectiveOrganizationAccess).mockImplementationOnce(() => {
+      throw new Error('synchronous membership setup failure');
+    });
+
+    await expect(orgAdmission('user-sync-account-precedence')).resolves.toEqual({
+      ok: false,
+      reason: 'account_blocked',
+    });
+  });
+
+  it('does not look up membership for personal admissions', async () => {
+    await expect(orgAdmission('user-personal-only', null)).resolves.toEqual({ ok: true });
+    expect(findKiloUserPepper).toHaveBeenCalledOnce();
+    expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('reads account and membership fresh on a later attempt that sees revocation', async () => {
+    vi.mocked(hasEffectiveOrganizationAccess)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+
+    await expect(orgAdmission('user-revoked-later')).resolves.toEqual({ ok: true });
+    await expect(orgAdmission('user-revoked-later')).resolves.toEqual({
+      ok: false,
+      reason: 'organization_access_revoked',
+    });
+    expect(findKiloUserPepper).toHaveBeenCalledTimes(2);
+    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledTimes(2);
   });
 });

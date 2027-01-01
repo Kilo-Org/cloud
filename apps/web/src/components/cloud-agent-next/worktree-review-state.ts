@@ -27,6 +27,7 @@ import {
   type PersistedWorktreeReviewDraft,
 } from './worktree-review-persistence-contract';
 import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
+import { withWorktreeReviewPersistenceTimeout } from './worktree-review-persistence-timeout';
 import type {
   WorktreeReviewConfiguration,
   WorktreeReviewSendResult,
@@ -296,28 +297,6 @@ function draftFromPersisted(
   return { ...content, scope, delivery: { phase: 'idle' } };
 }
 
-function withTimeout<T>(
-  promise: PromiseLike<T>,
-  timeoutMs = WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS
-) {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Worktree review persistence timed out.')),
-      timeoutMs
-    );
-    Promise.resolve(promise).then(
-      value => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      error => {
-        clearTimeout(timer);
-        reject(error);
-      }
-    );
-  });
-}
-
 export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistence) {
   let drafts: ReadonlyMap<string, WorktreeReviewDraft> = new Map();
   const listeners = new Set<() => void>();
@@ -375,7 +354,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
       () => settlePersistOperation(key, generation),
       () => settlePersistOperation(key, generation)
     );
-    return withTimeout(tracked).then(
+    return withWorktreeReviewPersistenceTimeout(() => tracked).then(
       () => undefined,
       () => undefined
     );
@@ -549,7 +528,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
     if (!persistence) return;
     let restored: PersistedWorktreeReviewDraft | null;
     try {
-      restored = await withTimeout(persistence.load(key));
+      restored = await withWorktreeReviewPersistenceTimeout(() => persistence.load(key));
     } catch {
       failHydration(key, generation);
       return;
@@ -806,7 +785,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
           const active = persistLoops.get(key);
           if (active) {
             try {
-              await withTimeout(active.promise);
+              await withWorktreeReviewPersistenceTimeout(() => active.promise);
             } catch {
               // An IDB failure must not block an accepted review or leave its memory state locked.
             }

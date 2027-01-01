@@ -82,9 +82,15 @@ const sessionLiveActivityContentStateShape = {
   awaitingPermission: z.boolean(),
   /** SHA-256 hex of `JSON.stringify([sessionId, permissionId])`, else null. */
   approvalKey: approvalKeySchema,
-  /** ISO 8601; when the server confirmed this content. */
+  /**
+   * ISO 8601; when the producer assembled this content: the server for a push,
+   * or the device clock on a mobile foreground rebuild.
+   */
   updatedAt: z.string().datetime(),
-  /** The step the agent is on; null when the session is not working. */
+  /**
+   * The step the agent is on; a row that omits it carries the previous step
+   * forward, and null means neither provided one.
+   */
   currentStep: sessionLiveStepSchema.nullable().optional(),
   /** Plan progress while the agent works from a todo list. */
   plan: sessionLivePlanSchema.nullable().optional(),
@@ -157,8 +163,8 @@ export type SessionLiveActivityContentState = z.infer<typeof sessionLiveActivity
 
 /**
  * How long a working session may show no activity before the card says so.
- * The Android renderer reads this constant through the package export; the
- * stringified iOS layout cannot import it and carries the same number, which
- * `session-live-activity.test.ts` holds it to.
+ * Android imports this constant directly; iOS `layout-copy.ts` imports and
+ * bakes it into the stringified layout as `quietAfterMs`, which
+ * `layout-copy.test.ts` checks against this shared value.
  */
 export const SESSION_CARD_QUIET_AFTER_MS = 5 * 60_000;

@@ -44,9 +44,10 @@ type PushHistoryDecisions = Record<PushData['type'], PushHistoryDecision>;
  * comes from the canonical `PUSH_PREFERENCE_CATEGORY_BY_TYPE` map, so history
  * categorization and dispatch preference gates cannot disagree.
  *
- * Every other kind is an OS-only surface (glanceable aggregate, Live Activity,
- * followed-session update, widget data) with no message to read back, so it
- * carries the `NOT_RECORDED` decision.
+ * Every other kind carries the `NOT_RECORDED` decision: the OS-only surfaces
+ * (glanceable aggregate, Live Activity, followed-session update, widget data)
+ * have no message to read back, and `account_security` relies on its notice
+ * email as the durable record and has no settings category.
  *
  * The table is total over `PushData['type']`, so a new variant fails typecheck
  * here until it has a history decision, as `GENERIC_BODY_LEAF_BY_TYPE` in

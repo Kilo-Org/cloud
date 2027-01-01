@@ -1,4 +1,8 @@
-import type { PreparingEventDataV2, PreparingStep } from '../shared/protocol.js';
+import type {
+  PreparingEventDataV2,
+  PreparingStep,
+  PreparationAttemptStatus,
+} from '../shared/protocol.js';
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
 import {
@@ -47,7 +51,22 @@ export function createPreparationProgressRecorder(options: {
     | { id: string; key: PreparingStep; detail?: string; snapshotCapturedAt?: number }
     | undefined;
 
+  // Each public invocation loads the attempt revision/status at most once and
+  // advances the memo after every accepted event, so a call emitting several
+  // events queries the stored snapshot once instead of once per event.
+  type AttemptState = { revision: number; status: PreparationAttemptStatus } | null;
+  type AttemptMemo = { state: AttemptState | undefined };
+
+  function loadAttempt(memo: AttemptMemo): AttemptState {
+    if (memo.state === undefined) {
+      const attempt = readPreparationAttempt(eventQueries, attemptId);
+      memo.state = attempt ? { revision: attempt.revision, status: attempt.status } : null;
+    }
+    return memo.state;
+  }
+
   function emit(
+    memo: AttemptMemo,
     step: PreparingStep,
     message: string,
     action:
@@ -58,7 +77,8 @@ export function createPreparationProgressRecorder(options: {
   ): void {
     // Revisions ride on the materialized snapshot so they stay monotonic no
     // matter who (DO or wrapper) produced the previous event for this attempt.
-    const revision = (readPreparationAttempt(eventQueries, attemptId)?.revision ?? 0) + 1;
+    const current = loadAttempt(memo);
+    const revision = (current?.revision ?? 0) + 1;
     const data: PreparingEventDataV2 = {
       version: 2,
       attemptId,
@@ -77,25 +97,33 @@ export function createPreparationProgressRecorder(options: {
       payload: JSON.stringify(data),
       timestamp: data.timestamp,
     };
-    if (materializePreparationEvent(eventQueries, stored, data)) broadcast(stored);
+    if (materializePreparationEvent(eventQueries, stored, data)) {
+      memo.state = {
+        revision,
+        status: action.action === 'attempt_started' ? 'running' : (current?.status ?? 'running'),
+      };
+      broadcast(stored);
+    }
   }
 
   function recordNotice(step: PreparingStep, message: string): void {
-    if (readPreparationAttempt(eventQueries, attemptId) === null)
-      emit('workspace_setup', 'Preparing environment', { action: 'attempt_started' });
+    const memo: AttemptMemo = { state: undefined };
+    if (loadAttempt(memo) === null)
+      emit(memo, 'workspace_setup', 'Preparing environment', { action: 'attempt_started' });
     const stepId = `phase:${step}`;
-    emit(step, message, {
+    emit(memo, step, message, {
       action: 'step_started',
       stepId,
       kind: 'phase',
       label: step.replaceAll('_', ' '),
     });
-    emit(step, message, { action: 'step_progress', stepId, detail: message });
-    emit(step, message, { action: 'step_completed', stepId });
+    emit(memo, step, message, { action: 'step_progress', stepId, detail: message });
+    emit(memo, step, message, { action: 'step_completed', stepId });
   }
 
   function onProgress(step: string, message: string, snapshotCapturedAt?: number): boolean {
-    const existing = readPreparationAttempt(eventQueries, attemptId);
+    const memo: AttemptMemo = { state: undefined };
+    const existing = loadAttempt(memo);
     if (existing?.status === 'completed' || existing?.status === 'failed') return false;
     const key = step as PreparingStep;
     if (
@@ -106,7 +134,7 @@ export function createPreparationProgressRecorder(options: {
       return existing?.status === 'running';
     }
     if (!existing) {
-      emit('workspace_setup', 'Preparing environment', { action: 'attempt_started' });
+      emit(memo, 'workspace_setup', 'Preparing environment', { action: 'attempt_started' });
     }
     const steps = readPreparationSteps(eventQueries, attemptId);
     if (activeStep === undefined && existing) {
@@ -123,7 +151,10 @@ export function createPreparationProgressRecorder(options: {
             snapshotCapturedAt: running.snapshotCapturedAt,
           };
         } else {
-          emit(running.key, running.label, { action: 'step_completed', stepId: running.id });
+          emit(memo, running.key, running.label, {
+            action: 'step_completed',
+            stepId: running.id,
+          });
         }
       }
     }
@@ -132,13 +163,13 @@ export function createPreparationProgressRecorder(options: {
       steps.find(step => step.id === activeStep?.id)?.status !== 'running'
     ) {
       if (activeStep) {
-        emit(activeStep.key, message, { action: 'step_completed', stepId: activeStep.id });
+        emit(memo, activeStep.key, message, { action: 'step_completed', stepId: activeStep.id });
       }
       const phaseId = `phase:${key}`;
       const stepId = steps.some(step => step.id === phaseId)
-        ? `${phaseId}:${(readPreparationAttempt(eventQueries, attemptId)?.revision ?? 0) + 1}`
+        ? `${phaseId}:${(loadAttempt(memo)?.revision ?? 0) + 1}`
         : phaseId;
-      emit(key, message, {
+      emit(memo, key, message, {
         action: 'step_started',
         stepId,
         kind: 'phase',
@@ -152,7 +183,7 @@ export function createPreparationProgressRecorder(options: {
       // A repeated report (a `prepare` reply and its notification) adds nothing.
       return existing?.status === 'running';
     }
-    emit(key, message, {
+    emit(memo, key, message, {
       action: 'step_progress',
       stepId: activeStep.id,
       detail: message,
@@ -160,12 +191,11 @@ export function createPreparationProgressRecorder(options: {
     });
     activeStep.detail = message;
     if (snapshotCapturedAt !== undefined) activeStep.snapshotCapturedAt = snapshotCapturedAt;
-    return readPreparationAttempt(eventQueries, attemptId)?.status === 'running';
+    return loadAttempt(memo)?.status === 'running';
   }
 
   function finalize(outcome: PreparationOutcome): void {
     activeStep = undefined;
-    if (!readPreparationAttempt(eventQueries, attemptId)) return;
     for (const event of finalizePreparationAttempt(eventQueries, attemptId, {
       ...outcome,
       timestamp: now(),

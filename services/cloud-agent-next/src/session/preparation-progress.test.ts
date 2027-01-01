@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createPreparationProgressRecorder } from './preparation-progress.js';
 import { materializePreparationEvent, readPreparationSteps } from './preparation-history.js';
+import type * as PreparationHistoryModule from './preparation-history.js';
 import {
   createMemoryEventQueries,
   readAttempt,
@@ -9,6 +10,18 @@ import {
 } from './preparation-test-helpers.js';
 import type { SessionEventQueries } from '../control-plane/session/event-queries.js';
 import type { StoredEvent } from '../websocket/types.js';
+
+const attemptReads = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./preparation-history.js', async importOriginal => {
+  const actual = await importOriginal<typeof PreparationHistoryModule>();
+  return {
+    ...actual,
+    readPreparationAttempt: (...args: Parameters<typeof actual.readPreparationAttempt>) => {
+      attemptReads.count += 1;
+      return actual.readPreparationAttempt(...args);
+    },
+  };
+});
 
 function createRecorder(eventQueries: SessionEventQueries, broadcasts: StoredEvent[]) {
   let tick = 1000;
@@ -268,6 +281,51 @@ describe('createPreparationProgressRecorder', () => {
 
     expect(recorder.onProgress('cloning', 'Cloning repository…')).toBe(false);
     expect(broadcasts).toEqual([]);
+  });
+
+  it('loads attempt state once per recordNotice and onProgress call', () => {
+    const eventQueries = createMemoryEventQueries();
+    const broadcasts: StoredEvent[] = [];
+    const recorder = createRecorder(eventQueries, broadcasts);
+
+    attemptReads.count = 0;
+    recorder.recordNotice('workspace_setup', 'Preparing environment');
+    expect(attemptReads.count).toBe(1);
+    expect(broadcastActions(broadcasts)).toEqual([
+      'attempt_started',
+      'step_started',
+      'step_progress',
+      'step_completed',
+    ]);
+
+    attemptReads.count = 0;
+    recorder.onProgress('sandbox_provision', 'Provisioning sandbox…');
+    expect(attemptReads.count).toBe(1);
+
+    attemptReads.count = 0;
+    recorder.onProgress('disk_check', 'Checking disk space…');
+    expect(attemptReads.count).toBe(1);
+  });
+
+  it('propagates in-call revisions across multi-event progress transitions', () => {
+    const eventQueries = createMemoryEventQueries();
+    const broadcasts: StoredEvent[] = [];
+    const recorder = createRecorder(eventQueries, broadcasts);
+
+    recorder.onProgress('sandbox_provision', 'Creating sandbox');
+    recorder.onProgress('disk_check', 'Checking disk space…');
+    broadcasts.length = 0;
+
+    attemptReads.count = 0;
+    recorder.onProgress('sandbox_provision', 'Creating replacement sandbox');
+    expect(attemptReads.count).toBe(1);
+    expect(
+      broadcasts.map(event => (JSON.parse(event.payload) as { revision: number }).revision)
+    ).toEqual([7, 8, 9]);
+    expect(
+      broadcasts.map(event => (JSON.parse(event.payload) as { stepId?: string }).stepId)
+    ).toEqual(['phase:disk_check', 'phase:sandbox_provision:8', 'phase:sandbox_provision:8']);
+    expect(readAttempt(eventQueries, 'attempt-1').revision).toBe(9);
   });
 
   it('finalize settles an attempt the wrapper continued but never terminated', () => {

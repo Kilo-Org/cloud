@@ -228,6 +228,7 @@ export type SnapshotResolution = {
 };
 
 const ACTIVE_RUNNER_STATES: readonly BuildState[] = ['preparing'];
+const MEMBER_AUTHORIZATION_CONCURRENCY = 8;
 const CAPTURE_POLL_MS = 15_000;
 const LEASE_RENEW_INTERVAL_MS = 60_000;
 /** Retry a `/v1` entitlement lookup that was unavailable; the build deadline bounds the wait. */
@@ -1314,13 +1315,27 @@ export class EnvironmentBuildCoordinator {
   ): Promise<'ok' | 'unavailable' | 'unauthorized'> {
     const members = buildInputMembers(input);
     if (members.length === 0) return 'unauthorized';
-    for (const member of members) {
-      const git = await this.deps.environment.gitSource({
-        reference: input.reference,
-        member,
-        actorUserId,
+    for (let offset = 0; offset < members.length; offset += MEMBER_AUTHORIZATION_CONCURRENCY) {
+      const batch = members.slice(offset, offset + MEMBER_AUTHORIZATION_CONCURRENCY);
+      const outcomes = batch.map(member => {
+        try {
+          return this.deps.environment
+            .gitSource({ reference: input.reference, member, actorUserId })
+            .then(
+              git => ({ kind: 'result' as const, git }),
+              (error: unknown) => ({ kind: 'threw' as const, error })
+            );
+        } catch (error) {
+          return Promise.resolve({ kind: 'threw' as const, error });
+        }
       });
-      if (!git.ok) return git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+      for (const pending of outcomes) {
+        const outcome = await pending;
+        if (outcome.kind === 'threw') throw outcome.error;
+        if (!outcome.git.ok) {
+          return outcome.git.reason === 'unavailable' ? 'unavailable' : 'unauthorized';
+        }
+      }
     }
     return 'ok';
   }

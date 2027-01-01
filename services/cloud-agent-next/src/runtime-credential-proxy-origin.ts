@@ -79,6 +79,9 @@ export function cacheSet<T>(
   ttlMs: number,
   now: number
 ): void {
+  for (const [existingKey, existing] of cache) {
+    if (existing.expiresAt <= now) cache.delete(existingKey);
+  }
   cache.delete(key);
   cache.set(key, { value, expiresAt: now + ttlMs });
   while (cache.size > maxEntries) {

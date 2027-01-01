@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { logger } from './logger.js';
 import {
+  cacheSet,
   clearRuntimeProxyOriginCaches,
   isLocalRuntimeProxyFacade,
   parseRuntimeProxyOriginProof,
@@ -190,6 +191,16 @@ describe('runtime proxy origin caches', () => {
     expect(digest).toHaveBeenCalledTimes(17);
     await proofFor(1);
     expect(digest).toHaveBeenCalledTimes(18);
+  });
+
+  it('sweeps expired entries when inserting into a cache', () => {
+    const cache = new Map<string, { value: string; expiresAt: number }>();
+    cacheSet(cache, 'expired', 'a', 16, 100, 0);
+    cacheSet(cache, 'live', 'b', 16, 100, 50);
+    expect([...cache.keys()]).toEqual(['expired', 'live']);
+
+    cacheSet(cache, 'new', 'c', 16, 100, 100);
+    expect([...cache.keys()]).toEqual(['live', 'new']);
   });
 
   it('does not cache rejected secret fingerprints', async () => {

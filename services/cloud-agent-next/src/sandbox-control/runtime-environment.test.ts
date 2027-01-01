@@ -11,11 +11,13 @@ import {
   EXECUTION_RESERVED_ENV_VARS,
   GIT_COMMITTER_EMAIL_ENV,
   KILO_GIT_SIGN_URL_ENV,
+  SYSTEM_GIT_CONFIG_ENV,
   buildSystemGitConfigEnv,
   commitReadTimeoutSubtypeEnabled,
   findReservedEnvVarName,
   gitSigningEnvironmentActive,
   isReservedProfileEnvVar,
+  isStrippedGitConfigEnvVar,
 } from '../shared/runtime-environment.js';
 
 describe('cloud-agent Sentry reserved environment names', () => {
@@ -144,6 +146,15 @@ describe('personal commit signing Git environment', () => {
       GIT_CONFIG_VALUE_1: 'false',
     });
     expect(gitSigningEnvironmentActive(env)).toBe(false);
+  });
+
+  it('strips bare GIT_CONFIG while keeping the platform system slots', () => {
+    expect(isStrippedGitConfigEnvVar('GIT_CONFIG')).toBe(true);
+    expect(isStrippedGitConfigEnvVar('GIT_CONFIG_GLOBAL')).toBe(true);
+    expect(isStrippedGitConfigEnvVar('GIT_CONFIG_PARAMETERS')).toBe(true);
+    for (const key of Object.keys(SYSTEM_GIT_CONFIG_ENV)) {
+      expect(isStrippedGitConfigEnvVar(key), key).toBe(false);
+    }
   });
 
   it('pins signing last with the verified identity and the facade endpoint', () => {

@@ -795,7 +795,7 @@ export const getViewportScreenshotWithTabsApi = async ({
       windowId === undefined ? { active: true, currentWindow: true } : { active: true, windowId };
     const [previousActiveTab] = await queryTabs(activeTabQuery);
     const previousActiveTabId = getTabId(previousActiveTab);
-    const onActivated = tabsApi.onActivated;
+    const { onActivated } = tabsApi;
     let activeTabChanged = false;
     let listenerAdded = false;
     let targetWindowId = windowId;
@@ -803,7 +803,7 @@ export const getViewportScreenshotWithTabsApi = async ({
       if (activeInfo.tabId === tabId) {
         return;
       }
-      if (windowId !== undefined && activeInfo.windowId !== windowId) {
+      if (targetWindowId !== undefined && activeInfo.windowId !== targetWindowId) {
         return;
       }
       activeTabChanged = true;

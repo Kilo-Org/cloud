@@ -903,7 +903,7 @@ describe('tab debugger helpers', () => {
 
   it('refuses to capture when another tab activates and returns to the target during capture', async () => {
     let activeTabId = 1;
-    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | undefined;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | null = null;
     let listenerRemoved = false;
     const activated = {
       addListener(next: (activeInfo: BrowserTabActivatedInfo) => void) {
@@ -940,7 +940,7 @@ describe('tab debugger helpers', () => {
 
   it('ignores activations in unrelated windows during capture', async () => {
     let activeTabId = 1;
-    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | undefined;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | null = null;
     let listenerRemoved = false;
     const tabsApi: BrowserTabsApi = {
       captureVisibleTab: () => {
@@ -970,8 +970,127 @@ describe('tab debugger helpers', () => {
     expect(listenerRemoved).toBe(true);
   });
 
+  it('ignores activations in unrelated windows when get omits windowId', async () => {
+    let activeTabId = 1;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | null = null;
+    let listenerRemoved = false;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        listener?.({ tabId: 9, windowId: 4 });
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/' }),
+      onActivated: {
+        addListener: next => {
+          listener = next;
+        },
+        removeListener: () => {
+          listenerRemoved = true;
+        },
+      },
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toMatchObject({
+      ok: true,
+      value: { dataUrl: restoreFailingPngDataUrl },
+    });
+    expect(listenerRemoved).toBe(true);
+  });
+
+  it('ignores activations in unrelated windows before the first active-tab lookup', async () => {
+    let activeTabId = 1;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | null = null;
+    let listenerRemoved = false;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => restoreFailingPngDataUrl,
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: {
+        addListener: next => {
+          listener = next;
+        },
+        removeListener: () => {
+          listenerRemoved = true;
+        },
+      },
+      query: () => {
+        listener?.({ tabId: 9, windowId: 4 });
+        return [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }];
+      },
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toMatchObject({
+      ok: true,
+      value: { dataUrl: restoreFailingPngDataUrl },
+    });
+    expect(listenerRemoved).toBe(true);
+  });
+
+  it('ignores activation of the target tab during capture', async () => {
+    let activeTabId = 1;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | null = null;
+    let listenerRemoved = false;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => {
+        listener?.({ tabId: 7, windowId: 3 });
+        return restoreFailingPngDataUrl;
+      },
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: {
+        addListener: next => {
+          listener = next;
+        },
+        removeListener: () => {
+          listenerRemoved = true;
+        },
+      },
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toMatchObject({
+      ok: true,
+      value: { dataUrl: restoreFailingPngDataUrl },
+    });
+    expect(listenerRemoved).toBe(true);
+  });
+
+  it('does not remove the activated listener when activating the target tab fails', async () => {
+    let removeCalls = 0;
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab: () => restoreFailingPngDataUrl,
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      onActivated: {
+        addListener: () => {},
+        removeListener: () => {
+          removeCalls += 1;
+        },
+      },
+      query: () => [{ id: 1, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: () => {
+        throw new Error('activation failed');
+      },
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).rejects.toThrow(
+      'activation failed'
+    );
+    expect(removeCalls).toBe(0);
+  });
+
   it('removes the activated listener when capture rejects', async () => {
-    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | undefined;
+    let listener: ((activeInfo: BrowserTabActivatedInfo) => void) | null = null;
     let listenerRemoved = false;
     const tabsApi: BrowserTabsApi = {
       captureVisibleTab: () => Promise.reject(new Error('capture failed')),
@@ -997,7 +1116,7 @@ describe('tab debugger helpers', () => {
 
   it('pins capture and verification to the active tab window when get omits windowId', async () => {
     let activeTabId = 1;
-    const captureWindowIds: Array<number | undefined> = [];
+    const captureWindowIds: (number | undefined)[] = [];
     const queryInfos: unknown[] = [];
     const tabsApi: BrowserTabsApi = {
       captureVisibleTab: windowId => {

@@ -2,7 +2,7 @@
 import { REQUEST_LOGS_LIMIT } from '@kilocode/app-shared/organizations';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
-import { type ReactNode, useCallback, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, ScrollView, useWindowDimensions, View, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -468,16 +468,21 @@ export function PersonalRequestLogsScreen() {
   const [selectedEntry, setSelectedEntry] = useState<PersonalRequestLogEntry | null>(null);
   const atNewest = windowEndMs === anchorMs;
   const logs = usePersonalRequestLogs(atNewest ? undefined : new Date(windowEndMs).toISOString());
-  const { refetch } = logs;
-  const refreshLogs = useCallback(() => {
-    if (atNewest) {
-      const now = Date.now();
-      setAnchorMs(now);
-      setWindowEndMs(now);
+  const { refetch, dataUpdatedAt } = logs;
+
+  // The newest read omits `startTime`, so the server answers for its own NOW().
+  // Re-anchor the header and Older paging to the response time whenever that
+  // read succeeds; a failed refetch leaves `dataUpdatedAt` on the earlier
+  // response, so the window keeps matching the rows still shown.
+  useEffect(() => {
+    if (!atNewest || dataUpdatedAt <= 0) {
+      return;
     }
-    return refetch();
-  }, [atNewest, refetch]);
-  const [refreshing, onRefresh] = useManualRefresh(refreshLogs, t('common.couldNotRefresh'));
+    setAnchorMs(dataUpdatedAt);
+    setWindowEndMs(dataUpdatedAt);
+  }, [atNewest, dataUpdatedAt]);
+
+  const [refreshing, onRefresh] = useManualRefresh(refetch, t('common.couldNotRefresh'));
 
   return (
     <PersonalRequestLogsView

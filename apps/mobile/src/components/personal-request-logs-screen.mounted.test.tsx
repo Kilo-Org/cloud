@@ -25,20 +25,45 @@ const logsQuery = vi.hoisted(() => ({
   data: undefined as unknown,
   error: null as unknown,
   isFetching: false,
+  dataUpdatedAt: 0,
+  version: 0,
+  listeners: new Set<() => void>(),
   refetch: vi.fn(),
 }));
 
-vi.mock('@/lib/hooks/use-personal-request-logs', () => ({
-  usePersonalRequestLogs: (startTime: string | undefined) => {
-    logsQuery.startTimes.push(startTime);
-    return {
-      data: logsQuery.data,
-      error: logsQuery.error,
-      isFetching: logsQuery.isFetching,
-      refetch: logsQuery.refetch,
+type LogsPatch = Partial<Pick<typeof logsQuery, 'data' | 'error' | 'isFetching' | 'dataUpdatedAt'>>;
+
+function publishLogs(patch: LogsPatch) {
+  Object.assign(logsQuery, patch);
+  logsQuery.version += 1;
+  for (const listener of logsQuery.listeners) {
+    listener();
+  }
+}
+
+vi.mock('@/lib/hooks/use-personal-request-logs', async () => {
+  const { useSyncExternalStore } = await import('react');
+  const subscribe = (listener: () => void) => {
+    logsQuery.listeners.add(listener);
+    return () => {
+      logsQuery.listeners.delete(listener);
     };
-  },
-}));
+  };
+  const getVersion = () => logsQuery.version;
+  return {
+    usePersonalRequestLogs: (startTime: string | undefined) => {
+      logsQuery.startTimes.push(startTime);
+      useSyncExternalStore(subscribe, getVersion);
+      return {
+        data: logsQuery.data,
+        error: logsQuery.error,
+        isFetching: logsQuery.isFetching,
+        dataUpdatedAt: logsQuery.dataUpdatedAt,
+        refetch: logsQuery.refetch,
+      };
+    },
+  };
+});
 
 vi.mock('@shopify/flash-list', async () => {
   const { createElement: h, Fragment: fragment } = await import('react');
@@ -275,6 +300,8 @@ beforeEach(() => {
   logsQuery.data = undefined;
   logsQuery.error = null;
   logsQuery.isFetching = false;
+  logsQuery.dataUpdatedAt = 0;
+  logsQuery.listeners.clear();
   logsQuery.refetch.mockReset();
   logsQuery.refetch.mockResolvedValue({ isError: false });
   vi.mocked(announcingToast.error).mockClear();
@@ -456,14 +483,19 @@ describe('PersonalRequestLogsScreen', () => {
     unmount();
   });
 
-  it('advances the newest window on pull to refresh', async () => {
+  it('advances the newest window when a pull-to-refresh read succeeds', async () => {
     logsQuery.data = entries(1);
     const mountedAt = Date.UTC(2026, 11, 29, 12, 0, 0);
     const refreshedAt = mountedAt + WINDOW_MS;
+    logsQuery.dataUpdatedAt = mountedAt;
     const now = vi.spyOn(Date, 'now').mockReturnValue(mountedAt);
     try {
       const { renderer, unmount } = await mount();
       expect(renderer.root.findByType(PersonalRequestLogsView).props.windowEndMs).toBe(mountedAt);
+      logsQuery.refetch.mockImplementation(() => {
+        publishLogs({ dataUpdatedAt: refreshedAt });
+        return Promise.resolve({ isError: false });
+      });
 
       const [list] = renderer.root.findAllByType('FlashList');
       const control = pullControl(list as ReactTestInstance);
@@ -477,6 +509,78 @@ describe('PersonalRequestLogsScreen', () => {
       expect(view.props.windowEndMs).toBe(refreshedAt);
       expect(view.props.anchorMs).toBe(refreshedAt);
       expect(logsQuery.refetch).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('re-anchors the newest window to the response time of a background refetch', async () => {
+    logsQuery.data = entries(1);
+    const mountedAt = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const refreshedAt = mountedAt + 3 * WINDOW_MS;
+    logsQuery.dataUpdatedAt = mountedAt;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(mountedAt);
+    try {
+      const { renderer, unmount } = await mount();
+      expect(renderer.root.findByType(PersonalRequestLogsView).props.windowEndMs).toBe(mountedAt);
+
+      act(() => {
+        publishLogs({ dataUpdatedAt: refreshedAt });
+      });
+
+      const view = renderer.root.findByType(PersonalRequestLogsView);
+      expect(view.props.windowEndMs).toBe(refreshedAt);
+      expect(view.props.anchorMs).toBe(refreshedAt);
+      const older = buttonByLabel(renderer.root, i18n.t('organization.requestLogs.older'));
+      await act(() => {
+        if (older) {
+          handlerOf(older, 'onPress')?.();
+        }
+      });
+      expect(Date.parse(logsQuery.startTimes.at(-1) ?? '')).toBe(refreshedAt - WINDOW_MS);
+      unmount();
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('keeps the newest window anchored until a pull-to-refresh read succeeds', async () => {
+    logsQuery.data = entries(1);
+    const mountedAt = Date.UTC(2026, 11, 29, 12, 0, 0);
+    const refreshedAt = mountedAt + WINDOW_MS;
+    logsQuery.dataUpdatedAt = mountedAt;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(mountedAt);
+    let settle: ((result: { isError: boolean }) => void) | undefined = undefined;
+    logsQuery.refetch.mockImplementation(
+      () =>
+        new Promise(resolve => {
+          settle = resolve;
+        })
+    );
+    try {
+      const { renderer, unmount } = await mount();
+      const [list] = renderer.root.findAllByType('FlashList');
+      const control = pullControl(list as ReactTestInstance);
+      now.mockReturnValue(refreshedAt);
+      await act(async () => {
+        control.props.onRefresh();
+        await Promise.resolve();
+      });
+
+      const pending = renderer.root.findByType(PersonalRequestLogsView);
+      expect(pending.props.windowEndMs).toBe(mountedAt);
+      expect(pending.props.anchorMs).toBe(mountedAt);
+
+      await act(async () => {
+        settle?.({ isError: true });
+        await Promise.resolve();
+      });
+
+      const settled = renderer.root.findByType(PersonalRequestLogsView);
+      expect(settled.props.windowEndMs).toBe(mountedAt);
+      expect(settled.props.anchorMs).toBe(mountedAt);
+      expect(announcingToast.error).toHaveBeenCalledWith(i18n.t('common.couldNotRefresh'));
       unmount();
     } finally {
       now.mockRestore();

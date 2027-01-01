@@ -83,7 +83,9 @@ export function cloudAgentScopeFor(path: string): ExtensionUtsScope {
 /** The scope of one `/api/trpc` procedure the extension calls. */
 export function trpcScopeFor(path: string): ExtensionUtsScope {
   const meta = extensionTrpcProcedureMeta(path);
-  if (meta !== undefined) return meta.scope;
+  if (meta !== undefined) {
+    return meta.scope;
+  }
   return path.startsWith('modelPreferences.')
     ? EXTENSION_UTS_SCOPES.modelPreferencesRead
     : cloudAgentScopeFor(path);

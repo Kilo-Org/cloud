@@ -115,6 +115,19 @@ function getAssistantContextUsage(info: unknown): AssistantContextUsageResult {
  *
  * A failed compaction is not a boundary: the context it tried to compact is
  * still in force, so the reading before it stays valid.
+ *
+ * Non-summary assistant messages whose `tokens.output` is `0` are ineligible:
+ * the walk skips them and continues to older messages, because a response that
+ * has not emitted output yet should not replace an older reading. Their
+ * remaining token and model fields are not validated.
+ *
+ * Non-summary assistant messages with malformed payloads fail closed: the walk
+ * stops immediately and returns `undefined` rather than falling back to an
+ * older reading. A payload is malformed when `tokens` is not an object,
+ * `output` is non-finite or negative, or (when `output > 0`) `providerID` or
+ * `modelID` is not a string, `cache` is not an object, `input`, `reasoning`,
+ * `cache.read`, or `cache.write` is non-finite or negative, or the summed
+ * `contextTokens` is non-finite.
  */
 export function findLatestContextUsage(
   messages: readonly { info: unknown; parts?: readonly unknown[] }[]

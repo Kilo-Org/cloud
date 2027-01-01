@@ -107,12 +107,17 @@ type BunFfiRead = { i32(ptr: number): number };
 const ERRNO_CODES_COMMON: Record<number, string> = {
   1: 'EPERM',
   2: 'ENOENT',
+  5: 'EIO',
+  9: 'EBADF',
+  12: 'ENOMEM',
   13: 'EACCES',
   17: 'EEXIST',
   18: 'EXDEV',
   20: 'ENOTDIR',
   21: 'EISDIR',
   22: 'EINVAL',
+  23: 'ENFILE',
+  24: 'EMFILE',
   28: 'ENOSPC',
   30: 'EROFS',
 };
@@ -807,7 +812,7 @@ function trustedChildTargetPath(
 
 function errnoCode(value: number): string {
   const table = process.platform === 'darwin' ? ERRNO_CODES_DARWIN : ERRNO_CODES_LINUX;
-  return table[value] ?? 'EACCES';
+  return table[value] ?? `EUNKNOWN_${value}`;
 }
 
 function libcCallError(libc: Libc, message: string): NodeJS.ErrnoException {

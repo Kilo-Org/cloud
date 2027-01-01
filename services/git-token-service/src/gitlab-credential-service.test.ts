@@ -547,33 +547,6 @@ describe('GitLabCredentialService authorized integration forwarding', () => {
     return { store, service: new GitLabCredentialService(store, { decrypt: vi.fn() } as never) };
   }
 
-  it('forwards the optional authorized integration to the store and omits it when absent', async () => {
-    const { store, service } = serviceWithStore();
-
-    await service.getCredential(
-      { userId: 'user-1' },
-      { credential: 'integration', integrationId: 'integration-1' },
-      undefined,
-      { authorizedIntegration }
-    );
-    expect(store.findCredential).toHaveBeenCalledWith({
-      actor: { userId: 'user-1' },
-      selector: { credential: 'integration', integrationId: 'integration-1' },
-      workflowGrantId: undefined,
-      authorizedIntegration,
-    });
-
-    await service.getCredential(
-      { userId: 'user-1' },
-      { credential: 'integration', integrationId: 'integration-1' }
-    );
-    expect(store.findCredential).toHaveBeenLastCalledWith({
-      actor: { userId: 'user-1' },
-      selector: { credential: 'integration', integrationId: 'integration-1' },
-      workflowGrantId: undefined,
-    });
-  });
-
   it('forwards the optional authorized integration to candidate checks and omits it when absent', async () => {
     const { store, service } = serviceWithStore();
 

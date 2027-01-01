@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -12,6 +11,7 @@ import {
   type DbMigrationTargetConfig,
 } from '../../src/db-migration-leases/postgres';
 import { randomPostgresPassword, scramVerifier } from '@kilocode/worker-utils';
+import { ensureNonSuperPostgres, runPsqlFile, withClient } from './postgres-test-harness';
 import { repoRoot, serviceRoot } from './repo';
 
 /**
@@ -32,40 +32,7 @@ const PG17_SUPER_URL = process.env.DB_MIGRATION_LEASE_PG17_URL;
 const NONSUPER_POSTGRES_PASSWORD = randomBytes(24).toString('base64url');
 const WEB_RUNTIME_PASSWORD = randomBytes(24).toString('base64url');
 const ISSUER_PASSWORD = randomBytes(32).toString('base64url');
-
-function runPsqlFile(
-  conn: { host: string; port: number; database: string; user: string; password: string },
-  sqlFile: string,
-  extraVars: Record<string, string> = {}
-): string {
-  const args = ['-X', '-v', 'ON_ERROR_STOP=1'];
-  for (const [k, v] of Object.entries(extraVars)) {
-    args.push('-v', `${k}=${v}`);
-  }
-  args.push('-f', sqlFile);
-  return execFileSync('psql', args, {
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      PGHOST: conn.host,
-      PGPORT: String(conn.port),
-      PGDATABASE: conn.database,
-      PGUSER: conn.user,
-      PGPASSWORD: conn.password,
-      KILO_LEASE_ISSUER_PASSWORD: ISSUER_PASSWORD,
-    },
-  });
-}
-
-async function withClient<T>(dbUrl: string, fn: (client: pg.Client) => Promise<T>): Promise<T> {
-  const client = new pg.Client({ connectionString: dbUrl });
-  await client.connect();
-  try {
-    return await fn(client);
-  } finally {
-    await client.end().catch(() => undefined);
-  }
-}
+const LEASE_PSQL_ENV = { KILO_LEASE_ISSUER_PASSWORD: ISSUER_PASSWORD };
 
 async function waitFor(predicate: () => Promise<boolean>, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -91,30 +58,6 @@ async function normalizeDatabaseConnects(superHref: string, keepDb: string): Pro
     for (const row of rows) {
       await superAdmin.query(`REVOKE CONNECT ON DATABASE "${row.datname}" FROM PUBLIC`);
     }
-  });
-}
-
-async function ensureNonSuperPostgres(superHref: string): Promise<void> {
-  await withClient(superHref, async superAdmin => {
-    const { rows } = await superAdmin.query<{ superuser: boolean; exists: boolean }>(`
-      SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') AS exists,
-             COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = 'postgres'), false) AS superuser
-    `);
-    if (rows[0]?.superuser) {
-      throw new Error(
-        'Bootstrap URL must use a separate superuser (e.g. supabase_admin) so `postgres` is a non-superuser'
-      );
-    }
-    if (!rows[0]?.exists) {
-      await superAdmin.query(
-        `CREATE ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${NONSUPER_POSTGRES_PASSWORD}'`
-      );
-    } else {
-      await superAdmin.query(
-        `ALTER ROLE postgres LOGIN NOSUPERUSER CREATEDB CREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${NONSUPER_POSTGRES_PASSWORD}'`
-      );
-    }
-    await superAdmin.query('GRANT pg_signal_backend TO postgres');
   });
 }
 
@@ -173,7 +116,7 @@ async function runProductionShapedAppFixture(
     sslMode: 'disable',
   });
 
-  await ensureNonSuperPostgres(superHref);
+  await ensureNonSuperPostgres(superHref, NONSUPER_POSTGRES_PASSWORD, { grantSignalBackend: true });
   const dbName = `mig_lease_app_pg${expectedMajor}_test`;
   const freshRole = `fresh_reader_pg${expectedMajor}`;
   const otherNologin = `other_nologin_pg${expectedMajor}`;
@@ -347,22 +290,22 @@ async function runProductionShapedAppFixture(
   const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql');
 
   // Fail-closed checks on `-v migration_role` (missing, LOGIN, non-owner, CREATEROLE, CREATEDB).
-  expect(() => runPsqlFile(psqlConnFor(dbName), setupSql)).toThrow();
+  expect(() => runPsqlFile(psqlConnFor(dbName), setupSql, {}, LEASE_PSQL_ENV)).toThrow();
   expect(() =>
-    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_web' })
+    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_web' }, LEASE_PSQL_ENV)
   ).toThrow();
   expect(() =>
-    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'postgres' })
+    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'postgres' }, LEASE_PSQL_ENV)
   ).toThrow();
   expect(() =>
-    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: otherNologin })
+    runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: otherNologin }, LEASE_PSQL_ENV)
   ).toThrow();
   await withClient(superHref, async superAdmin => {
     await superAdmin.query('ALTER ROLE kilocode_app CREATEROLE');
   });
   try {
     expect(() =>
-      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
+      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }, LEASE_PSQL_ENV)
     ).toThrow();
   } finally {
     await withClient(superHref, async superAdmin => {
@@ -374,7 +317,7 @@ async function runProductionShapedAppFixture(
   });
   try {
     expect(() =>
-      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
+      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }, LEASE_PSQL_ENV)
     ).toThrow();
   } finally {
     await withClient(superHref, async superAdmin => {
@@ -383,8 +326,8 @@ async function runProductionShapedAppFixture(
   }
 
   // Run setup TWICE with `-v migration_role=kilocode_app` to prove idempotence.
-  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
-  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }, LEASE_PSQL_ENV);
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }, LEASE_PSQL_ENV);
 
   // The issuer has no TEMP privilege, while the migration owner retains it for temp-table DDL.
   await withClient(appPgUrl, async admin => {
@@ -407,7 +350,13 @@ async function runProductionShapedAppFixture(
     });
     try {
       expect(
-        () => runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }),
+        () =>
+          runPsqlFile(
+            psqlConnFor(dbName),
+            setupSql,
+            { migration_role: 'kilocode_app' },
+            LEASE_PSQL_ENV
+          ),
         'issuer TEMP via role'
       ).toThrow(/must not hold TEMP/);
     } finally {
@@ -416,7 +365,12 @@ async function runProductionShapedAppFixture(
         await admin.query(`REVOKE TEMP ON DATABASE ${dbName} FROM ${tempGrantRole}`);
         await admin.query(`DROP ROLE ${tempGrantRole}`);
       });
-      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+      runPsqlFile(
+        psqlConnFor(dbName),
+        setupSql,
+        { migration_role: 'kilocode_app' },
+        LEASE_PSQL_ENV
+      );
     }
   }
 
@@ -876,7 +830,13 @@ async function runProductionShapedAppFixture(
     });
     try {
       expect(
-        () => runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }),
+        () =>
+          runPsqlFile(
+            psqlConnFor(dbName),
+            setupSql,
+            { migration_role: 'kilocode_app' },
+            LEASE_PSQL_ENV
+          ),
         label
       ).toThrow(new RegExp(message));
     } finally {
@@ -895,7 +855,7 @@ async function runProductionShapedAppFixture(
   });
   try {
     expect(() =>
-      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' })
+      runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }, LEASE_PSQL_ENV)
     ).toThrow(/grants CONNECT to PUBLIC/);
   } finally {
     await withClient(superHref, async superAdmin => {
@@ -903,7 +863,7 @@ async function runProductionShapedAppFixture(
     });
   }
 
-  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }, LEASE_PSQL_ENV);
 
   // Read-only operator lease: CURRENT_USER is the ephemeral login, temporary objects belong to it,
   // and no DDL or write succeeds even with read-only turned off.
@@ -1264,7 +1224,12 @@ async function runProductionShapedAppFixture(
   ] as const) {
     for (const phase of ['before', 'after'] as const) {
       if (phase === 'after') {
-        runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+        runPsqlFile(
+          psqlConnFor(dbName),
+          setupSql,
+          { migration_role: 'kilocode_app' },
+          LEASE_PSQL_ENV
+        );
       }
       const client = new pg.Client({ connectionString: url });
       await client.connect();
@@ -1289,7 +1254,7 @@ async function runProductionShapedAppFixture(
     );
     expect(revoked.rows[0]?.has_temp).toBe(false);
   });
-  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' });
+  runPsqlFile(psqlConnFor(dbName), setupSql, { migration_role: 'kilocode_app' }, LEASE_PSQL_ENV);
   await withClient(appPgUrl, async admin => {
     const restored = await admin.query<{ role: string; has_temp: boolean }>(
       `SELECT rolname AS role,
@@ -1526,7 +1491,8 @@ describe.skipIf(!PG17_SUPER_URL)(
                 apply_runtime_strip: 'true',
                 runtime_ddl_relocated: 'true',
                 ...(attestPoolRecycle ? { pool_recycle_attested: 'true' } : {}),
-              }
+              },
+              LEASE_PSQL_ENV
             );
           // A certified Stage 2 must drain the pooled sessions or attest the pool recycle.
           expect(() => cutover(false)).toThrow(
@@ -1699,7 +1665,9 @@ describe.skipIf(!PG17_SUPER_URL)(
     }, 180_000);
 
     it('app target on PG 17 with postgres holding ADMIN TRUE, INHERIT FALSE, SET FALSE: setup, app-readonly and app-dml issuance, and operator and migration drops all preserve the membership options', async () => {
-      await ensureNonSuperPostgres(PG17_SUPER_URL!);
+      await ensureNonSuperPostgres(PG17_SUPER_URL!, NONSUPER_POSTGRES_PASSWORD, {
+        grantSignalBackend: true,
+      });
       const dbName = 'mig_lease_operator_inherit_false_pg17_test';
       const superDbUrl = new URL(PG17_SUPER_URL!);
       superDbUrl.pathname = `/${dbName}`;
@@ -1743,8 +1711,18 @@ describe.skipIf(!PG17_SUPER_URL)(
       });
 
       const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-app.sql');
-      runPsqlFile(nonSuperPsqlConn(dbName), setupSql, { migration_role: 'kilocode_app' });
-      runPsqlFile(nonSuperPsqlConn(dbName), setupSql, { migration_role: 'kilocode_app' });
+      runPsqlFile(
+        nonSuperPsqlConn(dbName),
+        setupSql,
+        { migration_role: 'kilocode_app' },
+        LEASE_PSQL_ENV
+      );
+      runPsqlFile(
+        nonSuperPsqlConn(dbName),
+        setupSql,
+        { migration_role: 'kilocode_app' },
+        LEASE_PSQL_ENV
+      );
 
       const expectOptions = async () => {
         await withClient(nonSuperPostgresUrl(dbName), async admin => {
@@ -1869,7 +1847,9 @@ describe.skipIf(!PG17_SUPER_URL)(
     }, 120_000);
 
     it('uts target on PG 17: upgrades issuer privileges, preserves lease DDL and ledger writes, and drops expired leases', async () => {
-      await ensureNonSuperPostgres(PG17_SUPER_URL!);
+      await ensureNonSuperPostgres(PG17_SUPER_URL!, NONSUPER_POSTGRES_PASSWORD, {
+        grantSignalBackend: true,
+      });
       const dbName = 'mig_lease_uts_supa_test';
       await withClient(PG17_SUPER_URL!, async superAdmin => {
         await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
@@ -1880,14 +1860,14 @@ describe.skipIf(!PG17_SUPER_URL)(
       // Apply the real UTS 0000_roles.sql as non-superuser `postgres` (sets INHERIT FALSE, SET TRUE
       // on uts_owner for postgres), then create schema `uts` owned by `uts_owner`.
       const rolesSql = join(repoRoot, 'services', 'uts', 'migrations', '0000_roles.sql');
-      runPsqlFile(nonSuperPsqlConn(dbName), rolesSql);
+      runPsqlFile(nonSuperPsqlConn(dbName), rolesSql, {}, LEASE_PSQL_ENV);
       await withClient(utsPgUrl, async admin => {
         await admin.query('CREATE SCHEMA IF NOT EXISTS uts AUTHORIZATION uts_owner');
       });
 
       // Re-running setup must also remove the privileges assigned by the old UTS setup.
       const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-uts.sql');
-      const setup = () => runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
+      const setup = () => runPsqlFile(nonSuperPsqlConn(dbName), setupSql, {}, LEASE_PSQL_ENV);
       await withClient(PG17_SUPER_URL!, async superAdmin => {
         await superAdmin.query('ALTER ROLE uts_owner BYPASSRLS');
         try {
@@ -1922,7 +1902,7 @@ describe.skipIf(!PG17_SUPER_URL)(
         );
         await admin.query(`CREATE ROLE ${untrackedRole} NOLOGIN`);
       });
-      runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
+      runPsqlFile(nonSuperPsqlConn(dbName), setupSql, {}, LEASE_PSQL_ENV);
 
       // Confirm postgres holds uts_owner with INHERIT FALSE (has_usage = false) before lease.
       await withClient(utsPgUrl, async admin => {

@@ -986,6 +986,7 @@ describe('Session Sync descendant authorization', () => {
     const gates = new Map(
       rootIds.map(id => [id, Promise.withResolvers<DescendantState>()] as const)
     );
+    const memberFailure = Promise.withResolvers<void>();
     const yieldStub = getSandboxSessionStub(
       f.bindings,
       f.userId,
@@ -1005,6 +1006,10 @@ describe('Session Sync descendant authorization', () => {
       calls.push(id);
       active += 1;
       try {
+        if (id === memberRoot) {
+          await memberFailure.promise;
+          throw new Error('synthetic sibling fault');
+        }
         return await gate.promise;
       } finally {
         active -= 1;
@@ -1014,7 +1019,7 @@ describe('Session Sync descendant authorization', () => {
     try {
       await pump(() => calls.length >= 2);
       // The sibling fault reaches the batch while the handle root probe is still in flight.
-      gates.get(memberRoot)?.reject(new Error('synthetic sibling fault'));
+      memberFailure.resolve();
       await pump(() => active === 1);
       for (let turn = 0; turn < 100; turn += 1) {
         await runInDurableObject(yieldStub, () => undefined);

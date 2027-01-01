@@ -101,7 +101,6 @@ export type GitLabCredentialStore = {
     actor: GitLabCredentialActor;
     selector: GitLabCredentialSelector;
     workflowGrantId?: string;
-    authorizedIntegration?: AuthorizedGitLabIntegration;
   }): Promise<{ parent: GitLabCredentialParent; credential: unknown } | null>;
   findAuthorizedIntegrationCredential?(input: {
     actor: GitLabCredentialActor;
@@ -280,7 +279,6 @@ export class GitLabCredentialService {
     workflowGrantId?: string,
     options: {
       unenrolledFallback?: boolean;
-      authorizedIntegration?: AuthorizedGitLabIntegration;
     } = {}
   ): Promise<GitLabCredentialResult> {
     let loaded: Awaited<ReturnType<GitLabCredentialStore['findCredential']>>;
@@ -289,9 +287,6 @@ export class GitLabCredentialService {
         actor,
         selector,
         workflowGrantId,
-        ...(options.authorizedIntegration
-          ? { authorizedIntegration: options.authorizedIntegration }
-          : {}),
       });
     } catch {
       return { status: 'temporarily_unavailable' };
@@ -306,7 +301,6 @@ export class GitLabCredentialService {
     workflowGrantId: string | undefined,
     options: {
       unenrolledFallback?: boolean;
-      authorizedIntegration?: AuthorizedGitLabIntegration;
     },
     loaded: { parent: GitLabCredentialParent; credential: unknown }
   ): Promise<GitLabCredentialResult> {

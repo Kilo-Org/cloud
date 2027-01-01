@@ -1083,7 +1083,7 @@ describe('stsSsoAuthority cancellation', () => {
     }
   });
 
-  it('propagates timeoutMs so a stalled Web request aborts at the caller deadline', async () => {
+  it('applies timeoutMs as a whole-call deadline across the STS mint and the Web request', async () => {
     vi.useFakeTimers();
     const sts = binding();
     const fetchCalled = Promise.withResolvers<AbortSignal | undefined>();
@@ -1117,8 +1117,8 @@ describe('stsSsoAuthority cancellation', () => {
       const webSignal = await fetchCalled.promise;
       expect(webSignal).toBeInstanceOf(AbortSignal);
       const fetchStartedAt = Date.now();
-      await vi.advanceTimersByTimeAsync(24);
-      expect(Date.now() - fetchStartedAt).toBe(24);
+      await vi.advanceTimersByTimeAsync(14);
+      expect(Date.now() - fetchStartedAt).toBe(14);
       expect(result).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1);
       expect(result).toEqual({ outcome: 'retry' });

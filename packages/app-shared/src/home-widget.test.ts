@@ -5,7 +5,9 @@ import {
   buildHomeWidgetPresentation,
   buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
+  homeWidgetOfflineRedrawBoundaries,
   homeWidgetPresentationTimelineBoundaries,
+  homeWidgetStaleBoundary,
   glanceableSessionTitle,
   homeWidgetRefreshAt,
   homeWidgetDataSchema,
@@ -684,6 +686,39 @@ describe('native Home presentation timeline', () => {
       wake + 15 * 60 * 1000,
       now + GLANCEABLE_STALE_MS,
     ]);
+  });
+
+  it('derives finite sorted unique offline redraw boundaries including scheduled agents and midnight', () => {
+    const scheduledAt = new Date(now + 45 * 60 * 1000).toISOString();
+    const data = buildHomeWidgetData({
+      ...scope,
+      sessions: [{ status: 'scheduled', title: 'Later', scheduledAt }],
+    });
+    const boundaries = homeWidgetOfflineRedrawBoundaries(data.snapshot, data, now);
+    const localNow = new Date(now);
+    const midnight = new Date(
+      localNow.getFullYear(),
+      localNow.getMonth(),
+      localNow.getDate() + 1
+    ).getTime();
+    expect(boundaries).toContain(Date.parse(scheduledAt));
+    expect(boundaries).toContain(midnight);
+    expect(boundaries).toContain(Date.parse(data.snapshot.expiresAt));
+    expect(boundaries).toEqual([...new Set(boundaries)].sort((a, b) => a - b));
+    expect(boundaries.every(at => Number.isFinite(at) && at > now)).toBe(true);
+  });
+
+  it('shares the happy-only stale boundary rule and omits it at or after expiry', () => {
+    const data = buildHomeWidgetData({ ...scope, sessions: [{ status: 'busy' }] });
+    const staleAt = now + GLANCEABLE_STALE_MS;
+    expect(homeWidgetStaleBoundary(data.snapshot)).toBe(staleAt);
+    expect(homeWidgetStaleBoundary({ ...data.snapshot, status: 'stale' })).toBeNull();
+    expect(
+      homeWidgetStaleBoundary({
+        ...data.snapshot,
+        expiresAt: new Date(staleAt).toISOString(),
+      })
+    ).toBeNull();
   });
 
   it('drops the retry when it lands on the stale instant', () => {

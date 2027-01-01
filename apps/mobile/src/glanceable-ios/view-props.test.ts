@@ -11,6 +11,7 @@ import {
   buildHomeWidgetPresentationTimeline,
   emptyHomeWidgetDetails,
   type HomeWidgetData,
+  homeWidgetOfflineRedrawBoundaries,
 } from '@kilocode/app-shared/home-widget';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -339,6 +340,34 @@ describe('Home-only presentation and timeline', () => {
       Date.parse(wake) + 16 * 60_000
     );
     expect(afterRetry.home).toMatchObject({ scheduledAt: wake, awaitingUpdate: false });
+  });
+
+  it('emits one future frame per shared offline boundary, including scheduled agents and midnight', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    const scheduledAt = new Date(NOW + 45 * 60_000).toISOString();
+    const snapshot = snapshotFor([{ status: 'busy' }]);
+    const data: HomeWidgetData = {
+      snapshot,
+      details: {
+        ...emptyHomeWidgetDetails(),
+        scheduledAgents: [{ title: 'Later', scheduledAt }],
+      },
+    };
+    const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, data, NOW));
+    const frames = widgetTimelineFrames(snapshot, props, translate, data) ?? [];
+    const localNow = new Date(NOW);
+    const midnight = new Date(
+      localNow.getFullYear(),
+      localNow.getMonth(),
+      localNow.getDate() + 1
+    ).getTime();
+    expect(frames.map(frame => frame.date.getTime())).toEqual([
+      NOW,
+      ...homeWidgetOfflineRedrawBoundaries(snapshot, data, NOW),
+    ]);
+    expect(frames.map(frame => frame.date.getTime())).toContain(Date.parse(scheduledAt));
+    expect(frames.map(frame => frame.date.getTime())).toContain(midnight);
   });
 
   it('builds one Home presentation per emitted future frame without the discarded helpers', () => {

@@ -12,6 +12,7 @@ import {
   glanceableAgentsSnapshotSchema,
   glanceableNeedsInputKind,
   GLANCEABLE_NEEDS_INPUT_STATUSES,
+  GLANCEABLE_STALE_MS,
   GLANCEABLE_STATUS_KIND_RANK,
   GLANCEABLE_STATUS_KINDS,
   GLANCEABLE_TITLE_LIMIT,
@@ -30,7 +31,7 @@ import {
   type GlanceableTerminalStatus,
   compareSessionInstant,
 } from './glanceable-agents-snapshot';
-import { epochMsToIso, timestampMs, timestampToIso } from './utils';
+import { epochMsToIso, parseTimestamp, timestampMs, timestampToIso } from './utils';
 
 export const HOME_WIDGET_DETAIL_LIMIT = 3;
 const titleSchema = z.string().max(GLANCEABLE_TITLE_LIMIT);
@@ -458,4 +459,56 @@ export function buildHomeWidgetPresentationTimeline(
     at,
     home: buildHomeWidgetPresentation(data, at),
   }));
+}
+
+/**
+ * The instant a happy snapshot turns stale, or null when it is already at or
+ * past its expiry (or not a happy snapshot). One rule shared by the timeline
+ * frame and offline redraw boundaries so both age an unchanged snapshot alike.
+ */
+export function homeWidgetStaleBoundary(snapshot: GlanceableAgentsSnapshot): number | null {
+  if (snapshot.status !== 'happy') return null;
+  const staleAt = parseTimestamp(snapshot.updatedAt).getTime() + GLANCEABLE_STALE_MS;
+  return staleAt >= parseTimestamp(snapshot.expiresAt).getTime() ? null : staleAt;
+}
+
+function nextLocalMidnight(at: number): number {
+  const date = new Date(at);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+}
+
+/**
+ * The instants a placed widget's rendered copy or state can change without new
+ * data. Native redraw alarms, props-cache deadlines, and WidgetKit timeline
+ * frames all read this one list, so offline aging cannot disagree across
+ * platforms or with what a later render would draw.
+ */
+export function homeWidgetOfflineRedrawBoundaries(
+  snapshot: GlanceableAgentsSnapshot,
+  homeData: HomeWidgetData,
+  builtAt: number
+): number[] {
+  if (isTerminalGlanceableStatus(snapshot.status)) return [];
+  const boundaries: number[] = [];
+  const add = (boundary: number): void => {
+    if (Number.isFinite(boundary) && boundary > builtAt && !boundaries.includes(boundary)) {
+      boundaries.push(boundary);
+    }
+  };
+  if (snapshot.status === 'happy' || snapshot.status === 'stale') {
+    add(parseTimestamp(snapshot.expiresAt).getTime());
+  }
+  const staleAt = homeWidgetStaleBoundary(snapshot);
+  if (staleAt !== null) add(staleAt);
+  for (const boundary of homeWidgetPresentationTimelineBoundaries(homeData, builtAt)) {
+    add(boundary);
+  }
+  for (const agent of homeData.details.scheduledAgents) {
+    if (agent.scheduledAt !== null) {
+      add(parseTimestamp(agent.scheduledAt).getTime());
+    }
+  }
+  add(nextLocalMidnight(builtAt));
+  // eslint-disable-next-line unicorn/no-array-sort -- the local array is owned by this call and Hermes lacks Array.prototype.toSorted
+  return boundaries.sort((a, b) => a - b);
 }

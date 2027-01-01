@@ -178,4 +178,61 @@ describe('resolveUsageDimensions', () => {
     expect(selectCalls).toHaveLength(1);
     expect(insertCalls).toHaveLength(0);
   });
+
+  it('does not cache keys resolved from the initial SELECT when remember is false', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [
+        [{ kind: 'http_user_agent', key: 'read-only-agent' }],
+        [{ kind: 'http_user_agent', key: 'read-only-agent' }],
+      ],
+    });
+    await resolveUsageDimensions(
+      executor,
+      { http_user_agent: ['read-only-agent'] },
+      { remember: false }
+    );
+    expect(selectCalls).toHaveLength(1);
+    await resolveUsageDimensions(executor, { http_user_agent: ['read-only-agent'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(0);
+  });
+
+  it('does not cache keys returned by INSERT when remember is false', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [[], []],
+      insertResults: [['uncommitted-model'], ['uncommitted-model']],
+    });
+    await resolveUsageDimensions(
+      executor,
+      { usage_model: ['uncommitted-model'] },
+      { remember: false }
+    );
+    expect(selectCalls).toHaveLength(1);
+    expect(insertCalls).toHaveLength(1);
+    await resolveUsageDimensions(executor, { usage_model: ['uncommitted-model'] });
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(2);
+  });
+
+  it('does not cache keys resolved from the fallback SELECT when remember is false', async () => {
+    const { executor, selectCalls, insertCalls } = fakeExecutor({
+      selectResults: [
+        [],
+        [{ kind: 'usage_model', key: 'concurrent-model' }],
+        [],
+        [{ kind: 'usage_model', key: 'concurrent-model' }],
+      ],
+      insertResults: [[], []],
+    });
+    await resolveUsageDimensions(
+      executor,
+      { usage_model: ['concurrent-model'] },
+      { remember: false }
+    );
+    expect(selectCalls).toHaveLength(2);
+    expect(insertCalls).toHaveLength(1);
+    await resolveUsageDimensions(executor, { usage_model: ['concurrent-model'] });
+    expect(selectCalls).toHaveLength(4);
+    expect(insertCalls).toHaveLength(2);
+  });
 });

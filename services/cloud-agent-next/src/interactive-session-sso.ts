@@ -1,7 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { getWorkerDb, type WorkerDb } from '@kilocode/db/client';
 import { TRPCError } from '@trpc/server';
-import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsInteractiveOrganizationCredential,
+  admitsInteractiveOrganizationCredentials,
+} from '@kilocode/worker-utils/organization-sso';
 import type { Env } from './types.js';
 
 /**
@@ -143,6 +146,63 @@ export async function requireInteractiveSessionSso(
   }
 }
 
+type BatchedInteractiveSsoCheck = { organizationId: string; check: Promise<void> };
+
+/**
+ * Evaluates several uncached organizations in one batched read, registering each organization's
+ * check as in flight so concurrent callers coalesce on it. Each entry is deregistered as soon as
+ * its own check settles so a retry re-reads the live policy instead of observing a settled result.
+ */
+function createBatchedInteractiveSsoChecks(
+  source: Pick<Env, 'HYPERDRIVE'> | InteractiveSsoPolicyDb,
+  state: InteractiveSsoRequestState,
+  organizationIds: readonly string[]
+): BatchedInteractiveSsoCheck[] {
+  const batch = (async () => {
+    try {
+      const admitted = await admitsInteractiveOrganizationCredentials(
+        interactiveSsoPolicyDb(source),
+        {
+          organizationIds,
+          amr: state.sso.amr,
+          tokenOrganizationId: state.sso.tokenOrganizationId,
+          ssoOrganizationId: state.sso.ssoOrganizationId,
+        }
+      );
+      return { admitted, error: null as unknown };
+    } catch (error) {
+      return { admitted: new Map<string, boolean>(), error };
+    }
+  })();
+
+  return organizationIds.map(organizationId => {
+    const check = batch.then(result => {
+      if (result.error !== null) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Organization SSO policy is unavailable',
+          cause: result.error,
+        });
+      }
+      if (result.admitted.get(organizationId) !== true) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      }
+      state.admittedOrganizationIds.add(organizationId);
+    });
+    state.inFlightChecks.set(organizationId, check);
+    const cleanup = () => {
+      if (state.inFlightChecks.get(organizationId) === check) {
+        state.inFlightChecks.delete(organizationId);
+      }
+    };
+    void check.then(cleanup, cleanup);
+    return { organizationId, check };
+  });
+}
+
 /**
  * Keeps the items whose organization the request's interactive credential may act for. An item
  * with no organization is personal and stays; an organization whose live policy refuses the
@@ -153,7 +213,8 @@ export async function filterInteractiveSessionSso<T>(
   items: T[],
   organizationIdOf: (item: T) => string | null | undefined
 ): Promise<T[]> {
-  if (interactiveSso.getStore() === undefined || items.length === 0) return items;
+  const state = interactiveSso.getStore();
+  if (state === undefined || items.length === 0) return items;
   const canonicalOrganizationIds = items.map(item => {
     const organizationId = organizationIdOf(item);
     return organizationId === null || organizationId === undefined
@@ -165,19 +226,47 @@ export async function filterInteractiveSessionSso<T>(
   ];
   if (organizationIds.length === 0) return items;
 
+  const { sso } = state;
+  const pendingOrganizationIds: string[] = [];
+  const checks: BatchedInteractiveSsoCheck[] = [];
+  for (const organizationId of organizationIds) {
+    if (
+      (sso.admittedOrganizationId !== undefined &&
+        sso.admittedOrganizationId.toLowerCase() === organizationId) ||
+      state.admittedOrganizationIds.has(organizationId)
+    ) {
+      continue;
+    }
+    const inFlight = state.inFlightChecks.get(organizationId);
+    if (inFlight !== undefined) {
+      checks.push({ organizationId, check: inFlight });
+      continue;
+    }
+    pendingOrganizationIds.push(organizationId);
+  }
+
   const refused = new Set<string>();
-  const results = await Promise.allSettled(
-    organizationIds.map(organizationId => requireInteractiveSessionSso(source, organizationId))
-  );
+  if (pendingOrganizationIds.length === 1 && pendingOrganizationIds[0] !== undefined) {
+    const organizationId = pendingOrganizationIds[0];
+    checks.push({
+      organizationId,
+      check: requireInteractiveSessionSso(source, organizationId),
+    });
+  } else if (pendingOrganizationIds.length > 1) {
+    checks.push(...createBatchedInteractiveSsoChecks(source, state, pendingOrganizationIds));
+  }
+
+  const results = await Promise.allSettled(checks.map(entry => entry.check));
   for (const [index, result] of results.entries()) {
     if (result.status === 'fulfilled') continue;
     if (result.reason instanceof TRPCError && result.reason.code === 'FORBIDDEN') {
-      const organizationId = organizationIds[index];
+      const organizationId = checks[index]?.organizationId;
       if (organizationId !== undefined) refused.add(organizationId);
       continue;
     }
     throw result.reason;
   }
+
   if (refused.size === 0) return items;
   return items.filter((_, index) => {
     const organizationId = canonicalOrganizationIds[index];

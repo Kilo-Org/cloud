@@ -9,6 +9,7 @@ import {
   decideOrganizationSsoPolicy,
   interactiveSsoProof,
   type EffectiveOrganizationSsoPolicy,
+  type OrganizationSsoInput,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
   type SsoProof,
@@ -127,14 +128,15 @@ export function organizationSsoAuthorityRowsSql(organizationId: SQLWrapper) {
 }
 
 /**
- * The rows the shared policy decision reads for one organization: the organization and its
- * parent. The parent is read without a `deleted_at` filter: the decision itself reports a
+ * The rows the shared policy decision reads for the given organizations: each organization and
+ * its parent. The parent is read without a `deleted_at` filter: the decision itself reports a
  * soft-deleted parent as `deleted_parent`.
  */
 async function loadOrganizationSsoRows(
   db: OrganizationSsoDb,
-  organizationId: string
+  organizationIds: readonly string[]
 ): Promise<OrganizationSsoRow[]> {
+  if (organizationIds.length === 0) return [];
   return db
     .select({
       id: organizations.id,
@@ -151,7 +153,7 @@ async function loadOrganizationSsoRows(
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
-    .where(eq(organizations.id, organizationId));
+    .where(inArray(organizations.id, [...organizationIds]));
 }
 
 /** Collects the normalized domains and those whose normalization changes the stored value. */
@@ -204,14 +206,13 @@ export function buildSsoAuthoritiesByDomain(
 }
 
 /**
- * The effective SSO policy decided from rows already read in this request, plus the live
+ * The shared policy input decided from rows already read in this request, plus the live
  * authority of every domain those rows claim.
  */
-async function effectivePolicyForRows(
+async function loadOrganizationSsoPolicyInput(
   db: OrganizationSsoDb,
-  organizationRows: readonly OrganizationSsoRow[],
-  organizationId: string
-): Promise<EffectiveOrganizationSsoPolicy> {
+  organizationRows: readonly OrganizationSsoRow[]
+): Promise<OrganizationSsoInput> {
   let preloadedAuthorities = true;
   for (const organization of organizationRows) {
     if (organization.domainAuthorities === undefined) preloadedAuthorities = false;
@@ -227,13 +228,25 @@ async function effectivePolicyForRows(
     fallbackRows
   );
 
+  return {
+    organizationsById: new Map(
+      organizationRows.map(organization => [organization.id, organization])
+    ),
+    authoritiesByDomain,
+  };
+}
+
+/**
+ * The effective SSO policy decided from rows already read in this request, plus the live
+ * authority of every domain those rows claim.
+ */
+async function effectivePolicyForRows(
+  db: OrganizationSsoDb,
+  organizationRows: readonly OrganizationSsoRow[],
+  organizationId: string
+): Promise<EffectiveOrganizationSsoPolicy> {
   return decideOrganizationSsoPolicy(
-    {
-      organizationsById: new Map(
-        organizationRows.map(organization => [organization.id, organization])
-      ),
-      authoritiesByDomain,
-    },
+    await loadOrganizationSsoPolicyInput(db, organizationRows),
     organizationId
   );
 }
@@ -245,7 +258,7 @@ export async function findEffectiveOrganizationSsoStatus(
 ): Promise<'required' | 'not_required' | 'misconfigured'> {
   // The same organization may arrive in either UUID case; the rows and the lookup are canonical.
   const canonicalOrganizationId = organizationId.toLowerCase();
-  const rows = await loadOrganizationSsoRows(db, canonicalOrganizationId);
+  const rows = await loadOrganizationSsoRows(db, [canonicalOrganizationId]);
   return (await effectivePolicyForRows(db, rows, canonicalOrganizationId)).status;
 }
 
@@ -307,7 +320,7 @@ export async function admitsInteractiveOrganizationCredential(
   const canonicalOrganizationId = params.organizationId.toLowerCase();
   const policy = await effectivePolicyForRows(
     db,
-    await loadOrganizationSsoRows(db, canonicalOrganizationId),
+    await loadOrganizationSsoRows(db, [canonicalOrganizationId]),
     canonicalOrganizationId
   );
   return admitsSsoPolicy(
@@ -318,6 +331,41 @@ export async function admitsInteractiveOrganizationCredential(
       workosOrganizationId: params.ssoOrganizationId,
     })
   );
+}
+
+/**
+ * Whether an interactive organization credential may act for each organization, evaluated from
+ * one batched read of their live rows. Keys of the returned map are lowercased organization IDs;
+ * every requested ID is present, including ones whose read found no organization.
+ */
+export async function admitsInteractiveOrganizationCredentials(
+  db: OrganizationSsoDb,
+  params: {
+    organizationIds: readonly string[];
+    amr: readonly string[] | undefined;
+    tokenOrganizationId?: string | null;
+    ssoOrganizationId?: string;
+  }
+): Promise<Map<string, boolean>> {
+  const canonicalOrganizationIds = [
+    ...new Set(params.organizationIds.map(organizationId => organizationId.toLowerCase())),
+  ];
+  if (canonicalOrganizationIds.length === 0) return new Map();
+  const rows = await loadOrganizationSsoRows(db, canonicalOrganizationIds);
+  const policyInput = await loadOrganizationSsoPolicyInput(db, rows);
+  const proof = interactiveSsoProof({
+    amr: params.amr,
+    tokenOrganizationId: params.tokenOrganizationId,
+    workosOrganizationId: params.ssoOrganizationId,
+  });
+  const admissions = new Map<string, boolean>();
+  for (const organizationId of canonicalOrganizationIds) {
+    admissions.set(
+      organizationId,
+      admitsSsoPolicy(decideOrganizationSsoPolicy(policyInput, organizationId), proof)
+    );
+  }
+  return admissions;
 }
 
 /** Whether a credential may act for the organization at all. */

@@ -4,7 +4,7 @@
  */
 import { RELAY_ERROR_CODES } from '@kilocode/session-ingest-contracts';
 
-import { normalizeCliEvent, isChatEvent, type ChatEvent } from './normalizer';
+import { normalizeCliEvent, isChatEvent, type ChatEvent, type NormalizedEvent } from './normalizer';
 import {
   replaySnapshotPage,
   replayStoredMessages,
@@ -40,11 +40,7 @@ import type {
   SessionSnapshotPage,
   SessionSnapshotPageOutcome,
 } from './types';
-import {
-  UserWebCommandError,
-  type UserWebCliEvent,
-  type UserWebConnection,
-} from './user-web-connection';
+import { UserWebCommandError, type UserWebConnection } from './user-web-connection';
 import {
   CLI_SNAPSHOT_BUFFER_MAX_EVENTS,
   CLI_SNAPSHOT_REPLAY_DEADLINE_MS,
@@ -583,6 +579,14 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         .finally(request.settle);
     }
 
+    function dispatchNormalizedEvent(normalized: NormalizedEvent): void {
+      if (isChatEvent(normalized)) {
+        sink.onChatEvent(normalized);
+      } else {
+        sink.onServiceEvent(normalized);
+      }
+    }
+
     function handleEventMessage(
       sessionId: string,
       parentSessionId: string | undefined,
@@ -594,11 +598,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       const normalized = normalizeCliEvent(event, data);
       if (!normalized) return;
 
-      if (isChatEvent(normalized)) {
-        sink.onChatEvent(normalized);
-      } else {
-        sink.onServiceEvent(normalized);
-      }
+      dispatchNormalizedEvent(normalized);
     }
 
     function stopForDisconnectedSession(): void {
@@ -802,9 +802,9 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         };
         const touchedChildren = new Map<string, ChildRecovery>();
 
-        let bufferedCliEvents: UserWebCliEvent[] | null = [];
+        let bufferedCliEvents: NormalizedEvent[] | null = [];
         let readSessionId = config.kiloSessionId;
-        let bufferedEventsFromSupersededSnapshot: UserWebCliEvent[] = [];
+        let bufferedEventsFromSupersededSnapshot: NormalizedEvent[] = [];
         let snapshotReplayGeneration = 0;
         // The read that currently gates live delivery, if any.
         let snapshotRead: SnapshotRead | null = null;
@@ -835,8 +835,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           const events = bufferedCliEvents;
           bufferedCliEvents = null;
           const drain = () => {
-            for (const msg of events ?? []) {
-              handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
+            for (const event of events ?? []) {
+              dispatchNormalizedEvent(event);
             }
           };
           if (sink.batch) sink.batch(drain);
@@ -1157,11 +1157,13 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 bufferedCliEvents.length + bufferedEventsFromSupersededSnapshot.length <
                 CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1
               ) {
-                bufferedCliEvents.push(msg);
+                bufferedCliEvents.push(event);
                 return;
               }
               snapshotRead?.fail();
             }
+            if (event) dispatchNormalizedEvent(event);
+            return;
           }
           handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
         });

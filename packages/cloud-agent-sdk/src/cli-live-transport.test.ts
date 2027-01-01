@@ -1252,6 +1252,68 @@ describe('CliLiveTransport unified user web connection', () => {
     transport.destroy();
   });
 
+  it('normalizes buffered chat and immediate service events once', async () => {
+    let resolveSnapshot: ((snapshot: SessionSnapshot) => void) | undefined;
+    const fetchSnapshot = jest.fn(
+      () =>
+        new Promise<SessionSnapshot>(resolve => {
+          resolveSnapshot = resolve;
+        })
+    );
+    const { userWebConnection, transport, chatEvents, serviceEvents } = createTransportWithSinks({
+      fetchSnapshot,
+    });
+    transport.connect();
+
+    let chatInfoReads = 0;
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'message.updated',
+      data: {
+        get info() {
+          chatInfoReads += 1;
+          return {
+            id: 'msg-counted',
+            sessionID: KILO_SESSION_ID,
+            role: 'assistant',
+            time: { created: 1 },
+          };
+        },
+      },
+    });
+    let serviceStatusReads = 0;
+    userWebConnection.emitCli({
+      sessionId: KILO_SESSION_ID,
+      event: 'session.status',
+      data: {
+        sessionID: KILO_SESSION_ID,
+        get status() {
+          serviceStatusReads += 1;
+          return { type: 'busy' };
+        },
+      },
+    });
+
+    expect(chatEvents).toHaveLength(0);
+    expect(serviceEvents).toEqual([expect.objectContaining({ type: 'session.status' })]);
+    expect(chatInfoReads).toBe(1);
+    expect(serviceStatusReads).toBe(1);
+
+    resolveSnapshot?.(makeSnapshot({ id: KILO_SESSION_ID }));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(chatEvents).toEqual([
+      expect.objectContaining({
+        type: 'message.updated',
+        info: expect.objectContaining({ id: 'msg-counted' }),
+      }),
+    ]);
+    expect(chatInfoReads).toBe(1);
+    expect(serviceStatusReads).toBe(1);
+    transport.destroy();
+  });
+
   it('delivers the CLI part update event time to the sink', () => {
     const { userWebConnection, transport, chatEvents } = createTransportWithSinks();
     transport.connect();

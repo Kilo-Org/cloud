@@ -459,7 +459,7 @@ describe('deliverCallbackJob', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     });
 
-    it('delivers an e2e self-callback URL in e2e only', async () => {
+    it('delivers a configured worker self-callback URL in e2e and development', async () => {
       const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
       vi.stubGlobal('fetch', fetchMock);
       const url =
@@ -481,6 +481,21 @@ describe('deliverCallbackJob', () => {
       await expect(
         deliverCallbackJob({ url }, mockPayload, 1, {
           env: { ENVIRONMENT: 'staging', WORKER_URL: 'https://worker.example.test' },
+        })
+      ).resolves.toMatchObject({ type: 'failed' });
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      fetchMock.mockClear();
+      await expect(
+        deliverCallbackJob({ url }, mockPayload, 1, {
+          env: { ENVIRONMENT: 'development', WORKER_URL: 'https://worker.example.test' },
+        })
+      ).resolves.toEqual({ type: 'success' });
+      expect(fetchMock).toHaveBeenCalledWith(url, expect.anything());
+      fetchMock.mockClear();
+      await expect(
+        deliverCallbackJob({ url }, mockPayload, 1, {
+          env: { ENVIRONMENT: 'development' },
         })
       ).resolves.toMatchObject({ type: 'failed' });
       expect(fetchMock).not.toHaveBeenCalled();

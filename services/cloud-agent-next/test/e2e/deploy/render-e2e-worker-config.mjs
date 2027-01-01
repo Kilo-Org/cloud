@@ -10,6 +10,7 @@ const targetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-test.jsonc'
 const localTargetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-local.jsonc');
 const e2eWorkersTestTargetConfigPath = join(packageDir, '.wrangler', 'wrangler.e2e-workers.jsonc');
 const localDevVarsPath = join(packageDir, '.wrangler', '.dev.vars.e2e-local');
+const runtimeDevVarsPath = join(packageDir, '.dev.vars');
 const e2eEntryPath = '../src/e2e-entry.ts';
 const E2E_WORKER_NAME = 'cloud-agent-e2e-test';
 const E2E_WORKERS_TEST_WORKER_NAME = 'cloud-agent-e2e-workers-test';
@@ -451,6 +452,42 @@ function rebaseContainers(containers) {
   }));
 }
 
+function readDevVars(filePath) {
+  let content;
+  try {
+    content = readFileSync(filePath, 'utf8');
+  } catch {
+    return {};
+  }
+  const vars = {};
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line);
+    if (!match) continue;
+    let value = match[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    vars[match[1]] = value;
+  }
+  return vars;
+}
+
+function httpsOrigin(value) {
+  if (typeof value !== 'string' || value.length === 0) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:' || parsed.username !== '' || parsed.password !== '') {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Local e2e config for `wrangler dev --env dev`. It keeps the preserved `env.dev`
  * but rebases every relative path for the `.wrangler/` location: the top-level
@@ -460,7 +497,7 @@ function rebaseContainers(containers) {
  * `v10`. The surface secret is not rendered here: it is delivered through the
  * generated `.wrangler/.dev.vars` (see `renderLocal`).
  */
-export function buildLocalE2eWorkerConfig(sourceConfig) {
+export function buildLocalE2eWorkerConfig(sourceConfig, { workerUrl } = {}) {
   const config = structuredClone(sourceConfig);
 
   config.$schema = '../node_modules/wrangler/config-schema.json';
@@ -489,6 +526,10 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
       STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
     };
+    const capturedWorkerOrigin = httpsOrigin(workerUrl);
+    if (capturedWorkerOrigin !== undefined) {
+      dev.vars.WORKER_URL = capturedWorkerOrigin;
+    }
     dev.services = [
       ...(dev.services ?? []).filter(binding => binding.binding !== 'STS'),
       {
@@ -506,7 +547,9 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
 
 export function renderLocal() {
   const source = parse(readFileSync(sourceConfigPath, 'utf8'));
-  const rendered = buildLocalE2eWorkerConfig(source);
+  const rendered = buildLocalE2eWorkerConfig(source, {
+    workerUrl: readDevVars(runtimeDevVarsPath).WORKER_URL,
+  });
   mkdirSync(dirname(localTargetConfigPath), { recursive: true });
   writeFileSync(localTargetConfigPath, `${JSON.stringify(rendered, null, 2)}\n`);
   writeFileSync(localDevVarsPath, '', { mode: 0o600 });

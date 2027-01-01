@@ -206,6 +206,26 @@ describe('callbackAuth', () => {
         callbackUrl
       )
     ).toBeNull();
+
+    const developmentEnv = {
+      STS,
+      ENVIRONMENT: 'development',
+      WORKER_URL: 'https://worker.example.test',
+    };
+    expect(await callbackAuth(developmentEnv, { url: callbackUrl })).toEqual({
+      kind: 'headers',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    expect(resolveCallbackDeliveryUrl(developmentEnv, callbackUrl)?.href).toBe(callbackUrl);
+    expect(resolveCallbackDeliveryUrl(developmentEnv, `${callbackUrl}?extra=1`)).toBeNull();
+    expect(resolveCallbackDeliveryUrl(developmentEnv, `${callbackUrl}#fragment`)).toBeNull();
+    expect(
+      resolveCallbackDeliveryUrl(
+        { ...developmentEnv, WORKER_URL: 'https://other.example.test' },
+        callbackUrl
+      )
+    ).toBeNull();
+    expect(resolveCallbackDeliveryUrl({ ENVIRONMENT: 'development' }, callbackUrl)).toBeNull();
   });
 
   it.each(['ftp://example.com/callback', 'http://example.com/callback'])(

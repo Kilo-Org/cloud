@@ -154,7 +154,10 @@ function isLegacySecurityCallback(parsed: URL): boolean {
 }
 
 function isE2eCallbackTarget(env: CallbackSenderAuthEnv, parsed: URL): boolean {
-  if (env.ENVIRONMENT !== 'e2e' || env.WORKER_URL === undefined) return false;
+  const environment = env.ENVIRONMENT;
+  if ((environment !== 'e2e' && environment !== 'development') || env.WORKER_URL === undefined) {
+    return false;
+  }
   const worker = parseCallbackUrl(env.WORKER_URL);
   if (worker === null || worker.protocol !== 'https:') return false;
   return (

@@ -292,3 +292,24 @@ it('rebases only the runtime-free base for local HTTP E2E startup', () => {
     bucket_name: 'cloud-agent-runtime-dev',
   });
 });
+
+it('uses a captured HTTPS worker origin for local test callbacks', () => {
+  const source = parse(readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
+  const output = buildLocalE2eWorkerConfig(source, {
+    workerUrl: 'https://worker.example.test/path',
+  });
+  expect(output.env.dev.vars.WORKER_URL).toBe('https://worker.example.test');
+
+  const insecure = buildLocalE2eWorkerConfig(source, {
+    workerUrl: 'http://worker.example.test',
+  });
+  expect(insecure.env.dev.vars.WORKER_URL).toBe(source.env.dev.vars.WORKER_URL);
+
+  const credentialUrl = new URL('https://worker.example.test');
+  credentialUrl.username = 'u';
+  credentialUrl.password = 'p';
+  const withCredentials = buildLocalE2eWorkerConfig(source, {
+    workerUrl: credentialUrl.href,
+  });
+  expect(withCredentials.env.dev.vars.WORKER_URL).toBe(source.env.dev.vars.WORKER_URL);
+});

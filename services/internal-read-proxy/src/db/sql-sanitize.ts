@@ -701,17 +701,6 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
   return totalCount === 0 ? '' : ` [tables: ${totalCount}]`;
 }
 
-/**
- * Produces a deterministic, shape-only SQL preview capped at
- * `INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS` characters for audit logs.
- * - Returns `[redacted credential in sql]` without lexing or echoing SQL when the input contains a
- *   credential prefix or matches the Authorization-header pattern.
- * - Strips comments and preserves only the allowlisted SQL keywords, parameters, and punctuation
- *   verbatim; every other word, quoted identifier, and string/dollar-quoted/number literal becomes
- *   `?`, so sensitive text can never reach the preview.
- * - When the preview is truncated, keeps a bounded head and tail around ` ... ` and appends only
- *   ` [tables: N]` with the referenced relation count; relation names are never emitted.
- */
 // Shape-only previews: only this safe SQL keyword inventory survives verbatim; every other
 // word, quoted identifier, and literal becomes `?`, so sensitive identifier text (credential-
 // like names, emails, tokens split across markers) can never reach the audit preview.
@@ -787,6 +776,11 @@ const PREVIEW_KEYWORDS = new Set([
   'primary',
   'key',
 ]);
+
+/**
+ * Formats and truncates already-lexed tokens for audit previews using `PREVIEW_KEYWORDS`;
+ * shared by `redactSqlPreview` and `analyzeSingleStatementSql`.
+ */
 function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
   const parts: string[] = [];
   for (const tok of tokens) {
@@ -837,6 +831,17 @@ function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
   return `${collapsed.slice(0, keepHead)} ... ${collapsed.slice(-keepTail)}${boundedRelSuffix}`;
 }
 
+/**
+ * Produces a deterministic, shape-only SQL preview capped at
+ * `INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS` characters for audit logs.
+ * - Returns `[redacted credential in sql]` without lexing or echoing SQL when the input contains a
+ *   credential prefix or matches the Authorization-header pattern.
+ * - Strips comments and preserves only the allowlisted SQL keywords, parameters, and punctuation
+ *   verbatim; every other word, quoted identifier, and string/dollar-quoted/number literal becomes
+ *   `?`, so sensitive text can never reach the preview.
+ * - When the preview is truncated, keeps a bounded head and tail around ` ... ` and appends only
+ *   ` [tables: N]` with the referenced relation count; relation names are never emitted.
+ */
 export function redactSqlPreview(sql: string): string {
   if (hasCredentialPrefix(sql) || INTERNAL_READ_PROXY_AUTH_HEADER_PATTERN.test(sql)) {
     // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or

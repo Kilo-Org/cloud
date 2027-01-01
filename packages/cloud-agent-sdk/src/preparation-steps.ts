@@ -76,6 +76,20 @@ export const NON_FATAL_COMMAND_PHASE_KINDS = {
 export type NonFatalCommandPhaseKind =
   (typeof NON_FATAL_COMMAND_PHASE_KINDS)[keyof typeof NON_FATAL_COMMAND_PHASE_KINDS];
 
+/**
+ * Canonical user-facing labels for preparation command kinds. Legacy events
+ * without a kind use `fallback`. The wrapper-shared protocol mirrors this map
+ * because the isolated wrapper bundle cannot resolve a workspace package.
+ */
+export const SETUP_COMMAND_LABELS = {
+  build: 'Build command',
+  session_setup: 'Session setup command',
+  start: 'Start command',
+  fallback: 'Setup command',
+} as const;
+
+export type SetupCommandKind = Exclude<keyof typeof SETUP_COMMAND_LABELS, 'fallback'>;
+
 export function nonFatalCommandPhaseKind(key: string): NonFatalCommandPhaseKind | undefined {
   return Object.hasOwn(NON_FATAL_COMMAND_PHASE_KINDS, key)
     ? NON_FATAL_COMMAND_PHASE_KINDS[key as keyof typeof NON_FATAL_COMMAND_PHASE_KINDS]

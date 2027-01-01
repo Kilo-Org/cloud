@@ -1,6 +1,7 @@
 import {
   CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH,
   CONTROL_PLANE_COMMAND_TEXT_MAX_LENGTH,
+  CONTROL_PLANE_SETUP_COMMAND_LABELS,
   CONTROL_PLANE_SETUP_EVENTS,
   type ControlPlaneCommandFailure,
   type ControlPlaneRouteSpec,
@@ -363,12 +364,6 @@ function assertAllowedCloneUrl(url: string, allowFileProtocolForTest: boolean): 
   if (!allowed) reject();
 }
 
-const SETUP_COMMAND_LABEL: Record<ControlPlaneSetupCommandKind, string> = {
-  build: 'Setup command',
-  session_setup: 'Session setup command',
-  start: 'Start command',
-};
-
 export function createRepositoryPreparation(
   deps: RepositoryPreparationDeps
 ): RepositoryPreparation {
@@ -610,7 +605,7 @@ export function createRepositoryPreparation(
     execute = runSetup
   ): Promise<ControlPlaneCommandFailure[]> {
     const { commands, kind, directory, env, redact, signal, onEvent, logContext } = input;
-    const label = SETUP_COMMAND_LABEL[kind];
+    const label = CONTROL_PLANE_SETUP_COMMAND_LABELS[kind];
     const failures: ControlPlaneCommandFailure[] = [];
     // Spec §9: a setup failure must show the command output, so each command's
     // start, output and end are reported, not only written to the wrapper log.

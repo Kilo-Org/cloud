@@ -8,6 +8,7 @@ import {
   isStrippedRepositorySelectionGitEnvVar,
 } from '../../../src/shared/runtime-environment.js';
 import {
+  CONTROL_PLANE_SETUP_COMMAND_LABELS,
   CONTROL_PLANE_SETUP_EVENTS,
   type ControlPlaneSetupEvent,
 } from '../../../src/shared/control-plane-protocol.js';
@@ -107,15 +108,20 @@ export function builderSetupEnvironment(input: {
 export function setupEventLine(event: ControlPlaneSetupEvent): string | null {
   const properties = event.properties as Record<string, unknown>;
   const command = typeof properties.command === 'number' ? properties.command : undefined;
+  const kind = properties.kind;
+  const label =
+    kind === 'build' || kind === 'session_setup' || kind === 'start'
+      ? CONTROL_PLANE_SETUP_COMMAND_LABELS[kind]
+      : CONTROL_PLANE_SETUP_COMMAND_LABELS.fallback;
   switch (event.type) {
     case CONTROL_PLANE_SETUP_EVENTS.started:
-      return `▶ Setup command ${command} of ${String(properties.commandCount)}`;
+      return `▶ ${label} ${command} of ${String(properties.commandCount)}`;
     case CONTROL_PLANE_SETUP_EVENTS.output:
       return typeof properties.output === 'string' ? properties.output.replace(/\n$/, '') : null;
     case CONTROL_PLANE_SETUP_EVENTS.finished:
       return properties.exitCode === 0
-        ? `✓ Setup command ${command} finished`
-        : `✗ ${typeof properties.safeError === 'string' ? properties.safeError : `Setup command ${command} failed`} (exit ${String(properties.exitCode)})`;
+        ? `✓ ${label} ${command} finished`
+        : `✗ ${typeof properties.safeError === 'string' ? properties.safeError : `${label} ${command} failed`} (exit ${String(properties.exitCode)})`;
     default:
       return null;
   }

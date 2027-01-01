@@ -49,7 +49,7 @@ describe('commandFailureNote', () => {
         outputTail: 'x\r\ny',
       },
     ]);
-    expect(normalized).toContain('Environment build command 2 (`a\nb\nc`) exited 127.');
+    expect(normalized).toContain('Build command 2 (`a\nb\nc`) exited 127.');
     expect(normalized).toContain('Last output: x\ny');
     expect(normalized).not.toContain('\r');
   });

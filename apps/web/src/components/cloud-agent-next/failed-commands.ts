@@ -1,4 +1,5 @@
 import {
+  SETUP_COMMAND_LABELS,
   nonFatalCommandPhaseKind,
   type NonFatalCommandPhaseKind,
   type PreparationAttempt,
@@ -54,7 +55,7 @@ export function failedCommandRows(attempt: PreparationAttempt): FailedCommandRow
 }
 
 export function describeFailedCommand(row: FailedCommandRow): string {
-  const label = row.kind === 'start' ? 'Start command' : 'Session setup command';
+  const label = SETUP_COMMAND_LABELS[row.kind];
   const position =
     row.commandCount === undefined
       ? `${row.commandIndex + 1}`

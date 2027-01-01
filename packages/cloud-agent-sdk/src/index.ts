@@ -265,6 +265,7 @@ export {
   NON_FATAL_COMMAND_PHASE_KINDS,
   PREPARATION_STEP_KEYS,
   PREPARING_STEPS,
+  SETUP_COMMAND_LABELS,
   isNonFatalCommandPhaseKey,
   nonFatalCommandPhaseKind,
 } from './preparation-steps';
@@ -272,6 +273,7 @@ export type {
   NonFatalCommandPhaseKind,
   PreparationStepKey,
   PreparingStep,
+  SetupCommandKind,
 } from './preparation-steps';
 
 export type {

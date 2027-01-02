@@ -1,4 +1,5 @@
 /* eslint-disable max-lines, max-classes-per-file */
+import { reasoningEffortForVariantKey } from '@kilocode/app-shared/model-variants';
 import type {
   KiloGatewayChatCompletion,
   KiloGatewayChatMessage,
@@ -134,17 +135,6 @@ interface StreamingDeltaHandlers {
 
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const organizationHeaderName = 'x-kilocode-organizationid';
-// Map exposed catalog variants to the gateway reasoning effort. `xhigh` and `max` both run at xhigh effort; `max` additionally requests maximum verbosity (handled in toReasoningRequest).
-const variantToGatewayEffort = new Map<string, string>([
-  ['high', 'high'],
-  ['instant', 'none'],
-  ['low', 'low'],
-  ['max', 'xhigh'],
-  ['medium', 'medium'],
-  ['minimal', 'minimal'],
-  ['none', 'none'],
-  ['xhigh', 'xhigh'],
-]);
 // JSON-only payloads: these structural predicates mirror the Zod schemas the hot streaming path used to run per token without allocating parser state.
 // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Streaming JSON payloads have no schema parser at this hot path; the predicate narrows the dynamic value.
 const isJsonRecord = (value: unknown): value is Record<string, unknown> =>
@@ -186,7 +176,13 @@ const mergeReasoningDetail = (
 const toReasoningRequest = (
   variant: string | undefined
 ): { reasoning: { effort: string; enabled: boolean }; verbosity?: 'max' } | undefined => {
-  const gatewayEffort = variant === undefined ? undefined : variantToGatewayEffort.get(variant);
+  if (variant === undefined) {
+    return;
+  }
+
+  // `max` runs at xhigh effort with maximum verbosity; legacy `instant` disables reasoning.
+  const catalogEffort = variant === 'instant' ? 'none' : reasoningEffortForVariantKey(variant);
+  const gatewayEffort = catalogEffort === 'max' ? 'xhigh' : catalogEffort;
 
   if (gatewayEffort === undefined) {
     return;

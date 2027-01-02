@@ -78,9 +78,18 @@ function claudeThinking(modelID: string | null | undefined): ClaudeThinking | un
 
 type VariantKey = { key: string; effort: ReasoningEffort };
 
+const THINKING_VARIANT_KEY = 'thinking';
+const THINKING_VARIANT_EFFORT: ReasoningEffort = 'high';
+
+/** The catalog effort a variant key selects; undefined for keys outside the catalog set. */
+export function reasoningEffortForVariantKey(key: string): ReasoningEffort | undefined {
+  if (key === THINKING_VARIANT_KEY) return THINKING_VARIANT_EFFORT;
+  return isReasoningEffort(key) ? key : undefined;
+}
+
 // Every call returns its own entries so a caller cannot poison a later call by mutating them.
 const OFF = (): VariantKey => ({ key: 'none', effort: 'none' });
-const ON = (): VariantKey => ({ key: 'thinking', effort: 'high' });
+const ON = (): VariantKey => ({ key: THINKING_VARIANT_KEY, effort: THINKING_VARIANT_EFFORT });
 
 /**
  * The keys Kilo v2 resolves for `reasoning_options`, in v2's order:
@@ -133,8 +142,7 @@ export function reasoningOptionsToVariantKeys(
   );
 }
 
-function toVariant(key: string): ModelVariant {
-  const effort = key === 'thinking' ? 'high' : (key as ReasoningEffort);
+function toVariant({ key, effort }: VariantKey): ModelVariant {
   return { reasoning: { enabled: key !== 'none', effort } };
 }
 
@@ -149,7 +157,7 @@ export function reasoningOptionsToVariants(
 ): Record<string, ModelVariant> | undefined {
   const keys = options ? reasoningOptionsToVariantKeys(options, aiSdkProvider, modelID) : [];
   if (keys.length === 0) return undefined;
-  return Object.fromEntries(keys.map(({ key }) => [key, toVariant(key)]));
+  return Object.fromEntries(keys.map(variant => [variant.key, toVariant(variant)]));
 }
 
 /**

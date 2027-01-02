@@ -6,6 +6,7 @@ import {
   getModelVariants,
   isReasoningEffort,
   REASONING_EFFORTS,
+  reasoningEffortForVariantKey,
   reasoningOptionsToVariantKeys,
   reasoningOptionsToVariants,
 } from './model-variants';
@@ -213,6 +214,15 @@ describe('reasoningOptionsToVariantKeys', () => {
       { key: 'low', effort: 'low' },
       { key: 'high', effort: 'high' },
     ]);
+  });
+});
+
+describe('reasoningEffortForVariantKey', () => {
+  it('maps the thinking toggle to high and echoes catalog efforts', () => {
+    expect(reasoningEffortForVariantKey('thinking')).toBe('high');
+    expect(reasoningEffortForVariantKey('xhigh')).toBe('xhigh');
+    expect(reasoningEffortForVariantKey('none')).toBe('none');
+    expect(reasoningEffortForVariantKey('bogus')).toBeUndefined();
   });
 });
 

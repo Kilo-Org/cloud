@@ -114,6 +114,9 @@ describe('parseProviderPrRoute', () => {
     expect(
       parseProviderPrRoute({ platform: 'bitbucket', identity: ['acme', '.api', '42'] })
     ).toBeNull();
+    expect(
+      parseProviderPrRoute({ platform: 'bitbucket', identity: ['Acme', 'api', '42'] })
+    ).toBeNull();
   });
 
   it('parses a GitHub owner/repo/number triple', () => {

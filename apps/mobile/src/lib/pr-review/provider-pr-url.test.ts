@@ -294,10 +294,11 @@ describe('parseProviderPrUrl — Bitbucket', () => {
     expect(parseProviderPrUrl('https://bitbucket.org/acme/api/pull-requests/042')).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/-acme/api/pull-requests/42')).toBeNull();
     expect(parseProviderPrUrl('https://bitbucket.org/acme/.api/pull-requests/42')).toBeNull();
+    expect(parseProviderPrUrl('https://bitbucket.org/Acme/api/pull-requests/42')).toBeNull();
   });
 
-  it('rejects Bitbucket slugs longer than the shared 100 character bound', () => {
-    const longSlug = `a${'b'.repeat(100)}`;
+  it('rejects Bitbucket slugs longer than the canonical 255 character bound', () => {
+    const longSlug = `a${'b'.repeat(255)}`;
     expect(parseProviderPrUrl(`https://bitbucket.org/${longSlug}/api/pull-requests/42`)).toBeNull();
   });
 });

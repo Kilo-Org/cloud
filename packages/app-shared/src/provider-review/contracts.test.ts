@@ -224,11 +224,12 @@ describe('provider identity validation', () => {
     expect(isGitLabProjectPath(`group/${'a'.repeat(1024)}`)).toBe(false);
   });
 
-  it('bounds Bitbucket slugs to 100 characters and requires an alphanumeric first character', () => {
+  it('bounds Bitbucket slugs to 255 lowercase characters and requires an alphanumeric first character', () => {
     expect(isBitbucketSlug('acme-api_1.0')).toBe(true);
     expect(isBitbucketSlug('-acme')).toBe(false);
-    expect(isBitbucketSlug('a'.repeat(100))).toBe(true);
-    expect(isBitbucketSlug('a'.repeat(101))).toBe(false);
+    expect(isBitbucketSlug('Acme')).toBe(false);
+    expect(isBitbucketSlug('a'.repeat(255))).toBe(true);
+    expect(isBitbucketSlug('a'.repeat(256))).toBe(false);
   });
 
   it('rejects malformed and non-strict identity inputs in the shared write schema', () => {
@@ -251,6 +252,15 @@ describe('provider identity validation', () => {
       ProviderWriteIdentitySchema.safeParse({
         platform: 'bitbucket',
         workspace: 'acme',
+        repoSlug: 'api',
+        prId: 1,
+      }).success
+    ).toBe(false);
+    expect(
+      ProviderWriteIdentitySchema.safeParse({
+        platform: 'bitbucket',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        workspace: 'Acme',
         repoSlug: 'api',
         prId: 1,
       }).success

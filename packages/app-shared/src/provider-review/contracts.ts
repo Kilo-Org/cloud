@@ -54,11 +54,14 @@ export type ProviderPrRef = GitHubPrRef | GitLabMrRef | BitbucketPrRef;
 
 /** Bounds shared by every GitLab/Bitbucket identity parser on mobile and server. */
 export const GITLAB_PROJECT_PATH_MAX_LENGTH = 1024;
-export const BITBUCKET_SLUG_MAX_LENGTH = 100;
+export const BITBUCKET_SLUG_MAX_LENGTH = 255;
 export const PROVIDER_INSTANCE_HINT_MAX_LENGTH = 2048;
 
 const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/;
-const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+// Canonical Bitbucket workspace/repository slug: lowercase only, matching the
+// stored `BitbucketWorkspaceSlugSchema`, so refs and persistence keys stay
+// canonical with what the server returns.
+const BITBUCKET_SLUG_PATTERN = /^[a-z0-9][a-z0-9_.-]*$/;
 
 /** Whether a single segment can name a GitLab project path component. */
 export function isGitLabProjectPathSegment(segment: string): boolean {

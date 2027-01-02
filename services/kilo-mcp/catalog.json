@@ -46747,13 +46747,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -46898,13 +46898,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47015,13 +47015,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47206,13 +47206,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47328,13 +47328,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47422,13 +47422,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47516,13 +47516,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47622,13 +47622,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47742,13 +47742,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -47963,13 +47963,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -48099,13 +48099,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -48225,13 +48225,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -48400,13 +48400,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",
@@ -48577,13 +48577,13 @@
             },
             "workspace": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "repoSlug": {
               "type": "string",
-              "maxLength": 100,
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+              "maxLength": 255,
+              "pattern": "^[a-z0-9][a-z0-9_.-]*$"
             },
             "prId": {
               "type": "integer",

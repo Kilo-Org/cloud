@@ -1,5 +1,6 @@
-import { and, eq, inArray, lt, notExists } from 'drizzle-orm';
+import { and, eq, notExists } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+import { cleanAbandonedKFactoryRows } from './abandoned-cleanup';
 import type { KFactoryBlobStore } from './blob-store';
 import type { KFactoryDatabase, KFactoryTransaction } from './database';
 import { attemptInstructions, instructionVersions } from './schema';
@@ -84,45 +85,15 @@ export async function cleanAbandonedKFactoryInstructions(
   db: KFactoryDatabase,
   store: KFactoryBlobStore
 ) {
-  const cutoff = new Date(Date.now() - 60 * 60 * 1_000);
-  const candidates = await db
-    .select({ id: instructionVersions.id })
-    .from(instructionVersions)
-    .where(
-      and(
-        lt(instructionVersions.createdAt, cutoff),
-        inArray(instructionVersions.state, ['pending', 'abandoned']),
-        notExists(
-          db
-            .select({ versionId: attemptInstructions.versionId })
-            .from(attemptInstructions)
-            .where(eq(attemptInstructions.versionId, instructionVersions.id))
-        )
-      )
-    )
-    .orderBy(instructionVersions.createdAt, instructionVersions.id)
-    .limit(25);
-  if (candidates.length === 0) return 0;
-
-  const abandoned = await db
-    .update(instructionVersions)
-    .set({ state: 'abandoned' })
-    .where(
-      and(
-        inArray(
-          instructionVersions.id,
-          candidates.map(candidate => candidate.id)
-        ),
-        inArray(instructionVersions.state, ['pending', 'abandoned'])
-      )
-    )
-    .returning({ id: instructionVersions.id, key: instructionVersions.objectKey });
-
-  let deleted = 0;
-  for (const row of abandoned) {
-    await store.delete(row.key);
-    await db.delete(instructionVersions).where(eq(instructionVersions.id, row.id));
-    deleted++;
-  }
-  return deleted;
+  return cleanAbandonedKFactoryRows({
+    db,
+    store,
+    table: instructionVersions,
+    extraCandidateFilter: notExists(
+      db
+        .select({ versionId: attemptInstructions.versionId })
+        .from(attemptInstructions)
+        .where(eq(attemptInstructions.versionId, instructionVersions.id))
+    ),
+  });
 }

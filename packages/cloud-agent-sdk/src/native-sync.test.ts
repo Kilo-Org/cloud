@@ -1134,6 +1134,44 @@ test('recovery replay copies snapshot messages once and preserves frozen snapsho
   connection.close();
 });
 
+test('successive live deltas publish isolated transcript and content snapshots', async () => {
+  snapshot.mockResolvedValueOnce(complete(0));
+  const { client } = fixture();
+  const states: NativeSessionState[] = [];
+  const connection = client.connectSession('ses_a', value => {
+    states.push(value);
+  });
+  await flush();
+  const socket = connectedSocket();
+  socket.frame('hello', hello(true), 3);
+  await flush();
+  const delta = (seq: number, text: string) =>
+    socket.frame(
+      'session.text.delta',
+      {
+        syncPosition: 0,
+        data: { data: { assistantMessageID: 'msg_m', ordinal: 0, delta: text } },
+      },
+      seq,
+      'events'
+    );
+  delta(4, ' one');
+  await flush();
+  const first = states.at(-1);
+  const firstContent = first?.messages[0]?.message.content;
+  delta(5, ' two');
+  await flush();
+  const second = states.at(-1);
+  expect(firstContent?.[0]?.text).toBe('done one');
+  expect(first?.messages[0]?.message.content?.[0]?.text).toBe('done one');
+  expect(second?.messages[0]?.message.content?.[0]?.text).toBe('done one two');
+  expect(second?.messages).not.toBe(first?.messages);
+  expect(second?.messages[0]).not.toBe(first?.messages[0]);
+  expect(Array.isArray(second?.messages)).toBe(true);
+  expect(Array.isArray(second?.messages[0]?.message.content)).toBe(true);
+  connection.close();
+});
+
 test('a transient recovery read keeps the remaining attempts', async () => {
   snapshot
     .mockResolvedValueOnce(incomplete(5))

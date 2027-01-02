@@ -1115,6 +1115,36 @@ test('a delta for an id the transcript does not hold returns the input array unc
 
 type ContentPart = NonNullable<NativeSnapshotMessage['message']['content']>[number];
 
+/** Runs synchronous projection work while counting array elements read by copying operations. */
+function measureArrayCopyWork<T>(run: () => T): { result: T; work: number } {
+  const sliceDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, 'slice');
+  const iteratorDescriptor = Object.getOwnPropertyDescriptor(Array.prototype, Symbol.iterator);
+  if (!sliceDescriptor || !iteratorDescriptor) throw new Error('Missing array built-ins');
+  let work = 0;
+  Object.defineProperty(Array.prototype, 'slice', {
+    configurable: true,
+    writable: true,
+    value: function (this: { length?: unknown }, ...args: unknown[]) {
+      work += typeof this.length === 'number' ? this.length : 0;
+      return Reflect.apply(sliceDescriptor.value as (...values: unknown[]) => unknown, this, args);
+    },
+  });
+  Object.defineProperty(Array.prototype, Symbol.iterator, {
+    configurable: true,
+    writable: true,
+    value: function (this: { length?: unknown }) {
+      work += typeof this.length === 'number' ? this.length : 0;
+      return Reflect.apply(iteratorDescriptor.value as () => Iterator<unknown>, this, []);
+    },
+  });
+  try {
+    return { result: run(), work };
+  } finally {
+    Object.defineProperty(Array.prototype, 'slice', sliceDescriptor);
+    Object.defineProperty(Array.prototype, Symbol.iterator, iteratorDescriptor);
+  }
+}
+
 function trackedPart(part: ContentPart, reads: string[]): ContentPart {
   return new Proxy(part, {
     get(target, key, receiver) {
@@ -1471,6 +1501,293 @@ test('native event schemas reject invalid ordinals and retain unknown message fi
     )
   );
   expect(projected[1]?.message['tokens']).toEqual(extendedTokens);
+});
+
+test('projected transcript and content remain ordinary arrays and keep older snapshots immutable', () => {
+  const messages = startAnswer([other], 1);
+  const first = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'a' }, 2)
+  );
+  const earlier = first;
+  const earlierContent = first[1]?.message.content;
+  const second = applyNativeEvent(
+    first,
+    frame('session.text.delta', { assistantMessageID: 'msg_answer', ordinal: 0, delta: 'b' }, 3)
+  );
+  const content = second[1]?.message.content;
+  if (!content) throw new Error('Missing projected content');
+  expect(Array.isArray(second)).toBe(true);
+  expect(Array.isArray(content)).toBe(true);
+  expect(earlier).toBe(first);
+  expect(earlier[1]?.message.content).toBe(earlierContent);
+  expect(earlier[1]?.message.content?.[0]?.text).toBe('a');
+  expect(second[1]?.message.content?.[0]?.text).toBe('ab');
+  expect(second[0]).toBe(other);
+  expect([...second]).toEqual([second[0], second[1]]);
+  expect(Array.from(second)).toEqual([second[0], second[1]]);
+  expect(second.map(item => item.message.id)).toEqual(['msg_other', 'msg_answer']);
+  expect(second.slice()).toEqual([second[0], second[1]]);
+  expect(JSON.parse(JSON.stringify(second))).toEqual(second);
+  expect(content.at(-1)).toBe(content[0]);
+  expect([...content]).toEqual([content[0]]);
+  expect(JSON.parse(JSON.stringify(content))).toEqual(content);
+  expect(Object.keys(content)).toEqual(['0']);
+});
+
+test('repeated deltas use indexed part lookup without scanning untouched mixed parts', () => {
+  const partCount = 180;
+  const rawParts: ContentPart[] = [];
+  for (let index = 0; index < partCount - 1; index++) {
+    if (index === 0)
+      rawParts.push({
+        type: 'tool',
+        id: 'call_target',
+        name: 'shell',
+        time: { created: 1 },
+        state: { status: 'streaming', input: '' },
+      });
+    else if (index % 3 === 0)
+      rawParts.push({
+        type: 'text',
+        text: `text-${index}`,
+      });
+    else if (index % 3 === 1)
+      rawParts.push({
+        type: 'reasoning',
+        text: `reasoning-${index}`,
+      });
+    else
+      rawParts.push({
+        type: 'tool',
+        id: `call_${index}`,
+        name: 'shell',
+        time: { created: 1 },
+        state: { status: 'streaming', input: '' },
+      });
+  }
+  rawParts.push({ type: 'text', text: 'target' });
+  const textOrdinal = rawParts.slice(0, -1).filter(part => part.type === 'text').length;
+  let reasoningTargetIndex = -1;
+  for (let index = rawParts.length - 2; index >= 0; index--) {
+    if (rawParts[index]?.type === 'reasoning') {
+      reasoningTargetIndex = index;
+      break;
+    }
+  }
+  if (reasoningTargetIndex < 0) throw new Error('Missing reasoning part');
+  const reasoningOrdinal = rawParts
+    .slice(0, reasoningTargetIndex)
+    .filter(part => part.type === 'reasoning').length;
+
+  const typeReads = rawParts.map(() => 0);
+  const idReads = rawParts.map(() => 0);
+  const trackedParts = rawParts.map(
+    (part, index) =>
+      new Proxy(part, {
+        get(target, key, receiver) {
+          if (key === 'type') typeReads[index] = (typeReads[index] ?? 0) + 1;
+          if (key === 'id') idReads[index] = (idReads[index] ?? 0) + 1;
+          return Reflect.get(target, key, receiver);
+        },
+      })
+  );
+  const answer = startAnswer([other], 1)[1];
+  if (!answer) throw new Error('Missing projected answer');
+  let messages: NativeSnapshotMessage[] = [
+    answer,
+    {
+      ...answer,
+      seq: 2,
+      message: {
+        ...answer.message,
+        id: 'msg_mixed',
+        content: trackedParts,
+      },
+    },
+  ];
+  const idx = 1;
+  const textFrame = (seq: number) =>
+    frame(
+      'session.text.delta',
+      { assistantMessageID: 'msg_mixed', ordinal: textOrdinal, delta: '!' },
+      seq
+    );
+  const reasoningFrame = (seq: number) =>
+    frame(
+      'session.reasoning.delta',
+      { assistantMessageID: 'msg_mixed', ordinal: reasoningOrdinal, delta: '?' },
+      seq
+    );
+  const toolFrame = (seq: number) =>
+    frame(
+      'session.tool.input.delta',
+      { assistantMessageID: 'msg_mixed', id: 'call_target', delta: 'x' },
+      seq
+    );
+  // Warm the lazy indexes once; the initial scan of an external snapshot may be linear.
+  messages = projectNativeEvent(messages, textFrame(3)).messages;
+  messages = projectNativeEvent(messages, reasoningFrame(4)).messages;
+  messages = projectNativeEvent(messages, toolFrame(5)).messages;
+  typeReads.fill(0);
+  idReads.fill(0);
+  let seq = 6;
+  for (let round = 0; round < 12; round++) {
+    const previous = messages[idx];
+    messages = projectNativeEvent(messages, textFrame(seq++)).messages;
+    expect(messages[idx]).not.toBe(previous);
+    messages = projectNativeEvent(messages, reasoningFrame(seq++)).messages;
+    messages = projectNativeEvent(messages, toolFrame(seq++)).messages;
+  }
+  for (let index = 1; index < partCount - 1; index++) {
+    if (index === reasoningTargetIndex) continue;
+    expect(typeReads[index]).toBe(0);
+    expect(idReads[index]).toBe(0);
+  }
+  const content = messages[idx]?.message.content;
+  expect(content).toBeDefined();
+  expect(content?.[2]).toBe(trackedParts[2]);
+  const finalText = content?.[partCount - 1]?.text ?? '';
+  const finalToolInput = content?.[0]?.state?.input;
+  expect(finalText).toBe(`target${'!'.repeat(13)}`);
+  expect(finalToolInput).toBe('x'.repeat(13));
+  const finalReasoning = content?.[reasoningTargetIndex]?.text ?? '';
+  expect(finalReasoning.endsWith('?'.repeat(13))).toBe(true);
+});
+
+test('repeated deltas do not copy content or transcript arrays with their length', () => {
+  const makePart = (index: number): ContentPart => ({
+    type: 'text',
+    text: index === 0 ? 'answer' : `part-${index}`,
+  });
+  const runDeltas = (partCount: number, transcriptLength: number) => {
+    const content = Array.from({ length: partCount }, (_, index) => makePart(index));
+    const answer = startAnswer([], 1)[0];
+    if (!answer) throw new Error('Missing projected answer');
+    const answerEntry: NativeSnapshotMessage = {
+      ...answer,
+      message: {
+        ...answer.message,
+        id: 'msg_long',
+        content,
+      },
+    };
+    const guard = Array.from(
+      { length: transcriptLength - 1 },
+      (_, index): NativeSnapshotMessage => ({
+        seq: index + 1,
+        message: {
+          id: `msg_guard_${index}`,
+          type: 'user',
+          text: 'unrelated',
+          time: { created: index + 1 },
+        },
+      })
+    );
+    let messages: NativeSnapshotMessage[] = [...guard, answerEntry];
+    const ordinal = 0;
+    let seq = 10;
+    // The first projection snapshots the external array and warms the lazy indexes.
+    messages = projectNativeEvent(
+      messages,
+      frame('session.text.delta', { assistantMessageID: 'msg_long', ordinal, delta: '!' }, seq++)
+    ).messages;
+    const events = Array.from({ length: 6 }, () =>
+      frame('session.text.delta', { assistantMessageID: 'msg_long', ordinal, delta: '!' }, seq++)
+    );
+    const measured = measureArrayCopyWork(() => {
+      let current = messages;
+      for (let index = 0; index < events.length; index++) {
+        current = projectNativeEvent(current, events[index]!).messages;
+      }
+      return current;
+    });
+    return {
+      work: measured.work,
+      text: measured.result[transcriptLength - 1]?.message.content?.[ordinal]?.text ?? '',
+      guard: measured.result[0],
+    };
+  };
+  const shortContent = runDeltas(4, 2);
+  const longContent = runDeltas(240, 2);
+  expect(longContent.text).toBe(`answer${'!'.repeat(7)}`);
+  expect(longContent.text).toBe(shortContent.text);
+  expect(longContent.work).toBeLessThanOrEqual(shortContent.work + 24);
+  const shortTranscript = runDeltas(4, 2);
+  const longTranscript = runDeltas(4, 240);
+  expect(longTranscript.text).toBe(`answer${'!'.repeat(7)}`);
+  expect(longTranscript.work).toBeLessThanOrEqual(shortTranscript.work + 24);
+  expect(longTranscript.guard).toBeDefined();
+  expect(longTranscript.guard?.message.id).toBe('msg_guard_0');
+});
+
+test('lookup invalidation and cache eviction never reuse stale part positions', () => {
+  const makeMessages = () =>
+    startAnswer([other], 1).map((entry, index) =>
+      index === 1
+        ? {
+            ...entry,
+            message: {
+              ...entry.message,
+              id: 'msg_cache',
+              content: [{ type: 'text' as const, text: 'first' }],
+            },
+          }
+        : entry
+    );
+  let messages = makeMessages();
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_cache', ordinal: 0, delta: '+' }, 2)
+  );
+  const content = messages[1]?.message.content;
+  if (!content) throw new Error('Missing content');
+  // Externally mutating the returned array must invalidate its index cache.
+  content.push({ type: 'text', text: 'second' });
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_cache', ordinal: 1, delta: '!' }, 3)
+  );
+  expect(messages[1]?.message.content?.[1]?.text).toBe('second!');
+
+  // Replacing content authoritatively must not keep positions from the replaced array.
+  messages = applyNativeEvent(
+    messages,
+    frame(
+      'session.message.content.updated',
+      {
+        messageID: 'msg_cache',
+        content: [
+          { type: 'reasoning', text: 'thought' },
+          { type: 'text', text: 'replacement' },
+        ],
+      },
+      4
+    )
+  );
+  messages = applyNativeEvent(
+    messages,
+    frame('session.text.delta', { assistantMessageID: 'msg_cache', ordinal: 0, delta: '?' }, 5)
+  );
+  expect(messages[1]?.message.content?.[1]?.text).toBe('replacement?');
+
+  // Evicting the bounded cache only costs an index rebuild and never a stale result.
+  const older = applyNativeEvent(
+    makeMessages(),
+    frame('session.text.delta', { assistantMessageID: 'msg_cache', ordinal: 0, delta: '>' }, 6)
+  );
+  for (let index = 0; index < 140; index++) {
+    applyNativeEvent(
+      makeMessages(),
+      frame('session.text.delta', { assistantMessageID: 'msg_cache', ordinal: 0, delta: '.' }, 7)
+    );
+  }
+  const afterEviction = applyNativeEvent(
+    older,
+    frame('session.text.delta', { assistantMessageID: 'msg_cache', ordinal: 0, delta: '<' }, 8)
+  );
+  expect(older[1]?.message.content?.[0]?.text).toBe('first>');
+  expect(afterEviction[1]?.message.content?.[0]?.text).toBe('first><');
 });
 
 test('native event schemas retain nested unknown fields', () => {

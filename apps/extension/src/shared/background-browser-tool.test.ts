@@ -1,6 +1,5 @@
 /* eslint-disable max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake extension runtime returns verbatim responses for assertions. */
 import { describe, expect, it, vi } from 'vitest';
-import { z } from 'zod';
 import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
@@ -21,8 +20,6 @@ import type {
   ChromeDebuggerEventListener,
   TabDebuggerRequest,
 } from '@/src/shared/tab-debugger';
-import type { BrowserDownloadsApi } from '@/src/shared/browser-runtime';
-import type { BrowserTabGroupsApi } from '@/src/shared/browser-tab-groups';
 import { startDownloadHold } from '@/src/shared/browser-download-hold-host';
 import { storage } from '#imports';
 import { ACCOUNT_OWNER_KEY, ACCOUNT_STORES_LOCK } from '@/src/shared/account-lifecycle';
@@ -113,6 +110,9 @@ import {
 } from '../../entrypoints/background';
 // eslint-disable-next-line import/first
 import type { BackgroundExtensionApis } from '../../entrypoints/background';
+
+type BrowserDownloadsApi = NonNullable<BackgroundExtensionApis['downloads']>;
+type BrowserTabGroupsApi = NonNullable<BackgroundExtensionApis['tabGroups']>;
 
 interface FakeDebuggerState {
   attachCalls: number;
@@ -266,16 +266,27 @@ const toolRequest = (call: {
 
 /** The text a browser tool answer carries, for the branches that answer with a result. */
 const modalTextOf = (response: unknown): string => {
-  const parsed = z
-    .object({
-      ok: z.literal(true),
-      result: z.object({ ok: z.boolean(), value: z.unknown().optional() }),
-      type: z.literal(BROWSER_TOOL_MESSAGE),
-    })
-    .safeParse(response);
-  const value = parsed.success ? parsed.data.result.value : undefined;
+  if (typeof response !== 'object' || response === null) {
+    return '';
+  }
 
-  return typeof value === 'string' ? value : '';
+  const parsed = response as {
+    readonly ok?: unknown;
+    readonly result?: { readonly ok?: unknown; readonly value?: unknown };
+    readonly type?: unknown;
+  };
+
+  if (
+    parsed.ok !== true ||
+    parsed.type !== BROWSER_TOOL_MESSAGE ||
+    typeof parsed.result !== 'object' ||
+    parsed.result === null ||
+    typeof parsed.result.ok !== 'boolean'
+  ) {
+    return '';
+  }
+
+  return typeof parsed.result.value === 'string' ? parsed.result.value : '';
 };
 
 describe('background browser tool branch', () => {

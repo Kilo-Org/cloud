@@ -5002,12 +5002,32 @@ export const createBrowserRuntime = ({
       };
     }
 
-    await restoreSessions();
+    const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
+    // Latched when this call's session closes, so eviction from the bounded set or a reopened handle cannot make a
+    // Closing call look live again.
+    let sessionClosedLatched = callerSession !== undefined && closedSessions.has(callerSession);
+    const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
+    let taken = false;
+    const callerHook = (): void => {
+      taken = true;
+      markTaken();
+    };
+    const accessRevokedTabs = new Set<number>();
+    const accessAbort = new AbortController();
+    const sessionClosed = (): boolean => {
+      if (
+        !sessionClosedLatched &&
+        callerSession !== undefined &&
+        closedSessions.has(callerSession)
+      ) {
+        sessionClosedLatched = true;
+      }
 
-    const sessionAllowed = (): boolean =>
+      return sessionClosedLatched;
+    };
+    const accessAllowed = (): boolean =>
       caller.kind !== 'agent' ||
-      (!closedSessions.has(caller.sessionHandle) &&
-        groups.isTabAllowed(caller.sessionHandle, tabId));
+      (!accessRevokedTabs.has(tabId) && groups.isTabAllowed(caller.sessionHandle, tabId));
     const closedOutcome = (): BrowserWebMcpExecuteOutcome => ({
       kind: 'result',
       result: { error: TAB_TAKEN_ERROR, ok: false },
@@ -5016,59 +5036,94 @@ export const createBrowserRuntime = ({
       kind: 'result',
       result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
     });
+    const unregisterSessionAbort =
+      callerSession === undefined
+        ? undefined
+        : registerSessionCallAbort(callerSession, () => {
+            sessionClosedLatched = true;
+            accessAbort.abort();
+            callerHook();
+          });
+    const unregisterTabCallAbort =
+      callerSession === undefined
+        ? undefined
+        : registerTabCallAbort(callerSession, tabId, () => {
+            accessRevokedTabs.add(tabId);
+            accessAbort.abort();
+          });
+    const finishEarly = (outcome: BrowserWebMcpExecuteOutcome): BrowserWebMcpExecuteOutcome => {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
 
-    if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
-      return closedOutcome();
-    }
+      return outcome;
+    };
 
-    if (!sessionAllowed()) {
-      return outsideGroupOutcome();
-    }
-
-    const lease = await leases.acquire(tabId, caller, {
-      currentOwner: () => liveSessionOwner(tabId),
-      ...(takeOver === undefined ? {} : { takeOver }),
-    });
-
-    if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
-      if (lease.kind === 'granted') {
-        leases.release(tabId, caller);
+    try {
+      if (responseInterceptPersistence !== undefined) {
+        await interceptHydration.promise;
       }
 
-      return closedOutcome();
-    }
+      await restoreSessions();
 
-    if (!sessionAllowed()) {
-      if (lease.kind === 'granted') {
-        leases.release(tabId, caller);
+      if (taken || sessionClosed()) {
+        return finishEarly(closedOutcome());
       }
 
-      return outsideGroupOutcome();
+      if (!accessAllowed()) {
+        return finishEarly(outsideGroupOutcome());
+      }
+
+      const lease = await leases.acquire(tabId, caller, {
+        currentOwner: () => liveSessionOwner(tabId),
+        ...(takeOver === undefined ? {} : { takeOver }),
+        signal: accessAbort.signal,
+      });
+
+      if (taken || sessionClosed()) {
+        if (lease.kind === 'granted') {
+          leases.release(tabId, caller);
+        }
+
+        return finishEarly(closedOutcome());
+      }
+
+      if (!accessAllowed()) {
+        if (lease.kind === 'granted') {
+          leases.release(tabId, caller);
+        }
+
+        return finishEarly(outsideGroupOutcome());
+      }
+
+      if (lease.kind === 'needs_take_over') {
+        return finishEarly({ kind: 'needs_take_over', owner: lease.owner });
+      }
+
+      if (lease.kind === 'busy') {
+        return finishEarly({ kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } });
+      }
+
+      if (lease.kind === 'taken') {
+        return finishEarly({ kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } });
+      }
+
+      // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
+      if (lease.takeover !== undefined) {
+        inFlight.get(tabId)?.();
+      }
+    } catch (error) {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
+
+      throw error;
     }
 
-    if (lease.kind === 'needs_take_over') {
-      return { kind: 'needs_take_over', owner: lease.owner };
-    }
-
-    if (lease.kind === 'busy') {
-      return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
-    }
-
-    if (lease.kind === 'taken') {
-      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
-    }
-
-    // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
-    if (lease.takeover !== undefined) {
-      inFlight.get(tabId)?.();
-    }
-
-    return runExclusive(tabId, async () => {
-      if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
+    return runExclusive(tabId, async (): Promise<BrowserWebMcpExecuteOutcome> => {
+      if (taken || sessionClosed()) {
         return closedOutcome();
       }
 
-      if (!sessionAllowed()) {
+      if (!accessAllowed()) {
         leases.release(tabId, caller);
         return outsideGroupOutcome();
       }
@@ -5077,17 +5132,85 @@ export const createBrowserRuntime = ({
         return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
       }
 
-      return {
-        kind: 'result',
-        result: await executeWebMcpToolInTab({
-          arguments: argumentsText,
-          definitionSignature,
-          documentId,
-          scriptingApi: webMcpScriptingApi,
-          tabId,
-          toolName,
-        }),
-      };
+      inFlight.set(tabId, callerHook);
+      activeCallSessions.set(tabId, { hook: callerHook, session: callerSession });
+
+      try {
+        if (caller.kind !== 'agent') {
+          // A non-agent caller owns the tab's downloads now: release a stale guard before its tool runs.
+          await disarmTabInterceptor(tabId);
+        } else if (downloadsApi?.() !== undefined) {
+          // Permitted agent calls own downloads extension-wide: no tab may keep a stale guard armed.
+          await disarmAllTabInterceptors();
+        }
+
+        // The page-defined tool can start a download too, so this call owns the tab's downloads from here.
+        takeOverDownloads(tabId);
+
+        if (taken || sessionClosed()) {
+          return closedOutcome();
+        }
+
+        if (!accessAllowed()) {
+          leases.release(tabId, caller);
+          return outsideGroupOutcome();
+        }
+
+        if (leases.holder(tabId)?.key !== browserCallerKey(caller)) {
+          return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+        }
+
+        const execution = (async (): Promise<EvalTabResult> => {
+          try {
+            return await executeWebMcpToolInTab({
+              arguments: argumentsText,
+              definitionSignature,
+              documentId,
+              scriptingApi: webMcpScriptingApi,
+              tabId,
+              toolName,
+            });
+          } catch (error) {
+            // A take-over wins the race while the page tool is still running: keep its late rejection handled.
+            if (taken || sessionClosed()) {
+              return { error: TAB_TAKEN_ERROR, ok: false };
+            }
+
+            throw error;
+          }
+        })();
+        const result = await Promise.race([execution, takenAway.then(() => null)]);
+
+        if (result === null || taken || sessionClosed()) {
+          return closedOutcome();
+        }
+
+        if (!accessAllowed()) {
+          leases.release(tabId, caller);
+          return outsideGroupOutcome();
+        }
+
+        if (leases.holder(tabId)?.key !== browserCallerKey(caller)) {
+          return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+        }
+
+        return { kind: 'result', result };
+      } finally {
+        if (inFlight.get(tabId) === callerHook) {
+          inFlight.delete(tabId);
+        }
+
+        if (activeCallSessions.get(tabId)?.hook === callerHook) {
+          activeCallSessions.delete(tabId);
+        }
+      }
+    }).finally(() => {
+      unregisterSessionAbort?.();
+      unregisterTabCallAbort?.();
+
+      if (callerSession !== undefined) {
+        pruneSessionIncarnations();
+      }
     });
   };
 
@@ -5121,7 +5244,17 @@ export const createBrowserRuntime = ({
     };
     const accessRevokedTabs = new Set<number>();
     const accessAbort = new AbortController();
-    const sessionClosed = (): boolean => sessionClosedLatched;
+    const sessionClosed = (): boolean => {
+      if (
+        !sessionClosedLatched &&
+        callerSession !== undefined &&
+        closedSessions.has(callerSession)
+      ) {
+        sessionClosedLatched = true;
+      }
+
+      return sessionClosedLatched;
+    };
     const closedOutcome = (): BrowserToolRunOutcome => ({
       kind: 'result',
       result: { error: TAB_TAKEN_ERROR, ok: false },
@@ -5137,6 +5270,7 @@ export const createBrowserRuntime = ({
         ? undefined
         : registerSessionCallAbort(callerSession, () => {
             sessionClosedLatched = true;
+            accessAbort.abort();
             callerHook();
           });
     const unregisterTabCallAbort =

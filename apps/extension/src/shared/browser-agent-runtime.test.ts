@@ -60,6 +60,8 @@ import type {
 import { TAB_BUSY_ERROR, TAB_TAKEN_ERROR } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
 import type {
+  BrowserScriptingApi,
+  BrowserScriptingInjectionResult,
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
@@ -624,6 +626,7 @@ const createHarness = async (
     readonly downloadsResolver?: () => BrowserDownloadsApi | undefined;
     readonly leases?: TabLeaseRegistry;
     readonly responseInterceptPersistence?: ResponseInterceptPersistence;
+    readonly scriptingApi?: BrowserScriptingApi;
     readonly share?: boolean;
     readonly tabGroups?: BrowserTabGroupController;
     readonly tabsApi?: BrowserTabsApi;
@@ -654,7 +657,7 @@ const createHarness = async (
     ...(options.responseInterceptPersistence === undefined
       ? {}
       : { responseInterceptPersistence: options.responseInterceptPersistence }),
-    scriptingApi: undefined,
+    scriptingApi: options.scriptingApi,
     ...(options.tabGroups === undefined ? {} : { tabGroups: options.tabGroups }),
     tabsApi: options.tabsApi ?? createTabsApi(),
     ...(options.useProductionTimings === true
@@ -4152,6 +4155,240 @@ describe('agent browser calls', () => {
 
     expect(snapshot.kind).toBe('result');
     expect(grantFixture.cdp.commands()).toContain('Fetch.disable');
+  });
+
+  it('releases the tab response interceptor before a panel WebMCP call runs on it', async () => {
+    let disabledBeforeRunning = false;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        disabledBeforeRunning = cdp.commands().includes('Fetch.disable');
+
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false, scriptingApi });
+
+    await runtime.runTool({
+      agent: {
+        authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }],
+      },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+
+    const outcome = await runtime.executeWebMcpTool({
+      arguments: '{}',
+      caller: panel(),
+      definitionSignature: '["double","Double","D","https://app.example.com",{}]',
+      documentId: 'doc-1',
+      tabId: TAB_ID,
+      takeOver: true,
+      toolName: 'double',
+    });
+
+    expect(outcome).toStrictEqual({ kind: 'result', result: { ok: true, value: 'done' } });
+    expect(disabledBeforeRunning).toBe(true);
+    expect(cdp.commands()).toContain('Fetch.disable');
+  });
+
+  it('hands a tab\u2019s downloads to a panel WebMCP call before running its tool', async () => {
+    const downloads = createFakeDownloads();
+    let liveBeforeRunning = -1;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        liveBeforeRunning = downloads.live();
+
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const { cdp, runtime } = await createHarness({ downloadsApi: downloads.api, scriptingApi });
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+    expect(downloads.live()).toBe(1);
+
+    const outcome = await runtime.executeWebMcpTool({
+      arguments: '{}',
+      caller: panel(),
+      definitionSignature: '["double","Double","D","https://app.example.com",{}]',
+      documentId: 'doc-1',
+      tabId: TAB_ID,
+      takeOver: true,
+      toolName: 'double',
+    });
+
+    expect(outcome).toStrictEqual({ kind: 'result', result: { ok: true, value: 'done' } });
+    expect(liveBeforeRunning).toBe(0);
+    expect(downloads.live()).toBe(0);
+  });
+
+  it('releases every tab response interceptor before an agent WebMCP call with downloads permission runs', async () => {
+    const downloads = createFakeDownloads();
+    const granted: { downloads?: BrowserDownloadsApi } = {};
+    let disabledBeforeRunning = false;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => {
+        disabledBeforeRunning = cdp.commands().includes('Fetch.disable');
+
+        return [{ result: { ok: true, value: 'done' } }];
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsResolver: () => granted.downloads,
+      scriptingApi,
+    });
+
+    await runtime.runTool({
+      agent: {
+        authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }],
+      },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+    expect(cdp.commands()).not.toContain('Fetch.disable');
+
+    granted.downloads = downloads.api;
+
+    const outcome = await runtime.executeWebMcpTool({
+      arguments: '{}',
+      caller: agent(),
+      definitionSignature: '["double","Double","D","https://app.example.com",{}]',
+      documentId: 'doc-1',
+      tabId: TAB_ID,
+      toolName: 'double',
+    });
+
+    expect(outcome).toStrictEqual({ kind: 'result', result: { ok: true, value: 'done' } });
+    expect(disabledBeforeRunning).toBe(true);
+    expect(cdp.commands()).toContain('Fetch.disable');
+  });
+
+  it('ends an agent WebMCP call with tab_taken when a panel takes its tab over', async () => {
+    const pending = Promise.withResolvers<BrowserScriptingInjectionResult[]>();
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => {
+        executions += 1;
+
+        return executions === 1
+          ? pending.promise
+          : Promise.resolve([{ result: { ok: true, value: 'panel' } }]);
+      },
+    };
+    const { runtime } = await createHarness({ scriptingApi });
+    const call = (caller: BrowserCaller, takeOver?: boolean) =>
+      runtime.executeWebMcpTool({
+        arguments: '{}',
+        caller,
+        definitionSignature: '["double","Double","D","https://app.example.com",{}]',
+        documentId: 'doc-1',
+        tabId: TAB_ID,
+        ...(takeOver === undefined ? {} : { takeOver }),
+        toolName: 'double',
+      });
+
+    const agentCall = call(agent());
+    await fastWaitFor(() => {
+      expect(executions).toBe(1);
+    });
+
+    const panelCall = call(panel(), true);
+    await expect(agentCall).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    await expect(panelCall).resolves.toStrictEqual({
+      kind: 'result',
+      result: { ok: true, value: 'panel' },
+    });
+
+    pending.resolve([{ result: { ok: true, value: 'late' } }]);
+  });
+
+  it('ends an agent WebMCP call with tab_taken when its session closes', async () => {
+    const pending = Promise.withResolvers<BrowserScriptingInjectionResult[]>();
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => {
+        executions += 1;
+
+        return pending.promise;
+      },
+    };
+    const { runtime } = await createHarness({ scriptingApi });
+
+    const call = runtime.executeWebMcpTool({
+      arguments: '{}',
+      caller: agent(),
+      definitionSignature: '["double","Double","D","https://app.example.com",{}]',
+      documentId: 'doc-1',
+      tabId: TAB_ID,
+      toolName: 'double',
+    });
+    await fastWaitFor(() => {
+      expect(executions).toBe(1);
+    });
+
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Reopened',
+    });
+
+    await expect(call).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+
+    pending.resolve([{ result: { ok: true, value: 'late' } }]);
+  });
+
+  it('ends an agent WebMCP call with tab_taken when its tab leaves the session group', async () => {
+    const pending = Promise.withResolvers<BrowserScriptingInjectionResult[]>();
+    let executions = 0;
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => {
+        executions += 1;
+
+        return pending.promise;
+      },
+    };
+    const { controller } = createGroups();
+    const { runtime } = await createHarness({ scriptingApi, tabGroups: controller });
+
+    const call = runtime.executeWebMcpTool({
+      arguments: '{}',
+      caller: agent(),
+      definitionSignature: '["double","Double","D","https://app.example.com",{}]',
+      documentId: 'doc-1',
+      tabId: TAB_ID,
+      toolName: 'double',
+    });
+    await fastWaitFor(() => {
+      expect(executions).toBe(1);
+    });
+
+    const revoking = runtime.noteTabGroupUpdated(TAB_ID, -1);
+
+    await expect(call).resolves.toStrictEqual({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    await revoking;
+
+    pending.resolve([{ result: { ok: true, value: 'late' } }]);
   });
 
   it('fails a download response and reports the file by the name the response asked for', async () => {

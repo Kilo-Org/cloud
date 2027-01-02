@@ -563,8 +563,7 @@ describe('safe turn runner workflow wiring', () => {
         toolCallEvent as Parameters<typeof options.executeToolCall>[0]
       );
       expect(result.ok).toBe(true);
-      expect(executeWebMcpToolCall).toHaveBeenCalledOnce();
-      expect(executeWebMcpToolCall).toHaveBeenCalledWith(
+      expect(executeWebMcpToolCall).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ name: 'double', type: 'tool-call' }),
         { conversationId: 'conversation-1', kind: 'panel', panelId: 'panel-1' },
         options.signal

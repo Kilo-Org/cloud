@@ -2201,7 +2201,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id,
-          true
+          true,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,
@@ -2231,7 +2232,8 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         await handleSubscriptionEvent(
           event.data.object,
           event.request?.idempotency_key ?? event.id,
-          true
+          true,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,
@@ -2251,7 +2253,9 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
         await handleOrganizationKiloPassSubscriptionEvent(event.data.object);
         await handleSubscriptionEvent(
           event.data.object,
-          event.request?.idempotency_key ?? event.id
+          event.request?.idempotency_key ?? event.id,
+          false,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,
@@ -2286,7 +2290,9 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
       if (updatedSubType != null && SEAT_SUBSCRIPTION_METADATA_TYPES.has(updatedSubType)) {
         await handleSubscriptionEvent(
           event.data.object,
-          event.request?.idempotency_key ?? event.id
+          event.request?.idempotency_key ?? event.id,
+          false,
+          event.created
         );
         await handlePaidSeatCoverageSubscriptionEvent({
           subscription: event.data.object,
@@ -2899,9 +2905,9 @@ export async function handleStopCancellation(
 ): Promise<{ success: boolean; message: string }> {
   const idempotencyKey = `sub-stop-cancel-${randomUUID()}`;
 
-  const sub = await (
-    await getStripeClient()
-  ).subscriptions.update(
+  const client = await getStripeClient();
+  const snapshotCapturedAt = Math.floor(Date.now() / 1000);
+  const sub = await client.subscriptions.update(
     subscriptionStripeId,
     {
       cancel_at_period_end: false,
@@ -2912,7 +2918,7 @@ export async function handleStopCancellation(
   );
 
   // we can eagerly update our database here & not wait for webhook
-  await handleSubscriptionEvent(sub, idempotencyKey);
+  await handleSubscriptionEvent(sub, idempotencyKey, false, snapshotCapturedAt);
 
   return successResult({
     message: 'Subscription cancellation has been stopped. Your subscription will continue.',
@@ -2926,6 +2932,7 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
   // the cancel itself is the step that fails (Subscription Lifecycle 4).
   const client = await getStripeClient();
   let idempotencyKey = `sub-cancel-${randomUUID()}`;
+  let snapshotCapturedAt = Math.floor(Date.now() / 1000);
   let sub: Stripe.Subscription;
   try {
     sub = await client.subscriptions.update(
@@ -2950,6 +2957,7 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
       await client.subscriptionSchedules.release(schedule.id);
     }
     idempotencyKey = `sub-cancel-${randomUUID()}`;
+    snapshotCapturedAt = Math.floor(Date.now() / 1000);
     sub = await client.subscriptions.update(
       subscriptionStripeId,
       { cancel_at_period_end: true },
@@ -2969,7 +2977,7 @@ export async function handleCancelSubscription(subscriptionStripeId: string) {
   }
 
   // Eagerly update our database here and not wait for webhook
-  await handleSubscriptionEvent(sub, idempotencyKey);
+  await handleSubscriptionEvent(sub, idempotencyKey, false, snapshotCapturedAt);
 }
 
 export type UpdateSeatCountResult = {
@@ -3113,9 +3121,11 @@ export async function handleUpdateSeatCount(
   });
   let updatedSubscription: Stripe.Subscription;
   let invoiceObj: Stripe.Invoice | null;
+  let snapshotCapturedAt: number;
   try {
     const locked = await withSeatUpdateLock(subscriptionStripeId, async () => {
       if (scheduleToRelease) await releaseCancellationSchedule(scheduleToRelease);
+      const snapshotCapturedAt = Math.floor(Date.now() / 1000);
       const updated = await client.subscriptions.update(
         subscriptionStripeId,
         {
@@ -3142,10 +3152,12 @@ export async function handleUpdateSeatCount(
       return {
         updatedSubscription: updated,
         invoiceObj: typeof latestInvoice === 'object' ? latestInvoice : null,
+        snapshotCapturedAt,
       };
     });
     updatedSubscription = locked.updatedSubscription;
     invoiceObj = locked.invoiceObj;
+    snapshotCapturedAt = locked.snapshotCapturedAt;
   } catch (error) {
     if (pendingFeeItemId) {
       await discardStagedOrganizationKiloPassServiceFeeItem({
@@ -3298,6 +3310,7 @@ export async function handleUpdateSeatCount(
 
   if (isIncreasingSeats && invoiceObj?.status === 'paid' && updatedSubscription.pending_update) {
     // A pending_if_incomplete quantity change applies only once its invoice settles.
+    snapshotCapturedAt = Math.floor(Date.now() / 1000);
     updatedSubscription = await client.subscriptions.retrieve(subscriptionStripeId, {
       expand: ['latest_invoice.lines'],
     });
@@ -3345,7 +3358,7 @@ export async function handleUpdateSeatCount(
 
   // immediately update our seats purchases - it will usually be updated again by the webhook
   // but this allows us to be immediately consistent
-  await handleSubscriptionEvent(updatedSubscription, idempotencyKey);
+  await handleSubscriptionEvent(updatedSubscription, idempotencyKey, false, snapshotCapturedAt);
 
   return {
     success: true,

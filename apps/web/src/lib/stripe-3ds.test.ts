@@ -16,6 +16,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     },
     subscriptionSchedules: {
       retrieve: jest.fn(),
+      release: jest.fn(),
     },
   };
   return { client, getStripeClient: async () => client };
@@ -48,7 +49,12 @@ jest.mock('@/lib/organizations/organization-seats', () => ({
   handleSubscriptionEvent: jest.fn().mockResolvedValue(undefined),
 }));
 
-import { handleUpdateSeatCount, KNOWN_SEAT_PRICE_IDS } from './stripe';
+import {
+  handleCancelSubscription,
+  handleStopCancellation,
+  handleUpdateSeatCount,
+  KNOWN_SEAT_PRICE_IDS,
+} from './stripe';
 import { STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID } from '@kilocode/web-shared/lib/config.server';
 import { handleOrganizationKiloPassInvoicePaid } from '@/lib/kilo-pass-org/stripe-adapter';
 
@@ -60,6 +66,7 @@ const mockSubscriptionsUpdate = client.subscriptions.update as jest.Mock;
 const mockInvoicesList = client.invoices.list as jest.Mock;
 const mockInvoicesPay = client.invoices.pay as jest.Mock;
 const mockSubscriptionSchedulesRetrieve = client.subscriptionSchedules.retrieve as jest.Mock;
+const mockSubscriptionSchedulesRelease = client.subscriptionSchedules.release as jest.Mock;
 const mockHandleOrganizationKiloPassInvoicePaid =
   handleOrganizationKiloPassInvoicePaid as jest.Mock;
 const mockHandleSubscriptionEvent = jest.requireMock<{
@@ -86,6 +93,10 @@ describe('handleUpdateSeatCount with 3DS', () => {
   });
 
   it('uses a prefetched subscription without re-fetching it or its attached schedule', async () => {
+    const beforeUpdate = Math.floor(Date.now() / 1000);
+    const afterUpdate = beforeUpdate + 30;
+    let nowSeconds = beforeUpdate;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowSeconds * 1000);
     const prefetchedSubscription = {
       id: mockSubscriptionId,
       status: 'active',
@@ -96,26 +107,34 @@ describe('handleUpdateSeatCount with 3DS', () => {
       latest_invoice: 'inv_test_789',
     };
 
-    mockSubscriptionsUpdate.mockResolvedValue({
-      ...prefetchedSubscription,
-      items: { data: [{ id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } }] },
-      latest_invoice: {
-        id: 'inv_test_789',
-        status: 'paid',
-        amount_paid: 1000,
-        parent: { subscription_details: { subscription: mockSubscriptionId } },
-        lines: { data: [] },
-      },
+    mockSubscriptionsUpdate.mockImplementation(async () => {
+      nowSeconds = afterUpdate;
+      return {
+        ...prefetchedSubscription,
+        items: { data: [{ id: mockItemId, quantity: 10, price: { id: 'price_test_seat' } }] },
+        latest_invoice: {
+          id: 'inv_test_789',
+          status: 'paid',
+          amount_paid: 1000,
+          parent: { subscription_details: { subscription: mockSubscriptionId } },
+          lines: { data: [] },
+        },
+      };
     });
 
-    const result = await handleUpdateSeatCount(
-      mockSubscriptionId,
-      10,
-      5,
-      {},
-      undefined,
-      prefetchedSubscription as Stripe.Subscription
-    );
+    let result;
+    try {
+      result = await handleUpdateSeatCount(
+        mockSubscriptionId,
+        10,
+        5,
+        {},
+        undefined,
+        prefetchedSubscription as Stripe.Subscription
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
 
     expect(result).toEqual({
       success: true,
@@ -123,6 +142,8 @@ describe('handleUpdateSeatCount with 3DS', () => {
     });
     expect(mockSubscriptionsRetrieve).not.toHaveBeenCalled();
     expect(mockSubscriptionSchedulesRetrieve).not.toHaveBeenCalled();
+    const eventCreated = mockHandleSubscriptionEvent.mock.calls[0]?.[3];
+    expect(eventCreated).toBe(beforeUpdate);
   });
 
   it('returns success when seat update completes without 3DS', async () => {
@@ -530,6 +551,11 @@ describe('handleUpdateSeatCount with 3DS', () => {
   });
 
   it('re-fetches the subscription after a pending update settles via invoice payment', async () => {
+    const beforeUpdate = Math.floor(Date.now() / 1000);
+    const afterPayment = beforeUpdate + 30;
+    const afterRetrieve = afterPayment + 30;
+    let nowSeconds = beforeUpdate;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowSeconds * 1000);
     const mockSubscription = {
       id: mockSubscriptionId,
       status: 'active',
@@ -542,30 +568,102 @@ describe('handleUpdateSeatCount with 3DS', () => {
       latest_invoice: { id: 'inv_paid', status: 'paid', amount_paid: 1000 },
     };
     mockSubscriptionsRetrieve
-      .mockResolvedValueOnce(mockSubscription)
-      .mockResolvedValueOnce(settledSubscription);
+      .mockImplementationOnce(async () => mockSubscription)
+      .mockImplementationOnce(async () => {
+        nowSeconds = afterRetrieve;
+        return settledSubscription;
+      });
     mockSubscriptionsUpdate.mockResolvedValue({
       ...mockSubscription,
       pending_update: { expires_at: 1_800_000_000, subscription_items: [] },
       latest_invoice: { id: 'inv_paid', status: 'open', amount_paid: 0 },
     });
-    mockInvoicesPay.mockResolvedValue({
-      id: 'inv_paid',
-      status: 'paid',
-      amount_paid: 1000,
-      payment_intent: null,
+    mockInvoicesPay.mockImplementation(async () => {
+      nowSeconds = afterPayment;
+      return {
+        id: 'inv_paid',
+        status: 'paid',
+        amount_paid: 1000,
+        payment_intent: null,
+      };
     });
 
-    await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).resolves.toMatchObject({
-      success: true,
-    });
+    try {
+      await expect(handleUpdateSeatCount(mockSubscriptionId, 10, 5)).resolves.toMatchObject({
+        success: true,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
     expect(mockSubscriptionsRetrieve).toHaveBeenCalledTimes(2);
     expect(mockSubscriptionsRetrieve).toHaveBeenLastCalledWith(mockSubscriptionId, {
       expand: ['latest_invoice.lines'],
     });
     expect(mockHandleSubscriptionEvent).toHaveBeenCalledWith(
       settledSubscription,
-      expect.any(String)
+      expect.any(String),
+      false,
+      afterPayment
+    );
+  });
+
+  it('captures the cancellation-stop snapshot time before calling Stripe', async () => {
+    const beforeUpdate = Math.floor(Date.now() / 1000);
+    const afterUpdate = beforeUpdate + 30;
+    let nowSeconds = beforeUpdate;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowSeconds * 1000);
+    const updatedSubscription = { id: mockSubscriptionId, status: 'active' } as Stripe.Subscription;
+    mockSubscriptionsUpdate.mockImplementation(async () => {
+      nowSeconds = afterUpdate;
+      return updatedSubscription;
+    });
+
+    try {
+      await handleStopCancellation(mockSubscriptionId);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(mockHandleSubscriptionEvent).toHaveBeenCalledWith(
+      updatedSubscription,
+      expect.any(String),
+      false,
+      beforeUpdate
+    );
+  });
+
+  it('captures the cancel snapshot time before calling Stripe and post-update work', async () => {
+    const beforeUpdate = Math.floor(Date.now() / 1000);
+    const afterUpdate = beforeUpdate + 30;
+    const afterRelease = afterUpdate + 30;
+    let nowSeconds = beforeUpdate;
+    const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => nowSeconds * 1000);
+    const canceledSubscription = {
+      id: mockSubscriptionId,
+      status: 'active',
+      schedule: { id: 'sub_sched_cancel', status: 'active' },
+    } as unknown as Stripe.Subscription;
+    mockSubscriptionsUpdate.mockImplementation(async () => {
+      nowSeconds = afterUpdate;
+      return canceledSubscription;
+    });
+    mockSubscriptionSchedulesRelease.mockImplementation(async () => {
+      nowSeconds = afterRelease;
+      return { id: 'sub_sched_cancel', status: 'released' };
+    });
+
+    try {
+      await handleCancelSubscription(mockSubscriptionId);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    expect(mockSubscriptionSchedulesRelease).toHaveBeenCalledWith('sub_sched_cancel');
+    expect(mockHandleSubscriptionEvent).toHaveBeenCalledWith(
+      canceledSubscription,
+      expect.any(String),
+      false,
+      beforeUpdate
     );
   });
 

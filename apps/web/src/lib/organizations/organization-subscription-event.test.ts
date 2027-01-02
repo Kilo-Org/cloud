@@ -29,6 +29,12 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID } from '@kilocode/web-shared/lib/config.server';
 import { ORGANIZATION_INVITE_SEAT_LIMIT_REACHED } from '@kilocode/app-shared/organizations';
+import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import {
+  billingOrganization,
+  billingOrganizationJoin,
+  latestBillingOrganizationSeatPurchaseStatus,
+} from '@kilocode/db/organization-entitlement';
 
 if (STRIPE_TEAMS_SUBSCRIPTION_PRODUCT_ID?.trim() === '') {
   throw new Error(
@@ -2416,5 +2422,362 @@ describe('H1: Duplicate subscription guard', () => {
       .from(organization_seats_purchases)
       .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
     expect(purchases.some(p => p.subscription_stripe_id === secondSubscription.id)).toBe(true);
+  });
+});
+
+describe('Out-of-order subscription events', () => {
+  let testUser: User;
+  let testOrganization: Organization;
+
+  beforeEach(async () => {
+    testUser = await insertTestUser();
+    testOrganization = await createOrganization('Out-of-order Organization', testUser.id);
+  });
+
+  function subscriptionWithSeats(options: {
+    id?: string;
+    quantity: number;
+    periodStart: number;
+    planType?: string;
+    status?: Stripe.Subscription.Status;
+    endedAt?: number | null;
+  }): Stripe.Subscription {
+    const base = createMockSubscription();
+    const metadata = {
+      type: 'organization_seats',
+      kiloUserId: testUser.id,
+      organizationId: testOrganization.id,
+      seats: String(Math.max(1, options.quantity)),
+      ...(options.planType ? { planType: options.planType } : {}),
+    };
+    return createMockSubscription({
+      ...(options.id ? { id: options.id } : {}),
+      status: options.status ?? 'active',
+      ended_at: options.endedAt ?? null,
+      metadata,
+      items: {
+        ...base.items,
+        data: [
+          {
+            ...base.items.data[0],
+            quantity: options.quantity,
+            current_period_start: options.periodStart,
+            current_period_end: options.periodStart + 2592000,
+          },
+        ],
+      },
+    });
+  }
+
+  test('ignores a delayed event with an older timestamp for the same subscription', async () => {
+    // Future timestamps make the check independent of the database clock.
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+    const subscriptionId = 'sub_delayed_older_seats';
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({ id: subscriptionId, quantity: 10, periodStart: eventTime }),
+      'delayed-seats-newer',
+      false,
+      eventTime
+    );
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({ id: subscriptionId, quantity: 25, periodStart: eventTime }),
+      'delayed-seats-older',
+      false,
+      eventTime - 10
+    );
+
+    const [organization] = await db
+      .select({ seat_count: organizations.seat_count })
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id));
+    expect(organization.seat_count).toBe(10);
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(
+        and(
+          eq(organization_seats_purchases.organization_id, testOrganization.id),
+          eq(organization_seats_purchases.subscription_stripe_id, subscriptionId)
+        )
+      );
+    expect(purchases).toHaveLength(1);
+    expect(purchases[0].seat_count).toBe(10);
+  });
+
+  test('ignores an active event delivered after the same subscription was canceled', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+    const subscriptionId = 'sub_canceled_then_active';
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: subscriptionId,
+        quantity: 15,
+        periodStart: eventTime,
+        planType: 'enterprise',
+      }),
+      'cancel-active-first',
+      false,
+      eventTime
+    );
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: subscriptionId,
+        quantity: 15,
+        periodStart: eventTime,
+        planType: 'enterprise',
+        status: 'canceled',
+        endedAt: eventTime + 120,
+      }),
+      'cancel-active-terminal',
+      false,
+      eventTime + 10
+    );
+
+    await new Promise(resolve => setTimeout(resolve, 5));
+    // Newer timestamp than the cancellation: only the terminal-state guard rejects this.
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: subscriptionId,
+        quantity: 15,
+        periodStart: eventTime,
+        planType: 'teams',
+      }),
+      'cancel-active-delayed',
+      false,
+      eventTime + 20
+    );
+
+    const [organization] = await db
+      .select({ plan: organizations.plan, seat_count: organizations.seat_count })
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id));
+    expect(organization.plan).toBe('enterprise');
+    expect(organization.seat_count).toBe(0);
+
+    const purchase = await getMostRecentSeatPurchase(testOrganization.id);
+    expect(purchase?.subscription_status).toBe('ended');
+
+    const [billingStatus] = await db
+      .select({ status: latestBillingOrganizationSeatPurchaseStatus() })
+      .from(organizations)
+      .leftJoin(billingOrganization, billingOrganizationJoin())
+      .where(eq(organizations.id, testOrganization.id));
+    expect(billingStatus.status).toBe('ended');
+
+    const delayedRows = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.idempotency_key, 'cancel-active-delayed'));
+    expect(delayedRows).toHaveLength(0);
+  });
+
+  test('syncs seat count when a subscription terminates without ended_at', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+    const subscriptionId = 'sub_canceled_without_ended_at';
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({ id: subscriptionId, quantity: 10, periodStart: eventTime }),
+      'cancel-no-ended-active',
+      false,
+      eventTime
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: subscriptionId,
+        quantity: 10,
+        periodStart: eventTime,
+        status: 'canceled',
+      }),
+      'cancel-no-ended-terminal',
+      false,
+      eventTime + 10
+    );
+
+    const [organization] = await db
+      .select({ seat_count: organizations.seat_count })
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id));
+    expect(organization.seat_count).toBe(0);
+
+    const purchase = await getMostRecentSeatPurchase(testOrganization.id);
+    expect(purchase?.subscription_status).toBe('canceled');
+  });
+
+  test('does not update the plan from an older non-terminal subscription', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_newer_replacement',
+        quantity: 10,
+        periodStart: eventTime + 1000,
+        planType: 'enterprise',
+      }),
+      'newer-replacement-plan',
+      false,
+      eventTime + 1000
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_older_replaced',
+        quantity: 5,
+        periodStart: eventTime,
+        planType: 'teams',
+      }),
+      'older-replaced-plan',
+      false,
+      eventTime
+    );
+
+    const [organization] = await db
+      .select({ plan: organizations.plan, seat_count: organizations.seat_count })
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id));
+    expect(organization.plan).toBe('enterprise');
+    expect(organization.seat_count).toBe(10);
+  });
+
+  test('orders purchases from different subscriptions processed in the same second', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_terminal',
+        quantity: 10,
+        periodStart: eventTime,
+        status: 'canceled',
+        endedAt: eventTime,
+      }),
+      'same-second-terminal',
+      false,
+      eventTime
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_active',
+        quantity: 20,
+        periodStart: eventTime,
+      }),
+      'same-second-active',
+      false,
+      eventTime
+    );
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    const terminalRow = purchases.find(
+      row => row.subscription_stripe_id === 'sub_same_second_terminal'
+    );
+    const activeRow = purchases.find(
+      row => row.subscription_stripe_id === 'sub_same_second_active'
+    );
+    if (!terminalRow || !activeRow) {
+      throw new Error('expected both seat purchase rows');
+    }
+    expect(Date.parse(activeRow.created_at)).toBeGreaterThan(Date.parse(terminalRow.created_at));
+
+    const purchase = await getMostRecentSeatPurchase(testOrganization.id);
+    expect(purchase?.subscription_stripe_id).toBe('sub_same_second_active');
+  });
+
+  test('separates same-second purchases even when a later-second row already exists', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_later_second',
+        quantity: 30,
+        periodStart: eventTime + 5,
+      }),
+      'later-second-row',
+      false,
+      eventTime + 5
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_first',
+        quantity: 10,
+        periodStart: eventTime,
+      }),
+      'same-second-first',
+      false,
+      eventTime
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_same_second_second',
+        quantity: 20,
+        periodStart: eventTime,
+      }),
+      'same-second-second',
+      false,
+      eventTime
+    );
+
+    const purchases = await db
+      .select()
+      .from(organization_seats_purchases)
+      .where(eq(organization_seats_purchases.organization_id, testOrganization.id));
+    const firstRow = purchases.find(row => row.subscription_stripe_id === 'sub_same_second_first');
+    const secondRow = purchases.find(
+      row => row.subscription_stripe_id === 'sub_same_second_second'
+    );
+    if (!firstRow || !secondRow) {
+      throw new Error('expected both same-second seat purchase rows');
+    }
+    expect(Date.parse(secondRow.created_at)).toBeGreaterThan(Date.parse(firstRow.created_at));
+  });
+
+  test('updates the plan for a replacement after a newer subscription terminates', async () => {
+    const eventTime = Math.floor(Date.now() / 1000) + 60;
+
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_terminated_newer',
+        quantity: 10,
+        periodStart: eventTime + 1000,
+        planType: 'enterprise',
+      }),
+      'terminated-newer-active',
+      false,
+      eventTime + 1000
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_terminated_newer',
+        quantity: 10,
+        periodStart: eventTime + 1000,
+        planType: 'enterprise',
+        status: 'canceled',
+        endedAt: eventTime + 1010,
+      }),
+      'terminated-newer-canceled',
+      false,
+      eventTime + 1010
+    );
+    await handleSubscriptionEvent(
+      subscriptionWithSeats({
+        id: 'sub_replacement_older',
+        quantity: 5,
+        periodStart: eventTime,
+        planType: 'teams',
+      }),
+      'replacement-older-plan',
+      false,
+      eventTime
+    );
+
+    const [organization] = await db
+      .select({ plan: organizations.plan, seat_count: organizations.seat_count })
+      .from(organizations)
+      .where(eq(organizations.id, testOrganization.id));
+    expect(organization.plan).toBe('teams');
+    expect(organization.seat_count).toBe(5);
   });
 });

@@ -218,7 +218,12 @@ describe('paid seat coverage webhook dispatch', () => {
           data: { object: subscription, previous_attributes: {} },
         } as Stripe.Event);
 
-        expect(handleSubscriptionEvent).toHaveBeenCalled();
+        expect(handleSubscriptionEvent).toHaveBeenCalledWith(
+          subscription,
+          expect.any(String),
+          type === 'customer.subscription.created',
+          eventCreated
+        );
         expect(handlePaidSeatCoverageSubscriptionEvent).toHaveBeenCalledWith({
           subscription,
           eventCreated,
@@ -295,6 +300,12 @@ describe('paid seat coverage webhook dispatch', () => {
         data: { object: subscription, previous_attributes: {} },
       } as Stripe.Event);
 
+      expect(handleSubscriptionEvent).toHaveBeenCalledWith(
+        subscription,
+        expect.any(String),
+        type === 'customer.subscription.created',
+        eventCreated
+      );
       expect(handlePaidSeatCoverageSubscriptionEvent).toHaveBeenCalledWith({
         subscription,
         eventCreated,

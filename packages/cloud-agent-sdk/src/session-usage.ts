@@ -1,6 +1,6 @@
 import { kilo2PartPosition } from './kilo2-source-messages';
 import { getStepFinishRoutedModel } from './part-utils';
-import type { MessageInfo, Part } from './types';
+import type { AssistantMessage, MessageInfo, Part } from './types';
 
 export type SessionUsageSummaryTokens = {
   input: number;
@@ -52,8 +52,18 @@ type MessageUsageContribution =
   | { kind: 'multi'; models: ModelUsageContribution[] };
 
 type CachedMessageUsage = {
-  info: MessageInfo;
+  info: AssistantMessage;
+  infoID: string;
+  providerID: string;
+  modelID: string;
+  infoCost: number;
+  input: unknown;
+  output: unknown;
+  reasoning: unknown;
+  cacheRead: unknown;
+  cacheWrite: unknown;
   parts: ReadonlyArray<Part>;
+  partCount: number;
   contribution: MessageUsageContribution;
   expiresAt: number;
 };
@@ -70,7 +80,10 @@ const SESSION_USAGE_CACHE_MAX_SESSIONS = 64;
 /**
  * Per-session cached message contributions keyed by `SessionUsageMessage`
  * identity. Weak keys bound memory to live messages, sessions are bounded and
- * expire on a fixed TTL, and each session can be dropped independently.
+ * expire on a fixed TTL, and each session can be dropped independently. Cache
+ * hits compare the fixed message info fields plus the parts array identity and
+ * length, so they never scan part fields and in-place info updates or
+ * replacement part arrays recompute.
  */
 const sessionUsageCaches = new Map<string, SessionUsageCache>();
 
@@ -255,22 +268,65 @@ function computeMessageUsageContribution(message: SessionUsageMessage): MessageU
   return { kind: 'empty' };
 }
 
+function cachedInfoMatches(
+  entry: CachedMessageUsage,
+  info: AssistantMessage,
+  tokens: TokenSource
+): boolean {
+  return (
+    entry.info === info &&
+    Object.is(entry.infoID, info.id) &&
+    Object.is(entry.providerID, info.providerID) &&
+    Object.is(entry.modelID, info.modelID) &&
+    Object.is(entry.infoCost, info.cost) &&
+    Object.is(entry.input, tokens?.input) &&
+    Object.is(entry.output, tokens?.output) &&
+    Object.is(entry.reasoning, tokens?.reasoning) &&
+    Object.is(entry.cacheRead, tokens?.cache?.read) &&
+    Object.is(entry.cacheWrite, tokens?.cache?.write)
+  );
+}
+
+function cachedPartsMatch(entry: CachedMessageUsage, parts: ReadonlyArray<Part>): boolean {
+  return entry.parts === parts && entry.partCount === parts.length;
+}
+
 function cachedMessageUsageContribution(
   cache: WeakMap<SessionUsageMessage, CachedMessageUsage>,
   message: SessionUsageMessage,
   now: number
 ): MessageUsageContribution {
-  const entry = cache.get(message);
-  if (entry) {
-    if (entry.info === message.info && entry.parts === message.parts && now < entry.expiresAt) {
-      return entry.contribution;
-    }
+  const info = message.info;
+  if (info.role !== 'assistant') {
     cache.delete(message);
+    return computeMessageUsageContribution(message);
   }
+  const tokens: TokenSource = info.tokens;
+  const entry = cache.get(message);
+  if (
+    entry &&
+    now < entry.expiresAt &&
+    cachedInfoMatches(entry, info, tokens) &&
+    cachedPartsMatch(entry, message.parts)
+  ) {
+    return entry.contribution;
+  }
+  if (entry) cache.delete(message);
   const contribution = computeMessageUsageContribution(message);
+  const parts = message.parts;
   cache.set(message, {
-    info: message.info,
-    parts: message.parts,
+    info,
+    infoID: info.id,
+    providerID: info.providerID,
+    modelID: info.modelID,
+    infoCost: info.cost,
+    input: tokens?.input,
+    output: tokens?.output,
+    reasoning: tokens?.reasoning,
+    cacheRead: tokens?.cache?.read,
+    cacheWrite: tokens?.cache?.write,
+    parts,
+    partCount: parts.length,
     contribution,
     expiresAt: now + SESSION_USAGE_CACHE_TTL_MS,
   });
@@ -358,7 +414,10 @@ export function getSessionUsageSummary(
 
   for (const message of messages) {
     const info = message.info;
-    if (info.role !== 'assistant') continue;
+    if (info.role !== 'assistant') {
+      sessionUsageCaches.get(info.sessionID)?.entries.delete(message);
+      continue;
+    }
 
     const sessionID = info.sessionID;
     if (!hasActiveSession || sessionID !== activeSessionID) {

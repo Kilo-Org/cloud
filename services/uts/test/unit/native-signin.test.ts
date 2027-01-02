@@ -237,7 +237,7 @@ async function verifiedAttestation(
     decode,
     store,
     ...(releaseStore === undefined ? {} : { releaseStore }),
-    inFlight: new Set(),
+    inFlight: new Map(),
     now: Date.now,
   };
   const attestation: AttestationService = { kind: 'verified', gate };

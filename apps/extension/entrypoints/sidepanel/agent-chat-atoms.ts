@@ -77,7 +77,7 @@ export const hydrateRemoteMcpStore = async (
     const interests = new Set<symbol>();
     const created: InFlightRemoteMcpHydration = {
       interests,
-      promise: Promise.resolve(undefined),
+      promise: Promise.withResolvers<RemoteMcpStore | undefined>().promise,
     };
     const isCurrent = (): boolean =>
       coordination.inFlight.get(scopeGeneration) === created &&
@@ -86,7 +86,7 @@ export const hydrateRemoteMcpStore = async (
       remoteMcpStoreMutationVersion() === mutationVersion &&
       store.get(remoteMcpStoreStateAtom) === stateSnapshot;
     coordination.inFlight.set(scopeGeneration, created);
-    created.promise = (async () => {
+    created.promise = (async (): Promise<RemoteMcpStore | undefined> => {
       try {
         const loaded = await loadRemoteMcpStore(storageArea);
         if (!isCurrent()) {
@@ -106,7 +106,7 @@ export const hydrateRemoteMcpStore = async (
     entry = created;
   }
   const activeEntry = entry;
-  const token = Symbol();
+  const token = Symbol('remote-mcp-hydration-interest');
   activeEntry.interests.add(token);
   const release = (): void => {
     activeEntry.interests.delete(token);

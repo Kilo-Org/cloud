@@ -105,7 +105,8 @@ type WindowExport = {
   key: string;
 };
 
-const AXIOM_EVENTS_PER_POST = 500;
+export const AXIOM_EVENTS_PER_POST = 500;
+export const AXIOM_INGEST_CONCURRENCY = 4;
 const UTF8_ENCODER = new TextEncoder();
 
 function cursorDate(value: string | null): Date | null {
@@ -216,7 +217,7 @@ async function putJsonl(
 }
 
 /** Posts one part's events, skipping a part whose digest was already delivered. */
-async function postAxiom(
+export async function postAxiom(
   env: Env,
   key: string,
   digest: string,
@@ -229,21 +230,45 @@ async function postAxiom(
   if (cursor.axiomDigests[key] === digest) return 'skipped';
   const axiomToken = await secretsFor(env).get(AUDIT_RELAY_SECRET_NAMES.axiomToken);
   const environment = resolveAuditEnvironment(env.AUDIT_ENVIRONMENT);
-  const events = logs.map(log => infisicalAuditEvent(log, environment));
-  for (let start = 0; start < events.length; start += AXIOM_EVENTS_PER_POST) {
-    assertDeadline(budget);
-    const batch = events.slice(start, start + AXIOM_EVENTS_PER_POST);
-    const ingest = await ingestAuditEvents(
-      { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token: axiomToken },
-      batch,
-      http
-    );
-    if (ingest.kind === 'payload_rejected') throw new InfisicalAuditFetchError('rejected');
-    if (ingest.kind !== 'ok') {
-      const detail = ingest.kind === 'refused' ? `http_${ingest.status}` : ingest.detail;
-      throw new Error(`axiom_${ingest.kind}:${detail}`);
+  const chunkCount = Math.ceil(logs.length / AXIOM_EVENTS_PER_POST);
+  let nextChunk = 0;
+  let hasError = false;
+  let firstError: unknown;
+  const worker = async (): Promise<void> => {
+    while (!hasError) {
+      const index = nextChunk;
+      if (index >= chunkCount) return;
+      nextChunk += 1;
+      const start = index * AXIOM_EVENTS_PER_POST;
+      try {
+        assertDeadline(budget);
+        const batch = logs
+          .slice(start, start + AXIOM_EVENTS_PER_POST)
+          .map(log => infisicalAuditEvent(log, environment));
+        const ingest = await ingestAuditEvents(
+          { url: env.AXIOM_URL, dataset: env.AXIOM_DATASET, token: axiomToken },
+          batch,
+          http
+        );
+        if (ingest.kind === 'payload_rejected') {
+          throw new InfisicalAuditFetchError('rejected');
+        }
+        if (ingest.kind !== 'ok') {
+          const detail = ingest.kind === 'refused' ? `http_${ingest.status}` : ingest.detail;
+          throw new Error(`axiom_${ingest.kind}:${detail}`);
+        }
+      } catch (error) {
+        if (!hasError) {
+          hasError = true;
+          firstError = error;
+        }
+        return;
+      }
     }
-  }
+  };
+  const workers = Math.min(AXIOM_INGEST_CONCURRENCY, chunkCount);
+  await Promise.all(Array.from({ length: workers }, () => worker()));
+  if (hasError) throw firstError;
   cursor.axiomDigests[key] = digest;
   const keys = Object.keys(cursor.axiomDigests);
   for (const stale of keys.slice(0, Math.max(0, keys.length - MAX_DIGEST_HISTORY))) {

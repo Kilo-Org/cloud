@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CATALOG_BATCH_MAX_URL_BYTES,
   CATALOG_FETCH_TIMEOUT_MS,
   cappedSearchResults,
   callCatalogEndpoint,
   executeProtectedCall,
   fetchCatalogCall,
+  fetchCatalogCallsBatch,
   forwardCatalogCall,
   MAX_CATALOG_RESPONSE_BYTES,
   MAX_RESULT_BYTES,
@@ -13,6 +15,7 @@ import {
   TRUNCATION_MARKER,
   utf8ByteLength,
 } from './call';
+import { ORGANIZATION_ID_HEADER } from './auth';
 import {
   JsonRpcFailure,
   type Catalog,
@@ -2357,5 +2360,172 @@ describe('upstream redirect, deadline, and response size protections', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+});
+
+describe('fetchCatalogCallsBatch', () => {
+  const batchAuth: ForwardedAuth = {
+    credential: 'legacy',
+    authorization: 'Bearer live_kilo_bearer',
+    clientId: 'test-client',
+    kiloUserId: 'user-1',
+    organizationId: 'org-uuid-1',
+  };
+
+  function parseBatch(url: URL): { paths: string[]; inputs: Record<string, unknown> } {
+    const prefix = '/api/trpc/';
+    const rest = url.pathname.slice(prefix.length);
+    const paths = rest.split(',').map(path => decodeURIComponent(path));
+    const raw = url.searchParams.get('input');
+    return {
+      paths,
+      inputs: raw ? (JSON.parse(raw) as Record<string, unknown>) : {},
+    };
+  }
+
+  it('preserves order, forwarded identity, and mixed per-item error mapping', async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      expect(url.searchParams.get('batch')).toBe('1');
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer live_kilo_bearer');
+      expect(headers.get(ORGANIZATION_ID_HEADER)).toBe('org-uuid-1');
+      const batch = parseBatch(url);
+      expect(batch.paths).toEqual(['cliSessions.search', 'reports.echo', 'organizations.list']);
+      expect(batch.inputs).toEqual({
+        '0': { query: 'needle' },
+        '1': 'hello',
+        '2': {},
+      });
+      return new Response(
+        JSON.stringify([
+          { result: { data: { hits: 1 } } },
+          {
+            error: {
+              message: 'Report missing',
+              data: { code: 'NOT_FOUND', httpStatus: 404 },
+            },
+          },
+          { result: { data: { organizations: [] } } },
+        ]),
+        { status: 207, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as unknown as typeof fetch;
+
+    const outcomes = await fetchCatalogCallsBatch({
+      items: [
+        { row: testCatalog['cliSessions.search']!, input: { query: 'needle' } },
+        { row: testCatalog['reports.echo']!, input: 'hello' },
+        { row: testCatalog['organizations.list']!, input: {} },
+      ],
+      auth: batchAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl,
+    });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(outcomes[0]).toEqual({ ok: true, data: { hits: 1 } });
+    expect(outcomes[2]).toEqual({ ok: true, data: { organizations: [] } });
+    expect(outcomes[1]).toMatchObject({
+      ok: false,
+      error: {
+        code: -32000,
+        data: { path: 'reports.echo', trpcCode: 'NOT_FOUND', httpStatus: 404 },
+      },
+    });
+  });
+
+  it('validates every batched input authority before sending any upstream request', async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ result: { data: null } }));
+    const authorityFailure = await fetchCatalogCallsBatch({
+      items: [
+        { row: testCatalog['cliSessions.search']!, input: { query: 'ok' } },
+        { row: testCatalog['organizations.list']!, input: {} },
+      ],
+      auth: {
+        ...batchAuth,
+        cloudAgentAuthority: {
+          version: 1,
+          ownerId: 'another-user',
+          organizationId: null,
+          parentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          authorizationId: '22222222-2222-4222-8222-222222222222',
+          expiresAt: Math.floor(Date.now() / 1000) + 3_600,
+        },
+      },
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    }).catch((error: unknown) => error);
+    expect(authorityFailure).toBeInstanceOf(JsonRpcFailure);
+    expect((authorityFailure as JsonRpcFailure).message).toBe(
+      'Cloud Agent authority does not permit this request'
+    );
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('splits batches by URL byte cap while keeping results aligned', async () => {
+    const inputs = Array.from({ length: 30 }, (_, index) => ({
+      query: `item-${index}-${'q'.repeat(260)}`,
+    }));
+    const items = inputs.map(input => ({ row: testCatalog['cliSessions.search']!, input }));
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const rawUrl =
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      expect(utf8ByteLength(rawUrl)).toBeLessThanOrEqual(CATALOG_BATCH_MAX_URL_BYTES);
+      const batch = parseBatch(new URL(rawUrl));
+      expect(batch.paths.length).toBeLessThanOrEqual(20);
+      return Response.json(
+        batch.paths.map((_path, index) => {
+          const args = batch.inputs[String(index)] as { query: string };
+          return { result: { data: { query: args.query } } };
+        })
+      );
+    });
+
+    const outcomes = await fetchCatalogCallsBatch({
+      items,
+      auth: batchAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+
+    expect(fetchImpl.mock.calls.length).toBeGreaterThan(1);
+    expect(outcomes).toHaveLength(inputs.length);
+    outcomes.forEach((outcome, index) => {
+      expect(outcome).toEqual({ ok: true, data: { query: inputs[index]!.query } });
+    });
+  });
+
+  it('splits an oversized batch response so valid individual results remain readable', async () => {
+    const inputs = Array.from({ length: 4 }, (_, index) => ({ query: `q-${index}` }));
+    const items = inputs.map(input => ({ row: testCatalog['cliSessions.search']!, input }));
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      const batch = parseBatch(url);
+      if (batch.paths.length > 1) {
+        return Response.json(
+          batch.paths.map(() => ({ result: { data: { padding: 'x'.repeat(240) } } }))
+        );
+      }
+      const args = batch.inputs['0'] as { query: string };
+      return Response.json({ result: { data: { query: args.query } } });
+    });
+
+    const outcomes = await fetchCatalogCallsBatch({
+      items,
+      auth: batchAuth,
+      webBaseUrl: 'https://app.kilo.test',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      maxResponseBytes: 250,
+    });
+
+    expect(fetchImpl.mock.calls.length).toBeGreaterThan(1);
+    outcomes.forEach((outcome, index) => {
+      expect(outcome).toEqual({ ok: true, data: { query: inputs[index]!.query } });
+    });
   });
 });

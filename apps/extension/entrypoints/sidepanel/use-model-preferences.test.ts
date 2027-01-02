@@ -609,7 +609,10 @@ describe('useModelPreferences hook', () => {
       expect(result.current.status).toBe('ready');
     });
     expect(fetchMock).toHaveBeenCalledOnce();
-    expect(tokenFor).toHaveBeenCalledExactlyOnceWith('kilo-api:model-preferences.read');
+    expect(tokenFor).toHaveBeenCalledExactlyOnceWith(
+      'kilo-api:model-preferences.read',
+      'modelPreferences.get'
+    );
   });
 
   it('keeps favorites and reuses the loaded preferences across enabled toggles', async () => {

@@ -1880,7 +1880,8 @@ describe('callback scenario behaviour under both profiles', () => {
     expect(result.ok).toBe(false);
     expect(mocks.interruptSession).toHaveBeenCalledWith(
       expect.objectContaining(config),
-      SESSION_ID
+      SESSION_ID,
+      expect.any(AbortSignal)
     );
   });
 
@@ -1905,7 +1906,8 @@ describe('callback scenario behaviour under both profiles', () => {
     expect(result.message).toContain('initiateFromKilocodeSessionV2 failed');
     expect(mocks.interruptSession).toHaveBeenCalledWith(
       expect.objectContaining(config),
-      preparedId
+      preparedId,
+      expect.any(AbortSignal)
     );
   });
 

@@ -455,7 +455,9 @@ async function runCallbackCompletion(
     };
   } finally {
     if (!completed && sessionId) {
-      await interruptSession(config, sessionId).catch(() => {});
+      await interruptSession(config, sessionId, AbortSignal.timeout(CLEANUP_TIMEOUT_MS)).catch(
+        () => {}
+      );
     }
     try {
       stream?.close();

@@ -3011,10 +3011,10 @@ test('merge_group full web shards hint across normal and postgres while related 
     git(['commit', '--quiet', '-m', 'web cache full trigger']);
     const fullHead = git(['rev-parse', 'HEAD']).trim();
     const fullTree = git(['rev-parse', 'HEAD^{tree}']).trim();
-    const plan = buildNativePlan(
-      planInput(partitionBase, fullHead, { event: 'merge_group' }),
-      { cwd: dir, policyRoot: repoRoot }
-    );
+    const plan = buildNativePlan(planInput(partitionBase, fullHead, { event: 'merge_group' }), {
+      cwd: dir,
+      policyRoot: repoRoot,
+    });
     assertValidPlanHints(plan, { treeSha: fullTree, policySha: partitionBase });
     const fullTasks = plan.tasks.filter(
       task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
@@ -3043,9 +3043,7 @@ test('merge_group full web shards hint across normal and postgres while related 
       { cwd: dir, policyRoot: repoRoot }
     );
     assert.deepEqual(validateNativePlan(relatedPlan), { ok: true, problems: [] });
-    const relatedTasks = relatedPlan.tasks.filter(
-      task => task.input.kind === 'web-test-shard'
-    );
+    const relatedTasks = relatedPlan.tasks.filter(task => task.input.kind === 'web-test-shard');
     assert.ok(relatedTasks.length > 0);
     for (const task of relatedTasks) {
       assert.equal(task.input.mode, 'related');

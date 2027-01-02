@@ -357,7 +357,8 @@ function isAllowedCloudAgentRowInput(input) {
   if (input.targetedFiles !== undefined) {
     if (!Array.isArray(input.targetedFiles) || input.targetedFiles.length > 0) return false;
   }
-  if (input.targetedFromTestOnly !== undefined && input.targetedFromTestOnly !== false) return false;
+  if (input.targetedFromTestOnly !== undefined && input.targetedFromTestOnly !== false)
+    return false;
   return true;
 }
 

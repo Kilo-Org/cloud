@@ -470,7 +470,11 @@ describe('Durable Object recovery from lock timeouts', () => {
     storage.onGet = async call => {
       if (call === 2) await gate.promise;
     };
-    const stalled = instance.signLoginJwt();
+    let stalledSettled = false;
+    const stalled = instance.signLoginJwt().then(result => {
+      stalledSettled = true;
+      return result;
+    });
     await flush();
     expect(storage.getCalls).toBe(2);
     await vi.advanceTimersByTimeAsync(1);
@@ -485,12 +489,19 @@ describe('Durable Object recovery from lock timeouts', () => {
     await flush();
     expect(queuedSettled).toBe(false);
 
-    await vi.advanceTimersByTimeAsync(5_000);
+    // The queued JWKS read is bounded below its caller deadline, so it answers unavailable while
+    // the stalled key creation still holds the lock instead of waiting for lease expiry.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(queuedSettled).toBe(true);
+    expect(queuedResult).toEqual({ status: 'unavailable' });
+    await queued;
+    expect(stalledSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(4_000);
     await flush();
     await expect(stalled).resolves.toEqual({ status: 'unavailable' });
-    expect(queuedSettled).toBe(true);
-    expect(queuedResult).toEqual({ status: 'ok', jwks: { keys: [] } });
-    await queued;
+    expect(stalledSettled).toBe(true);
+    await expect(instance.jwks()).resolves.toEqual({ status: 'ok', jwks: { keys: [] } });
 
     const next = await instance.signLoginJwt();
     expect(next.status).toBe('signed');

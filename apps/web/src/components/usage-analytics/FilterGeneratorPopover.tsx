@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { Button } from '@/components/ui/button';
@@ -145,6 +145,8 @@ export function FilterGeneratorPopover({
     return new Set(activeFilters[key] ?? []);
   }, [activeFilters, dimension, direction]);
 
+  const fieldLabelId = useId();
+
   const handleSelect = (value: string): void => {
     onAdd(dimension, direction, value);
   };
@@ -164,9 +166,11 @@ export function FilterGeneratorPopover({
       <PopoverContent className="w-80 max-w-[calc(100vw-2rem)] p-0" align="start">
         <div className="flex flex-col gap-2 border-b p-3">
           <div className="flex items-center gap-2">
-            <span className="text-muted-foreground text-xs">Field</span>
+            <label htmlFor={fieldLabelId} className="text-muted-foreground text-xs">
+              Field
+            </label>
             <Select value={dimension} onValueChange={v => setDimension(v as Dimension)}>
-              <SelectTrigger className="h-8 flex-1">
+              <SelectTrigger id={fieldLabelId} className="h-8 flex-1">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

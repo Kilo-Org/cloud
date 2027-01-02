@@ -11,7 +11,7 @@ import {
   KiloPassTier,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { createOrGetIssuanceHeader } from '@kilocode/web-shared/lib/kilo-pass/issuance';
-import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
+import { getEffectiveKiloPassThreshold } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import {
   computeMonthlyKiloPassStreak,
   getEndedKiloPassStreakFields,

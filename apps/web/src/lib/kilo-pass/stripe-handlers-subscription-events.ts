@@ -23,7 +23,7 @@ import {
   KiloPassPaymentProvider,
   KiloPassScheduledChangeStatus,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
 import {
   ENDED_KILO_PASS_STREAK_MONTHS,
@@ -151,7 +151,7 @@ export async function handleKiloPassSubscriptionEvent(params: {
         const wasDuplicateDelivery = priorAudit !== undefined;
 
         const isNowEnded =
-          isStripeSubscriptionEnded(stripeStatus) || currentSubscription.ended_at != null;
+          isKiloPassSubscriptionEndedStatus(stripeStatus) || currentSubscription.ended_at != null;
         const hasProviderEndedAt =
           currentSubscription.ended_at != null || currentSubscription.canceled_at != null;
         // The column reads back in PostgreSQL text form, so normalize before comparing.

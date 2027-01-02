@@ -34,7 +34,7 @@ import {
   getKiloPassStateForUser,
   type KiloPassSubscriptionState,
 } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
+import { getEffectiveKiloPassThreshold } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import {
   getMonthlyWelcomePromoAccountContext,
   type KiloPassWelcomePromoPolicy,
@@ -502,7 +502,8 @@ async function maybeIssueBonusFromUsageThreshold(
 
 export async function maybeIssueKiloPassBonusFromUsageThreshold(params: {
   kiloUserId: string;
-  nowIso: string;
+  /** Unused, kept optional so callers that still pass it remain compatible. */
+  nowIso?: string;
   db?: Db;
 }): Promise<void> {
   const { kiloUserId } = params;

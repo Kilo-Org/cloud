@@ -522,6 +522,33 @@ describe('handleSecureProxyRequest', () => {
     });
   });
 
+  it('still logs the redirect and returns 502 when cancelling the redirect body rejects', async () => {
+    const responseWithFailingCancel = new Response(
+      new ReadableStream({
+        cancel() {
+          throw new Error('stream already closed');
+        },
+      }),
+      {
+        status: 307,
+        headers: { location: 'https://elsewhere.example.com' },
+      }
+    );
+    const { handler } = createHarness({ response: responseWithFailingCancel });
+
+    const response = await handler(proxyRequest(VALID_UPSTREAM_BODY));
+
+    expect(response.status).toBe(502);
+    expect(console.error).toHaveBeenCalledWith(
+      '[secure-proxy] Upstream responded with a redirect',
+      expect.objectContaining({ upstreamHost: 'llm.example.com', status: 307 })
+    );
+    await expect(response.json()).resolves.toEqual({
+      error:
+        'Upstream responded with a redirect (HTTP 307), which the secure proxy does not follow',
+    });
+  });
+
   it('returns 502 without details when the upstream fetch fails', async () => {
     const sendMock = vi
       .fn<UpstreamTransport>()

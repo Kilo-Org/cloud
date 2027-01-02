@@ -377,6 +377,45 @@ describe('executable benchmark catalog', () => {
     );
     expect(evicted.data.map(model => model.id)).toEqual(['candidate/model-0']);
     expect(fetch).toHaveBeenCalledTimes(19);
+    const recentlyUsed = await fetchExecutableBenchmarkModelCatalog(
+      { ...env, KILO_CLI_API_URL: localUrl(3001) },
+      identity,
+      fetch
+    );
+    expect(recentlyUsed.data.map(model => model.id)).toEqual(['candidate/model-1']);
+    expect(fetch).toHaveBeenCalledTimes(19);
+    const nextEvicted = await fetchExecutableBenchmarkModelCatalog(
+      { ...env, KILO_CLI_API_URL: localUrl(3002) },
+      identity,
+      fetch
+    );
+    expect(nextEvicted.data.map(model => model.id)).toEqual(['candidate/model-2']);
+    expect(fetch).toHaveBeenCalledTimes(20);
+  });
+
+  it('bypasses the cache when explicitly requested and leaves cached entries untouched', async () => {
+    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(Response.json(minted))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'cached/model' }] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'fresh/model' }] }));
+    const identity = resolveBenchmarkIdentity(config);
+    const primed = await fetchExecutableBenchmarkModelCatalog(env, identity, fetch);
+    expect(primed.data.map(model => model.id)).toEqual(['cached/model']);
+    const fresh = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      fetch,
+      undefined,
+      undefined,
+      { bypassCache: true }
+    );
+    expect(fresh.data.map(model => model.id)).toEqual(['fresh/model']);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const cached = await fetchExecutableBenchmarkModelCatalog(env, identity, fetch);
+    expect(cached.data.map(model => model.id)).toEqual(['cached/model']);
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it('isolates cached catalogs by API URL and benchmark identity', async () => {

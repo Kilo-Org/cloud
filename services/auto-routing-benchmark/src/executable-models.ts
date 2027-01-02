@@ -61,10 +61,11 @@ export async function fetchExecutableBenchmarkModelCatalog(
   fetchImpl: typeof fetch = fetch,
   /** A `kilo-api` token the caller already minted, so one queue message mints it once. */
   mintedApiToken?: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  options: { bypassCache?: boolean } = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
   const { benchmarkUserId, benchmarkOrgId } = identity;
-  const useCache = mintedApiToken === undefined;
+  const useCache = mintedApiToken === undefined && !options.bypassCache;
   const generation = catalogCacheGeneration;
   const cacheKey = JSON.stringify([env.KILO_CLI_API_URL, benchmarkUserId, benchmarkOrgId]);
   let cache: CatalogCacheMap | undefined;

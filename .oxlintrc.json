@@ -6,6 +6,7 @@
     { "name": "credentialed-fetch", "specifier": "./tools/oxlint/credentialed-fetch/index.ts" },
     { "name": "strict-utf8-json", "specifier": "./tools/oxlint/strict-utf8-json/index.ts" },
     { "name": "zod-utf8-byte-length", "specifier": "./tools/oxlint/zod-utf8-byte-length/index.ts" },
+    { "name": "computed-key-write", "specifier": "./tools/oxlint/computed-key-write/index.ts" },
     { "name": "canonical-org-uuid", "specifier": "./tools/oxlint/canonical-org-uuid/index.ts" },
     { "name": "clipboard-write", "specifier": "./tools/oxlint/clipboard-write/index.ts" },
     {
@@ -274,6 +275,32 @@
             "checksVoidReturn": false
           }
         ]
+      }
+    },
+    {
+      // Computed-key writes into plain object records route a `__proto__` key
+      // through the prototype setter. Require an explicit guard or
+      // Object.defineProperty so persisted keys stay own data properties.
+      "files": [
+        "packages/cloud-agent-profile/src/builtin-agents.ts",
+        "packages/cloud-agent-profile/src/import/config-file.ts",
+        "packages/harness-sdk/src/plugins/gateway/wire/messages-body.ts",
+        "packages/harness-sdk/src/plugins/gateway/wire/usage.ts",
+        "packages/web-shared/src/lib/admin/admin-action-audit.ts",
+        "packages/worker-utils/src/webhook-body-validation.ts"
+      ],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "computed-key-write/require-prototype-safe-key-write": "error"
       }
     },
     {

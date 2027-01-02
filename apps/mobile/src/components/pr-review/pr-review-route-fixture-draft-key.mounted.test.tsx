@@ -199,9 +199,15 @@ describe('PR-review route fixture pending-review draft key', () => {
     };
 
     await mountAsync(baseParams, 'screen-conversation-comment');
+    const scopedConversationKey = providerPrScopedKey(ref, 'pr-conversation-key');
     expect(saveDraft).toHaveBeenCalledWith(
       'review-copy-fixture',
-      providerPrScopedKey(ref, 'pr-conversation-key'),
+      `${scopedConversationKey}@org:null`,
+      expect.any(String)
+    );
+    expect(saveDraft).not.toHaveBeenCalledWith(
+      'review-copy-fixture',
+      scopedConversationKey,
       expect.any(String)
     );
     renderer?.unmount();

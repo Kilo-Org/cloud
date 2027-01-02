@@ -1671,10 +1671,14 @@ export const AgentChatPanel = ({
 
     let createdConversationId: string | undefined = undefined;
     setConversationStore(currentStore => {
+      const currentActiveConversation = getActiveStoredConversation(currentStore);
+      const activeModel = currentActiveConversation.model ?? '';
+      const activeThinkingOptions =
+        modelOptions.find(option => option.id === activeModel)?.variants ?? [];
       const nextStore = createNextStoredConversation(currentStore, {
-        mode,
-        model,
-        thinkingEffort,
+        mode: currentActiveConversation.mode ?? defaultMode,
+        model: activeModel,
+        thinkingEffort: currentActiveConversation.thinkingEffort ?? activeThinkingOptions[0] ?? '',
       });
       createdConversationId = nextStore.activeConversationId;
       return nextStore;

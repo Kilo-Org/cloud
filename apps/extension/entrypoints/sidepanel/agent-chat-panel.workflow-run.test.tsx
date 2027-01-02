@@ -606,4 +606,30 @@ describe('panel workflow runs', () => {
       expect(fixture.conversationStore?.conversations.at(-1)?.selectedTabId).toBe(2);
     });
   });
+
+  it('copies settings from the current canonical active conversation', async () => {
+    fixture.inspectableTabs = [{ id: 2, title: 'Fresh Tab', url: 'https://fresh.test/orders' }];
+
+    renderPanel();
+
+    await waitFor(() => {
+      expect(fixture.onCreateConversation).toBeDefined();
+    });
+
+    const storeBeforeUpdate = createConversationStore();
+    fixture.conversationStore = {
+      ...storeBeforeUpdate,
+      conversations: [{ ...storeBeforeUpdate.conversations[0]!, mode: 'dangerous' }],
+    };
+
+    act(() => {
+      fixture.onCreateConversation?.();
+    });
+
+    const created = fixture.conversationStore?.conversations.at(-1);
+    expect(created).toMatchObject({ mode: 'dangerous' });
+    await waitFor(() => {
+      expect(fixture.conversationStore?.conversations.at(-1)?.selectedTabId).toBe(2);
+    });
+  });
 });

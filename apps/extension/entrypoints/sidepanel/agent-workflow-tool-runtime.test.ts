@@ -1366,37 +1366,73 @@ describe('delete_workflow', () => {
   });
 
   it('refuses to delete in safe mode without toggle', async () => {
-    const ctx = createBaseCtx({ allowWorkflowsInSafeMode: false, mode: 'safe' });
+    const removeItem = vi.fn().mockResolvedValue(undefined);
+    const setItem = vi.fn().mockResolvedValue(undefined);
+    const ctx = createBaseCtx({
+      allowWorkflowsInSafeMode: false,
+      mode: 'safe',
+      storage: {
+        getItem: vi.fn().mockResolvedValue([
+          {
+            createdAt: 100,
+            description: 'desc',
+            id: 'wf-1',
+            name: 'My WF',
+            scopeOrigin: 'https://example.com',
+            script: 'return 1;',
+            updatedAt: 200,
+          },
+        ]),
+        removeItem,
+        setItem,
+      },
+    });
 
     const result = await executeWorkflowToolCall(
       createToolCall('delete_workflow', { workflowId: 'wf-1' }),
       ctx
     );
-    expect(result.ok).toBe(false);
+    expect(result).toStrictEqual({
+      error: 'delete_workflow requires dangerous mode.',
+      ok: false,
+    });
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
   });
 
   it('refuses to delete in safe mode even with toggle enabled', async () => {
+    const removeItem = vi.fn().mockResolvedValue(undefined);
+    const setItem = vi.fn().mockResolvedValue(undefined);
     const ctx = createBaseCtx({
       allowWorkflowsInSafeMode: true,
       mode: 'safe',
-    });
-    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
-      {
-        createdAt: 100,
-        description: 'desc',
-        id: 'wf-1',
-        name: 'My WF',
-        scopeOrigin: 'https://example.com',
-        script: 'return 1;',
-        updatedAt: 200,
+      storage: {
+        getItem: vi.fn().mockResolvedValue([
+          {
+            createdAt: 100,
+            description: 'desc',
+            id: 'wf-1',
+            name: 'My WF',
+            scopeOrigin: 'https://example.com',
+            script: 'return 1;',
+            updatedAt: 200,
+          },
+        ]),
+        removeItem,
+        setItem,
       },
-    ]);
+    });
 
     const result = await executeWorkflowToolCall(
       createToolCall('delete_workflow', { workflowId: 'wf-1' }),
       ctx
     );
-    expect(result.ok).toBe(false);
+    expect(result).toStrictEqual({
+      error: 'delete_workflow requires dangerous mode.',
+      ok: false,
+    });
+    expect(removeItem).not.toHaveBeenCalled();
+    expect(setItem).not.toHaveBeenCalled();
   });
 });
 

@@ -55,7 +55,7 @@ const SUPPORTED_REPO = 'Kilo-Org/cloud';
 // obligations, and treating every workflow as policy forces hosted Chrome e2e
 // shards into unrelated pull requests whose native extension suite then cannot
 // execute.
-const POLICY_FILE_RE =
+export const POLICY_FILE_RE =
   /^(?:\.github\/(?:actions\/.+|workflows\/(?:ci|kilo-app-ci|extension-ci|kilo-mcp-catalog|publish-ci-pnpm-seed|uts-production-migrations)\.ya?ml)|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
@@ -1282,7 +1282,7 @@ export function buildNativePlan(rawInput, options = {}) {
     changedFiles,
     event: input.event,
     baseValid,
-    effectiveFull,
+    effectiveFull: input.forceFull,
   });
   const catalogSelection = selectCatalog({
     policyRoot,
@@ -1298,6 +1298,7 @@ export function buildNativePlan(rawInput, options = {}) {
     headSha: input.testedSha,
     baseValid,
     full: effectiveFull,
+    extensionFull: input.forceFull,
     mainReused: false,
     kwfReceiptReused: false,
     fork: false,

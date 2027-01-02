@@ -708,9 +708,13 @@ function extensionRows({ extension, full }) {
  * omitted and are then derived with the same exported planners the workflow
  * calls; on a full run, an invalid base, an unknown event or a reused tree
  * the caller-supplied narrow plans are ignored. In full mode the mobile
- * and extension selections and the KWF scopes are ignored too and every
- * identity is emitted; an invalid base alone does not do that, because
- * each companion workflow resolves its own base. workspaceRows is required
+ * selections and the KWF scopes are ignored too and every identity is
+ * emitted; an invalid base alone does not do that, because
+ * each companion workflow resolves its own base. `extensionFull: false`
+ * keeps the extension selection narrow on a full CI/mobile run; the native
+ * planner uses it for policy changes that do not touch extension inputs, so
+ * hosted Chrome e2e shards are not selected on unrelated pull requests.
+ * workspaceRows is required
  * unless the tree was reused (ci.yml publishes an empty matrix then) and
  * must not be empty in full mode. mobile and extension selections may be
  * omitted; all of their identities
@@ -758,6 +762,8 @@ export function buildSelectedObligations(input = {}) {
   }
   const mainReusedInput = optionalBoolean(input.mainReused, 'mainReused', false);
   const kwfReceiptReused = optionalBoolean(input.kwfReceiptReused, 'kwfReceiptReused', false);
+  const extensionFullInput =
+    input.extensionFull === undefined ? null : requireBoolean(input.extensionFull, 'extensionFull');
   const mobileInput = validateMobile(input.mobile);
   const extensionInput = validateExtension(input.extension);
   const { obligations: priorRows, changedFiles: priorChangedFiles } = validatePriorObligations(
@@ -766,6 +772,7 @@ export function buildSelectedObligations(input = {}) {
 
   const unknownEvent = !SUPPORTED_EVENTS.has(eventName);
   const full = input.full === true || unknownEvent;
+  const extensionFull = unknownEvent || (extensionFullInput ?? full);
   const mainReused = mainReusedInput && !full;
   const kwfReceiptEffective = kwfReceiptReused && !full;
   const reuse = mainReused || kwfReceiptEffective;
@@ -1029,7 +1036,7 @@ export function buildSelectedObligations(input = {}) {
   } else {
     for (const row of mobileRows({ mobile: mobileInput, broad })) add(row);
   }
-  if (extensionInput == null || full) {
+  if (extensionInput == null || extensionFull) {
     for (const id of EXTENSION_IDENTITIES) {
       add(
         makeRow(

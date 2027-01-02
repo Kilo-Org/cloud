@@ -3010,6 +3010,50 @@ test('full mode ignores narrow mobile, extension and KWF selections', () => {
   assert.ok(rowsByFamily(doc, 'typecheck').length > 0);
 });
 
+test('extensionFull false keeps a full run narrow for the extension suite', () => {
+  const doc = buildSelectedObligations(
+    baseInput({
+      full: true,
+      extensionFull: false,
+      changedFiles: ['apps/web/src/main.ts'],
+      affected: emptyAffected({
+        dirs: ['apps/web'],
+        packages: ['web'],
+        full_checks: ['typecheck', 'lint'],
+      }),
+      workspaceRows: [{ name: 'web', dir: 'apps/web' }],
+      extension: { extension: false, extensionE2e: false, forceFull: false },
+    })
+  );
+  assert.equal(rowsByFamily(doc, 'mobile').length, 29);
+  assert.deepEqual(rowsByFamily(doc, 'extension'), []);
+});
+
+test('extensionFull false keeps extension verify rows selected by its filter', () => {
+  const doc = buildSelectedObligations(
+    baseInput({
+      full: true,
+      extensionFull: false,
+      changedFiles: ['.github/actions/pnpm-store/action.yml'],
+      affected: emptyAffected({
+        dirs: ['apps/web'],
+        packages: ['web'],
+        full_checks: ['typecheck', 'lint'],
+      }),
+      workspaceRows: [{ name: 'web', dir: 'apps/web' }],
+      extension: { extension: true, extensionE2e: false, forceFull: false },
+    })
+  );
+  assert.deepEqual(rowsByFamily(doc, 'extension').sort(), [
+    'extension/build-firefox',
+    'extension/verify',
+  ]);
+  assert.ok(
+    !rowsByFamily(doc, 'extension').some(id => id.startsWith('extension/e2e-chrome-')),
+    'hosted Chrome shards stay unselected without an extension e2e input'
+  );
+});
+
 test('unknown event ignores narrow mobile and extension selections', () => {
   const doc = buildSelectedObligations(
     baseInput({

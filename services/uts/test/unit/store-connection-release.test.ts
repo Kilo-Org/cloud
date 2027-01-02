@@ -1750,10 +1750,10 @@ describe('preview-session store connection release', () => {
       const gate = deferred<UtsOrgsListResponse>();
       const connectedBefore = connectedIds.length;
       const orgs: AuthorityPorts['orgs'] = async () => {
+        orgSeen.resolve();
         expect(connectedIds, mode).toHaveLength(connectedBefore + 1);
         expect(activeClients.size, mode).toBe(0);
         expect(endedClients.has(connectedIds[connectedBefore]!), mode).toBe(true);
-        orgSeen.resolve();
         return gate.promise;
       };
       const sso = vi.fn<AuthorityPorts['sso']>(async () => {

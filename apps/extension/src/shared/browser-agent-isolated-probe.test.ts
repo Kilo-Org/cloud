@@ -187,10 +187,19 @@ describe('what a page can hide from the isolated probe', () => {
   });
 
   it.each([
+    ['<input id="field" type="password">', ['password']],
+    ['<input id="field" autocomplete="one-time-code">', ['one-time-code']],
+    ['<input id="field" autocomplete="section-a cc-number">', ['payment']],
+    ['<input id="field" name="card-number">', ['payment']],
+    ['<input id="field" name="email" type="email">', []],
     ['<input id="field" autocomplete="current-password">', ['password']],
+    ['<input id="field" autocomplete="current-password" type="text">', ['password']],
+    ['<input id="field" autocomplete="section-a new-password">', ['password']],
     ['<input id="field" name="userPassword" type="text">', ['password']],
+    ['<input id="login_pwd">', ['password']],
     ['<input id="login-pwd" name="code" type="text">', ['password']],
     ['<input id="show-password" type="checkbox">', []],
+    ['<input name="password" type="submit">', []],
     ['<button id="show-password">Show</button>', []],
   ])('classifies %s', (html, kinds) => {
     const answer = runInPage(html, 'target', { selector: 'input, button' });

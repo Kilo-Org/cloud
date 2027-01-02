@@ -8,8 +8,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
-import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { recordAuthEvent, type AuthAuditRequest } from './auth-audit';
 import { utsInternalConnection } from './uts-internal-connection';
@@ -31,19 +29,13 @@ export type EndUtsBrowserSessionsOptions = {
 
 /**
  * Whether a sign-out must have UTS end the account's browser sessions before it rotates the local
- * pepper. A deployment with the account copy or the legacy authority holds a UTS copy to end, and
- * so does any registered deployment this sign-out can reach: in production and staging that is
- * always configured, while local development and tests have no connection without a local STS.
- * The one deployment that skips the confirmation is therefore a rollback with no reachable UTS,
- * where the local pepper rotation is the whole sign-out.
+ * pepper: true exactly when the deployment serves UTS browser sessions, i.e.
+ * `utsBrowserSessionServingEnvironment()` names an environment (confirmed production or local
+ * development). Unregistered deployments serve none, so the local pepper rotation is the whole
+ * sign-out there.
  */
 export function requiresUtsSignOutConfirmation(): boolean {
-  const environment = utsBrowserSessionServingEnvironment();
-  return (
-    webAccountCopyEnabled() ||
-    webAuthorityEnabled() ||
-    (environment !== null && utsInternalConnection(environment) !== null)
-  );
+  return utsBrowserSessionServingEnvironment() !== null;
 }
 
 /**
@@ -70,22 +62,6 @@ export async function recordSignOut(
   await recordAuthEvent(audit, { action: 'auth.sign_out', ...entry }).catch(() =>
     warnExceptInTest('Could not schedule the Web sign-out audit')
   );
-}
-
-/**
- * Ends the account's UTS browser sessions before the legacy pepper rotates. A deployment with no
- * UTS copy and no registered deployment to reach holds nothing to end, so its pepper rotation is
- * the whole revocation. A copy, an authority or a registered deployment cannot be skipped and
- * cannot be confirmed without a connection, and answers retryable.
- */
-export async function endUtsBrowserSessionsFor(
-  environment: UtsEnvironment | undefined,
-  userId: string,
-  endedSession: string
-): Promise<boolean> {
-  if (!requiresUtsSignOutConfirmation()) return true;
-  const target = environment ?? utsBrowserSessionServingEnvironment();
-  return target !== null && (await endUtsBrowserSessionsOf(target, userId, endedSession));
 }
 
 /**

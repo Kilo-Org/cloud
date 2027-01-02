@@ -180,7 +180,7 @@ export async function deliverExistingChatMessage(
   const isRejected = (res: Response) => res.status === 401 || res.status === 403;
   let response = await env.CLOUD_AGENT.fetch(sendRequest(token));
   if (isRejected(response)) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     await evictCachedToken(env, config);
     if (tokenCached) {
       let refreshedToken: string;
@@ -194,7 +194,7 @@ export async function deliverExistingChatMessage(
     }
   }
   if (!response.ok) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw sendRejection(response.status);
   }
   const ack = sendAckSchema.parse(await response.json()).result.data;

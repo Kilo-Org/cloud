@@ -289,7 +289,7 @@ async function readJson(request: Request): Promise<unknown> {
     if (result.done) break;
     size += result.value.byteLength;
     if (size > MAX_INTERNAL_REQUEST_BYTES) {
-      await reader.cancel('Request body is too large');
+      await reader.cancel('Request body is too large').catch(() => undefined);
       throw new RequestBodyTooLargeError();
     }
     chunks.push(result.value);

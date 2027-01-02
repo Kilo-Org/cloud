@@ -65,11 +65,16 @@ test('reports awaited stream cancel calls without rejection handling', async () 
   assert.equal(exitCode, 1);
 });
 
-test('applies the rule to audit-relay service sources', async () => {
+test('applies the rule to covered service sources', async () => {
   const serviceFiles = [
     'services/audit-relay/src/relay/axiom.ts',
     'services/audit-relay/src/relay/infisical-audit.ts',
     'services/audit-relay/src/relay/slack.ts',
+    'services/webhook-agent-ingest/src/existing-chat-delivery.ts',
+    'services/webhook-agent-ingest/src/queue-consumer.ts',
+    'services/user-data-export/src/index.ts',
+    'services/usage-ingest/src/sts-canary.ts',
+    'services/kilo-mcp/src/uts/exchange.ts',
   ];
   const runRootOxlint = async (files: readonly string[]) => {
     const { promise, resolve } = Promise.withResolvers<{
@@ -100,25 +105,34 @@ test('applies the rule to audit-relay service sources', async () => {
   );
   assert.equal(clean.exitCode, 0);
 
-  const temporaryDirectory = mkdtempSync(
-    path.join(repositoryRoot, 'services', 'audit-relay', 'src', 'relay', '.cancel-fixture-')
-  );
-  try {
-    const invalidSource = path.join(temporaryDirectory, 'invalid-cancel.ts');
-    writeFileSync(
-      invalidSource,
-      'export async function f(response: Response) {\n  await response.body?.cancel();\n}\n'
+  const coveredDirectories = [
+    ['services', 'audit-relay', 'src', 'relay'],
+    ['services', 'webhook-agent-ingest', 'src'],
+    ['services', 'user-data-export', 'src'],
+    ['services', 'usage-ingest', 'src'],
+    ['services', 'kilo-mcp', 'src'],
+  ];
+  for (const directory of coveredDirectories) {
+    const temporaryDirectory = mkdtempSync(
+      path.join(repositoryRoot, ...directory, '.cancel-fixture-')
     );
-    const invalid = await runRootOxlint([path.relative(repositoryRoot, invalidSource)]);
-    assert.deepEqual(
-      invalid.report.diagnostics
-        .filter(diagnostic => diagnostic.code.startsWith('guarded-stream-cancel('))
-        .map(diagnostic => diagnostic.code),
-      ['guarded-stream-cancel(require-rejection-handling)']
-    );
-    assert.equal(invalid.exitCode, 1);
-  } finally {
-    rmSync(temporaryDirectory, { recursive: true, force: true });
+    try {
+      const invalidSource = path.join(temporaryDirectory, 'invalid-cancel.ts');
+      writeFileSync(
+        invalidSource,
+        'export async function f(response: Response) {\n  await response.body?.cancel();\n}\n'
+      );
+      const invalid = await runRootOxlint([path.relative(repositoryRoot, invalidSource)]);
+      assert.deepEqual(
+        invalid.report.diagnostics
+          .filter(diagnostic => diagnostic.code.startsWith('guarded-stream-cancel('))
+          .map(diagnostic => diagnostic.code),
+        ['guarded-stream-cancel(require-rejection-handling)']
+      );
+      assert.equal(invalid.exitCode, 1);
+    } finally {
+      rmSync(temporaryDirectory, { recursive: true, force: true });
+    }
   }
 });
 

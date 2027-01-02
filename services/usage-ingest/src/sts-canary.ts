@@ -283,7 +283,7 @@ async function runChecks(
   );
   metadata.web_status = response.status;
   if (response.status !== 200) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new StsCanaryError('StsCanaryWebRefused', `the web route answered ${response.status}`);
   }
   const report = StsCanaryReportSchema.safeParse(await response.json().catch(() => null));

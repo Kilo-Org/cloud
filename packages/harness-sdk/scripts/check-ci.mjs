@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 
 /**
  * Phase 1 tasks only read `src/`, `e2e/`, and write `dist/` (build). They run
- * concurrently, bounded so a 4-vCPU CI slot does not thrash.
+ * concurrently, bounded so a 12-vCPU CI slot runs the whole phase in one wave.
  *
  * Phase 2 tasks read `dist/` (check:platform, check:package), so they wait
  * until phase 1 is done.
@@ -23,7 +23,7 @@ export const PHASES = [
 
 const HANDLED_SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 
-export const defaultParallelism = () => Math.min(4, Math.max(2, availableParallelism()));
+export const defaultParallelism = () => Math.min(7, Math.max(2, availableParallelism()));
 
 export const exitCodeForSignal = signal => 128 + (osConstants.signals[signal] ?? 0);
 

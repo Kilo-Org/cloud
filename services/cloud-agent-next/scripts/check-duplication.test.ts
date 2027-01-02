@@ -287,6 +287,16 @@ describe('real jscpd ratchet', () => {
   );
 
   it(
+    'accepts the checked-in cloud-agent-next sources with no unclassified duplication',
+    async () => {
+      const output: string[] = [];
+      await runCli([], { output: value => output.push(value) });
+      expect(output.join('\n')).toContain('no new duplication');
+    },
+    timeout
+  );
+
+  it(
     'CLI check/report reject malformed or stale debt and prune only removes or lowers it',
     async () => {
       await fixture({ [first]: copiedSource, [second]: copiedSource }, async root => {

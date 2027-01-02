@@ -220,7 +220,11 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Ghost label', 'Ghost text', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Ghost text', 'Ghost label'] });
+    expect(answer).toStrictEqual({
+      hidden: ['Ghost text', 'Ghost label'],
+      truncated: false,
+      unproven: true,
+    });
   });
 
   it('finds page text a closed shadow root shows only inside a hidden wrapper', () => {
@@ -230,7 +234,11 @@ describe('what a page can hide from the isolated probe', () => {
       selector: JSON.stringify(['Slotted text', 'Slotted child', 'Shown text']),
     });
 
-    expect(answer).toStrictEqual({ hidden: ['Slotted text', 'Slotted child'] });
+    expect(answer).toStrictEqual({
+      hidden: ['Slotted text', 'Slotted child'],
+      truncated: false,
+      unproven: true,
+    });
   });
 });
 
@@ -465,7 +473,30 @@ describe('isolated agent probe in the page', () => {
           };
         },
       })
-    ).toStrictEqual({ hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'] });
+    ).toStrictEqual({
+      hidden: ['Invisible', 'Gone', 'Aria hidden', 'Unseen'],
+      truncated: false,
+      unproven: true,
+    });
+  });
+
+  it('fails closed when closed shadow roots cannot be read on a custom-element host', () => {
+    const answer = runInPage('<body><p>Visible</p><x-card></x-card></body>', 'hidden-text', {
+      selector: JSON.stringify(['Visible', 'Could be closed']),
+      setup: window => {
+        const rect = { height: 20, left: 10, top: 10, width: 100 };
+
+        window.Element.prototype.getClientRects = () =>
+          [rect] as unknown as ReturnType<Element['getClientRects']>;
+        window.document.querySelector<HTMLElement>('x-card')!.attachShadow({ mode: 'closed' });
+      },
+    });
+
+    expect(answer).toStrictEqual({
+      hidden: ['Could be closed'],
+      truncated: true,
+      unproven: true,
+    });
   });
 
   it('returns hidden text and sensitive values from one snapshot walk, including past an early match', () => {
@@ -502,6 +533,8 @@ describe('isolated agent probe in the page', () => {
 
     expect(answer).toStrictEqual({
       hidden: ['Early hidden'],
+      truncated: false,
+      unproven: false,
       values: ['late-secret', 'open-secret', 'closed-secret'],
     });
   });
@@ -521,7 +554,12 @@ describe('isolated agent probe in the page', () => {
       }
     );
 
-    expect(answer).toStrictEqual({ hidden: [], values: ['only-secret'] });
+    expect(answer).toStrictEqual({
+      hidden: [],
+      truncated: false,
+      unproven: false,
+      values: ['only-secret'],
+    });
   });
 
   it('collects sensitive values after the hidden-text scan reaches its cap', () => {
@@ -537,7 +575,12 @@ describe('isolated agent probe in the page', () => {
       },
     });
 
-    expect(answer).toStrictEqual({ hidden: ['needle'], values: ['after-cap'] });
+    expect(answer).toStrictEqual({
+      hidden: ['needle'],
+      truncated: true,
+      unproven: false,
+      values: ['after-cap'],
+    });
   });
 
   it('reads sensitive values inside open and readable closed shadow roots', () => {
@@ -612,6 +655,31 @@ describe('isolated agent probe in the page', () => {
     ).resolves.toStrictEqual({
       hiddenText: new Set(['Hidden']),
       sensitiveValues: ['secret', 'kept'],
+    });
+  });
+
+  it('marks snapshot probes unchecked only when a frame reports truncation', async () => {
+    const complete: IsolatedAgentProbe = () =>
+      Promise.resolve([
+        {
+          frameId: 0,
+          result: JSON.stringify({ hidden: ['Hidden'], truncated: false, values: [] }),
+        },
+        { frameId: 4, result: JSON.stringify({ hidden: [], unproven: true, values: [] }) },
+      ]);
+    const truncated: IsolatedAgentProbe = () =>
+      Promise.resolve([
+        { frameId: 0, result: JSON.stringify({ hidden: [], truncated: true, values: [] }) },
+      ]);
+
+    await expect(readIsolatedSnapshotProbes(complete, [0, 4], ['Hidden'])).resolves.toStrictEqual({
+      hiddenText: new Set(['Hidden']),
+      sensitiveValues: [],
+    });
+    await expect(readIsolatedSnapshotProbes(truncated, [0], ['Hidden'])).resolves.toStrictEqual({
+      hiddenText: new Set(),
+      hiddenTextUnchecked: true,
+      sensitiveValues: [],
     });
   });
 

@@ -249,8 +249,6 @@
     "passkeyFailed": "Furtuu seenitiin seenuun hin danda'amne. Irra deebi'ii yaali.",
     "couldNotCompleteSignIn": "Seensa xumuruun hin danda'amne. Irra deebi'ii yaali.",
     "sessionEnded": "Turtiin kee xumurameera. Irra deebi'ii seeni.",
-    "signInCodeExpired": "Yeroon koodii seensaa kee darbeera. Irra deebi'ii yaali.",
-    "accessDenied": "Hayyamni seensaa dhorkameera.",
     "codeSent": "Koodiin ergame",
     "pleaseEnterEmail": "Teessoo imeelii kee galchi.",
     "signInCodeField": "Koodii seensaa",

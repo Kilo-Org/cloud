@@ -248,8 +248,6 @@
     "passkeyFailed": "無法使用通行密鑰登入。請重試。",
     "couldNotCompleteSignIn": "無法完成登入。請再試一次。",
     "sessionEnded": "你的工作階段已結束。請重新登入。",
-    "signInCodeExpired": "你的登入驗證碼已過期。請再試一次。",
-    "accessDenied": "存取遭拒。",
     "codeSent": "驗證碼已傳送",
     "signInCodeField": "登入驗證碼",
     "pleaseEnterEmail": "請輸入你的電子郵件地址。",

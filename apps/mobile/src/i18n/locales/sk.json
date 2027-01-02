@@ -251,8 +251,6 @@
     "passkeyFailed": "Prihlásenie prístupovým kľúčom sa nepodarilo. Skúste to znova.",
     "couldNotCompleteSignIn": "Prihlásenie sa nepodarilo dokončiť. Skúste to znova.",
     "sessionEnded": "Vaša relácia sa skončila. Prihláste sa znova.",
-    "signInCodeExpired": "Platnosť vášho prihlasovacieho kódu vypršala. Skúste to znova.",
-    "accessDenied": "Prístup bol zamietnutý.",
     "codeSent": "Kód odoslaný",
     "pleaseEnterEmail": "Zadajte svoju e-mailovú adresu.",
     "signInCodeField": "Prihlasovací kód",

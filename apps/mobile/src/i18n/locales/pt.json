@@ -251,8 +251,6 @@
     "passkeyFailed": "Não foi possível iniciar sessão com uma chave de acesso. Tenta novamente.",
     "couldNotCompleteSignIn": "Não foi possível concluir o início de sessão. Tenta novamente.",
     "sessionEnded": "A tua sessão terminou. Inicia sessão novamente.",
-    "signInCodeExpired": "O teu código de início de sessão expirou. Tenta novamente.",
-    "accessDenied": "O acesso foi negado.",
     "codeSent": "Código enviado",
     "pleaseEnterEmail": "Introduz o teu endereço de e-mail.",
     "signInCodeField": "Código de início de sessão",

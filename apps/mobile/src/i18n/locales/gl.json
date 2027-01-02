@@ -249,8 +249,6 @@
     "passkeyFailed": "Non se puido iniciar sesión cunha chave de acceso. Téntao de novo.",
     "couldNotCompleteSignIn": "Non se puido completar o inicio de sesión. Téntao de novo.",
     "sessionEnded": "A túa sesión terminou. Inicia sesión de novo.",
-    "signInCodeExpired": "O teu código de inicio de sesión caducou. Téntao de novo.",
-    "accessDenied": "Denegouse o acceso.",
     "codeSent": "Código enviado",
     "pleaseEnterEmail": "Introduce o teu enderezo de correo.",
     "signInCodeField": "Código de inicio de sesión",

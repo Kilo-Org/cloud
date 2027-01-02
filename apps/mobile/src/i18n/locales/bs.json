@@ -250,8 +250,6 @@
     "passkeyFailed": "Prijava tim pristupnim ključem nije uspjela. Prijavi se umjesto toga putem Apple, Google ili svoje e-pošte.",
     "couldNotCompleteSignIn": "Nije moguće završiti prijavu. Pokušaj ponovo.",
     "sessionEnded": "Tvoja sesija je završena. Prijavi se ponovo.",
-    "signInCodeExpired": "Tvoj kod za prijavu je istekao. Pokušaj ponovo.",
-    "accessDenied": "Pristup je odbijen.",
     "codeSent": "Kod poslan",
     "pleaseEnterEmail": "Unesi svoju adresu e-pošte.",
     "signInCodeField": "Kod za prijavu",

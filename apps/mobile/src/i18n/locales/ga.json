@@ -252,8 +252,6 @@
     "passkeyFailed": "Níorbh fhéidir an eochair rochtana sin a úsáid chun tú a shíniú isteach. Sínigh isteach le Apple, Google nó do ríomhphost ina ionad.",
     "couldNotCompleteSignIn": "Níorbh fhéidir an síniú isteach a chríochnú. Bain triail as arís le do thoil.",
     "sessionEnded": "Chríochnaigh do sheisiún. Sínigh isteach arís le do thoil.",
-    "signInCodeExpired": "Tá do chód sínithe isteach imithe in éag. Bain triail as arís le do thoil.",
-    "accessDenied": "Diúltaíodh rochtain.",
     "codeSent": "Seoladh an cód",
     "pleaseEnterEmail": "Cuir isteach do sheoladh ríomhphoist le do thoil.",
     "signInCodeField": "Cód sínithe isteach",

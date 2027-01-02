@@ -251,8 +251,6 @@
     "passkeyFailed": "Nepavyko prisijungti su priėjimo raktu. Prisijunkite naudodami Apple, Google arba savo el. paštą.",
     "couldNotCompleteSignIn": "Nepavyko užbaigti prisijungimo. Bandykite dar kartą.",
     "sessionEnded": "Jūsų sesija baigėsi. Prisijunkite dar kartą.",
-    "signInCodeExpired": "Jūsų prisijungimo kodas nebegalioja. Bandykite dar kartą.",
-    "accessDenied": "Prieiga uždrausta.",
     "codeSent": "Kodas išsiųstas",
     "pleaseEnterEmail": "Įveskite savo el. pašto adresą.",
     "signInCodeField": "Prisijungimo kodas",

@@ -248,8 +248,6 @@
     "passkeyFailed": "Kò ṣe é ṣe láti wọlé pẹ̀lú passkey. Gbìyànjú lẹ́ẹ̀kan sí i.",
     "couldNotCompleteSignIn": "A kò lè parí ìwọlé. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i.",
     "sessionEnded": "Ìgbà ìwọlé rẹ ti parí. Jọ̀wọ́ wọlé lẹ́ẹ̀kan sí i.",
-    "signInCodeExpired": "Kóòdù ìwọlé rẹ ti kọjá àkókò lílo. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i.",
-    "accessDenied": "A kò fún ọ ní àṣẹ láti wọlé.",
     "codeSent": "A ti fi kóòdù ránṣẹ́",
     "pleaseEnterEmail": "Jọ̀wọ́ tẹ àdírẹ́sì ímeèlì rẹ sí i.",
     "signInCodeField": "Kóòdù ìwọlé",

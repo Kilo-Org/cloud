@@ -249,8 +249,6 @@
     "passkeyFailed": "Wannan maɓallin shiga bai iya shigar da kai ba. Maimakon haka, shiga da Apple, Google ko imel ɗinka.",
     "couldNotCompleteSignIn": "An kasa kammala shiga. Sake gwadawa.",
     "sessionEnded": "Zamanka ya ƙare. Sake shiga.",
-    "signInCodeExpired": "Wa'adin lambar shigarka ya ƙare. Sake gwadawa.",
-    "accessDenied": "An hana shiga.",
     "codeSent": "An aika lambar",
     "pleaseEnterEmail": "Shigar da adireshin imel ɗinka.",
     "signInCodeField": "Lambar shiga",

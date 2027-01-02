@@ -248,8 +248,6 @@
     "passkeyFailed": "Igodo nbanye a enweghị ike ibanye gị. Banye na Apple, Google ma ọ bụ ozi-e gị kama.",
     "couldNotCompleteSignIn": "Enweghị ike imecha nbanye. Biko nwaa ọzọ.",
     "sessionEnded": "Nnọkọ gị agwụla. Biko banye ọzọ.",
-    "signInCodeExpired": "Oge koodu nbanye gị agwụla. Biko nwaa ọzọ.",
-    "accessDenied": "A jụrụ ikike ịnweta.",
     "codeSent": "Ezigala koodu",
     "pleaseEnterEmail": "Biko tinye adreesị ozi-e gị.",
     "signInCodeField": "Koodu nbanye",

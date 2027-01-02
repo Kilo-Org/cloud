@@ -250,8 +250,6 @@
     "passkeyFailed": "Cette clé d'accès n'a pas pu vous connecter. Connectez-vous plutôt avec Apple, Google ou votre adresse e-mail.",
     "couldNotCompleteSignIn": "Impossible de terminer la connexion. Réessayez.",
     "sessionEnded": "Votre session a pris fin. Reconnectez-vous.",
-    "signInCodeExpired": "Votre code de connexion a expiré. Réessayez.",
-    "accessDenied": "Accès refusé.",
     "codeSent": "Code envoyé",
     "signInCodeField": "Code de connexion",
     "pleaseEnterEmail": "Saisissez votre adresse e-mail.",

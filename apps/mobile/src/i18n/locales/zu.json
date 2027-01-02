@@ -249,8 +249,6 @@
     "passkeyFailed": "Ayikwazanga ukungena ngokhiye wokungena. Zama futhi.",
     "couldNotCompleteSignIn": "Asikwazanga ukuqeda ukungena. Sicela uzame futhi.",
     "sessionEnded": "Iseshini yakho iphelile. Sicela ungene futhi.",
-    "signInCodeExpired": "Ikhodi yakho yokungena iphelelwe yisikhathi. Sicela uzame futhi.",
-    "accessDenied": "Ukufinyelela kunqatshiwe.",
     "codeSent": "Ikhodi ithunyelwe",
     "pleaseEnterEmail": "Sicela ufake ikheli lakho le-imeyili.",
     "signInCodeField": "Ikhodi yokungena",

@@ -250,8 +250,6 @@
     "passkeyFailed": "No se pudo iniciar sesión con esa clave de acceso. Inicia sesión con Apple, Google o tu correo electrónico.",
     "couldNotCompleteSignIn": "No se pudo completar el inicio de sesión. Inténtalo de nuevo.",
     "sessionEnded": "Tu sesión terminó. Inicia sesión de nuevo.",
-    "signInCodeExpired": "Tu código de inicio de sesión ha caducado. Inténtalo de nuevo.",
-    "accessDenied": "Se denegó el acceso.",
     "codeSent": "Código enviado",
     "signInCodeField": "Código de inicio de sesión",
     "pleaseEnterEmail": "Introduce tu correo electrónico.",

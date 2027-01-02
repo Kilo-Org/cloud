@@ -65,49 +65,10 @@ export function plusStrokes(
   return [stroke(`${key}-h`, { ...base, angle: 0 }), stroke(`${key}-v`, { ...base, angle: 90 })];
 }
 
-export type GlyphKind = 'create' | 'approve' | 'approving';
-
-function glyphStrokes(kind: GlyphKind, r: number): SceneNode[] {
-  if (kind === 'create') {
-    return plusStrokes('plus', { size: r * 2, arm: r / 2, color: 'foreground' });
-  }
-  if (kind === 'approve') {
-    // The design path: from (-a, 0) down to (-0.2a, 0.8a), then up to (1.2a, -0.8a).
-    const a = r * 0.42;
-    return [
-      stroke('check-short', {
-        cx: r - 0.6 * a,
-        cy: r + 0.4 * a,
-        length: Math.hypot(0.8 * a, 0.8 * a),
-        angle: 45,
-        color: 'primaryForeground',
-      }),
-      stroke('check-long', {
-        cx: r + 0.5 * a,
-        cy: r,
-        length: Math.hypot(1.4 * a, 1.6 * a),
-        angle: -49,
-        color: 'primaryForeground',
-      }),
-    ];
-  }
-  return [-5, 0, 5].map((dx): SceneNode => ({
-    type: 'flex',
-    key: `dot-${dx}`,
-    style: {
-      marginLeft: tenth(r + dx - 1.8),
-      marginTop: tenth(r - 1.8),
-      width: 3.6,
-      height: 3.6,
-      borderRadius: 1.8,
-      backgroundColor: 'muted',
-    },
-  }));
-}
+export type GlyphKind = 'create';
 
 /**
- * The round action glyphs: `+` on the secondary fill, a checkmark on primary,
- * and three muted dots while an approve is in flight. Glyph strokes are not
+ * The round action glyph: `+` on the secondary fill. Glyph strokes are not
  * mirrored in RTL; only the circle's position is.
  */
 export function glyph(
@@ -121,10 +82,10 @@ export function glyph(
     key: `${kind}-glyph`,
     style: {
       ...place(f, { x: cx - r, y: cy - r, width: r * 2, height: r * 2 }),
-      backgroundColor: kind === 'approve' ? 'primary' : 'secondary',
+      backgroundColor: 'secondary',
       borderRadius: r,
     },
-    children: glyphStrokes(kind, r),
+    children: plusStrokes('plus', { size: r * 2, arm: r / 2, color: 'foreground' }),
   };
 }
 

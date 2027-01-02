@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ACCOUNT_SCOPED_STORE_KEYS } from './account-scope';
-import { accountGrantSchema, type AccountGrant } from './uts-session-store-shared';
+import type { AccountGrant } from './uts-session-store-shared';
+import { accountGrantSchema } from './uts-session-store-shared';
 
 export type { AccountGrant };
 const markerTextSchema = z.string().min(1);

@@ -51,6 +51,8 @@ const EXPIRY_MIGRATION_KEY = 'dead_letter_backup_expiry_migration';
 export const CONFLICT_PREFIX = 'dead_letter_backup_conflict:';
 export const DEAD_LETTER_BACKUP_COUNTERS_KEY = 'dead_letter_backup_counters';
 const PAGE_KEY = 'dead_letter_backup_page';
+/** `storage.delete(keys)` and `storage.put(entries)` accept at most this many entries per call. */
+const STORAGE_BATCH_SIZE = 128;
 /** Bounded rows inspected by one expiry sweep page per dead-letter prefix. */
 const SWEEP_LIMIT = DEAD_LETTER_BACKUP_MAX_ROWS + 1;
 /** Bounded raw rows indexed by one backfill page per lane. */
@@ -348,20 +350,49 @@ async function readState(
   };
 }
 
+type StoragePut = { key: string; value: unknown };
+
+/**
+ * Issues deletes and puts as bounded bulk storage calls in one synchronous turn. Deletes start
+ * before puts so existing delete-before-put ordering holds, and every call stays within the
+ * storage API's per-call entry limit. Returns only after every chunk settles.
+ */
+async function bulkStorageWrite(
+  storage: DurableObjectStorage,
+  deletes: readonly string[],
+  puts: readonly StoragePut[]
+): Promise<void> {
+  const operations: Promise<unknown>[] = [];
+  for (let index = 0; index < deletes.length; index += STORAGE_BATCH_SIZE) {
+    operations.push(storage.delete(deletes.slice(index, index + STORAGE_BATCH_SIZE)));
+  }
+  for (let index = 0; index < puts.length; index += STORAGE_BATCH_SIZE) {
+    const entries: Record<string, unknown> = {};
+    for (const { key, value } of puts.slice(index, index + STORAGE_BATCH_SIZE)) {
+      entries[key] = value;
+    }
+    operations.push(storage.put(entries));
+  }
+  const settled = await Promise.allSettled(operations);
+  for (const result of settled) {
+    if (result.status === 'rejected') throw result.reason;
+  }
+}
+
 async function writeStateBatch(
   storage: DurableObjectStorage,
   state: BackupState,
   deletes: string[] = [],
-  puts: Array<{ key: string; value: unknown }> = [],
+  puts: StoragePut[] = [],
   legacyPage = false
 ): Promise<void> {
   const deleteKeys = new Set(deletes);
   if (legacyPage) deleteKeys.add(PAGE_KEY);
-  await Promise.all([
-    ...Array.from(deleteKeys, key => storage.delete(key)),
-    ...puts.map(({ key, value }) => storage.put(key, value)),
-    storage.put<BackupState>(DEAD_LETTER_BACKUP_COUNTERS_KEY, state),
-  ]);
+  await bulkStorageWrite(
+    storage,
+    [...deleteKeys],
+    [...puts, { key: DEAD_LETTER_BACKUP_COUNTERS_KEY, value: state }]
+  );
 }
 
 function samplesEqual(a: PageSample | null, b: PageSample | null): boolean {
@@ -574,7 +605,7 @@ async function backfillExpiryIndex(storage: DurableObjectStorage): Promise<{
     reconciled = { rows, bytes, conflicts };
   }
   puts.push({ key: EXPIRY_MIGRATION_KEY, value: next });
-  await Promise.all(puts.map(({ key, value }) => storage.put(key, value)));
+  await bulkStorageWrite(storage, [], puts);
   return { done: next.activeDone && next.conflictsDone, changed: true, reconciled };
 }
 
@@ -1156,12 +1187,15 @@ async function settleRow(
   const updated: BackupRow = { ...row, retry };
   const expiry = expiryEntryFromRaw('active', updated);
   await ctx.serialiseState(async () => {
-    await Promise.all([
-      storage.delete(indexKey),
-      storage.put<string>(dueKey(retry.notBefore, row.key), row.key),
-      storage.put<BackupRow>(rowKey(row.key), updated),
-      storage.put(expiryKey(expiry.at, 'active', row.key), expiry),
-    ]);
+    await bulkStorageWrite(
+      storage,
+      [indexKey],
+      [
+        { key: dueKey(retry.notBefore, row.key), value: row.key },
+        { key: rowKey(row.key), value: updated },
+        { key: expiryKey(expiry.at, 'active', row.key), value: expiry },
+      ]
+    );
   });
   console.warn(
     JSON.stringify({
@@ -1435,10 +1469,7 @@ export async function drain(
     if (deletes.length > 0 || writes.length > 0) {
       // One synchronous batch: row removals, stamps, index moves, counters and pending summary
       // commit together with the deletions that produced them.
-      await Promise.all([
-        ...deletes.map(key => storage.delete(key)),
-        ...writes.map(({ key, value }) => storage.put(key, value)),
-      ]);
+      await bulkStorageWrite(storage, deletes, writes);
     }
     return { more, logs, counters: nextState };
   });

@@ -11,11 +11,15 @@ import {
 } from 'react';
 import { z } from 'zod';
 
-import { type ProviderPrRef, providerPrScopedKey } from '@kilocode/app-shared/provider-review';
-
-import { clearDraft, loadDraft, prReviewDraftKey, saveDraft } from '@/lib/persist/drafts';
-import { providerPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { clearDraft, loadDraft, saveDraft } from '@/lib/persist/drafts';
 import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
+
+export {
+  pendingReviewDraftKey,
+  type ProviderPendingReviewDraftKeyOptions,
+  providerPendingReviewDraftKey,
+  resolveProviderPendingReviewDraftKey,
+} from '@/lib/pr-review/pending-review-draft-key';
 
 // One queued inline comment in the pending review. The composer fills
 // this in when the user taps "Add to review"; the submit sheet submits
@@ -71,30 +75,6 @@ function keepValidPendingReviewItems(restored: unknown[]): PendingReviewItem[] {
     });
   }
   return valid;
-}
-
-/**
- * Draft entity key for one pull request, with both path segments lowercased —
- * the same normalization `recent-prs.ts` and `viewed-files.ts` apply to their
- * `owner/repo#number` keys. Reaching one PR through `Kilo-Org/cloud` and
- * through `kilo-org/cloud` therefore uses ONE queue, not two.
- */
-export function pendingReviewDraftKey(owner: string, repo: string, number: number): string {
-  return prReviewDraftKey(owner.toLowerCase(), repo.toLowerCase(), number);
-}
-
-/**
- * Draft entity key for one PR/MR on ANY provider (s6, identity rule 17). The
- * GitHub arm returns the legacy `pendingReviewDraftKey` bytes unchanged, so a
- * queue persisted before the provider surface keeps loading. A GitLab or
- * Bitbucket ref folds the s1 collision-free `providerPrRefKey` into the same
- * key, so a GitLab MR and a same-numbered GitHub PR — and one project reached
- * on two GitLab instances — can never share a queue.
- */
-export function providerPendingReviewDraftKey(ref: ProviderPrRef): string {
-  const triple = providerPrTriple(ref);
-  const legacy = pendingReviewDraftKey(triple.owner, triple.repo, triple.number);
-  return providerPrScopedKey(ref, legacy);
 }
 
 type PendingReviewContextValue = {
@@ -196,10 +176,9 @@ export function PendingReviewProvider({
   // discard (refs dodge the flow narrowing that
   // makes a local `let active` read as always-truthy to type-aware lint).
   const hydrationGenerationRef = useRef(0);
-  // The identity whose queue is currently in memory. The layout no longer
-  // remounts this provider on identity changes (that would remount the whole
-  // navigation Stack), so an in-place identity change resets the previously
-  // held queue before hydrating or settling memory-only for the new one.
+  // The identity whose queue is currently in memory, so an in-place identity
+  // change resets the previously held queue before hydrating or settling
+  // memory-only for the new one.
   const activeIdentityRef = useRef<string | null>(null);
   useEffect(() => {
     hydrationGenerationRef.current += 1;

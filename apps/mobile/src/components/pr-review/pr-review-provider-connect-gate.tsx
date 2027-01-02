@@ -43,6 +43,7 @@ import {
 import {
   type ProviderPrPlatform,
   type ProviderPrRef,
+  ResolvedGitLabInstanceProvider,
   useProviderPrScopeOrNull,
 } from '@/lib/pr-review/provider-pr-ref';
 import { useTRPC } from '@/lib/trpc';
@@ -142,6 +143,17 @@ export function ProviderConnectGate({
   });
   const gitlabStatus = organizationId !== null ? organizationGitlabStatus : personalGitlabStatus;
   const status = platform === 'gitlab' ? gitlabStatus : bitbucketStatus;
+  // Only a live, settled GitLab status read names the authoritative instance.
+  // Every other state publishes null so a cached URL from a previous scope never
+  // survives an organization restore, disconnect, or failed read.
+  const gitlabStatusData = gitlabStatus.data;
+  const resolvedInstanceUrl =
+    platform === 'gitlab' &&
+    organizationSelectionLoaded &&
+    !gitlabStatus.isError &&
+    gitlabStatusData?.connected === true
+      ? (gitlabStatusData.integration?.instanceUrl ?? null)
+      : null;
 
   const { connecting, launch } = useConnectGateBrowserLaunch();
 
@@ -415,7 +427,9 @@ export function ProviderConnectGate({
 
   return (
     <PrReviewGateSurface arm={renderArm()} segments={segments}>
-      {children}
+      <ResolvedGitLabInstanceProvider value={resolvedInstanceUrl}>
+        {children}
+      </ResolvedGitLabInstanceProvider>
     </PrReviewGateSurface>
   );
 }

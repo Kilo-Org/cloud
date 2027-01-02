@@ -431,6 +431,31 @@ export function useProviderPrWebUrl(): string | null {
   return useContext(ProviderPrWebUrlContext);
 }
 
+// ── the resolved GitLab instance ───────────────────────────────────────
+// The route's `instanceHint` is display/matching only; the active connection's
+// status read names the authoritative GitLab instance. The connect gate
+// publishes that origin so the pending-review queue keys follow the instance the
+// server actually resolved.
+
+const ResolvedGitLabInstanceContext = createContext<string | null>(null);
+
+/**
+ * Publish the connected GitLab integration's instance URL to the subtree. Null
+ * means no authoritative instance is known (personal/unresolved/disconnected
+ * scopes), so consumers must not fall back to a stale cached value.
+ */
+export function ResolvedGitLabInstanceProvider({
+  value,
+  children,
+}: Readonly<{ value: string | null; children: ReactNode }>) {
+  return createElement(ResolvedGitLabInstanceContext.Provider, { value }, children);
+}
+
+/** The connected GitLab integration's instance URL, or null when unknown. */
+export function useResolvedGitLabInstanceUrl(): string | null {
+  return useContext(ResolvedGitLabInstanceContext);
+}
+
 export function providerPrCapabilities(platform: ProviderPrPlatform): ProviderReviewCapabilities {
   return PROVIDER_REVIEW_CAPABILITIES[platform];
 }

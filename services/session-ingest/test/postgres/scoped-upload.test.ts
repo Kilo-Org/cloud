@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
+import type { PoolClient } from 'pg';
 import { createDrizzleClient } from '@kilocode/db/client';
 import { lockScopedUploadAccess, lockSessionUploadAccess } from '../../src/ingest/scoped-upload';
 import { isSessionRetired } from '../../src/services/session-creation-fence';
@@ -88,12 +89,10 @@ describe('scoped upload access lock PostgreSQL queries', () => {
     await insertSession(null);
     await expect(lockScopedUploadAccess(client.db, user, sessionId, null)).resolves.toEqual({
       organizationId: null,
-      revision: 'rev-1',
       personalDiffEligible: true,
     });
     await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toEqual({
       organizationId: null,
-      revision: 'rev-1',
       personalDiffEligible: true,
     });
   });
@@ -106,7 +105,6 @@ describe('scoped upload access lock PostgreSQL queries', () => {
     `);
     await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
       organizationId: childOrg,
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
   });
@@ -119,12 +117,10 @@ describe('scoped upload access lock PostgreSQL queries', () => {
     `);
     await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
       organizationId: childOrg,
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
     await expect(lockSessionUploadAccess(client.db, user, sessionId)).resolves.toEqual({
       organizationId: childOrg,
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
   });
@@ -170,7 +166,6 @@ describe('scoped upload access lock PostgreSQL queries', () => {
     `);
     await expect(lockScopedUploadAccess(client.db, user, sessionId, childOrg)).resolves.toEqual({
       organizationId: childOrg,
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
   });
@@ -269,7 +264,35 @@ describe('scoped upload retirement read inside the lock transaction', () => {
     }
   });
 
-  it('observes a retirement that commits while the scoped lock waits', async () => {
+  async function waitUntilBlocked(
+    holder: PoolClient,
+    holderPid: number,
+    waiterPid: () => number | undefined,
+    action: string
+  ): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const pid = waiterPid();
+      if (pid !== undefined) {
+        const { rows } = await holder.query<{ blocked: boolean }>(
+          'SELECT $1 = ANY(pg_blocking_pids($2)) AS blocked',
+          [holderPid, pid]
+        );
+        if (rows[0]?.blocked === true) return;
+      }
+      if (Date.now() > deadline) throw new Error(`${action} never waited on the holder`);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  }
+
+  async function expectLockObservesCommittedRetirement(
+    sessionLockMode: 'share' | 'no key update'
+  ): Promise<void> {
+    // Each run commits a retirement row for the same session; clear the committed
+    // row first so the standalone pre-transaction read below genuinely returns false.
+    await concurrent.db.execute(
+      sql`DELETE FROM cli_session_retirements WHERE kilo_user_id = ${user} AND session_id = ${sessionId}`
+    );
     const holder = await concurrent.pool.connect();
     try {
       // Connection A deletes the session: it holds the session row lock and
@@ -283,8 +306,8 @@ describe('scoped upload retirement read inside the lock transaction', () => {
         'INSERT INTO cli_session_retirements (kilo_user_id, session_id, erase_root_session_id) VALUES ($1, $2, $2)',
         [user, sessionId]
       );
-      const holderPidResult = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
-      const holderPid = holderPidResult.rows[0]?.pid;
+      const holderPid = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+        .rows[0]?.pid;
       if (holderPid === undefined) throw new Error('holder backend pid missing');
 
       // A standalone pre-transaction read cannot see the uncommitted
@@ -297,9 +320,16 @@ describe('scoped upload retirement read inside the lock transaction', () => {
       let waiterPid: number | undefined;
       const checked = concurrent.db
         .transaction(async tx => {
-          const pidResult = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
-          waiterPid = pidResult.rows[0]?.pid;
-          const authorization = await lockScopedUploadAccess(tx, user, sessionId, null);
+          const pid = (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`))
+            .rows[0]?.pid;
+          waiterPid = pid;
+          const authorization = await lockScopedUploadAccess(
+            tx,
+            user,
+            sessionId,
+            null,
+            sessionLockMode
+          );
           if (await isSessionRetired(tx, user, sessionId)) return 'retired' as const;
           if (!authorization) return 'unauthorized' as const;
           return 'authorized' as const;
@@ -309,22 +339,86 @@ describe('scoped upload retirement read inside the lock transaction', () => {
           return result;
         });
 
-      const deadline = Date.now() + 5_000;
-      for (;;) {
-        if (waiterPid !== undefined) {
-          const { rows } = await holder.query<{ blocked: boolean }>(
-            'SELECT $1 = ANY(pg_blocking_pids($2)) AS blocked',
-            [holderPid, waiterPid]
-          );
-          if (rows[0]?.blocked === true) break;
-        }
-        if (Date.now() > deadline) throw new Error('scoped lock never waited on the holder');
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
+      await waitUntilBlocked(holder, holderPid, () => waiterPid, 'scoped lock');
       expect(settled).toBe(false);
 
       await holder.query('COMMIT');
       await expect(checked).resolves.toBe('retired');
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined);
+      holder.release();
+    }
+  }
+
+  it('observes a retirement that commits while the scoped lock waits', async () => {
+    await expectLockObservesCommittedRetirement('no key update');
+  });
+
+  it('a share-mode scoped lock also blocks on a retirement and observes it', async () => {
+    await expectLockObservesCommittedRetirement('share');
+  });
+
+  it('share-mode scoped locks on the same session do not block each other', async () => {
+    const { promise: locked, resolve: firstLocked } = Promise.withResolvers<void>();
+    const { promise: firstDone, resolve: releaseFirst } = Promise.withResolvers<void>();
+
+    const first = concurrent.db.transaction(async tx => {
+      const access = await lockScopedUploadAccess(tx, user, sessionId, null, 'share');
+      firstLocked();
+      await firstDone;
+      return access;
+    });
+
+    await locked;
+
+    try {
+      // A regression that makes share/share block would otherwise hold the second
+      // connection open into schema teardown; bound the wait so it fails fast.
+      const second = concurrent.db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+        return await lockScopedUploadAccess(tx, user, sessionId, null, 'share');
+      });
+      await expect(second).resolves.toEqual({
+        organizationId: null,
+        personalDiffEligible: true,
+      });
+    } finally {
+      releaseFirst();
+      await first;
+    }
+  });
+
+  it('share-mode scoped lock serializes against a scope move and returns false', async () => {
+    const holder = await concurrent.pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query(
+        'UPDATE cli_sessions_v2 SET organization_id = $1::uuid WHERE session_id = $2 AND kilo_user_id = $3',
+        [childOrg, sessionId, user]
+      );
+      const holderPid = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+        .rows[0]?.pid;
+      if (holderPid === undefined) throw new Error('holder backend pid missing');
+
+      let settled = false;
+      let waiterPid: number | undefined;
+      const checked = concurrent.db
+        .transaction(async tx => {
+          const pid = (await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`))
+            .rows[0]?.pid;
+          waiterPid = pid;
+          return await lockScopedUploadAccess(tx, user, sessionId, null, 'share');
+        })
+        .then(result => {
+          settled = true;
+          return result;
+        });
+
+      await waitUntilBlocked(holder, holderPid, () => waiterPid, 'share scoped lock');
+      expect(settled).toBe(false);
+
+      await holder.query('COMMIT');
+      await expect(checked).resolves.toBe(false);
     } finally {
       await holder.query('ROLLBACK').catch(() => undefined);
       holder.release();

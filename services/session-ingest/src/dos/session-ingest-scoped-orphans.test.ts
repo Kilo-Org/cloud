@@ -35,8 +35,8 @@ vi.mock('../services/session-creation-fence', () => ({
   readCommittedSessionRetirement: vi.fn(async () => false),
 }));
 
-// A refused scope leaves the publication uncommitted, which is the path that has to clean up
-// the R2 blobs the caller already uploaded.
+// A refused scope never reaches the synchronous live write, which is the path that has to
+// clean up the R2 blobs the caller already uploaded.
 vi.mock('../ingest/scoped-upload', () => ({
   lockScopedUploadAccess: vi.fn(async () => false),
 }));

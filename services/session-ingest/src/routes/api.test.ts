@@ -1436,7 +1436,6 @@ describe('api routes', () => {
       fns.executeResult.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({
         rows: [
           {
-            revision: 'rev-1',
             organizationId,
             cloudAgentSessionId: null,
             cloudAgentSessionScopeId: null,

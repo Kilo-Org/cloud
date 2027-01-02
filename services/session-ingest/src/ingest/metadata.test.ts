@@ -58,10 +58,15 @@ vi.mock('../services/session-creation-fence', () => ({
   sessionRetirementForCreation: vi.fn(async () => ({ kind: 'available' })),
 }));
 
+vi.mock('./scoped-upload', () => ({
+  lockScopedUploadAccess: vi.fn(),
+}));
+
 import { getWorkerDb } from '@kilocode/db/client';
 import { recordWorkspaceCheckout } from '../services/workspace-checkout';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import { lockScopedUploadAccess } from './scoped-upload';
 import {
   applyMetadataChanges,
   CLI_DISCONNECT_ATTENTION_RESET_STATUS,
@@ -93,6 +98,7 @@ function createTransactionDb(options: {
   const applyUpdate = vi.fn(() => ({ set: updateSet }));
 
   let selectCall = 0;
+  const lockModes: string[] = [];
 
   function rowsForSelect(): unknown[] {
     selectCall += 1;
@@ -135,11 +141,14 @@ function createTransactionDb(options: {
     ];
   }
 
-  /** Thenable that also supports `.for('update')` (first select locks; second does not). */
+  /** Thenable that also supports `.for(...)` (first select locks; second does not). */
   function limitResult() {
     const promise = Promise.resolve(rowsForSelect());
     return Object.assign(promise, {
-      for: vi.fn(() => promise),
+      for: vi.fn((mode: string) => {
+        lockModes.push(mode);
+        return promise;
+      }),
     });
   }
 
@@ -166,7 +175,7 @@ function createTransactionDb(options: {
     fn({ select, update: applyUpdate })
   );
 
-  return { transaction, select, applyUpdate, updateSet, updateWhere };
+  return { transaction, select, applyUpdate, updateSet, updateWhere, lockModes };
 }
 
 type ApplyMetadataDbOptions = {
@@ -216,7 +225,7 @@ type ApplyMetadataDbOptions = {
  *
  * Distinguishes query kinds by chain shape:
  * - membership (hasOrganizationAccess): select → from → innerJoin → where → limit
- * - status lock: select → from → where → limit → for('update')
+ * - status lock: select → from → where → limit → for('no key update')
  * - parent: select → from → where → limit (awaited without for)
  */
 function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
@@ -248,6 +257,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
   let initialReadDone = false;
   let parentLookupDone = false;
   let lockCount = 0;
+  const lockModes: string[] = [];
   let lastCondition: SQL | undefined;
 
   function currentSessionState() {
@@ -309,7 +319,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
   }
 
   function sessionLimitResult() {
-    // Dual-mode: `.for('update')` ⇒ status lock; bare await ⇒ parent lookup or read-back.
+    // Dual-mode: `.for(...)` ⇒ status lock; bare await ⇒ parent lookup or read-back.
     let settled: Promise<unknown[]> | undefined;
 
     const resolveWithoutFor = () => {
@@ -335,8 +345,9 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
     };
 
     const thenable = {
-      for: vi.fn(() => {
+      for: vi.fn((mode: string) => {
         lockCount += 1;
+        lockModes.push(mode);
         initialReadDone = true;
         queryLog.push('session-lock');
         const rows =
@@ -406,6 +417,7 @@ function createApplyMetadataDb(options: ApplyMetadataDbOptions = {}) {
     updateSets,
     execute,
     queryLog,
+    lockModes,
     membershipQueryCount: () => queryLog.filter(k => k === 'membership').length,
   };
 }
@@ -755,6 +767,19 @@ describe('resetAttentionStatusOnCliDisconnect', () => {
     expect(db.applyUpdate).toHaveBeenCalled();
     expect(notifyUserSessionEvent).not.toHaveBeenCalled();
   });
+
+  it('locks the session row FOR NO KEY UPDATE before the conditional status write', async () => {
+    const db = createTransactionDb({ initialStatus: 'question' });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await resetAttentionStatusOnCliDisconnect(
+      { HYPERDRIVE: { connectionString: 'postgres://unused' } } as never,
+      'usr_1',
+      'ses_1'
+    );
+
+    expect(db.lockModes).toEqual(['no key update']);
+  });
 });
 
 describe('applyMetadataChanges', () => {
@@ -767,12 +792,44 @@ describe('applyMetadataChanges', () => {
     vi.mocked(getWorkerDb).mockReset();
     vi.mocked(notifyUserSessionEvent).mockReset();
     vi.mocked(getSessionAccessCacheDO).mockReset();
+    vi.mocked(lockScopedUploadAccess).mockReset();
     cacheRemove.mockReset();
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
       remove: cacheRemove,
     } as never);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
+
+  it('locks the session row FOR NO KEY UPDATE and locks scoped upload access in no-key-update mode', async () => {
+    const db = createApplyMetadataDb({ initialOrganizationId: 'org_owned' });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(lockScopedUploadAccess).mockResolvedValue({
+      personalDiffEligible: false,
+      organizationId: 'org_owned',
+    });
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([['status', 'busy']]),
+      undefined,
+      undefined,
+      undefined,
+      'org_owned'
+    );
+
+    expect(lockScopedUploadAccess).toHaveBeenCalledTimes(1);
+    expect(lockScopedUploadAccess).toHaveBeenCalledWith(
+      expect.anything(),
+      'usr_1',
+      'ses_1',
+      'org_owned',
+      'no key update'
+    );
+    expect(db.lockModes).toEqual(['no key update']);
+  });
+
   it.each([null, 'workspace_other'])(
     'rejects a Cloud Agent status update for a different runtime owner (%s)',
     async cloudAgentSessionId => {

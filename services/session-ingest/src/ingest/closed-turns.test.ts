@@ -6,7 +6,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { SessionItemSchema } from '../types/session-sync';
 import { autoTurnClose, legacyClose, manualTurnClose } from '../test-fixtures/session-close';
 import { terminationReasonForClose } from '../dos/session-metrics';
-import { closedTurnFromItem, recordClosedTurns } from './closed-turns';
+import { closedTurnFromItem, recordClosedTurns, type ClosedTurn } from './closed-turns';
 
 const closedAt = Date.UTC(2026, 10, 27, 12, 0, 0);
 
@@ -68,5 +68,56 @@ describe('recordClosedTurns', () => {
   it('does not open a database connection when there is nothing to record', async () => {
     await expect(recordClosedTurns('postgres://unused', 'usr', 'ses', [])).resolves.toBe(0);
     expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it('inserts deduplicated turns in ascending turnMessageId order', async () => {
+    type InsertRow = { turn_message_id: string };
+    const captured: InsertRow[] = [];
+    const fakeTx = {
+      execute: vi.fn(async () => ({
+        rows: [
+          {
+            organizationId: null,
+            cloudAgentSessionId: null,
+            cloudAgentSessionScopeId: null,
+            cloudAgentWorktreeId: null,
+            authorized: true,
+          },
+        ],
+      })),
+      insert: vi.fn(() => ({
+        values: (rows: InsertRow[]) => {
+          captured.push(...rows);
+          return {
+            onConflictDoNothing: () => ({ returning: () => Promise.resolve(rows) }),
+          };
+        },
+      })),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      transaction: (fn: (tx: unknown) => Promise<unknown>) => fn(fakeTx),
+    } as never);
+
+    const closedTurn = (turnMessageId: string): ClosedTurn => ({
+      turnMessageId,
+      closedAt,
+      reason: 'completed',
+      requestedModel: null,
+      auto: null,
+      continuationMessageIds: [],
+    });
+
+    // Report order is unsorted and repeats the first id; the first close wins and
+    // the surviving turns keep ascending id order for the insert.
+    await expect(
+      recordClosedTurns('postgres://unused', 'usr', 'ses', [
+        closedTurn('msg_z'),
+        closedTurn('msg_a'),
+        closedTurn('msg_m'),
+        closedTurn('msg_a'),
+      ])
+    ).resolves.toBe(3);
+
+    expect(captured.map(row => row.turn_message_id)).toEqual(['msg_a', 'msg_m', 'msg_z']);
   });
 });

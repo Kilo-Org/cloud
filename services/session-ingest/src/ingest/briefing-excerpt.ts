@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import { redactBriefingExcerpt } from '@kilocode/app-shared/agent-briefing';
 import { agent_briefing_context_preferences, cli_sessions_v2 } from '@kilocode/db/schema';
@@ -90,9 +90,8 @@ export function buildBriefingExcerpt(
  * The scope fence uses the earlier of the client completion time and the server receipt time,
  * so a client clock that runs ahead cannot admit a response received before a scope change.
  */
-export function briefingExcerptUpdate(excerpt: BriefingExcerpt, receivedAtIso: string) {
-  return sql`CASE
-    WHEN EXISTS (
+export function briefingExcerptShouldUpdate(excerpt: BriefingExcerpt, receivedAtIso: string): SQL {
+  return sql`EXISTS (
       SELECT 1 FROM ${agent_briefing_context_preferences}
       WHERE ${agent_briefing_context_preferences.kilo_user_id} = ${cli_sessions_v2.kilo_user_id}
         AND ${agent_briefing_context_preferences.enabled} = true
@@ -104,8 +103,9 @@ export function briefingExcerptUpdate(excerpt: BriefingExcerpt, receivedAtIso: s
       AND (${cli_sessions_v2.briefing_excerpt} IS NULL
         OR (${cli_sessions_v2.briefing_excerpt}->>'completedAt')::timestamptz < ${excerpt.completedAt}::timestamptz
         OR ((${cli_sessions_v2.briefing_excerpt}->>'completedAt')::timestamptz = ${excerpt.completedAt}::timestamptz
-          AND (${cli_sessions_v2.briefing_excerpt}->>'messageId') COLLATE "C" < ${excerpt.messageId}::text COLLATE "C"))
-    THEN ${JSON.stringify(excerpt)}::jsonb
-    ELSE ${cli_sessions_v2.briefing_excerpt}
-  END`;
+          AND (${cli_sessions_v2.briefing_excerpt}->>'messageId') COLLATE "C" < ${excerpt.messageId}::text COLLATE "C"))`;
+}
+
+export function briefingExcerptUpdate(excerpt: BriefingExcerpt, receivedAtIso: string) {
+  return sql`CASE WHEN ${briefingExcerptShouldUpdate(excerpt, receivedAtIso)} THEN ${JSON.stringify(excerpt)}::jsonb ELSE ${cli_sessions_v2.briefing_excerpt} END`;
 }

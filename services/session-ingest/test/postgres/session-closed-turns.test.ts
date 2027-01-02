@@ -457,3 +457,60 @@ describe('recordClosedTurns against concurrent writers', () => {
     expect(await rows()).toEqual([]);
   });
 });
+
+describe('concurrent opposite-order closed-turn writes', () => {
+  it('records overlapping turns once without an opposite-order deadlock', async () => {
+    const connectionString = process.env.POSTGRES_URL;
+    if (!connectionString) {
+      throw new Error('Set POSTGRES_URL to a local migrated test database');
+    }
+    // Two single-connection clients so the ingests run on separate backends and can
+    // genuinely race through their inserts at the same instant.
+    const a = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+    const b = createDrizzleClient({ connectionString, poolConfig: { max: 1 }, ssl: false });
+    const dbs = [a.db, b.db];
+    let next = 0;
+    vi.mocked(getWorkerDb).mockImplementation(() => dbs[next++ % dbs.length]);
+    try {
+      const turnA = turn(autoTurnClose);
+      const turnB = turn(manualTurnClose);
+      const pidA = await backendPid(text => a.pool.query(text));
+      const pidB = await backendPid(text => b.pool.query(text));
+
+      const mover = await holder.pool.connect();
+      try {
+        // Hold the session row so both ingests queue together, then wake and race
+        // their inserts the moment the hold commits.
+        await mover.query('BEGIN');
+        await mover.query(
+          'SELECT 1 FROM cli_sessions_v2 WHERE session_id = $1 AND kilo_user_id = $2 FOR UPDATE',
+          [sessionA, userA]
+        );
+
+        const descending = track(recordClosedTurns(url, userA, sessionA, [turnB, turnA]));
+        const ascending = track(recordClosedTurns(url, userA, sessionA, [turnA, turnB]));
+
+        await waitUntilBlocked(pidA);
+        await waitUntilBlocked(pidB);
+        expect(descending.settled).toBe(false);
+        expect(ascending.settled).toBe(false);
+
+        await mover.query('COMMIT');
+        // Opposite report order must not surface as a Postgres 40P01 deadlock; one
+        // writer inserts both rows and the other's conflicts do nothing.
+        const [first, second] = await Promise.all([descending.promise, ascending.promise]);
+        expect(first + second).toBe(2);
+      } finally {
+        await mover.query('ROLLBACK').catch(() => undefined);
+        mover.release();
+      }
+
+      const stored = await rows();
+      expect(stored.map(row => row.turn_message_id)).toEqual(['msg_start', 'msg_turn_manual_0001']);
+    } finally {
+      vi.mocked(getWorkerDb).mockReturnValue(client.db);
+      await a.pool.end();
+      await b.pool.end();
+    }
+  });
+});

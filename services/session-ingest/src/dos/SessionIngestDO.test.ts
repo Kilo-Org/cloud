@@ -2,6 +2,7 @@ import type { SQL } from 'drizzle-orm';
 import { MAX_SESSION_MODEL_ID_LENGTH, SessionMetricsParamsSchema } from '@kilocode/worker-utils';
 import { SessionItemSchema, type IngestBatch } from '../types/session-sync';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it, vi } from 'vitest';
 import { autoTurnClose } from '../test-fixtures/session-close';
 
@@ -42,7 +43,7 @@ vi.mock('../services/session-creation-fence', () => ({
   readCommittedSessionRetirement: vi.fn(async () => false),
 }));
 
-import { SessionIngestDO, ingestOrderCursor } from './SessionIngestDO';
+import { SessionIngestDO, ingestOrderCursor, persistLiveSessionColumns } from './SessionIngestDO';
 import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { ingestItems, ingestMeta } from '../db/sqlite-schema';
@@ -1346,7 +1347,6 @@ describe('SessionIngestDO live activity + cost persist', () => {
       execute: vi.fn(async () => ({
         rows: [
           {
-            revision: 'fixture-revision',
             organizationId: null,
             cloudAgentSessionId: null,
             cloudAgentSessionScopeId: null,
@@ -3834,6 +3834,14 @@ describe('SessionIngestDO live activity + cost persist', () => {
     dbClientMocks.getWorkerDb.mockReset();
     dbClientMocks.getWorkerDb.mockReturnValue({
       update: vi.fn(() => ({ set: vi.fn(() => ({ where: pgWhere })) })),
+      // The zero-row UPDATE falls back to a read-only SELECT (no worktree here).
+      select: vi.fn(() => ({
+        from: vi.fn(() => ({
+          where: vi.fn(() => ({
+            limit: vi.fn(async () => []),
+          })),
+        })),
+      })),
     });
 
     const env = {
@@ -5126,5 +5134,164 @@ describe('SessionIngestDO lazy migration', () => {
       retirement.mockImplementation(async () => false);
       drizzleMocks.migrate.mockReset();
     }
+  });
+});
+
+describe('persistLiveSessionColumns update guards and targeted select', () => {
+  const liveSummary = { step: null, plan: null, changes: null, failure: null };
+  const excerpt = { messageId: 'm1', completedAt: '2024-01-01T00:00:00.000Z', text: 'hi' };
+
+  function makeHarness(options: { returningRows?: unknown[]; fallbackRows?: unknown[] } = {}) {
+    let lastWhere: unknown;
+    let selectCalled = false;
+    let selectColumns: unknown;
+    const executeSql: unknown[] = [];
+    const writer = {
+      update: () => ({
+        set: () => ({
+          where: (condition: unknown) => {
+            lastWhere = condition;
+            return {
+              returning: async () => options.returningRows ?? [],
+              then(resolve: (value: unknown) => void) {
+                resolve(undefined);
+              },
+            };
+          },
+        }),
+      }),
+      select: (columns?: unknown) => {
+        selectCalled = true;
+        selectColumns = columns;
+        return {
+          from: () => ({
+            where: () => ({
+              limit: async () => options.fallbackRows ?? [],
+            }),
+          }),
+        };
+      },
+      execute: async (raw: unknown) => {
+        executeSql.push(raw);
+        return {
+          rows: [
+            {
+              organizationId: null,
+              cloudAgentSessionId: null,
+              cloudAgentSessionScopeId: null,
+              cloudAgentWorktreeId: null,
+              authorized: true,
+            },
+          ],
+        };
+      },
+    };
+    const transaction = async (run: (tx: typeof writer) => Promise<unknown>) => run(writer);
+    dbClientMocks.getWorkerDb.mockReset();
+    dbClientMocks.getWorkerDb.mockReturnValue({ ...writer, transaction });
+    return {
+      get lastWhere() {
+        return lastWhere;
+      },
+      get selectCalled() {
+        return selectCalled;
+      },
+      get selectColumns() {
+        return selectColumns;
+      },
+      get executeSql() {
+        return executeSql;
+      },
+    };
+  }
+
+  it('guards the WHERE clause against no-op cost, activity, summary, and excerpt updates', async () => {
+    const harness = makeHarness({
+      returningRows: [{ worktreeId: null, organizationId: 'org_a', parentSessionId: null }],
+    });
+    const onPersistedSession = vi.fn();
+
+    const persisted = await persistLiveSessionColumns(
+      'postgres://test',
+      'usr_guard',
+      'ses_guard',
+      {
+        costMicrodollars: 1200,
+        lastActivityAtIso: '2024-01-01T00:00:00.000Z',
+        liveSummary: { summary: liveSummary, atIso: '2024-01-01T00:00:00.000Z' },
+        briefingExcerpt: { excerpt, receivedAtIso: '2024-01-01T00:00:00.000Z' },
+      },
+      undefined,
+      onPersistedSession
+    );
+
+    expect(persisted).toBe(true);
+    // A returning row means no fallback select, and the callback resolves from the update.
+    expect(harness.selectCalled).toBe(false);
+    expect(onPersistedSession).toHaveBeenCalledTimes(1);
+    expect(onPersistedSession).toHaveBeenCalledWith({ organizationId: 'org_a' });
+
+    const whereText = new PgDialect().sqlToQuery(harness.lastWhere as SQL).sql;
+    // Every guarded column participates in the update's predicate.
+    expect(whereText).toContain('total_cost_microdollars');
+    expect(whereText).toContain('last_activity_at');
+    expect(whereText).toContain('live_summary');
+    expect(whereText).toContain('briefing_excerpt_scope_changed_at');
+    // The no-op-guard shapes: null-or-growth for cost/activity, distinctness for summary.
+    expect(whereText).toMatch(/is null/i);
+    expect(whereText).toMatch(/is distinct from/i);
+    expect(whereText).toMatch(/</);
+  });
+
+  it('re-resolves the session and invokes onPersistedSession when the UPDATE returns zero rows', async () => {
+    const harness = makeHarness({
+      returningRows: [],
+      fallbackRows: [{ worktreeId: 'wt_f', organizationId: 'org_fallback', parentSessionId: null }],
+    });
+    const onPersistedSession = vi.fn();
+
+    const persisted = await persistLiveSessionColumns(
+      'postgres://test',
+      'usr_fallback',
+      'ses_fallback',
+      { costMicrodollars: 1200 },
+      undefined,
+      onPersistedSession
+    );
+
+    expect(persisted).toBe(true);
+    expect(harness.selectCalled).toBe(true);
+    expect(onPersistedSession).toHaveBeenCalledTimes(1);
+    expect(onPersistedSession).toHaveBeenCalledWith({ organizationId: 'org_fallback' });
+
+    // The fallback read must bypass Hyperdrive's cache (NOW()) and project the
+    // worktree/parent columns the workspace-activity repair below consumes.
+    expect(harness.selectColumns).toHaveProperty('worktreeId');
+    expect(harness.selectColumns).toHaveProperty('parentSessionId');
+    expect(harness.selectColumns).toHaveProperty('readAt');
+    const columns = harness.selectColumns;
+    expect(columns && typeof columns === 'object' && 'readAt' in columns).toBe(true);
+    if (columns && typeof columns === 'object' && 'readAt' in columns) {
+      const readAtSql = new PgDialect().sqlToQuery(columns.readAt as SQL).sql;
+      expect(readAtSql).toContain('NOW()');
+    }
+  });
+
+  it('takes the no key update lock mode for the scoped update path', async () => {
+    const harness = makeHarness({ returningRows: [] });
+
+    await persistLiveSessionColumns(
+      'postgres://test',
+      'usr_lock',
+      'ses_lock',
+      { costMicrodollars: 1200 },
+      'org_scoped'
+    );
+
+    // The only execute call is the scoped lock, which must not share-lock the session row.
+    expect(harness.executeSql).toHaveLength(1);
+    const lockText = new PgDialect().sqlToQuery(harness.executeSql[0] as SQL).sql;
+    expect(lockText).toContain('FOR NO KEY UPDATE OF "cli_sessions_v2"');
+    expect(lockText).not.toContain('FOR SHARE OF "cli_sessions_v2"');
   });
 });

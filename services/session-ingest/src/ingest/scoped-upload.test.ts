@@ -6,7 +6,6 @@ import { lockScopedUploadAccess, lockSessionUploadAccess } from './scoped-upload
 type UploadLockTx = Parameters<typeof lockScopedUploadAccess>[0];
 
 type LockRow = {
-  revision: string | null;
   organizationId: string | null;
   cloudAgentSessionId: string | null;
   cloudAgentSessionScopeId: string | null;
@@ -15,7 +14,6 @@ type LockRow = {
 };
 
 const personalRow: LockRow = {
-  revision: 'rev-1',
   organizationId: null,
   cloudAgentSessionId: null,
   cloudAgentSessionScopeId: null,
@@ -42,7 +40,6 @@ describe('scoped upload access lock', () => {
 
     await expect(lockScopedUploadAccess(tx, 'usr_1', 'ses_1', null)).resolves.toEqual({
       organizationId: null,
-      revision: 'rev-1',
       personalDiffEligible: true,
     });
 
@@ -66,7 +63,6 @@ describe('scoped upload access lock', () => {
 
     await expect(lockScopedUploadAccess(tx, 'usr_1', 'ses_1', null)).resolves.toEqual({
       organizationId: null,
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
     expect(execute).toHaveBeenCalledTimes(1);
@@ -88,7 +84,6 @@ describe('scoped upload access lock', () => {
 
     await expect(lockScopedUploadAccess(tx, 'usr_1', 'ses_1', 'org_1')).resolves.toEqual({
       organizationId: 'org_1',
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
 
@@ -138,7 +133,6 @@ describe('scoped upload access lock', () => {
     const personal = makeTx({ ...personalRow, cloudAgentSessionId: 'hosted' });
     await expect(lockSessionUploadAccess(personal.tx, 'usr_1', 'ses_1')).resolves.toEqual({
       organizationId: null,
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
     expect(personal.execute).toHaveBeenCalledTimes(1);
@@ -152,7 +146,6 @@ describe('scoped upload access lock', () => {
     });
     await expect(lockSessionUploadAccess(organization.tx, 'usr_1', 'ses_1')).resolves.toEqual({
       organizationId: 'org_2',
-      revision: 'rev-1',
       personalDiffEligible: false,
     });
     expect(organization.execute).toHaveBeenCalledTimes(1);
@@ -168,5 +161,55 @@ describe('scoped upload access lock', () => {
 
     await expect(lockSessionUploadAccess(tx, 'usr_1', 'ses_1')).resolves.toBe(false);
     expect(execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('locks a personal upload with a shared session lock in share mode', async () => {
+    const { tx, execute } = makeTx(personalRow);
+
+    await expect(lockScopedUploadAccess(tx, 'usr_1', 'ses_1', null, 'share')).resolves.toEqual({
+      organizationId: null,
+      personalDiffEligible: true,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const { sql } = compile(execute.mock.calls[0]?.[0]);
+    expect(sql).toMatch(/FOR SHARE OF "kilocode_users", "cli_sessions_v2"/i);
+    expect(sql).not.toMatch(/FOR NO KEY UPDATE/i);
+  });
+
+  it('locks an org upload with a shared session lock in share mode', async () => {
+    const { tx, execute } = makeTx({
+      ...personalRow,
+      organizationId: 'org_1',
+      cloudAgentSessionId: 'hosted',
+    });
+
+    await expect(lockScopedUploadAccess(tx, 'usr_1', 'ses_1', 'org_1', 'share')).resolves.toEqual({
+      organizationId: 'org_1',
+      personalDiffEligible: false,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const { sql } = compile(execute.mock.calls[0]?.[0]);
+    expect(sql).toMatch(/FOR SHARE OF "kilocode_users", "cli_sessions_v2"/i);
+    expect(sql).not.toMatch(/FOR NO KEY UPDATE/i);
+  });
+
+  it('locks a session upload in share mode without a no key update clause', async () => {
+    const { tx, execute } = makeTx({
+      ...personalRow,
+      organizationId: 'org_2',
+      cloudAgentSessionId: 'hosted',
+    });
+
+    await expect(lockSessionUploadAccess(tx, 'usr_1', 'ses_1', 'share')).resolves.toEqual({
+      organizationId: 'org_2',
+      personalDiffEligible: false,
+    });
+
+    expect(execute).toHaveBeenCalledTimes(1);
+    const { sql } = compile(execute.mock.calls[0]?.[0]);
+    expect(sql).toMatch(/FOR SHARE OF "kilocode_users", "cli_sessions_v2"/i);
+    expect(sql).not.toMatch(/FOR NO KEY UPDATE/i);
   });
 });

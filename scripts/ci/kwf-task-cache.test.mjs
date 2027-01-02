@@ -544,6 +544,24 @@ test('task eligibility fails closed for profiles, lanes, and dependencies', () =
       `profile ${String(profile)} emits no cacheKey`
     );
   }
+  const cloudAgentFast = makeTask({
+    key: 'ci/cloud-agent-next/workers-1',
+    profile: 'fast',
+    obligations: ['cloud-agent-next/workers-1'],
+    input: {
+      kind: 'cloud-agent-row',
+      row: 'workers-1',
+      targetedFiles: [],
+      targetedFromTestOnly: false,
+    },
+  });
+  attachTreeCacheHints(argsForTask(cloudAgentFast));
+  assert.equal(
+    Object.hasOwn(cloudAgentFast, 'cacheKey'),
+    false,
+    'cloud-agent-row fast profile emits no cacheKey'
+  );
+  assert.equal(cloudAgentFast.cacheKey, undefined, 'cloud-agent-row fast profile returns undefined');
   for (const lane of ['postgres', 'isolated', 'hosted', 'unknown', undefined]) {
     const task = makeTask();
     attachTreeCacheHints(

@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
 
 import { isValidCloudAgentRows } from './cloud-agent-plan.mjs';
+import {
+  MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
+  MOBILE_RELATED_SHARD_COUNT,
+} from './full-inventory.mjs';
 import { FULL_WEB_SHARDS } from './match-path-filters.mjs';
+import {
+  isMobileRelatedGuardFileList,
+  isMobileRelatedSourceFileList,
+} from './mobile-related-input.mjs';
 import { EXTRA_CLOSURES, MAX_MEMBERS_PER_BIN, SPECIAL_SUITES } from './pack-selected-tests.mjs';
 import { isSensitivePath } from './sensitive-paths.mjs';
 import { readLocalCommitTreeSha } from './verify-main-tree-reuse.mjs';
@@ -281,6 +290,26 @@ function isAllowedWorkspacePackedInput(input) {
   return input.members.every(isAllowedWorkspaceMember);
 }
 
+function isAllowedMobileTestShardInput(input) {
+  if (!onlyKeys(input, ['kind', 'shard', 'total', 'mode', 'files', 'guardFiles'])) return false;
+  if (!isPositiveInt(input.shard) || !isPositiveInt(input.total) || input.shard > input.total) {
+    return false;
+  }
+  const mode = input.mode ?? 'full';
+  if (mode === 'full') {
+    return input.files === undefined && input.guardFiles === undefined && input.total === 24;
+  }
+  if (mode !== 'related') return false;
+  const guardFilesValid =
+    input.guardFiles === undefined ||
+    isMobileRelatedGuardFileList(input.guardFiles, MOBILE_RELATED_MAX_GUARD_FILES);
+  return (
+    input.total === MOBILE_RELATED_SHARD_COUNT &&
+    isMobileRelatedSourceFileList(input.files, MOBILE_RELATED_MAX_FILES) &&
+    guardFilesValid
+  );
+}
+
 function isAllowedKindInput(kind, input) {
   switch (kind) {
     case 'format-check':
@@ -311,6 +340,7 @@ function isAllowedKindInput(kind, input) {
         isRecord(input.affected)
       );
     case 'mobile-test-shard':
+      return isAllowedMobileTestShardInput(input);
     case 'test-scripts-shard':
       return (
         onlyKeys(input, ['kind', 'shard', 'total']) &&
@@ -416,6 +446,7 @@ function taskTreeHintKey({ treeSha, policySha, task }) {
 }
 
 function isAllowedTaskProfile(kind, profile) {
+  if (kind === 'cloud-agent-row') return profile === 'normal';
   if (ALLOWED_PROFILES.has(profile)) return true;
   return kind === 'web-test-shard' && profile === 'postgres';
 }

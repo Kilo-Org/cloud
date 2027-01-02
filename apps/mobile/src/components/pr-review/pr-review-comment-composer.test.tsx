@@ -150,8 +150,6 @@ vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
 vi.mock('@/components/pr-review/pr-review-comment-composer-parts', () => ({
   CommentBodyField: 'CommentBodyField',
   ComposerFooter: 'ComposerFooter',
-  composerRangeLabel: (line: number, startLine?: number) =>
-    startLine !== undefined && startLine !== line ? `L${startLine}–L${line}` : `L${line}`,
   ContextPreview: 'ContextPreview',
 }));
 

@@ -307,9 +307,10 @@ function trimSlashes(path: string): string {
 /**
  * Extracts every procedure name from a tRPC request path.
  *
- * tRPC identifies a batch with `?batch=1`, percent-decodes the path, then
- * splits it on commas. Empty segments stay in place because tRPC pairs each
- * segment with the input at the same index.
+ * tRPC treats any present `batch` query parameter other than `false` as a
+ * batch, percent-decodes the path, then splits it on commas. Empty segments
+ * stay in place because tRPC pairs each segment with the input at the same
+ * index.
  *
  * Returns `null` when the path cannot be decoded, or decodes to something no
  * procedure name contains (`/`, or a second layer of `%` encoding), so an
@@ -332,6 +333,15 @@ export function extractProcedureNames(pathname: string, isBatch: boolean): strin
   if (/[/%]/.test(path)) return null;
 
   return isBatch ? path.split(',') : [path];
+}
+
+/**
+ * Mirrors tRPC's batch detection: a request is batched whenever the `batch`
+ * query parameter is present and is not `false`.
+ */
+export function isBatchTrpcRequest(url: URL): boolean {
+  const batch = url.searchParams.get('batch');
+  return batch !== null && batch !== 'false';
 }
 
 export type TrpcCallInput = {
@@ -382,7 +392,7 @@ async function readRawInputs(
  * procedure so it can enforce balance per scope instead of once per request.
  */
 export async function readTrpcCalls(request: Request, url: URL): Promise<TrpcCallsReadResult> {
-  const isBatch = url.searchParams.get('batch') === '1';
+  const isBatch = isBatchTrpcRequest(url);
   const procedures = extractProcedureNames(url.pathname, isBatch);
   if (procedures === null) {
     return { success: false, message: 'Invalid request path' };

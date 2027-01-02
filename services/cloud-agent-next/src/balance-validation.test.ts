@@ -15,6 +15,7 @@ import {
   extractProcedureName,
   extractProcedureNames,
   extractBalanceRequestScope,
+  isBatchTrpcRequest,
   readTrpcCalls,
   BALANCE_REQUIRED_MUTATIONS,
 } from './balance-validation.js';
@@ -1458,7 +1459,44 @@ describe('balance-validation', () => {
     );
   });
 
+  describe('isBatchTrpcRequest', () => {
+    it.each(['1', 'true', '0', '1,', ''])('treats batch=%s as a batch request', value => {
+      expect(isBatchTrpcRequest(new URL(`https://worker.test/trpc/start?batch=${value}`))).toBe(
+        true
+      );
+    });
+
+    it.each(['https://worker.test/trpc/start', 'https://worker.test/trpc/start?batch=false'])(
+      'treats %s as a non-batch request',
+      url => {
+        expect(isBatchTrpcRequest(new URL(url))).toBe(false);
+      }
+    );
+  });
+
   describe('readTrpcCalls', () => {
+    it.each(['true', '0', '1,'])(
+      'parses comma-separated procedures and keyed inputs for batch=%s',
+      async batch => {
+        const request = new Request(`https://worker.test/trpc/start%2Csend?batch=${batch}`, {
+          method: 'POST',
+          body: JSON.stringify({
+            0: { options: { kilocodeOrganizationId: 'org-a' } },
+            1: { id: 'b' },
+          }),
+        });
+
+        await expect(readTrpcCalls(request, new URL(request.url))).resolves.toEqual({
+          success: true,
+          isBatch: true,
+          calls: [
+            { procedure: 'start', input: { options: { kilocodeOrganizationId: 'org-a' } } },
+            { procedure: 'send', input: { id: 'b' } },
+          ],
+        });
+      }
+    );
+
     it('maps each batch input by call index', async () => {
       const request = new Request('https://worker.test/trpc/start%2Csend?batch=1', {
         method: 'POST',

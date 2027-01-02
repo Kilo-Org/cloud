@@ -950,6 +950,53 @@ describe('balanceMiddleware', () => {
     expect(calls).toEqual([]);
   });
 
+  it.each(['true', '0', '1,'])(
+    'checks every mutation in a batch request with batch=%s',
+    async batch => {
+      vi.mocked(validateBalanceOnly).mockImplementation(async (_token, orgId) =>
+        orgId === undefined
+          ? { success: true }
+          : { success: false, status: 402, message: 'Insufficient credits' }
+      );
+      const { app, calls } = createTrpcApp();
+
+      const response = await postTrpcApp(
+        app,
+        `/trpc/start,start?batch=${encodeURIComponent(batch)}`,
+        {
+          0: {},
+          1: { options: { kilocodeOrganizationId: 'org-unfunded' } },
+        }
+      );
+
+      expect(response.status).toBe(402);
+      expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env, undefined);
+      expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env, undefined);
+      expect(calls).toEqual([]);
+    }
+  );
+
+  it.each(['true', '0', '1,'])(
+    'validates the inner start organization scope for a single-procedure batch with batch=%s',
+    async batch => {
+      vi.mocked(validateBalanceOnly).mockImplementation(async (_token, orgId) =>
+        orgId === 'org-unfunded'
+          ? { success: false, status: 402, message: 'Insufficient credits' }
+          : { success: true }
+      );
+      const { app, calls } = createTrpcApp();
+
+      const response = await postTrpcApp(app, `/trpc/start?batch=${encodeURIComponent(batch)}`, {
+        0: { options: { kilocodeOrganizationId: 'org-unfunded' } },
+      });
+
+      expect(response.status).toBe(402);
+      expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env, undefined);
+      expect(validateBalanceOnly).not.toHaveBeenCalledWith('token-123', undefined, env, undefined);
+      expect(calls).toEqual([]);
+    }
+  );
+
   it('checks only the mutation in a read/mutation batch', async () => {
     const { app } = createTrpcApp();
 

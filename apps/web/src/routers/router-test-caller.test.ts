@@ -32,6 +32,7 @@ const probeRouter = createTRPCRouter({
     signedOrganizationId: ctx.signedOrganizationId ?? null,
     utsSignedOrganizationId: ctx.utsSignedOrganizationId ?? null,
     utsPersonalScopeOnly: ctx.utsPersonalScopeOnly ?? null,
+    browserSso: ctx.browserSso ?? null,
     authorization: ctx.headersList?.get('authorization') ?? null,
     customHeader: ctx.headersList?.get('x-test') ?? null,
   })),
@@ -79,6 +80,14 @@ describe('router-test-caller', () => {
       webSessionPepper: user.web_session_pepper,
       browserSessionFamily: null,
       scopedUtsBrowserSession: null,
+      browserSso: null,
+    });
+
+    const ssoCaller = await createSessionCallerForRouter(probeRouter, user.id, {
+      browserSso: { ssoOrganizationId: 'org-sso' },
+    });
+    await expect(ssoCaller.context()).resolves.toMatchObject({
+      browserSso: { ssoOrganizationId: 'org-sso' },
     });
 
     const utsSession = { id: 'mint-session' };

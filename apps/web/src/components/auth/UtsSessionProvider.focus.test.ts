@@ -25,6 +25,8 @@ import {
   QueryClientProvider,
   environmentManager,
   focusManager,
+  useQuery,
+  useQueryClient,
 } from '@tanstack/react-query';
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
@@ -34,9 +36,21 @@ import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
 const SESSION_PATH = '/api/auth/uts/session/viewer';
+const KILO_PASS_STATE_KEY = [
+  ['kiloPass', 'getState'],
+  { input: undefined, type: 'query' },
+] as const;
+const KILO_PASS_HISTORY_KEY = [
+  ['kiloPass', 'getCreditHistory'],
+  { input: {}, type: 'query' },
+] as const;
+const ORGANIZATION_KILO_PASS_KEY = [
+  ['organizations', 'kiloPass', 'usage'],
+  { input: undefined, type: 'query' },
+] as const;
 
-function viewerAnswer(email = 'person@example.com'): Response {
-  return Response.json({ id: 'u1', google_user_name: 'Person', google_user_email: email });
+function viewerAnswer(email = 'person@example.com', id = 'u1'): Response {
+  return Response.json({ id, google_user_name: 'Person', google_user_email: email });
 }
 
 function signedInAnswer(expires = '2026-12-27T00:00:00.000Z'): Response {
@@ -53,14 +67,15 @@ function signedInAnswer(expires = '2026-12-27T00:00:00.000Z'): Response {
 
 function signedInWithViewerAnswer(
   email = 'person@example.com',
-  expires = '2026-12-27T00:00:00.000Z'
+  expires = '2026-12-27T00:00:00.000Z',
+  id = 'u1'
 ): Response {
   return Response.json({
     status: 'signed_in',
     family: 'uts',
     expires,
     isNewUser: false,
-    user: { id: 'u1', google_user_name: 'Person', google_user_email: email },
+    user: { id, google_user_name: 'Person', google_user_email: email },
   });
 }
 
@@ -82,14 +97,14 @@ const PEER_SIGN_OUT = JSON.stringify({
 function SessionProbe() {
   const viewer = useBrowserViewer();
   const mode = useBrowserSessionMode();
-  const identityReset = useUtsBrowserStatus()?.identityReset;
+  const uts = useUtsBrowserStatus();
   return createElement(
     'p',
     {
       'data-testid': 'probe',
       'data-status': viewer.status,
       'data-mode': mode,
-      'data-reset': String(identityReset),
+      'data-reset': String(uts?.identityReset ?? 0),
     },
     viewer.email ?? 'no identity'
   );
@@ -99,6 +114,54 @@ function DeferredUserProbe({ gate }: { gate: { open?: () => void } }) {
   const [shown, setShown] = useState(false);
   gate.open = () => setShown(true);
   return shown ? createElement(UserProbe) : null;
+}
+
+function ProfileScopeProbe({ seedReplacement }: { seedReplacement?: boolean }) {
+  const uts = useUtsBrowserStatus();
+  const viewer = uts?.viewerUser?.id ?? null;
+  const reset = uts?.identityReset ?? 0;
+  const queryClient = useQueryClient();
+  const queryKey = React.useMemo(
+    () =>
+      [
+        ['agentProfiles', 'vars'],
+        { input: { profileId: 'profile-1' }, type: 'query' },
+        { viewer, reset },
+      ] as const,
+    [viewer, reset]
+  );
+  useQuery({ queryKey, queryFn: async () => ['fetched'], enabled: false });
+  React.useEffect(() => {
+    if (seedReplacement && viewer === 'u2') {
+      queryClient.setQueryData(queryKey, ['replacement']);
+    }
+  }, [queryClient, queryKey, seedReplacement, viewer]);
+  return null;
+}
+
+function ProfileDataProbe() {
+  const uts = useUtsBrowserStatus();
+  const viewer = uts?.viewerUser?.id ?? null;
+  const reset = uts?.identityReset ?? 0;
+  const queryKey = React.useMemo(
+    () =>
+      [
+        ['agentProfiles', 'vars'],
+        { input: { profileId: 'profile-1' }, type: 'query' },
+        { viewer, reset },
+      ] as const,
+    [viewer, reset]
+  );
+  const query = useQuery({ queryKey, queryFn: async () => ['fetched'], enabled: false });
+  return createElement(
+    'p',
+    {
+      'data-testid': 'profile-data',
+      'data-viewer': viewer ?? '',
+      'data-reset': String(reset),
+    },
+    query.data === undefined ? 'no data' : JSON.stringify(query.data)
+  );
 }
 
 function UserProbe() {
@@ -205,6 +268,17 @@ describe('UtsSessionProvider revalidation', () => {
     return {
       state: node.getAttribute('data-state') ?? '',
       loading: node.getAttribute('data-loading') ?? '',
+      text: node.textContent ?? '',
+    };
+  }
+
+  function profileProbe() {
+    if (!dom) throw new Error('Install the DOM before reading the profile probe');
+    const node = dom.container.querySelector('[data-testid="profile-data"]');
+    if (!node) throw new Error('Profile probe is missing');
+    return {
+      viewer: node.getAttribute('data-viewer') ?? '',
+      reset: node.getAttribute('data-reset') ?? '',
       text: node.textContent ?? '',
     };
   }
@@ -647,28 +721,219 @@ describe('UtsSessionProvider revalidation', () => {
     answerInOrder(signedInAnswer);
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    const profileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
     const auditReportKey = [
       ['securityAgent', 'getAuditReport'],
       { input: { startDate: '2026-06-01' }, type: 'query' },
     ] as const;
     client?.setQueryData(auditReportKey, { status: 'ok' });
+    client?.setQueryData(profileKey, []);
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
+    client?.setQueryData(ORGANIZATION_KILO_PASS_KEY, { usage: 1 });
 
     await act(async () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
     expect(client?.getQueryData(auditReportKey)).toEqual({ status: 'ok' });
+    expect(client?.getQueryData(profileKey)).toEqual([]);
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
     await act(async () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
     expect(client?.getQueryData(auditReportKey)).toBeUndefined();
-    expect(dom.container.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(
+    expect(client?.getQueryData(profileKey)).toBeUndefined();
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+    expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });
+    expect(dom.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(
       '1'
     );
     expect(requested).toEqual([SESSION_PATH]);
+  });
+
+  test('a back-forward cache restore clears a mounted profile observer and re-keys it', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(() =>
+      signedInWithViewerAnswer('person@example.com', '2026-12-27T00:00:00.000Z', 'u1')
+    );
+    await mount(createElement(ProfileDataProbe));
+    const profileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    client?.setQueryData(profileKey, ['previous']);
+    await settle(
+      () => profileProbe().text.includes('previous'),
+      'the restored profile observation'
+    );
+    expect(profileProbe()).toMatchObject({ viewer: 'u1', reset: '0', text: '["previous"]' });
+
+    await act(async () => {
+      dispatchPageShow(true);
+    });
+    await flush();
+
+    expect(profileProbe()).toMatchObject({ viewer: 'u1', reset: '1', text: 'no data' });
+    expect(client?.getQueryData(profileKey)).toBeUndefined();
+    expect(requested).toEqual([SESSION_PATH]);
+  });
+
+  test('a replacement after an unresolved initial session clears session caches', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const oldViewer = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () =>
+      signedInWithViewerAnswer('other@example.com', '2026-12-28T00:00:00.000Z', 'u2')
+    );
+    readViewer = () => oldViewer.promise;
+    await render();
+    await settle(() => probe().status === 'authenticated', 'the initial signed-in answer');
+    expect(probe().text).toBe('no identity');
+
+    const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    const oldProfileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    const nullProfileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: null, reset: 0 },
+    ] as const;
+    const unscopedProfileKey = [
+      ['agentProfiles', 'list'],
+      { input: { organizationId: undefined }, type: 'query' },
+    ] as const;
+    client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(oldProfileKey, ['previous']);
+    client?.setQueryData(nullProfileKey, ['previous-null']);
+    client?.setQueryData(unscopedProfileKey, ['previous-legacy']);
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => probe().text === 'other@example.com', 'the replacement viewer answer');
+    await flush();
+
+    expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(oldProfileKey)).toBeUndefined();
+    expect(client?.getQueryData(nullProfileKey)).toBeUndefined();
+    expect(client?.getQueryData(unscopedProfileKey)).toBeUndefined();
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+
+    await act(async () => {
+      oldViewer.resolve(viewerAnswer('old@example.com'));
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    expect(probe().text).toBe('other@example.com');
+  });
+
+  test('a viewer-less replacement resolving to the same viewer bumps the profile reset', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(
+      () => signedInWithViewerAnswer('person@example.com', '2026-12-27T00:00:00.000Z', 'u1'),
+      () => signedInAnswer('2026-12-28T00:00:00.000Z')
+    );
+    await mount(createElement(ProfileDataProbe));
+    const oldProfileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    client?.setQueryData(oldProfileKey, ['previous']);
+    await flush();
+
+    const nextViewer = Promise.withResolvers<Response>();
+    readViewer = () => nextViewer.promise;
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => probe().text === 'no identity', 'the viewer-less replacement');
+    await flush();
+    expect(client?.getQueryData(oldProfileKey)).toBeUndefined();
+
+    client?.setQueryData(oldProfileKey, ['pending-same-viewer']);
+    await act(async () => {
+      nextViewer.resolve(viewerAnswer('person@example.com', 'u1'));
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().text === 'person@example.com', 'the same-viewer answer');
+    await settle(() => profileProbe().reset === '1', 'the same-viewer reset');
+
+    expect(client?.getQueryData(oldProfileKey)).toBeUndefined();
+    expect(profileProbe()).toMatchObject({ viewer: 'u1', reset: '1', text: 'no data' });
+  });
+
+  test('a viewer-less replacement resolving to another viewer keeps its profile queries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(
+      () => signedInWithViewerAnswer('person@example.com', '2026-12-27T00:00:00.000Z', 'u1'),
+      () => signedInAnswer('2026-12-28T00:00:00.000Z')
+    );
+    await mount(createElement(ProfileDataProbe));
+    const oldProfileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    const replacementKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u2', reset: 0 },
+    ] as const;
+    client?.setQueryData(oldProfileKey, ['previous']);
+    await flush();
+
+    const nextViewer = Promise.withResolvers<Response>();
+    readViewer = () => nextViewer.promise;
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => probe().text === 'no identity', 'the viewer-less replacement');
+    await flush();
+    expect(client?.getQueryData(oldProfileKey)).toBeUndefined();
+    client?.setQueryData(replacementKey, ['replacement']);
+
+    await act(async () => {
+      nextViewer.resolve(viewerAnswer('other@example.com', 'u2'));
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().text === 'other@example.com', 'the replacement viewer answer');
+    await flush();
+
+    expect(client?.getQueryData(replacementKey)).toEqual(['replacement']);
+    expect(profileProbe()).toMatchObject({ viewer: 'u2', reset: '0' });
   });
 
   test('ending the session drops cached device lists without a storage event', async () => {
@@ -677,7 +942,25 @@ describe('UtsSessionProvider revalidation', () => {
     answerInOrder(signedInAnswer, endedAnswer);
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    const profileKey = [
+      ['agentProfiles', 'list'],
+      { input: { organizationId: undefined }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    const unscopedProfileKey = [
+      ['agentProfiles', 'list'],
+      { input: { organizationId: undefined }, type: 'query' },
+    ] as const;
+    const nullViewerProfileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: null, reset: 0 },
+    ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(profileKey, []);
+    client?.setQueryData(unscopedProfileKey, []);
+    client?.setQueryData(nullViewerProfileKey, []);
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -690,6 +973,10 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(profileKey)).toBeUndefined();
+    expect(client?.getQueryData(unscopedProfileKey)).toBeUndefined();
+    expect(client?.getQueryData(nullViewerProfileKey)).toBeUndefined();
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {
@@ -700,6 +987,7 @@ describe('UtsSessionProvider revalidation', () => {
     await render();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       firstCheck.resolve(signedInAnswer());
@@ -709,6 +997,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
 
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
   test('a transient unavailable session check preserves a cached device list until it recovers', async () => {
@@ -719,6 +1008,7 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -738,6 +1028,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
     await act(async () => {
       await jest.advanceTimersByTimeAsync(5_100);
@@ -746,6 +1037,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
   test('replacing an established signed-in session drops cached device lists', async () => {
@@ -757,7 +1049,14 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
+    const profileKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    client?.setQueryData(profileKey, []);
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
       jest.advanceTimersByTime(61_000);
@@ -777,10 +1076,140 @@ describe('UtsSessionProvider revalidation', () => {
         )?.check?.signedIn?.expires === '2026-12-28T00:00:00.000Z',
       'the replaced session answer'
     );
-    await settle(() => probe().text === 'person@example.com', 'the replaced viewer answer');
+    await settle(
+      () =>
+        dom?.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset') === '1',
+      'the replaced viewer reset'
+    );
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(profileKey)).toBeUndefined();
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+    expect(dom.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(
+      '1'
+    );
+  });
+
+  test('a different-viewer session replacement keeps replacement profile queries from the same commit', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(
+      () => signedInWithViewerAnswer('person@example.com', '2026-12-27T00:00:00.000Z', 'u1'),
+      () => signedInWithViewerAnswer('other@example.com', '2026-12-28T00:00:00.000Z', 'u2')
+    );
+    await mount(createElement(ProfileScopeProbe, { seedReplacement: true }));
+    const previousKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    const replacementKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u2', reset: 0 },
+    ] as const;
+    client?.setQueryData(previousKey, ['previous']);
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => probe().text === 'other@example.com', 'the replacement viewer answer');
+    await flush();
+
+    expect(client?.getQueryData(previousKey)).toBeUndefined();
+    expect(client?.getQueryData(replacementKey)).toEqual(['replacement']);
+    expect(dom.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(
+      '0'
+    );
+  });
+
+  test('a peer sign-out clears cached cloud agent profile queries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await mount();
+    const legacyKey = [
+      ['agentProfiles', 'list'],
+      { input: { organizationId: undefined }, type: 'query' },
+    ] as const;
+    const viewerKey = [
+      ['agentProfiles', 'vars'],
+      { input: { profileId: 'profile-1' }, type: 'query' },
+      { viewer: 'u1', reset: 0 },
+    ] as const;
+    const otherKey = [['cloudAgentSettings', 'get'], { input: {}, type: 'query' }] as const;
+    client?.setQueryData(legacyKey, { profiles: ['legacy'] });
+    client?.setQueryData(viewerKey, [{ key: 'TOKEN', value: 'non-secret', isSecret: false }]);
+    client?.setQueryData(otherKey, { organizationId: null });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+
+    expect(client?.getQueryData(legacyKey)).toBeUndefined();
+    expect(client?.getQueryData(viewerKey)).toBeUndefined();
+    expect(client?.getQueryData(otherKey)).toEqual({ organizationId: null });
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the peer sign-out answer');
+  });
+
+  test('a peer sign-out cancels and removes personal Kilo Pass queries', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const peerCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => peerCheck.promise);
+    await mount();
+    const late = Promise.withResolvers<{ entries: string[] }>();
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      markStarted = resolve;
+    });
+    const inFlight = client!
+      .fetchQuery({
+        queryKey: KILO_PASS_HISTORY_KEY,
+        queryFn: () => {
+          markStarted();
+          return late.promise;
+        },
+      })
+      .catch(error => error);
+    await act(async () => {
+      await started;
+    });
+    expect(client?.getQueryState(KILO_PASS_HISTORY_KEY)?.fetchStatus).toBe('fetching');
+    client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
+    client?.setQueryData(ORGANIZATION_KILO_PASS_KEY, { usage: 1 });
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+
+    expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+    expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });
+    late.resolve({ entries: ['previous-account'] });
+    await act(async () => {
+      await inFlight;
+    });
+    await flush();
+    expect(client?.getQueryData(KILO_PASS_HISTORY_KEY)).toBeUndefined();
+
+    await act(async () => {
+      peerCheck.resolve(endedAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out peer answer');
   });
 
   test('a peer sign-out checks at once even before the first answer', async () => {

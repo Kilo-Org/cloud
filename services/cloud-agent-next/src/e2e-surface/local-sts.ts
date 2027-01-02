@@ -1,22 +1,25 @@
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, scopeAudience } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
+import workloads from '../../../../dev/local/auth/workloads.json';
 
 export const LOCAL_E2E_AUDIENCE = 'cloud-agent-e2e';
 export const LOCAL_E2E_AUTHORIZATION = 'x-kilo-e2e-authorization';
-export const LOCAL_E2E_SCOPES = [
-  'cloud-agent-e2e:allocation.inspect',
-  'cloud-agent-e2e:callbacks.mint',
-  'cloud-agent-e2e:callbacks.read',
-  'cloud-agent-e2e:callbacks.delete',
-] as const;
+export const LOCAL_E2E_SCOPES = workloads['dev-stack'].scopes.filter(
+  scope => scopeAudience(scope) === LOCAL_E2E_AUDIENCE
+);
+
+function grantedScope(action: string): string | null {
+  const scope = `${LOCAL_E2E_AUDIENCE}:${action}`;
+  return LOCAL_E2E_SCOPES.includes(scope) ? scope : null;
+}
 
 export function localE2eScope(method: string, pathname: string) {
   if (method === 'GET' && /^\/__e2e\/inspect\/allocation\/[^/]+$/.test(pathname))
-    return LOCAL_E2E_SCOPES[0];
-  if (method === 'POST' && pathname === '/__e2e/callbacks') return LOCAL_E2E_SCOPES[1];
+    return grantedScope('allocation.inspect');
+  if (method === 'POST' && pathname === '/__e2e/callbacks') return grantedScope('callbacks.mint');
   if (/^\/__e2e\/callbacks\/[^/]+$/.test(pathname)) {
-    if (method === 'GET') return LOCAL_E2E_SCOPES[2];
-    if (method === 'DELETE') return LOCAL_E2E_SCOPES[3];
+    if (method === 'GET') return grantedScope('callbacks.read');
+    if (method === 'DELETE') return grantedScope('callbacks.delete');
   }
   return null;
 }

@@ -10,11 +10,7 @@ import {
   beginGitHubAppInstall,
   buildGitHubAppInstallUrl,
 } from '@/lib/integrations/github/install-start';
-import {
-  APP_SHELL_FLOW_COOKIE,
-  appShellFlowCookieOptions,
-  createAppShellFlowToken,
-} from '@/lib/integrations/oauth/app-shell-flow';
+import { attachAppShellFlowCookie } from '@/lib/integrations/oauth/app-shell-flow';
 
 /** The shell page an install returns to, which renders the outcome. */
 const SHELL_RETURN_PATH = `${APP_SHELL_PREFIX}/github-app`;
@@ -73,13 +69,6 @@ export async function GET(request: NextRequest) {
   }
 
   const response = NextResponse.redirect(buildGitHubAppInstallUrl(token, appType));
-  response.cookies.set(
-    APP_SHELL_FLOW_COOKIE,
-    await createAppShellFlowToken({
-      session,
-      state: token,
-    }),
-    appShellFlowCookieOptions()
-  );
+  await attachAppShellFlowCookie(response, { session, state: token });
   return response;
 }

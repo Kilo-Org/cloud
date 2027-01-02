@@ -1,10 +1,11 @@
 import React from 'react';
-import { HydrationBoundary, QueryClient, hydrate } from '@tanstack/react-query';
+import { HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
 import { personalUsageQueryInputs } from '@/components/usage-analytics/usage-query-inputs';
 import { currentUsageReadScope } from '@/lib/usage-analytics/read-scope';
+import { collectElements, hydratedQueryData } from '@/tests/helpers/react-tree.helper';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -91,28 +92,10 @@ jest.mock('@/components/usage-analytics/UsageAnalyticsDashboard', () => ({
 }));
 jest.mock('@/components/chatgpt/ChatGptUsageLink', () => ({ ChatGptUsageLink: () => null }));
 
-type PageElementProps = { children?: React.ReactNode; state?: unknown } & Record<string, unknown>;
-type PageElement = React.ReactElement<PageElementProps>;
-
-function collectElements(node: React.ReactNode): PageElement[] {
-  if (!React.isValidElement<PageElementProps>(node)) return [];
-  return [node, ...React.Children.toArray(node.props.children).flatMap(collectElements)];
-}
-
 function hydratedState(node: React.ReactNode): { queries?: unknown[] } {
   const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
   if (!boundary) throw new Error('missing HydrationBoundary');
   return boundary.props.state as { queries?: unknown[] };
-}
-
-function hydratedQueryData(node: React.ReactNode, key: readonly unknown[]): unknown {
-  const boundary = collectElements(node).find(element => element.type === HydrationBoundary);
-  if (!boundary) throw new Error('missing HydrationBoundary');
-  const client = new QueryClient();
-  hydrate(client, boundary.props.state as Parameters<typeof hydrate>[1]);
-  const data = client.getQueryData(key);
-  client.clear();
-  return data;
 }
 
 async function loadPage() {

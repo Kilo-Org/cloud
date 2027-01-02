@@ -34,7 +34,7 @@ import {
   cancelMissingCodeProviderOAuthAttempt,
   assertOAuthOrganizationSso,
   oauthCallbackActorSsoContext,
-  organizationAccessDenialErrorCode,
+  handleOAuthCallbackFailure,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 
@@ -360,41 +360,6 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
   } catch (error) {
     console.error('Error handling Discord OAuth callback:', error);
 
-    // Capture error to Sentry with context for debugging
-    const searchParams = request.nextUrl.searchParams;
-    const state = searchParams.get('state');
-
-    const denialCode = organizationAccessDenialErrorCode(error);
-    if (denialCode) {
-      return NextResponse.redirect(
-        new URL(
-          await buildIntegrationOAuthRedirectPathFromState(
-            PLATFORM.DISCORD,
-            state,
-            `error=${denialCode}`
-          ),
-          APP_URL
-        )
-      );
-    }
-
-    captureException(error, {
-      tags: {
-        endpoint: 'discord/callback',
-        source: 'discord_oauth',
-      },
-      extra: safeCallbackContext(searchParams),
-    });
-
-    return NextResponse.redirect(
-      new URL(
-        await buildIntegrationOAuthRedirectPathFromState(
-          PLATFORM.DISCORD,
-          state,
-          'error=installation_failed'
-        ),
-        APP_URL
-      )
-    );
+    return handleOAuthCallbackFailure(request, PLATFORM.DISCORD, error, 'discord_oauth');
   }
 }

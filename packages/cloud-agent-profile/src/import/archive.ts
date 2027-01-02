@@ -4,6 +4,7 @@ import {
   isExcludedArchiveMetadataName,
 } from './archive-exclusions';
 import { CONFIG_FILE_NAMES } from './config-file';
+import { DeflateOutputLimitError, visitDeflateBlocks } from './deflate-overhead';
 import { IMPORT_CATEGORY_DIRECTORY_NAMES } from './directory-names';
 import {
   MAX_IMPORT_ARCHIVE_ENTRIES,
@@ -81,6 +82,13 @@ function isJunkPath(path: string): boolean {
   return segments.some(segment => isExcludedArchiveDirectoryName(segment));
 }
 
+function isSymlinkEntry(entry: CentralDirectoryEntry): boolean {
+  const hostOs = entry.versionMadeBy >>> 8;
+  if (hostOs !== 3 && hostOs !== 19) return false;
+  const mode = entry.externalFileAttributes >>> 16;
+  return (mode & 0o170000) === 0o120000;
+}
+
 /**
  * The sole top-level directory of `paths`, and only when every path is nested
  * inside it.
@@ -121,6 +129,8 @@ export function resolveSkillBundleRoot(paths: string[]): string | null {
 
 type CentralDirectoryEntry = {
   rawName: string;
+  versionMadeBy: number;
+  externalFileAttributes: number;
   flags: number;
   compression: number;
   compressedSize: number;
@@ -137,6 +147,15 @@ type CentralDirectory = {
 
 const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
 const INFLATE_INPUT_CHUNK_BYTES = 512;
+const MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES = 2048;
+const MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES = 2048;
+const MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES = 16384;
+const BITS_PER_BYTE = 8;
+
+type InflateBudget = {
+  zeroOutputInputBits: number;
+  excessInputBits: number;
+};
 
 function invalidArchive(message: string): ImportArchiveError {
   return new ImportArchiveError('invalid-archive', message);
@@ -192,6 +211,7 @@ function readCentralDirectory(zipBytes: Uint8Array): CentralDirectory {
       throw invalidArchive('ZIP central directory entry is invalid');
     }
 
+    const versionMadeBy = view.getUint16(cursor + 4, true);
     const flags = view.getUint16(cursor + 8, true);
     const compression = view.getUint16(cursor + 10, true);
     const compressedSize = view.getUint32(cursor + 20, true);
@@ -199,6 +219,7 @@ function readCentralDirectory(zipBytes: Uint8Array): CentralDirectory {
     const nameLength = view.getUint16(cursor + 28, true);
     const extraLength = view.getUint16(cursor + 30, true);
     const commentLength = view.getUint16(cursor + 32, true);
+    const externalFileAttributes = view.getUint32(cursor + 38, true);
     const localHeaderOffset = view.getUint32(cursor + 42, true);
     if (
       compressedSize === 0xffffffff ||
@@ -213,6 +234,8 @@ function readCentralDirectory(zipBytes: Uint8Array): CentralDirectory {
     const rawName = nameDecoder.decode(zipBytes.subarray(cursor + 46, cursor + 46 + nameLength));
     entries.push({
       rawName,
+      versionMadeBy,
+      externalFileAttributes,
       flags,
       compression,
       compressedSize,
@@ -277,8 +300,16 @@ function inflateEntry(
   zipBytes: Uint8Array,
   path: string,
   entry: CentralDirectoryEntry,
-  actualExpandedTotal: number
+  actualExpandedTotal: number,
+  budget: InflateBudget
 ): Uint8Array {
+  if (
+    entry.compressedSize >
+    MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES + Math.ceil((entry.originalSize * 5) / 4)
+  ) {
+    throw invalidArchive(`${path} has excessive compressed input`);
+  }
+
   const maxOutputBytes = Math.min(
     entry.originalSize,
     MAX_IMPORT_ENTRY_EXPANDED_BYTES,
@@ -286,6 +317,47 @@ function inflateEntry(
   );
   const output = new Uint8Array(entry.originalSize);
   let outputLength = 0;
+  let inputBitsWithoutOutput = 0;
+  let excessInputBits = 0;
+  const maxEntryExcessInputBits = MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES * BITS_PER_BYTE;
+
+  try {
+    for (const block of visitDeflateBlocks(zipBytes.subarray(entry.dataStart, entry.dataEnd), {
+      maxOutputBytes: entry.originalSize,
+    })) {
+      if (block.outputBytes === 0) {
+        inputBitsWithoutOutput += block.inputBits;
+        budget.zeroOutputInputBits += block.inputBits;
+        if (inputBitsWithoutOutput > MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES * BITS_PER_BYTE) {
+          throw invalidArchive(`${path} consumes excessive input without output`);
+        }
+        if (budget.zeroOutputInputBits > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES * BITS_PER_BYTE) {
+          throw invalidArchive('Archive consumes excessive input without output');
+        }
+      } else {
+        inputBitsWithoutOutput = 0;
+      }
+
+      const blockExcessInputBits = block.inputBits - block.outputBytes * 10;
+      if (blockExcessInputBits > 0) {
+        excessInputBits += blockExcessInputBits;
+        if (excessInputBits > maxEntryExcessInputBits) {
+          throw invalidArchive(`${path} has excessive compressed input overhead`);
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof ImportArchiveError) throw error;
+    if (error instanceof DeflateOutputLimitError) {
+      throw invalidArchive(`${path} exceeds its declared size`);
+    }
+    throw invalidArchive('Failed to decompress a ZIP entry');
+  }
+
+  budget.excessInputBits += excessInputBits;
+  if (budget.excessInputBits > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES * BITS_PER_BYTE) {
+    throw invalidArchive('Archive has excessive compressed input overhead');
+  }
 
   const inflate = new Inflate({}, chunk => {
     if (chunk.length === 0) return;
@@ -351,6 +423,17 @@ function decodeArchive(
 
     const path = normalized.path;
     if (isJunkPath(path)) continue;
+    if (isSymlinkEntry(entry)) {
+      issues.push(
+        archiveIssue(
+          'warning',
+          'invalid-entry-path',
+          path,
+          `Skipped ${path}: symbolic links are not supported`
+        )
+      );
+      continue;
+    }
 
     // Detect duplicates from the ordered entry inventory before decoding.
     if (seenPaths.has(path)) {
@@ -393,11 +476,12 @@ function decodeArchive(
 
   const decoded: ArchiveEntry[] = [];
   let actualExpandedTotal = 0;
+  const inflateBudget: InflateBudget = { zeroOutputInputBits: 0, excessInputBits: 0 };
   for (const item of inventory) {
     const bytes =
       item.entry.compression === 0
         ? zipBytes.slice(item.entry.dataStart, item.entry.dataEnd)
-        : inflateEntry(zipBytes, item.path, item.entry, actualExpandedTotal);
+        : inflateEntry(zipBytes, item.path, item.entry, actualExpandedTotal, inflateBudget);
     actualExpandedTotal += bytes.byteLength;
     try {
       decoded.push({ path: item.path, content: textDecoder.decode(bytes) });

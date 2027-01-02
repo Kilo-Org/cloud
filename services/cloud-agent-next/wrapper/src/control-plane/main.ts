@@ -886,6 +886,7 @@ async function main(
     },
     detachTerminals: directory =>
       terminalsRef.current?.detachDirectory(directory) ?? Promise.resolve(),
+    directoryForSession: kiloSessionId => terminalsRef.current?.directoryForSession(kiloSessionId),
     onDiagnostic: diagnostics.onDiagnostic,
     log: logToFile,
   });

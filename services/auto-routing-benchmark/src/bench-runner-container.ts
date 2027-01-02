@@ -180,10 +180,12 @@ export class BenchRunnerContainer extends Container<Env> {
   private activeContainerRequests = 0;
   private nextContainerWorkDeadlineId = 2;
   private containerWorkBaselineLoaded = false;
+  private storedWorkDeadlinePresent = false;
   private workDeadlineTransactions: Promise<void> = Promise.resolve();
   private idleStopTransactions: Promise<void> = Promise.resolve();
   private scopeTransactions: Promise<void> = Promise.resolve();
   private controlToken: string | null = null;
+  private reusableIdleStopToken: { token: number; expiresAt: number } | null = null;
 
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -251,14 +253,7 @@ export class BenchRunnerContainer extends Container<Env> {
     }
     if (options.trackResponseStream === true) response = this.trackResponseStream(response);
     if (options.idleStopRequest !== undefined) {
-      try {
-        await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
-      } catch (error) {
-        // The caller will never receive this response, so release a tracked stream here
-        // instead of letting it pin the container to the old isolation scope forever.
-        await response.body?.cancel(error).catch(() => {});
-        throw error;
-      }
+      await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
     }
     return response;
   }
@@ -382,7 +377,16 @@ export class BenchRunnerContainer extends Container<Env> {
         if (deadline <= now) this.containerWorkDeadlines.delete(id);
       }
       if (this.currentContainerWorkDeadline() > now) return true;
-      await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY).catch(() => {});
+      // An absent stored deadline needs no delete; a failed settle or a stale object may
+      // still leave an expired value behind, which readers ignore by timestamp.
+      if (this.storedWorkDeadlinePresent) {
+        try {
+          await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+          this.storedWorkDeadlinePresent = false;
+        } catch {
+          // The stored value is already expired; a later persist or clear will remove it.
+        }
+      }
       return false;
     });
   }
@@ -391,6 +395,7 @@ export class BenchRunnerContainer extends Container<Env> {
     if (this.containerWorkBaselineLoaded) return;
     const stored = await this.ctx.storage.get<number>(CONTAINER_WORK_UNTIL_STORAGE_KEY);
     this.containerWorkBaselineLoaded = true;
+    this.storedWorkDeadlinePresent = stored !== undefined;
     if (typeof stored === 'number' && Number.isFinite(stored) && stored > 0) {
       this.containerWorkDeadlines.set(PERSISTED_WORK_DEADLINE_ID, stored);
     }
@@ -412,8 +417,10 @@ export class BenchRunnerContainer extends Container<Env> {
     const until = this.currentContainerWorkDeadline();
     if (until > 0) {
       await this.ctx.storage.put(CONTAINER_WORK_UNTIL_STORAGE_KEY, until);
-    } else {
+      this.storedWorkDeadlinePresent = true;
+    } else if (this.storedWorkDeadlinePresent) {
       await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+      this.storedWorkDeadlinePresent = false;
     }
   }
 
@@ -538,6 +545,7 @@ export class BenchRunnerContainer extends Container<Env> {
   // the clear is in progress.
   private async clearPersistedContainerStateLocked(): Promise<void> {
     this.controlToken = null;
+    this.reusableIdleStopToken = null;
     for (const release of [...this.activeResponseStreams]) release();
     this.envVars = {
       PORT: String(CONTAINER_PORT),
@@ -551,6 +559,7 @@ export class BenchRunnerContainer extends Container<Env> {
         this.containerWorkDeadlines.clear();
         this.containerWorkBaselineLoaded = false;
         await this.ctx.storage.delete(CONTAINER_WORK_UNTIL_STORAGE_KEY);
+        this.storedWorkDeadlinePresent = false;
         this.containerWorkBaselineLoaded = true;
       }),
       this.ctx.storage.delete(CONTROL_TOKEN_STORAGE_KEY),
@@ -640,25 +649,25 @@ export class BenchRunnerContainer extends Container<Env> {
     response: Response
   ): Promise<void> {
     try {
-      if (request.method !== 'POST') return;
-      const path = new URL(request.url).pathname;
-      if (path !== '/run' && path !== '/cancel') return;
-      // A `/cancel` still reaches the container after its caller goes away, so only `/run`
-      // gives up arming the idle stop when the caller's signal is already aborted.
-      const callerGone = () => path === '/run' && request.signal.aborted;
-      if (callerGone()) return;
-      if (response.status !== 200 && response.status !== 409) return;
-      // Responses without the settled marker come from an older container image during a
-      // rolling deploy; keep the full `sleepAfter` fallback for them.
-      if (response.headers.get(BENCHMARK_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
       await this.serializeIdleStopTransaction(async () => {
-        if (callerGone() || this.activeContainerRequests !== 0) {
-          return;
-        }
+        const reusable = this.reusableIdleStopToken;
+        this.reusableIdleStopToken = null;
+        if (request.method !== 'POST') return;
+        const path = new URL(request.url).pathname;
+        if (path !== '/run' && path !== '/cancel') return;
+        // A `/cancel` still reaches the container after its caller goes away, so only `/run`
+        // gives up arming the idle stop when the caller's signal is already aborted.
+        const callerGone = () => path === '/run' && request.signal.aborted;
+        if (callerGone()) return;
+        if (response.status !== 200 && response.status !== 409) return;
+        // Responses without the settled marker come from an older container image during a
+        // rolling deploy; keep the full `sleepAfter` fallback for them.
+        if (response.headers.get(BENCHMARK_DELIVERY_STATE_HEADER) !== RUN_DELIVERY_SETTLED) return;
+        if (this.activeContainerRequests !== 0) return;
         // Earlier work in this scope may still be delivering its result; keep the full
         // `sleepAfter` fallback instead of stopping the container under that delivery.
         if (await this.containerWorkPending()) return;
-        const token = await this.nextIdleStopToken();
+        const token = await this.nextIdleStopTokenForSchedule(reusable);
         // New work may have arrived while the token was persisted; that request cancels the
         // schedule, and arming one here would leave a live callback matching storage.
         if (callerGone() || this.activeContainerRequests !== 0) {
@@ -673,8 +682,13 @@ export class BenchRunnerContainer extends Container<Env> {
 
   private async cancelScheduledIdleStop(): Promise<void> {
     await this.serializeIdleStopTransaction(async () => {
+      this.reusableIdleStopToken = null;
       try {
-        await this.nextIdleStopToken();
+        const token = await this.persistNextIdleStopToken();
+        this.reusableIdleStopToken = {
+          token,
+          expiresAt: Date.now() + CONTAINER_ABORTED_WORK_WINDOW_MS,
+        };
       } catch {
         // The `sleepAfter` fallback still bounds the container if the token cannot be persisted.
       }
@@ -697,7 +711,14 @@ export class BenchRunnerContainer extends Container<Env> {
     }
   }
 
-  private async nextIdleStopToken(): Promise<number> {
+  private async nextIdleStopTokenForSchedule(
+    reusable: { token: number; expiresAt: number } | null
+  ): Promise<number> {
+    if (reusable !== null && reusable.expiresAt > Date.now()) return reusable.token;
+    return this.persistNextIdleStopToken();
+  }
+
+  private async persistNextIdleStopToken(): Promise<number> {
     const current = await this.currentIdleStopToken();
     const token = current + 1;
     await this.ctx.storage.put(IDLE_STOP_TOKEN_STORAGE_KEY, token);

@@ -16,7 +16,6 @@ import { PNPM_STORE_DIR, PNPM_STORE_ENV_VAR } from '../../../src/shared/runtime-
 import { closeWebSocketQuietly } from '../../../src/shared/websocket-close.js';
 import { KILO_SERVER_CHILD_ENV_SCRUB } from '../kilo-server-auth.js';
 import { isKiloServerUnreachableError } from '../kilo-api.js';
-import { directoryForSession, forgetAttachedRoot, rootForSession } from './session-directories.js';
 import type { HarnessTerminal, HarnessTerminals } from '../control-plane/harness.js';
 
 type TerminalKiloClient = Pick<
@@ -97,6 +96,7 @@ export type ControlTerminalRuntime = {
   rememberAttachedSession(identity: SessionRequestIdentity): void;
   detachSession(identity: SessionRequestIdentity): Promise<void>;
   detachDirectory(directory: string): Promise<void>;
+  directoryForSession(kiloSessionId: string): string | undefined;
   hasActivePty(identity: SessionRequestIdentity): boolean;
   beginRecoveryRetirement(identity: SessionRequestIdentity): void;
   endRecoveryRetirement(identity: SessionRequestIdentity): void;
@@ -130,8 +130,6 @@ function sameSession(left: SessionRequestIdentity, right: SessionRequestIdentity
 const SESSION_UNAUTHORIZED = {
   shutDown: 'Session runtime is shut down',
   kiloRuntimeMissing: 'Session kilo runtime missing',
-  directoryMapMismatch: 'Session directory map mismatch',
-  rootMapMismatch: 'Session root map mismatch',
   kiloSessionMismatch: 'Session kilo session mismatch',
   attachedDirectoryMismatch: 'Session attached directory mismatch',
   staleKiloRuntime: 'Session stale kilo runtime',
@@ -228,10 +226,6 @@ export function createControlTerminalRuntime(options: {
     if (attached.kiloSessionId !== identity.kiloSessionId)
       rejectUnauthorized('kiloSessionMismatch');
     if (attached.directory !== identity.directory) rejectUnauthorized('attachedDirectoryMismatch');
-    if (directoryForSession(identity.kiloSessionId) !== identity.directory)
-      rejectUnauthorized('directoryMapMismatch');
-    if (rootForSession(identity.kiloSessionId) !== identity.kiloSessionId)
-      rejectUnauthorized('rootMapMismatch');
     const runtime = options.getKiloRuntime(identity);
     if (
       !runtime ||
@@ -638,10 +632,6 @@ export function createControlTerminalRuntime(options: {
       ) {
         rejectUnauthorized('kiloSessionMismatch');
       }
-      if (directoryForSession(identity.kiloSessionId) !== identity.directory)
-        rejectUnauthorized('directoryMapMismatch');
-      if (rootForSession(identity.kiloSessionId) !== identity.kiloSessionId)
-        rejectUnauthorized('rootMapMismatch');
 
       const existing = attachedSessions.get(identity.sessionId);
       if (existing) {
@@ -670,6 +660,13 @@ export function createControlTerminalRuntime(options: {
         session => session.directory === directory
       );
       await Promise.all(sessions.map(detachSession));
+    },
+
+    directoryForSession(kiloSessionId) {
+      for (const attached of attachedSessions.values()) {
+        if (attached.kiloSessionId === kiloSessionId) return attached.directory;
+      }
+      return undefined;
     },
 
     async create(identity, payload) {
@@ -862,9 +859,6 @@ export function createControlTerminalRuntime(options: {
       shutDown = true;
       for (const bridge of bridges.values()) {
         closeBridge(bridge, 1000, 'PTY session ended');
-      }
-      for (const attached of attachedSessions.values()) {
-        forgetAttachedRoot(attached.kiloSessionId, attached.directory);
       }
       bridges.clear();
       terminals.clear();

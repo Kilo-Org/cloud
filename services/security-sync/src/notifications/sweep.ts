@@ -1149,45 +1149,54 @@ async function dispatchPendingRows(
   let failed = 0;
   let deferred = 0;
 
-  for (let i = 0; i < rowsToDispatch.length; i += DISPATCH_CONCURRENCY) {
-    const batch = rowsToDispatch.slice(i, i + DISPATCH_CONCURRENCY);
-    const results = await Promise.allSettled(
-      batch.map(async row => {
+  let nextIndex = 0;
+  const drain = async () => {
+    while (nextIndex < rowsToDispatch.length) {
+      const row = rowsToDispatch[nextIndex];
+      nextIndex += 1;
+      if (!row) continue;
+      try {
         const claimed = await claimNotification(db, row.notificationId);
-        if (!claimed) return 'skipped' as const;
+        if (!claimed) continue;
         const outcome = await dispatchNotification(backendUrl, credential, row.notificationId);
         switch (outcome.outcome) {
           case 'sent':
             await markSent(db, row.notificationId);
-            return 'sent' as const;
+            sent += 1;
+            break;
           case 'cancelled':
             await cancelNotification(db, row.notificationId, outcome.reason);
-            return 'cancelled' as const;
+            cancelled += 1;
+            break;
           case 'deferred':
             await markDeferredInvalidPolicy(db, row.notificationId);
-            return 'deferred' as const;
-          case 'retryable_failure':
-            return markFailure(db, row, outcome.reason, false, now);
-          case 'permanent_failure':
-            return markFailure(db, row, outcome.reason, true, now);
+            deferred += 1;
+            break;
+          case 'retryable_failure': {
+            const result = await markFailure(db, row, outcome.reason, false, now);
+            if (result === 'retried') retried += 1;
+            else failed += 1;
+            break;
+          }
+          case 'permanent_failure': {
+            const result = await markFailure(db, row, outcome.reason, true, now);
+            if (result === 'retried') retried += 1;
+            else failed += 1;
+            break;
+          }
         }
-      })
-    );
-
-    for (const result of results) {
-      if (result.status === 'rejected') {
+      } catch (error) {
         console.error('[security-notifications] dispatch settle rejected', {
-          errorType: result.reason instanceof Error ? result.reason.name : 'UnknownError',
+          errorType: error instanceof Error ? error.name : 'UnknownError',
         });
         failed += 1;
-        continue;
       }
-      if (result.value === 'sent') sent += 1;
-      if (result.value === 'retried') retried += 1;
-      if (result.value === 'failed') failed += 1;
-      if (result.value === 'deferred') deferred += 1;
-      if (result.value === 'cancelled') cancelled += 1;
     }
+  };
+  if (rowsToDispatch.length > 0) {
+    await Promise.all(
+      Array.from({ length: Math.min(DISPATCH_CONCURRENCY, rowsToDispatch.length) }, drain)
+    );
   }
 
   return {

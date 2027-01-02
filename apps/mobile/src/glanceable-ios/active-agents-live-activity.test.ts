@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { type LiveActivityEnvironment } from 'expo-widgets';
 
 import { activeAgentsLiveActivityLayout, LIVE_ACTIVITY_NAME } from './active-agents-live-activity';
-import { GLANCEABLE_APPROVE_TARGET } from './approve-target';
+import { encodeAggregateApproveTarget, GLANCEABLE_APPROVE_TARGET } from './approve-target';
 import { buildGlanceableLiveActivityContentState } from './view-props';
 
 describe('Live Activity registration', () => {
@@ -96,6 +96,8 @@ const PERMISSION: State = {
   idle: 0,
   updatedAt: UPDATED_AT,
   canApprove: true,
+  approveSessionId: 'ses_1',
+  approvePermissionId: 'perm_1',
 };
 
 describe('Live Activity Lock Screen card (round 7)', () => {
@@ -108,7 +110,7 @@ describe('Live Activity Lock Screen card (round 7)', () => {
       'Approve',
       '3 Working · 1 Scheduled',
     ]);
-    expect(buttons(banner).map(button => button.props.target)).toEqual(['approve']);
+    expect(buttons(banner).map(button => button.props.target)).toEqual(['approve:ses_1:perm_1']);
     expect(collect(banner).some(item => item.props.dateStyle === 'time')).toBe(true);
   });
 
@@ -135,6 +137,31 @@ describe('Live Activity Lock Screen card (round 7)', () => {
     // A server-written question-only state carries no flag and no approvable count.
     expect(offered({ ...PERMISSION, needsApproval: 0, canApprove: undefined })).toBe(false);
     expect(offered({ ...PERMISSION, needsApproval: 1, canApprove: undefined })).toBe(true);
+    // A server-written permission state carries no request binding, so it never
+    // offers an unbound Approve control.
+    expect(
+      offered({
+        ...PERMISSION,
+        needsApproval: 1,
+        canApprove: undefined,
+        approveSessionId: undefined,
+      })
+    ).toBe(false);
+    expect(
+      offered({
+        ...PERMISSION,
+        needsApproval: 1,
+        canApprove: undefined,
+        approvePermissionId: undefined,
+      })
+    ).toBe(false);
+    expect(
+      offered({
+        ...PERMISSION,
+        approveSessionId: '' as unknown as string,
+        approvePermissionId: null as unknown as string,
+      })
+    ).toBe(false);
     // A lapsed frame carries neither count, so it offers nothing.
     expect(offered({ ...PERMISSION, needsInput: 0, needsApproval: 0 })).toBe(false);
     // Either count alone is not enough: a permission row with no wait behind it
@@ -292,7 +319,9 @@ describe('Live Activity Dynamic Island (round 7)', () => {
   it('repeats the card with Approve in the expanded island', () => {
     const { expandedBottom } = render(PERMISSION);
     expect(texts(expandedBottom)).toContain('3 Working · 1 Scheduled');
-    expect(buttons(expandedBottom).map(button => button.props.target)).toEqual(['approve']);
+    expect(buttons(expandedBottom).map(button => button.props.target)).toEqual([
+      'approve:ses_1:perm_1',
+    ]);
   });
 
   it('draws the real Kilo mark on the card, compact, and expanded presentations', () => {
@@ -305,12 +334,12 @@ describe('Live Activity Dynamic Island (round 7)', () => {
 });
 
 describe('Live Activity press target', () => {
-  it('renders the baked approve target on every Approve button', () => {
+  it('renders the baked approve target bound to the displayed request on every Approve button', () => {
     const approveTarget = 'approve-from-copy';
     const layout = renderWithCopy({ approveTarget })(PERMISSION);
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       expect(buttons(surface).map(button => button.props)).toMatchObject([
-        { target: approveTarget, openAppWhenRun: true },
+        { target: `${approveTarget}:ses_1:perm_1`, openAppWhenRun: true },
       ]);
     }
   });
@@ -319,8 +348,25 @@ describe('Live Activity press target', () => {
     const layout = render(PERMISSION);
     for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
       expect(buttons(surface).map(button => button.props.target)).toEqual([
-        GLANCEABLE_APPROVE_TARGET,
+        encodeAggregateApproveTarget('ses_1', 'perm_1'),
       ]);
+      expect(buttons(surface).map(button => button.props.target)).toEqual([
+        `${GLANCEABLE_APPROVE_TARGET}:ses_1:perm_1`,
+      ]);
+    }
+  });
+
+  it('encodes special characters in the bound request target', () => {
+    const sessionId = 'ses:1 /?&';
+    const permissionId = 'perm:%1+&';
+    const layout = render({
+      ...PERMISSION,
+      approveSessionId: sessionId,
+      approvePermissionId: permissionId,
+    });
+    const expected = encodeAggregateApproveTarget(sessionId, permissionId);
+    for (const surface of [layout.banner, layout.bannerSmall, layout.expandedBottom]) {
+      expect(buttons(surface).map(button => button.props.target)).toEqual([expected]);
     }
   });
 });

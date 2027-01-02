@@ -32,6 +32,10 @@ import {
 import { formatCents, formatPaymentMethodDescription } from '@/lib/utils';
 import { CreditExpiryNotice, usePaidCreditPolicyReady } from './CreditExpiryNotice';
 import { AutoTopUpLoadFailure } from './AutoTopUpLoadFailure';
+import {
+  createAutoTopUpInvalidationMutationCallbacks,
+  createAutoTopUpRedirectMutationCallbacks,
+} from './autoTopUpMutationHandlers';
 
 export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?: boolean } = {}) {
   const trpc = useTRPC();
@@ -79,43 +83,31 @@ export function AutoTopUpToggle({ showExpiryNotice = true }: { showExpiryNotice?
   );
 
   const changePaymentMethodMutation = useMutation(
-    trpc.user.changeAutoTopUpPaymentMethod.mutationOptions({
-      onSuccess: result => {
-        toast.info('Redirecting to update payment method...');
-        window.location.href = result.redirectUrl;
-      },
-      onError: () => {
-        toast.error('Failed to create checkout session');
-      },
-    })
+    trpc.user.changeAutoTopUpPaymentMethod.mutationOptions(
+      createAutoTopUpRedirectMutationCallbacks()
+    )
   );
 
   const updateAmountMutation = useMutation(
-    trpc.user.updateAutoTopUpAmount.mutationOptions({
-      onSuccess: () => {
-        toast.success('Automatic top-up amount updated');
-        void queryClient.invalidateQueries({
-          queryKey: trpc.user.getAutoTopUpPaymentMethod.queryKey(),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to update amount');
-      },
-    })
+    trpc.user.updateAutoTopUpAmount.mutationOptions(
+      createAutoTopUpInvalidationMutationCallbacks({
+        queryClient,
+        getQueryKey: () => trpc.user.getAutoTopUpPaymentMethod.queryKey(),
+        successMessage: 'Automatic top-up amount updated',
+        errorMessage: 'Failed to update amount',
+      })
+    )
   );
 
   const removePaymentMethodMutation = useMutation(
-    trpc.user.removeAutoTopUpPaymentMethod.mutationOptions({
-      onSuccess: () => {
-        toast.success('Payment method removed');
-        void queryClient.invalidateQueries({
-          queryKey: trpc.user.getAutoTopUpPaymentMethod.queryKey(),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to remove payment method');
-      },
-    })
+    trpc.user.removeAutoTopUpPaymentMethod.mutationOptions(
+      createAutoTopUpInvalidationMutationCallbacks({
+        queryClient,
+        getQueryKey: () => trpc.user.getAutoTopUpPaymentMethod.queryKey(),
+        successMessage: 'Payment method removed',
+        errorMessage: 'Failed to remove payment method',
+      })
+    )
   );
 
   const handleToggle = (checked: boolean) => {

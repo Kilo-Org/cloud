@@ -1,7 +1,7 @@
 import { createScheduledController, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
-import { getRegistryDOStub } from '../src/dos/RegistryDO';
+import { getRegistryDOStub, REGISTRY_DO_NAME } from '../src/dos/RegistryDO';
 import { getSignerDOStub } from '../src/dos/SignerDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { ARCHIVE_RETENTION_MS, archiveObjectKey, archiveStreamPrefix } from '../src/relay/archive';
@@ -19,6 +19,45 @@ import {
 } from './helpers';
 
 const HOUR = 60 * 60_000;
+
+/** Lets pending microtasks and one task turn settle until `predicate` holds. */
+async function waitFor(predicate: () => boolean): Promise<void> {
+  for (let round = 0; round < 4 && !predicate(); round += 1) {
+    for (let turn = 0; turn < 50 && !predicate(); turn += 1) await Promise.resolve();
+    if (!predicate()) await new Promise(resolve => setTimeout(resolve, 0));
+  }
+}
+
+/** Replaces one stub method on one named object in a Durable Object namespace binding. */
+function gatedBinding<Binding extends object>(
+  base: Binding,
+  objectName: string,
+  method: string,
+  handler: (...args: unknown[]) => Promise<unknown>
+): Binding {
+  return new Proxy(base, {
+    get(target, key, receiver) {
+      if (key === 'getByName') {
+        return (name: string) => {
+          const getByName = (
+            target as unknown as { getByName(value: string): object }
+          ).getByName.bind(target);
+          const stub = getByName(name);
+          if (name !== objectName) return stub;
+          return new Proxy(stub, {
+            get(stubTarget, stubKey, stubReceiver) {
+              if (stubKey === method) return handler;
+              const value = Reflect.get(stubTarget, stubKey, stubReceiver);
+              return typeof value === 'function' ? value.bind(stubTarget) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, key, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
 
 /** Counts synchronous checkpoint transactions while `restore` is not called. */
 function countCheckpointCommits(storage: DurableObjectStorage): {
@@ -752,6 +791,207 @@ it('re-activates an archive stream with completed scan state hourly', async () =
   expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
     admittedAt + ARCHIVE_RETENTION_MS
   );
+});
+
+it('overlaps stream activation with the ordered registry head and legacy listing reads', async () => {
+  freezeClock();
+  const stream = uniqueStream('verifier-overlap');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async (instance, state) => {
+    const events: string[] = [];
+    const resumeGate = Promise.withResolvers<void>();
+    const streamBinding = gatedBinding(env.AUDIT_STREAM, stream, 'resumeLegacyDrain', async () => {
+      events.push('resume-start');
+      await resumeGate.promise;
+      events.push('resume-done');
+    });
+    const registryBinding = gatedBinding(
+      env.AUDIT_REGISTRY,
+      REGISTRY_DO_NAME,
+      'legacyHead',
+      async () => {
+        events.push('registry-head');
+        return 10;
+      }
+    );
+    const legacyPrefix = archiveStreamPrefix(stream);
+    const directPrefix = directBatchPrefix(stream);
+    const archive = {
+      list: async (options: R2ListOptions) => {
+        if (options.prefix === legacyPrefix && options.delimiter === '/') {
+          events.push('legacy-list');
+          return {
+            objects: [{ key: archiveObjectKey(stream, 12) }],
+            truncated: false,
+            delimitedPrefixes: [],
+          };
+        }
+        if (options.prefix === directPrefix) {
+          events.push('direct-list');
+          return { objects: [], truncated: false, delimitedPrefixes: [] };
+        }
+        return env.AUDIT_ARCHIVE.list(options);
+      },
+    } as unknown as typeof env.AUDIT_ARCHIVE;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_STREAM: streamBinding,
+        AUDIT_REGISTRY: registryBinding,
+        AUDIT_ARCHIVE: archive,
+      },
+    });
+    try {
+      const check = instance.check(stream);
+      await waitFor(() => events.includes('legacy-list'));
+      expect(events).toContain('resume-start');
+      expect(events).toContain('legacy-list');
+      expect(events).not.toContain('resume-done');
+      expect(events).not.toContain('direct-list');
+      expect(events.indexOf('registry-head')).toBeGreaterThanOrEqual(0);
+      expect(events.indexOf('registry-head')).toBeLessThan(events.indexOf('legacy-list'));
+      resumeGate.resolve();
+      const custody = await check;
+      expect(events.indexOf('resume-done')).toBeLessThan(events.indexOf('direct-list'));
+      expect(custody).toEqual({ complete: true, unresolvedHoles: 0, highSeq: 12, legacyFloor: 12 });
+      const [floor, stored] = await Promise.all([
+        state.storage.get<number>('legacy_floor'),
+        state.storage.get<HoleScanState>('sequence_holes'),
+      ]);
+      expect(floor).toBeUndefined();
+      expect(stored).toMatchObject({ legacyFloor: 12, highSeq: 12, holes: [] });
+    } finally {
+      resumeGate.resolve();
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
+
+it('propagates activation failure without committing speculative legacy reads', async () => {
+  freezeClock();
+  const stream = uniqueStream('verifier-resume-failure');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async (instance, state) => {
+    const events: string[] = [];
+    const resumeGate = Promise.withResolvers<void>();
+    const streamBinding = gatedBinding(env.AUDIT_STREAM, stream, 'resumeLegacyDrain', async () => {
+      events.push('resume-start');
+      await resumeGate.promise;
+    });
+    const legacyPrefix = archiveStreamPrefix(stream);
+    const archive = {
+      list: async (options: R2ListOptions) => {
+        if (options.prefix === legacyPrefix && options.delimiter === '/') {
+          events.push('legacy-list');
+          return {
+            objects: [{ key: archiveObjectKey(stream, 9) }],
+            truncated: false,
+            delimitedPrefixes: [],
+          };
+        }
+        return { objects: [], truncated: false, delimitedPrefixes: [] };
+      },
+    } as unknown as typeof env.AUDIT_ARCHIVE;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: { ...env, AUDIT_STREAM: streamBinding, AUDIT_ARCHIVE: archive },
+    });
+    try {
+      const check = instance.check(stream);
+      await waitFor(() => events.includes('legacy-list'));
+      expect(events).toContain('legacy-list');
+      resumeGate.reject(new Error('resume failed'));
+      await expect(check).rejects.toThrow('resume failed');
+      expect(await state.storage.get('sequence_holes')).toBeUndefined();
+      expect(await state.storage.get('legacy_floor')).toBeUndefined();
+      expect(await state.storage.get('scan_complete')).toBeUndefined();
+    } finally {
+      resumeGate.resolve();
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
+
+it('handles simultaneous activation and legacy listing failures without mutation', async () => {
+  freezeClock();
+  const stream = uniqueStream('verifier-double-failure');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async (instance, state) => {
+    const events: string[] = [];
+    const resumeGate = Promise.withResolvers<void>();
+    const archiveGate = Promise.withResolvers<void>();
+    const streamBinding = gatedBinding(env.AUDIT_STREAM, stream, 'resumeLegacyDrain', async () => {
+      events.push('resume-start');
+      await resumeGate.promise;
+      throw new Error('resume failed');
+    });
+    const legacyPrefix = archiveStreamPrefix(stream);
+    const archive = {
+      list: async (options: R2ListOptions) => {
+        if (options.prefix === legacyPrefix && options.delimiter === '/') {
+          events.push('legacy-list');
+          await archiveGate.promise;
+          throw new Error('archive failed');
+        }
+        return { objects: [], truncated: false, delimitedPrefixes: [] };
+      },
+    } as unknown as typeof env.AUDIT_ARCHIVE;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: { ...env, AUDIT_STREAM: streamBinding, AUDIT_ARCHIVE: archive },
+    });
+    try {
+      const check = instance.check(stream);
+      await waitFor(() => events.includes('legacy-list'));
+      expect(events).toContain('legacy-list');
+      resumeGate.reject(new Error('resume failed'));
+      archiveGate.reject(new Error('archive failed'));
+      await expect(check).rejects.toThrow();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(await state.storage.get('sequence_holes')).toBeUndefined();
+      expect(await state.storage.get('legacy_floor')).toBeUndefined();
+    } finally {
+      resumeGate.resolve();
+      archiveGate.resolve();
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
+
+it('coalesces concurrent checks and rejects both callers on activation failure', async () => {
+  freezeClock();
+  const stream = uniqueStream('verifier-check-coalesce');
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, async (instance, state) => {
+    const resumeGate = Promise.withResolvers<void>();
+    let resumes = 0;
+    const streamBinding = gatedBinding(env.AUDIT_STREAM, stream, 'resumeLegacyDrain', async () => {
+      resumes += 1;
+      await resumeGate.promise;
+      throw new Error('resume failed');
+    });
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: { ...env, AUDIT_STREAM: streamBinding },
+    });
+    try {
+      const first = instance.check(stream);
+      const second = instance.check(stream);
+      await waitFor(() => resumes > 0);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(resumes).toBe(1);
+      const settled = Promise.allSettled([first, second]);
+      resumeGate.resolve();
+      const results = await settled;
+      expect(results.map(result => result.status)).toEqual(['rejected', 'rejected']);
+      expect(await state.storage.get('sequence_holes')).toBeUndefined();
+      expect(await state.storage.get('legacy_floor')).toBeUndefined();
+    } finally {
+      resumeGate.resolve();
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
 });
 
 it('still serves an existing historical public key without its private bytes', async () => {

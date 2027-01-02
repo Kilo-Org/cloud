@@ -47,7 +47,6 @@ import { composeSessionProvenanceSubtitle } from './session-provenance-subtitle'
 import { sessionTranscriptQueryOptions } from './session-transcript-page';
 import { selectRowPlatformPresentation, SessionPlatformIcon } from './session-platform-icon';
 import { openSessionPreviewStore } from './session-preview-state';
-import { type RowVariant } from './session-row';
 import {
   formatSpokenCost,
   formatSpokenTimeAgo,
@@ -60,8 +59,6 @@ type RemoteSessionRowProps = {
   onPress: (session: ActiveSession) => void;
   /** Renames a session from the long-press preview; hoisted by the list. */
   onRename?: (sessionId: string, title: string) => void;
-  /** Container shape: see `RowVariant`. Defaults to `'list'`. */
-  variant?: RowVariant;
   /** See `StoredSessionRowProps.interactive`. Defaults to `true`. */
   interactive?: boolean;
 };
@@ -70,7 +67,6 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
   session,
   onPress,
   onRename,
-  variant = 'list',
   interactive = true,
 }: Readonly<RemoteSessionRowProps>) {
   const colors = useThemeColors();
@@ -149,17 +145,13 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
 
   const canExit = canExitSessionFromList(session);
   const statusKind = glanceableStatusKind(session.status);
-  // Provenance subtitle: list rows show "branch · #N", card rows keep the
-  // branch-only subtitle. The branch decodes once, and the spoken label names
-  // the same decoded text.
+  // Provenance subtitle: list rows show "branch · #N". The branch decodes once,
+  // and the spoken label names the same decoded text.
   const branchLabel = sessionBranchLabel(session.gitBranch);
-  const subtitle =
-    variant === 'card'
-      ? branchLabel
-      : composeSessionProvenanceSubtitle({
-          branchLabel,
-          prNumber: session.associatedPr?.number,
-        });
+  const subtitle = composeSessionProvenanceSubtitle({
+    branchLabel,
+    prNumber: session.associatedPr?.number,
+  });
   const { title, agentLabel, agentState, spokenPrNumber, scheduledWake, spokenMeta } =
     useMemo(() => {
       const scheduledWakeValue =
@@ -171,19 +163,16 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
         // Tint by what the eyebrow names, never by its string: the state word is
         // catalog copy, so its text hashes to a different hue per locale.
         agentState: remoteSessionEyebrowState(session),
-        spokenPrNumber: variant === 'card' ? null : (session.associatedPr?.number ?? null),
+        spokenPrNumber: session.associatedPr?.number ?? null,
         scheduledWake: scheduledWakeValue,
         spokenMeta: selectRemoteRowSpokenMeta({
-          variant,
-          scheduled: isScheduled,
           scheduledWake: scheduledWakeValue,
-          needsInput,
           costSpoken: formatSpokenCost(session.totalCostMicrodollars),
           timeSpoken,
         }),
       };
       // eslint-disable-next-line react/exhaustive-deps -- the titles revision and the sampled clock are real inputs: `namedSessionTitle` reads the recorded-titles store, and `formatSpokenTimeAgo` reads the clock, so both must re-derive when they tick.
-    }, [session, variant, needsInput, t, titlesRevision, now]);
+    }, [session, needsInput, t, titlesRevision, now]);
 
   // Tray rows are always live: the eyebrow draws the status glyph from the
   // shared derivation, so the platform glyph has no slot beside it (and the
@@ -192,12 +181,12 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
     () =>
       selectRowPlatformPresentation({
         platform: session.createdOnPlatform,
-        variant,
+        variant: 'list',
         needsInput,
         statusGlyph: true,
         gitUrl: session.gitUrl,
       }),
-    [session, variant, needsInput]
+    [session, needsInput]
   );
   const platformIcon = useMemo(
     () =>
@@ -333,7 +322,6 @@ export const RemoteSessionRow = memo(function RemoteSessionRow({
         needsInput={needsInput}
         metaWhileLive
         platformIcon={platformIcon}
-        last={variant === 'card' ? true : undefined}
       />
       {exitDialog}
     </Pressable>

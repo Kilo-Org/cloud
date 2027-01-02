@@ -10,11 +10,10 @@ export function observeSDKSource(file, observe) {
     load(url, context, nextLoad) {
       if (url !== target) return nextLoad(url, context);
       let source = readFileSync(file, 'utf8');
-      const dequeue = source.includes('JSON.parse(item.data)') ? 'item.data' : 'data';
       const anchors = [
         [
-          `const frame = envelopeSchema.parse(JSON.parse(${dequeue}));`,
-          `globalThis.__sessionSyncPerfStage?.('dequeue', ${dequeue}); const frame = envelopeSchema.parse(JSON.parse(${dequeue}));`,
+          'const frame = liveEnvelopeSchema.parse(JSON.parse(item.data));',
+          "globalThis.__sessionSyncPerfStage?.('dequeue', item.data); const frame = liveEnvelopeSchema.parse(JSON.parse(item.data));",
         ],
         [
           'projectNativeEvent(state.messages, frame, state.session)',

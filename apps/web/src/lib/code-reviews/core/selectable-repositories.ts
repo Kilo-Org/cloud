@@ -52,8 +52,7 @@ export function buildSelectableRepositories(
 
 /** The set of allowed repository full names, for server-side authorization of a chosen repo. */
 export function buildAllowedRepositoryFullNames(
-  fetched: readonly FetchedRepository[],
-  manuallyAdded: readonly ManuallyAddedRepository[]
+  fetched: readonly FetchedRepository[]
 ): Set<string> {
-  return new Set(buildSelectableRepositories(fetched, manuallyAdded).map(repo => repo.full_name));
+  return new Set(fetched.map(repo => repo.fullName));
 }

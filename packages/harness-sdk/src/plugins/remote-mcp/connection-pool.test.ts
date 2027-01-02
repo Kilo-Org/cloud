@@ -169,11 +169,14 @@ describe('idle remote MCP sessions', () => {
     const served = await serve(chartApp);
     const transports: Connection['transport'][] = [];
     await run(
-      withServer(serverFor('work', served.url, token), deps(), connection =>
-        Effect.sync(() => {
-          transports.push(connection.transport);
-        })
-      )
+      withServer({
+        server: serverFor('work', served.url, token),
+        deps: deps(),
+        use: connection =>
+          Effect.sync(() => {
+            transports.push(connection.transport);
+          }),
+      })
     );
     try {
       const sent = await Promise.all(

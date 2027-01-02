@@ -97,6 +97,17 @@ const TEST_CONFIG_ROWS = {
   })),
 };
 
+// getConfigPolicyRow result that mapConfigPolicyRow resolves back to TEST_CONFIG's policy fields.
+const TEST_CONFIG_POLICY_ROW = {
+  router: TEST_CONFIG.router,
+  accuracy_noise_band: TEST_CONFIG.accuracyNoiseBand,
+  min_accuracy: TEST_CONFIG.minAccuracy,
+  production_token_profile: TEST_CONFIG.productionTokenProfile,
+  switch_horizon_turns: TEST_CONFIG.switchHorizonTurns,
+  policy_overrides: null,
+  policy_computed: null,
+};
+
 // Stubs: the db module is mocked at its function boundary (drizzle generates
 // the SQL, so statement-level stubbing would couple tests to its internals).
 
@@ -133,6 +144,10 @@ vi.mock('./db', async importOriginal => {
   return {
     ...actual,
     getConfigRows: vi.fn(),
+    getConfigPolicyRow: vi.fn(),
+    getRunSummariesForRouter: vi.fn<typeof actual.getRunSummariesForRouter>(async (...args) =>
+      actual.getRunSummariesForRouter(...args)
+    ),
     replaceConfig: vi.fn(),
     listAdminRunsPage: vi.fn(),
     listRuns: vi.fn(),
@@ -193,6 +208,8 @@ vi.mock('./profiles', async importOriginal => {
 
 import {
   getConfigRows,
+  getConfigPolicyRow,
+  getRunSummariesForRouter,
   getClassifierWinner,
   getLatestRoutingTable,
   getLatestSummariesByModel,
@@ -261,6 +278,13 @@ function request(path: string, init: RequestInit = {}) {
   return app.request(`https://bench.example.com${path}`, init, env, executionCtx);
 }
 
+async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
 async function authedGet(path: string) {
   return request(path, {
     headers: { authorization: `Bearer ${await stsBearer('GET', path.split('?')[0] ?? path)}` },
@@ -291,6 +315,11 @@ async function authedPut(path: string, body: unknown, extraHeaders: Record<strin
 }
 
 afterEach(() => {
+  for (const method of ['log', 'warn', 'error'] as const) {
+    if (vi.isMockFunction(console[method])) {
+      vi.mocked(console[method]).mockRestore();
+    }
+  }
   vi.unstubAllGlobals();
   sqlite.close();
 });
@@ -349,6 +378,7 @@ beforeEach(async () => {
     classifierModels: [],
     deciderModels: [],
   });
+  vi.mocked(getConfigPolicyRow).mockResolvedValue(null);
   vi.mocked(replaceConfig).mockResolvedValue(undefined);
   vi.mocked(listAdminRunsPage).mockResolvedValue({
     runs: [],
@@ -1622,6 +1652,82 @@ describe('run list and per-run summaries against D1', () => {
     expect(missing.status).toBe(404);
     await expect(missing.json()).resolves.toEqual({ error: 'Run not found' });
   });
+
+  it('batches run visibility and summaries into one D1 round trip', async () => {
+    const actual = await vi.importActual<typeof DbModule>('./db');
+    const roundTrips: number[] = [];
+    const db = sqliteD1(sqlite, () => {
+      roundTrips.push(1);
+    });
+
+    const visible = await actual.getRunSummariesForRouter(db, 'decider-efficient', 'efficient');
+    expect(visible).toHaveLength(3);
+    expect(roundTrips).toHaveLength(1);
+
+    const hidden = await actual.getRunSummariesForRouter(db, 'decider-efficient', 'frontier');
+    expect(hidden).toBeNull();
+    expect(roundTrips).toHaveLength(2);
+  });
+});
+
+describe('GET /admin/runs/:runId/summaries concurrency and error isolation', () => {
+  it('starts model totals before run summaries resolve', async () => {
+    let resolveSummaries!: (
+      summaries: Awaited<ReturnType<typeof getRunSummariesForRouter>>
+    ) => void;
+    vi.mocked(getRunSummariesForRouter).mockReturnValueOnce(
+      new Promise<Awaited<ReturnType<typeof getRunSummariesForRouter>>>(resolve => {
+        resolveSummaries = resolve;
+      })
+    );
+    let resolveTotals!: (rows: Awaited<ReturnType<typeof listRunModelTotals>>) => void;
+    vi.mocked(listRunModelTotals).mockReturnValueOnce(
+      new Promise<Awaited<ReturnType<typeof listRunModelTotals>>>(resolve => {
+        resolveTotals = resolve;
+      })
+    );
+    const path = '/admin/runs/run-1/summaries';
+    const auth = `Bearer ${await stsBearer('GET', path)}`;
+    const pending = request(path, { headers: { authorization: auth } });
+    await waitFor(
+      () =>
+        vi.mocked(getRunSummariesForRouter).mock.calls.length > 0 &&
+        vi.mocked(listRunModelTotals).mock.calls.length > 0
+    );
+
+    expect(getRunSummariesForRouter).toHaveBeenCalledWith(env.BENCH_DB, 'run-1', 'efficient');
+    expect(listRunModelTotals).toHaveBeenCalledWith(env.BENCH_DB, 'run-1');
+
+    resolveSummaries([]);
+    resolveTotals([]);
+    const response = await pending;
+    expect(response.status).toBe(200);
+  });
+
+  it('keeps a totals failure isolated on a visible run and logs it', async () => {
+    vi.mocked(getRunSummariesForRouter).mockResolvedValueOnce([]);
+    vi.mocked(listRunModelTotals).mockRejectedValueOnce(new Error('D1 overloaded'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const response = await authedGet('/admin/runs/run-1/summaries');
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ summaries: [] });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('benchmark_run_model_totals_failed'));
+  });
+
+  it('returns 404 without logging a totals failure on a hidden run', async () => {
+    vi.mocked(getRunSummariesForRouter).mockResolvedValueOnce(null);
+    vi.mocked(listRunModelTotals).mockRejectedValueOnce(new Error('D1 overloaded'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const response = await authedGet('/admin/runs/run-1/summaries');
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toEqual({ error: 'Run not found' });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(warn).not.toHaveBeenCalled();
+  });
 });
 
 describe('POST /admin/runs', () => {
@@ -2125,10 +2231,7 @@ describe('GET /admin/registry', () => {
     { query: '?router=efficient', router: 'efficient' as const },
     { query: '?router=frontier', router: 'frontier' as const },
   ])('emits $router for registry request "$query"', async ({ query, router }) => {
-    vi.mocked(getConfigRows).mockResolvedValue({
-      ...TEST_CONFIG_ROWS,
-      config: { ...TEST_CONFIG_ROWS.config, router },
-    });
+    vi.mocked(getConfigPolicyRow).mockResolvedValue({ ...TEST_CONFIG_POLICY_ROW, router });
 
     const response = await authedGet(`/admin/registry${query}`);
 
@@ -2145,11 +2248,49 @@ describe('GET /admin/registry', () => {
       requeueablePlatformFailed: 0,
     });
     expect(BenchmarkRegistryResponseSchema.parse(body).router).toBe(router);
-    expect(getConfigRows).toHaveBeenCalledWith(env.BENCH_DB, router);
+    expect(getConfigPolicyRow).toHaveBeenCalledWith(env.BENCH_DB, router);
+    expect(getConfigRows).not.toHaveBeenCalled();
+  });
+
+  it('reads the policy projection concurrently with the cutover marker', async () => {
+    let resolvePolicy!: (row: Awaited<ReturnType<typeof getConfigPolicyRow>>) => void;
+    vi.mocked(getConfigPolicyRow).mockReturnValueOnce(
+      new Promise<Awaited<ReturnType<typeof getConfigPolicyRow>>>(resolve => {
+        resolvePolicy = resolve;
+      })
+    );
+    const roundTrips: number[] = [];
+    const db = sqliteD1(sqlite, () => {
+      roundTrips.push(1);
+    });
+    env.BENCH_DB = db;
+    const path = '/admin/registry';
+    const auth = `Bearer ${await stsBearer('GET', path)}`;
+    const pending = request(path, { headers: { authorization: auth } });
+    await waitFor(
+      () => vi.mocked(getConfigPolicyRow).mock.calls.length > 0 && roundTrips.length > 0
+    );
+    // The cutover read starts while the policy projection is still pending.
+    expect(getConfigPolicyRow).toHaveBeenCalledWith(db, 'efficient');
+    expect(roundTrips.length).toBeGreaterThan(0);
+    expect(getConfigRows).not.toHaveBeenCalled();
+
+    resolvePolicy(TEST_CONFIG_POLICY_ROW);
+    const response = await pending;
+    expect(response.status).toBe(200);
+  });
+
+  it('returns 400 when the policy projection reports no config', async () => {
+    vi.mocked(getConfigPolicyRow).mockResolvedValueOnce(null);
+    const response = await authedGet('/admin/registry');
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: expect.stringContaining('benchmark config not set'),
+    });
   });
 
   it('exposes exact current platform-pair coverage separately from aggregate queue counts', async () => {
-    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(getConfigPolicyRow).mockResolvedValue(TEST_CONFIG_POLICY_ROW);
     const platformEntries = [
       { model: 'model/a', variant: 'thinking', status: 'ready' as const, completed_at: null },
       { model: 'model/a', variant: 'instant', status: 'failed' as const, completed_at: null },
@@ -2166,7 +2307,7 @@ describe('GET /admin/registry', () => {
   });
 
   it('lists failed entries of both queues with their retry state', async () => {
-    vi.mocked(getConfigRows).mockResolvedValue(TEST_CONFIG_ROWS);
+    vi.mocked(getConfigPolicyRow).mockResolvedValue(TEST_CONFIG_POLICY_ROW);
     const failedEntries = [
       {
         model: 'model/gone',
@@ -2652,6 +2793,69 @@ describe('owner model aliases', () => {
 });
 
 describe('POST /admin/profiles/register', () => {
+  it('starts the subscription snapshot read before the catalog fetch resolves', async () => {
+    vi.mocked(getConfigRows).mockResolvedValueOnce(TEST_CONFIG_ROWS);
+    const catalog = BenchmarkModelCatalogSchema.parse({
+      data: [{ id: 'a/b', supported_parameters: ['tools'] }],
+    });
+    let resolveCatalog!: (value: typeof catalog) => void;
+    vi.mocked(fetchExecutableBenchmarkModelCatalog).mockReturnValueOnce(
+      new Promise(resolve => {
+        resolveCatalog = resolve;
+      })
+    );
+    const roundTrips: number[] = [];
+    env.BENCH_DB = sqliteD1(sqlite, () => {
+      roundTrips.push(1);
+    });
+    vi.mocked(registerProfiles).mockResolvedValueOnce({ statuses: [] });
+    const path = '/admin/profiles/register';
+    const auth = `Bearer ${await stsBearer('POST', path)}`;
+    const pending = request(path, {
+      method: 'POST',
+      headers: { authorization: auth, 'content-type': 'application/json' },
+      body: JSON.stringify({
+        ownerType: 'user',
+        ownerId: 'u1',
+        entries: [{ model: 'a/b' }],
+      }),
+    });
+    await waitFor(
+      () =>
+        vi.mocked(fetchExecutableBenchmarkModelCatalog).mock.calls.length > 0 &&
+        roundTrips.length > 0
+    );
+
+    // The independent snapshot read reaches D1 while the catalog fetch is still pending.
+    expect(fetchExecutableBenchmarkModelCatalog).toHaveBeenCalledTimes(1);
+    expect(roundTrips.length).toBeGreaterThan(0);
+
+    resolveCatalog(catalog);
+    const response = await pending;
+    expect(response.status).toBe(200);
+  });
+
+  it('validates benchmark identity before starting catalog or snapshot reads', async () => {
+    vi.mocked(getConfigRows).mockResolvedValueOnce({
+      ...TEST_CONFIG_ROWS,
+      config: { ...TEST_CONFIG_ROWS.config, benchmark_user_id: 'not-a-bot-user' },
+    });
+    const roundTrips: number[] = [];
+    env.BENCH_DB = sqliteD1(sqlite, () => {
+      roundTrips.push(1);
+    });
+
+    const response = await authedPost('/admin/profiles/register', {
+      ownerType: 'user',
+      ownerId: 'u1',
+      entries: [{ model: 'a/b' }],
+    });
+
+    expect(response.status).toBe(500);
+    expect(fetchExecutableBenchmarkModelCatalog).not.toHaveBeenCalled();
+    expect(roundTrips).toHaveLength(0);
+  });
+
   it('returns 400 when benchmark config is not set', async () => {
     const res = await authedPost('/admin/profiles/register', {
       ownerType: 'user',
@@ -3091,6 +3295,66 @@ describe('POST /admin/profiles/subscriptions', () => {
   });
 });
 
+describe('custom-router admin routes config projection', () => {
+  const context = {
+    ownerType: 'user' as const,
+    ownerId: 'user-1',
+    baseRouter: 'efficient' as const,
+    entries: [{ kind: 'gateway' as const, model: 'a/b' }],
+    clientEvalEntryKeys: [],
+  };
+
+  function expectPolicyRead(): void {
+    expect(getConfigPolicyRow).toHaveBeenCalledWith(env.BENCH_DB, 'efficient');
+    expect(getConfigRows).not.toHaveBeenCalled();
+  }
+
+  it('reads the policy projection for table assembly', async () => {
+    vi.mocked(getConfigPolicyRow).mockResolvedValue(TEST_CONFIG_POLICY_ROW);
+    const response = await authedPost('/admin/custom-router-table', context);
+    expect(response.status).toBe(200);
+    expectPolicyRead();
+  });
+
+  it('reads the policy projection for the readiness version', async () => {
+    vi.mocked(getConfigPolicyRow).mockResolvedValue(TEST_CONFIG_POLICY_ROW);
+    const response = await authedPost('/admin/custom-router-table-version', context);
+    expect(response.status).toBe(200);
+    expectPolicyRead();
+  });
+
+  it('reads the policy projection for blocked-model lookup', async () => {
+    vi.mocked(getConfigPolicyRow).mockResolvedValue(TEST_CONFIG_POLICY_ROW);
+    const response = await authedPost('/admin/custom-router-blocked-models', {
+      router: 'efficient',
+      models: ['a/b'],
+    });
+    expect(response.status).toBe(200);
+    expectPolicyRead();
+  });
+
+  it('reads the policy projection for the paid request routing table', async () => {
+    vi.mocked(getConfigPolicyRow).mockResolvedValue(TEST_CONFIG_POLICY_ROW);
+    const requestId = '00000000-0000-4000-8000-000000000001';
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests (
+          id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+          engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+          charged_microdollars, pause_reason, actor_user_id, context, created_at, updated_at
+        ) VALUES (?, 'user', 'user-1', NULL, 'efficient', 'router-1', 'pool-1', 'engine-1',
+          'active', 'quote-1', 100, 200, 0, NULL, 'actor-1', ?, '2026-06-01T00:00:00.000Z',
+          '2026-06-01T00:00:00.000Z')`
+      )
+      .run(requestId, JSON.stringify(context));
+
+    const response = await authedPost('/admin/paid-requests/routing-table', { requestId });
+
+    expect(response.status).toBe(200);
+    expectPolicyRead();
+  });
+});
+
 describe('router selection', () => {
   it('uses the selected router preset when a configuration omits its pool', async () => {
     const response = await authedPut('/admin/config?router=frontier', {
@@ -3178,9 +3442,9 @@ describe('router selection', () => {
   });
 
   it('inspects owner queue coverage for frontier', async () => {
-    vi.mocked(getConfigRows).mockResolvedValue({
-      ...TEST_CONFIG_ROWS,
-      config: { ...TEST_CONFIG_ROWS.config, router: 'frontier' },
+    vi.mocked(getConfigPolicyRow).mockResolvedValue({
+      ...TEST_CONFIG_POLICY_ROW,
+      router: 'frontier',
     });
     const response = await authedGet('/admin/registry?router=frontier');
     expect(response.status).toBe(200);
@@ -3241,5 +3505,16 @@ describe('body router selection', () => {
       expect.objectContaining({ router: 'frontier' }),
       expect.objectContaining({ ownerId: 'owner' })
     );
+  });
+});
+
+describe('console diagnostics', () => {
+  it('silences console output inside a test', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(vi.isMockFunction(console.warn)).toBe(true);
+  });
+
+  it('restores console spies between tests', () => {
+    expect(vi.isMockFunction(console.warn)).toBe(false);
   });
 });

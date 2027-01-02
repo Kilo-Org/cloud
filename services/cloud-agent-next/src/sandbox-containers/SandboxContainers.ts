@@ -809,7 +809,6 @@ export class SandboxContainers extends DurableObject<Env> {
       {
         image: this.containerImage(input.nativeImage ?? 'runtime-free'),
         instance: input.instance,
-        mainProcess,
         env: input.env,
         interception:
           input.containment === true ||
@@ -1846,12 +1845,16 @@ export class SandboxContainers extends DurableObject<Env> {
     key: string,
     record: CaptureRecord
   ): Promise<SnapshotCaptureResult> {
-    const { index, evicted } = retainCaptureIds(
-      parseCaptureIndex(await this.ctx.storage.get(CAPTURE_INDEX_KEY)),
-      captureId
-    );
-    await this.ctx.storage.put({ [key]: record, [CAPTURE_INDEX_KEY]: index });
-    if (evicted.length > 0) await this.ctx.storage.delete(evicted.map(id => captureKey(id)));
+    this.ctx.storage.transactionSync(() => {
+      const kv = this.ctx.storage.kv;
+      const { index, evicted } = retainCaptureIds(
+        parseCaptureIndex(kv.get(CAPTURE_INDEX_KEY)),
+        captureId
+      );
+      kv.put(key, record);
+      kv.put(CAPTURE_INDEX_KEY, index);
+      for (const id of evicted) kv.delete(captureKey(id));
+    });
     return captureResult(record, record.state === 'issued');
   }
 

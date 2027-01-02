@@ -7,13 +7,13 @@
  * only, so it runs without a database.
  */
 import { describe, expect, it } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import * as schema from './schema';
 import {
+  detailedIndexDefinitions,
   readMigrationJournal,
   readMigrationSql,
   readSnapshot,
+  type DetailedIndex,
 } from './__tests__/migration-test-helpers';
 
 const MIGRATION_TAG = '0653_kilo_pass_subscriptions_stripe_yearly_due_index';
@@ -22,45 +22,6 @@ const INDEX_NAME = 'IDX_kilo_pass_subscriptions_stripe_yearly_due';
 const INDEX_WHERE = `"kilo_pass_subscriptions"."cadence" = 'yearly' AND "kilo_pass_subscriptions"."status" IN ('active', 'paused') AND "kilo_pass_subscriptions"."payment_provider" = 'stripe' AND "kilo_pass_subscriptions"."stripe_subscription_id" IS NOT NULL AND "kilo_pass_subscriptions"."next_yearly_issue_at" IS NOT NULL`;
 const PREVIOUS_TAG = '0652_impact_referral_rewards_kilo_pass_indexes';
 const PREVIOUS_WHEN = 1798685000000;
-
-type IndexColumn = { name: string; order: string; nulls: string };
-type DeclaredIndex = {
-  columns: IndexColumn[];
-  unique: boolean;
-  concurrently: boolean | undefined;
-  where: { sql: string; params: unknown[] } | null;
-};
-
-function indexDefinitions(table: PgTable): Map<string, DeclaredIndex> {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  const entries: [string, DeclaredIndex][] = [];
-  for (const index of config.indexes) {
-    const name = index.config.name;
-    if (!name) throw new Error('index is missing a name');
-    const where = index.config.where;
-    entries.push([
-      name,
-      {
-        columns: index.config.columns.map(column => {
-          const columnName = (column as { name?: unknown }).name;
-          const indexConfig = (column as { indexConfig?: { order?: string; nulls?: string } })
-            .indexConfig;
-          return {
-            name:
-              typeof columnName === 'string' ? columnName : dialect.sqlToQuery(column as SQL).sql,
-            order: indexConfig?.order ?? 'asc',
-            nulls: indexConfig?.nulls ?? 'last',
-          };
-        }),
-        unique: index.config.unique,
-        concurrently: index.config.concurrently,
-        where: where ? dialect.sqlToQuery(where) : null,
-      },
-    ]);
-  }
-  return new Map(entries);
-}
 
 type SubscriptionRow = {
   id: string;
@@ -144,7 +105,7 @@ function compareDueRows(left: SubscriptionRow, right: SubscriptionRow): number {
  * non-due or excluded rows and performing no sort.
  */
 function dueSubscriptionQueryWork(
-  indexes: Map<string, DeclaredIndex>,
+  indexes: Map<string, DetailedIndex>,
   rows: SubscriptionRow[],
   nowIso: string
 ): DueQueryWork {
@@ -332,7 +293,7 @@ function buildSubscriptionRows(): SubscriptionRow[] {
 
 describe('kilo_pass_subscriptions stripe yearly due partial index', () => {
   it('declares the concurrent partial index in the schema', () => {
-    const indexes = indexDefinitions(schema.kilo_pass_subscriptions);
+    const indexes = detailedIndexDefinitions(schema.kilo_pass_subscriptions);
     expect(indexes.get(INDEX_NAME)).toEqual({
       columns: [{ name: 'next_yearly_issue_at', order: 'asc', nulls: 'last' }],
       unique: false,
@@ -342,7 +303,7 @@ describe('kilo_pass_subscriptions stripe yearly due partial index', () => {
   });
 
   it('keeps every existing kilo_pass_subscriptions index intact', () => {
-    const indexes = indexDefinitions(schema.kilo_pass_subscriptions);
+    const indexes = detailedIndexDefinitions(schema.kilo_pass_subscriptions);
     expect([...indexes.keys()]).toEqual([
       'IDX_kilo_pass_subscriptions_kilo_user_id',
       'IDX_kilo_pass_subscriptions_payment_provider',
@@ -416,13 +377,13 @@ describe('kilo_pass_subscriptions stripe yearly due partial index', () => {
   });
 
   it('scans only ordered due rows and handles boundary and excluded rows', () => {
-    const indexes = indexDefinitions(schema.kilo_pass_subscriptions);
+    const indexes = detailedIndexDefinitions(schema.kilo_pass_subscriptions);
     const rows = buildSubscriptionRows();
     const nowIso = '2026-02-01T00:00:00.000Z';
     const expectedDueIds = ['due-boundary', 'due-active', 'due-paused'];
 
     const indexed = dueSubscriptionQueryWork(indexes, rows, nowIso);
-    const unindexed = dueSubscriptionQueryWork(new Map<string, DeclaredIndex>(), rows, nowIso);
+    const unindexed = dueSubscriptionQueryWork(new Map<string, DetailedIndex>(), rows, nowIso);
 
     expect(indexed.usesIndex).toBe(true);
     expect(unindexed.usesIndex).toBe(false);
@@ -440,7 +401,7 @@ describe('kilo_pass_subscriptions stripe yearly due partial index', () => {
   });
 
   it('includes the nowIso boundary and excludes every ineligible row kind', () => {
-    const indexes = indexDefinitions(schema.kilo_pass_subscriptions);
+    const indexes = detailedIndexDefinitions(schema.kilo_pass_subscriptions);
     const nowIso = '2026-02-01T00:00:00.000Z';
     const rows: SubscriptionRow[] = [
       {
@@ -519,7 +480,7 @@ describe('kilo_pass_subscriptions stripe yearly due partial index', () => {
 
     const expectedDueIds = ['active-equal', 'paused-due'];
     const indexed = dueSubscriptionQueryWork(indexes, rows, nowIso);
-    const unindexed = dueSubscriptionQueryWork(new Map<string, DeclaredIndex>(), rows, nowIso);
+    const unindexed = dueSubscriptionQueryWork(new Map<string, DetailedIndex>(), rows, nowIso);
 
     expect(indexed.usesIndex).toBe(true);
     expect(indexed.resultIds).toEqual(expectedDueIds);

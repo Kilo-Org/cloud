@@ -37,6 +37,7 @@ import {
   isCodingPlanDisabledForNewSignups,
   type CodingPlanId,
 } from '@/lib/coding-plans/pricing';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   codingPlanTerminationValues,
@@ -104,17 +105,6 @@ export class CodingPlanCredentialReassignmentError extends Error {
 
 function credentialReassignmentError(message: string): CodingPlanCredentialReassignmentError {
   return new CodingPlanCredentialReassignmentError(message);
-}
-
-function databaseConstraint(error: unknown): string | null {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
-    if ('constraint' in current && typeof current.constraint === 'string') {
-      return current.constraint;
-    }
-    current = 'cause' in current ? current.cause : null;
-  }
-  return null;
 }
 
 // Credential validation calls the live provider API per key. Bound the fan-out so
@@ -968,7 +958,7 @@ export async function uploadKeysToInventory(
     if (error instanceof Error && error.message.includes('already present in inventory')) {
       throw new CodingPlanInventoryUploadError(error.message);
     }
-    if (databaseConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
+    if (getUniqueViolationConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
       throw new CodingPlanInventoryUploadError(
         'One or more BytePlus seats are already attached to inventory.'
       );
@@ -1104,8 +1094,9 @@ export async function queueAvailableInventoryForRevocation(
     );
   }
 
-  // Claims up to `count` unassigned, never-issued rows the same way
-  // subscribeToCodingPlan claims one: a raw UPDATE against a
+  // Claims up to `count` available, unassigned rows with no live
+  // (non-canceled) subscription the same way subscribeToCodingPlan claims
+  // one: a raw UPDATE against a
   // WHERE id IN (SELECT ... FOR UPDATE SKIP LOCKED) subquery, generalized
   // from LIMIT 1 to LIMIT count; SKIP LOCKED lets this run safely alongside
   // a concurrent subscribe claiming a row for the same plan. Claimed rows
@@ -1118,10 +1109,11 @@ export async function queueAvailableInventoryForRevocation(
   // $onUpdateFn, so updated_at is set explicitly here, matching
   // subscribeToCodingPlan's claim query. assigned_to_user_id and
   // assigned_at exclude anything already assigned, and the NOT EXISTS check
-  // only counts *live* (non-canceled) subscriptions, since a row recycled
-  // back to "available" via replaceManualCredentialRevocation can still
-  // carry a stale key_inventory_id pointer from its old, now-canceled
-  // subscription. ORDER BY created_at ASC claims the oldest stock first.
+  // only counts *live* (non-canceled) subscriptions, so rows recycled back
+  // to "available" via replaceManualCredentialRevocation remain eligible
+  // even though they can still carry a stale key_inventory_id pointer from
+  // their old, now-canceled subscription. ORDER BY created_at ASC claims the
+  // oldest stock first.
   const { rows } = await db.execute<{ id: string; upstream_plan_id: string }>(sql`
     UPDATE coding_plan_key_inventory
     SET status = 'revocation_pending',
@@ -1419,7 +1411,7 @@ export async function replaceInventoryCredential(
     });
   } catch (error) {
     if (error instanceof CodingPlanInventoryReplacementError) throw error;
-    if (databaseConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
+    if (getUniqueViolationConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
       throw inventoryReplacementError(
         'The resolved BytePlus seat is already attached to inventory.'
       );

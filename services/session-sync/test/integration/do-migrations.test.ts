@@ -12,7 +12,7 @@ import tenantMigrations from '../../drizzle-tenant/migrations';
 import { ACTIVE_SESSION_STATUSES, createdSessions } from '../../src/db/tenant-sqlite-schema';
 import { getRelayStub } from '../../src/dos/SessionRelayDO';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
-import { migrationsCurrent } from '../../src/dos/migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
 import { getTenantStub } from '../../src/dos/SessionSyncTenantDO';
 import { batch, newSessionID, personal, testEnv } from '../helpers';
 

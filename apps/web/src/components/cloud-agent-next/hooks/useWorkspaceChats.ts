@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { skipToken, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import type { QueryFunctionContext } from '@tanstack/react-query';
 import { TRPCClientError } from '@trpc/client';
 import { useTRPC } from '@/lib/trpc/utils';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
@@ -15,6 +14,10 @@ import { sidebarUserQueryKey } from './sidebar-queries';
 import { workspaceChatToStoredSession } from './sidebar-workspace-model';
 
 export const CLOSED_CHAT_TAB_PAGE_SIZE = 20;
+
+type QueryFnContext<TQueryFn> = TQueryFn extends (context: infer TContext) => unknown
+  ? TContext
+  : never;
 
 export type ChatTabPages = {
   hasMore: boolean;
@@ -107,7 +110,7 @@ export function useWorkspaceChats({
     ...(openBaseInput === null
       ? {}
       : {
-          queryFn: async (ctx: QueryFunctionContext) => {
+          queryFn: async (ctx: QueryFnContext<typeof openOptions.queryFn>) => {
             const includeSessionId =
               ctx.pageParam === undefined &&
               currentSessionId !== null &&
@@ -131,7 +134,7 @@ export function useWorkspaceChats({
             const result = await requestOptions.queryFn({
               ...ctx,
               queryKey: requestOptions.queryKey,
-            } as never);
+            });
             if (
               ctx.pageParam === undefined &&
               includeSessionId !== undefined &&

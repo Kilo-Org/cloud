@@ -1,17 +1,27 @@
+import { existsSync } from 'node:fs';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import type { AwsStackProxyMessage } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { InstanceNetworkState, ProxyControlAws } from './proxy-aws.js';
 import { createProxyControlAws } from './proxy-aws.js';
 import {
+  CommandTimeoutError,
   configureKernelAddress,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   DEFAULT_RECONCILE_INTERVAL_MS,
+  DEFAULT_RESTART_TIMEOUT_MS,
   hasKernelAddress,
   isProxyServiceRunning,
   proxyClaimBoot,
   proxyClaimReconcile,
   proxyClaimReconcileLoop,
   proxyClaimSignal,
+  removeKernelAddress,
+  restartProxyService,
   type ProxyClaimDeps,
 } from './proxy-claim.js';
 import { createStackLink, type LinkSocket } from './stack-link.js';
@@ -1476,6 +1486,228 @@ function installSeededClaimFault(f: ReturnType<typeof createTwoEniFixture>, faul
   );
 }
 
+type SeededSignalFault = {
+  name: string;
+  error: Error;
+};
+
+function createSeededSignalFaults(seed: number): SeededSignalFault[] {
+  return seededOrder<SeededSignalFault>(
+    [
+      { name: 'success-429', error: new AwsRequestError(429, 'Throttling') },
+      { name: 'success-502', error: new AwsRequestError(502, 'BadGateway') },
+      { name: 'success-timeout', error: new AwsRequestError(0, 'TransportError') },
+      { name: 'success-crash', error: new Error('CloudFormation connection reset') },
+    ],
+    seed
+  );
+}
+
+describe('Option B readiness signaling fault injection', () => {
+  const SIGNAL_FAULT_SEED = 0x51a1_2026;
+
+  it('ready proxy persists SUCCESS 503 through deadline without FAILURE rollback and later signals SUCCESS', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 2_000,
+      sleep: async ms => {
+        sleeps.push(ms);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(503, 'ServiceUnavailable');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toThrow(
+      'CloudFormation SUCCESS signal was not delivered before deadline'
+    );
+    expect(sleeps).toEqual([250, 500, 1_000, 250]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'SUCCESS',
+      'SUCCESS',
+      'SUCCESS',
+      'SUCCESS',
+      'SUCCESS',
+    ]);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+    expect(f.files.has(VOLATILE_CONFIRMED_FILE)).toBe(false);
+
+    vi.mocked(f.aws.signalResource).mockClear();
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'FAILURE') throw new Error('unexpected FAILURE signal');
+      }
+    );
+    await expect(proxyClaimSignal(deps)).resolves.toEqual({ signaled: 'SUCCESS' });
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual(['SUCCESS']);
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+  });
+
+  it('ready proxy fails fast on non-retryable SUCCESS 403 without FAILURE or release', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 120_000,
+      sleep: async ms => {
+        sleeps.push(ms);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(403, 'AccessDenied');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toMatchObject({
+      message: 'CloudFormation SUCCESS signal failed',
+      cause: expect.objectContaining({ status: 403 }),
+    });
+    expect(sleeps).toEqual([]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual(['SUCCESS']);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+  });
+
+  it('ready proxy retries seeded SUCCESS transport faults with 250ms initial backoff and no rollback', async () => {
+    const faults = createSeededSignalFaults(SIGNAL_FAULT_SEED);
+    expect(new Set(faults.map(fault => fault.name)).size).toBe(4);
+
+    for (const fault of faults) {
+      const f = createTwoEniFixture({
+        oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+        eipOwner: 'old',
+        ready: true,
+      });
+      await f.configureLocalAddress('10.84.0.10');
+      const sleeps: number[] = [];
+      const baseSleep = f.deps.sleep;
+      if (!baseSleep) throw new Error('missing sleep stub');
+      const deps: ProxyClaimDeps = {
+        ...f.deps,
+        signalTimeoutMs: 2_000,
+        sleep: async ms => {
+          sleeps.push(ms);
+          await baseSleep(ms);
+        },
+      };
+      const signalResource = vi.mocked(f.aws.signalResource);
+      signalResource.mockImplementationOnce(async (_stack, _resource, _instance, status) => {
+        expect(status).toBe('SUCCESS');
+        throw fault.error;
+      });
+
+      await expect(proxyClaimSignal(deps)).resolves.toEqual({ signaled: 'SUCCESS' });
+      expect(sleeps).toEqual([250]);
+      expect(signalResource.mock.calls.map(call => call[3])).toEqual(['SUCCESS', 'SUCCESS']);
+      expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+      expect(f.enis.old.privateIps).toContain('10.84.0.10');
+      expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(true);
+    }
+  });
+
+  it('clears a recorded signaling failure when readiness is positively lost and rolls back at deadline', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 2_000,
+      sleep: async ms => {
+        sleeps.push(ms);
+        if (sleeps.length === 1) f.setReady(false);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(503, 'ServiceUnavailable');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toThrow('Proxy did not become ready');
+    expect(sleeps).toEqual([250, 1_000, 1_000]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual([
+      'SUCCESS',
+      'FAILURE',
+    ]);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(false);
+    expect(f.enis.old.privateIps).not.toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+  });
+
+  it('keeps a recorded signaling failure across transient IMDS read errors at the deadline', async () => {
+    const f = createTwoEniFixture({
+      oldPrivateIps: ['10.84.0.20', '10.84.0.10'],
+      eipOwner: 'old',
+      ready: true,
+    });
+    await f.configureLocalAddress('10.84.0.10');
+    const baseNetworkState = f.deps.networkState;
+    let networkReads = 0;
+    const sleeps: number[] = [];
+    const baseSleep = f.deps.sleep;
+    if (!baseSleep) throw new Error('missing sleep stub');
+    const deps: ProxyClaimDeps = {
+      ...f.deps,
+      signalTimeoutMs: 2_000,
+      networkState: async () => {
+        networkReads += 1;
+        if (networkReads === 1) return baseNetworkState();
+        throw new Error('IMDS 503 ServiceUnavailable');
+      },
+      sleep: async ms => {
+        sleeps.push(ms);
+        await baseSleep(ms);
+      },
+    };
+    vi.mocked(f.aws.signalResource).mockImplementation(
+      async (_stack, _resource, _instance, status) => {
+        if (status === 'SUCCESS') throw new AwsRequestError(503, 'ServiceUnavailable');
+      }
+    );
+
+    await expect(proxyClaimSignal(deps)).rejects.toThrow(
+      'CloudFormation SUCCESS signal was not delivered before deadline'
+    );
+    expect(sleeps).toEqual([250, 500, 1_000, 250]);
+    expect(vi.mocked(f.aws.signalResource).mock.calls.map(call => call[3])).toEqual(['SUCCESS']);
+    expect(f.localAddresses.has('10.84.0.10')).toBe(true);
+    expect(f.enis.old.privateIps).toContain('10.84.0.10');
+    expect(f.files.has(PERSISTENT_SIGNAL_FILE)).toBe(false);
+  });
+});
+
 describe('Option B re-verification, rollback, and seeded EC2 fault injection', () => {
   // Seeded, isolated, and local: faults are injected through the in-process two-ENI EC2 stub.
   const FAULT_SEED = 0x5eed_2026;
@@ -2105,5 +2337,270 @@ describe('proxy reconcile loop and steady-state work guards', () => {
         systemdActive,
       })
     ).resolves.toBe(false);
+  });
+});
+
+async function withFaultStubs<T>(
+  scripts: { ip: string; systemctl: string },
+  fn: (dir: string) => Promise<T>
+): Promise<T> {
+  const dir = await mkdtemp(join(tmpdir(), 'proxy-claim-stubs-'));
+  const originalPath = process.env.PATH;
+  try {
+    for (const [name, content] of Object.entries(scripts)) {
+      const path = join(dir, name);
+      await writeFile(path, content, 'utf8');
+      await chmod(path, 0o755);
+    }
+    process.env.PATH = `${dir}:${originalPath ?? ''}`;
+    return await fn(dir);
+  } finally {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const BLOCKING_SCRIPT = '#!/bin/sh\nsleep 60\n';
+const NOOP_SCRIPT = '#!/bin/sh\nexit 0\n';
+const IP_ROUTE_THEN_FAIL_SCRIPT = `#!/bin/sh
+if [ "$1" = "-o" ]; then
+  echo "default via 10.0.0.1 dev eth0"
+  exit 0
+fi
+exit 2
+`;
+const IP_ROUTE_THEN_BLOCK_SCRIPT = `#!/bin/sh
+if [ "$1" = "-o" ]; then
+  echo "default via 10.0.0.1 dev eth0"
+  exit 0
+fi
+sleep 60
+`;
+
+describe('proxy claim subprocess timeout and abort resilience', () => {
+  const healthyState: InstanceNetworkState = {
+    interfaceId: 'eni-0123456789abcdef0',
+    primaryPrivateIp: '10.84.0.25',
+    localIpv4s: ['10.84.0.25', '10.84.0.10'],
+    publicIp: '203.0.113.7',
+  };
+
+  it('uses finite default timeouts and bounds blocking ip shell wrappers', async () => {
+    expect(DEFAULT_COMMAND_TIMEOUT_MS).toBe(10_000);
+    expect(DEFAULT_RESTART_TIMEOUT_MS).toBe(30_000);
+    await withFaultStubs({ ip: BLOCKING_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+      const started = Date.now();
+      await expect(
+        configureKernelAddress('10.84.0.10', { interfaces: {}, timeoutMs: 100 })
+      ).rejects.toBeInstanceOf(CommandTimeoutError);
+      expect(Date.now() - started).toBeLessThan(3_000);
+    });
+  });
+
+  it('swallows ordinary non-zero ip addr del exits but rethrows timeouts', async () => {
+    await withFaultStubs({ ip: IP_ROUTE_THEN_FAIL_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+      await expect(removeKernelAddress('10.84.0.10')).resolves.toBeUndefined();
+    });
+    await withFaultStubs({ ip: IP_ROUTE_THEN_BLOCK_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+      await expect(removeKernelAddress('10.84.0.10', { timeoutMs: 100 })).rejects.toBeInstanceOf(
+        CommandTimeoutError
+      );
+    });
+  });
+
+  it('propagates a timed-out is-active probe instead of reporting the proxy stopped', async () => {
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: '#!/bin/sh\nexit 3\n' }, async () => {
+      await expect(
+        isProxyServiceRunning('/run/kilo-proxy/missing-ready', { fileExists: () => false })
+      ).resolves.toBe(false);
+    });
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+      await expect(
+        isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+          fileExists: () => false,
+          timeoutMs: 100,
+        })
+      ).rejects.toBeInstanceOf(CommandTimeoutError);
+    });
+  });
+
+  it('times out a wedged systemctl restart service call', async () => {
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+      await expect(restartProxyService({ timeoutMs: 100 })).rejects.toBeInstanceOf(
+        CommandTimeoutError
+      );
+    });
+  });
+
+  it('does not write claim-confirmed or restart the proxy when systemd is wedged', async () => {
+    const f = createFixture({
+      initialState: healthyState,
+      expectedIpFile: '203.0.113.7',
+    });
+    f.deps.proxyRunning = signal =>
+      isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+        fileExists: () => false,
+        timeoutMs: 100,
+        ...(signal ? { signal } : {}),
+      });
+
+    await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+      await expect(proxyClaimReconcile(f.deps)).rejects.toBeInstanceOf(CommandTimeoutError);
+    });
+    expect(f.writeClaimConfirmed).not.toHaveBeenCalled();
+    expect(f.restartProxy).not.toHaveBeenCalled();
+  });
+
+  it('shuts down a reconcile loop promptly when aborted during a blocking command', async () => {
+    const f = createFixture({
+      initialState: healthyState,
+      expectedIpFile: '203.0.113.7',
+    });
+    f.deps.proxyRunning = signal =>
+      isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+        fileExists: () => false,
+        ...(signal ? { signal } : {}),
+      });
+
+    await withFaultStubs(
+      {
+        ip: NOOP_SCRIPT,
+        systemctl: '#!/bin/sh\ntouch "$0.started"\nsleep 60\n',
+      },
+      async dir => {
+        const marker = `${join(dir, 'systemctl')}.started`;
+        const controller = new AbortController();
+        const onError = vi.fn();
+        const loop = proxyClaimReconcileLoop(f.deps, {
+          signal: controller.signal,
+          onError,
+        });
+        const deadline = Date.now() + 2_000;
+        while (!existsSync(marker)) {
+          if (Date.now() >= deadline) throw new Error('systemctl stub did not start');
+          await delay(10);
+        }
+        const started = Date.now();
+        controller.abort();
+        await loop;
+        expect(Date.now() - started).toBeLessThan(3_000);
+        expect(onError).not.toHaveBeenCalled();
+        expect(f.writeClaimConfirmed).not.toHaveBeenCalled();
+        expect(f.restartProxy).not.toHaveBeenCalled();
+      }
+    );
+  });
+
+  it('rejects pre-aborted signals and invalid timeouts before spawning subprocesses', async () => {
+    await withFaultStubs(
+      {
+        ip: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+        systemctl: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+      },
+      async dir => {
+        const controller = new AbortController();
+        controller.abort(new Error('stop now'));
+        await expect(
+          configureKernelAddress('10.84.0.10', {
+            interfaces: {},
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('stop now');
+        await expect(
+          removeKernelAddress('10.84.0.10', { signal: controller.signal })
+        ).rejects.toThrow('stop now');
+        await expect(
+          isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+            fileExists: () => false,
+            signal: controller.signal,
+          })
+        ).rejects.toThrow('stop now');
+        await expect(restartProxyService({ signal: controller.signal })).rejects.toThrow(
+          'stop now'
+        );
+
+        for (const timeoutMs of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+          await expect(
+            configureKernelAddress('10.84.0.10', { interfaces: {}, timeoutMs })
+          ).rejects.toThrow('positive finite number');
+          await expect(removeKernelAddress('10.84.0.10', { timeoutMs })).rejects.toThrow(
+            'positive finite number'
+          );
+          await expect(
+            isProxyServiceRunning('/run/kilo-proxy/missing-ready', {
+              fileExists: () => false,
+              timeoutMs,
+            })
+          ).rejects.toThrow('positive finite number');
+          await expect(restartProxyService({ timeoutMs })).rejects.toThrow(
+            'positive finite number'
+          );
+        }
+
+        expect(existsSync(join(dir, 'ip.spawned'))).toBe(false);
+        expect(existsSync(join(dir, 'systemctl.spawned'))).toBe(false);
+      }
+    );
+  });
+
+  it('handles seeded command fault orderings deterministically', async () => {
+    type FaultKind =
+      | 'ip-timeout'
+      | 'ip-nonzero'
+      | 'systemd-inactive'
+      | 'restart-timeout'
+      | 'pre-aborted';
+    const faults = seededOrder<FaultKind>(
+      ['ip-timeout', 'ip-nonzero', 'systemd-inactive', 'restart-timeout', 'pre-aborted'],
+      0x5eed
+    );
+
+    for (const fault of faults) {
+      if (fault === 'ip-timeout') {
+        await withFaultStubs({ ip: BLOCKING_SCRIPT, systemctl: NOOP_SCRIPT }, async () => {
+          await expect(
+            configureKernelAddress('10.84.0.10', { interfaces: {}, timeoutMs: 100 })
+          ).rejects.toBeInstanceOf(CommandTimeoutError);
+        });
+      } else if (fault === 'ip-nonzero') {
+        await withFaultStubs(
+          { ip: IP_ROUTE_THEN_FAIL_SCRIPT, systemctl: NOOP_SCRIPT },
+          async () => {
+            await expect(removeKernelAddress('10.84.0.10')).resolves.toBeUndefined();
+          }
+        );
+      } else if (fault === 'systemd-inactive') {
+        await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: '#!/bin/sh\nexit 3\n' }, async () => {
+          await expect(
+            isProxyServiceRunning('/run/kilo-proxy/missing-ready', { fileExists: () => false })
+          ).resolves.toBe(false);
+        });
+      } else if (fault === 'restart-timeout') {
+        await withFaultStubs({ ip: NOOP_SCRIPT, systemctl: BLOCKING_SCRIPT }, async () => {
+          await expect(restartProxyService({ timeoutMs: 100 })).rejects.toBeInstanceOf(
+            CommandTimeoutError
+          );
+        });
+      } else {
+        await withFaultStubs(
+          {
+            ip: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+            systemctl: '#!/bin/sh\ntouch "$0.spawned"\nexit 0\n',
+          },
+          async dir => {
+            const controller = new AbortController();
+            controller.abort(new Error('stop now'));
+            await expect(
+              configureKernelAddress('10.84.0.10', {
+                interfaces: {},
+                signal: controller.signal,
+              })
+            ).rejects.toThrow('stop now');
+            expect(existsSync(join(dir, 'ip.spawned'))).toBe(false);
+          }
+        );
+      }
+    }
   });
 });

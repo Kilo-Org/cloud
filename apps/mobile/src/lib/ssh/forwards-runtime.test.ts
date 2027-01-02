@@ -123,6 +123,38 @@ it('stops a deleted forward on every live session for its host', async () => {
   expect(forwardsSnapshot().get('b')?.get('row')?.kind).toBe('stopped');
 });
 
+it('does not auto-start a forward stopped while the session reset is pending', async () => {
+  const releaseStop = Promise.withResolvers<undefined>();
+  native.stopForwardById.mockReturnValueOnce(releaseStop.promise);
+  native.startLocalForward.mockResolvedValue({
+    forwardId: 'listener',
+    port: 8081,
+    stop: vi.fn().mockResolvedValue(undefined),
+  });
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'old', nativeForwardId: 'listener-old', port: 8080 },
+  ]);
+
+  const autoStart = autoStartForwards('a', 'native-a', [
+    { ...localForward('row'), autoStart: true },
+    { ...localForward('unaffected'), autoStart: true, bindPort: 8081 },
+  ]);
+  await vi.waitFor(() => {
+    expect(native.stopForwardById).toHaveBeenCalledWith('listener-old');
+  });
+  await stopForwardEverywhere('row');
+  releaseStop.resolve(undefined);
+  await autoStart;
+
+  expect(native.startLocalForward).toHaveBeenCalledTimes(1);
+  expect(native.startLocalForward).toHaveBeenCalledWith(
+    'native-a',
+    expect.objectContaining({ bindPort: 8081 })
+  );
+  expect(forwardsSnapshot().get('a')?.get('row')).toBeUndefined();
+  expect(forwardsSnapshot().get('a')?.get('unaffected')?.kind).toBe('listening');
+});
+
 it('stops a listener that finishes starting after its row was deleted', async () => {
   const opening = Promise.withResolvers<{ port: number; stop: () => Promise<void> }>();
   native.startLocalForward.mockReturnValueOnce(opening.promise);
@@ -134,6 +166,103 @@ it('stops a listener that finishes starting after its row was deleted', async ()
   await started;
   expect(stop).toHaveBeenCalledOnce();
   expect(forwardsSnapshot().get('a')?.get('row')?.kind).toBe('stopped');
+});
+
+it('fails and stops only the listening forward named by a forward error', async () => {
+  const stopOne = vi.fn().mockResolvedValue(undefined);
+  const stopTwo = vi.fn().mockResolvedValue(undefined);
+  native.startLocalForward
+    .mockResolvedValueOnce({ forwardId: 'listener-one', port: 8080, stop: stopOne })
+    .mockResolvedValueOnce({ forwardId: 'listener-two', port: 8081, stop: stopTwo });
+  await startForward('a', 'native-a', localForward('one'));
+  await startForward('a', 'native-a', localForward('two'));
+  adoptForwards('a', 'native-a', [
+    { forwardId: 'adopted', nativeForwardId: 'listener-three', port: 8082 },
+  ]);
+
+  await handleForwardError('native-a', 'listener-one');
+
+  expect(stopOne).toHaveBeenCalledOnce();
+  expect(stopTwo).not.toHaveBeenCalled();
+  expect(native.stopForwardById).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().get('a')?.get('one')).toEqual({
+    kind: 'failed',
+    code: 'Forwarding',
+  });
+  expect(forwardsSnapshot().get('a')?.get('two')).toEqual({ kind: 'listening', port: 8081 });
+  expect(forwardsSnapshot().get('a')?.get('adopted')).toEqual({ kind: 'listening', port: 8082 });
+});
+
+it('ignores an empty forward id in a forward error', async () => {
+  adoptForwards('a', 'native-a', [{ forwardId: 'row', nativeForwardId: 'listener-a', port: 8080 }]);
+
+  await handleForwardError('native-a', '');
+
+  expect(native.stopForwardById).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().get('a')?.get('row')).toEqual({ kind: 'listening', port: 8080 });
+});
+
+it('fails and stops only the matching starting forward for a scoped forward error', async () => {
+  const openingOne = Promise.withResolvers<{
+    forwardId: string;
+    port: number;
+    stop: () => Promise<void>;
+  }>();
+  const openingTwo = Promise.withResolvers<{
+    forwardId: string;
+    port: number;
+    stop: () => Promise<void>;
+  }>();
+  native.startLocalForward
+    .mockReturnValueOnce(openingOne.promise)
+    .mockReturnValueOnce(openingTwo.promise);
+  const startedOne = startForward('a', 'native-a', localForward('one'));
+  const startedTwo = startForward('a', 'native-a', localForward('two'));
+  await vi.waitFor(() => {
+    expect(native.startLocalForward).toHaveBeenCalledTimes(2);
+  });
+
+  await handleForwardError('native-a', 'listener-two');
+  const stopTwo = vi.fn().mockResolvedValue(undefined);
+  openingTwo.resolve({ forwardId: 'listener-two', port: 8082, stop: stopTwo });
+  await startedTwo;
+  expect(stopTwo).toHaveBeenCalledOnce();
+  expect(forwardsSnapshot().get('a')?.get('two')).toEqual({ kind: 'failed', code: 'Forwarding' });
+  expect(forwardsSnapshot().get('a')?.get('one')).toEqual({ kind: 'starting' });
+
+  const stopOne = vi.fn().mockResolvedValue(undefined);
+  openingOne.resolve({ forwardId: 'listener-one', port: 8081, stop: stopOne });
+  await startedOne;
+  expect(stopOne).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().get('a')?.get('one')).toEqual({ kind: 'listening', port: 8081 });
+});
+
+it('clears a pending forward error once no forward remains starting', async () => {
+  const opening = Promise.withResolvers<{
+    forwardId: string;
+    port: number;
+    stop: () => Promise<void>;
+  }>();
+  native.startLocalForward.mockReturnValueOnce(opening.promise);
+  const started = startForward('a', 'native-a', localForward('one'));
+  await waitForLocalStart();
+  await handleForwardError('native-a', 'listener-reused');
+  await stopForward('a', 'one');
+  const staleStop = vi.fn().mockResolvedValue(undefined);
+  opening.resolve({ forwardId: 'listener-first', port: 8080, stop: staleStop });
+  await started;
+  expect(staleStop).toHaveBeenCalledOnce();
+
+  const reusedStop = vi.fn().mockResolvedValue(undefined);
+  native.startLocalForward.mockResolvedValueOnce({
+    forwardId: 'listener-reused',
+    port: 8082,
+    stop: reusedStop,
+  });
+  await startForward('a', 'native-a', localForward('two'));
+
+  expect(reusedStop).not.toHaveBeenCalled();
+  expect(forwardsSnapshot().get('a')?.get('two')).toEqual({ kind: 'listening', port: 8082 });
 });
 
 it('stops started and adopted forwards when handling a forward error', async () => {

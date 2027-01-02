@@ -8,6 +8,7 @@ import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
 import { withUsageReadScope } from '@/lib/usage-analytics/read-scope';
 import { periodToDateRange } from '@/components/usage-analytics/date-range';
+import { toURLSearchParams } from '@/lib/utils';
 import { defaultGranularityForPeriod } from '@/components/usage-analytics/dashboard-state';
 import {
   parseSubOrganizationPeopleSearchParams,
@@ -29,18 +30,6 @@ function reportSubOrganizationsPrefetchError(error: unknown) {
     return;
   }
   reportServerPrefetchError(error);
-}
-
-function toURLSearchParams(search: PageSearchParams | undefined): URLSearchParams {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(search ?? {})) {
-    if (Array.isArray(value)) {
-      for (const item of value) params.append(key, item);
-    } else if (value !== undefined) {
-      params.set(key, value);
-    }
-  }
-  return params;
 }
 
 export default async function OrganizationSubOrganizationSectionPage({

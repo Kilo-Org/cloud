@@ -35,6 +35,8 @@ export {
   type VerifyFailure,
 } from './failure';
 export {
+  DEFAULT_DPOP_REPLAY_MAX_ENTRIES,
+  DEFAULT_DPOP_REPLAY_MAX_ENTRIES_PER_KEY,
   DPOP_ALGORITHMS,
   DPOP_HEADER_TYPE,
   DPOP_MAX_PROOF_LENGTH,
@@ -47,7 +49,10 @@ export {
   type DpopFailureReason,
   type DpopProofVerifyResult,
   type DpopPublicJwk,
+  type DpopReplayCache,
+  type DpopReplayCacheOptions,
   type DpopReplayCheck,
+  type DpopReplayDecision,
   type DpopRequestInput,
 } from './dpop';
 export type { WaitUntil } from './flight';

@@ -9,15 +9,16 @@ type UseCurrentUserIdOptions = {
   readonly enabled?: boolean;
 };
 
+function subscribeOnline(listener: () => void): () => void {
+  return onlineManager.subscribe(listener);
+}
+
 export function useCurrentUserId(options: UseCurrentUserIdOptions = {}) {
   const trpc = useTRPC();
   // The manager's own reachability signal. It re-renders this hook on the
   // online/offline edge, so a cold start that is already offline resolves the
   // restored account at once instead of waiting for an attempt to fail.
-  const managerOnline = useSyncExternalStore(
-    listener => onlineManager.subscribe(listener),
-    () => onlineManager.isOnline()
-  );
+  const managerOnline = useSyncExternalStore(subscribeOnline, () => onlineManager.isOnline());
   const { data, error, isLoading, isError, isFetched, isFetching, refetch } = useQuery({
     ...trpc.user.getMe.queryOptions(),
     enabled: options.enabled ?? true,

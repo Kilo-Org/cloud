@@ -1,5 +1,11 @@
 import { Cron } from 'croner';
 import { briefingTimesRefusal, isBriefingTimezoneValid } from '@kilocode/app-shared/agent-briefing';
+import {
+  offsetTransitionsBetween,
+  timezoneOffsetMs,
+  wallTimeAsUtcMs,
+  zonedWallTime,
+} from '../timezone-wall-time';
 
 export type BriefingSchedule = {
   timezone: string;
@@ -24,91 +30,6 @@ export function validateBriefingSchedule(schedule: BriefingSchedule): void {
   if (refusal !== null)
     throw new Error('Night and morning windows must be nonempty and not overlap');
 }
-type ZonedWallTime = {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  second: number;
-};
-
-function zonedWallTime(date: Date, timezone: string): ZonedWallTime {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(date);
-  const value = (type: Intl.DateTimeFormatPartTypes) =>
-    Number(parts.find(part => part.type === type)?.value ?? 0);
-  return {
-    year: value('year'),
-    month: value('month'),
-    day: value('day'),
-    hour: value('hour'),
-    minute: value('minute'),
-    second: value('second'),
-  };
-}
-
-function timezoneOffsetMs(date: Date, timezone: string): number {
-  const wall = zonedWallTime(date, timezone);
-  const wallAsUtc = Date.UTC(
-    wall.year,
-    wall.month - 1,
-    wall.day,
-    wall.hour,
-    wall.minute,
-    wall.second
-  );
-  return wallAsUtc - Math.floor(date.getTime() / 1000) * 1000;
-}
-
-type OffsetTransition = {
-  at: number;
-  before: number;
-  after: number;
-};
-
-function offsetTransitionsBetween(
-  startMs: number,
-  endMs: number,
-  timezone: string
-): OffsetTransition[] {
-  const transitions: OffsetTransition[] = [];
-  if (endMs <= startMs) return transitions;
-  const startOffset = timezoneOffsetMs(new Date(startMs), timezone);
-  const endOffset = timezoneOffsetMs(new Date(endMs), timezone);
-  if (startOffset === endOffset) return transitions;
-  const stepMs = 6 * 60 * 60 * 1000;
-  let previousMs = startMs;
-  let previousOffset = startOffset;
-  for (;;) {
-    const cursorMs = Math.min(previousMs + stepMs, endMs);
-    const cursorOffset = timezoneOffsetMs(new Date(cursorMs), timezone);
-    if (cursorOffset !== previousOffset) {
-      let low = previousMs;
-      let high = cursorMs;
-      while (high - low > 1) {
-        const middle = Math.floor((low + high) / 2);
-        const middleOffset = timezoneOffsetMs(new Date(middle), timezone);
-        if (middleOffset === previousOffset) low = middle;
-        else high = middle;
-      }
-      transitions.push({ at: high, before: previousOffset, after: cursorOffset });
-      previousOffset = cursorOffset;
-    }
-    if (cursorMs === endMs) break;
-    previousMs = cursorMs;
-  }
-  return transitions;
-}
-
 function gapShiftedOccurrence(
   hour: number,
   minute: number,
@@ -142,14 +63,7 @@ export function nextBriefingTime(time: string, timezone: string, after: Date): D
     const gapMs =
       timezoneOffsetMs(next, timezone) - timezoneOffsetMs(new Date(next.getTime() - 1), timezone);
     if (gapMs > 0) {
-      const gapEndWall = Date.UTC(
-        local.year,
-        local.month - 1,
-        local.day,
-        local.hour,
-        local.minute,
-        local.second
-      );
+      const gapEndWall = wallTimeAsUtcMs(local);
       const shiftedMs = gapShiftedOccurrence(
         hour,
         minute,

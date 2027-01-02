@@ -4,12 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { and, asc, eq, gt, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import {
-  agent_configs,
-  platform_access_token_credentials,
-  platform_integrations,
-  platform_oauth_credentials,
-} from '@kilocode/db/schema';
+import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import {
   GITLAB_CREDENTIALS_READ_SCOPE,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
@@ -22,6 +17,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { RELEASE_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 import {
   GITLAB_FORGE_GRANT_METADATA_KEY,
   readGitLabForgeGrantBinding,
@@ -32,7 +28,10 @@ import { enrollSelectedGitLabProjects } from '../../gitlab-service';
 import { gitForgeUtsConnection, type GitForgeGrantCreation } from '../git-forge-grants';
 import { GitLabAuthenticationError, GitLabProjectAccessTokenPermissionError } from './adapter';
 import { configSelectedGitLabProjectIds } from '@/lib/code-reviews/core/repository-selection';
-import { classifyGitLabProjectEnrollmentError } from './forge-grant';
+import {
+  classifyGitLabProjectEnrollmentError,
+  readActiveGitLabPrimaryCredential,
+} from './forge-grant';
 
 const UTS_REQUEST_TIMEOUT_MS = 8_000;
 const BATCH_SIZE = 20;
@@ -57,14 +56,6 @@ export const GITLAB_FORGE_GRANT_BACKFILL_PENDING_REVOKES_KEY =
 const PENDING_REVOKES_TTL_SECONDS = 7 * 24 * 60 * 60;
 const MAX_PENDING_REVOKES = 500;
 const MAX_PENDING_REVOKES_DRAIN_PER_TICK = 25;
-
-// Deletes the single-flight lock only while this tick's token still owns it.
-const RELEASE_LOCK_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0
-`;
 
 // Per-process guard so concurrent ticks do not overlap even when Redis is unavailable.
 let localRunInFlight = false;
@@ -567,74 +558,6 @@ export async function revokeMigratedGitLabForgeGrant(
   return false;
 }
 
-type PrimaryCredentialSnapshot = {
-  credentialTable: 'pat' | 'oauth';
-  credentialId: string;
-  credentialVersion: number;
-  authorizedByUserId: string | null;
-  authorizedAt: string | null;
-};
-
-async function readPrimaryCredentialSnapshot(
-  integrationId: string,
-  integrationType: string | null
-): Promise<PrimaryCredentialSnapshot | null> {
-  if (integrationType !== 'pat') {
-    const [oauth] = await db
-      .select({
-        id: platform_oauth_credentials.id,
-        version: platform_oauth_credentials.credential_version,
-        authorizedByUserId: platform_oauth_credentials.authorized_by_user_id,
-        createdAt: platform_oauth_credentials.created_at,
-      })
-      .from(platform_oauth_credentials)
-      .where(
-        and(
-          eq(platform_oauth_credentials.platform_integration_id, integrationId),
-          isNull(platform_oauth_credentials.revoked_at)
-        )
-      )
-      .limit(1);
-    if (oauth) {
-      return {
-        credentialTable: 'oauth',
-        credentialId: oauth.id,
-        credentialVersion: oauth.version,
-        authorizedByUserId: oauth.authorizedByUserId,
-        authorizedAt: oauth.createdAt,
-      };
-    }
-  }
-
-  const [pat] = await db
-    .select({
-      id: platform_access_token_credentials.id,
-      version: platform_access_token_credentials.credential_version,
-      authorizedByUserId: platform_access_token_credentials.authorized_by_user_id,
-      providerVerifiedAt: platform_access_token_credentials.provider_verified_at,
-      createdAt: platform_access_token_credentials.created_at,
-    })
-    .from(platform_access_token_credentials)
-    .where(
-      and(
-        eq(platform_access_token_credentials.platform_integration_id, integrationId),
-        isNull(platform_access_token_credentials.provider_resource_id),
-        eq(platform_access_token_credentials.provider_credential_type, 'personal_access_token')
-      )
-    )
-    .limit(1);
-
-  return pat
-    ? {
-        credentialTable: 'pat',
-        credentialId: pat.id,
-        credentialVersion: pat.version,
-        authorizedByUserId: pat.authorizedByUserId,
-        authorizedAt: pat.providerVerifiedAt ?? pat.createdAt,
-      }
-    : null;
-}
-
 /**
  * Bounded, time-budgeted backfill of pre-cutover GitLab integrations that have an enabled
  * code-review config and lack the `uts_forge_grant` metadata key. Tombstoned connections
@@ -811,7 +734,7 @@ export async function backfillGitLabForgeGrants(
             continue;
           }
 
-          const primary = await readPrimaryCredentialSnapshot(
+          const primary = await readActiveGitLabPrimaryCredential(
             candidate.integrationId,
             candidate.integrationType
           );
@@ -1016,7 +939,7 @@ export async function backfillGitLabForgeGrants(
   } finally {
     if (lockRedis !== null) {
       await lockRedis
-        .eval(RELEASE_LOCK_SCRIPT, [GITLAB_FORGE_GRANT_BACKFILL_LOCK_KEY], [lockToken])
+        .eval(RELEASE_REDIS_LEASE_SCRIPT, [GITLAB_FORGE_GRANT_BACKFILL_LOCK_KEY], [lockToken])
         .catch(() => undefined);
     }
     localRunInFlight = false;

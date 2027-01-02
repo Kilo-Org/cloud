@@ -1,12 +1,12 @@
-import React, { act, createElement } from 'react';
+import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createRequire } from 'node:module';
 import { useAuiState } from '@assistant-ui/react';
 import { CloudChatRuntimeProvider } from './CloudChatRuntimeProvider';
 import { fixtureAssistant, fixtureText } from './__fixtures__/transcript';
 import type * as AssistantUi from '@assistant-ui/react';
 import type * as MessageProjection from './message-projection';
 import type { CloudProjectionInput } from './presentation-types';
+import { installLinkedomDom } from '../linkedom-test-utils';
 
 const mockProject = jest.fn();
 const mockUseExternalStoreRuntime = jest.fn();
@@ -34,41 +34,6 @@ jest.mock('./message-projection', () => {
   };
 });
 
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { window, document } = (
-    requireFromNext('linkedom') as {
-      parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
-    }
-  ).parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const values = {
-    React,
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    getComputedStyle: () => ({ animationName: 'none', display: 'block' }),
-    requestAnimationFrame: (callback: FrameRequestCallback) => {
-      callback(0);
-      return 0;
-    },
-    cancelAnimationFrame: () => undefined,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
-  Object.assign(globals, values);
-  const container = document.getElementById('root');
-  if (!container) throw new Error('ChildSessionSection test root missing');
-  return {
-    container,
-    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
-  };
-}
-
 function runtimeMessages() {
   const lastCall = mockUseExternalStoreRuntime.mock.calls.at(-1);
   if (!lastCall) throw new Error('CloudChatRuntimeProvider did not construct a runtime');
@@ -90,7 +55,7 @@ function TranscriptProbe() {
 }
 
 it('pauses hidden projection, keeps other children live, and catches up when activated', async () => {
-  const dom = installDom();
+  const dom = installLinkedomDom();
   const root = createRoot(dom.container);
   const onNew = async () => {};
   const render = async (active: boolean, text: string, tab: string) => {
@@ -137,7 +102,7 @@ it('pauses hidden projection, keeps other children live, and catches up when act
 });
 
 it('reuses the messages array and constructs one runtime when projected rows are unchanged', async () => {
-  const dom = installDom();
+  const dom = installLinkedomDom();
   const root = createRoot(dom.container);
   const onNew = async () => {};
   const state = {

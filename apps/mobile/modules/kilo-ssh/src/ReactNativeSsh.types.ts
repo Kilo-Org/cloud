@@ -211,6 +211,8 @@ export type TransferOptions = {
 
 export type ForwardErrorNotice = {
   sessionId: string;
+  /** Native listener id; older native builds omit it. */
+  forwardId?: string;
   message: string;
 };
 

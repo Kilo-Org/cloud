@@ -9,9 +9,9 @@ const MINIMUM_OVERRIDE_MS = 60_000;
  * absence from production config, like `CONTROL_PLANE_TIMER_DIVISOR`; do not add
  * it to wrangler.jsonc. Production always keeps the resource maximum.
  */
-export function runtimeAuthorizationLifetime(env: {
-  ENVIRONMENT?: string;
-}): { lifetimeMs: number } | Record<string, never> {
+export function runtimeAuthorizationLifetime(env: { ENVIRONMENT?: string }): {
+  lifetimeMs?: number;
+} {
   if (env.ENVIRONMENT !== 'development') return {};
   const raw = (env as Record<string, unknown>)[RUNTIME_AUTHORIZATION_LIFETIME_OVERRIDE_ENV];
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return {};

@@ -15,7 +15,7 @@ import '@/i18n';
 import type * as ProviderPrRefModule from '@/lib/pr-review/provider-pr-ref';
 import type * as ReactI18next from 'react-i18next';
 import { PrReviewCommentComposer } from './pr-review-comment-composer';
-import { clearDraft } from '@/lib/persist/drafts';
+import { clearDraft, saveDraft } from '@/lib/persist/drafts';
 import { providerPrRefKey } from '@/lib/pr-review/provider-pr-ref';
 
 vi.mock('react-i18next', async importOriginal => {
@@ -37,10 +37,25 @@ type ConfirmRequest = {
   onConfirm: () => void;
 };
 
-const { confirmRequests, createCommentMocks, surfaceFeedback } = vi.hoisted(() => ({
+const {
+  confirmRequests,
+  createCommentMocks,
+  draftFlushState,
+  draftLoadState,
+  providerScopeState,
+  surfaceFeedback,
+} = vi.hoisted(() => ({
   confirmRequests: [] as ConfirmRequest[],
   createCommentMocks: {
     mutateAsync: vi.fn<() => Promise<unknown>>(),
+  },
+  draftFlushState: { lastEntityKey: '' },
+  draftLoadState: { entityKey: '' },
+  providerScopeState: {
+    value: null as null | {
+      ref: { platform: 'gitlab'; projectPath: string; mrIid: number };
+      organizationId: string | null;
+    },
   },
   surfaceFeedback: {
     begin: () => ({ abandon: vi.fn(), fail: vi.fn(), owns: () => true, succeed: vi.fn() }),
@@ -129,18 +144,16 @@ vi.mock('@/lib/hooks/use-surface-feedback', () => ({
 
 vi.mock('@/lib/pr-review/provider-pr-ref', async importOriginal => {
   const actual = await importOriginal<typeof ProviderPrRefModule>();
-  return { ...actual, useProviderPrScopeOrNull: () => null };
+  return { ...actual, useProviderPrScopeOrNull: () => providerScopeState.value };
 });
 
 vi.mock('@/components/pr-review/pr-review-comment-composer-parts', () => ({
   CommentBodyField: 'CommentBodyField',
   ComposerFooter: 'ComposerFooter',
-  composerRangeLabel: (line: number, startLine?: number) =>
-    startLine !== undefined && startLine !== line ? `L${startLine}–L${line}` : `L${line}`,
   ContextPreview: 'ContextPreview',
 }));
 
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: vi.fn().mockResolvedValue({ kind: 'accepted' as const }),
 }));
 
@@ -157,11 +170,16 @@ vi.mock('@/lib/persist/drafts', () => ({
 }));
 
 vi.mock('@/lib/persist/use-draft-load', () => ({
-  useFencedDraftLoad: () => ({ settled: true, value: null }),
+  useFencedDraftLoad: (args: { entityKey: string }) => {
+    draftLoadState.entityKey = args.entityKey;
+    return { settled: true, value: null };
+  },
 }));
 
 vi.mock('@/lib/persist/use-draft-flush', () => ({
-  useDraftFlushOnBackground: vi.fn(),
+  useDraftFlushOnBackground: (_userId: string | undefined, entityKey: string) => {
+    draftFlushState.lastEntityKey = entityKey;
+  },
 }));
 
 vi.mock('@/lib/pr-review/build-suggestion-fence', () => ({
@@ -264,6 +282,9 @@ describe('PrReviewCommentComposer draft clear rules', () => {
   beforeEach(() => {
     confirmRequests.length = 0;
     createCommentMocks.mutateAsync.mockReset();
+    draftFlushState.lastEntityKey = '';
+    draftLoadState.entityKey = '';
+    providerScopeState.value = null;
     vi.clearAllMocks();
   });
 
@@ -338,6 +359,9 @@ describe('PrReviewCommentComposer provider arm (s6)', () => {
 
   beforeEach(() => {
     createCommentMocks.mutateAsync.mockReset();
+    draftFlushState.lastEntityKey = '';
+    draftLoadState.entityKey = '';
+    providerScopeState.value = null;
     vi.clearAllMocks();
   });
 
@@ -382,12 +406,37 @@ describe('PrReviewCommentComposer provider arm (s6)', () => {
     expect(createCommentMocks.mutateAsync).not.toHaveBeenCalled();
   });
 
-  it('folds the provider ref identity into the durable comment draft key', () => {
+  it('folds the provider ref identity and personal scope into the durable comment draft key', () => {
     const element = mountProviderComposer();
     typeBody(element, 'hello');
     footerProp(element, 'onAddToReview')?.();
 
-    const expected = `pr-comment:key@${providerPrRefKey(gitlabRef)}`;
+    const legacyKey = `pr-comment:key@${providerPrRefKey(gitlabRef)}`;
+    const expected = `${legacyKey}@org:null`;
+    expect(draftLoadState.entityKey).toBe(expected);
+    expect(draftFlushState.lastEntityKey).toBe(expected);
+    expect(saveDraft).toHaveBeenCalledWith('u1', expected, 'hello');
     expect(clearDraft).toHaveBeenCalledWith('u1', expected);
+    expect(expected).not.toBe(legacyKey);
+  });
+
+  it('isolates unhinted GitLab drafts across organization scopes', () => {
+    const legacyKey = `pr-comment:key@${providerPrRefKey(gitlabRef)}`;
+    const keys = ([null, 'org-a', 'org-b'] as const).map(organizationId => {
+      providerScopeState.value = { ref: gitlabRef, organizationId };
+      const element = mountProviderComposer();
+      typeBody(element, 'hello');
+      footerProp(element, 'onAddToReview')?.();
+
+      const expected = `${legacyKey}@org:${JSON.stringify(organizationId)}`;
+      expect(draftLoadState.entityKey).toBe(expected);
+      expect(draftFlushState.lastEntityKey).toBe(expected);
+      expect(saveDraft).toHaveBeenLastCalledWith('u1', expected, 'hello');
+      expect(clearDraft).toHaveBeenLastCalledWith('u1', expected);
+      expect(expected).not.toBe(legacyKey);
+      return expected;
+    });
+
+    expect(new Set(keys).size).toBe(3);
   });
 });

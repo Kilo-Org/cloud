@@ -21,14 +21,48 @@ for program in node bun git dnsmasq openssl curl; do
   }
 done
 
-install -d -m 0755 /opt/kilo/proxy /opt/kilo/aws /etc/kilo /etc/systemd/timesyncd.conf.d \
-  /etc/sysctl.d /var/lib/kilo-proxy /var/lib/kilo-proxy/releases
-install -m 0644 stack-proxy.mjs proxy-claim.mjs proxy-updater.mjs release-keys.json /opt/kilo/proxy/
-install -m 0755 pin-resolver run-proxy /opt/kilo/proxy/
-install -m 0644 aws-stack-proxy-constants.mjs launch-document.mjs sandbox-launch.mjs /opt/kilo/aws/
-install -m 0755 kilo-role /opt/kilo/aws/
-install -m 0644 timesyncd.conf /etc/systemd/timesyncd.conf.d/kilo.conf
-install -m 0644 sysctl-kilo-proxy.conf /etc/sysctl.d/90-kilo-proxy.conf
+# Empty directories required even when no release-layer file installs into them.
+install -d -m 0755 /etc/kilo /var/lib/kilo-proxy /var/lib/kilo-proxy/releases
+# The bundled manifest is the source of truth for release-layer files, modes and destinations.
+while read -r file source mode dest extra; do
+  case "$file" in
+    '' | '#'*) continue ;;
+    *) ;;
+  esac
+  if [ -n "$extra" ]; then
+    printf 'Invalid release file row for %s: unexpected extra columns\n' "$file" >&2
+    exit 1
+  fi
+  case "$source" in
+    bundle | runtime | built) ;;
+    *)
+      printf 'Invalid release file source for %s: %s\n' "$file" "$source" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$mode" = - ] && [ "$dest" = - ]; then
+    if [ "$source" = bundle ]; then
+      continue
+    fi
+    printf 'Bundle-only release file row must use source bundle for %s: %s\n' "$file" "$source" >&2
+    exit 1
+  fi
+  case "$mode" in
+    [0-7][0-7][0-7][0-7]) ;;
+    *)
+      printf 'Invalid release file mode for %s: %s\n' "$file" "$mode" >&2
+      exit 1
+      ;;
+  esac
+  case "$dest" in
+    /*) ;;
+    *)
+      printf 'Invalid release file destination for %s: %s\n' "$file" "$dest" >&2
+      exit 1
+      ;;
+  esac
+  install -D -m "$mode" "$file" "$dest"
+done < release-files.manifest
 # The runtime installer reuses an archive here when its hash and size match the release.
 install -d -m 0755 /opt/kilo-cloud /opt/kilo-cloud/archives
 # A bundle built without runtime releases has none, and each VM downloads its runtime on first use.
@@ -82,6 +116,5 @@ systemctl enable $enabled_units
 # Cloud-init wrote a network file for the build host's MAC address. Replace it with one that
 # matches any VM's interface; the netplan generator renders it on each boot.
 rm -f /etc/netplan/50-cloud-init.yaml
-install -m 0600 netplan.yaml /etc/netplan/90-kilo.yaml
 netplan generate
 touch /etc/cloud/cloud-init.disabled

@@ -14,32 +14,17 @@ import {
 } from '../../src/bitbucket-cloud-review-skill';
 import type { CodeReview, Env, Owner, SessionInput } from '../../src/types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import type { ReviewRouteName } from '../../src/backend-auth';
+import { testSigner, type TestSigner } from '@kilocode/sts-contracts/testing';
 import {
-  CODE_REVIEW_STS_AUDIENCE,
-  REVIEW_ROUTES,
-  type ReviewRouteName,
-} from '../../src/backend-auth';
-import {
-  serviceClaims,
-  signToken,
-  testSigner,
-  type TestSigner,
-} from '@kilocode/sts-contracts/testing';
-
-function getReviewStub(name = `review-${crypto.randomUUID()}`) {
-  const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(name);
-  return env.CODE_REVIEW_ORCHESTRATOR.get(id);
-}
-
-function sessionInput(): SessionInput {
-  return {
-    gitUrl: 'https://example.test/repo.git',
-    prompt: 'Review this pull request',
-    mode: 'code',
-    model: 'test-model',
-    upstreamBranch: 'main',
-  };
-}
+  codeReview,
+  getReviewStub,
+  personalOwner,
+  sessionInput,
+  signedReviewHeaders,
+  storedReview,
+  trpcSuccess,
+} from './helpers';
 
 function gitlabSessionInput(): SessionInput {
   return {
@@ -79,23 +64,6 @@ function bitbucketSessionInput(): SessionInput {
     bitbucketIntegrationId: 'ef2eb5c7-27ce-4f43-b6d3-8f282abc145c',
     bitbucketPullRequestId: 42,
     bitbucketExpectedHeadSha: '0123456789abcdef0123456789abcdef01234567',
-  };
-}
-
-function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
-  return {
-    reviewId: `review-${crypto.randomUUID()}`,
-    attemptId: crypto.randomUUID(),
-    authToken: 'test-auth-token',
-    sessionInput: sessionInput(),
-    owner: {
-      type: 'user',
-      id: 'user-id',
-      userId: 'user-id',
-    },
-    status: 'queued',
-    updatedAt: new Date().toISOString(),
-    ...overrides,
   };
 }
 
@@ -141,22 +109,6 @@ beforeAll(async () => {
   signer = await testSigner();
 });
 
-async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): Promise<Headers> {
-  const token = await signToken(
-    signer,
-    serviceClaims({
-      issuer: LOCAL_STS_ISSUER,
-      environment: 'development',
-      workload: 'web',
-      audience: CODE_REVIEW_STS_AUDIENCE,
-      scope: REVIEW_ROUTES[route].scope,
-    })
-  );
-  const headers = new Headers(init?.headers);
-  headers.set('Authorization', `Bearer ${token}`);
-  return headers;
-}
-
 async function withStsJwksFetch<T>(run: () => Promise<T>): Promise<T> {
   const upstreamFetch = globalThis.fetch;
   globalThis.fetch = async (input, options) => {
@@ -176,7 +128,7 @@ async function fetchReview(
   path: string,
   init?: RequestInit
 ): Promise<Response> {
-  const headers = await signedReviewHeaders(route, init);
+  const headers = await signedReviewHeaders(signer, route, init);
   return withStsJwksFetch(() => SELF.fetch(`https://worker.test${path}`, { ...init, headers }));
 }
 
@@ -190,7 +142,7 @@ async function fetchReviewWithOrchestrator(
   init: RequestInit | undefined,
   orchestrator: Env['CODE_REVIEW_ORCHESTRATOR']
 ): Promise<Response> {
-  const headers = await signedReviewHeaders(route, init);
+  const headers = await signedReviewHeaders(signer, route, init);
   const bindings = { ...env, CODE_REVIEW_ORCHESTRATOR: orchestrator } as unknown as Env;
   return withStsJwksFetch(() =>
     app.request(`https://worker.test${path}`, { ...init, headers }, bindings)
@@ -219,14 +171,6 @@ function postReview(
 
 function organizationOwner(id = BITBUCKET_ORGANIZATION_ID): Owner {
   return { type: 'org', id, userId: 'user-id' };
-}
-
-function personalOwner(): Owner {
-  return { type: 'user', id: 'user-id', userId: 'user-id' };
-}
-
-function trpcSuccess(data: unknown): Response {
-  return Response.json({ result: { data } });
 }
 
 function trpcError(
@@ -321,12 +265,6 @@ function lastStatusUpdateBody(fetchMock: ReturnType<typeof vi.fn>): Record<strin
   const init = lastCall?.[1] as RequestInit | undefined;
   expect(init?.body).toEqual(expect.any(String));
   return JSON.parse(String(init?.body)) as Record<string, unknown>;
-}
-
-async function storedReview(stub: DurableObjectStub<CodeReviewOrchestrator>) {
-  return runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) =>
-    state.storage.get<CodeReview>('state')
-  );
 }
 
 async function storedAlarm(stub: DurableObjectStub<CodeReviewOrchestrator>) {

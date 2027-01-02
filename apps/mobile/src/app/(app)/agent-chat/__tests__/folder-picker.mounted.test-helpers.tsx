@@ -30,6 +30,9 @@ const bridge = vi.hoisted(() => ({
 const bridgeGone = vi.hoisted(() => ({ gone: false }));
 const insets = vi.hoisted(() => ({ top: 0, bottom: 0, left: 0, right: 0 }));
 const router = vi.hoisted(() => ({ back: vi.fn() }));
+// Row count for every FlashList render, so a test can assert a cached restore
+// never commits the empty/skeleton listing on its way to the cached rows.
+const flashListRowCounts = vi.hoisted(() => [] as number[]);
 // Live BackHandler harness: every armed listener registers here so a test can
 // press hardware Back and observe exactly what the sheet's listener does.
 const backHandlers = vi.hoisted(() => {
@@ -64,6 +67,7 @@ const flashListMock = vi.hoisted(
       ListHeaderComponent?: ReactNode;
       ListEmptyComponent?: ReactNode;
     }) => {
+      flashListRowCounts.push(props.data.length);
       const rows = props.data.map((item, index) =>
         createElement(
           Fragment,
@@ -145,7 +149,16 @@ vi.mock('@kilocode/cloud-agent-sdk/list-directories', () => ({
   listDirectoriesOnConnection: vi.fn(),
 }));
 
-export { bridge, bridgeGone, folderPickerSlotClear, router, insets, backHandlers, navigation };
+export {
+  bridge,
+  bridgeGone,
+  flashListRowCounts,
+  folderPickerSlotClear,
+  router,
+  insets,
+  backHandlers,
+  navigation,
+};
 
 export const listFn = vi.mocked(listDirectoriesOnConnection);
 
@@ -220,6 +233,7 @@ export function resetFolderPickerHarness(): void {
   bridge.currentPath = '';
   bridgeGone.gone = false;
   router.back.mockClear();
+  flashListRowCounts.length = 0;
   folderPickerSlotClear.mockClear();
   insets.bottom = 0;
   backHandlers.listeners.clear();

@@ -110,7 +110,12 @@ export async function POST(request: NextRequest) {
     return new NextResponse('Invalid signature', { status: 401 });
   }
 
-  const body = JSON.parse(rawBody);
+  let body: { type?: number; data?: { name?: string } };
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return new NextResponse('Invalid JSON body', { status: 400 });
+  }
 
   // Handle PING (Discord endpoint verification)
   if (body.type === InteractionType.PING) {

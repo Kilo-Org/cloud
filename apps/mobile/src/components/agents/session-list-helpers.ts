@@ -345,28 +345,16 @@ export function composeActiveSessionSpokenMeta(
 }
 
 export function selectRemoteRowSpokenMeta(params: {
-  variant: 'card' | 'list';
-  scheduled: boolean;
   scheduledWake: string | null;
-  needsInput: boolean;
   costSpoken: string | null;
   timeSpoken: string | null;
 }): string | null {
-  if (params.variant === 'list') {
-    const parts = [
-      params.scheduledWake,
-      composeActiveSessionSpokenMeta(params.costSpoken, params.timeSpoken),
-    ].filter(Boolean);
-    // Intl unit lists still add a conjunction in Arabic; the outer label owns its connector.
-    return parts.join(i18n.t('common.listJoiner')) || null;
-  }
-  if (params.scheduled) {
-    return params.scheduledWake;
-  }
-  if (params.needsInput) {
-    return null;
-  }
-  return composeActiveSessionSpokenMeta(params.costSpoken, params.timeSpoken);
+  const parts = [
+    params.scheduledWake,
+    composeActiveSessionSpokenMeta(params.costSpoken, params.timeSpoken),
+  ].filter(Boolean);
+  // Intl unit lists still add a conjunction in Arabic; the outer label owns its connector.
+  return parts.join(i18n.t('common.listJoiner')) || null;
 }
 
 /**

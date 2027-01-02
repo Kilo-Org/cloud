@@ -70,7 +70,7 @@ export const routes = {
   send: create(`${chat}/messages`),
   turn: get(turn),
   digest: get(`${turn}/digest`),
-  tool: get(`${chat}/tools/:ref`),
+  tool: get(`${chat}/tools/:ref`, [use]),
   events: get(`${chat}/events`),
   interrupt: write('POST', `${chat}/interrupt`),
   chatStop: write('POST', `${chat}/stop`),

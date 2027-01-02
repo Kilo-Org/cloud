@@ -31,7 +31,7 @@ export function SecurityAgentGitHubInstallCta({ installUrl }: SecurityAgentGitHu
   return (
     <Card className="mx-auto w-full max-w-3xl overflow-hidden">
       <CardHeader className="gap-4 p-5 pb-4 sm:p-6 sm:pb-4">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex flex-col gap-4">
           <div className="min-w-0 space-y-2">
             <div className="flex items-center gap-3">
               <div className="bg-surface-overlay flex size-9 shrink-0 items-center justify-center rounded-lg">
@@ -60,7 +60,7 @@ export function SecurityAgentGitHubInstallCta({ installUrl }: SecurityAgentGitHu
               asChild
               className="min-h-control-touch w-full sm:min-h-9 sm:w-auto"
             >
-              <Link href={SECURITY_AGENT_DOCS_URL} target="_blank" rel="noreferrer">
+              <Link href={SECURITY_AGENT_DOCS_URL} target="_blank" rel="noopener noreferrer">
                 <BookOpenText aria-hidden="true" />
                 Read the setup guide
               </Link>

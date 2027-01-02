@@ -81,14 +81,10 @@ export async function revokeCodingPlanCredentials(
 }
 
 /** Best-effort post-commit Kilo Pass usage-bonus evaluation shared by activation and renewal. */
-export async function evaluateCodingPlanUsageBonus(
-  userId: string,
-  nowIso = new Date().toISOString()
-): Promise<void> {
+export async function evaluateCodingPlanUsageBonus(userId: string): Promise<void> {
   try {
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: userId,
-      nowIso,
     });
   } catch (error) {
     logError('Kilo Pass bonus evaluation failed after coding plan transition', {

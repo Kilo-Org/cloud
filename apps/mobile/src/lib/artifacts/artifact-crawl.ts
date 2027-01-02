@@ -308,7 +308,11 @@ async function fetchAllowedArtifact(
     hop < MAX_ARTIFACT_REDIRECTS
       ? resolveAllowedRedirectTarget(url, response.headers.get('location'))
       : null;
-  await response.body?.cancel();
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The redirect carries no bytes worth keeping; the redirect verdict still wins.
+  }
   return next === null ? null : fetchAllowedArtifact(next, init, hop + 1);
 }
 

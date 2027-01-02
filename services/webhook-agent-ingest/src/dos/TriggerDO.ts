@@ -44,7 +44,7 @@ import {
   MAX_REQUESTS,
   clampRequestLimit,
 } from '../util/constants';
-import { enqueueWebhookDelivery } from '../util/queue';
+import { enqueueWebhookDeliveries, enqueueWebhookDelivery } from '../util/queue';
 import {
   assertWebhookSecretStrength,
   compareWebhookSecret,
@@ -78,6 +78,16 @@ export type { ProcessStatus, RequestUpdates } from '../db/types';
 // Printable visible ASCII (0x21-0x7e), 1-256 chars; rejects blank, whitespace, and control chars.
 const IDEMPOTENCY_KEY_PATTERN = /^[\x21-\x7e]{1,256}$/;
 
+/** How long a parsed trigger config stays memoized on the Durable Object instance. */
+export const CONFIG_MEMO_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Rows recovered per batch. Keeps Drizzle `inArray` statements (at most 6 static bind values)
+ * under Cloudflare Durable Object SQLite's 100-bind-parameter limit and `sendBatch` calls under
+ * Cloudflare Queues' 100-message limit.
+ */
+export const ENQUEUE_RECOVERY_BATCH_SIZE = 90;
+
 export const TriggerConfig = triggerConfigSchema;
 
 export type TriggerConfig = SharedTriggerConfig;
@@ -100,6 +110,11 @@ export type CapturedRequest = {
   cloudAgentSessionId: string | null;
   errorMessage: string | null;
   triggerSource: string;
+};
+
+export type TriggerDeliveryContext = {
+  request: CapturedRequest | null;
+  config: TriggerConfig | null;
 };
 
 /** Table-level metadata for one captured request; excludes raw headers, body, and request metadata. */
@@ -225,16 +240,15 @@ export class TriggerDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
   static {
     retryable(
-      this.prototype.isActive,
       this.prototype.exists,
       this.prototype.getConfig,
       this.prototype.getConfigForResponse,
       this.prototype.getExecutionUserId,
-      this.prototype.getAuthConfig,
       this.prototype.listRequests,
       this.prototype.listRequestSummaries,
       this.prototype.listAdminRequestSummaries,
       this.prototype.getRequest,
+      this.prototype.getDeliveryContext,
       this.prototype.authorizeAutomationDispatch,
       this.prototype.hasLiveCallbackCapability
     );
@@ -249,6 +263,12 @@ export class TriggerDO extends DurableObject<Env> {
    * for a trigger that does not exist must store nothing.
    */
   private schemaDropped = false;
+
+  /**
+   * Single-entry memo of the parsed trigger config for this Durable Object instance. Cleared on
+   * every authoritative write and lifecycle transition, and expired after CONFIG_MEMO_TTL_MS.
+   */
+  private configMemo: { value: TriggerConfig | null; expiresAt: number } | undefined;
 
   /**
    * Monotonic counter bumped by `deleteTrigger()`. An alarm or scheduled capture that was mid-await
@@ -329,6 +349,7 @@ export class TriggerDO extends DurableObject<Env> {
       }
       await migrate(this.db, migrations);
       this.schemaDropped = false;
+      this.invalidateConfigCache();
     });
   }
 
@@ -534,6 +555,7 @@ export class TriggerDO extends DurableObject<Env> {
         set: updateValues,
       })
       .run();
+    this.invalidateConfigCache();
     invalidateWebhookBodySchemaCache();
 
     if (config.activationMode === 'scheduled' && config.cronExpression) {
@@ -563,27 +585,45 @@ export class TriggerDO extends DurableObject<Env> {
     return { success: true };
   }
 
-  async isActive(): Promise<boolean> {
-    const config = await this.getConfig();
-    return config?.isActive ?? false;
+  private invalidateConfigCache(): void {
+    this.configMemo = undefined;
   }
 
   async exists(): Promise<boolean> {
-    return (await this.getConfig()) !== null;
+    // No schema means no trigger. Reading must not create one.
+    if (this.schemaDropped) return false;
+    if (this.configMemo !== undefined && Date.now() < this.configMemo.expiresAt) {
+      return this.configMemo.value !== null;
+    }
+    const row = this.db
+      .select({ triggerId: triggerConfigTable.trigger_id })
+      .from(triggerConfigTable)
+      .limit(1)
+      .get();
+    return row !== undefined;
   }
 
   async getConfig(): Promise<TriggerConfig | null> {
+    return this.readConfigSync();
+  }
+
+  /** Synchronous config read shared by `getConfig` and `getDeliveryContext`. */
+  private readConfigSync(): TriggerConfig | null {
     // No schema means no trigger. Reading must not create one.
     if (this.schemaDropped) return null;
+    if (this.configMemo !== undefined && Date.now() < this.configMemo.expiresAt) {
+      return this.configMemo.value;
+    }
     const rows = this.db.select().from(triggerConfigTable).limit(1).all();
 
     if (rows.length === 0) {
+      this.configMemo = { value: null, expiresAt: Date.now() + CONFIG_MEMO_TTL_MS };
       return null;
     }
 
     const record = rows[0];
     const targetType = webhookTriggerTargetSchema.parse(record.target_type);
-    return {
+    const config: TriggerConfig = {
       triggerId: record.trigger_id,
       namespace: record.namespace,
       userId: record.user_id,
@@ -619,6 +659,8 @@ export class TriggerDO extends DurableObject<Env> {
       lastScheduledAt: record.last_scheduled_at ?? null,
       nextScheduledAt: record.next_scheduled_at ?? null,
     };
+    this.configMemo = { value: config, expiresAt: Date.now() + CONFIG_MEMO_TTL_MS };
+    return config;
   }
 
   async getConfigForResponse(): Promise<TriggerConfigResponse | null> {
@@ -669,6 +711,7 @@ export class TriggerDO extends DurableObject<Env> {
     }
     const [firstUpdateIssue] = updateIssues;
     if (firstUpdateIssue) {
+      this.invalidateConfigCache();
       throw new Error(firstUpdateIssue.message);
     }
 
@@ -759,6 +802,7 @@ export class TriggerDO extends DurableObject<Env> {
       })
       .where(eq(triggerConfigTable.trigger_id, updatedConfig.triggerId))
       .run();
+    this.invalidateConfigCache();
     invalidateWebhookBodySchemaCache();
 
     if (updatedConfig.activationMode === 'scheduled') {
@@ -800,11 +844,6 @@ export class TriggerDO extends DurableObject<Env> {
     });
 
     return { success: true };
-  }
-
-  async getAuthConfig(): Promise<StoredWebhookAuth | null> {
-    const config = await this.getConfig();
-    return extractStoredWebhookAuth(config);
   }
 
   private async resolveWebhookAuthOnCreate(
@@ -1232,6 +1271,18 @@ export class TriggerDO extends DurableObject<Env> {
     return recordToCapturedRequest(rows[0]);
   }
 
+  /**
+   * Reads the captured request and trigger config in one RPC. Both reads run synchronously in the
+   * same turn. Returns null without creating schema when the trigger is deleted or uninitialized.
+   */
+  async getDeliveryContext(requestId: string): Promise<TriggerDeliveryContext | null> {
+    if (this.schemaDropped) return null;
+    const rows = this.db.select().from(requestsTable).where(eq(requestsTable.id, requestId)).all();
+    const request = rows.length === 0 ? null : recordToCapturedRequest(rows[0]);
+    const config = this.readConfigSync();
+    return { request, config };
+  }
+
   async updateRequest(requestId: string, updates: RequestUpdates): Promise<{ success: boolean }> {
     await this.ensureSchema();
     const setValues: Partial<typeof requestsTable.$inferInsert> = {};
@@ -1650,6 +1701,7 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ last_scheduled_at: timestamp })
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
+    this.invalidateConfigCache();
 
     await this.scheduleNextAlarm(updatedConfig, generation, scheduleVersion);
   }
@@ -1865,11 +1917,15 @@ export class TriggerDO extends DurableObject<Env> {
       manualInvocation: number | null;
     }[]
   ): Promise<void> {
-    for (const { id: requestId } of orphaned) {
+    for (let offset = 0; offset < orphaned.length; offset += ENQUEUE_RECOVERY_BATCH_SIZE) {
       if (this.wasDeletedSince(generation)) {
         return;
       }
-      if (this.activeEnqueues.has(requestId)) {
+      const candidateIds = orphaned
+        .slice(offset, offset + ENQUEUE_RECOVERY_BATCH_SIZE)
+        .map(row => row.id)
+        .filter(id => !this.activeEnqueues.has(id));
+      if (candidateIds.length === 0) {
         continue;
       }
       const stillPending = this.db
@@ -1880,24 +1936,150 @@ export class TriggerDO extends DurableObject<Env> {
         .from(requestsTable)
         .where(
           and(
-            eq(requestsTable.id, requestId),
+            inArray(requestsTable.id, candidateIds),
             eq(requestsTable.process_status, 'captured'),
             eq(requestsTable.enqueue_pending, 1)
           )
         )
-        .get();
-      if (stillPending === undefined) {
+        .all();
+      if (stillPending.length === 0) {
         continue;
       }
-      await this.enqueueCapturedRequest(
-        requestId,
-        config,
-        generation,
-        stillPending.triggerSource === 'scheduled' ? 'Queue enqueue failed' : undefined
-      );
+      if (stillPending.length === 1) {
+        const row = stillPending[0];
+        if (row === undefined) {
+          continue;
+        }
+        await this.enqueueCapturedRequest(
+          row.id,
+          config,
+          generation,
+          row.triggerSource === 'scheduled' ? 'Queue enqueue failed' : undefined
+        );
+      } else {
+        await this.enqueueCapturedRequestBatch(stillPending, config, generation);
+      }
       if (this.wasDeletedSince(generation)) {
         return;
       }
+    }
+  }
+
+  /**
+   * Sends several captured requests in one `sendBatch` call and confirms or resolves their durable
+   * `enqueue_pending` flags. Registers every row in `activeEnqueues` before awaiting so concurrent
+   * callers in this isolate coalesce onto the same send.
+   */
+  private async enqueueCapturedRequestBatch(
+    rows: readonly { id: string; triggerSource: string }[],
+    config: TriggerConfig,
+    generation: number
+  ): Promise<void> {
+    const ids = rows.map(row => row.id);
+    const deferreds = new Map<string, ReturnType<typeof Promise.withResolvers<boolean>>>();
+    for (const id of ids) {
+      const deferred = Promise.withResolvers<boolean>();
+      deferreds.set(id, deferred);
+      this.activeEnqueues.set(id, deferred.promise);
+    }
+    try {
+      let sent = false;
+      let resolved: Map<string, boolean> | undefined;
+      try {
+        await enqueueWebhookDeliveries(
+          this.env.WEBHOOK_DELIVERY_QUEUE,
+          rows.map(row => ({
+            namespace: config.namespace,
+            triggerId: config.triggerId,
+            requestId: row.id,
+          }))
+        );
+        sent = true;
+      } catch (enqueueError) {
+        if (!this.wasDeletedSince(generation)) {
+          const detail =
+            enqueueError instanceof Error ? enqueueError.message : String(enqueueError);
+          logger.error('Failed to enqueue webhook delivery batch, marking requests as failed', {
+            requestIds: ids,
+            error: detail,
+          });
+          const failedIds = new Set<string>();
+          const markFailed = (targetIds: string[], errorMessage: string) => {
+            if (targetIds.length === 0) return;
+            const failed = this.db
+              .update(requestsTable)
+              .set({
+                process_status: 'failed',
+                enqueue_pending: 0,
+                completed_at: new Date().toISOString(),
+                error_message: errorMessage,
+              })
+              .where(
+                and(
+                  inArray(requestsTable.id, targetIds),
+                  eq(requestsTable.process_status, 'captured'),
+                  eq(requestsTable.enqueue_pending, 1)
+                )
+              )
+              .returning({ id: requestsTable.id })
+              .all();
+            for (const row of failed) failedIds.add(row.id);
+          };
+          markFailed(
+            rows.filter(row => row.triggerSource === 'scheduled').map(row => row.id),
+            'Queue enqueue failed'
+          );
+          markFailed(
+            rows.filter(row => row.triggerSource !== 'scheduled').map(row => row.id),
+            `Queue enqueue failed: ${detail}`
+          );
+          const unresolvedIds = ids.filter(id => !failedIds.has(id));
+          const activeIds = new Set<string>();
+          if (unresolvedIds.length > 0) {
+            const currentRows = this.db
+              .select({
+                id: requestsTable.id,
+                processStatus: requestsTable.process_status,
+              })
+              .from(requestsTable)
+              .where(inArray(requestsTable.id, unresolvedIds))
+              .all();
+            for (const row of currentRows) {
+              if (row.processStatus !== 'failed') activeIds.add(row.id);
+            }
+          }
+          resolved = new Map(ids.map(id => [id, activeIds.has(id)]));
+        } else {
+          resolved = new Map(ids.map(id => [id, false]));
+        }
+      }
+      if (sent && !this.wasDeletedSince(generation)) {
+        try {
+          this.db
+            .update(requestsTable)
+            .set({ enqueue_pending: 0 })
+            .where(inArray(requestsTable.id, ids))
+            .run();
+        } catch (confirmError) {
+          logger.error('Failed to confirm webhook delivery batch enqueue', {
+            requestIds: ids,
+            error: confirmError instanceof Error ? confirmError.message : String(confirmError),
+          });
+        }
+      }
+      for (const [id, deferred] of deferreds) {
+        deferred.resolve(sent ? true : (resolved?.get(id) ?? false));
+      }
+    } catch (error) {
+      for (const deferred of deferreds.values()) {
+        // Rejecting an unawaited deferred would surface an unhandled rejection; concurrent
+        // callers awaiting these promises still observe the rejection.
+        deferred.promise.catch(() => {});
+        deferred.reject(error);
+      }
+      throw error;
+    } finally {
+      for (const id of ids) this.activeEnqueues.delete(id);
     }
   }
 
@@ -1940,6 +2122,7 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ next_scheduled_at: null })
       .where(eq(triggerConfigTable.trigger_id, triggerId))
       .run();
+    this.invalidateConfigCache();
     await this.ctx.storage.deleteAlarm();
     if (this.wasDeletedSince(generation)) return;
     await this.ctx.storage.delete('alarmRetry');
@@ -1990,6 +2173,7 @@ export class TriggerDO extends DurableObject<Env> {
         .set({ next_scheduled_at: null })
         .where(eq(triggerConfigTable.trigger_id, config.triggerId))
         .run();
+      this.invalidateConfigCache();
       await this.ctx.storage.setAlarm(Date.now() + 3_600_000);
       return;
     }
@@ -2015,6 +2199,7 @@ export class TriggerDO extends DurableObject<Env> {
       .set({ next_scheduled_at: nextScheduledAt })
       .where(eq(triggerConfigTable.trigger_id, config.triggerId))
       .run();
+    this.invalidateConfigCache();
   }
 
   async deleteTrigger(expectedRegistry?: { rowId: string }): Promise<{ success: boolean }> {
@@ -2037,6 +2222,7 @@ export class TriggerDO extends DurableObject<Env> {
     // generation bump makes an alarm or scheduled capture already in flight stop.
     this.generation += 1;
     this.schemaDropped = true;
+    this.invalidateConfigCache();
     await this.ctx.blockConcurrencyWhile(async () => {
       await this.ctx.storage.deleteAlarm();
       await this.ctx.storage.deleteAll();

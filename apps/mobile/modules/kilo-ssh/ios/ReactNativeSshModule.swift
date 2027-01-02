@@ -6,14 +6,14 @@ public final class ReactNativeSshModule: Module {
   public func definition() -> ModuleDefinition {
     Name("ReactNativeSsh")
     Events(
-      "onHostKey",
-      "onKeyboardInteractive",
-      "onDisconnect",
-      "onSessionsChanged",
-      "onCommandFinished",
-      "onDisconnectAll",
-      "onTransferProgress",
-      "onForwardError"
+      SshEvents.onHostKey,
+      SshEvents.onKeyboardInteractive,
+      SshEvents.onDisconnect,
+      SshEvents.onSessionsChanged,
+      SshEvents.onCommandFinished,
+      SshEvents.onDisconnectAll,
+      SshEvents.onTransferProgress,
+      SshEvents.onForwardError
     )
 
     Function("coreVersion") { () -> String in
@@ -284,7 +284,7 @@ public final class ReactNativeSshModule: Module {
       },
       notifyDisconnect: { [weak self] notice in
         releaseDisconnectedSession(notice)
-        self?.sendEvent("onDisconnect", notice.toEvent())
+        self?.sendEvent(SshEvents.onDisconnect, notice.toEvent())
       }
     )
 
@@ -340,7 +340,7 @@ public final class ReactNativeSshModule: Module {
     }
 
     let forwardId = state.forwardIds.next()
-    let sink = ForwardErrorSink(sessionId: sessionId) { event, payload in
+    let sink = ForwardErrorSink(sessionId: sessionId, forwardId: forwardId) { event, payload in
       self.sendEvent(event, payload)
     }
     let handle = try await translateAsync {
@@ -443,7 +443,7 @@ public final class ReactNativeSshModule: Module {
     state.store(hostKeyRequest: pending, id: request.requestId)
 
     defer { _ = state.takeHostKeyRequest(request.requestId) }
-    sendEvent("onHostKey", request.toEvent())
+    sendEvent(SshEvents.onHostKey, request.toEvent())
 
     return await pending.wait()
   }
@@ -453,7 +453,7 @@ public final class ReactNativeSshModule: Module {
     state.store(promptRequest: pending, id: request.requestId)
 
     defer { _ = state.takePromptRequest(request.requestId) }
-    sendEvent("onKeyboardInteractive", request.toEvent())
+    sendEvent(SshEvents.onKeyboardInteractive, request.toEvent())
 
     return await pending.wait()
   }

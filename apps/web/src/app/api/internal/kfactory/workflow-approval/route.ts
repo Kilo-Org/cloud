@@ -23,6 +23,7 @@ import {
   type DispatchVerification,
 } from '@/lib/kfactory-workflows/approval-state';
 import { readBoundedJson, BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
+import { logApprovalUnavailable } from '@/lib/kfactory-workflows/approval-telemetry';
 import { isAppOriginRequest } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
 type ApprovalAction = 'begin' | 'status' | 'revoke' | 'verify' | 'unknown';
@@ -41,29 +42,6 @@ type FailureContext = {
   stage: ApprovalStage;
   action: ApprovalAction;
 };
-
-function boundedErrorToken(value: unknown): string | null {
-  if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(value)) return null;
-  return value;
-}
-
-function logApprovalUnavailable(stage: ApprovalStage, action: ApprovalAction, error: unknown) {
-  const errorName =
-    error instanceof Error ? (boundedErrorToken(error.name) ?? 'Error') : 'UnknownError';
-  const errorCode =
-    error !== null && typeof error === 'object'
-      ? boundedErrorToken((error as { code?: unknown }).code)
-      : null;
-  console.error(
-    JSON.stringify({
-      event: 'kfactory.workflow_approval.unavailable',
-      stage,
-      action,
-      errorName,
-      errorCode,
-    })
-  );
-}
 
 function reply(body: object, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });

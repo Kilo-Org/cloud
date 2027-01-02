@@ -10,6 +10,7 @@ import {
   type inferRouterOutputs,
   type MobileRouter,
 } from '@kilocode/trpc/mobile';
+import { z } from 'zod';
 
 /*
  * Output guardrails (scanning model responses) and policy violation detection are no longer
@@ -27,6 +28,7 @@ export type OrgGuardrailsInputDetectors = OrgGuardrails['detectors'];
 export type OrgGuardrailsConfig = Omit<
   OrgGuardrails,
   | 'groups'
+  | 'version'
   | 'output'
   | 'output_available'
   | 'invalid_saved_detectors'
@@ -55,7 +57,7 @@ export type InputDetectorId = (typeof INPUT_DETECTOR_IDS)[number];
 
 export const PII_GROUPS = SHARED_ENKRYPT_PII_GROUPS satisfies readonly PiiGroup[];
 
-export type GuardrailsDraft = EnkryptGuardrailsFormDraft;
+export type GuardrailsDraft = EnkryptGuardrailsFormDraft & { version?: string };
 
 type GuardrailsDraftDetectorsMatch = [GuardrailsDraft['detectors']] extends [
   OrgGuardrailsInputDetectors,
@@ -67,13 +69,17 @@ type GuardrailsDraftDetectorsMatch = [GuardrailsDraft['detectors']] extends [
 const _guardrailsDraftDetectorsMatch: GuardrailsDraftDetectorsMatch = true;
 void _guardrailsDraftDetectorsMatch;
 
+const StoredGuardrailsDraftSchema = EnkryptGuardrailsFormDraftSchema.extend({
+  version: z.string().length(64).optional(),
+});
+
 /**
  * Runtime shape guard for a stored guardrails draft. A value another build
  * wrote, or a foreign entry under this key, stays stored instead of seeding the
  * form with fields it cannot render.
  */
 export function isGuardrailsFormDraft(value: unknown): value is GuardrailsDraft {
-  return EnkryptGuardrailsFormDraftSchema.safeParse(value).success;
+  return StoredGuardrailsDraftSchema.safeParse(value).success;
 }
 
 /**
@@ -84,11 +90,16 @@ export function isGuardrailsFormDraft(value: unknown): value is GuardrailsDraft 
  */
 export type GuardrailsIssue = 'inputDetectorRequired' | 'piiGroupRequired';
 
-export function toDraft(config: OrgGuardrailsConfig): GuardrailsDraft {
+export function toDraft(
+  config: OrgGuardrailsConfig & { version?: string },
+  version?: string
+): GuardrailsDraft {
+  const resolvedVersion = version ?? config.version;
   return {
     inputEnabled: config.enabled,
     groupId: config.group_id,
     detectors: config.detectors,
+    ...(resolvedVersion === undefined ? {} : { version: resolvedVersion }),
   };
 }
 
@@ -110,5 +121,6 @@ export {
 
 /** The mutation input a draft saves. It never carries an `output` guardrail. */
 export function buildUpdateInput(draft: GuardrailsDraft): OrgGuardrailsUpdate {
-  return fromDraft(draft);
+  const config = fromDraft(draft);
+  return draft.version === undefined ? config : { ...config, expected_version: draft.version };
 }

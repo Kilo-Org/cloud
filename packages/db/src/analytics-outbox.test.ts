@@ -9,7 +9,7 @@ import {
   OUTBOX_PURGE_LIMIT,
   OUTBOX_RECLAIM_LIMIT,
   OUTBOX_STALE_SENDING_WINDOW_MS,
-  markOutboxRetry,
+  markOutboxRetryBatch,
   purgeExpired,
   reclaimStaleSendingEvents,
 } from './analytics-outbox';
@@ -282,10 +282,10 @@ describe('outbox shared retry policy and stale reclaim', () => {
       }),
     } as unknown as LedgerDatabase;
 
-    const result = await markOutboxRetry(db, { eventId: row.id, claimedAt });
+    const results = await markOutboxRetryBatch(db, [{ eventId: row.id, claimedAt }]);
 
-    expect(result).toEqual({ outcome: 'failed', row });
-    expect(recorded.fenceSql).toMatch(/"analytics_event_outbox"\."status" = \$\d+/);
+    expect(results).toEqual([{ outcome: 'failed', row }]);
+    expect(recorded.fenceSql).toContain(`"analytics_event_outbox"."status" = 'sending'`);
     const setValues = recorded.setValues;
     if (!setValues) throw new Error('expected retry update values');
     expect(dialect.sqlToQuery(setValues.status as SQL).params).toContain(OUTBOX_MAX_ATTEMPTS);

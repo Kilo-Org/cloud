@@ -2535,10 +2535,12 @@ async function retireDirectoryOrganization(
   directoryId: string
 ): Promise<DirectorySyncDeleteResult | null> {
   const retiringOrganizationIds: string[] = [];
+  const strandedOrganizationIds: string[] = [];
   const retiredOrganizationUserIds: { organizationId: string; userIds: string[] }[] = [];
   let destroyedInstances: DestroyedOrganizationInstance[] = [];
   const result = await withWebAuthorityWriter(async tx => {
     retiringOrganizationIds.length = 0;
+    strandedOrganizationIds.length = 0;
     retiredOrganizationUserIds.length = 0;
     destroyedInstances = [];
     const ownerRows = await tx
@@ -2605,6 +2607,9 @@ async function retireDirectoryOrganization(
     }
     const stranded = children.filter(child => child.directoryGroupId === null);
     retiringOrganizationIds.push(...retiring.map(organization => organization.id));
+    if (root.adoptedAt === null) {
+      strandedOrganizationIds.push(...stranded.map(child => child.id));
+    }
 
     const retiringDomainRows = await tx
       .select({ domain: organization_sso_domains.domain })
@@ -2701,6 +2706,8 @@ async function retireDirectoryOrganization(
     for (const organizationId of retiringOrganizationIds) {
       invalidateOrganizationEntitlementCache(organizationId);
       invalidateOrganizationSsoPolicyCache(organizationId);
+    }
+    for (const organizationId of [...retiringOrganizationIds, ...strandedOrganizationIds]) {
       try {
         await disconnectLeavingFamilyReviewLinks({
           organizationId,

@@ -75,13 +75,14 @@ export class GmailPushIdempotency extends DurableObject {
     entries[key] = now;
     entries[this.expPrefix(now) + messageId] = key;
     await storage.put(entries);
-    try {
-      await this.ensureCleanupAlarm();
-    } catch (error) {
-      // Housekeeping is best-effort; the message is already marked, so a scheduling
-      // failure must not reject checkAndMark and cause retries to drop the message.
-      console.warn('[gmail-push] Failed to schedule idempotency cleanup alarm', error);
-    }
+    // Housekeeping is best-effort and must not gate message acknowledgement; the
+    // message is already marked, so scheduling runs in the background and failures
+    // are contained instead of rejecting the waitUntil task.
+    this.ctx.waitUntil(
+      this.ensureCleanupAlarm().catch(error => {
+        console.warn('[gmail-push] Failed to schedule idempotency cleanup alarm', error);
+      })
+    );
     return false;
   }
 

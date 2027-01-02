@@ -7,6 +7,7 @@ import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import type { UserSessionDO } from '../do/user-session-do';
 import { resolveTicketMintBudgetMs, TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../uts-session';
 import { parseConnectionTicket, signConnectionTicket, signConnectionTicketV2 } from '../ticket-mac';
 import { getWorkerDb } from '@kilocode/db/client';
 import { selectAccountRows } from './setup';
@@ -882,6 +883,14 @@ describe('event-service WebSocket connection tickets', () => {
         expect(forwarded.attachment).toMatchObject({ utsSid: sid, utsSub: userId });
         expect(forwarded.alarm).toBeTypeOf('number');
 
+        await runInDurableObject(session, async (_instance, state) => {
+          const server = state.getWebSockets()[0]!;
+          const attachment = server.deserializeAttachment() as Record<string, unknown>;
+          server.serializeAttachment({
+            ...attachment,
+            utsRevocationCheckedAt: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000,
+          });
+        });
         fixture.setHeadAgeSeconds(0);
         await fixture.setRevokedSessions([sid]);
         const closed = new Promise<number>(resolve => {

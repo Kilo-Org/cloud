@@ -25,6 +25,7 @@ import { Text } from '@/components/ui/text';
 import { isolateLtrBidiText } from '@/lib/bidi';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { type DiffSelection } from '@/lib/pr-review/diff-selection-bridge';
+import { formatLineRangeLabel } from '@/lib/pr-review/line-range-label';
 import { resolveAlphaColor } from '@/lib/theme-color';
 import { cn } from '@/lib/utils';
 import { REWRITTEN_INPUT_AUTO_CORRECT } from '@/lib/input-suggestions';
@@ -207,7 +208,7 @@ export function ContextPreview({
   const lineLabel =
     preferFallback || !selection
       ? fallbackLineLabel
-      : composerRangeLabel(selection.line, selection.startLine);
+      : formatLineRangeLabel(selection.line, selection.startLine);
   const previewText = preferFallback ? '' : (selection?.selectedText ?? '');
   // Single-line context keeps half-detent + keyboard-open room for CTAs; the
   // two lines sit tighter than a card's default stack because they are one
@@ -224,11 +225,4 @@ export function ContextPreview({
       ) : null}
     </Card>
   );
-}
-
-export function composerRangeLabel(line: number, startLine?: number): string {
-  if (startLine !== undefined && startLine !== line) {
-    return `L${startLine}–L${line}`;
-  }
-  return `L${line}`;
 }

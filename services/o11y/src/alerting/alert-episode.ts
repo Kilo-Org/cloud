@@ -25,7 +25,7 @@
 import { CONSECUTIVE_BELOW_TO_RESOLVE } from '@kilocode/app-shared/observability';
 import { z } from 'zod';
 import { PAGE_COOLDOWN_SECONDS } from './slo-config';
-import { dimensionKeyVariants } from './alert-keys';
+import { dimensionKeyVariants, readDimensionKeysBulk } from './alert-keys';
 
 export { CONSECUTIVE_BELOW_TO_RESOLVE };
 
@@ -50,10 +50,34 @@ export const EpisodeStateSchema = z.discriminatedUnion('active', [
 
 export type AlertEpisodeState = z.infer<typeof EpisodeStateSchema>;
 
+/**
+ * Active episode records expire after seven days without an observation. An
+ * ongoing episode refreshes its TTL at most once per day, so retired or churned
+ * dimensions cannot retain their KV keys forever while active episodes stay
+ * open across telemetry gaps shorter than the TTL.
+ */
+export const ACTIVE_EPISODE_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const ACTIVE_EPISODE_TTL_REFRESH_SECONDS = 24 * 60 * 60;
+const ACTIVE_EPISODE_TTL_REFRESH_MS = ACTIVE_EPISODE_TTL_REFRESH_SECONDS * 1000;
+
+const StoredActiveEpisodeStateSchema = ActiveEpisodeStateSchema.extend({
+  ttlRefreshedAt: z.number().int().nonnegative().optional(),
+});
+
+const StoredEpisodeStateSchema = z.discriminatedUnion('active', [
+  InactiveEpisodeStateSchema,
+  StoredActiveEpisodeStateSchema,
+]);
+
 export type AlertEpisodeRead = {
   state: AlertEpisodeState;
   /** True when no value is stored: no episode has been recorded for this key. */
   absent: boolean;
+  /**
+   * Epoch milliseconds when the active episode's TTL was last refreshed.
+   * Omitted for inactive, absent, and legacy active records without it.
+   */
+  ttlRefreshedAt?: number;
 };
 
 export type AlertEpisodeDimension = {
@@ -61,8 +85,6 @@ export type AlertEpisodeDimension = {
   model: string;
   clientName: string;
 };
-
-const KV_BULK_GET_LIMIT = 100;
 
 /** `above` means the paging condition held; `below` means it was observed clear. */
 export type EpisodeObservation = 'above' | 'below';
@@ -136,15 +158,29 @@ function parseAlertEpisodeRaw(raw: string | null | undefined): AlertEpisodeRead 
   if (raw === null || raw === undefined) return { state: INACTIVE, absent: true };
 
   try {
-    const parsed = EpisodeStateSchema.safeParse(JSON.parse(raw));
+    const parsed = StoredEpisodeStateSchema.safeParse(JSON.parse(raw));
     // Unreadable state is treated as absent: there is no episode record to
     // trust, and an old page marker may still describe this dimension.
-    return parsed.success
-      ? { state: parsed.data, absent: false }
-      : { state: INACTIVE, absent: true };
+    if (!parsed.success) return { state: INACTIVE, absent: true };
+    if (!parsed.data.active) return { state: parsed.data, absent: false };
+
+    const { ttlRefreshedAt, ...state } = parsed.data;
+    return ttlRefreshedAt === undefined
+      ? { state, absent: false }
+      : { state, absent: false, ttlRefreshedAt };
   } catch {
     return { state: INACTIVE, absent: true };
   }
+}
+
+/**
+ * True when an ongoing active episode needs its KV TTL refreshed. Legacy active
+ * records without a refresh timestamp migrate on their next observation.
+ */
+export function shouldRefreshActiveEpisodeTtl(read: AlertEpisodeRead, nowMs: number): boolean {
+  if (!read.state.active) return false;
+  if (read.ttlRefreshedAt === undefined) return true;
+  return nowMs - read.ttlRefreshedAt >= ACTIVE_EPISODE_TTL_REFRESH_MS;
 }
 
 export async function readAlertEpisodeState(
@@ -172,41 +208,13 @@ export async function readAlertEpisodeStates(
   scope: string,
   dimensions: Iterable<AlertEpisodeDimension>
 ): Promise<Map<string, AlertEpisodeRead>> {
-  const legacyByCanonical = new Map<string, string | null>();
-  for (const dimension of dimensions) {
-    const { canonical, legacy } = alertEpisodeKeyVariants(
-      scope,
-      dimension.provider,
-      dimension.model,
-      dimension.clientName
-    );
-    if (!legacyByCanonical.has(canonical)) legacyByCanonical.set(canonical, legacy);
-  }
-
-  const fetchKeys: string[] = [];
-  const seen = new Set<string>();
-  for (const [canonical, legacy] of legacyByCanonical) {
-    for (const key of legacy ? [canonical, legacy] : [canonical]) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-      fetchKeys.push(key);
-    }
-  }
-
-  const rawValues = new Map<string, string | null>();
-  for (let offset = 0; offset < fetchKeys.length; offset += KV_BULK_GET_LIMIT) {
-    const chunk = fetchKeys.slice(offset, offset + KV_BULK_GET_LIMIT);
-    const values = await kv.get(chunk);
-    for (const key of chunk) rawValues.set(key, values.get(key) ?? null);
-  }
-
-  const reads = new Map<string, AlertEpisodeRead>();
-  for (const [canonical, legacy] of legacyByCanonical) {
-    let raw = rawValues.get(canonical) ?? null;
-    if (raw === null && legacy) raw = rawValues.get(legacy) ?? null;
-    reads.set(canonical, parseAlertEpisodeRaw(raw));
-  }
-  return reads;
+  return readDimensionKeysBulk(
+    kv,
+    Array.from(dimensions, dimension =>
+      alertEpisodeKeyVariants(scope, dimension.provider, dimension.model, dimension.clientName)
+    ),
+    parseAlertEpisodeRaw
+  );
 }
 
 export async function writeAlertEpisodeState(
@@ -215,16 +223,20 @@ export async function writeAlertEpisodeState(
   provider: string,
   model: string,
   clientName: string,
-  state: AlertEpisodeState
+  state: AlertEpisodeState,
+  nowMs = Date.now()
 ): Promise<void> {
   const { canonical, legacy } = alertEpisodeKeyVariants(scope, provider, model, clientName);
-  const serialized = JSON.stringify(state);
   if (!state.active) {
     // Keep the explicit closed record for the page cooldown so the next
     // crossing is not seeded from an old marker; it expires with that marker.
-    await kv.put(canonical, serialized, { expirationTtl: PAGE_COOLDOWN_SECONDS });
+    await kv.put(canonical, JSON.stringify(state), { expirationTtl: PAGE_COOLDOWN_SECONDS });
   } else {
-    await kv.put(canonical, serialized);
+    // Bound active key retention while recording when the TTL was last
+    // refreshed so ongoing observations only extend it periodically.
+    await kv.put(canonical, JSON.stringify({ ...state, ttlRefreshedAt: nowMs }), {
+      expirationTtl: ACTIVE_EPISODE_TTL_SECONDS,
+    });
   }
   if (legacy) {
     // Remove the unambiguous pre-migration fallback once canonical state

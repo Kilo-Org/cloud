@@ -14,6 +14,7 @@ import {
   isGithubInstallationAuthorization,
   matchStsGithubAppTarget,
   parseStsAccessTokensBody,
+  relayErrorResponse as stsRefusal,
   validateStsAppAssertion,
   type AccessTokenValidationDetail,
   type ParsedAccessTokensRequest,
@@ -80,21 +81,6 @@ export type RelayDeps = {
    */
   armDeadline?: (ms: number, fire: () => void) => () => void;
 };
-
-function stsRefusal(
-  status: number,
-  error: string,
-  relayError: string,
-  headers: Record<string, string> = {}
-): Response {
-  return Response.json(
-    { error },
-    {
-      status,
-      headers: { 'cache-control': 'no-store', [GITHUB_RELAY_ERROR_HEADER]: relayError, ...headers },
-    }
-  );
-}
 
 export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise<Response> {
   if (deps.verifiers.length === 0) throw new Error('the relay needs at least one STS verifier');

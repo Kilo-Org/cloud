@@ -8,9 +8,9 @@ import {
   markServiceFeeAssessmentCharged,
   prepareServiceFeeAssessmentDecision,
   upsertServiceFeeAssessment,
-  type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 import {
   SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
   SERVICE_FEE_DESCRIPTION,
@@ -32,39 +32,6 @@ const KILOCLAW_PRICE_ID = getKnownStripePriceIdsForKiloClaw()[0]!;
 const SEAT_PRODUCT_ID = [...SEAT_PRODUCT_IDS][0]!;
 const SEAT_PRICE_ID = process.env.STRIPE_TEAMS_MONTHLY_PRICE_ID!;
 const ACTIVATION = SERVICE_FEE_ACTIVATION_UNIX_SECONDS;
-
-function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
-  const rows = new Map<string, ServiceFeeAssessmentRecord>();
-  const store: ServiceFeeAssessmentStore = {
-    async transact(fn) {
-      return fn(store);
-    },
-    async findByAssessmentKey(assessmentKey) {
-      const row = rows.get(assessmentKey);
-      return row ? { ...row, metadata: { ...row.metadata } } : null;
-    },
-    async insert(record) {
-      if (rows.has(record.assessmentKey)) {
-        throw new Error(`duplicate assessment_key ${record.assessmentKey}`);
-      }
-      const copy = { ...record, metadata: { ...record.metadata } };
-      rows.set(record.assessmentKey, copy);
-      return { ...copy };
-    },
-    async update(assessmentKey, patch) {
-      const existing = rows.get(assessmentKey);
-      if (!existing) throw new Error(`missing ${assessmentKey}`);
-      const next = {
-        ...existing,
-        ...patch,
-        metadata: { ...existing.metadata, ...(patch.metadata ?? {}) },
-      };
-      rows.set(assessmentKey, next);
-      return { ...next };
-    },
-  };
-  return store;
-}
 
 function invoiceLine(
   overrides: Partial<Stripe.InvoiceLineItem> & {
@@ -304,7 +271,7 @@ async function seedPendingInvoiceAssessment(
 
 describe('handleKiloPassInvoiceCreated', () => {
   test('activation minus one second is pre_activation and does not attach a fee', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const result = await handleKiloPassInvoiceCreated({
       invoice: draftInvoice({ created: ACTIVATION - 1 }),
@@ -325,7 +292,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('activation exact second attaches the fee when tax is available', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const result = await handleKiloPassInvoiceCreated({
       invoice: draftInvoice({ created: ACTIVATION }),
@@ -348,7 +315,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('discards embedded lines and paginates when has_more is true', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const listLineItems = jest
       .fn<KiloPassInvoiceCreatedStripe['invoices']['listLineItems']>()
@@ -380,7 +347,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('mixed seat and Kilo Pass invoices charge only the net Kilo Pass subtotal', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async (params: Stripe.InvoiceItemCreateParams) => {
       expect(params.amount).toBe(245);
       return { id: 'ii_fee', amount: 245 };
@@ -424,7 +391,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('skips auto-top-up and excluded invoices but records eligible non-draft leakage', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const client = stripeClient({ createInvoiceItem: { create } });
 
@@ -530,7 +497,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('exact organization exemption at invoice.created omits the fee line', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const findEffectiveExemption: NonNullable<
       KiloPassInvoiceCreatedDependencies['findEffectiveExemption']
@@ -566,7 +533,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('catch-all alert preserves organization flow from available metadata', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const sendAlert: NonNullable<KiloPassInvoiceCreatedDependencies['sendAlert']> = jest.fn(
       async () => undefined
     );
@@ -600,7 +567,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('tax resolution failure persists missed, alerts, and returns normally', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const sendAlert: NonNullable<KiloPassInvoiceCreatedDependencies['sendAlert']> = jest.fn(
       async () => undefined
     );
@@ -632,7 +599,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('injected available tax creates one non-discountable fee item with exact metadata and mirrored tax', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async (params: Stripe.InvoiceItemCreateParams) => {
       expect(params).toMatchObject({
         customer: 'cus_1',
@@ -676,7 +643,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('reuses a prepared synchronous assessment key without racing its attachment owner', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const preparedKey = 'seat-capacity:sub_org:1788220800:12';
     const organizationId = '00000000-0000-4000-8000-000000000001';
     const decision = await prepareServiceFeeAssessmentDecision({
@@ -727,7 +694,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('does not attach a non-invoice synchronous key when its row is not visible yet', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async () => ({ id: 'ii_race', amount: 245 }));
     const invoice = draftInvoice({
       parent: {
@@ -757,7 +724,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('duplicate retry does not attach a second fee and missed is never recollected', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const create = jest.fn(async () => ({ id: 'ii_fee', amount: 245 }));
     const availableTax = deps({
       resolveTaxInput: async () => ({ source: 'inline_inherit' }),
@@ -779,7 +746,7 @@ describe('handleKiloPassInvoiceCreated', () => {
     expect(first.assessment?.assessmentKey).toBe(second.assessment?.assessmentKey);
     expect(create).toHaveBeenCalledTimes(1);
 
-    const missedStore = createMemoryAssessmentStore();
+    const missedStore = createMemoryServiceFeeAssessmentStore();
     const missedCreate = jest.fn(async () => ({ id: 'ii_later', amount: 245 }));
     const missed = await handleKiloPassInvoiceCreated({
       invoice: draftInvoice({ id: 'in_missed' }),
@@ -804,7 +771,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('concurrent duplicate invoice.created deliveries attach a single service-fee item', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const sendAlert = jest.fn(async () => undefined);
     const fake = createFeeAttachmentStripe();
     let taxCalls = 0;
@@ -855,7 +822,7 @@ describe('handleKiloPassInvoiceCreated', () => {
 
   test('retry after idempotency expiry reuses a live fee line on the invoice', async () => {
     const invoiceId = 'in_retry';
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = await seedPendingInvoiceAssessment(store, invoiceId);
     const fake = createFeeAttachmentStripe({
       initialLines: [
@@ -899,7 +866,7 @@ describe('handleKiloPassInvoiceCreated', () => {
 
   test('returns committed concurrent charge instead of a missed alert when Stripe create fails', async () => {
     const invoiceId = 'in_conflict_create';
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = await seedPendingInvoiceAssessment(store, invoiceId);
     const fake = createFeeAttachmentStripe({
       onCreate: async () => {
@@ -942,7 +909,7 @@ describe('handleKiloPassInvoiceCreated', () => {
 
   test('returns committed concurrent charge instead of a missed alert when recording the charge conflicts', async () => {
     const invoiceId = 'in_conflict_mark';
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const assessmentKey = await seedPendingInvoiceAssessment(store, invoiceId);
     const fake = createFeeAttachmentStripe({
       onCreate: async () => {
@@ -983,7 +950,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('attach failure and Slack failure both fail open', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const sendAlert = jest.fn(async () => {
       throw new Error('slack_down');
     });
@@ -1011,7 +978,7 @@ describe('handleKiloPassInvoiceCreated', () => {
   });
 
   test('settles an already-paid pre_activation invoice immediately when invoice.created arrives after payment', async () => {
-    const store = createMemoryAssessmentStore();
+    const store = createMemoryServiceFeeAssessmentStore();
     const paidAt = 1_797_957_111;
     const paidInvoice = {
       ...draftInvoice({

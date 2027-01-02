@@ -9,6 +9,7 @@ import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/i
 import { parseGitHubOwnerRepo } from '@/lib/integrations/platforms/github/repository-coordinates';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
+import { tenantCachePredicate } from '@/lib/integrations/platforms/github/webhook-handlers/tenant-predicates';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 export type TenantOwner = {
@@ -31,16 +32,7 @@ type ClaimedRow = {
 export const REVIEW_DECISION_BATCH_SIZE = 50;
 
 async function claimPendingReviewRows(owner: TenantOwner): Promise<ClaimedRow[]> {
-  const tenantPredicate =
-    owner.organizationId !== null
-      ? and(
-          eq(github_branch_pull_requests.owned_by_organization_id, owner.organizationId),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        )
-      : and(
-          isNull(github_branch_pull_requests.owned_by_organization_id),
-          eq(github_branch_pull_requests.owned_by_user_id, owner.userId)
-        );
+  const tenantPredicate = tenantPredicateForOwner(owner.organizationId, owner.userId);
 
   return db
     .update(github_branch_pull_requests)
@@ -88,16 +80,10 @@ function tenantPredicateForOwner(
   userId: string | null
 ): ReturnType<typeof and> {
   if (organizationId !== null) {
-    return and(
-      eq(github_branch_pull_requests.owned_by_organization_id, organizationId),
-      isNull(github_branch_pull_requests.owned_by_user_id)
-    );
+    return tenantCachePredicate({ kind: 'organization', organizationId });
   }
   if (userId !== null) {
-    return and(
-      isNull(github_branch_pull_requests.owned_by_organization_id),
-      eq(github_branch_pull_requests.owned_by_user_id, userId)
-    );
+    return tenantCachePredicate({ kind: 'user', userId });
   }
   // The github_branch_pull_requests_owner_check CHECK constraint guarantees
   // exactly one of these is non-null; reaching here means a row violated it.

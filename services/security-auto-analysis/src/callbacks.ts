@@ -25,7 +25,7 @@ import {
   getActiveAnalysisAttemptToken,
   getAnalysisActorById,
   getSecurityFindingById,
-  type SecurityFindingRecord,
+  type AnalysisCallbackFindingRecord,
 } from './db/queries.js';
 import {
   persistSandboxAnalysisForAttempt,
@@ -35,6 +35,7 @@ import { hashToken, verifyAnalysisCallbackAttempt } from './callback-attempt.js'
 import {
   errorChain,
   firstBoundedErrorCode,
+  firstBoundedHttpStatus,
   logger,
   sanitizedExceptionName,
   SQLSTATE_PATTERN,
@@ -228,25 +229,6 @@ function sqlstateCandidate(chain: Array<Record<string, unknown>>): string | unde
   return undefined;
 }
 
-function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined {
-  const candidates = [entry.httpStatus, entry.status, entry.statusCode];
-  const response = entry.response;
-  if (response && typeof response === 'object') {
-    candidates.push((response as Record<string, unknown>).status);
-  }
-  for (const candidate of candidates) {
-    if (
-      typeof candidate === 'number' &&
-      Number.isInteger(candidate) &&
-      candidate >= 400 &&
-      candidate <= 599
-    ) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
 function isConfigurationErrorMessage(message: unknown): boolean {
   return typeof message === 'string' && CONFIGURATION_ERROR_MESSAGES.has(message);
 }
@@ -321,10 +303,7 @@ export function classifyAnalysisCallbackError(
     return { ...classified, reason: 'timeout', retryable: true };
   }
 
-  let httpStatus: number | undefined;
-  for (const entry of chain) {
-    httpStatus ??= httpStatusFromEntry(entry);
-  }
+  const httpStatus = firstBoundedHttpStatus(chain);
   if (httpStatus !== undefined) {
     const withStatus = { ...classified, httpStatus };
     return isRetryableHttpStatus(httpStatus)
@@ -349,26 +328,26 @@ export function classifyAnalysisCallbackError(
 }
 
 type ExtractSandboxAnalysis = (params: {
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
   rawMarkdown: string;
 }) => Promise<SecurityFindingSandboxAnalysis>;
 
 type MaybeAutoDismissAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
 }) => Promise<void>;
 
 type TrackCompletedAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
 }) => Promise<void>;
 
 type MaybeAutoRemediateAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
 }) => Promise<void>;
 
 const COMPLETED_CALLBACK_MAX_ATTEMPTS = 3;
@@ -459,13 +438,13 @@ export async function resolveCompletedCallbackMarkdown(params: {
 }
 
 export type PreloadedAnalysisCallbackState = {
-  finding: SecurityFindingRecord;
+  finding: AnalysisCallbackFindingRecord;
   activeAttemptToken: string | null;
 };
 
 export type AnalysisCallbackPreludeResult =
   | { status: 'missing' | Exclude<CallbackDisposition, 'process'> }
-  | { status: 'process'; finding: SecurityFindingRecord; attemptToken: string };
+  | { status: 'process'; finding: AnalysisCallbackFindingRecord; attemptToken: string };
 
 export async function resolveAnalysisCallbackPrelude(params: {
   db: WorkerDb;
@@ -529,7 +508,7 @@ export async function finalizeCompletedAnalysisCallback(params: {
   fetchLatestAssistantText?: (params: {
     kiloSessionId: string;
     claim: string;
-    analysis: SecurityFindingRecord['analysis'];
+    analysis: AnalysisCallbackFindingRecord['analysis'];
   }) => Promise<AnalysisResultRead>;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{

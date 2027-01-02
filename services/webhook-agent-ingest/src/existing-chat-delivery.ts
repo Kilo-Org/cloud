@@ -16,7 +16,12 @@ import {
   CreatorExecutionAuthorizationError,
   PersonalExecutionAuthorizationError,
 } from './services/token-minting-service';
-import { evictCachedToken, getCachedToken, mintAndCacheToken } from './services/token-cache';
+import {
+  evictCachedToken,
+  getCachedToken,
+  mintAndCacheToken,
+  type WaitUntilContext,
+} from './services/token-cache';
 import { logger } from './util/logger';
 import { renderPromptTemplate } from './util/prompt-template';
 
@@ -79,7 +84,8 @@ export async function deliverExistingChatMessage(
   env: Env,
   stub: DurableObjectStub<TriggerDO>,
   request: CapturedRequest,
-  config: TriggerConfig
+  config: TriggerConfig,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   const cloudAgentSessionId = request.cloudAgentSessionId ?? config.cloudAgentSessionId;
   if (!cloudAgentSessionId) throw new ExistingChatDeliveryError(triggerChatIdRequired);
@@ -128,7 +134,7 @@ export async function deliverExistingChatMessage(
     tokenCached = true;
   } else {
     try {
-      token = (await mintAndCacheToken(env, config)).token;
+      token = (await mintAndCacheToken(env, config, ctx)).token;
     } catch (error) {
       throw mapTokenAcquisitionError(error);
     }
@@ -179,7 +185,7 @@ export async function deliverExistingChatMessage(
     if (tokenCached) {
       let refreshedToken: string;
       try {
-        refreshedToken = (await mintAndCacheToken(env, config)).token;
+        refreshedToken = (await mintAndCacheToken(env, config, ctx)).token;
       } catch (error) {
         throw mapTokenAcquisitionError(error);
       }

@@ -1,12 +1,6 @@
-import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { signInRoutingHintFromSearch } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import {
-  hasUtsBrowserCookie,
-  SessionCheckUnavailableError,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
-import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
+import { redirectIfLiveUtsSession } from '@/lib/auth/redirect-live-uts-session';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { AuthFlowErrorCard } from '@/components/auth/AuthFlowErrorCard';
 import React from 'react';
@@ -24,17 +18,8 @@ export default async function SignUpPage({
   searchParams: Promise<NextAppSearchParams>;
 }) {
   const params = await searchParams;
-  const headersList = await headers();
-  const cookieHeader = headersList.get('cookie');
 
-  // Only a browser that carries a UTS cookie can name a session, so only it pays for the read. A
-  // live session returns to the app; an explicit reauth or the `?uts=1` opt-in skips the redirect.
-  if (hasUtsBrowserCookie(cookieHeader) && params.reauth === undefined && params.uts !== '1') {
-    const state = await getBrowserSessionState();
-    if (state.status === 'unavailable')
-      throw new SessionCheckUnavailableError(state.retryAfterSeconds);
-    if (state.status === 'signed_in') redirect(getSignInCallbackUrl({ ...params, signup: 'true' }));
-  }
+  await redirectIfLiveUtsSession({ ...params, signup: 'true' });
 
   const hint = signInRoutingHintFromSearch(params);
   const startPath = utsStartPath({ ...params, signup: 'true' }, hint, 'signup');

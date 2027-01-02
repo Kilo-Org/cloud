@@ -10,7 +10,6 @@ import {
   ImpactReferralRewardStatus,
 } from '@kilocode/db/schema-types';
 import type {
-  dispatchImpactConversionReportById as DispatchConversionReportFn,
   dispatchQueuedImpactAdvocateRewardRedemptions as DispatchQueuedRedemptionsFn,
   dispatchQueuedImpactConversionReports as DispatchQueuedConversionReportsFn,
 } from '@/lib/impact/referral-delivery';
@@ -27,8 +26,7 @@ type RewardCandidateRow = {
 
 let mockSelectRows: RewardCandidateRow[] = [];
 let mockStatusRows: Array<{ id: string; status: ImpactReferralRewardStatus }> = [];
-let mockReportRow: Record<string, unknown> | null = null;
-const mockFindFirst = jest.fn(async () => mockReportRow);
+const mockFindFirst = jest.fn(async () => null);
 const mockLimit = jest.fn();
 const mockOrderBy = jest.fn();
 const mockWhere = jest.fn();
@@ -105,8 +103,6 @@ type DispatchQueuedRedemptions = typeof DispatchQueuedRedemptionsFn;
 let dispatchQueuedImpactAdvocateRewardRedemptions: DispatchQueuedRedemptions;
 type DispatchQueuedConversionReports = typeof DispatchQueuedConversionReportsFn;
 let dispatchQueuedImpactConversionReports: DispatchQueuedConversionReports;
-type DispatchConversionReport = typeof DispatchConversionReportFn;
-let dispatchImpactConversionReportById: DispatchConversionReport;
 
 function candidateRow(overrides: Partial<RewardCandidateRow> = {}): RewardCandidateRow {
   return {
@@ -122,17 +118,13 @@ function candidateRow(overrides: Partial<RewardCandidateRow> = {}): RewardCandid
 }
 
 beforeAll(async () => {
-  ({
-    dispatchQueuedImpactAdvocateRewardRedemptions,
-    dispatchQueuedImpactConversionReports,
-    dispatchImpactConversionReportById,
-  } = await import('@/lib/impact/referral-delivery'));
+  ({ dispatchQueuedImpactAdvocateRewardRedemptions, dispatchQueuedImpactConversionReports } =
+    await import('@/lib/impact/referral-delivery'));
 });
 
 beforeEach(() => {
   mockSelectRows = [];
   mockStatusRows = [];
-  mockReportRow = null;
   jest.clearAllMocks();
   mockUpdateReturning.mockResolvedValue([]);
   mockExecute.mockReset();
@@ -1410,39 +1402,5 @@ describe('queued outbox dispatch locking and batching', () => {
     expect(executed[1]?.params[1]).toBe(ImpactConversionReportState.Failed);
     expect(executed[1]?.params[0]).toBe('report-invalid');
     expect(mockUpdateSet).not.toHaveBeenCalled();
-  });
-});
-
-describe('dispatchImpactConversionReportById result persistence', () => {
-  test('reuses the loaded report without reloading it to persist a delivered result', async () => {
-    const { sendImpactConversionPayload } = jest.requireMock('@/lib/impact');
-    mockReportRow = {
-      id: 'report-1',
-      conversion_id: 'conversion-1',
-      attempt_count: 2,
-      request_payload: {
-        CampaignId: 'campaign-1',
-        ActionTrackerId: 42,
-        EventDate: '2026-01-01T00:00:00.000Z',
-        OrderId: 'order-1',
-      },
-    };
-    sendImpactConversionPayload.mockResolvedValue({
-      ok: true,
-      delivery: 'accepted',
-      responseBody: 'accepted',
-    });
-
-    await expect(dispatchImpactConversionReportById('report-1')).resolves.toBe('delivered');
-
-    expect(mockFindFirst).toHaveBeenCalledTimes(1);
-    expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({
-        state: ImpactConversionReportState.Delivered,
-        attempt_count: 3,
-        next_retry_at: null,
-        response_status_code: null,
-      })
-    );
   });
 });

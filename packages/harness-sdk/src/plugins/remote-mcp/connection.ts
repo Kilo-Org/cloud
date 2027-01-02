@@ -156,19 +156,29 @@ const runAttempt = <A>(
     })
   );
 
+interface Operation<A> {
+  readonly server: RemoteMcpServer;
+  readonly deps: RemoteMcpClientDeps;
+  readonly use: (connection: Connection) => Effect.Effect<A, RemoteMcpError>;
+  readonly timeoutMs?: number;
+}
+
 /** One operation: deadline, credential, pooled connection, clean release on success. */
-const withServer = <A>(
-  server: RemoteMcpServer,
-  deps: RemoteMcpClientDeps,
-  use: (connection: Connection) => Effect.Effect<A, RemoteMcpError>
-): Effect.Effect<A, RemoteMcpError> =>
+const withServer = <A>({
+  server,
+  deps,
+  use,
+  timeoutMs = deps.timeoutMs ?? defaultCallTimeoutMs,
+}: Operation<A>): Effect.Effect<A, RemoteMcpError> =>
   Effect.scoped(
     Effect.gen(function* () {
       const deadline = yield* Effect.acquireRelease(
-        Effect.sync(() => makeDeadline(deps.timeoutMs ?? defaultCallTimeoutMs, deps.signal)),
+        Effect.sync(() => makeDeadline(timeoutMs, deps.signal)),
         made => Effect.sync(made.stop)
       );
-      const credential = yield* credentialFor(server, deps.token, deadline);
+      /* Bind the token accessor to the caller's deps object: class-based deps
+         inherit it from their prototype and need the instance as `this`. */
+      const credential = yield* credentialFor(server, deps.token?.bind(deps), deadline);
       if (server.auth.type === 'oauth' && deps.authProvider === undefined) {
         yield* authProviderFor(
           server,

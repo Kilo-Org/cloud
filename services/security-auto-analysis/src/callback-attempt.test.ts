@@ -8,6 +8,7 @@ import {
   remediationAttemptState,
   verifyAnalysisCallbackAttempt,
 } from './callback-attempt.js';
+import { analysisCallbackFindingSelection } from './db/finding-selection.js';
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 
@@ -51,6 +52,7 @@ describe('analysisAttemptState', () => {
     const db = database([{ queueStatus, claimToken: claim }]);
     await expect(analysisAttemptState(env, ID, PROOF)).resolves.toBe(state);
     expectOneLiveRead(db);
+    expect(db.selections[0]).not.toHaveProperty('finding');
   });
 
   it('treats a missing attempt as inactive', async () => {
@@ -87,6 +89,12 @@ describe('verifyAnalysisCallbackAttempt', () => {
       activeAttemptToken: PROOF,
     });
     expectOneLiveRead(db);
+    const projection = db.selections[0]!.finding as Record<string, unknown>;
+    expect(projection).toBe(analysisCallbackFindingSelection);
+    const projectedColumns = Object.keys(projection);
+    expect(projectedColumns).toHaveLength(18);
+    expect(projectedColumns).not.toContain('raw_data');
+    expect(projectedColumns).not.toContain('description');
   });
 
   it('authorizes from canonical queue status even when the finding projection lags', async () => {

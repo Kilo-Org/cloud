@@ -68,6 +68,29 @@ describe('normalizeTerminalOutput', () => {
     expect(crSearches).toBeLessThanOrEqual(8);
   });
 
+  it('does not rescan for newlines on each carriage return in display output', () => {
+    const input = `${'progress\r'.repeat(500)}done`;
+    const indexOfSpy = vi.spyOn(String.prototype, 'indexOf');
+
+    const result = normalizeTerminalOutputForDisplay(input, 10000);
+    const newlineSearches = indexOfSpy.mock.calls.filter(([search]) => search === '\n').length;
+
+    expect(result).toEqual({ text: 'done', isTruncated: false, hasContent: true });
+    expect(newlineSearches).toBeLessThanOrEqual(8);
+  });
+
+  it('does not rescan for carriage returns on each newline in display output', () => {
+    const lines = '   \n'.repeat(500);
+    const input = `\u001B[0m${lines}value`;
+    const indexOfSpy = vi.spyOn(String.prototype, 'indexOf');
+
+    const result = normalizeTerminalOutputForDisplay(input, 10000);
+    const crSearches = indexOfSpy.mock.calls.filter(([search]) => search === '\r').length;
+
+    expect(result).toEqual({ text: `${lines}value`, isTruncated: false, hasContent: true });
+    expect(crSearches).toBeLessThanOrEqual(8);
+  });
+
   it('reuses normalized prefixes for ANSI-only streaming output', () => {
     const replaceAllSpy = vi.spyOn(String.prototype, 'replaceAll');
     const chunkCount = 200;

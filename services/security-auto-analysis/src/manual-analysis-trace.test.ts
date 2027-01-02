@@ -18,6 +18,7 @@ import {
   tryAcquireAnalysisStartLease,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
+import { invalidateGatewayCatalogCache } from './gateway-model.js';
 import {
   mintPrepareToken,
   serviceClaims,
@@ -184,6 +185,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  invalidateGatewayCatalogCache();
   vi.unstubAllGlobals();
 });
 

@@ -1,18 +1,12 @@
 import { z } from 'zod';
 
+import { classifyError } from './device-session-error';
+
 export const DEVICE_CLOSE_PATH = '/internal/device-session/revoke';
 export const DEVICE_CLOSE_BATCH_LIMIT = 100;
 const DEVICE_CLOSE_RPC_CONCURRENCY = 16;
 const DEVICE_CLOSE_RPC_BUDGET_MS = 3_500;
 const MAX_ERROR_ATTRIBUTION_ENTRIES = 8;
-const MAX_ERROR_ATTRIBUTION_LENGTH = 64;
-
-function boundedToken(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const trimmed = value.trim();
-  if (!trimmed) return undefined;
-  return trimmed.slice(0, MAX_ERROR_ATTRIBUTION_LENGTH);
-}
 
 type ErrorAttribution = {
   errorClass: string;
@@ -22,25 +16,13 @@ type ErrorAttribution = {
 };
 
 function summarizeError(error: unknown): ErrorAttribution {
+  const attribution: ErrorAttribution = classifyError(error);
   const record =
     typeof error === 'object' && error !== null ? (error as Record<string, unknown>) : undefined;
-  const errorClass =
-    boundedToken(error instanceof Error ? error.name : undefined) ??
-    boundedToken(record?.constructor?.name) ??
-    typeof error;
-  const errorCode = boundedToken(record?.code);
-  const attribution: ErrorAttribution = { errorClass };
-  if (errorCode !== undefined) attribution.errorCode = errorCode;
   const cause = error instanceof Error ? error.cause : record?.cause;
   if (cause !== undefined) {
-    const causeRecord =
-      typeof cause === 'object' && cause !== null ? (cause as Record<string, unknown>) : undefined;
-    const causeClass =
-      boundedToken(cause instanceof Error ? cause.name : undefined) ??
-      boundedToken(causeRecord?.constructor?.name) ??
-      typeof cause;
+    const { errorClass: causeClass, errorCode: causeCode } = classifyError(cause);
     attribution.causeClass = causeClass;
-    const causeCode = boundedToken(causeRecord?.code);
     if (causeCode !== undefined) attribution.causeCode = causeCode;
   }
   return attribution;

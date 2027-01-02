@@ -18,19 +18,9 @@ import {
 } from '@kilocode/web-shared/lib/organizations/constants';
 import { isKiloEncryptEnabled } from '@kilocode/app-shared/organizations';
 import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
-import { readOrganizationSsoStatus } from '@/lib/organizations/sso-status';
+import { loadInitialSsoConfig } from '@/lib/organizations/initial-sso-config';
 
 type InitialSsoConfigResult = InitialSsoConfig | undefined;
-
-async function loadInitialSsoConfig(organizationId: string): Promise<InitialSsoConfigResult> {
-  try {
-    const read = await readOrganizationSsoStatus(organizationId);
-    return read === false ? false : { kind: 'status' as const, ...read.status };
-  } catch {
-    // Fall back to the client read, whose failure state offers a retry.
-    return undefined;
-  }
-}
 
 function startBoundedInitialSsoConfigLoad(organizationId: string): Promise<InitialSsoConfigResult> {
   let timeout: ReturnType<typeof setTimeout> | undefined;

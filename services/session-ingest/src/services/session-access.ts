@@ -1,6 +1,7 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { and, eq, isNull } from 'drizzle-orm';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { queryAccessibleKiloSessionWithSessionScope } from '@kilocode/worker-utils/cloud-agent-session-access';
 import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import type { Env } from '../env';
@@ -82,6 +83,44 @@ export async function confirmPersonalDiffUpload(
   // `undefined` is the terminal authorization refusal: the row is not a personal session.
   // A database failure is not a refusal and must reach the queue as a transient error.
   return (await isPersonalDiffSession(env, kiloUserId, kiloSessionId)) ? true : undefined;
+}
+
+/**
+ * Confirms a caller-verified session against the live database before an export reads it.
+ * The authoritative lookup rejects deleted sessions, deleting workspaces, changed scopes and
+ * stale organization membership; the direct membership check preserves the scoped route's
+ * requirement that the owner still belongs to the asserted organization.
+ */
+export async function verifyVerifiedKiloSessionAccess(
+  env: Env,
+  params: {
+    kiloUserId: string;
+    sessionId: string;
+    verifiedSession: AccessibleKiloSession;
+  }
+): Promise<AccessibleKiloSession | null> {
+  const { kiloUserId, sessionId, verifiedSession } = params;
+  if (verifiedSession.kiloSessionId !== sessionId) return null;
+  const db = getWorkerDb(env.HYPERDRIVE.connectionString);
+  const accessibleSession = await queryAccessibleKiloSessionWithSessionScope(db, {
+    kiloUserId,
+    kiloSessionId: sessionId,
+    expectedOrganizationId: verifiedSession.organizationId,
+    ...(verifiedSession.cloudAgentSessionScopeId === null
+      ? {}
+      : { expectedCloudAgentSessionScopeId: verifiedSession.cloudAgentSessionScopeId }),
+  });
+  if (!accessibleSession) return null;
+  if (
+    accessibleSession.organizationId !== null &&
+    !(await hasOrganizationAccess(db, {
+      kiloUserId,
+      organizationId: accessibleSession.organizationId,
+    }))
+  ) {
+    return null;
+  }
+  return accessibleSession;
 }
 
 export async function resolveAccessibleKiloSession(

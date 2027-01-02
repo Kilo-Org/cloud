@@ -91,8 +91,14 @@ const continueSession = (
   Effect.gen(function* () {
     const store = yield* SessionStore;
     const stored = yield* storedOf(store, sessionId);
+    const options = optionsOf(stored);
+    const tools = yield* resolveTools(options.tools ?? []);
     const turns = yield* store.load(sessionId);
-    const wiring = yield* wiringFor(optionsOf(stored), { id: sessionId, turns }, stored.prompted);
+    const wiring = yield* wiringFor(
+      options,
+      { id: sessionId, turns },
+      { prompted: stored.prompted ?? 0, tools }
+    );
     return yield* handleOf(wiring);
   });
 
@@ -181,7 +187,7 @@ const copyOnto = (
   Effect.gen(function* () {
     /* Validate before touching the store or allocating rows: a missing tool
        otherwise leaves a full-history read and writes behind on failure. */
-    yield* resolveTools(options.tools ?? []);
+    const tools = yield* resolveTools(options.tools ?? []);
     const source = yield* store.load(sessionId);
     const entropy = yield* EntropySource;
     const opened = yield* makeSession(entropy);
@@ -193,7 +199,9 @@ const copyOnto = (
       moved: from.moved,
       prompted,
     });
-    return yield* handleOf(yield* wiringFor(options, { id: opened.id, turns }, prompted));
+    return yield* handleOf(
+      yield* wiringFor(options, { id: opened.id, turns }, { prompted, tools })
+    );
   });
 
 /**

@@ -114,6 +114,16 @@ function arrayContent(translations: string[]): Response {
   return contentResponse(JSON.stringify(translations));
 }
 
+/** The chat-completions envelope around the JSON array content. */
+function arrayEnvelope(translations: string[]): { choices: { message: { content: string } }[] } {
+  return { choices: [{ message: { content: JSON.stringify(translations) } }] };
+}
+
+/** A valid chat-completions envelope carrying one successful translation. */
+function okEnvelope(): { choices: { message: { content: string } }[] } {
+  return arrayEnvelope(['ok']);
+}
+
 /** Answers each request from the single text in its user data. */
 function respondPerText(translate: (text: string) => Response): void {
   fetchMock.mockImplementation(async (_url, init) => {
@@ -314,6 +324,127 @@ describe('requestToolSummaryTranslations', () => {
     fetchMock.mockResolvedValue(new Response('not json', { status: 200 }));
 
     expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
+  });
+
+  it('rejects an oversized content-length without pulling the stream and preserves siblings', async () => {
+    let pulled = false;
+    let canceled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulled = true;
+          controller.enqueue(
+            new TextEncoder().encode(
+              JSON.stringify({ ...okEnvelope(), padding: 'x'.repeat(70_000) })
+            )
+          );
+          controller.close();
+        },
+        cancel() {
+          canceled = true;
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    respondPerText(text =>
+      text === 'big'
+        ? new Response(body, {
+            status: 200,
+            headers: { 'content-length': String(70_000) },
+          })
+        : arrayContent([`T:${text}`])
+    );
+
+    const result = await requestToolSummaryTranslations({
+      ...INPUT,
+      texts: ['big', 'small'],
+    });
+
+    expect(result).toEqual([null, 'T:small']);
+    expect(canceled).toBe(true);
+    expect(pulled).toBe(false);
+  });
+
+  it('cancels an oversized streamed reply with missing content-length and preserves siblings', async () => {
+    let canceled = false;
+    const payload = JSON.stringify({ ...okEnvelope(), padding: 'x'.repeat(70_000) });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(payload));
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    respondPerText(text =>
+      text === 'big' ? new Response(body, { status: 200 }) : arrayContent([`T:${text}`])
+    );
+
+    const result = await requestToolSummaryTranslations({
+      ...INPUT,
+      texts: ['small', 'big', 'other'],
+    });
+
+    expect(result).toEqual(['T:small', null, 'T:other']);
+    expect(canceled).toBe(true);
+  });
+
+  it('rejects an oversized non-streamed reply without buffering it for parsing', async () => {
+    const payload = JSON.stringify({ ...okEnvelope(), padding: 'x'.repeat(70_000) });
+    const response = new Response(null, { status: 200 });
+    Object.defineProperty(response, 'body', { value: null });
+    const text = vi.spyOn(response, 'text').mockResolvedValue(payload);
+    fetchMock.mockResolvedValue(response);
+
+    expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
+    expect(text).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels non-2xx response bodies without buffering them', async () => {
+    let canceled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode('nope'));
+        controller.close();
+      },
+      cancel() {
+        canceled = true;
+      },
+    });
+    fetchMock.mockResolvedValue(new Response(body, { status: 500 }));
+
+    expect(await requestToolSummaryTranslations(INPUT)).toEqual([null]);
+    expect(canceled).toBe(true);
+  });
+
+  it('accepts a valid reply at or under the cap with multi-byte UTF-8 split across chunks', async () => {
+    const expected = 'Grüße 日本語';
+    const encoder = new TextEncoder();
+    const payload = encoder.encode(JSON.stringify(arrayEnvelope([expected])));
+    const umlautLeadByte = encoder.encode('ü').at(0);
+    if (umlautLeadByte === undefined) {
+      throw new Error('expected a UTF-8 lead byte');
+    }
+    const split = payload.indexOf(umlautLeadByte) + 1;
+    const chunks = [payload.subarray(0, split), payload.subarray(split)];
+    let index = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const chunk = chunks[index];
+          index += 1;
+          if (chunk === undefined) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk);
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    fetchMock.mockResolvedValue(new Response(body, { status: 200 }));
+
+    expect(await requestToolSummaryTranslations(INPUT)).toEqual([expected]);
   });
 
   it('returns null when the response shape is unexpected', async () => {

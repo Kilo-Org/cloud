@@ -2,7 +2,9 @@ import type { MintDeniedReason, StsFailureCode } from '@kilocode/sts-contracts';
 
 /**
  * Why STS refused a token: a per-token mint reason, or a whole-call refusal of the caller's
- * identity or request. A denial needs a policy, identity or code change; waiting does not help.
+ * identity or request. Most denials need a policy, identity or code change, so waiting does not
+ * help. `attestation_expiring` is the exception: STS reports it as a mint denial, but the client
+ * treats it as transient and retries after backoff instead of entering a denial cooldown.
  */
 export type ServiceTokenDeniedReason = MintDeniedReason | 'identity_rejected' | 'invalid_request';
 

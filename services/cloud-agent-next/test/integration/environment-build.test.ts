@@ -2547,14 +2547,28 @@ describe('environment build alarm fault isolation', () => {
 });
 
 describe('environment build admission-alarm fault injection', () => {
-  /** Route coordinator alarm writes through the Durable Object's real storage slot. */
-  async function useRuntimeAlarm(harness: Harness): Promise<void> {
-    await runInDurableObject(harness.stub, instance => {
+  /**
+   * Route coordinator alarm writes through the Durable Object's storage slot.
+   * The slot is held in memory so an admission alarm scheduled for "now" cannot
+   * fire and consume itself while the test checks the committed slot.
+   */
+  async function useStorageAlarmSlot(harness: Harness): Promise<void> {
+    await runInDurableObject(harness.stub, (instance, state) => {
       const host = instance as unknown as {
         armAlarm(at: number): Promise<void>;
         coordinator: EnvironmentBuildCoordinator;
       };
       const coordinator = host.coordinator as unknown as { deps: CoordinatorDeps };
+      let alarm: number | null = null;
+      Object.assign(state.storage, {
+        getAlarm: async () => alarm,
+        setAlarm: async (at: number | Date) => {
+          alarm = typeof at === 'number' ? at : at.getTime();
+        },
+        deleteAlarm: async () => {
+          alarm = null;
+        },
+      });
       coordinator.deps.armAlarm = at => host.armAlarm(at);
     });
   }
@@ -2565,7 +2579,7 @@ describe('environment build admission-alarm fault injection', () => {
 
   it('rejects a failed alarm write without committing the queued build, then retries once', async () => {
     const harness = await setup();
-    await useRuntimeAlarm(harness);
+    await useStorageAlarmSlot(harness);
     const requestId = crypto.randomUUID();
     let failureArmed = true;
     let restoreSetAlarm: () => void = () => {};
@@ -2600,7 +2614,7 @@ describe('environment build admission-alarm fault injection', () => {
 
   it('keeps a future wakeup when a crash happens after the admission commit', async () => {
     const harness = await setup();
-    await useRuntimeAlarm(harness);
+    await useStorageAlarmSlot(harness);
     let crashed = false;
     let restoreTransactionSync: () => void = () => {};
     await runInDurableObject(harness.stub, (_instance, state) => {
@@ -2643,7 +2657,7 @@ describe('environment build admission-alarm fault injection', () => {
 
     // Queue admission uses the fixture's recording alarm; switch to the runtime alarm slot
     // only after the build is queued so its immediate admission alarm cannot race the test.
-    await useRuntimeAlarm(harness);
+    await useStorageAlarmSlot(harness);
     await runInDurableObject(harness.stub, (_instance, state) => state.storage.deleteAlarm());
     expect(await currentAlarm(harness)).toBeNull();
     const before = Date.now();

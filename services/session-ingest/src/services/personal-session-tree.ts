@@ -163,7 +163,7 @@ export async function prepareManagedPersonalSessionDelete(
       RETURNING session_id
     `);
       if (booked.rows.length !== tree.ids.length) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
-      await tx
+      const [inserted] = await tx
         .insert(operation_ledgers)
         .values({
           kilo_user_id: kiloUserId,
@@ -179,8 +179,13 @@ export async function prepareManagedPersonalSessionDelete(
           lease_expires_at: sessionDeleteLeaseExpiresAtSql(),
           expires_at: ledgerRetentionExpiresAtSql(),
         })
-        .onConflictDoNothing();
-      const saved = await findManagedDelete(tx, identity);
+        .onConflictDoNothing()
+        .returning({
+          id: operation_ledgers.id,
+          status: operation_ledgers.status,
+          canonical_result: operation_ledgers.canonical_result,
+        });
+      const saved = inserted ?? (await findManagedDelete(tx, identity));
       return pinnedManagedGeneration(saved, generation);
     },
     { isolationLevel: 'read committed' }

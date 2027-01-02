@@ -1,11 +1,10 @@
 import {
   createWorkerBrokerProof,
+  createWorkerSecretReader,
   readLegacyBinding,
   secretsSource as sharedSecretsSource,
-  workerSecretsFor,
   type BundleBinding,
   type LegacySecretValue,
-  type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { WORKER_SECRET_CONTRACTS } from '@kilocode/sts-contracts';
 
@@ -66,22 +65,17 @@ export function secretsSource(
  * Worker request, queue batch or Durable Object): a bundle revalidation it starts runs under that
  * invocation's `waitUntil`.
  */
-export async function readSecurityAutoAnalysisSecret(
-  env: SecurityAutoAnalysisSecretsEnv,
-  name: SecurityAutoAnalysisSecretName,
-  ctx?: SecretsExecutionContext
-): Promise<string> {
-  const source = secretsSource(env);
-  if (source === undefined) {
-    throw new Error(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.unsupportedEnvironment);
-  }
-  if (source === 'secrets-store') return readLegacyBinding(env, BINDINGS[name]);
-  if (env.STS === undefined) {
-    throw new Error(SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.missingStsBinding);
-  }
-  const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
-  return secrets.get(name, ctx);
-}
+export const readSecurityAutoAnalysisSecret = createWorkerSecretReader<
+  SecurityAutoAnalysisSecretsEnv,
+  SecurityAutoAnalysisSecretName
+>({
+  source: secretsSource,
+  unsupportedSourceMessage:
+    SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.unsupportedEnvironment,
+  bindingName: name => BINDINGS[name],
+  brokerProof: stsBrokerProof,
+  missingStsBindingMessage: SECURITY_AUTO_ANALYSIS_SECRET_CONFIG_ERROR_MESSAGES.missingStsBinding,
+});
 
 /**
  * The legacy shared secret the development Web push presents. Production pins the lifecycle push

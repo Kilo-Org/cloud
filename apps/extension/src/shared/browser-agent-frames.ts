@@ -21,8 +21,12 @@ import type {
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import {
+  ARIA_REF_PATTERN,
+  INTERACTIVE_ROLES,
   MAX_BROWSER_TOOL_NAME_LENGTH,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  TEXT_ROLES,
+  toAriaRef,
 } from './browser-tool-snapshot';
 
 /**
@@ -402,41 +406,14 @@ const axNodeSchema = z.object({
 const axTreePayloadSchema = z.object({ nodes: z.array(axNodeSchema).optional() });
 type AxNode = z.infer<typeof axNodeSchema>;
 
-const INTERACTIVE_ROLES: ReadonlySet<string> = new Set([
-  'button',
-  'checkbox',
-  'combobox',
-  'link',
-  'listbox',
-  'menuitem',
-  'option',
-  'radio',
-  'searchbox',
-  'slider',
-  'spinbutton',
-  'switch',
-  'tab',
-  'textbox',
-  'treeitem',
-]);
-
-const TEXT_ROLES: ReadonlySet<string> = new Set([
-  'InlineTextBox',
-  'LineBreak',
-  'StaticText',
-  'text',
-]);
-
 const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
 const axText = (value: z.infer<typeof axValueSchema> | undefined): string =>
   value?.value === undefined ? '' : String(value.value);
 
-const REF_PATTERN = /^e(\d+)$/u;
-
 /** Ref → backend node id: refs encode the node id, so a withheld frame's refs can be recognised. */
 export const backendNodeIdOfRef = (ref: string): number | undefined => {
-  const match = REF_PATTERN.exec(ref);
+  const match = ARIA_REF_PATTERN.exec(ref);
 
   return match === null ? undefined : Number(match[1]);
 };
@@ -538,7 +515,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
           }
         } else if (role !== '' && (name !== '' || interactive)) {
           const emittedRef =
-            interactive && backendNodeId !== undefined ? `e${String(backendNodeId)}` : undefined;
+            interactive && backendNodeId !== undefined ? toAriaRef(backendNodeId) : undefined;
 
           if (emittedRef !== undefined && backendNodeId !== undefined) {
             refs.push({ backendNodeId, ref: emittedRef });
@@ -561,7 +538,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
       if (withheldOrigin !== undefined) {
         // A withheld frame's owner element is all the agent may see of it: one line carrying a ref (so the frame can be targeted for `read:<origin>`) and the withheld origin, with no child node and no document content. Rendered like the Playwright backend's `- iframe [ref=eN] [origin withheld: <origin>]`.
-        const emittedRef = backendNodeId === undefined ? undefined : `e${String(backendNodeId)}`;
+        const emittedRef = backendNodeId === undefined ? undefined : toAriaRef(backendNodeId);
 
         if (emittedRef !== undefined && backendNodeId !== undefined) {
           refs.push({ backendNodeId, ref: emittedRef });
@@ -1291,15 +1268,11 @@ export const captureAgentAriaSnapshot = async (
     const mainOwner = anchor?.sessionId === undefined ? anchor?.backendNodeId : undefined;
 
     if (mainOwner !== undefined) {
-      refs.push({ backendNodeId: mainOwner, ref: `e${String(mainOwner)}` });
+      refs.push({ backendNodeId: mainOwner, ref: toAriaRef(mainOwner) });
     }
 
     lines.push(
-      withheldFrameLine(
-        frame.origin,
-        0,
-        mainOwner === undefined ? undefined : `e${String(mainOwner)}`
-      )
+      withheldFrameLine(frame.origin, 0, mainOwner === undefined ? undefined : toAriaRef(mainOwner))
     );
   }
 

@@ -44,6 +44,7 @@ import {
   MAX_BROWSER_TOOL_FIND_LINES,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
   renderBrowserAriaSnapshotLine,
+  toAriaRef,
 } from './browser-tool-snapshot';
 import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 import {
@@ -4113,7 +4114,7 @@ export const createBrowserToolSession = ({
       allocateRef: () => {
         scriptingRefCount += 1;
 
-        return `e${String(scriptingRefCount)}`;
+        return toAriaRef(scriptingRefCount);
       },
       frameTree,
       readFrame: async (childFrameId, maxDepth, timeoutMs) => {

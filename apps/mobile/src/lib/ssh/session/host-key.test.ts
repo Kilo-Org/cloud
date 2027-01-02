@@ -173,6 +173,29 @@ describe('judgeHostKey', () => {
     });
   });
 
+  it('reports the earliest stored pin when no conflicting pin matches', () => {
+    const db = createSshTestDatabase();
+    db.runSync('drop trigger ssh_known_hosts_host_key_insert', []);
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern,
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: 'SHA256:firstPin',
+    });
+    trustHostKey(db, {
+      hostPattern: OFFERED.hostPattern.toUpperCase(),
+      keyAlgorithm: OFFERED.algorithm,
+      publicKeyBase64: 'AAAAC3NzaC1lZDI1NTE5AAAAIStored',
+      fingerprintSha256: 'SHA256:secondPin',
+    });
+
+    expect(judgeHostKey(db, { ...OFFERED, fingerprintSha256: 'SHA256:otherFingerprint' })).toEqual({
+      kind: 'mismatch',
+      knownAlgorithm: OFFERED.algorithm,
+      knownFingerprintSha256: 'SHA256:firstPin',
+    });
+  });
+
   it('trusts an offered key only when every same-algorithm pin matches', () => {
     const db = createSshTestDatabase();
     db.runSync('drop trigger ssh_known_hosts_host_key_insert', []);

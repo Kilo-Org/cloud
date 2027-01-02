@@ -29,7 +29,7 @@ import {
   classifyToolError,
   createMcpAnalytics,
   extractSchemaLocationsFromError,
-  hashSessionId,
+  hashSessionIdSync,
   queryShape,
   type AnalyticsIdentity,
   type CallRejectedReason,
@@ -1094,7 +1094,7 @@ async function runTool(
   deps: McpHandlerDeps,
   analytics: McpAnalytics,
   callerIdentity: AnalyticsIdentity,
-  sessionHash: string | undefined,
+  getSessionHash: () => string | undefined,
   trace: TraceContext | undefined,
   mrtrContext?: {
     isModern: boolean;
@@ -1166,6 +1166,7 @@ async function runTool(
       includeGuarded: auth.adminEnabled === true,
     });
     // The query's shape and allowlisted catalog paths only — never the raw text.
+    const sessionHash = getSessionHash();
     analytics.searchPerformed({
       identity: callerIdentity,
       hitCount: results.length,
@@ -1460,7 +1461,8 @@ async function handleRpcMessage(
   message: JsonRpcEnvelope,
   auth: ForwardedAuth,
   deps: McpHandlerDeps,
-  sessionHash: string | undefined,
+  analytics: McpAnalytics,
+  getSessionHash: () => string | undefined,
   headerProtocolVersion: string | undefined,
   isModern: boolean,
   modernClientName: string | undefined,
@@ -1468,7 +1470,6 @@ async function handleRpcMessage(
 ): Promise<Response> {
   const id = message.id;
   const method = message.method;
-  const analytics = deps.analytics ?? noopAnalytics;
   const callerIdentity = identity(auth);
   const { trace, propagationTrace } = resolveMcpTraceContext(message.params, request);
   const effectiveProtocolVersion = isModern
@@ -1520,6 +1521,7 @@ async function handleRpcMessage(
           logNonToolTrace(false, 'method_not_found', METHOD_NOT_FOUND);
           return response;
         }
+        const sessionHash = getSessionHash();
         analytics.sessionStarted({
           identity: callerIdentity,
           protocolVersion: MODERN_PROTOCOL_VERSION,
@@ -1579,6 +1581,7 @@ async function handleRpcMessage(
             ? params.protocolVersion
             : LEGACY_PROTOCOL_VERSION;
         const clientName = params.clientInfo?.name;
+        const sessionHash = getSessionHash();
         analytics.sessionStarted({
           identity: callerIdentity,
           protocolVersion,
@@ -2103,7 +2106,7 @@ async function handleRpcMessage(
             deps,
             analytics,
             callerIdentity,
-            sessionHash,
+            getSessionHash,
             propagationTrace,
             {
               isModern,
@@ -2128,6 +2131,7 @@ async function handleRpcMessage(
             durationMs,
           });
           if (outcome.kind === 'input_required') {
+            const sessionHash = getSessionHash();
             analytics.toolCalled({
               identity: callerIdentity,
               tool: analyticsTool,
@@ -2143,6 +2147,7 @@ async function handleRpcMessage(
             });
           }
           const result = outcome.result;
+          const sessionHash = getSessionHash();
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
@@ -2186,6 +2191,7 @@ async function handleRpcMessage(
             ...(error instanceof JsonRpcFailure ? { errorCode: error.code } : {}),
           });
           const schemaLocations = extractSchemaLocationsFromError(error);
+          const sessionHash = getSessionHash();
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
@@ -2488,10 +2494,19 @@ export function createMcpHandler(deps: McpHandlerDeps) {
     }
 
     // Hash only verified server-issued grant session IDs; never hash a
-    // caller-controlled header such as `Mcp-Session-Id`.
-    const sessionHash = await hashSessionId(
-      auth.credential === 'uts' ? auth.utsSessionId : auth.sessionId
-    );
+    // caller-controlled header such as `Mcp-Session-Id`. Compute lazily on the
+    // first event that needs it and at most once for this request.
+    const rawSessionId = auth.credential === 'uts' ? auth.utsSessionId : auth.sessionId;
+    let sessionHashResolved = false;
+    let resolvedSessionHash: string | undefined;
+    const getSessionHash = (): string | undefined => {
+      if (!sessionHashResolved) {
+        sessionHashResolved = true;
+        resolvedSessionHash = hashSessionIdSync(rawSessionId);
+      }
+      return resolvedSessionHash;
+    };
+    const requestAnalytics = deps.analytics?.beginRequest?.() ?? deps.analytics ?? noopAnalytics;
 
     try {
       return await handleRpcMessage(
@@ -2499,7 +2514,8 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         parsed.data,
         auth,
         deps,
-        sessionHash,
+        requestAnalytics,
+        getSessionHash,
         normalizedHeaderVersion,
         isModern,
         modernMeta.clientName,
@@ -2527,6 +2543,8 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         );
       }
       throw error;
+    } finally {
+      requestAnalytics.flush?.();
     }
   };
 }

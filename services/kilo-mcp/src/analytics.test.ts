@@ -1,3 +1,4 @@
+import type * as NodeCryptoModule from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ANONYMOUS_DISTINCT_ID,
@@ -6,9 +7,14 @@ import {
   classifyToolError,
   createMcpAnalytics,
   extractSchemaLocationsFromError,
+  clearSessionHashCache,
   hashSessionId,
+  hashSessionIdSync,
   oauthSignInEvent,
   queryShape,
+  SESSION_HASH_CACHE_MAX_ENTRIES,
+  SESSION_HASH_CACHE_TTL_MS,
+  SESSION_HASH_MAX_CACHE_KEY_LENGTH,
   searchPerformedEvent,
   sessionStartedEvent,
   toolCalledEvent,
@@ -21,6 +27,34 @@ import type {
   SearchPerformedInput,
 } from './analytics';
 import { JsonRpcFailure } from './types';
+
+const cryptoState = vi.hoisted(() => ({ createHashCalls: 0, failuresRemaining: 0 }));
+
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof NodeCryptoModule>();
+  return {
+    ...actual,
+    createHash: (...args: Parameters<typeof actual.createHash>) => {
+      cryptoState.createHashCalls += 1;
+      if (cryptoState.failuresRemaining > 0) {
+        cryptoState.failuresRemaining -= 1;
+        throw new Error('hash unavailable');
+      }
+      return actual.createHash(...args);
+    },
+  };
+});
+
+beforeEach(() => {
+  clearSessionHashCache();
+  cryptoState.createHashCalls = 0;
+  cryptoState.failuresRemaining = 0;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  clearSessionHashCache();
+});
 
 const identity: AnalyticsIdentity = { kiloUserId: 'user-123', organizationId: 'org-123' };
 const personalIdentity: AnalyticsIdentity = { kiloUserId: 'user-456', organizationId: null };
@@ -35,6 +69,18 @@ function expectExactKeys(payload: CapturePayload, expected: string[]): void {
 
 const BASE_AUTH = ['feature', '$lib', 'userId', 'organizationId'];
 const BASE_ANON = ['feature', '$lib', '$process_person_profile'];
+
+type BatchEvent = {
+  event: string;
+  distinct_id: string;
+  properties: Record<string, unknown>;
+  timestamp: string;
+};
+type BatchBody = { api_key: string; batch: BatchEvent[] };
+
+function parseBatchBody(init: RequestInit | undefined): BatchBody {
+  return JSON.parse(typeof init?.body === 'string' ? init.body : '') as BatchBody;
+}
 
 describe('event builders: property allowlists', () => {
   it('sessionStartedEvent emits only protocolVersion, clientName, and the shared context', () => {
@@ -641,9 +687,11 @@ describe('createMcpAnalytics transport and gating', () => {
 
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [, init] = fetchImpl.mock.calls[0] ?? [];
-    const body = JSON.parse(String(init?.body)) as { properties: Record<string, unknown> };
-    expect(body.properties['errorClass']).toBe('internal_error');
-    expect(body.properties['errorClass']).not.toBe('SensitiveRuntimeFailureError');
+    const body = parseBatchBody(init);
+    expect(body.batch).toHaveLength(1);
+    const properties = body.batch[0]?.properties ?? {};
+    expect(properties['errorClass']).toBe('internal_error');
+    expect(properties['errorClass']).not.toBe('SensitiveRuntimeFailureError');
     expect(JSON.stringify(body)).not.toContain('SensitiveRuntimeFailureError');
     expect(JSON.stringify(body)).not.toContain('secret runtime detail');
   });
@@ -715,15 +763,162 @@ describe('createMcpAnalytics transport and gating', () => {
     expect(url).toBe(POSTHOG_URL);
     expect(init).toMatchObject({ method: 'POST' });
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-    expect(body['api_key']).toBe(API_KEY);
-    expect(body['event']).toBe('kilo_mcp_search_performed');
-    expect(body['distinct_id']).toBe(identity.kiloUserId);
-    const properties = body['properties'] as Record<string, unknown>;
+    const body = parseBatchBody(init);
+    expect(body.api_key).toBe(API_KEY);
+    expect(body.batch).toHaveLength(1);
+    const [event] = body.batch;
+    expect(event?.event).toBe('kilo_mcp_search_performed');
+    expect(event?.distinct_id).toBe(identity.kiloUserId);
+    expect(() => new Date(event?.timestamp ?? '')).not.toThrow();
+    expect(Number.isNaN(Date.parse(event?.timestamp ?? ''))).toBe(false);
+    const properties = event?.properties ?? {};
     expect(properties['feature']).toBe('kilo-mcp');
     expect(properties['$lib']).toBe('kilo-mcp-worker');
     expect(properties['userId']).toBe(identity.kiloUserId);
     expect(properties['organizationId']).toBe(identity.organizationId);
+  });
+
+  it('batches one request scope into a single ordered PostHog batch', async () => {
+    const log = vi.fn();
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    const { ctx, promises } = makeCtx();
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log,
+    });
+    const requestAnalytics = analytics.beginRequest!();
+    expect(requestAnalytics.flush).toBeTypeOf('function');
+
+    requestAnalytics.searchPerformed({
+      identity,
+      ...queryShape('hello world'),
+      hitCount: 2,
+      empty: false,
+      limit: 10,
+      sessionHash: '0123456789abcdef',
+    });
+    requestAnalytics.toolCalled({
+      identity: personalIdentity,
+      tool: 'search',
+      success: true,
+      errorClass: 'none',
+      latencyMs: 7,
+      sessionHash: '0123456789abcdef',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    requestAnalytics.flush!();
+    await Promise.all(promises);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [, init] = fetchImpl.mock.calls[0] ?? [];
+    const body = parseBatchBody(init);
+    expect(body.api_key).toBe(API_KEY);
+    expect(body.batch.map(event => event.event)).toEqual([
+      'kilo_mcp_search_performed',
+      'kilo_mcp_tool_called',
+    ]);
+    expect(body.batch[0]?.distinct_id).toBe(identity.kiloUserId);
+    expect(body.batch[1]?.distinct_id).toBe(personalIdentity.kiloUserId);
+    expect(body.batch[0]?.properties).toMatchObject({
+      userId: identity.kiloUserId,
+      organizationId: identity.organizationId,
+      sessionHash: '0123456789abcdef',
+    });
+    expect(body.batch[1]?.properties).toMatchObject({
+      userId: personalIdentity.kiloUserId,
+      tool: 'search',
+    });
+    expect(body.batch[1]?.properties).not.toHaveProperty('organizationId');
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(String(log.mock.calls[0]?.[0])).toContain('kilo_mcp_search_performed');
+    expect(String(log.mock.calls[1]?.[0])).toContain('kilo_mcp_tool_called');
+  });
+
+  it('flushes nothing when a request scope is empty or the key gate is closed', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    const { ctx, promises } = makeCtx();
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log: () => {},
+    });
+    const emptyScope = analytics.beginRequest!();
+    emptyScope.flush!();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(promises).toHaveLength(0);
+
+    const log = vi.fn();
+    const noKeyAnalytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: '' },
+      ctx,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log,
+    });
+    const noKeyScope = noKeyAnalytics.beginRequest!();
+    noKeyScope.callRejected({ identity: null, reason: 'auth_failure' });
+    noKeyScope.flush!();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(String(log.mock.calls[0]?.[0])).toContain('kilo_mcp_call_rejected');
+  });
+
+  it('isolates concurrent request scopes reusing one emitter and keeps standalone events immediate', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    const { ctx, promises } = makeCtx();
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log: () => {},
+    });
+    const first = analytics.beginRequest!();
+    const second = analytics.beginRequest!();
+    first.callRejected({ identity, reason: 'unknown_path' });
+    second.callRejected({ identity: personalIdentity, reason: 'auth_failure' });
+    first.toolCalled({
+      identity,
+      tool: 'call',
+      success: false,
+      errorClass: 'unknown_path',
+      latencyMs: 1,
+    });
+    second.flush!();
+    first.flush!();
+    analytics.oauthSignIn({ identity: null, phase: 'failed', reason: 'invalid_token' });
+    await Promise.all(promises);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    const batches = fetchImpl.mock.calls.map(call => parseBatchBody(call[1]));
+    expect(batches[0]?.batch.map(event => event.event)).toEqual(['kilo_mcp_call_rejected']);
+    expect(batches[0]?.batch[0]?.properties['reason']).toBe('auth_failure');
+    expect(batches[0]?.batch[0]?.distinct_id).toBe(personalIdentity.kiloUserId);
+    expect(batches[1]?.batch.map(event => event.event)).toEqual([
+      'kilo_mcp_call_rejected',
+      'kilo_mcp_tool_called',
+    ]);
+    expect(batches[1]?.batch[0]?.properties['reason']).toBe('unknown_path');
+    expect(batches[2]?.batch.map(event => event.event)).toEqual(['kilo_mcp_oauth_sign_in_failed']);
+    expect(batches[2]?.batch[0]?.distinct_id).toBe(ANONYMOUS_DISTINCT_ID);
+  });
+
+  it('flushes each event only once and sends no second batch on repeated flush', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 200 }));
+    const { ctx, promises } = makeCtx();
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log: () => {},
+    });
+    const scope = analytics.beginRequest!();
+    scope.callRejected({ identity, reason: 'auth_failure' });
+    scope.flush!();
+    scope.flush!();
+    await Promise.all(promises);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -829,6 +1024,50 @@ describe('createMcpAnalytics delivery failure attribution', () => {
     expect(failureLines(lines)).toEqual([]);
   });
 
+  it('attributes a failed batch to every event name without leaking payload secrets', async () => {
+    const rawBody = 'SENTINEL-BATCH-RESPONSE-9f';
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValue(new Response(rawBody, { status: 502 })) as unknown as typeof fetch;
+    const { ctx, promises } = makeCtx();
+    const logSpy = vi.fn();
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: API_KEY },
+      ctx,
+      fetchImpl,
+      log: logSpy,
+    });
+    const scope = analytics.beginRequest!();
+    scope.searchPerformed({
+      identity,
+      ...queryShape('hello world'),
+      hitCount: 1,
+      empty: false,
+      limit: 10,
+    });
+    scope.toolCalled({
+      identity,
+      tool: 'search',
+      success: true,
+      errorClass: 'none',
+      latencyMs: 2,
+    });
+    scope.flush!();
+    await Promise.all(promises);
+
+    const failures = failureLines(logSpy.mock.calls.map(call => String(call[0])));
+    expect(failures.map(line => parseFailureLine(line))).toEqual([
+      { event: 'kilo_mcp_search_performed', reason: 'http_error', status: 502 },
+      { event: 'kilo_mcp_tool_called', reason: 'http_error', status: 502 },
+    ]);
+    for (const line of failures) {
+      expect(line).not.toContain(API_KEY);
+      expect(line).not.toContain(rawBody);
+      expect(line).not.toContain(identity.kiloUserId);
+      expect(line).not.toContain('SENTINEL');
+    }
+  });
+
   it('survives a throwing log sink on delivery failure and still resolves', async () => {
     const { ctx, promises } = makeCtx();
     const rejectingFetch = vi
@@ -871,21 +1110,81 @@ describe('diagnostic helpers: hashSessionId and extractSchemaLocationsFromError'
     const second = await hashSessionId(`  ${raw}  `);
     const other = await hashSessionId('mcp-session-other-99');
 
+    expect(first).toBe('750531798ebccf9f');
     expect(first).toMatch(/^[0-9a-f]{16}$/);
     expect(first).toBe(second);
     expect(first).not.toBe(other);
     expect(first).not.toContain(raw);
+    // The trimmed id is served from cache on the second call.
+    expect(cryptoState.createHashCalls).toBe(2);
   });
 
-  it('degrades to undefined instead of throwing when SubtleCrypto digest fails', async () => {
-    const digestSpy = vi
-      .spyOn(crypto.subtle, 'digest')
-      .mockRejectedValueOnce(new Error('subtle unavailable'));
-    try {
-      expect(await hashSessionId('mcp-session-1')).toBeUndefined();
-    } finally {
-      digestSpy.mockRestore();
+  it('degrades to undefined instead of throwing when hashing fails and never caches the failure', async () => {
+    cryptoState.failuresRemaining = 1;
+    expect(hashSessionIdSync('mcp-session-1')).toBeUndefined();
+    const callsAfterFailure = cryptoState.createHashCalls;
+    const recovered = hashSessionIdSync('mcp-session-1');
+    expect(recovered).toMatch(/^[0-9a-f]{16}$/);
+    expect(cryptoState.createHashCalls).toBe(callsAfterFailure + 1);
+    expect(hashSessionIdSync('mcp-session-1')).toBe(recovered);
+    expect(cryptoState.createHashCalls).toBe(callsAfterFailure + 1);
+  });
+
+  it('reuses cached hashes within the TTL and expires them after the finite window', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const first = hashSessionIdSync('sid-expiry');
+    expect(hashSessionIdSync('sid-expiry')).toBe(first);
+    expect(cryptoState.createHashCalls).toBe(1);
+
+    vi.advanceTimersByTime(SESSION_HASH_CACHE_TTL_MS - 1);
+    expect(hashSessionIdSync('sid-expiry')).toBe(first);
+    expect(cryptoState.createHashCalls).toBe(1);
+
+    vi.advanceTimersByTime(2);
+    expect(hashSessionIdSync('sid-expiry')).toBe(first);
+    expect(cryptoState.createHashCalls).toBe(2);
+  });
+
+  it('bounds the cache with LRU eviction and supports explicit invalidation', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    for (let index = 0; index < SESSION_HASH_CACHE_MAX_ENTRIES; index += 1) {
+      hashSessionIdSync(`sid-${index}`);
     }
+    expect(cryptoState.createHashCalls).toBe(SESSION_HASH_CACHE_MAX_ENTRIES);
+
+    // Touch the oldest entry so the next insert evicts sid-1 instead.
+    const touched = hashSessionIdSync('sid-0');
+    expect(touched).toMatch(/^[0-9a-f]{16}$/);
+    expect(cryptoState.createHashCalls).toBe(SESSION_HASH_CACHE_MAX_ENTRIES);
+
+    hashSessionIdSync('sid-new');
+    expect(cryptoState.createHashCalls).toBe(SESSION_HASH_CACHE_MAX_ENTRIES + 1);
+    expect(hashSessionIdSync('sid-0')).toBe(touched);
+    expect(hashSessionIdSync('sid-new')).toMatch(/^[0-9a-f]{16}$/);
+    expect(cryptoState.createHashCalls).toBe(SESSION_HASH_CACHE_MAX_ENTRIES + 1);
+
+    hashSessionIdSync('sid-1');
+    expect(cryptoState.createHashCalls).toBe(SESSION_HASH_CACHE_MAX_ENTRIES + 2);
+
+    clearSessionHashCache();
+    hashSessionIdSync('sid-new');
+    expect(cryptoState.createHashCalls).toBe(SESSION_HASH_CACHE_MAX_ENTRIES + 3);
+  });
+
+  it('hashes oversized identifiers without retaining them as cache keys', () => {
+    const oversized = `sid-${'x'.repeat(SESSION_HASH_MAX_CACHE_KEY_LENGTH)}`;
+    const first = hashSessionIdSync(oversized);
+    const second = hashSessionIdSync(oversized);
+    expect(first).toMatch(/^[0-9a-f]{16}$/);
+    expect(second).toBe(first);
+    expect(cryptoState.createHashCalls).toBe(2);
+
+    const boundary = 'y'.repeat(SESSION_HASH_MAX_CACHE_KEY_LENGTH);
+    hashSessionIdSync(boundary);
+    hashSessionIdSync(boundary);
+    expect(cryptoState.createHashCalls).toBe(3);
   });
 
   it('extracts only allowlisted static schema pointers and caps at five unique entries', () => {

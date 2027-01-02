@@ -420,6 +420,49 @@ describe('executable benchmark catalog', () => {
     expect(catalogFetch).toHaveBeenCalledTimes(2);
   });
 
+  it('fences an older in-flight fill from overwriting a newer refresh', async () => {
+    const identity = resolveBenchmarkIdentity(config);
+    const deferred = Promise.withResolvers<Response>();
+    let calls = 0;
+    const catalogFetch = vi.fn<typeof fetch>(() => {
+      calls += 1;
+      return calls === 1
+        ? deferred.promise
+        : Promise.resolve(Response.json({ data: [{ id: 'new/model' }] }));
+    });
+
+    const older = fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      catalogFetch,
+      'minted',
+      undefined,
+      { cache: true }
+    );
+    const refreshed = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      catalogFetch,
+      'minted',
+      undefined,
+      { cache: true, refresh: true }
+    );
+    expect(refreshed.data.map(model => model.id)).toEqual(['new/model']);
+    deferred.resolve(Response.json({ data: [{ id: 'old/model' }] }));
+    const stale = await older;
+    expect(stale.data.map(model => model.id)).toEqual(['old/model']);
+    const later = await fetchExecutableBenchmarkModelCatalog(
+      env,
+      identity,
+      catalogFetch,
+      'minted',
+      undefined,
+      { cache: true }
+    );
+    expect(later.data.map(model => model.id)).toEqual(['new/model']);
+    expect(catalogFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('never shares an in-flight fetch-backed promise between concurrent callers', async () => {
     const identity = resolveBenchmarkIdentity(config);
     const deferreds = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];

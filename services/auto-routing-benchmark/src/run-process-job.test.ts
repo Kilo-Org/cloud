@@ -24,6 +24,7 @@ import {
 import type * as ClassifierModule from '@kilocode/auto-routing-contracts/classifier';
 import type * as CliRunnerModule from './cli-runner';
 import type * as DbModule from './db';
+import type * as ExecutableModelsModule from './executable-models';
 import type * as PaidStoreModule from './paid-case-store';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
@@ -92,6 +93,18 @@ vi.mock('./openrouter', () => ({ createSystemOneClient: vi.fn() }));
 vi.mock('@kilocode/auto-routing-contracts/classifier', async importOriginal => {
   const actual = await importOriginal<typeof ClassifierModule>();
   return { ...actual, classifyWithSystemOne: vi.fn() };
+});
+
+const executableModelsActual = vi.hoisted(() => ({
+  module: undefined as typeof ExecutableModelsModule | undefined,
+}));
+vi.mock('./executable-models', async importOriginal => {
+  const actual = await importOriginal<typeof ExecutableModelsModule>();
+  executableModelsActual.module = actual;
+  return {
+    ...actual,
+    fetchExecutableBenchmarkModelCatalog: vi.fn(actual.fetchExecutableBenchmarkModelCatalog),
+  };
 });
 
 // These suites publish a fully measured pool; the ineligible branch is covered by
@@ -589,6 +602,7 @@ const API_CATALOG_MINT_KEY = `${KILO_API_AUDIENCE}\0${KILO_API_BENCHMARK_CATALOG
 
 let gatewayCatalogToken = '';
 let apiCatalogToken = '';
+let catalogSources: Array<'cache' | 'fresh'> = [];
 
 /**
  * Stubs UTS with one fixed answer per benchmark audience for one test, so the tokens the CLI
@@ -614,6 +628,26 @@ beforeEach(async () => {
   invalidateBenchmarkCutoverCache();
   invalidateScheduledRunSnapshotCache();
   invalidateExecutableBenchmarkModelCatalogCache();
+  catalogSources = [];
+  const executableModels = executableModelsActual.module;
+  if (!executableModels) throw new Error('executable-models module was not loaded');
+  vi.mocked(fetchExecutableBenchmarkModelCatalog).mockImplementation(
+    async (fetchEnv, identity, fetchImpl, mintedToken, ctx, options = {}) =>
+      executableModels.fetchExecutableBenchmarkModelCatalog(
+        fetchEnv,
+        identity,
+        fetchImpl,
+        mintedToken,
+        ctx,
+        {
+          ...options,
+          onSource: source => {
+            catalogSources.push(source);
+            options.onSource?.(source);
+          },
+        }
+      )
+  );
   // The cutover predates the fixture run, so its claims are post-cutover work.
   vi.mocked(readBenchmarkCutover).mockResolvedValue('2026-01-01T00:00:00.000Z');
   // `processScheduledChunk` fences on the admission marker already loaded by
@@ -1334,10 +1368,12 @@ describe('processJob — scheduler-owned execution', () => {
         undefined,
         { cache: true }
       );
+      catalogSources = [];
 
       await processJob(env, deciderMessage());
 
       expect(catalogCalls).toBe(2);
+      expect(catalogSources).toEqual(['cache', 'fresh']);
       expect(runCancellableProbeCase).toHaveBeenCalledTimes(1);
       expect(failChunk).not.toHaveBeenCalled();
       expect(markProfilesFailedForEntries).not.toHaveBeenCalled();
@@ -1364,10 +1400,12 @@ describe('processJob — scheduler-owned execution', () => {
         undefined,
         { cache: true }
       );
+      catalogSources = [];
 
       await processJob(env, deciderMessage());
 
       expect(catalogCalls).toBe(2);
+      expect(catalogSources).toEqual(['cache']);
       expect(runCancellableProbeCase).not.toHaveBeenCalled();
       expect(deferCatalogChunk).toHaveBeenCalledWith(
         env.BENCH_DB,

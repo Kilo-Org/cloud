@@ -20,6 +20,8 @@ type ExecutableCatalogCacheEntry = {
 
 let executableCatalogCacheGeneration = 0;
 let executableCatalogCaches = new WeakMap<typeof fetch, Map<string, ExecutableCatalogCacheEntry>>();
+let executableCatalogFillSequences = new WeakMap<typeof fetch, Map<string, number>>();
+let nextExecutableCatalogFillSequence = 1;
 const credentialContextIds = new WeakMap<object, number>();
 let nextCredentialContextId = 1;
 
@@ -50,6 +52,7 @@ function credentialFingerprint(value: string | undefined): string {
 export function invalidateExecutableBenchmarkModelCatalogCache(): void {
   executableCatalogCacheGeneration += 1;
   executableCatalogCaches = new WeakMap();
+  executableCatalogFillSequences = new WeakMap();
 }
 
 function executableCatalogCacheBucket(
@@ -70,6 +73,32 @@ function touchExecutableCatalogCacheEntry(
 ): void {
   bucket.delete(key);
   bucket.set(key, entry);
+}
+
+function beginExecutableCatalogFill(fetchImpl: typeof fetch, key: string): number {
+  const sequence = nextExecutableCatalogFillSequence;
+  nextExecutableCatalogFillSequence += 1;
+  let sequences = executableCatalogFillSequences.get(fetchImpl);
+  if (sequences === undefined) {
+    sequences = new Map();
+    executableCatalogFillSequences.set(fetchImpl, sequences);
+  }
+  sequences.delete(key);
+  sequences.set(key, sequence);
+  while (sequences.size > EXECUTABLE_CATALOG_CACHE_MAX_ENTRIES) {
+    const oldest = sequences.keys().next().value;
+    if (oldest === undefined) break;
+    sequences.delete(oldest);
+  }
+  return sequence;
+}
+
+function isLatestExecutableCatalogFill(
+  fetchImpl: typeof fetch,
+  key: string,
+  sequence: number
+): boolean {
+  return executableCatalogFillSequences.get(fetchImpl)?.get(key) === sequence;
 }
 
 function executableCatalogCacheKey(
@@ -124,6 +153,7 @@ export async function fetchExecutableBenchmarkModelCatalog(
     }
   }
   const generation = executableCatalogCacheGeneration;
+  const fillSequence = bucket ? beginExecutableCatalogFill(fetchImpl, cacheKey) : 0;
   const { benchmarkUserId, benchmarkOrgId } = identity;
   const token =
     mintedApiToken ??
@@ -159,7 +189,8 @@ export async function fetchExecutableBenchmarkModelCatalog(
   if (
     bucket &&
     generation === executableCatalogCacheGeneration &&
-    executableCatalogCaches.get(fetchImpl) === bucket
+    executableCatalogCaches.get(fetchImpl) === bucket &&
+    isLatestExecutableCatalogFill(fetchImpl, cacheKey, fillSequence)
   ) {
     touchExecutableCatalogCacheEntry(bucket, cacheKey, {
       catalog,

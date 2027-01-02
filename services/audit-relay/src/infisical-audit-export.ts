@@ -696,22 +696,19 @@ async function fetchSlicedHour(
             'hourly_slice_digest_mismatch',
             budget
           );
-          if (
-            logs.length > 0 &&
-            (await postAxiom(env, recorded.key, recorded.digest, logs, cursor, http, budget)) ===
-              'ok'
-          )
+          if ((await postSlice(env, recorded, logs, cursor, http, budget, checkpoint)) === 'ok')
             axiom = 'ok';
-          recorded.posted = true;
-          await checkpoint(true);
         } catch (error) {
           if (!isPermanentWindowFailure(error)) throw error;
-          if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
-            throw error;
-          progress.gaps = addGap(progress.gaps, sliceIso);
-          recorded.posted = true;
-          logGap(gapWindow, sliceStart, error);
-          await checkpoint(true);
+          await recordSliceGap(
+            cursor,
+            progress,
+            gapWindow,
+            sliceStart,
+            error,
+            checkpoint,
+            recorded
+          );
         }
       }
       continue;
@@ -743,11 +740,7 @@ async function fetchSlicedHour(
         await checkpoint(false);
         throw error;
       }
-      if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
-        throw error;
-      progress.gaps = addGap(progress.gaps, sliceIso);
-      logGap(gapWindow, sliceStart, error);
-      await checkpoint(true);
+      await recordSliceGap(cursor, progress, gapWindow, sliceStart, error, checkpoint);
       continue;
     }
     bytes += fetched.bytes;
@@ -755,20 +748,11 @@ async function fetchSlicedHour(
     await checkpoint(true);
     if (entry.posted) continue;
     try {
-      if (
-        (await postAxiom(env, entry.key, entry.digest, fetched.logs, cursor, http, budget)) === 'ok'
-      )
+      if ((await postSlice(env, entry, fetched.logs, cursor, http, budget, checkpoint)) === 'ok')
         axiom = 'ok';
-      entry.posted = true;
-      await checkpoint(true);
     } catch (error) {
       if (!isPermanentWindowFailure(error)) throw error;
-      if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart))
-        throw error;
-      progress.gaps = addGap(progress.gaps, sliceIso);
-      entry.posted = true;
-      logGap(gapWindow, sliceStart, error);
-      await checkpoint(true);
+      await recordSliceGap(cursor, progress, gapWindow, sliceStart, error, checkpoint, entry);
     }
   }
   const entries = Object.entries(progress.slices)
@@ -786,6 +770,42 @@ async function fetchSlicedHour(
     entries,
     gaps: [...progress.gaps].sort(),
   };
+}
+
+async function recordSliceGap(
+  cursor: InfisicalAuditCursor,
+  progress: HourlyProgress,
+  gapWindow: 'hourly' | 'daily',
+  sliceStart: Date,
+  error: unknown,
+  checkpoint: (madeProgress: boolean) => Promise<void>,
+  postedEntry?: HourlyProgress['slices'][string]
+): Promise<void> {
+  if (gapWindow === 'hourly' && hourlyGapCapacityReached(cursor, progress.hourStart)) {
+    throw error;
+  }
+  progress.gaps = addGap(progress.gaps, sliceStart.toISOString());
+  if (postedEntry !== undefined) postedEntry.posted = true;
+  logGap(gapWindow, sliceStart, error);
+  await checkpoint(true);
+}
+
+async function postSlice(
+  env: Env,
+  entry: HourlyProgress['slices'][string],
+  logs: readonly SanitizedInfisicalAuditLog[],
+  cursor: InfisicalAuditCursor,
+  http: typeof fetch,
+  budget: FetchBudget,
+  checkpoint: (madeProgress: boolean) => Promise<void>
+): Promise<'ok' | 'skipped'> {
+  let result: 'ok' | 'skipped' = 'skipped';
+  if (logs.length > 0) {
+    result = await postAxiom(env, entry.key, entry.digest, logs, cursor, http, budget);
+  }
+  entry.posted = true;
+  await checkpoint(true);
+  return result;
 }
 
 function hourlyGapCapacityReached(cursor: InfisicalAuditCursor, hour: string): boolean {

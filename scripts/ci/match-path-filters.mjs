@@ -98,6 +98,11 @@ const RELATED_WEB_SMALL_TEST_BATCH_MAX = 3;
 // or own-Postgres use is detected.
 const RELATED_WEB_HEAVY_TEST_RE =
   /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass(?:-org)?|providers|trpc|stripe|auto-routing-analytics|kfactory)\/)/;
+// Heavy integration/router/stripe/kfactory suites cost several fast unit files;
+// weight them in the graph-derived effective count so a source change reaching
+// only heavy tests does not collapse to two shards. Source-guard tests keep
+// weight 1 because they are deliberately fast guard rail tests.
+const RELATED_WEB_HEAVY_TEST_WEIGHT = 3;
 
 // Test files have no importers, so --findRelatedTests returns the file itself
 // and they never saturate a high-fanout root. Extension set matches
@@ -105,13 +110,87 @@ const RELATED_WEB_HEAVY_TEST_RE =
 // classified consistently as test files.
 const RELATED_WEB_TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 
-// Jest's default dependency extractor (jest-haste-map worker) strips comments and
-// extracts these literal specifiers. Mirroring it in one pass keeps the static
-// reverse graph aligned with `--findRelatedTests` without requiring node_modules.
+// Strip real comments while skipping string and template literals so a `/*` or
+// `//` inside a literal cannot hide a later import. Template `${...}` expressions
+// are cleaned recursively; all non-comment text is preserved for extraction.
+const stripRelatedWebComments = text => {
+  const clean = (start, stopAtBrace) => {
+    let output = '';
+    let segmentStart = start;
+    let index = start;
+    let braceDepth = 0;
+    while (index < text.length) {
+      const char = text[index];
+      if (stopAtBrace && char === '}' && braceDepth === 0) {
+        output += text.slice(segmentStart, index);
+        return { text: output, next: index + 1 };
+      }
+      if (char === "'" || char === '"') {
+        const quote = char;
+        index += 1;
+        while (index < text.length) {
+          if (text[index] === '\\') index += 2;
+          else if (text[index] === quote) {
+            index += 1;
+            break;
+          } else index += 1;
+        }
+        continue;
+      }
+      if (char === '`') {
+        index += 1;
+        while (index < text.length) {
+          const inner = text[index];
+          if (inner === '\\') {
+            index += 2;
+            continue;
+          }
+          if (inner === '`') {
+            index += 1;
+            break;
+          }
+          if (inner === '$' && text[index + 1] === '{') {
+            const nested = clean(index + 2, true);
+            output += `${text.slice(segmentStart, index + 2)}${nested.text}}`;
+            index = nested.next;
+            segmentStart = index;
+            continue;
+          }
+          index += 1;
+        }
+        continue;
+      }
+      if (char === '/' && text[index + 1] === '/') {
+        output += `${text.slice(segmentStart, index)} `;
+        index += 2;
+        while (index < text.length && text[index] !== '\n') index += 1;
+        segmentStart = index;
+        continue;
+      }
+      if (char === '/' && text[index + 1] === '*') {
+        output += `${text.slice(segmentStart, index)} `;
+        index += 2;
+        while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+          index += 1;
+        }
+        index = Math.min(index + 2, text.length);
+        segmentStart = index;
+        continue;
+      }
+      if (stopAtBrace) {
+        if (char === '{') braceDepth += 1;
+        else if (char === '}') braceDepth -= 1;
+      }
+      index += 1;
+    }
+    output += text.slice(segmentStart, index);
+    return { text: output, next: index };
+  };
+  return clean(0, false).text;
+};
+// Literal specifiers matching jest-haste-map's default dependency extractor.
 const RELATED_WEB_DEPENDENCY_RE = new RegExp(
   [
-    '/\\*[^]*?\\*/',
-    '//[^\\n]*',
     '\\b(?:import|export)\\s+(?!type(?:of)?\\s+)(?:[^\'"]+\\s+from\\s+)?([\'"\\x60])([^\'"\\x60]*?)\\1',
     '(?<!\\.\\s*)\\b(?:require|import)\\s*\\(\\s*([\'"\\x60])([^\'"\\x60]*?)\\3\\s*(?:,\\s*)?\\)',
     '(?<!\\.\\s*)\\bjest\\s*\\.\\s*(?:requireActual|requireMock|createMockFromModule)\\s*\\(\\s*([\'"\\x60])([^\'"\\x60]*?)\\5\\s*(?:,\\s*)?\\)',
@@ -366,7 +445,7 @@ function relatedWebReverseGraph(repoDir) {
       return null;
     }
     const specs = new Set();
-    for (const match of source.matchAll(RELATED_WEB_DEPENDENCY_RE)) {
+    for (const match of stripRelatedWebComments(source).matchAll(RELATED_WEB_DEPENDENCY_RE)) {
       const spec = match[2] ?? match[4] ?? match[6];
       if (spec !== undefined && spec !== '') specs.add(spec);
     }
@@ -420,7 +499,7 @@ const isRelatedWebJestTest = file => {
   return /^(?:packages\/web-shared|apps\/ai-gateway)\/src\/.+\.test\.tsx?$/.test(file);
 };
 
-const relatedWebReachableTestCount = (repoDir, webSourceFiles) => {
+const relatedWebReachableEffectiveTestCount = (repoDir, webSourceFiles) => {
   try {
     const graph = relatedWebReverseGraph(repoDir);
     if (graph === null) return null;
@@ -446,8 +525,13 @@ const relatedWebReachableTestCount = (repoDir, webSourceFiles) => {
         queue.push(importer);
       }
     }
-    for (const guard of WEB_SOURCE_GUARD_TESTS) tests.add(guard);
-    return tests.size;
+    const guards = new Set(WEB_SOURCE_GUARD_TESTS);
+    let effectiveCount = guards.size;
+    for (const test of tests) {
+      if (guards.has(test)) continue;
+      effectiveCount += RELATED_WEB_HEAVY_TEST_RE.test(test) ? RELATED_WEB_HEAVY_TEST_WEIGHT : 1;
+    }
+    return effectiveCount;
   } catch {
     return null;
   }
@@ -510,7 +594,7 @@ const relatedWebShardCount = (webSourceFiles, repoDir) => {
   // source selections size shards from the exact reachable related-test count.
   const hasSourceChange = webSourceFiles.some(file => !RELATED_WEB_TEST_FILE_RE.test(file));
   if (!hasSourceChange) return heuristicShards;
-  const reachableTestCount = relatedWebReachableTestCount(repoDir, webSourceFiles);
+  const reachableTestCount = relatedWebReachableEffectiveTestCount(repoDir, webSourceFiles);
   if (reachableTestCount === null) return heuristicShards;
   return relatedWebShardsForTestCount(reachableTestCount);
 };
@@ -664,12 +748,11 @@ export function loadFilters() {
 }
 
 // Jest test files apps/web/jest.config.ts can run: `**/src/**/*.test.ts(x)` under
-// apps/web, minus the ignored `src/scripts/**` tree (mcp-catalog, ai-attribution
-// admin, script-outcome, script-entry-guard, managed-indexing smoke and
-// garbage-collect, stripe trust backfill, and fix-failed-top-ups tests
-// excepted). Playwright specs under apps/web/tests never run in Jest.
+// apps/web, minus the ignored `src/scripts/**` tree. These script-test exceptions
+// mirror apps/web/jest.config.ts testPathIgnorePatterns one-for-one. Playwright
+// specs under apps/web/tests never run in Jest.
 const WEB_JEST_TEST_RE =
-  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|ai-attribution\/test-admin-attributions\.test\.ts$|lib\/script-outcome\.test\.ts$|lib\/script-entry-guard\.test\.ts$|managed-indexing\/(?:smoke|garbage-collect)\.test\.ts$|d2025-07-15_fix-failed-top-ups\.test\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\.test\.ts$)).+\.test\.tsx?$/;
+  /^apps\/web\/src\/(?!scripts\/(?!mcp-catalog\/|openrouter\/test-inference\.test\.ts$|ai-attribution\/test-admin-attributions\.test\.ts$|lib\/dry-run\.test\.ts$|lib\/script-outcome\.test\.ts$|lib\/script-entry-guard\.test\.ts$|lib\/expire-credits-script-utils\.test\.ts$|d2026-03-18_expire-free-credits-revert\.test\.ts$|managed-indexing\/(?:smoke|garbage-collect)\.test\.ts$|d2025-07-15_fix-failed-top-ups\.test\.ts$|d2026-12-02_backfill-organization-stripe-trust-metadata\.test\.ts$|d2026-11-21_remove-unreadable-slack-integration\.test\.ts$|orgs\/link-workos\.test\.ts$|email\/test-transactional\.test\.ts$)).+\.test\.tsx?$/;
 
 // Whether a Jest `web-test` file is among the test-only files the affected
 // detector attributed to the web workspace. A change outside apps/web (for

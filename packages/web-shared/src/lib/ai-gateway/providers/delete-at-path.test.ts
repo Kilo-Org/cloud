@@ -109,7 +109,9 @@ describe('deleteAtPath', () => {
   it.each(['__proto__.polluted', 'a.constructor.prototype.polluted', 'constructor', 'prototype.x'])(
     'refuses blocked path %s',
     path => {
-      const body = JSON.parse('{"__proto__": {"polluted": 1}, "a": {}}');
+      const body = JSON.parse(
+        '{"__proto__": {"polluted": 1}, "a": {"constructor": {"prototype": {"polluted": 1}}}, "constructor": {"x": 1}, "prototype": {"x": 1}}'
+      );
       const snapshot = JSON.stringify(body);
       expect(deleteAtPath(body, path)).toBe(0);
       expect(JSON.stringify(body)).toBe(snapshot);

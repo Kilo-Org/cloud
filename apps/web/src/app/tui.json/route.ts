@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readBoundedResponseJson } from '@/lib/bounded-response-body';
 
 /**
  * Serves the Kilo CLI TUI config JSON Schema at `app.kilo.ai/tui.json`.
@@ -10,6 +11,7 @@ import { NextResponse } from 'next/server';
 
 const UPSTREAM = 'https://opencode.ai/tui.json';
 const CACHE_SECONDS = 60 * 60; // 1 hour
+const MAX_UPSTREAM_BYTES = 1024 * 1024;
 
 export async function GET() {
   const res = await fetch(UPSTREAM, { next: { revalidate: CACHE_SECONDS } });
@@ -19,7 +21,7 @@ export async function GET() {
       { status: 502 }
     );
   }
-  const schema = await res.json();
+  const schema = await readBoundedResponseJson(res, MAX_UPSTREAM_BYTES);
 
   return NextResponse.json(schema, {
     headers: {

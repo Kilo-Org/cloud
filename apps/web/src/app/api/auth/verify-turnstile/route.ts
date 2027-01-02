@@ -12,11 +12,13 @@ import { signPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import * as turnstile from '@/lib/auth/turnstile-verification';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+import { readBoundedResponseJson } from '@/lib/bounded-response-body';
 import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import { consumeFixedWindowRateLimit } from '@/lib/fixed-window-rate-limit';
 import * as z from 'zod';
 
 const ROUTE = '/api/auth/verify-turnstile';
+const MAX_SITEVERIFY_RESPONSE_BYTES = 16 * 1024;
 
 type SiteverifyErrorOperation = 'siteverify_fetch' | 'siteverify_parse_json';
 
@@ -135,7 +137,7 @@ export async function POST(request: NextRequest) {
   }
   let verification: unknown;
   try {
-    verification = await response.json();
+    verification = await readBoundedResponseJson(response, MAX_SITEVERIFY_RESPONSE_BYTES);
   } catch (error) {
     reportSiteverifyError('siteverify_parse_json', error, [
       turnstileSecret,

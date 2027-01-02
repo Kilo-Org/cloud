@@ -35,9 +35,11 @@ import {
   type ExaAllowedPath,
   type ExaUsageRecord,
 } from '@kilocode/usage-contracts';
+import { readBoundedResponseJson } from '@/lib/bounded-response-body';
 import { z } from 'zod';
 
 const EXA_BASE_URL = 'https://api.exa.ai';
+const MAX_EXA_USAGE_BODY_BYTES = 8 * 1024 * 1024;
 const MICRODOLLARS_PER_DOLLAR = 1_000_000;
 const EXA_PUBLICATION_RESERVE_MS = 45_000;
 const WRITE_DEADLINE_MESSAGE = 'Exa usage write exceeded the invocation deadline.';
@@ -291,7 +293,7 @@ export async function POST(request: NextRequest) {
   after(async () => {
     let record: ExaUsageRecord | undefined;
     try {
-      const body: unknown = await cloned.json();
+      const body: unknown = await readBoundedResponseJson(cloned, MAX_EXA_USAGE_BODY_BYTES);
       const costMicrodollars = extractCostMicrodollars(body);
       if (costMicrodollars === undefined) {
         // Exa may still bill this call. No price is known to charge, so it is reported for

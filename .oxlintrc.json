@@ -852,14 +852,8 @@
         "apps/web/src/app/**/route.ts"
       ],
       "excludeFiles": [
-        // Existing web route handlers are tracked separately.
+        // End-of-life admin handler excluded from new-rule migration.
         "apps/web/src/app/admin/api/kiloclaw-analytics/route.ts",
-        "apps/web/src/app/api/auth/verify-turnstile/route.ts",
-        "apps/web/src/app/api/cron/db-pool-metrics/route.ts",
-        "apps/web/src/app/api/exa/*/route.ts",
-        "apps/web/src/app/api/internal/security-analysis-callback/*/route.ts",
-        "apps/web/src/app/config.json/route.ts",
-        "apps/web/src/app/tui.json/route.ts",
         "services/auto-routing-benchmark/src/bench-runner-container.ts",
         "services/auto-routing-benchmark/src/benchmark-token.ts",
         "services/auto-routing-benchmark/src/case-inference.ts",

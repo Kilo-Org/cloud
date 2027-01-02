@@ -444,6 +444,8 @@ export const backendNodeIdOfRef = (ref: string): number | undefined => {
 export interface ScopedSnapshotInput {
   /** The main frame's own accessibility tree. */
   readonly topNodes: readonly AxNode[];
+  /** The CDP frame id whose document emitted `topNodes`, when known. */
+  readonly topFrameId?: string;
   /** Owner iframe backend node id → frame id, for every child frame. */
   readonly ownerFrameByBackendNodeId: ReadonlyMap<number, string>;
   /**
@@ -480,6 +482,8 @@ const EMPTY_OWNERS: ReadonlyMap<number, string> = new Map();
 
 /** One tree the walk renders, with the owner map that describes its own node ids. */
 interface WalkTree {
+  /** The CDP frame id of the document whose accessibility tree this is. */
+  readonly frameId?: string;
   readonly nodes: readonly AxNode[];
   readonly owners: ReadonlyMap<number, string>;
 }
@@ -498,7 +502,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
   let truncated = false;
 
   const walk = (tree: WalkTree, depthBudget: number | undefined, depth: number): void => {
-    const { nodes, owners } = tree;
+    const { frameId: treeFrameId, nodes, owners } = tree;
     const byId = new Map<string, AxNode>();
 
     for (const node of nodes) {
@@ -541,7 +545,11 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
             interactive && backendNodeId !== undefined ? `e${String(backendNodeId)}` : undefined;
 
           if (emittedRef !== undefined && backendNodeId !== undefined) {
-            refs.push({ backendNodeId, ref: emittedRef });
+            refs.push({
+              backendNodeId,
+              ...(treeFrameId === undefined ? {} : { owningFrameId: treeFrameId }),
+              ref: emittedRef,
+            });
           }
 
           lines.push({
@@ -564,7 +572,11 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
         const emittedRef = backendNodeId === undefined ? undefined : `e${String(backendNodeId)}`;
 
         if (emittedRef !== undefined && backendNodeId !== undefined) {
-          refs.push({ backendNodeId, ref: emittedRef });
+          refs.push({
+            backendNodeId,
+            ...(treeFrameId === undefined ? {} : { owningFrameId: treeFrameId }),
+            ref: emittedRef,
+          });
         }
 
         lines.push(withheldFrameLine(withheldOrigin, atDepth, emittedRef));
@@ -587,6 +599,7 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
           walk(
             {
+              frameId: ownerFrameId,
               nodes: readableTree,
               owners: childOwners,
             },
@@ -613,7 +626,15 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
     }
   };
 
-  walk({ nodes: input.topNodes, owners: input.ownerFrameByBackendNodeId }, input.depth, 0);
+  walk(
+    {
+      ...(input.topFrameId === undefined ? {} : { frameId: input.topFrameId }),
+      nodes: input.topNodes,
+      owners: input.ownerFrameByBackendNodeId,
+    },
+    input.depth,
+    0
+  );
 
   return { lines, refs, renderedWithheldFrameIds, truncated };
 };
@@ -1275,6 +1296,7 @@ export const captureAgentAriaSnapshot = async (
     ownerFrameByBackendNodeId,
     ownerFramesByFrameId,
     readableTrees,
+    topFrameId: root.id,
     topNodes,
     withheld: withheldByFrameId,
   });
@@ -1289,9 +1311,15 @@ export const captureAgentAriaSnapshot = async (
     const anchor = ownerAnchors.get(frame.frameId);
     // Only tab-session owner node ids resolve in the main document's ref registry.
     const mainOwner = anchor?.sessionId === undefined ? anchor?.backendNodeId : undefined;
+    const ownerFrameId =
+      frames.find(candidate => candidate.id === frame.frameId)?.parentId ?? root.id;
 
     if (mainOwner !== undefined) {
-      refs.push({ backendNodeId: mainOwner, ref: `e${String(mainOwner)}` });
+      refs.push({
+        backendNodeId: mainOwner,
+        owningFrameId: ownerFrameId,
+        ref: `e${String(mainOwner)}`,
+      });
     }
 
     lines.push(

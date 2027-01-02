@@ -328,16 +328,18 @@ const frameNodeHandle = async (
  * The frame whose document holds `backendNodeId`. `DOM.describeNode` names a
  * frame only for frame-owner elements, so an ordinary node is attributed by
  * resolving it into each candidate frame's isolated world and asking that
- * world whether the node's document is its own. The tab's frame is tried
- * first, so the common case costs one world and two commands; only when it
- * does not hold the node are the child frames probed concurrently.
+ * world whether the node's document is its own. A snapshot ref carries the
+ * frame whose tree emitted it, so that frame is probed first; the tab's frame
+ * is tried next, and only when neither holds the node are the remaining child
+ * frames probed concurrently.
  */
-// eslint-disable-next-line max-params -- session, frames, backend node id, and the call-scoped memo stay explicit
+// eslint-disable-next-line max-params -- session, frames, backend node id, memo, and the probe-first hint stay explicit
 const frameOwningNode = (
   session: GateSession,
   frames: readonly BrowserAgentFrame[],
   backendNodeId: number,
-  memo?: PreflightMemo
+  memo?: PreflightMemo,
+  owningFrameId?: string
 ): Promise<BrowserAgentFrame | undefined> => {
   const cached = memo?.nodeOwners.get(backendNodeId);
 
@@ -352,6 +354,20 @@ const frameOwningNode = (
       return;
     }
 
+    const hinted =
+      owningFrameId === undefined ? undefined : frames.find(frame => frame.id === owningFrameId);
+
+    if (hinted !== undefined && hinted !== main) {
+      const hintedHandle = await frameNodeHandle(session, hinted.id, backendNodeId);
+
+      if (hintedHandle !== undefined) {
+        // Child handles are not reused for classification.
+        await releaseRemoteObject(session, hintedHandle.objectId);
+
+        return hinted;
+      }
+    }
+
     const mainHandle = await frameNodeHandle(session, main.id, backendNodeId);
 
     if (mainHandle !== undefined) {
@@ -364,12 +380,14 @@ const frameOwningNode = (
       return main;
     }
 
-    if (children.length === 0) {
+    const remaining = children.filter(frame => frame !== hinted);
+
+    if (remaining.length === 0) {
       return;
     }
 
     const probed = await Promise.all(
-      children.map(async frame => ({
+      remaining.map(async frame => ({
         frame,
         handle: await frameNodeHandle(session, frame.id, backendNodeId),
       }))
@@ -469,7 +487,7 @@ const resolveTargetFrameOf = async (
   // A ref's frame ownership is independent of its node description, so both start together.
   const refOwningPromise =
     resolved.kind === 'ref'
-      ? frameOwningNode(session, frames, resolved.backendNodeId, memo)
+      ? frameOwningNode(session, frames, resolved.backendNodeId, memo, resolved.owningFrameId)
       : undefined;
   const node = await describePromise;
 
@@ -516,7 +534,13 @@ const resolveTargetFrameOf = async (
   }
 
   const owning = await (refOwningPromise ??
-    frameOwningNode(session, frames, resolved.backendNodeId, memo));
+    frameOwningNode(
+      session,
+      frames,
+      resolved.backendNodeId,
+      memo,
+      resolved.kind === 'ref' ? resolved.owningFrameId : undefined
+    ));
 
   return owning === undefined
     ? { frame: true, origin: OPAQUE_ORIGIN }

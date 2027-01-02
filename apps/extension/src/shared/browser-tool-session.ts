@@ -423,6 +423,8 @@ export interface BrowserToolRefEntry {
   readonly backendNodeId?: number;
   /** The scripting frame whose document `selector` names a node in; absent for the tab's top-level document. */
   readonly frameId?: number;
+  /** The CDP frame id of the accessibility tree that emitted this snapshot ref, as an advisory attribution hint. */
+  readonly owningFrameId?: string;
   readonly ref: string;
   readonly selector?: string;
 }
@@ -449,6 +451,8 @@ export type BrowserToolResolvedTarget =
   | {
       readonly backendNodeId: number;
       readonly kind: 'ref';
+      /** The snapshot's emitting frame id, as a probe-first hint for frame attribution. */
+      readonly owningFrameId?: string;
       readonly ref: string;
     }
   | {
@@ -3796,7 +3800,12 @@ export const createBrowserToolSession = ({
     }
 
     if (entry.backendNodeId !== undefined) {
-      return { backendNodeId: entry.backendNodeId, kind: 'ref', ref };
+      return {
+        backendNodeId: entry.backendNodeId,
+        kind: 'ref',
+        ...(entry.owningFrameId === undefined ? {} : { owningFrameId: entry.owningFrameId }),
+        ref,
+      };
     }
 
     if (entry.selector === undefined) {

@@ -90,9 +90,14 @@ export const githubReviewTargetSchema = z
     /** Repository in `owner/repo` form. */
     repo: z
       .string()
-      .min(1)
-      .max(256)
-      .regex(/^[^/]+\/[^/]+$/, 'Repository must be in owner/repo form'),
+      .regex(
+        /^[a-zA-Z0-9_.-]{1,100}\/[a-zA-Z0-9_.-]{1,100}$/,
+        'Repository must be in owner/repo form'
+      )
+      .refine(
+        value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+        'Repository path segments must not be . or ..'
+      ),
     pullRequestNumber: z.number().int().positive(),
     appType: controlPlaneGitHubAppTypeSchema,
     /** Numeric GitHub App bot user id trusted to own the summary comment. */

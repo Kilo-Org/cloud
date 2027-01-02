@@ -418,6 +418,19 @@ const isTableDelimiter = (line: string): boolean =>
   line.includes('|') &&
   /^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$/u.test(line);
 const isHtmlLine = (line: string): boolean => /^ {0,3}</u.test(line);
+const HTML_BLOCK_TAG_NAMES =
+  'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul';
+const htmlBlockTagPattern = new RegExp(
+  `^ {0,3}</?(?:${HTML_BLOCK_TAG_NAMES})(?:[ \\t>]|/?>|$)`,
+  'iu'
+);
+const isHtmlBlockStartLine = (line: string): boolean =>
+  /^ {0,3}<(?:pre|script|style|textarea)(?:[ \t>]|$)/iu.test(line) ||
+  /^ {0,3}<!--/u.test(line) ||
+  /^ {0,3}<\?/u.test(line) ||
+  /^ {0,3}<![A-Z]/u.test(line) ||
+  /^ {0,3}<!\[CDATA\[/u.test(line) ||
+  htmlBlockTagPattern.test(line);
 const looksLikePotentialBlockStart = (line: string): boolean =>
   isAtxHeading(line) ||
   isThematicBreak(line) ||
@@ -439,6 +452,16 @@ const isMarkdownBlockStartLine = (line: string): boolean =>
   isHtmlLine(line) ||
   isSetextUnderline(line) ||
   isTableDelimiter(line);
+
+// Block starts that can interrupt a paragraph in CommonMark. HTML block types
+// 1-6 can interrupt, but autolinks and inline HTML lines cannot.
+const isParagraphInterruptingBlockStart = (line: string): boolean =>
+  isAtxHeading(line) ||
+  isThematicBreak(line) ||
+  matchFenceOpen(line) !== undefined ||
+  isBlockquote(line) ||
+  isListParagraphInterrupt(line) ||
+  isHtmlBlockStartLine(line);
 
 interface ListMarkerMatch {
   readonly ordered: boolean;
@@ -480,6 +503,36 @@ const isListContinuationLine = (line: string): boolean => {
   }
   return /^[ \t]/u.test(line);
 };
+
+const stripContainerMarkers = (line: string): string => {
+  let current = line;
+  for (let guard = 0; guard < 64; guard += 1) {
+    const quote = /^ {0,3}> ?/u.exec(current);
+    if (quote !== null) {
+      current = current.slice(quote[0].length);
+      continue;
+    }
+    if (isThematicBreak(current)) {
+      return current;
+    }
+    const list = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/u.exec(current);
+    if (list !== null) {
+      current = current.slice(list[0].length);
+      continue;
+    }
+    break;
+  }
+  return current;
+};
+
+const quoteLeafAllowsLazyContinuation = (leaf: string): boolean =>
+  leaf.length > 0 &&
+  !isBlankLine(leaf) &&
+  !isThematicBreak(leaf) &&
+  !isAtxHeading(leaf) &&
+  !isIndentedCode(leaf) &&
+  !isHtmlBlockStartLine(leaf) &&
+  matchFenceOpen(leaf) === undefined;
 
 const completeBlock = (
   text: string,
@@ -657,6 +710,7 @@ const scanBlockquote = (text: string, start: number, finalized: boolean): ScanRe
   let cursor = start;
   let lastContentEnd = start;
   let lazyAllowed = true;
+  let quoteFence: FenceOpenInfo | undefined = undefined;
   while (cursor < text.length) {
     const line = readLine(text, cursor);
     const content = text.slice(line.start, line.contentEnd);
@@ -666,11 +720,27 @@ const scanBlockquote = (text: string, start: number, finalized: boolean): ScanRe
       }
       return completeBlock(text, start, lastContentEnd, line.start, 'block');
     }
-    if (!isBlockquote(content) && (!lazyAllowed || isMarkdownBlockStartLine(content))) {
-      return completeBlock(text, start, lastContentEnd, line.start, 'block');
+    if (!isBlockquote(content)) {
+      if (!lazyAllowed || isParagraphInterruptingBlockStart(content)) {
+        return completeBlock(text, start, lastContentEnd, line.start, 'block');
+      }
+    } else {
+      const leaf = stripContainerMarkers(content);
+      if (quoteFence !== undefined) {
+        if (isFenceClose(leaf, quoteFence)) {
+          quoteFence = undefined;
+        }
+        lazyAllowed = false;
+      } else {
+        const fence = matchFenceOpen(leaf);
+        if (fence !== undefined) {
+          quoteFence = fence;
+          lazyAllowed = false;
+        } else {
+          lazyAllowed = quoteLeafAllowsLazyContinuation(leaf);
+        }
+      }
     }
-    const inner = isBlockquote(content) ? content.replace(/^ {0,3}> ?/u, '') : content;
-    lazyAllowed = !isBlankLine(inner) && !isMarkdownBlockStartLine(inner) && !isBlockquote(inner);
     lastContentEnd = line.contentEnd;
     if (!line.hasNewline && !finalized) {
       return genericTailFrom(text, start, false);
@@ -724,7 +794,7 @@ const scanList = (text: string, start: number, finalized: boolean): ScanResult =
     }
     if (
       !isListContinuationLine(content) &&
-      isMarkdownBlockStartLine(content) &&
+      isParagraphInterruptingBlockStart(content) &&
       line.start !== start
     ) {
       return completeBlock(text, start, lastContentEnd, line.start, 'block');
@@ -855,9 +925,18 @@ interface ParagraphPiece {
   readonly text: string;
 }
 
+interface LongUnclosedRecord {
+  readonly openerStart: number;
+  readonly pieceIndex: number;
+  readonly start: number;
+  readonly triggerChars: readonly string[];
+  checkedLength: number;
+}
+
 interface OpenParagraphState {
   readonly start: number;
   readonly pieces: ParagraphPiece[];
+  readonly longUnclosed: LongUnclosedRecord[];
   pieceEnd: number;
   fallback: boolean;
 }
@@ -897,17 +976,6 @@ const createInlineScanState = (): InlineScanState => ({
   pendingAmp: false,
   pendingAngle: false,
 });
-
-const resetInlineScanState = (state: InlineScanState): void => {
-  state.codeTicks = undefined;
-  state.delimiters.length = 0;
-  state.bracketDepth = 0;
-  state.parenDepth = 0;
-  state.parenQuote = undefined;
-  state.parenAngle = false;
-  state.pendingAngle = false;
-  state.pendingAmp = false;
-};
 
 const isInlineClosed = (state: InlineScanState): boolean =>
   state.codeTicks === undefined &&
@@ -1153,51 +1221,144 @@ const MAX_UNCLOSED_INLINE_CHARS = 128;
 interface ParagraphAdvanceResult {
   readonly fallback: boolean;
   readonly fallbackText: string;
+  readonly longUnclosed: LongUnclosedRecord[];
   readonly pieceEnd: number;
   readonly pieces: ParagraphPiece[];
   readonly tailText: string;
 }
+
+const needsMarkdownParseFor = (content: string): boolean =>
+  /[\\`*_~[\]<>&]/u.test(content) || /(?:https?:\/\/|www\.|@)/iu.test(content);
+
+interface OpenerInfo {
+  readonly end: number;
+  readonly triggerChars: readonly string[];
+}
+
+const openerInfoAt = (text: string, index: number): OpenerInfo => {
+  const char = text.charAt(index);
+  if (char === '*' || char === '_' || char === '~' || char === '`') {
+    return { end: index + countRun(text, index, char), triggerChars: [char] };
+  }
+  if (char === '[') {
+    return { end: index + 1, triggerChars: [']'] };
+  }
+  if (char === '<') {
+    return { end: index + 1, triggerChars: ['>'] };
+  }
+  if (char === '&') {
+    return { end: index + 1, triggerChars: [';'] };
+  }
+  if (char === '(') {
+    return { end: index + 1, triggerChars: [')'] };
+  }
+  return { end: index + 1, triggerChars: [char] };
+};
+
+const findRelaxedWhitespaceBoundary = (
+  text: string,
+  scanStart: number
+): { readonly contentEnd: number; readonly whitespaceEnd: number } | undefined => {
+  const state = createInlineScanState();
+  let index = scanStart;
+  while (index < text.length) {
+    const char = text.charAt(index);
+    if (isMarkdownWhitespace(char) && isInlineClosed(state)) {
+      const contentEnd = index;
+      let runEnd = index;
+      while (runEnd < text.length && isMarkdownWhitespace(text.charAt(runEnd))) {
+        runEnd += 1;
+      }
+      if (runEnd < text.length) {
+        return { contentEnd, whitespaceEnd: runEnd };
+      }
+      return undefined;
+    }
+    const step = advanceInlineScanner(text, index, state);
+    index = step.nextIndex;
+  }
+  return undefined;
+};
+
+const constructClosesInText = (text: string, start: number): boolean => {
+  const state = createInlineScanState();
+  let sawOpen = false;
+  let index = start;
+  while (index < text.length) {
+    const step = advanceInlineScanner(text, index, state);
+    index = step.nextIndex;
+    if (isInlineClosed(state)) {
+      if (sawOpen) {
+        return true;
+      }
+    } else {
+      sawOpen = true;
+    }
+  }
+  return false;
+};
 
 const advanceParagraphPieces = (
   paragraphText: string,
   previous: OpenParagraphState | undefined,
   start: number
 ): ParagraphAdvanceResult => {
+  const fallbackResult = (): ParagraphAdvanceResult => ({
+    fallback: true,
+    fallbackText: paragraphText,
+    longUnclosed: [],
+    pieceEnd: 0,
+    pieces: [],
+    tailText: '',
+  });
+
   if (previous !== undefined && previous.start === start && previous.fallback) {
-    return {
-      fallback: true,
-      fallbackText: paragraphText,
-      pieceEnd: 0,
-      pieces: [],
-      tailText: '',
-    };
+    return fallbackResult();
   }
 
   if (paragraphText.startsWith(' ') || paragraphText.startsWith('\t')) {
-    return {
-      fallback: true,
-      fallbackText: paragraphText,
-      pieceEnd: 0,
-      pieces: [],
-      tailText: '',
-    };
+    return fallbackResult();
   }
 
   const usablePrevious =
     previous !== undefined && previous.start === start && !previous.fallback ? previous : undefined;
   let cursor = usablePrevious?.pieceEnd ?? 0;
   const pieces: ParagraphPiece[] = usablePrevious === undefined ? [] : [...usablePrevious.pieces];
+  let records: LongUnclosedRecord[] =
+    usablePrevious === undefined ? [] : usablePrevious.longUnclosed.map(record => ({ ...record }));
+
+  for (let recordIndex = 0; recordIndex < records.length; recordIndex += 1) {
+    const record = records[recordIndex];
+    if (record === undefined) {
+      continue;
+    }
+    const newText = paragraphText.slice(record.checkedLength);
+    record.checkedLength = paragraphText.length;
+    if (!record.triggerChars.some(char => newText.includes(char))) {
+      continue;
+    }
+    if (!constructClosesInText(paragraphText, record.openerStart)) {
+      continue;
+    }
+    // A construct we split while unclosed has now closed: reparse its pieces as valid markdown.
+    pieces.splice(record.pieceIndex);
+    records = records.slice(0, recordIndex);
+    cursor = record.start;
+    break;
+  }
+
   const partialResult = (pieceEnd: number, tailText: string): ParagraphAdvanceResult => {
     if (tailText.length > 0 && startsMarkdownBlock(tailText)) {
-      return {
-        fallback: true,
-        fallbackText: paragraphText,
-        pieceEnd: 0,
-        pieces: [],
-        tailText: '',
-      };
+      return fallbackResult();
     }
-    return { fallback: false, fallbackText: '', pieceEnd, pieces, tailText };
+    return {
+      fallback: false,
+      fallbackText: '',
+      longUnclosed: records,
+      pieceEnd,
+      pieces,
+      tailText,
+    };
   };
   while (cursor < paragraphText.length) {
     if (isMarkdownWhitespace(paragraphText[cursor])) {
@@ -1231,15 +1392,56 @@ const advanceParagraphPieces = (
         unclosedSince = -1;
       } else if (wasClosed || unclosedSince === -1) {
         unclosedSince = index;
-      } else if (index - unclosedSince > MAX_UNCLOSED_INLINE_CHARS) {
-        // Treat a long-unclosed construct as literal so one stray opener cannot disable incremental splitting.
-        resetInlineScanState(scanState);
-        unclosedSince = -1;
       }
       index = step.nextIndex;
     }
 
     if (contentEnd === -1 || whitespaceEnd === -1) {
+      if (
+        unclosedSince !== -1 &&
+        paragraphText.length - unclosedSince > MAX_UNCLOSED_INLINE_CHARS
+      ) {
+        const opener = openerInfoAt(paragraphText, unclosedSince);
+        const boundary = findRelaxedWhitespaceBoundary(paragraphText, opener.end);
+        if (boundary !== undefined) {
+          const degradedContent = paragraphText.slice(cursor, boundary.contentEnd);
+          const degradedWhitespace = paragraphText.slice(
+            boundary.contentEnd,
+            boundary.whitespaceEnd
+          );
+          const classified = classifyWhitespaceRun(degradedWhitespace);
+          if (!classified.safe) {
+            return fallbackResult();
+          }
+          const needsMarkdownParse = needsMarkdownParseFor(degradedContent);
+          if (
+            degradedContent.length > 0 &&
+            needsMarkdownParse &&
+            startsMarkdownBlock(degradedContent)
+          ) {
+            return fallbackResult();
+          }
+          records = [
+            ...records,
+            {
+              checkedLength: paragraphText.length,
+              openerStart: unclosedSince,
+              pieceIndex: pieces.length,
+              start: cursor,
+              triggerChars: opener.triggerChars,
+            },
+          ];
+          pieces.push({
+            kind: needsMarkdownParse ? 'markdown' : 'raw',
+            text: degradedContent,
+          });
+          if (classified.normalized.length > 0) {
+            pieces.push({ kind: 'raw', text: classified.normalized });
+          }
+          cursor = boundary.whitespaceEnd;
+          continue;
+        }
+      }
       return partialResult(cursor, paragraphText.slice(cursor));
     }
 
@@ -1247,25 +1449,12 @@ const advanceParagraphPieces = (
     const whitespace = paragraphText.slice(contentEnd, whitespaceEnd);
     const classified = classifyWhitespaceRun(whitespace);
     if (!classified.safe) {
-      return {
-        fallback: true,
-        fallbackText: paragraphText,
-        pieceEnd: 0,
-        pieces: [],
-        tailText: '',
-      };
+      return fallbackResult();
     }
 
-    const needsMarkdownParse =
-      /[\\`*_~[\]<>&]/u.test(content) || /(?:https?:\/\/|www\.|@)/iu.test(content);
+    const needsMarkdownParse = needsMarkdownParseFor(content);
     if (content.length > 0 && needsMarkdownParse && startsMarkdownBlock(content)) {
-      return {
-        fallback: true,
-        fallbackText: paragraphText,
-        pieceEnd: 0,
-        pieces: [],
-        tailText: '',
-      };
+      return fallbackResult();
     }
     if (content.length > 0) {
       pieces.push({ kind: needsMarkdownParse ? 'markdown' : 'raw', text: content });
@@ -1464,9 +1653,16 @@ const advanceRowState = (state: RowState, text: string, now: number): RowAdvance
     const paragraphText = result.tail.text;
     const advanced = advanceParagraphPieces(paragraphText, state.openParagraph, result.tail.start);
     state.openParagraph = advanced.fallback
-      ? { fallback: true, pieceEnd: 0, pieces: [], start: result.tail.start }
+      ? {
+          fallback: true,
+          longUnclosed: [],
+          pieceEnd: 0,
+          pieces: [],
+          start: result.tail.start,
+        }
       : {
           fallback: false,
+          longUnclosed: advanced.longUnclosed,
           pieceEnd: advanced.pieceEnd,
           pieces: advanced.pieces,
           start: result.tail.start,
@@ -1542,6 +1738,7 @@ const renderPlanBlocks = (
           paragraphResult ?? {
             fallback: true,
             fallbackText: tail.text,
+            longUnclosed: [],
             pieceEnd: 0,
             pieces: [],
             tailText: '',

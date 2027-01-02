@@ -1054,6 +1054,55 @@ describe('incremental streaming markdown rendering', () => {
     });
   });
 
+  it('matches the full renderer for lazy continuations and long inline constructs', () => {
+    const cases = [
+      '> > foo\nbar',
+      '> - foo\nbar',
+      '> foo\n<https://example.com>',
+      '> foo\n<span>text</span>',
+      '- item\n<https://example.com>',
+      '- item\n<span>text</span>',
+      `**${'bold '.repeat(30)}end**`,
+      `\`${'code '.repeat(30)}end\``,
+    ];
+
+    cases.forEach((finalText, index) => {
+      const conversationId = `stream-lazy-inline-${index}`;
+      const event = createAssistantMessage(finalText);
+      setAssistantStreamingText(conversationId, event.id, '');
+      const view = render(
+        <AgentConversationItemView
+          conversationId={conversationId}
+          item={{ event, type: 'event' }}
+          streamingMessageId={event.id}
+        />
+      );
+      const reference = render(<ReferenceMarkdown kind="assistant-streaming" text="" />);
+
+      let streamed = '';
+      for (const chunk of chunksOf(finalText, 7)) {
+        streamed += chunk;
+        setAssistantStreamingText(conversationId, event.id, streamed);
+        reference.rerender(<ReferenceMarkdown kind="assistant-streaming" text={streamed} />);
+        expect(markdownHtml(view.container)).toBe(markdownHtml(reference.container));
+      }
+
+      clearAssistantStreamingText(conversationId);
+      view.rerender(
+        <AgentConversationItemView
+          conversationId={conversationId}
+          item={{ event, type: 'event' }}
+          streamingMessageId={undefined}
+        />
+      );
+      reference.rerender(<ReferenceMarkdown kind="assistant-finalized" text={finalText} />);
+      expect(markdownHtml(view.container)).toBe(markdownHtml(reference.container));
+
+      view.unmount();
+      reference.unmount();
+    });
+  });
+
   it('keeps disallowed links and images safe through the streaming path', () => {
     const conversationId = 'stream-safety';
     const finalText =

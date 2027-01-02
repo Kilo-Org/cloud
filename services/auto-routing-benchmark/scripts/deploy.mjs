@@ -231,6 +231,21 @@ const workerDeployments = z.array(
     versions: z.array(z.object({ version_id: z.string().min(1), percentage: z.number() })),
   })
 );
+
+function soleVersion(deployments, maxCreatedAt = Infinity) {
+  let newest;
+  for (const deployment of deployments ?? []) {
+    if (
+      deployment.created_on <= maxCreatedAt &&
+      (newest === undefined || deployment.created_on > newest.created_on)
+    ) {
+      newest = deployment;
+    }
+  }
+  return newest?.versions.length === 1 && newest.versions[0].percentage === 100
+    ? newest.versions[0].version_id
+    : undefined;
+}
 const workerVersion = z.object({
   annotations: z.object({ 'workers/message': z.string().optional() }).passthrough().optional(),
 });
@@ -564,31 +579,15 @@ async function deploy() {
       ? message.slice(CONTAINER_INPUTS_PREFIX.length)
       : undefined;
   };
-  const liveDeployment = async () => {
-    const deployments = await readJson(
-      ['deployments', 'list', '--json'],
-      workerDeployments,
-      commandTimeoutMs
-    );
-    const newest = deployments?.sort((a, b) => b.created_on - a.created_on)[0];
-    return newest?.versions.length === 1 && newest.versions[0].percentage === 100
-      ? newest
-      : undefined;
-  };
-  const rolledOutContainerInputs = async () => {
+  const listDeployments = async () =>
+    readJson(['deployments', 'list', '--json'], workerDeployments, commandTimeoutMs);
+  const rolledOutVersionId = async deploymentsSnapshot => {
     const tracked = await trackedApplications(commandTimeoutMs);
     if (!tracked) return undefined;
     const changedAt = Math.min(...tracked.map(application => application.updated_at));
-    const deployments = await readJson(
-      ['deployments', 'list', '--json'],
-      workerDeployments,
-      commandTimeoutMs
-    );
-    const live = deployments
-      ?.filter(deployment => deployment.created_on <= changedAt)
-      .sort((a, b) => b.created_on - a.created_on)[0];
-    if (live?.versions.length !== 1 || live.versions[0].percentage !== 100) return undefined;
-    return markerOf(live.versions[0].version_id);
+    const deployments =
+      deploymentsSnapshot === undefined ? await listDeployments() : deploymentsSnapshot;
+    return deployments ? soleVersion(deployments, changedAt) : undefined;
   };
   /**
    * A deploy that failed after its Worker version went live leaves new code beside
@@ -598,13 +597,20 @@ async function deploy() {
    * image already pushed it only restarts the rollout.
    */
   const recoverHalfApplied = async error => {
-    const live = await liveDeployment();
-    const liveMarker = live && (await markerOf(live.versions[0].version_id));
-    const applied = await rolledOutContainerInputs();
+    const deployments = await listDeployments();
+    const liveVersionId = deployments ? soleVersion(deployments) : undefined;
+    const appliedVersionId = await rolledOutVersionId(deployments ?? []);
+    const liveMarker = liveVersionId === undefined ? undefined : await markerOf(liveVersionId);
+    const appliedMarker =
+      appliedVersionId === undefined
+        ? undefined
+        : appliedVersionId === liveVersionId
+          ? liveMarker
+          : await markerOf(appliedVersionId);
     const state = marker =>
       marker === undefined ? 'unknown' : marker === inputs.hash ? 'ours' : 'other';
     const liveState = state(liveMarker);
-    const appliedState = state(applied);
+    const appliedState = state(appliedMarker);
     report('deploy_failure_state', { live: liveState, applied: appliedState });
     // Only a positively observed half-apply is re-run: this deploy's code is the
     // live Worker version and the containers are on another image. An unreadable
@@ -700,7 +706,8 @@ async function deploy() {
   };
   try {
     phase = 'plan';
-    const rolledOut = await rolledOutContainerInputs();
+    const rolledOutVersion = await rolledOutVersionId();
+    const rolledOut = rolledOutVersion === undefined ? undefined : await markerOf(rolledOutVersion);
     let skipRollout = rolledOut === inputs.hash;
     report('container_inputs', {
       inputs: inputs.hash,

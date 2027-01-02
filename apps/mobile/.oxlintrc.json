@@ -44,6 +44,10 @@
       "specifier": "../../tools/oxlint/no-date-parse/index.ts"
     },
     {
+      "name": "mobile-date-format-guard",
+      "specifier": "../../tools/oxlint/mobile-date-format-guard/index.ts"
+    },
+    {
       "name": "mobile-tap-target",
       "specifier": "../../tools/oxlint/mobile-tap-target/index.ts"
     },
@@ -447,6 +451,7 @@
     "validated-route-params/require-parsed-param": "error",
     "hermes-compat/no-es2023-array-methods": "error",
     "no-date-parse/no-date-parse": "error",
+    "mobile-date-format-guard/require-invalid-date-check": "error",
     "sheet-safe-area/require-bottom-inset": "error",
     "mobile-tap-target/no-subminimum-pressable-height": "error",
     "mobile-selectable-text/no-raw-selectable-text": "error",
@@ -619,6 +624,7 @@
         "anti-slop/no-unknown-returns": "off",
         "hermes-compat/no-es2023-array-methods": "off",
         "no-date-parse/no-date-parse": "off",
+        "mobile-date-format-guard/require-invalid-date-check": "off",
         "no-literal-copy/no-literal-copy": "off",
         "no-restricted-globals": "off",
         "no-restricted-imports": "off",
@@ -628,6 +634,41 @@
         "no-json-stringify-equality/no-json-stringify-equality": "off",
         "sheet-safe-area/require-bottom-inset": "off",
         "zod-utils/no-inline-zod-schema": "off"
+      }
+    },
+    {
+      // Existing mobile date formatting call sites pass parseTimestamp() or an
+      // unvalidated date string without an Invalid Date guard; they are
+      // grandfathered here so new calls check the date before formatting.
+      "files": [
+        "src/components/account/data-export-row.tsx",
+        "src/components/agent-briefing/briefing-window.ts",
+        "src/components/agents/environment-build-detail.tsx",
+        "src/components/agents/model-selector.tsx",
+        "src/components/agents/session-compute-section.tsx",
+        "src/components/agents/session-sandbox-section.tsx",
+        "src/components/chat/chat-details-sheet.tsx",
+        "src/components/coding-plans/coding-plan-detail-screen.tsx",
+        "src/components/coding-plans/coding-plans-screen.tsx",
+        "src/components/credits/credit-expiry-note.tsx",
+        "src/components/credits/credit-history-rows.tsx",
+        "src/components/device-sessions-screen.tsx",
+        "src/components/kilo-pass/kilo-pass-history-sections.tsx",
+        "src/components/kilo-pass/kilo-pass-management.tsx",
+        "src/components/organization/credit-activity-screen.tsx",
+        "src/components/organization/invited-member-row.tsx",
+        "src/components/passkey-list-row.tsx",
+        "src/components/security-agent/audit-report-screen.tsx",
+        "src/components/security-agent/finding-details-panel.tsx",
+        "src/components/session-changes/session-changes-screen.tsx",
+        "src/components/ssh/known-hosts-screen.tsx",
+        "src/glanceable-android/count-format.ts",
+        "src/lib/format.ts",
+        "src/lib/instance-picker-rows.ts",
+        "src/lib/organization/model-access.ts"
+      ],
+      "rules": {
+        "mobile-date-format-guard/require-invalid-date-check": "off"
       }
     },
     {

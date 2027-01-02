@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "mobile-date-format-guard", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "mobile-date-format-guard/require-invalid-date-check": "error"
+  }
+}

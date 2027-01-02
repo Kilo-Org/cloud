@@ -1,8 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 import { QueryError } from '@/components/query-error';
-import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
-import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
+import { reportRenderBoundaryError } from '@/lib/telemetry/render-error-reporting';
 
 type Props = {
   children: ReactNode;
@@ -37,31 +36,11 @@ export class PanelErrorBoundary extends Component<Props, State> {
 
   // eslint-disable-next-line class-methods-use-this -- React lifecycle requires instance method
   override componentDidCatch(error: unknown, errorInfo: ErrorInfo): void {
-    try {
-      // A boundary stops the error from reaching Sentry's global handler, so
-      // this is the only telemetry the panel crash produces. Report through
-      // the shared sink with the subsystem/operation tags and a component
-      // stack; the fingerprint groups the same panel crash.
-      const componentStack = errorInfo.componentStack?.trim() ?? '';
-      captureTelemetry({
-        level: 'error',
-        error,
-        tags: {
-          'error.subsystem': 'security-agent-finding-detail',
-          'error.operation': 'render_panel',
-        },
-        ...(componentStack.length > 0
-          ? { extra: { componentStack: truncateComponentStack(componentStack) } }
-          : {}),
-        fingerprint: [
-          'security-agent-finding-detail',
-          'render_panel',
-          ...errorFingerprintParts(error),
-        ],
-      });
-    } catch {
-      // Telemetry must never throw into the render path.
-    }
+    reportRenderBoundaryError(error, {
+      componentStack: errorInfo.componentStack,
+      subsystem: 'security-agent-finding-detail',
+      operation: 'render_panel',
+    });
   }
 
   override render(): ReactNode {

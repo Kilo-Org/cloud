@@ -460,6 +460,19 @@ function missingStatus(entry: BenchmarkPair): BenchmarkProfileEntryStatus {
   };
 }
 
+function statusFromReport(
+  entry: BenchmarkPair,
+  classification: Extract<AdmissionClass, { kind: 'report' }>
+): BenchmarkProfileEntryStatus {
+  return {
+    entry,
+    status: classification.status,
+    failureReason:
+      classification.status === 'failed' ? boundFailureReason(classification.failureReason) : null,
+    ...(classification.failure ? { failure: classification.failure } : {}),
+  };
+}
+
 export function buildPendingUpsertValues(
   entry: BenchmarkPair,
   current: CurrentProfileContext,
@@ -882,15 +895,7 @@ export async function registerProfiles(
         if (currentRow) return statusFromRow(entry, currentRow);
         return pendingStatus(entry);
       }
-      return {
-        entry,
-        status: classification.status,
-        failureReason:
-          classification.status === 'failed'
-            ? boundFailureReason(classification.failureReason)
-            : null,
-        ...(classification.failure ? { failure: classification.failure } : {}),
-      };
+      return statusFromReport(entry, classification);
     });
 
     return { statuses };
@@ -930,23 +935,24 @@ export async function lookupProfileStatuses(
   const preStatuses: Array<BenchmarkProfileEntryStatus | null> = [];
 
   for (const entry of input.pairs) {
-    const rows = byEntry.get(benchmarkPairKey(entry)) ?? [];
-    const permanentRow = permanentFailureRowForEntry(rows, current, entry);
-    if (permanentRow) {
-      preStatuses.push(statusFromRow(entry, permanentRow));
+    const key = benchmarkPairKey(entry);
+    const classification = classifyProfileAdmission(
+      byEntry.get(key) ?? [],
+      current,
+      entry,
+      false,
+      historyKeys.has(key)
+    );
+    if (classification.kind === 'report') {
+      preStatuses.push(statusFromReport(entry, classification));
       continue;
     }
-    const currentRow = rows.find(row => isCurrentBenchmarkProfile(row, current, entry));
-    if (currentRow) {
-      preStatuses.push(statusFromRow(entry, currentRow));
+    if (classification.charged) {
+      preStatuses.push(missingStatus(entry));
       continue;
     }
-    if (rows.length > 0 || historyKeys.has(benchmarkPairKey(entry))) {
-      staleToAdmit.push(entry);
-      preStatuses.push(null);
-      continue;
-    }
-    preStatuses.push(missingStatus(entry));
+    staleToAdmit.push(entry);
+    preStatuses.push(null);
   }
 
   let postRows: ProfileRow[] = [];

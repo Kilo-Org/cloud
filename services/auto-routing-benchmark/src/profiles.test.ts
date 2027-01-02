@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MAX_POOL_ENTRIES, type BenchmarkPair } from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH,
+  MAX_POOL_ENTRIES,
+  type BenchmarkPair,
+} from '@kilocode/auto-routing-contracts';
 import type * as DbSchemaModule from './db-schema';
 import type * as DrizzleOrmModule from 'drizzle-orm';
 import type { ProfileRow } from './profiles';
@@ -1345,6 +1349,39 @@ describe('lookupProfileStatuses', () => {
     );
     expect(current?.status).toBe('ready');
     expect(current?.run_id).toBe('winner-run');
+    expect(store.events).toHaveLength(0);
+  });
+
+  it('reports a permanent sibling over a current row with bounded failure details', async () => {
+    const longReason = `Six proven runs failed. ${'detail '.repeat(100)}`.trim();
+    store.seedProfile(profileRow({ model: 'perm/sibling', status: 'ready' }));
+    store.seedProfile(
+      profileRow({
+        model: 'perm/sibling',
+        status: 'unavailable',
+        repetitions: REPS - 1,
+        failure_reason: longReason,
+        failure_class: 'provider_unavailable',
+        failure_attempts: 6,
+      })
+    );
+
+    const result = await lookupProfileStatuses({} as D1Database, config, {
+      pairs: [entry('perm/sibling')],
+      now: NOW,
+    });
+
+    expect(result.statuses).toEqual([
+      {
+        entry: entry('perm/sibling'),
+        status: 'failed',
+        failureReason: longReason.slice(0, BENCHMARK_PROFILE_FAILURE_REASON_MAX_LENGTH),
+        failure: expect.objectContaining({
+          kind: 'permanent',
+          failureClass: 'provider_unavailable',
+        }),
+      },
+    ]);
     expect(store.events).toHaveLength(0);
   });
 

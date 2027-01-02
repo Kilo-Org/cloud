@@ -2301,27 +2301,96 @@ export class DeployTokenDO extends DurableObject<Env> {
   #ensureSweepScheduled(now: number): void {
     this.#db
       .insert(schema.deployTokenSweep)
-      .values({ id: 1, nextSweepAt: now + DEPLOY_TOKEN_SWEEP_INTERVAL_MS, page: null })
+      .values({
+        id: 1,
+        nextSweepAt: now + DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
+        page: null,
+        pendingSweepAt: null,
+      })
       .onConflictDoNothing()
       .run();
   }
 
-  /** Brings the next sweep forward to `at` when it is later. */
+  /**
+   * Brings the next sweep forward to `at` when it is later. When a sweep is already due or
+   * running, a follow-up requested for a later time is kept in `pending_sweep_at` instead of
+   * being discarded, so a near-term orphan reconciliation sweep is not lost.
+   */
   #requestSweep(at: number): void {
     this.#db
       .insert(schema.deployTokenSweep)
-      .values({ id: 1, nextSweepAt: at, page: null })
+      .values({ id: 1, nextSweepAt: at, page: null, pendingSweepAt: null })
       .onConflictDoUpdate({
         target: schema.deployTokenSweep.id,
-        set: { nextSweepAt: sql`min(${schema.deployTokenSweep.nextSweepAt}, ${at})` },
+        set: {
+          nextSweepAt: sql`CASE
+            WHEN ${at} < ${schema.deployTokenSweep.nextSweepAt} THEN ${at}
+            ELSE ${schema.deployTokenSweep.nextSweepAt}
+          END`,
+          pendingSweepAt: sql`CASE
+            WHEN ${at} > ${schema.deployTokenSweep.nextSweepAt} THEN
+              CASE
+                WHEN ${schema.deployTokenSweep.pendingSweepAt} IS NULL
+                  OR ${at} < ${schema.deployTokenSweep.pendingSweepAt}
+                  THEN ${at}
+                ELSE ${schema.deployTokenSweep.pendingSweepAt}
+              END
+            ELSE ${schema.deployTokenSweep.pendingSweepAt}
+          END`,
+        },
       })
       .run();
   }
 
-  #setSweep(nextSweepAt: number, page: number | null): void {
+  /**
+   * Defers a sweep (retry, hold, budget, or continuation) without dropping a follow-up request
+   * that arrived concurrently: an earlier pull-forward of `next_sweep_at` is moved into
+   * `pending_sweep_at` so retry and hold backoff still applies before it runs.
+   */
+  #deferSweep(startedNextSweepAt: number, nextSweepAt: number, page: number | null): void {
     this.#db
       .update(schema.deployTokenSweep)
-      .set({ nextSweepAt, page })
+      .set({
+        nextSweepAt,
+        page,
+        pendingSweepAt: sql`CASE
+          WHEN ${schema.deployTokenSweep.nextSweepAt} < ${startedNextSweepAt} THEN
+            CASE
+              WHEN ${schema.deployTokenSweep.pendingSweepAt} IS NULL
+                OR ${schema.deployTokenSweep.nextSweepAt} < ${schema.deployTokenSweep.pendingSweepAt}
+                THEN ${schema.deployTokenSweep.nextSweepAt}
+              ELSE ${schema.deployTokenSweep.pendingSweepAt}
+            END
+          ELSE ${schema.deployTokenSweep.pendingSweepAt}
+        END`,
+      })
+      .where(eq(schema.deployTokenSweep.id, 1))
+      .run();
+  }
+
+  /**
+   * Completes a sweep atomically: a concurrent pull-forward earlier than the sweep's start is
+   * preserved, otherwise the next sweep is the earlier of the daily cadence and any pending
+   * follow-up request. `page` always resets so the follow-up starts from page 1.
+   */
+  #completeSweep(startedNextSweepAt: number, dailyNext: number): void {
+    this.#db
+      .update(schema.deployTokenSweep)
+      .set({
+        page: null,
+        nextSweepAt: sql`CASE
+          WHEN ${schema.deployTokenSweep.nextSweepAt} < ${startedNextSweepAt}
+            THEN ${schema.deployTokenSweep.nextSweepAt}
+          WHEN ${schema.deployTokenSweep.pendingSweepAt} IS NOT NULL
+            THEN min(${schema.deployTokenSweep.pendingSweepAt}, ${dailyNext})
+          ELSE ${dailyNext}
+        END`,
+        pendingSweepAt: sql`CASE
+          WHEN ${schema.deployTokenSweep.nextSweepAt} < ${startedNextSweepAt}
+            THEN ${schema.deployTokenSweep.pendingSweepAt}
+          ELSE NULL
+        END`,
+      })
       .where(eq(schema.deployTokenSweep.id, 1))
       .run();
   }
@@ -2343,17 +2412,29 @@ export class DeployTokenDO extends DurableObject<Env> {
       .get();
     const accountId = this.#config.cloudflareDeployAccountId;
     if (state === undefined || state.nextSweepAt > now || accountId === null) return;
+    const startedNextSweepAt = state.nextSweepAt;
     const soon = now + DEPLOY_TOKEN_DELETE_RETRY_MS;
     if (now < this.#cloudflareResumeAt()) {
-      this.#setSweep(this.#cloudflareResumeAt(), state.page);
+      this.#deferSweep(startedNextSweepAt, this.#cloudflareResumeAt(), state.page);
       return;
+    }
+    if (state.page === null && state.pendingSweepAt !== null && state.pendingSweepAt <= now) {
+      // This sweep starts from page 1, so an already-due follow-up was not serviced by a page it
+      // did not re-read; clear it before awaiting so a newer request is not masked by it.
+      this.#db
+        .update(schema.deployTokenSweep)
+        .set({ pendingSweepAt: null })
+        .where(
+          and(eq(schema.deployTokenSweep.id, 1), lte(schema.deployTokenSweep.pendingSweepAt, now))
+        )
+        .run();
     }
     const credential = await this.#credential.get();
     if (credential.status !== 'ok') {
       console.error('sts: deploy token sweep has no minting credential', {
         detail: credential.detail,
       });
-      this.#setSweep(now + RELAY_RETRY_MS, state.page);
+      this.#deferSweep(startedNextSweepAt, now + RELAY_RETRY_MS, state.page);
       return;
     }
     const tokens = new CloudflareTokens(accountId);
@@ -2362,14 +2443,18 @@ export class DeployTokenDO extends DurableObject<Env> {
     let left = budget;
     for (let read = 0; read < DEPLOY_TOKEN_SWEEP_PAGES_PER_ALARM; read += 1) {
       if (Date.now() < this.#cloudflareResumeAt()) {
-        this.#setSweep(Math.max(soon, this.#cloudflareResumeAt()), page);
+        this.#deferSweep(startedNextSweepAt, Math.max(soon, this.#cloudflareResumeAt()), page);
         return;
       }
       const listed = await tokens.list(credential.value, page, DEPLOY_TOKEN_SWEEP_PAGE_SIZE);
       if (listed.status !== 'ok') {
         console.error('sts: deploy token sweep could not list tokens', { detail: listed.detail });
         this.#noteFailure(listed);
-        this.#setSweep(Math.max(now + RELAY_RETRY_MS, this.#cloudflareResumeAt()), page);
+        this.#deferSweep(
+          startedNextSweepAt,
+          Math.max(now + RELAY_RETRY_MS, this.#cloudflareResumeAt()),
+          page
+        );
         return;
       }
       this.#endCredentialHold();
@@ -2383,7 +2468,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       for (const orphan of orphans) {
         if (left <= 0 || Date.now() < this.#cloudflareResumeAt()) {
           // Out of budget, or the credential hold or a 429's wait began: this page again later.
-          this.#setSweep(Math.max(soon, this.#cloudflareResumeAt()), page);
+          this.#deferSweep(startedNextSweepAt, Math.max(soon, this.#cloudflareResumeAt()), page);
           return;
         }
         left -= 1;
@@ -2391,13 +2476,13 @@ export class DeployTokenDO extends DurableObject<Env> {
       }
       if (deleted === 0) {
         if (listed.tokens.length < DEPLOY_TOKEN_SWEEP_PAGE_SIZE) {
-          this.#setSweep(now + DEPLOY_TOKEN_SWEEP_INTERVAL_MS, null);
+          this.#completeSweep(startedNextSweepAt, now + DEPLOY_TOKEN_SWEEP_INTERVAL_MS);
           return;
         }
         page += 1;
       }
     }
-    this.#setSweep(soon, page);
+    this.#deferSweep(startedNextSweepAt, soon, page);
   }
 
   /** Every writable token's live window, including windows checked in an earlier batch. */

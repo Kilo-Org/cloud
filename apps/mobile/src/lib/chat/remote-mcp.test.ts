@@ -564,9 +564,9 @@ describe('the outbound remote MCP fetch', () => {
     expect(skipped.bodyUsed).toBe(false);
 
     const skippedHead = post();
-    await remoteMcpFetch(skippedHead, { method: 'head' });
+    await remoteMcpFetch(skippedHead, { method: 'Head' });
     expect(expoFetchMock.mock.calls[2]?.[1]).toEqual(
-      expect.objectContaining({ method: 'head', body: undefined })
+      expect.objectContaining({ method: 'Head', body: undefined })
     );
     expect(skippedHead.bodyUsed).toBe(false);
   });
@@ -648,14 +648,16 @@ describe('the outbound remote MCP fetch', () => {
       throw new Error('expected a discovery call');
     }
 
-    expoFetchMock.mockResolvedValue(new Response('', { status: 404 }));
+    expoFetchMock.mockResolvedValue(new Response('', { status: 405 }));
     await call.deps.fetch('https://alpha.example.test/mcp', { method: 'POST' });
     expect(events).toEqual([]);
     expect(breadcrumbs).toHaveLength(1);
+    expect(breadcrumbs[0]?.data).toMatchObject({ 'error.source': 'fetch' });
 
     expoFetchMock.mockResolvedValue(new Response('', { status: 500 }));
     await call.deps.fetch('https://alpha.example.test/mcp', { method: 'POST' });
     expect(events).toHaveLength(1);
+    expect(events[0]?.tags).toMatchObject({ 'error.source': 'fetch' });
     expect(breadcrumbs).toHaveLength(1);
   });
 });

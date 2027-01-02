@@ -66,9 +66,9 @@ const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
   'apps/web/src/routers/**',
   'packages/web-shared/src/**',
 ];
-// Stays <= WEB_SOURCE_GUARD_TESTS.length (21) so every related shard runs at
-// least one test file even if --findRelatedTests adds zero extra files.
-export const MAX_RELATED_WEB_SHARDS = 20;
+// Both the GitHub workflow and the native runner pass --passWithNoTests, so
+// shards beyond the source-guard test count still exit cleanly when empty.
+export const MAX_RELATED_WEB_SHARDS = 36;
 // Native web-test shards run Jest with 6 workers in the 8-vCPU container. Shard
 // wall fits 11 + 1.06 * (summed file seconds) / 6 workers, with the longest
 // shard about 1.5x the balanced mean. Estimator inputs, in summed related-file
@@ -352,13 +352,12 @@ const RELATED_WEB_REQUIRED_TSCONFIG_PATHS = new Map([
 ]);
 // Reachable related-test count (including the source-guard tests) to shard count.
 // Shards only parallelize the same `--findRelatedTests` selection; a small
-// reachable set runs on fewer runners, and anything larger or unquantified
-// keeps the 20-shard ceiling.
+// reachable set runs on fewer runners, and anything larger keeps the 36-shard ceiling.
 const relatedWebShardsForTestCount = testCount => {
-  if (testCount <= 30) return 2;
-  if (testCount <= 60) return 4;
-  if (testCount <= 120) return 8;
-  if (testCount <= 200) return 14;
+  if (testCount <= 30) return 4;
+  if (testCount <= 60) return 6;
+  if (testCount <= 120) return 12;
+  if (testCount <= 200) return 20;
   return MAX_RELATED_WEB_SHARDS;
 };
 

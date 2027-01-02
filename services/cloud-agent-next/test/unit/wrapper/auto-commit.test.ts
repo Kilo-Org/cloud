@@ -14,6 +14,7 @@ import {
 import { runAutoCommit, type AutoCommitOptions } from '../../../wrapper/src/auto-commit.js';
 import { createWrapperKiloClient, type WrapperKiloClient } from '../../../wrapper/src/kilo-api.js';
 import type * as Utils from '../../../wrapper/src/utils.js';
+import { createSignedCommitGitMock } from './signed-commit-git-mock.js';
 
 vi.mock('../../../wrapper/src/utils.js', async () => {
   const actual = await vi.importActual<typeof Utils>('../../../wrapper/src/utils.js');
@@ -185,67 +186,36 @@ function setupSignedCommitGit(input: {
     input.diff ??
     `:100644 100644 ${'1'.repeat(40)} ${signedBlobSha} M\0file.ts\0` +
       `:100644 000000 ${'2'.repeat(40)} ${'0'.repeat(40)} D\0gone.ts\0`;
-  mockGit.mockImplementation(async (args, options) => {
-    if (args[0] === 'config' && args.includes('--get-all'))
-      return ok(`${input.configUrl ?? `https://github.com/${input.owner}/repo.git`}\n`);
-    if (args[0] === 'status')
-      return ok(statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' }));
-    if (args[0] === 'commit') return ok();
-    if (args.includes('reflog')) return raw(`${commitHash}\n`);
-    if (args.includes('cat-file') && args.includes('commit')) {
-      if (args.at(-1) === signedServerCommit)
-        return raw(
-          `tree ${signedTreeSha}\nparent ${signedParent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\ntest commit\n\nbody line\n`
-        );
-      return commitObject('test commit\n\nbody line\n');
-    }
-    if (args.includes('remote') && args.includes('get-url'))
-      return ok(`${input.configUrl ?? `https://github.com/${input.owner}/repo.git`}\n`);
-    if (args.includes('ls-remote')) {
-      const head = input.getRemoteHead
-        ? input.getRemoteHead()
-        : input.existingBranch
-          ? signedParent
-          : undefined;
-      return ok(head === undefined ? '' : `${head}\trefs/heads/feature/cool-stuff\n`);
-    }
-    if (args.includes('rev-list')) return ok(`${signedLocalHead}\n`);
-    if (args.includes('rev-parse')) {
-      const ref = args.at(-1) ?? '';
-      if (ref === '@{u}') return ok('origin/feature/cool-stuff\n');
-      if (ref === 'HEAD^{commit}') return ok(`${signedLocalHead}\n`);
-      if (ref.endsWith('^{tree}')) return ok(`${signedTreeSha}\n`);
-      if (ref.endsWith('^^{commit}')) return ok(`${signedParent}\n`);
-      if (ref.startsWith('refs/remotes/')) return ok(`${signedParent}\n`);
-      return { ...ok(), exitCode: 1 };
-    }
-    if (args.includes('merge-base')) return ok();
-    if (args.includes('diff-tree')) return raw(diff);
-    if (args.includes('cat-file') && args.some(arg => arg.startsWith('--batch-check'))) {
-      const shas = String(options?.stdin ?? '')
-        .trim()
-        .split('\n')
-        .filter(Boolean);
-      return raw(shas.map(sha => `${sha} blob ${signedContents.length}\n`).join(''));
-    }
-    if (args.includes('cat-file') && args.includes('--batch')) {
-      const shas = String(options?.stdin ?? '')
-        .trim()
-        .split('\n')
-        .filter(Boolean);
-      return {
-        ...ok(),
-        stdoutBytes: Buffer.concat(
-          shas.flatMap(sha => [
-            Buffer.from(`${sha} blob ${signedContents.length}\n`),
-            signedContents,
-            Buffer.from('\n'),
-          ])
-        ),
-      };
-    }
-    return ok();
-  });
+  const originUrl = input.configUrl ?? `https://github.com/${input.owner}/repo.git`;
+  mockGit.mockImplementation(
+    createSignedCommitGitMock({
+      branch: 'feature/cool-stuff',
+      localHead: signedLocalHead,
+      parent: signedParent,
+      remoteCommitId: signedServerCommit,
+      remoteRef: 'feature/cool-stuff',
+      changedBlob: signedContents,
+      getRemoteHead: () =>
+        input.getRemoteHead
+          ? input.getRemoteHead()
+          : input.existingBranch
+            ? signedParent
+            : undefined,
+      resolveTree: () => signedTreeSha,
+      resolveRemoteRef: () => signedParent,
+      resolveUpstream: () => 'origin/feature/cool-stuff',
+      getRemoteCommitText: () =>
+        `tree ${signedTreeSha}\nparent ${signedParent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\ntest commit\n\nbody line\n`,
+      getLocalCommitText: () =>
+        `tree ${'b'.repeat(40)}\ncommitter Test <test@example.com> 1788220800 +0000\n\ntest commit\n\nbody line\n`,
+      getDiffTree: () => diff,
+      getOriginUrl: () => originUrl,
+      getConfigUrl: () => originUrl,
+      getStatus: () =>
+        statusV2({ branch: 'feature/cool-stuff', upstream: 'origin/feature/cool-stuff' }),
+      getReflog: () => commitHash,
+    })
+  );
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {

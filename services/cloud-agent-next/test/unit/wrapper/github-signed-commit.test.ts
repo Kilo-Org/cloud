@@ -2,6 +2,7 @@ import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { publishSignedCommit } from '../../../wrapper/src/github-signed-commit.js';
 import type * as Utils from '../../../wrapper/src/utils.js';
+import { createSignedCommitGitMock } from './signed-commit-git-mock.js';
 
 vi.mock('../../../wrapper/src/utils.js', async () => {
   const actual = await vi.importActual<typeof Utils>('../../../wrapper/src/utils.js');
@@ -12,8 +13,6 @@ import { git } from '../../../wrapper/src/utils.js';
 
 const mockGit = vi.mocked(git);
 
-const ok = (stdout = '', stderr = ''): Utils.ExecResult => ({ stdout, stderr, exitCode: 0 });
-const raw = (stdout: string): Utils.ExecResult => ({ ...ok(), stdoutBytes: Buffer.from(stdout) });
 const requestUrl = (url: string | URL | Request): string =>
   typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
 
@@ -26,20 +25,6 @@ const localTree = '1'.repeat(40);
 const parentTree = '2'.repeat(40);
 const changedBlob = Buffer.from('hello signed world\n');
 const commitMessage = 'test commit\n\nbody line\n';
-
-function logicalGitArgs(args: string[]): string[] {
-  let index = 0;
-  while (index < args.length) {
-    if (args[index] === '--no-pager' || args[index] === '--no-optional-locks') {
-      index += 1;
-    } else if (args[index] === '-c') {
-      index += 2;
-    } else {
-      break;
-    }
-  }
-  return args.slice(index);
-}
 
 function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {}): {
   calls: string[][];
@@ -57,7 +42,6 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
   let failLocalUpdate = false;
   let trackingUpdateFailure: 'nonzero' | 'terminated' | null = null;
   let commitText = `tree ${localTree}\nparent ${parent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\n${commitMessage}`;
-  let lsRemoteCalls = 0;
 
   const treeFor = (commit: string): string | undefined => {
     if (commit === localHead) return localTree;
@@ -66,74 +50,28 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
     return undefined;
   };
 
-  mockGit.mockImplementation(async (args, options) => {
-    const command = logicalGitArgs(args);
-    calls.push(command);
-    if (command.includes('remote') && command.includes('get-url'))
-      return ok('https://github.com/kilo-org/repo.git\n');
-    if (command.includes('ls-remote')) {
-      lsRemoteCalls += 1;
-      if (lsRemoteCalls > 1 && failProbeLsRemote) return { ...ok(), exitCode: 1 };
-      return ok(remoteHead === null ? '' : `${remoteHead}\trefs/heads/${branch}\n`);
-    }
-    if (command[0] === 'fetch') return failProbeFetch ? { ...ok(), exitCode: 1 } : ok();
-    if (command[0] === 'update-ref') {
-      if (failLocalUpdate && command.includes(`refs/heads/${branch}`))
-        return { ...ok(), exitCode: 1 };
-      if (trackingUpdateFailure !== null && command.includes(`refs/remotes/origin/${branch}`)) {
-        return trackingUpdateFailure === 'nonzero'
-          ? { ...ok(), exitCode: 1 }
-          : { ...ok(), terminationReason: 'timeout' };
-      }
-      return ok();
-    }
-    if (command.includes('rev-list')) return ok(`${localHead}\n`);
-    if (command.includes('rev-parse')) {
-      const ref = command.at(-1) ?? '';
-      if (ref === 'HEAD^{commit}') return ok(`${localHead}\n`);
-      if (ref.endsWith('^^{commit}')) return ok(`${parent}\n`);
-      if (ref.endsWith('^{tree}')) {
-        const tree = treeFor(ref.slice(0, -'^{tree}'.length));
-        return tree === undefined ? { ...ok(), exitCode: 1 } : ok(`${tree}\n`);
-      }
-      if (ref.startsWith('refs/remotes/'))
-        return remoteHead === null ? { ...ok(), exitCode: 1 } : ok(`${remoteHead}\n`);
-      return { ...ok(), exitCode: 1 };
-    }
-    if (command.includes('merge-base')) return ok();
-    if (command.includes('diff-tree'))
-      return raw(`:100644 100644 ${'2'.repeat(40)} ${blobSha} M\0file.ts\0`);
-    if (command.includes('cat-file') && command.includes('commit')) {
-      const target = command.at(-1);
-      return raw(
-        target === remoteSignedCommit ? commitText : `tree ${localTree}\n\n${commitMessage}`
-      );
-    }
-    if (command.includes('cat-file') && command.some(arg => arg.startsWith('--batch-check'))) {
-      const shas = String(options?.stdin ?? '')
-        .trim()
-        .split('\n')
-        .filter(Boolean);
-      return raw(shas.map(sha => `${sha} blob ${changedBlob.length}\n`).join(''));
-    }
-    if (command.includes('cat-file') && command.includes('--batch')) {
-      const shas = String(options?.stdin ?? '')
-        .trim()
-        .split('\n')
-        .filter(Boolean);
-      return {
-        ...ok(),
-        stdoutBytes: Buffer.concat(
-          shas.flatMap(sha => [
-            Buffer.from(`${sha} blob ${changedBlob.length}\n`),
-            changedBlob,
-            Buffer.from('\n'),
-          ])
-        ),
-      };
-    }
-    return ok();
-  });
+  mockGit.mockImplementation(
+    createSignedCommitGitMock({
+      branch,
+      localHead,
+      parent,
+      remoteCommitId: remoteSignedCommit,
+      remoteRef: branch,
+      changedBlob,
+      calls,
+      getRemoteHead: () => remoteHead,
+      resolveTree: treeFor,
+      getRemoteCommitText: () => commitText,
+      getLocalCommitText: () => `tree ${localTree}\n\n${commitMessage}`,
+      getDiffTree: () => `:100644 100644 ${'2'.repeat(40)} ${blobSha} M\0file.ts\0`,
+      getOriginUrl: () => 'https://github.com/kilo-org/repo.git',
+      isLsRemoteFailure: callCount => callCount > 1 && failProbeLsRemote,
+      isFetchFailure: () => failProbeFetch,
+      isLocalUpdateFailure: () => failLocalUpdate,
+      getTrackingUpdateFailure: () => trackingUpdateFailure,
+      resolveRemoteRef: () => (remoteHead === null ? undefined : remoteHead),
+    })
+  );
 
   return {
     calls,

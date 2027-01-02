@@ -127,6 +127,24 @@ export function readTrpcErrorEnvelopeField(error: unknown, field: string): unkno
   return shaped?.[field];
 }
 
+/** Read a string field from the direct envelope first, then `shape.data`. */
+export function readTrpcErrorEnvelopeStringField(
+  error: unknown,
+  field: string
+): string | undefined {
+  const envelope = parseTrpcErrorEnvelope(error);
+  for (const data of [envelope?.data, envelope?.shape?.data]) {
+    if (!isRecord(data)) {
+      continue;
+    }
+    const parsed = StringSchema.safeParse(data[field]);
+    if (parsed.success) {
+      return parsed.data;
+    }
+  }
+  return undefined;
+}
+
 /** Read a string top-level `code` when the value carries one. */
 export function readTrpcErrorTopLevelCode(error: unknown): string | undefined {
   if (!isRecord(error)) {

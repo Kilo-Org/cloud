@@ -19,6 +19,7 @@ export {
   parseTrpcErrorEnvelope,
   readTrpcErrorEnvelopeData,
   readTrpcErrorEnvelopeField,
+  readTrpcErrorEnvelopeStringField,
   readTrpcErrorTopLevelCode,
   readTrpcZodFlattenedError,
   TrpcErrorClientDataSchema,

@@ -1,7 +1,6 @@
 import {
-  parseTrpcErrorEnvelope,
+  readTrpcErrorEnvelopeStringField,
   readTrpcErrorTopLevelCode,
-  TrpcErrorClientDataSchema,
 } from '@kilocode/app-shared/control-plane';
 import type { KiloSessionId } from './types';
 
@@ -10,14 +9,7 @@ export const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
 
 /** Read `data.code`, then `shape.data.code`, then top-level `code`. */
 export function readFetchSessionErrorCode(error: unknown): string | undefined {
-  const envelope = parseTrpcErrorEnvelope(error);
-  const direct = TrpcErrorClientDataSchema.safeParse(envelope?.data);
-  const shaped = TrpcErrorClientDataSchema.safeParse(envelope?.shape?.data);
-  return (
-    (direct.success ? direct.data.code : undefined) ??
-    (shaped.success ? shaped.data.code : undefined) ??
-    readTrpcErrorTopLevelCode(error)
-  );
+  return readTrpcErrorEnvelopeStringField(error, 'code') ?? readTrpcErrorTopLevelCode(error);
 }
 
 async function defaultFetchSessionSleep(ms: number): Promise<void> {

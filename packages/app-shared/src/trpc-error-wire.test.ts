@@ -5,6 +5,7 @@ import {
   parseTrpcErrorEnvelope,
   readTrpcErrorEnvelopeData,
   readTrpcErrorEnvelopeField,
+  readTrpcErrorEnvelopeStringField,
   readTrpcErrorTopLevelCode,
   readTrpcZodFlattenedError,
   TrpcErrorClientDataSchema,
@@ -104,6 +105,18 @@ describe('tRPC error envelope readers', () => {
         'upstreamCode'
       )
     ).toBe('sync_failed');
+  });
+
+  it('reads a string field, skipping wrong-typed values so the shaped envelope still applies', () => {
+    expect(
+      readTrpcErrorEnvelopeStringField(
+        { data: { code: 404 }, shape: { data: { code: 'NOT_FOUND' } } },
+        'code'
+      )
+    ).toBe('NOT_FOUND');
+    expect(readTrpcErrorEnvelopeStringField({ shape: { code: 'NOT_FOUND' } }, 'code')).toBe(
+      undefined
+    );
   });
 
   it('reads a top-level code only when it is a string', () => {

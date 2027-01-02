@@ -44,6 +44,14 @@ describe('readFetchSessionErrorCode', () => {
     ).toBe('SHAPE_DATA_CODE');
   });
 
+  it('reads code when sibling envelope fields are malformed or unknown', () => {
+    expect(
+      readFetchSessionErrorCode({
+        data: { code: 'NOT_FOUND', httpStatus: '404', authRequired: 'yes', future: { x: 1 } },
+      })
+    ).toBe('NOT_FOUND');
+  });
+
   it('ignores string and numeric JSON-RPC shape.code values', () => {
     expect(readFetchSessionErrorCode({ shape: { code: 'NOT_FOUND' } })).toBeUndefined();
     expect(readFetchSessionErrorCode({ shape: { code: -32000 } })).toBeUndefined();

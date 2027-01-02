@@ -275,6 +275,12 @@ beforeEach(() => {
   lifecycle.setActive(true);
 });
 
+afterEach(() => {
+  for (const screen of mountedScreens.splice(0)) {
+    screen.unmount();
+  }
+});
+
 type R = ReactTestRenderer;
 type I = ReactTestInstance;
 
@@ -311,9 +317,26 @@ function prefPayload(overrides: Record<string, unknown> = {}): Record<string, un
   return payload;
 }
 
+type MountedScreen = Awaited<ReturnType<typeof renderWithProviders>>;
+const mountedScreens: MountedScreen[] = [];
+
+function trackScreen(result: MountedScreen) {
+  const unmount = result.unmount;
+  let disposed = false;
+  const cleanup = () => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    unmount();
+  };
+  const tracked = { ...result, unmount: cleanup };
+  mountedScreens.push(tracked);
+  return tracked;
+}
+
 async function renderScreen() {
-  const result = await renderWithProviders(createElement(NotificationsScreen));
-  return result;
+  return trackScreen(await renderWithProviders(createElement(NotificationsScreen)));
 }
 
 function switchesByLabel(root: I, label: string): I[] {
@@ -1564,10 +1587,12 @@ describe('NotificationsScreen settings search', () => {
   it('forwards the route target to the scroll surface and keeps it across the gate states', async () => {
     getDevicePushToken.mockResolvedValue(null);
     pushTokensQueryFn.mockResolvedValue([]);
-    const { renderer, unmount } = await renderWithProviders(
-      createElement(NotificationsScreen, {
-        settingsTarget: NOTIFICATION_DEVICE_SETTING.id,
-      })
+    const { renderer, unmount } = trackScreen(
+      await renderWithProviders(
+        createElement(NotificationsScreen, {
+          settingsTarget: NOTIFICATION_DEVICE_SETTING.id,
+        })
+      )
     );
     try {
       await waitFor(

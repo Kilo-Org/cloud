@@ -1521,12 +1521,24 @@ describe('worker management procedure metadata', () => {
     expect(cloudAgentManagementProcedures.sendMessageV2).toEqual({
       base: 'sendMessage',
       kind: 'mutation',
+      targetField: 'cloudAgentSessionId',
     });
     expect(Object.hasOwn(cloudAgentManagementProcedures, 'sendMessage')).toBe(false);
     expect(cloudAgentManagementProcedures.getEgressAudit).toEqual({
       base: 'getEgressAudit',
       kind: 'query',
+      targetField: 'cloudAgentSessionId',
     });
+  });
+
+  it('derives the target field from each canonical operation schema', () => {
+    expect(cloudAgentManagementProcedures.listChildSessions.targetField).toBeUndefined();
+    expect(cloudAgentManagementProcedures.interruptSession.targetField).toBe('sessionId');
+    expect(cloudAgentManagementProcedures.cancelQueuedMessage.targetField).toBe('sessionId');
+    expect(cloudAgentManagementProcedures.getSession.targetField).toBe('cloudAgentSessionId');
+    expect(cloudAgentManagementProcedures.createWorktreeChat.targetField).toBe(
+      'cloudAgentSessionId'
+    );
   });
 
   it('does not classify non-management child operations as management paths', () => {

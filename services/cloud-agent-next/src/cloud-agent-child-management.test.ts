@@ -128,6 +128,9 @@ beforeEach(() => {
   cloudAgentAuthorityProceduresMock.mockReset();
   cloudAgentAuthorityProcedureKindMock.mockReset();
   validateCloudAgentAuthorityRequestMock.mockReset();
+  validateCloudAgentAuthorityRequestMock.mockImplementation(
+    (_authority: unknown, _procedure: unknown, input: unknown) => input
+  );
   getSandboxSessionStubMock.mockReset();
   requireCurrentSessionAccessMock.mockReset();
   requireCurrentSessionAccessMock.mockResolvedValue({});

@@ -13,6 +13,7 @@ import {
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
   type CloudAgentManagementPath,
+  type CloudAgentManagementProcedure,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
@@ -50,39 +51,22 @@ function selfTargetForbidden(): TRPCError {
   });
 }
 
-function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
-  if (path === 'listChildSessions') return undefined;
-  if (
-    [
-      'interruptSession',
-      'getSessionMessagesPage',
-      'getSessionToolPartDetail',
-      'answerQuestion',
-      'rejectQuestion',
-      'cancelQueuedMessage',
-    ].includes(path)
-  ) {
-    const parsed = z
-      .object({ sessionId: z.string().min(1) })
-      .passthrough()
-      .safeParse(rawInput);
-    return parsed.success ? { childSessionId: parsed.data.sessionId } : undefined;
-  }
-  const parsed = z
-    .object({
-      cloudAgentSessionId: z.string().min(1),
-      expectedWorktreeId: z.string().min(1).optional(),
-    })
-    .passthrough()
-    .safeParse(rawInput);
-  return parsed.success
-    ? {
-        childSessionId: parsed.data.cloudAgentSessionId,
-        ...(parsed.data.expectedWorktreeId === undefined
-          ? {}
-          : { expectedWorktreeId: parsed.data.expectedWorktreeId }),
-      }
-    : undefined;
+function validatedField(validated: unknown, field: string): unknown {
+  if (typeof validated !== 'object' || validated === null) return undefined;
+  return (validated as Record<string, unknown>)[field];
+}
+
+function managementTarget(
+  spec: CloudAgentManagementProcedure,
+  validated: unknown
+): { childSessionId: string; expectedWorktreeId?: string } | undefined {
+  if (spec.targetField === undefined) return undefined;
+  const childSessionId = validatedField(validated, spec.targetField);
+  if (typeof childSessionId !== 'string') return undefined;
+  const expectedWorktreeId = validatedField(validated, 'expectedWorktreeId');
+  return typeof expectedWorktreeId === 'string'
+    ? { childSessionId, expectedWorktreeId }
+    : { childSessionId };
 }
 
 function mapParentAuthorityError(error: unknown): TRPCError {
@@ -219,6 +203,7 @@ export async function assertCloudAgentManagementRequest(input: {
   ) {
     throw forbidden('Cloud Agent authority does not permit this procedure');
   }
+  let validated: unknown;
   try {
     const request =
       input.path === 'createWorktreeChat'
@@ -231,7 +216,7 @@ export async function assertCloudAgentManagementRequest(input: {
             })
             .parse(input.rawInput)
         : undefined;
-    validateCloudAgentAuthorityRequest(
+    validated = validateCloudAgentAuthorityRequest(
       input.authority,
       procedure,
       request
@@ -258,49 +243,40 @@ export async function assertCloudAgentManagementRequest(input: {
       });
     }
   }
-  if (input.path === 'getSession') {
-    const stack = z
-      .object({
-        cloudAgentSessionId: z.string(),
-        stackOnWorktreeId: z.string().regex(/^worktree_/),
-      })
-      .safeParse(input.rawInput);
-    if (stack.success) {
-      const [stackResult, sessionAccessResult, metadataResult] = await Promise.allSettled([
-        assertStackTarget(input.env, input.authority, stack.data.stackOnWorktreeId),
-        requireCurrentSessionAccess({
-          env: input.env,
-          kiloUserId: input.authority.ownerId,
-          cloudAgentSessionId: stack.data.cloudAgentSessionId,
-          expectedOrganizationId: input.authority.organizationId,
-        }),
-        readSessionMetadata(
-          getSandboxSessionStub(input.env, input.authority.ownerId, stack.data.cloudAgentSessionId)
-        ),
-      ]);
-      if (stackResult.status === 'rejected') throw stackResult.reason;
-      if (sessionAccessResult.status === 'rejected') throw sessionAccessResult.reason;
-      if (metadataResult.status === 'rejected') throw metadataResult.reason;
-      if (metadataResult.value?.workspace?.worktreeId !== stack.data.stackOnWorktreeId) {
-        throw forbidden('Stack source chat does not belong to the target workspace');
-      }
-      return {
-        ...sessionAccessResult.value,
+  const target = managementTarget(spec, validated);
+  const stackOnWorktreeId = validatedField(validated, 'stackOnWorktreeId');
+  if (
+    input.path === 'getSession' &&
+    target !== undefined &&
+    typeof stackOnWorktreeId === 'string'
+  ) {
+    const [stackResult, sessionAccessResult, metadataResult] = await Promise.allSettled([
+      assertStackTarget(input.env, input.authority, stackOnWorktreeId),
+      requireCurrentSessionAccess({
+        env: input.env,
         kiloUserId: input.authority.ownerId,
-        cloudAgentSessionId: stack.data.cloudAgentSessionId,
-        organizationId: input.authority.organizationId,
-      };
+        cloudAgentSessionId: target.childSessionId,
+        expectedOrganizationId: input.authority.organizationId,
+      }),
+      readSessionMetadata(
+        getSandboxSessionStub(input.env, input.authority.ownerId, target.childSessionId)
+      ),
+    ]);
+    if (stackResult.status === 'rejected') throw stackResult.reason;
+    if (sessionAccessResult.status === 'rejected') throw sessionAccessResult.reason;
+    if (metadataResult.status === 'rejected') throw metadataResult.reason;
+    if (metadataResult.value?.workspace?.worktreeId !== stackOnWorktreeId) {
+      throw forbidden('Stack source chat does not belong to the target workspace');
     }
+    return {
+      ...sessionAccessResult.value,
+      kiloUserId: input.authority.ownerId,
+      cloudAgentSessionId: target.childSessionId,
+      organizationId: input.authority.organizationId,
+    };
   }
-  const target =
-    input.path === 'createWorktreeChat'
-      ? {
-          childSessionId: z.object({ sourceCloudAgentSessionId: z.string() }).parse(input.rawInput)
-            .sourceCloudAgentSessionId,
-        }
-      : targetFromRawInput(input.path, input.rawInput);
+  if (spec.targetField === undefined) return undefined;
   if (target === undefined) {
-    if (input.path === 'listChildSessions') return undefined;
     await assertParentAuthority(input.env, input.authority);
     throw forbidden('Cloud Agent management target is invalid');
   }

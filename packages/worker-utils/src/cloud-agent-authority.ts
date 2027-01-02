@@ -503,9 +503,12 @@ export type CloudAgentManagementPath =
   | WorkerManagedPaths<typeof scopedChildOperations>
   | WorkerManagedPaths<typeof environmentSetupChildOperations>;
 
+type CloudAgentManagementTargetField = 'sessionId' | 'cloudAgentSessionId';
+
 export type CloudAgentManagementProcedure = {
   readonly base: string;
   readonly kind: 'query' | 'mutation';
+  readonly targetField: CloudAgentManagementTargetField | undefined;
 };
 
 function workerManagementPath(
@@ -517,16 +520,33 @@ function workerManagementPath(
   return marker === true ? name : marker.path;
 }
 
+function managementTargetField(operation: {
+  readonly schema: { readonly shape: Record<string, unknown> };
+}): CloudAgentManagementTargetField | undefined {
+  if ('sessionId' in operation.schema.shape) return 'sessionId';
+  if ('cloudAgentSessionId' in operation.schema.shape) return 'cloudAgentSessionId';
+  return undefined;
+}
+
 function collectManagementProcedures(
   operations: Record<
     string,
-    { readonly kind: 'query' | 'mutation'; readonly workerManagement?: WorkerManagementMarker }
+    {
+      readonly kind: 'query' | 'mutation';
+      readonly schema: { readonly shape: Record<string, unknown> };
+      readonly workerManagement?: WorkerManagementMarker;
+    }
   >
 ): [string, CloudAgentManagementProcedure][] {
   const procedures: [string, CloudAgentManagementProcedure][] = [];
   for (const [name, operation] of Object.entries(operations)) {
     const path = workerManagementPath(name, operation);
-    if (path !== null) procedures.push([path, { base: name, kind: operation.kind }]);
+    if (path !== null) {
+      procedures.push([
+        path,
+        { base: name, kind: operation.kind, targetField: managementTargetField(operation) },
+      ]);
+    }
   }
   return procedures;
 }

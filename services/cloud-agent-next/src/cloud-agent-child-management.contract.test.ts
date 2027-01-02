@@ -248,6 +248,30 @@ describe('management request against the real shared contract', () => {
     });
   });
 
+  it.each([
+    ['getSession', { cloudAgentSessionId: 'workspace_invalid' }],
+    ['getSession', { cloudAgentSessionId: CHILD_ID, stackOnWorktreeId: 'worktree_invalid' }],
+    ['interruptSession', { sessionId: 'workspace_invalid' }],
+    ['cancelQueuedMessage', { sessionId: 'workspace_invalid', messageId: MESSAGE_ID }],
+    ['getMessageResult', { cloudAgentSessionId: 'workspace_invalid', messageId: MESSAGE_ID }],
+    [
+      'createWorktreeChat',
+      {
+        sourceCloudAgentSessionId: 'workspace_invalid',
+        operationKey: 'b3b74aec-101f-401e-95ed-47365f975ccb',
+      },
+    ],
+  ] as const)(
+    'rejects malformed %s identifiers before parent or child lookups',
+    async (path, rawInput) => {
+      await expect(request(authority(null), path, rawInput)).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+      });
+      expect(getSandboxSessionStubMock).not.toHaveBeenCalled();
+      expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+    }
+  );
+
   it('rejects an organization field on a personal authority', async () => {
     await expect(
       request(authority(null), 'getSession', {

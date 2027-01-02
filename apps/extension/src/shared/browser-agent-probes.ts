@@ -1353,8 +1353,7 @@ export const readFrameAgentProbes = async (
         retryFrameId
       )
     : undefined;
-  const first = await hiddenPromise;
-  const sensitive = sensitivePromise === undefined ? undefined : await sensitivePromise;
+  const [first, sensitive] = await Promise.all([hiddenPromise, sensitivePromise]);
   const { names, unchecked } = await hiddenNamesOf({
     candidates,
     first,

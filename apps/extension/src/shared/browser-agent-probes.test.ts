@@ -14,6 +14,7 @@ import {
   sensitiveTargetsOf,
   targetArgumentsOf,
 } from './browser-agent-probes';
+import type { IsolatedWorldCache } from './browser-agent-probes';
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 
 interface RecordedSend {
@@ -1593,6 +1594,30 @@ describe('isolated-world caching', () => {
       executionContextId: 21,
     });
     expect(cache.peek('main')).toBe(21);
+  });
+
+  it('handles both probe failures when the replacement world lookup rejects', async () => {
+    const cache = createIsolatedWorldCache();
+    const failing = new Error('world lookup failed');
+    let cached = true;
+    const probeWorlds: IsolatedWorldCache = {
+      ...cache,
+      evict: () => {
+        cached = false;
+      },
+      obtain: () => Promise.reject(failing),
+      peek: () => (cached ? 9 : undefined),
+    };
+    const session = {
+      probeWorlds,
+      send: async (): Promise<Record<string, unknown>> => {
+        throw new Error('Cannot find context with specified id');
+      },
+    };
+
+    await expect(readFrameAgentProbes(session, 'main', ['secret'])).rejects.toThrow(
+      'world lookup failed'
+    );
   });
 
   it('reuses a fresh context when concurrent probes reject on the same stale cached context', async () => {

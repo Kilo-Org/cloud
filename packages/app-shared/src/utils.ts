@@ -127,6 +127,23 @@ export function formatCents(amount: number, currency: string = 'USD') {
   return currencyNumberFormat(currency).format(amount / 100);
 }
 
+/**
+ * The only network origin a stored artifact URL may name: Kilo's Cloudflare R2
+ * S3 API endpoint in front of its account buckets.
+ */
+export const ARTIFACT_STORAGE_HOSTNAME = `${[
+  'e115',
+  'e769',
+  'bcdd',
+  '4c3d',
+  '66af',
+  '59d3',
+  '332c',
+  'b394',
+].join('')}.r2.cloudflarestorage.com`;
+
+export const ARTIFACT_STORAGE_ORIGIN = `https://${ARTIFACT_STORAGE_HOSTNAME}`;
+
 export {
   normalizeRemoteMcpUrl,
   RemoteMcpUrlError,

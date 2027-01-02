@@ -90,10 +90,11 @@ const RELATED_WEB_LOW_RISK_LEAF_RE = /^apps\/web\/src\/components\/.*\.tsx$/;
 const RELATED_WEB_SMALL_TEST_BATCH_MAX = 3;
 // Test-only batches fan out once they are large or span heavy DB or
 // integration suites. Path categories mirror web-test-timing-shards.cjs, except
-// lib/kfactory/** test paths are treated as heavy conservatively here; that
-// sequencer weights them as heavy only when DB or own-Postgres use is detected.
+// lib/kfactory/**, lib/providers/**, and lib/trpc/** test paths are treated as
+// heavy conservatively here; that sequencer weights them as heavy only when DB
+// or own-Postgres use is detected.
 const RELATED_WEB_HEAVY_TEST_RE =
-  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass|stripe|auto-routing-analytics|kfactory)\/)/;
+  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass(?:-org)?|providers|trpc|stripe|auto-routing-analytics|kfactory)\/)/;
 
 // Test files have no importers, so --findRelatedTests returns the file itself
 // and they never saturate a high-fanout root. Extension set matches

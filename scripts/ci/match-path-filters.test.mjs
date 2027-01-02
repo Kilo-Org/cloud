@@ -240,9 +240,16 @@ test('related web-test shard count uses the six-worker estimate with narrow fast
   }
 
   // A single heavy test file misses the two-shard fast path and uses the estimate.
-  const singleHeavyTest = select(['apps/web/src/routers/user-router.test.ts']);
-  assert.equal(singleHeavyTest.web_test_mode, 'related-sharded');
-  assert.equal(singleHeavyTest.web_test_shard_count, '6');
+  for (const heavyFile of [
+    'apps/web/src/routers/user-router.test.ts',
+    'apps/web/src/lib/kilo-pass-org/consumption.test.ts',
+    'apps/web/src/lib/providers/openrouter/sync-alias-pins.test.ts',
+    'packages/web-shared/src/lib/trpc/init.test.ts',
+  ]) {
+    const singleHeavyTest = select([heavyFile]);
+    assert.equal(singleHeavyTest.web_test_mode, 'related-sharded', heavyFile);
+    assert.equal(singleHeavyTest.web_test_shard_count, '6', heavyFile);
+  }
 
   // A single `.tsx` component leaf runs across two shards, while `.ts`
   // helpers/hooks under `components/` use the full estimator.

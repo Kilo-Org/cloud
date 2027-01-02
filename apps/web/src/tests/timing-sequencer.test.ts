@@ -351,7 +351,7 @@ describe('timing-sequencer', () => {
     const maxPureLoad = Math.max(...loads.slice(partition.dbShardCount));
     expect(maxDbLoad).toBe(16);
     expect(maxPureLoad).toBe(39);
-    // 16 weight units * 2.4x DB cost stays within the 39-unit pure shard; SHARD_COST_MULTIPLIER
+    // 16 weight units * 2.4x DB cost stays within the 39-unit pure shard; DB_SHARD_COST_MULTIPLIER
     // 2 would leave 66 DB shards with a 24-unit max (50% worse) and fail these assertions.
     expect(maxDbLoad * 2.4).toBeLessThanOrEqual(maxPureLoad);
     expect(maxDbLoad).toBeLessThan(24);

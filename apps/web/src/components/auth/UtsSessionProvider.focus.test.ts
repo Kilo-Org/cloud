@@ -94,6 +94,21 @@ const PEER_SIGN_OUT = JSON.stringify({
   timestamp: 1764331200,
 });
 
+function makeWebhookTriggerKey(
+  viewerId: string,
+  viewerSession: string | null,
+  identityReset: number
+) {
+  return [
+    ['webhookTriggers', 'list'],
+    {
+      input: { organizationId: undefined, withEditability: true },
+      type: 'query',
+      webhookTriggerScope: { viewerId, viewerSession, identityReset },
+    },
+  ] as const;
+}
+
 function SessionProbe() {
   const viewer = useBrowserViewer();
   const mode = useBrowserSessionMode();
@@ -159,6 +174,51 @@ function ProfileDataProbe() {
       'data-testid': 'profile-data',
       'data-viewer': viewer ?? '',
       'data-reset': String(reset),
+    },
+    query.data === undefined ? 'no data' : JSON.stringify(query.data)
+  );
+}
+
+function WebhookTriggerProbe({
+  seedReplacementViewerId,
+  seedReplacementSession,
+}: {
+  seedReplacementViewerId?: string;
+  seedReplacementSession?: string;
+}) {
+  const uts = useUtsBrowserStatus();
+  const viewerId = uts?.viewerUser?.id ?? '';
+  const viewerSession = uts?.viewerSession ?? null;
+  const identityReset = uts?.identityReset ?? 0;
+  const queryClient = useQueryClient();
+  const queryKey = React.useMemo(
+    () => makeWebhookTriggerKey(viewerId, viewerSession, identityReset),
+    [viewerId, viewerSession, identityReset]
+  );
+  React.useEffect(() => {
+    if (
+      seedReplacementViewerId !== undefined &&
+      viewerId === seedReplacementViewerId &&
+      (seedReplacementSession === undefined || viewerSession === seedReplacementSession)
+    ) {
+      queryClient.setQueryData(queryKey, [{ triggerId: 'replacement' }]);
+    }
+  }, [
+    queryClient,
+    queryKey,
+    seedReplacementViewerId,
+    seedReplacementSession,
+    viewerId,
+    viewerSession,
+  ]);
+  const query = useQuery({ queryKey, queryFn: async () => ['fetched'], enabled: false });
+  return createElement(
+    'p',
+    {
+      'data-testid': 'webhook-triggers',
+      'data-viewer': viewerId,
+      'data-reset': String(identityReset),
+      'data-session': viewerSession ?? '',
     },
     query.data === undefined ? 'no data' : JSON.stringify(query.data)
   );
@@ -276,6 +336,16 @@ describe('UtsSessionProvider revalidation', () => {
     if (!dom) throw new Error('Install the DOM before reading the profile probe');
     const node = dom.container.querySelector('[data-testid="profile-data"]');
     if (!node) throw new Error('Profile probe is missing');
+    return {
+      viewer: node.getAttribute('data-viewer') ?? '',
+      reset: node.getAttribute('data-reset') ?? '',
+      text: node.textContent ?? '',
+    };
+  }
+  function webhookProbe() {
+    if (!dom) throw new Error('Install the DOM before reading the webhook probe');
+    const node = dom.container.querySelector('[data-testid="webhook-triggers"]');
+    if (!node) throw new Error('Webhook probe is missing');
     return {
       viewer: node.getAttribute('data-viewer') ?? '',
       reset: node.getAttribute('data-reset') ?? '',
@@ -678,6 +748,8 @@ describe('UtsSessionProvider revalidation', () => {
     }
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
 
     await act(async () => {
       dispatchStorage('nextauth.message', PEER_SIGN_OUT);
@@ -686,6 +758,7 @@ describe('UtsSessionProvider revalidation', () => {
     // waiting for the signed-out render would also pass via the signed-out effect.
     expect(probe().status).toBe('authenticated');
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
     for (const key of keys) {
       expect(client?.getQueryState(key)?.isInvalidated).toBe(true);
     }
@@ -714,6 +787,8 @@ describe('UtsSessionProvider revalidation', () => {
       { viewer: 'u1', reset: 0 },
     ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
     client?.setQueryData(profileKey, []);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
     client?.setQueryData(ORGANIZATION_KILO_PASS_KEY, { usage: 1 });
@@ -722,6 +797,7 @@ describe('UtsSessionProvider revalidation', () => {
       dispatchPageShow(false);
     });
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
     expect(client?.getQueryData(profileKey)).toEqual([]);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
@@ -729,6 +805,7 @@ describe('UtsSessionProvider revalidation', () => {
       dispatchPageShow(true);
     });
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
     expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
     expect(client?.getQueryData(ORGANIZATION_KILO_PASS_KEY)).toEqual({ usage: 1 });
@@ -764,6 +841,31 @@ describe('UtsSessionProvider revalidation', () => {
 
     expect(profileProbe()).toMatchObject({ viewer: 'u1', reset: '1', text: 'no data' });
     expect(client?.getQueryData(profileKey)).toBeUndefined();
+    expect(requested).toEqual([SESSION_PATH]);
+  });
+
+  test('a back-forward cache restore clears a mounted webhook trigger observer and re-keys it', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(() =>
+      signedInWithViewerAnswer('person@example.com', '2026-12-27T00:00:00.000Z', 'u1')
+    );
+    await mount(createElement(WebhookTriggerProbe));
+    const webhookTriggerKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
+    await settle(
+      () => webhookProbe().text.includes('trigger-1'),
+      'the restored webhook trigger observation'
+    );
+    expect(webhookProbe()).toMatchObject({ viewer: 'u1', reset: '0' });
+
+    await act(async () => {
+      dispatchPageShow(true);
+    });
+    await flush();
+
+    expect(webhookProbe()).toMatchObject({ viewer: 'u1', reset: '1', text: 'no data' });
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
     expect(requested).toEqual([SESSION_PATH]);
   });
 
@@ -937,6 +1039,8 @@ describe('UtsSessionProvider revalidation', () => {
       { viewer: null, reset: 0 },
     ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
     client?.setQueryData(profileKey, []);
     client?.setQueryData(unscopedProfileKey, []);
     client?.setQueryData(nullViewerProfileKey, []);
@@ -953,6 +1057,7 @@ describe('UtsSessionProvider revalidation', () => {
     });
     await settle(() => probe().status === 'unauthenticated', 'the ended session answer');
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
     expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(client?.getQueryData(unscopedProfileKey)).toBeUndefined();
     expect(client?.getQueryData(nullViewerProfileKey)).toBeUndefined();
@@ -967,6 +1072,8 @@ describe('UtsSessionProvider revalidation', () => {
     await render();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
@@ -977,6 +1084,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
 
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
@@ -988,6 +1096,8 @@ describe('UtsSessionProvider revalidation', () => {
     await mount();
     const deviceKey = ['uts-signed-in-devices', 'session-reference'] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
     await act(async () => {
@@ -1008,6 +1118,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
 
     await act(async () => {
@@ -1017,6 +1128,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().text === 'person@example.com', 'the recovered viewer answer');
     await flush();
     expect(client?.getQueryData(deviceKey)).toEqual({ status: 'empty' });
+    expect(client?.getQueryData(webhookTriggerKey)).toEqual([{ triggerId: 'trigger-1' }]);
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toEqual({ subscription: null });
   });
 
@@ -1035,6 +1147,8 @@ describe('UtsSessionProvider revalidation', () => {
       { viewer: 'u1', reset: 0 },
     ] as const;
     client?.setQueryData(deviceKey, { status: 'empty' });
+    const webhookTriggerKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    client?.setQueryData(webhookTriggerKey, [{ triggerId: 'trigger-1' }]);
     client?.setQueryData(profileKey, []);
     client?.setQueryData(KILO_PASS_STATE_KEY, { subscription: null });
 
@@ -1064,6 +1178,7 @@ describe('UtsSessionProvider revalidation', () => {
     await flush();
 
     expect(client?.getQueryData(deviceKey)).toBeUndefined();
+    expect(client?.getQueryData(webhookTriggerKey)).toBeUndefined();
     expect(client?.getQueryData(profileKey)).toBeUndefined();
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
     expect(dom.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(
@@ -1108,6 +1223,81 @@ describe('UtsSessionProvider revalidation', () => {
     expect(dom.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset')).toBe(
       '0'
     );
+  });
+
+  test('a different-viewer session replacement keeps replacement webhook trigger queries from the same commit', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(
+      () => signedInWithViewerAnswer('person@example.com', '2026-12-27T00:00:00.000Z', 'u1'),
+      () => signedInWithViewerAnswer('other@example.com', '2026-12-28T00:00:00.000Z', 'u2')
+    );
+    await mount(createElement(WebhookTriggerProbe, { seedReplacementViewerId: 'u2' }));
+    const previousKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    const replacementKey = makeWebhookTriggerKey('u2', 'uts:2026-12-28T00:00:00.000Z', 0);
+    client?.setQueryData(previousKey, [{ triggerId: 'previous' }]);
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => probe().text === 'other@example.com', 'the replacement viewer answer');
+    await settle(
+      () => webhookProbe().text.includes('replacement'),
+      'the replacement webhook trigger seed'
+    );
+    await flush();
+
+    expect(client?.getQueryData(previousKey)).toBeUndefined();
+    expect(client?.getQueryData(replacementKey)).toEqual([{ triggerId: 'replacement' }]);
+    expect(webhookProbe()).toMatchObject({ viewer: 'u2', reset: '0' });
+  });
+
+  test('a same-viewer session replacement drops webhook trigger queries from the previous reset', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(
+      () => signedInWithViewerAnswer('person@example.com', '2026-12-27T00:00:00.000Z', 'u1'),
+      () => signedInWithViewerAnswer('person@example.com', '2026-12-28T00:00:00.000Z', 'u1')
+    );
+    await mount(
+      createElement(WebhookTriggerProbe, {
+        seedReplacementViewerId: 'u1',
+        seedReplacementSession: 'uts:2026-12-28T00:00:00.000Z',
+      })
+    );
+    const previousKey = makeWebhookTriggerKey('u1', 'uts:2026-12-27T00:00:00.000Z', 0);
+    const staleReplacementKey = makeWebhookTriggerKey('u1', 'uts:2026-12-28T00:00:00.000Z', 0);
+    client?.setQueryData(previousKey, [{ triggerId: 'previous' }]);
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(
+      () =>
+        dom?.document.querySelector('[data-testid="probe"]')?.getAttribute('data-reset') === '1',
+      'the same-viewer reset'
+    );
+    await flush();
+
+    expect(client?.getQueryData(previousKey)).toBeUndefined();
+    expect(client?.getQueryData(staleReplacementKey)).toBeUndefined();
+    expect(webhookProbe()).toMatchObject({
+      viewer: 'u1',
+      reset: '1',
+      text: JSON.stringify([{ triggerId: 'replacement' }]),
+    });
   });
 
   test('a peer sign-out clears cached cloud agent profile queries', async () => {

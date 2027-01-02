@@ -22,6 +22,10 @@ import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
 import { clearAgentProfileQueries } from '@/lib/cloud-agent/profile-query-cache';
 import {
+  shouldClearWebhookTriggerQuery,
+  type WebhookTriggerViewerScope,
+} from '@/lib/webhook-triggers/query-scope';
+import {
   BROWSER_SESSION_CHECK_HEADER,
   browserSessionAnswerSchema,
   browserSessionViewerAnswerSchema,
@@ -251,6 +255,20 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient.removeQueries({ queryKey: KILO_PASS_ROOT_QUERY_KEY });
   }, [queryClient]);
 
+  const clearWebhookTriggerQueries = useCallback(
+    (keep?: WebhookTriggerViewerScope) => {
+      // Trigger lists name repositories and inbound webhook URLs, so they are session-scoped too.
+      const predicate = (query: { queryKey: readonly unknown[] }) =>
+        shouldClearWebhookTriggerQuery(query.queryKey, keep);
+      void queryClient.cancelQueries({ predicate });
+      for (const query of queryClient.getQueryCache().findAll({ predicate })) {
+        query.reset();
+      }
+      queryClient.removeQueries({ predicate });
+    },
+    [queryClient]
+  );
+
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
@@ -258,6 +276,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       clearSignedInDevices();
       clearAgentProfileQueries(queryClient);
       clearKiloPassQueries();
+      clearWebhookTriggerQueries();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -291,7 +310,9 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
         clearSignedInDevices();
         clearAgentProfileQueries(queryClient);
         clearKiloPassQueries();
-        // Re-key profile queries so mounted observers cannot keep rendering the previous view.
+        clearWebhookTriggerQueries();
+        // Re-key identity-scoped queries so mounted observers cannot keep rendering the previous
+        // view.
         bumpIdentityReset();
       }
     };
@@ -307,6 +328,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     refetch,
     retireSeededUser,
     clearSignedInDevices,
+    clearWebhookTriggerQueries,
     clearKiloPassQueries,
     bumpIdentityReset,
   ]);
@@ -369,12 +391,20 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       clearSignedInDevices();
       clearAgentProfileQueries(queryClient);
       clearKiloPassQueries();
+      clearWebhookTriggerQueries();
       lastSignedInViewerSessionRef.current = null;
       lastSignedInViewerIdRef.current = null;
       pendingSessionReplacementRef.current = null;
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient, clearSignedInDevices, clearKiloPassQueries]);
+  }, [
+    enabled,
+    check,
+    queryClient,
+    clearSignedInDevices,
+    clearKiloPassQueries,
+    clearWebhookTriggerQueries,
+  ]);
 
   useEffect(() => {
     const previous = previousViewerSessionRef.current;
@@ -395,22 +425,42 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
         if (sameViewer && currentViewerId !== null) {
           // The same viewer keeps its key, so bump the reset to isolate the next reads.
           const nextReset = bumpIdentityReset();
+          clearWebhookTriggerQueries({
+            viewerId: currentViewerId,
+            viewerSession,
+            identityReset: nextReset,
+          });
           clearAgentProfileQueries(queryClient, {
             keep: { viewer: currentViewerId, reset: nextReset },
           });
         } else if (currentViewerId !== null) {
           // Preserve queries already created for the replacement viewer during this commit.
+          clearWebhookTriggerQueries({
+            viewerId: currentViewerId,
+            viewerSession,
+            identityReset: identityResetRef.current,
+          });
           clearAgentProfileQueries(queryClient, {
             keep: { viewer: currentViewerId, reset: identityResetRef.current },
           });
         } else if (previousViewerId === null) {
           // Both sessions lack a resolved viewer; bump the reset so no null-viewer cache survives.
           const nextReset = bumpIdentityReset();
+          clearWebhookTriggerQueries({
+            viewerId: '',
+            viewerSession,
+            identityReset: nextReset,
+          });
           clearAgentProfileQueries(queryClient, {
             keep: { viewer: null, reset: nextReset },
           });
         } else {
           // The replacement viewer has not resolved yet; preserve only its pending scope.
+          clearWebhookTriggerQueries({
+            viewerId: '',
+            viewerSession,
+            identityReset: identityResetRef.current,
+          });
           clearAgentProfileQueries(queryClient, {
             keep: { viewer: null, reset: identityResetRef.current },
           });
@@ -447,6 +497,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient,
     clearSignedInDevices,
     clearKiloPassQueries,
+    clearWebhookTriggerQueries,
     bumpIdentityReset,
   ]);
 

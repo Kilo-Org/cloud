@@ -361,6 +361,150 @@ export function readWorkspaceSpecState(db: WorkspaceSpecDatabase): WorkspaceSpec
   };
 }
 
+export type WorkspaceSpecIdentity = {
+  workspaceId: string;
+  contract: WorkspaceContract;
+  desiredState: WorkspaceDesiredState;
+};
+
+/**
+ * The workspace identity and lifecycle state, read without selecting or parsing `spec_json`.
+ */
+export function readWorkspaceSpecIdentity(db: WorkspaceSpecDatabase): WorkspaceSpecIdentity | null {
+  const row = db
+    .select({
+      workspaceId: workspaceSpecTable.workspace_id,
+      contract: workspaceSpecTable.contract,
+      desiredState: workspaceSpecTable.desired_state,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return null;
+  return {
+    workspaceId: row.workspaceId,
+    contract: row.contract as WorkspaceContract,
+    desiredState: row.desiredState as WorkspaceDesiredState,
+  };
+}
+
+export type WorkspaceSpecStopPolicy = {
+  workspaceId: string;
+  contract: WorkspaceContract;
+  desiredState: WorkspaceDesiredState;
+  factoryGrantId: string | undefined;
+  requiresExactStop: boolean;
+};
+
+/**
+ * The workspace identity and policy fields that decide exact-stop handling and Factory fencing,
+ * projected in SQLite without decoding the whole `spec_json`. Invalid projected fields fail closed.
+ */
+export function readWorkspaceSpecStopPolicy(
+  db: WorkspaceSpecDatabase
+): WorkspaceSpecStopPolicy | null {
+  const specJson = workspaceSpecTable.spec_json;
+  const validJson = sql<number>`json_valid(${specJson})`;
+  const row = db
+    .select({
+      workspaceId: workspaceSpecTable.workspace_id,
+      contract: workspaceSpecTable.contract,
+      desiredState: workspaceSpecTable.desired_state,
+      specValid: validJson,
+      specType: sql<unknown>`case when ${validJson} then json_type(${specJson}) end`,
+      factoryGrantIdType: sql<unknown>`case when ${validJson} then json_type(${specJson}, '$.factoryGrantId') end`,
+      factoryGrantId: sql<unknown>`case when ${validJson} then json_extract(${specJson}, '$.factoryGrantId') end`,
+      repositoryPolicyType: sql<unknown>`case when ${validJson} then json_type(${specJson}, '$.repositoryPolicy') end`,
+      repositoryPolicy: sql<unknown>`case when ${validJson} then json_extract(${specJson}, '$.repositoryPolicy') end`,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return null;
+  if (row.specValid !== 1 || row.specType !== 'object') {
+    throw new WorkspaceSpecUnreadableError();
+  }
+  let factoryGrantId: string | undefined;
+  if (row.factoryGrantIdType !== null) {
+    if (
+      row.factoryGrantIdType !== 'text' ||
+      typeof row.factoryGrantId !== 'string' ||
+      !z.uuid().safeParse(row.factoryGrantId).success
+    ) {
+      throw new WorkspaceSpecUnreadableError();
+    }
+    factoryGrantId = row.factoryGrantId;
+  }
+  let repositoryPolicy: WorkspaceSpecRepositoryPolicy = undefined;
+  if (row.repositoryPolicyType !== null) {
+    if (row.repositoryPolicyType !== 'text' || row.repositoryPolicy !== 'isolated-read-only') {
+      throw new WorkspaceSpecUnreadableError();
+    }
+    repositoryPolicy = 'isolated-read-only';
+  }
+  const contract = row.contract as WorkspaceContract;
+  return {
+    workspaceId: row.workspaceId,
+    contract,
+    desiredState: row.desiredState as WorkspaceDesiredState,
+    factoryGrantId,
+    requiresExactStop:
+      contract === 'sandbox_v1' &&
+      (factoryGrantId !== undefined || repositoryPolicy === 'isolated-read-only'),
+  };
+}
+
+export type WorkspaceSpecReleasePolicy = {
+  contract: WorkspaceContract;
+  desiredState: WorkspaceDesiredState;
+  idleTimeoutMs: number | null;
+};
+
+/**
+ * The workspace state and effective idle timeout used by retained-disk release gates, without
+ * decoding the whole `spec_json`. The column wins over the legacy spec field, and unreadable
+ * values relevant to the decision fail closed.
+ */
+export function readWorkspaceSpecReleasePolicy(
+  db: WorkspaceSpecDatabase
+): WorkspaceSpecReleasePolicy | null {
+  const specJson = workspaceSpecTable.spec_json;
+  const validJson = sql<number>`json_valid(${specJson})`;
+  const row = db
+    .select({
+      contract: workspaceSpecTable.contract,
+      desiredState: workspaceSpecTable.desired_state,
+      idleTimeoutMs: workspaceSpecTable.idle_timeout_ms,
+      specValid: validJson,
+      specType: sql<unknown>`case when ${validJson} then json_type(${specJson}) end`,
+      specIdleTimeoutMs: sql<unknown>`case when ${validJson} then json_extract(${specJson}, '$.idleTimeoutMs') end`,
+    })
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return null;
+  if (row.specValid !== 1 || row.specType !== 'object') {
+    throw new WorkspaceSpecUnreadableError();
+  }
+  const rawSpecIdleTimeoutMs = row.specIdleTimeoutMs;
+  if (rawSpecIdleTimeoutMs !== null && rawSpecIdleTimeoutMs !== undefined) {
+    if (
+      typeof rawSpecIdleTimeoutMs !== 'number' ||
+      !Number.isInteger(rawSpecIdleTimeoutMs) ||
+      rawSpecIdleTimeoutMs < WORKSPACE_IDLE_TIMEOUT_MIN_MS ||
+      rawSpecIdleTimeoutMs > WORKSPACE_IDLE_TIMEOUT_MAX_MS
+    ) {
+      throw new WorkspaceSpecUnreadableError();
+    }
+  }
+  return {
+    contract: row.contract as WorkspaceContract,
+    desiredState: row.desiredState as WorkspaceDesiredState,
+    idleTimeoutMs:
+      row.idleTimeoutMs ?? (typeof rawSpecIdleTimeoutMs === 'number' ? rawSpecIdleTimeoutMs : null),
+  };
+}
+
 export type AdoptWorkspaceInput = {
   workspaceId: string;
   contract: WorkspaceContract;
@@ -568,7 +712,9 @@ export function workspaceIdleTimeoutMs(record: WorkspaceSpecRecord | null): numb
 }
 
 /** True when the workspace holds no chat route and must keep its own identity. */
-export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolean {
+export function isSandboxV1Workspace(
+  record: Pick<WorkspaceSpecRecord, 'contract'> | null
+): boolean {
   return record?.contract === 'sandbox_v1';
 }
 

@@ -10,7 +10,10 @@ import * as utsSocketRevocation from '../../uts-socket-revocation.js';
 import * as localCredentials from '../../uts-local-credentials.js';
 import * as runtimeDelegation from '../../uts/runtime-delegation.js';
 import type { BotGrantBinding } from '../../bot-work-grant.js';
-import type { SessionMetadata } from '../../persistence/session-metadata.js';
+import {
+  CurrentSessionMetadataSchema,
+  type SessionMetadata,
+} from '../../persistence/session-metadata.js';
 import { retryableMethodNames } from '../../utils/retryable-registry.js';
 import {
   invalidateUtsRuntimeHandleVerificationCache,
@@ -928,4 +931,98 @@ it('persists the trace carrier through admitAnswerContinuation for the admitted 
   });
   expect(stored.has('callback_message_trace:prior_message')).toBe(false);
   expect(admittedPayload(intent).messageId).toBe('answer_message');
+});
+
+it('updates grouped metadata and registration together for a SHA-only base adoption', async () => {
+  const worktreeId = 'worktree_00000000-0000-4000-8000-000000000001';
+  const oldSha = 'a'.repeat(40);
+  const newSha = 'b'.repeat(40);
+  const metadata = CurrentSessionMetadataSchema.parse({
+    metadataSchemaVersion: 2,
+    identity: { sessionId: 'agent_adopt_sha', userId: 'user_adopt' },
+    auth: { kiloSessionId: 'ses_adopt_sha' },
+    repository: {
+      type: 'github',
+      repo: 'acme/widgets',
+      baseBranch: 'feat/parent',
+      baseSha: oldSha,
+    },
+    agent: {
+      mode: 'code',
+      model: 'kilo/test-model',
+      appendSystemPrompt: 'Be concise.',
+    },
+    workspace: {
+      worktreeId,
+      branchName: 'kilo/stacked',
+      sandboxId: `ses-${'0'.repeat(48)}`,
+    },
+    lifecycle: { version: 1, timestamp: 1 },
+  });
+  const spec = {
+    kiloSessionId: 'ses_adopt_sha',
+    directory: '/workspace',
+    baseBranch: 'feat/parent',
+    baseSha: oldSha,
+  };
+  const registration = { sandboxId: 'sandbox_adopt_sha', spec };
+  const stored = new Map<string, unknown>();
+  const writeBatches: Array<Record<string, unknown>> = [];
+  const put = vi.fn(async (batch: Record<string, unknown>) => {
+    writeBatches.push(batch);
+    for (const [key, value] of Object.entries(batch)) stored.set(key, value);
+  });
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    ctx: { storage: { put } },
+    sessionId: 'agent_adopt_sha',
+    metadata,
+    registration,
+    operations: { tail: Promise.resolve() },
+    chainTiming: { record: vi.fn() },
+    armAlarm: vi.fn(async () => {}),
+  }) as {
+    metadata: SessionMetadata;
+    registration: typeof registration;
+    adoptWorktreeBase(input: {
+      expectedWorktreeId: string;
+      baseBranch: string;
+      baseSha: string;
+    }): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
+  };
+
+  await expect(
+    instance.adoptWorktreeBase({
+      expectedWorktreeId: worktreeId,
+      baseBranch: 'feat/parent',
+      baseSha: newSha,
+    })
+  ).resolves.toEqual({ ok: true });
+
+  expect(writeBatches).toHaveLength(1);
+  expect(Object.keys(writeBatches[0] ?? {}).sort()).toEqual(
+    ['control_plane_session', 'session_metadata'].sort()
+  );
+  const storedMetadata = CurrentSessionMetadataSchema.parse(stored.get('session_metadata'));
+  expect(storedMetadata.repository).toMatchObject({ baseBranch: 'feat/parent', baseSha: newSha });
+  expect(storedMetadata.agent?.appendSystemPrompt).toContain('--base feat/parent');
+  expect(stored.get('control_plane_session')).toMatchObject({
+    spec: { baseBranch: 'feat/parent', baseSha: newSha },
+  });
+  expect(instance.metadata.repository).toMatchObject({
+    baseBranch: 'feat/parent',
+    baseSha: newSha,
+  });
+  expect(instance.registration.spec).toMatchObject({ baseBranch: 'feat/parent', baseSha: newSha });
+
+  const storedAfterFirst = stored.get('session_metadata');
+  await expect(
+    instance.adoptWorktreeBase({
+      expectedWorktreeId: worktreeId,
+      baseBranch: 'feat/parent',
+      baseSha: newSha,
+    })
+  ).resolves.toEqual({ ok: true });
+  expect(writeBatches).toHaveLength(1);
+  expect(stored.get('session_metadata')).toBe(storedAfterFirst);
 });

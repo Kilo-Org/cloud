@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- the checks cover origins, tokens, masks, downloads and field classification in one table-driven suite. */
+/* eslint-disable max-lines -- the checks cover origins, tokens, masks, downloads and sensitive-step rules in one table-driven suite. */
 import { describe, expect, it } from 'vitest';
 import {
   applyAgentSnapshotLine,

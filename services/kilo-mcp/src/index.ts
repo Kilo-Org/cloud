@@ -1444,7 +1444,7 @@ async function handleRpcMessage(
       INVALID_REQUEST,
       'Requests must include a string or integer "id".',
       undefined,
-      isModern ? 400 : 200
+      400
     );
   }
 
@@ -2326,14 +2326,16 @@ export function createMcpHandler(deps: McpHandlerDeps) {
           413
         );
       }
-      return jsonRpcError(null, PARSE_ERROR, 'Request body is not valid JSON.');
+      return jsonRpcError(null, PARSE_ERROR, 'Request body is not valid JSON.', undefined, 400);
     }
     const raw: unknown = bodyRead.value;
     if (Array.isArray(raw)) {
       return jsonRpcError(
         null,
         INVALID_REQUEST,
-        'Batch requests are not supported; send one JSON-RPC message per request.'
+        'Batch requests are not supported; send one JSON-RPC message per request.',
+        undefined,
+        400
       );
     }
     const parsed = jsonRpcEnvelopeSchema.safeParse(raw);
@@ -2347,7 +2349,9 @@ export function createMcpHandler(deps: McpHandlerDeps) {
       return jsonRpcError(
         id,
         INVALID_REQUEST,
-        'Expected a JSON-RPC 2.0 request with jsonrpc "2.0", a string "method", and a non-null string/integer "id" (if present).'
+        'Expected a JSON-RPC 2.0 request with jsonrpc "2.0", a string "method", and a non-null string/integer "id" (if present).',
+        undefined,
+        400
       );
     }
 

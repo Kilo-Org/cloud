@@ -93,6 +93,80 @@ describe('withRepositoryBase', () => {
     expect(s1.repository).toMatchObject({ baseBranch: 'feat/old' });
   });
 
+  it('updates repository metadata for a SHA-only adoption without changing the stacked instruction branch', () => {
+    const metadata = sessionFixture('ses_11111111111111111111111111');
+    const first = withRepositoryBase(metadata, {
+      baseBranch: 'feat/old',
+      baseSha: current.baseSha,
+    });
+    expect(first.agent?.appendSystemPrompt).toContain('--base feat/old');
+
+    const shaOnly = withRepositoryBase(first, { baseBranch: 'feat/old', baseSha: newSha });
+    expect(shaOnly).not.toBe(first);
+    expect(shaOnly.repository).toMatchObject({ baseBranch: 'feat/old', baseSha: newSha });
+    expect(shaOnly.agent?.appendSystemPrompt).toBe(first.agent?.appendSystemPrompt);
+    expect(shaOnly.agent?.appendSystemPrompt).toContain('--base feat/old');
+
+    const repeated = withRepositoryBase(shaOnly, { baseBranch: 'feat/old', baseSha: newSha });
+    expect(repeated).toBe(shaOnly);
+  });
+
+  it('invalidates the no-op cache when only baseSha changes', () => {
+    const metadata = sessionFixture('ses_11111111111111111111111111');
+    const adopted = withRepositoryBase(metadata, {
+      baseBranch: 'feat/old',
+      baseSha: current.baseSha,
+    });
+    expect(withRepositoryBase(adopted, { baseBranch: 'feat/old', baseSha: current.baseSha })).toBe(
+      adopted
+    );
+
+    const shaChanged = withRepositoryBase(adopted, { baseBranch: 'feat/old', baseSha: newSha });
+    expect(shaChanged).not.toBe(adopted);
+    expect(shaChanged.repository?.baseSha).toBe(newSha);
+    expect(shaChanged.repository?.baseBranch).toBe('feat/old');
+  });
+
+  it('invalidates the no-op cache when only baseBranch changes', () => {
+    const metadata = sessionFixture('ses_11111111111111111111111111');
+    const adopted = withRepositoryBase(metadata, {
+      baseBranch: 'feat/old',
+      baseSha: current.baseSha,
+    });
+    expect(withRepositoryBase(adopted, { baseBranch: 'feat/old', baseSha: current.baseSha })).toBe(
+      adopted
+    );
+
+    const branchChanged = withRepositoryBase(adopted, {
+      baseBranch: 'main',
+      baseSha: current.baseSha,
+    });
+    expect(branchChanged).not.toBe(adopted);
+    expect(branchChanged.repository?.baseBranch).toBe('main');
+    expect(branchChanged.agent?.appendSystemPrompt).toContain('--base main');
+  });
+
+  it('invalidates a cached no-op when repository metadata changes in place', () => {
+    const metadata = sessionFixture('ses_11111111111111111111111111');
+    const adopted = withRepositoryBase(metadata, {
+      baseBranch: 'feat/old',
+      baseSha: current.baseSha,
+    });
+    expect(withRepositoryBase(adopted, { baseBranch: 'feat/old', baseSha: current.baseSha })).toBe(
+      adopted
+    );
+
+    if (adopted.repository === undefined) throw new Error('Expected repository metadata');
+    adopted.repository.baseSha = newSha;
+
+    const refreshed = withRepositoryBase(adopted, {
+      baseBranch: 'feat/old',
+      baseSha: current.baseSha,
+    });
+    expect(refreshed).not.toBe(adopted);
+    expect(refreshed.repository?.baseSha).toBe(current.baseSha);
+  });
+
   it('adds a missing stacked instruction when adopting the same base', () => {
     const metadata = sessionFixture('ses_11111111111111111111111111');
     const expectedInstruction = stackedWorkspaceInstruction('feat/old', 'kilo/stacked');

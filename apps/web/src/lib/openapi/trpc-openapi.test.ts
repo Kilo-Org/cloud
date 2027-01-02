@@ -299,6 +299,41 @@ describe('generateTrpcOpenApiDocument', () => {
     });
   });
 
+  it('marks the usage analytics coverage input query parameter as optional', () => {
+    const document = generateTrpcOpenApiDocument();
+    const operation = document.paths['/api/trpc/usageAnalytics.getCoverage']?.get as {
+      parameters: { name: string; in: string; required: boolean }[];
+    };
+
+    expect(operation.parameters).toEqual([
+      expect.objectContaining({
+        name: 'input',
+        in: 'query',
+        required: false,
+      }),
+    ]);
+  });
+
+  it('marks required-input query parameters as required', () => {
+    const document = generateTrpcOpenApiDocument();
+    const parameters = (path: string) => {
+      const operation = document.paths[path]?.get;
+      if (!operation) throw new Error(`Missing GET operation for ${path}`);
+      return (
+        operation as {
+          parameters: { name: string; in: string; required: boolean }[];
+        }
+      ).parameters;
+    };
+
+    expect(parameters('/api/trpc/usageAnalytics.getTable')).toEqual([
+      expect.objectContaining({ name: 'input', in: 'query', required: true }),
+    ]);
+    expect(parameters('/api/trpc/organizations.members.listPublic')).toEqual([
+      expect.objectContaining({ name: 'input', in: 'query', required: true }),
+    ]);
+  });
+
   it('targets JSON Schema 2020-12 and marks defaulted input fields as optional', () => {
     const document = generateTrpcOpenApiDocument();
     const operation = document.paths['/api/trpc/usageAnalytics.getTable']?.get as {

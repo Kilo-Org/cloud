@@ -54,6 +54,7 @@ function errorResponse(description: string) {
 
 function requestShapeForProcedure(procedure: TrpcOpenApiProcedure) {
   const schema = zodToJsonSchema(procedure.input, 'input');
+  const required = !procedure.input.safeParse(undefined).success;
 
   if (procedure.method === 'get') {
     return {
@@ -61,7 +62,7 @@ function requestShapeForProcedure(procedure: TrpcOpenApiProcedure) {
         {
           name: 'input',
           in: 'query',
-          required: true,
+          required,
           description: 'URL-encoded JSON tRPC input payload.',
           content: {
             'application/json': {
@@ -75,7 +76,7 @@ function requestShapeForProcedure(procedure: TrpcOpenApiProcedure) {
 
   return {
     requestBody: {
-      required: true,
+      required,
       content: {
         'application/json': {
           schema,

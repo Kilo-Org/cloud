@@ -8,9 +8,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import {
   Select,
   SelectContent,
@@ -19,40 +17,19 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { formatMs, SLO_OPTIONS } from '@/app/admin/alerting-ttfb/utils';
-import { BaselineCell } from '@/app/admin/alerting/BaselineCell';
+import {
+  AlertingTableRow,
+  MinRequestsColumnHead,
+  type AlertingTableBaseProps,
+} from '@/app/admin/alerting/AlertingTableRow';
 import type { TtfbAlertingDraft, TtfbBaseline } from '@/app/admin/alerting-ttfb/types';
-import type { BaselineEntry } from '@/app/admin/alerting/types';
-import { Info } from 'lucide-react';
 
-type TtfbAlertingTableProps = {
-  configs: Array<{ model: string }>;
-  drafts: Record<string, TtfbAlertingDraft>;
-  baselines: Record<string, BaselineEntry<TtfbBaseline>>;
-  savingAll: boolean;
-  deletingModelId: string | null;
-  onToggleEnabled: (modelId: string, enabled: boolean) => void;
+type TtfbAlertingTableProps = AlertingTableBaseProps<TtfbAlertingDraft, TtfbBaseline> & {
   onThresholdChange: (modelId: string, value: string) => void;
   onSloChange: (modelId: string, value: string) => void;
-  onMinRequestsChange: (modelId: string, value: string) => void;
-  onLoadBaseline: (modelId: string) => void;
-  onSuggestDefaults: (modelId: string) => void;
-  onDelete: (modelId: string) => void;
 };
 
-export function TtfbAlertingTable({
-  configs,
-  drafts,
-  baselines,
-  savingAll,
-  deletingModelId,
-  onToggleEnabled,
-  onThresholdChange,
-  onSloChange,
-  onMinRequestsChange,
-  onLoadBaseline,
-  onSuggestDefaults,
-  onDelete,
-}: TtfbAlertingTableProps) {
+export function TtfbAlertingTable(props: TtfbAlertingTableProps) {
   return (
     <div className="rounded-lg border">
       <Table>
@@ -63,50 +40,53 @@ export function TtfbAlertingTable({
             <TableHead>TTFB Threshold (ms)</TableHead>
             <TableHead>SLO (p-value)</TableHead>
             <TableHead>
-              <div className="flex items-center gap-1">
-                <span>Min Requests</span>
-                <span title="Minimum requests required in each short window">
-                  <Info className="text-muted-foreground h-4 w-4" />
-                </span>
-              </div>
+              <MinRequestsColumnHead />
             </TableHead>
             <TableHead>Baselines (3d)</TableHead>
             <TableHead>Actions</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {configs.length === 0 ? (
+          {props.configs.length === 0 ? (
             <TableRow>
               <TableCell colSpan={7} className="text-center">
                 No TTFB alerting models found
               </TableCell>
             </TableRow>
           ) : (
-            configs.map(config => {
-              const modelId = config.model;
-              const draft = drafts[modelId];
-              const entry = baselines[modelId];
-              const status = entry?.status;
-              const isDeleting = deletingModelId === modelId;
-              const isDisabled = savingAll || isDeleting;
+            props.configs.map(({ model: modelId }) => {
+              const draft = props.drafts[modelId];
+              const isDisabled = props.savingAll || props.deletingModelId === modelId;
 
               return (
-                <TableRow key={modelId} className={isDisabled ? 'opacity-60' : ''}>
-                  <TableCell className="font-mono text-sm">{modelId}</TableCell>
-                  <TableCell>
-                    <Switch
-                      checked={draft?.enabled ?? false}
-                      onCheckedChange={checked => onToggleEnabled(modelId, checked)}
-                      disabled={isDisabled}
-                    />
-                  </TableCell>
+                <AlertingTableRow
+                  key={modelId}
+                  modelId={modelId}
+                  draft={draft}
+                  entry={props.baselines[modelId]}
+                  savingAll={props.savingAll}
+                  deletingModelId={props.deletingModelId}
+                  onToggleEnabled={props.onToggleEnabled}
+                  onMinRequestsChange={props.onMinRequestsChange}
+                  onLoadBaseline={props.onLoadBaseline}
+                  onSuggestDefaults={props.onSuggestDefaults}
+                  onDelete={props.onDelete}
+                  renderBaseline={baseline => (
+                    <div className="text-muted-foreground text-xs">
+                      <div>p50: {formatMs(baseline.p50Ttfb3d)}</div>
+                      <div>p95: {formatMs(baseline.p95Ttfb3d)}</div>
+                      <div>p99: {formatMs(baseline.p99Ttfb3d)}</div>
+                      <div className="mt-0.5">{baseline.requests3d.toLocaleString()} reqs</div>
+                    </div>
+                  )}
+                >
                   <TableCell>
                     <Input
                       type="number"
                       step="100"
                       min="100"
                       value={draft?.ttfbThresholdMs ?? ''}
-                      onChange={e => onThresholdChange(modelId, e.target.value)}
+                      onChange={e => props.onThresholdChange(modelId, e.target.value)}
                       className="w-28"
                       disabled={isDisabled}
                     />
@@ -114,7 +94,7 @@ export function TtfbAlertingTable({
                   <TableCell>
                     <Select
                       value={draft?.ttfbSlo ?? '0.95'}
-                      onValueChange={value => onSloChange(modelId, value)}
+                      onValueChange={value => props.onSloChange(modelId, value)}
                       disabled={isDisabled}
                     >
                       <SelectTrigger size="sm" className="w-20">
@@ -129,60 +109,7 @@ export function TtfbAlertingTable({
                       </SelectContent>
                     </Select>
                   </TableCell>
-                  <TableCell>
-                    <Input
-                      type="number"
-                      step="1"
-                      min="1"
-                      value={draft?.minRequestsPerWindow ?? ''}
-                      onChange={e => onMinRequestsChange(modelId, e.target.value)}
-                      className="w-24"
-                      disabled={isDisabled}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <BaselineCell
-                      entry={entry}
-                      renderBaseline={baseline => (
-                        <div className="text-muted-foreground text-xs">
-                          <div>p50: {formatMs(baseline.p50Ttfb3d)}</div>
-                          <div>p95: {formatMs(baseline.p95Ttfb3d)}</div>
-                          <div>p99: {formatMs(baseline.p99Ttfb3d)}</div>
-                          <div className="mt-0.5">{baseline.requests3d.toLocaleString()} reqs</div>
-                        </div>
-                      )}
-                    />
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex items-center gap-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onLoadBaseline(modelId)}
-                        disabled={status === 'loading' || isDisabled}
-                      >
-                        {status === 'loading' ? 'Loading...' : 'Load baseline'}
-                      </Button>
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => onSuggestDefaults(modelId)}
-                        disabled={status === 'loading' || isDisabled}
-                      >
-                        Suggest
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => onDelete(modelId)}
-                        disabled={isDisabled}
-                        className="text-destructive hover:text-destructive"
-                      >
-                        {isDeleting ? 'Deleting...' : 'Delete'}
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
+                </AlertingTableRow>
               );
             })
           )}

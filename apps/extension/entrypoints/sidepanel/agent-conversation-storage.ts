@@ -1261,153 +1261,187 @@ export const useStoredAgentConversations = ({
       })
       .map(conversation => conversation.id);
 
-    for (const conversationId of pendingIds) {
+    if (pendingIds.length === 0) {
+      return;
+    }
+    const pendingItems = pendingIds.map(conversationId => {
       const hydrationKey = hydrationInFlightKey(scope.generation, conversationId);
       hydrationInFlightRef.current.add(hydrationKey);
-      void (async (): Promise<void> => {
-        try {
-          const itemKey = conversationItemStoreKey(scope.account, conversationId);
-          const items = await readConversationItems([itemKey]);
-          if (
-            accountScopeGeneration() !== scope.generation ||
-            !isLoadedRef.current ||
-            !isMountedRef.current ||
-            !enabledRef.current ||
-            hydrationGeneration !== hydrationGenerationRef.current
-          ) {
-            return;
-          }
-          const target = storeRef.current.conversations.find(
-            conversation => conversation.id === conversationId
-          );
-          if (target === undefined || target.eventsLoaded !== false) {
-            hydrationRetriesRef.current.delete(hydrationKey);
-            return;
-          }
-          const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
-          if (!parsedItem.success) {
-            hydrationRetriesRef.current.delete(hydrationKey);
-            const metadata = toSkippedConversationMetadata(target);
-            const snapshot = persistedSnapshotRef.current;
-            if (snapshot !== null) {
-              const skippedConversations = snapshot.skippedConversations ?? [];
-              persistedSnapshotRef.current = {
-                ...snapshot,
-                indexDirty: true,
-                skippedConversations: skippedConversations.some(
-                  candidate => candidate.id === conversationId
-                )
-                  ? skippedConversations
-                  : [...skippedConversations, metadata],
-              };
-            }
-            const latest = storeRef.current;
-            if (!latest.conversations.some(conversation => conversation.id === conversationId)) {
-              return;
-            }
-            const reservedConversationIds = latest.reservedConversationIds ?? [];
-            applyUpdate(
-              normalizeStoredConversations({
-                reservedConversationIds: reservedConversationIds.includes(conversationId)
-                  ? reservedConversationIds
-                  : [...reservedConversationIds, conversationId],
-                store: {
-                  ...latest,
-                  conversations: latest.conversations.filter(
-                    conversation => conversation.id !== conversationId
-                  ),
-                  // Pass the unfiltered list so removing the only open id does not
-                  // Trigger the legacy "empty means all open" sentinel.
-                  openConversationIds: latest.openConversationIds,
-                },
-              }),
-              true
-            );
-            return;
-          }
-
+      return {
+        conversationId,
+        hydrationKey,
+        itemKey: conversationItemStoreKey(scope.account, conversationId),
+      };
+    });
+    const canContinueHydration = (): boolean =>
+      accountScopeGeneration() === scope.generation &&
+      isLoadedRef.current &&
+      isMountedRef.current &&
+      enabledRef.current &&
+      hydrationGeneration === hydrationGenerationRef.current;
+    const scheduleHydrationRetry = (hydrationKey: string): void => {
+      const attempts = hydrationRetriesRef.current.get(hydrationKey) ?? 0;
+      const nextAttempt = attempts + 1;
+      hydrationRetriesRef.current.set(hydrationKey, nextAttempt);
+      const timer = setTimeout(() => {
+        hydrationTimersRef.current.delete(hydrationKey);
+        if (
+          isMountedRef.current &&
+          enabledRef.current &&
+          hydrationGeneration === hydrationGenerationRef.current
+        ) {
+          setHydrationRetryTick(value => value + 1);
+        }
+      }, hydrationRetryDelayMs(nextAttempt));
+      hydrationTimersRef.current.set(hydrationKey, timer);
+    };
+    void (async (): Promise<void> => {
+      const processItem = (
+        {
+          conversationId,
+          hydrationKey,
+          itemKey,
+        }: { conversationId: string; hydrationKey: string; itemKey: string },
+        items: Map<string, unknown>
+      ): void => {
+        const target = storeRef.current.conversations.find(
+          conversation => conversation.id === conversationId
+        );
+        if (target === undefined || target.eventsLoaded !== false) {
           hydrationRetriesRef.current.delete(hydrationKey);
-          const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
-          const latest = storeRef.current;
-          const latestTarget = latest.conversations.find(
-            conversation => conversation.id === conversationId
-          );
-          if (latestTarget === undefined || latestTarget.eventsLoaded !== false) {
-            return;
-          }
-          const currentEventIds = new Set(latestTarget.events.map(event => event.id));
-          const mergedEvents = stripLegacyLeadingGreeting([
-            ...hydratedEvents.filter(event => !currentEventIds.has(event.id)),
-            ...latestTarget.events,
-          ]);
-          const hydratedConversation: StoredAgentConversation = {
-            events: mergedEvents,
-            eventsLoaded: true,
-            id: latestTarget.id,
-            ...(latestTarget.mode === undefined ? {} : { mode: latestTarget.mode }),
-            ...(latestTarget.model === undefined ? {} : { model: latestTarget.model }),
-            ...(latestTarget.selectedTabId === undefined
-              ? {}
-              : { selectedTabId: latestTarget.selectedTabId }),
-            ...(latestTarget.thinkingEffort === undefined
-              ? {}
-              : { thinkingEffort: latestTarget.thinkingEffort }),
-            title: latestTarget.title,
-            updatedAt: latestTarget.updatedAt,
-          };
+          return;
+        }
+        const parsedItem = storedConversationEventsSchema.safeParse(items.get(itemKey));
+        if (!parsedItem.success) {
+          hydrationRetriesRef.current.delete(hydrationKey);
+          const metadata = toSkippedConversationMetadata(target);
           const snapshot = persistedSnapshotRef.current;
           if (snapshot !== null) {
-            const sourceEvents = new Map([
-              ...snapshot.sourceEvents,
-              [conversationId, hydratedEvents] as const,
-            ]);
-            persistedSnapshotRef.current = { ...snapshot, sourceEvents };
+            const skippedConversations = snapshot.skippedConversations ?? [];
+            persistedSnapshotRef.current = {
+              ...snapshot,
+              indexDirty: true,
+              skippedConversations: skippedConversations.some(
+                candidate => candidate.id === conversationId
+              )
+                ? skippedConversations
+                : [...skippedConversations, metadata],
+            };
           }
-          applyUpdate(
-            {
-              ...latest,
-              conversations: latest.conversations.map(conversation =>
-                conversation.id === conversationId ? hydratedConversation : conversation
-              ),
-            },
-            true
-          );
-        } catch {
-          if (
-            accountScopeGeneration() !== scope.generation ||
-            !isLoadedRef.current ||
-            !isMountedRef.current ||
-            !enabledRef.current ||
-            hydrationGeneration !== hydrationGenerationRef.current
-          ) {
+          const latest = storeRef.current;
+          if (!latest.conversations.some(conversation => conversation.id === conversationId)) {
             return;
           }
-          const attempts = hydrationRetriesRef.current.get(hydrationKey) ?? 0;
-          const nextAttempt = attempts + 1;
-          hydrationRetriesRef.current.set(hydrationKey, nextAttempt);
-          const timer = setTimeout(() => {
-            hydrationTimersRef.current.delete(hydrationKey);
-            if (
-              isMountedRef.current &&
-              enabledRef.current &&
-              hydrationGeneration === hydrationGenerationRef.current
-            ) {
-              setHydrationRetryTick(value => value + 1);
+          const reservedConversationIds = latest.reservedConversationIds ?? [];
+          applyUpdate(
+            normalizeStoredConversations({
+              reservedConversationIds: reservedConversationIds.includes(conversationId)
+                ? reservedConversationIds
+                : [...reservedConversationIds, conversationId],
+              store: {
+                ...latest,
+                conversations: latest.conversations.filter(
+                  conversation => conversation.id !== conversationId
+                ),
+                // Pass the unfiltered list so removing the only open id does not
+                // Trigger the legacy "empty means all open" sentinel.
+                openConversationIds: latest.openConversationIds,
+              },
+            }),
+            true
+          );
+          return;
+        }
+
+        hydrationRetriesRef.current.delete(hydrationKey);
+        const hydratedEvents = normalizeParsedConversationEvents(parsedItem.data.events);
+        const latest = storeRef.current;
+        const latestTarget = latest.conversations.find(
+          conversation => conversation.id === conversationId
+        );
+        if (latestTarget === undefined || latestTarget.eventsLoaded !== false) {
+          return;
+        }
+        const currentEventIds = new Set(latestTarget.events.map(event => event.id));
+        const mergedEvents = stripLegacyLeadingGreeting([
+          ...hydratedEvents.filter(event => !currentEventIds.has(event.id)),
+          ...latestTarget.events,
+        ]);
+        const hydratedConversation: StoredAgentConversation = {
+          events: mergedEvents,
+          eventsLoaded: true,
+          id: latestTarget.id,
+          ...(latestTarget.mode === undefined ? {} : { mode: latestTarget.mode }),
+          ...(latestTarget.model === undefined ? {} : { model: latestTarget.model }),
+          ...(latestTarget.selectedTabId === undefined
+            ? {}
+            : { selectedTabId: latestTarget.selectedTabId }),
+          ...(latestTarget.thinkingEffort === undefined
+            ? {}
+            : { thinkingEffort: latestTarget.thinkingEffort }),
+          title: latestTarget.title,
+          updatedAt: latestTarget.updatedAt,
+        };
+        const snapshot = persistedSnapshotRef.current;
+        if (snapshot !== null) {
+          const sourceEvents = new Map([
+            ...snapshot.sourceEvents,
+            [conversationId, hydratedEvents] as const,
+          ]);
+          persistedSnapshotRef.current = { ...snapshot, sourceEvents };
+        }
+        applyUpdate(
+          {
+            ...latest,
+            conversations: latest.conversations.map(conversation =>
+              conversation.id === conversationId ? hydratedConversation : conversation
+            ),
+          },
+          true
+        );
+      };
+      try {
+        let items: Map<string, unknown> | null = null;
+        try {
+          items = await readConversationItems(pendingItems.map(entry => entry.itemKey));
+        } catch {
+          items = null;
+        }
+        if (items === null) {
+          if (!canContinueHydration()) {
+            return;
+          }
+          for (const { hydrationKey } of pendingItems) {
+            scheduleHydrationRetry(hydrationKey);
+          }
+          return;
+        }
+        if (!canContinueHydration()) {
+          return;
+        }
+        for (const entry of pendingItems) {
+          try {
+            processItem(entry, items);
+          } catch {
+            if (!canContinueHydration()) {
+              return;
             }
-          }, hydrationRetryDelayMs(nextAttempt));
-          hydrationTimersRef.current.set(hydrationKey, timer);
-        } finally {
-          hydrationInFlightRef.current.delete(hydrationKey);
-          if (
-            isMountedRef.current &&
-            enabledRef.current &&
-            hydrationGeneration !== hydrationGenerationRef.current
-          ) {
-            setHydrationRetryTick(value => value + 1);
+            scheduleHydrationRetry(entry.hydrationKey);
           }
         }
-      })();
-    }
+      } finally {
+        for (const { hydrationKey } of pendingItems) {
+          hydrationInFlightRef.current.delete(hydrationKey);
+        }
+        if (
+          isMountedRef.current &&
+          enabledRef.current &&
+          hydrationGeneration !== hydrationGenerationRef.current
+        ) {
+          setHydrationRetryTick(value => value + 1);
+        }
+      }
+    })();
   }, [applyUpdate, enabled, hydrationRetryTick, isLoaded, storeState]);
 
   useEffect(() => {

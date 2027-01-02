@@ -225,6 +225,24 @@ vi.mock('expo-file-system', () => {
   };
 });
 vi.mock('expo-share-intent', () => ({}));
+// Signed-in share persistence lazily imports drafts, which pulls in
+// expo-sqlite/encrypted-kv and the RN Sentry SDK that do not load under Node.
+// Keep the store path deterministic with an in-memory no-op drafts module.
+vi.mock('@/lib/persist/drafts', () => ({
+  SHARE_PAYLOADS_DRAFT_KEY: 'share-payloads',
+  PENDING_SHARE_ID_DRAFT_KEY: 'pending-share-id',
+  SHARE_NAV_DRAFT_KEY: 'share-navigation',
+  isStringDraft: (value: unknown): value is string => typeof value === 'string',
+  isSharePayloadsDraft: () => false,
+  isShareNavigationDraft: () => false,
+  loadDraft: vi.fn(() => Promise.resolve(null)),
+  loadDraftOutcome: vi.fn(() => Promise.resolve({ status: 'missing' as const })),
+  loadDrafts: vi.fn(() => Promise.resolve([null, null, null])),
+  saveDraft: vi.fn(),
+  flushDraft: vi.fn(() => Promise.resolve(undefined)),
+  flushDraftWithResult: vi.fn(() => Promise.resolve(true)),
+  clearDraftIfStill: vi.fn(() => Promise.resolve('unchanged' as const)),
+}));
 // Wrap only `peekSharePayload` so the tests can force a single settle-time
 // miss (a cleared payload) while the real store keeps staging. Everything
 // else in the module stays the real implementation.

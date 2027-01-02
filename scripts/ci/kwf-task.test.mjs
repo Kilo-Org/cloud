@@ -45,6 +45,22 @@ import {
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const taskScript = join(repoRoot, 'scripts/ci/kwf-task.mjs');
 
+function pidGone(pid) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen !== -1 && stat[closeParen + 2] === 'Z') return true;
+  } catch {
+    // /proc is unavailable or the process is gone.
+  }
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 const TASK_FIXTURE_WORKSPACES = [
   ['apps/web', 'web', ['@kilocode/shared', '@kilocode/db']],
   ['apps/mobile', 'kilo-app', ['@kilocode/app-shared', '@kilocode/trpc']],
@@ -324,8 +340,8 @@ after(() => {
 test('every emitted plan task input resolves through the fixed dispatcher allowlist', () => {
   const { dir, base, git } = fixture;
 
-  // Full push plan: covers every planner-emitted task kind including build,
-  // hosted/isolated obligations and catalog-main.
+  // Full push plan: covers every planner-emitted native task kind; GHA-only
+  // hosted, isolated, extension e2e and catalog-main obligations are delegated.
   writeFileSync(join(dir, 'scripts/ci/kwf-plan.mjs'), '// touched planner\n');
   const routerPath = join(dir, 'apps/web/src/routers/example.ts');
   mkdirSync(dirname(routerPath), { recursive: true });
@@ -367,17 +383,16 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-check-unused',
     'extension-verify',
     'extension-build-firefox',
-    'extension-e2e-shard',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
   assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
-  const hosted = [...resolvedFull.values()].filter(command => !command.supported);
-  assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
   assert.ok(
-    hosted.some(command => command.kind === 'extension-e2e-shard'),
-    'extension e2e is unsupported on the native sandbox'
+    !kinds.has('extension-e2e-shard'),
+    'extension e2e is delegated to GHA extension-ci.yml'
   );
+  const unsupported = [...resolvedFull.values()].filter(command => !command.supported);
+  assert.deepEqual(unsupported, [], 'full plan emits only natively supported tasks');
   const pythonTask = fullPlan.tasks.find(task =>
     task.input.members?.some(
       member => member.name === 'auto-routing-benchmark' && member.suite === 'python'
@@ -1737,18 +1752,7 @@ test('SIGTERM cancels a one-step task and repeated signals still clean the group
     const exit = await withTimeout(repeat.exit, 4000, 'repeat exit');
     assert.equal(exit.code, 143);
     assert.ok(Date.now() - started < 2000, 'repeated SIGTERM escalates bounded');
-    await waitFor(
-      () => {
-        try {
-          process.kill(repeatPid, 0);
-          return false;
-        } catch {
-          return true;
-        }
-      },
-      3000,
-      'repeat group child killed'
-    );
+    await waitFor(() => pidGone(repeatPid), 3000, 'repeat group child killed');
   } finally {
     if (repeat.child.exitCode === null) repeat.child.kill('SIGKILL');
     if (repeatPid !== null) killPid(repeatPid);
@@ -3307,12 +3311,8 @@ if (member === 'web') {
   const waitForPidGone = async (pid, label) => {
     const deadline = Date.now() + 2000;
     while (Date.now() < deadline) {
-      try {
-        process.kill(pid, 0);
-        await new Promise(resolveWait => setTimeout(resolveWait, 20));
-      } catch {
-        return;
-      }
+      if (pidGone(pid)) return;
+      await new Promise(resolveWait => setTimeout(resolveWait, 20));
     }
     assert.fail(`${label} ${pid} stayed alive after abort`);
   };
@@ -3600,19 +3600,7 @@ setInterval(() => {}, 1000);
     const exitInfo = await withTimeout(exit, 4000, 'packed lanes exit');
     assert.equal(exitInfo.code, 143);
     assert.ok(Date.now() - started < 2500, 'shared handler escalates bounded');
-    await waitFor(
-      () =>
-        pids.every(pid => {
-          try {
-            process.kill(pid, 0);
-            return false;
-          } catch {
-            return true;
-          }
-        }),
-      3000,
-      'both lane groups killed'
-    );
+    await waitFor(() => pids.every(pid => pidGone(pid)), 3000, 'both lane groups killed');
   } finally {
     if (child.exitCode === null) child.kill('SIGKILL');
     for (const pid of pids) killPid(pid);

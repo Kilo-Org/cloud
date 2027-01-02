@@ -19,7 +19,7 @@ import {
   evaluateFilters,
   matchesFilterPattern,
 } from './match-path-filters.mjs';
-import { DB_SUITES } from './full-inventory.mjs';
+import { DB_SUITES, EXTENSION_IDENTITIES } from './full-inventory.mjs';
 import { logicalId, packMatrix } from './pack-selected-tests.mjs';
 import { isValidCommit } from './resolve-base-sha.mjs';
 import { buildSelectedObligations, validateSelectedObligations } from './selected-obligations.mjs';
@@ -77,7 +77,20 @@ export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
   'dedicated/mobile-ssh-rust',
 ]);
 
-const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
+// Extension Chrome e2e shards need a hosted Chromium/xvfb runner, which the
+// native sandbox lacks. extension-ci.yml still enforces them on GHA, and
+// delegating them keeps suite extension-ci executable for its native verify
+// and Firefox build obligations instead of marking the whole suite unsupported.
+export const GHA_DELEGATED_EXTENSION_OBLIGATIONS = Object.freeze(
+  EXTENSION_IDENTITIES.filter(identity => identity.startsWith('e2e-chrome-')).map(
+    identity => `extension/${identity}`
+  )
+);
+
+const GHA_DELEGATED_OBLIGATION_SET = new Set([
+  ...GHA_DELEGATED_CI_OBLIGATIONS,
+  ...GHA_DELEGATED_EXTENSION_OBLIGATIONS,
+]);
 
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
@@ -619,7 +632,7 @@ function buildTasksFromObligations({
   repoDir,
   changedFiles,
 }) {
-  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
+  const rows = doc.obligations.filter(row => !GHA_DELEGATED_OBLIGATION_SET.has(row.id));
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();

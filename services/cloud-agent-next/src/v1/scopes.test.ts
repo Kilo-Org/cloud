@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import {
   EGRESS_MODES,
+  MAX_GIT_BRANCH_LENGTH,
   SANDBOX_PROCESS_RECORD_STATES as CANONICAL_SANDBOX_PROCESS_RECORD_STATES,
   SANDBOX_PROCESS_SIGNALS as CANONICAL_SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_PROCESS_TERMINAL_STATES as CANONICAL_SANDBOX_PROCESS_TERMINAL_STATES,
   SANDBOX_REPOSITORY_PLATFORMS as CANONICAL_SANDBOX_REPOSITORY_PLATFORMS,
   SANDBOX_WORKSPACE_MODES as CANONICAL_SANDBOX_WORKSPACE_MODES,
+  createSandboxRepositorySchema as CANONICAL_CREATE_SANDBOX_REPOSITORY_SCHEMA,
+  sandboxEgressModeSchema as CANONICAL_SANDBOX_EGRESS_MODE_SCHEMA,
+  sandboxPatchSchema as CANONICAL_SANDBOX_PATCH_SCHEMA,
+  sandboxRepositorySchema as CANONICAL_SANDBOX_REPOSITORY_SCHEMA,
 } from '@kilocode/session-ingest-contracts';
 import {
   SANDBOX_V1_ROUTE_SCOPES,
@@ -19,8 +25,10 @@ import { routes as sdkRoutes } from '../../../../packages/sandbox-sdk/src/endpoi
 import {
   SANDBOX_PROCESS_RECORD_STATES,
   SANDBOX_PROCESS_SIGNALS,
+  SANDBOX_PROCESS_TERMINAL_STATES,
   SANDBOX_REPOSITORY_PLATFORMS,
   SANDBOX_WORKSPACE_MODES,
+  createSandboxRepositorySchema,
   sandboxEgressModeSchema,
   sandboxPatchSchema,
   sandboxRepositorySchema,
@@ -466,8 +474,112 @@ describe('the /v1 route-scope map', () => {
     expect(SANDBOX_WORKSPACE_MODES).toEqual(CANONICAL_SANDBOX_WORKSPACE_MODES);
     expect(CONTROL_PLANE_SANDBOX_WORKSPACE_MODES).toEqual(CANONICAL_SANDBOX_WORKSPACE_MODES);
     expect(SANDBOX_PROCESS_RECORD_STATES).toEqual(CANONICAL_SANDBOX_PROCESS_RECORD_STATES);
+    expect(SANDBOX_PROCESS_TERMINAL_STATES).toEqual(CANONICAL_SANDBOX_PROCESS_TERMINAL_STATES);
     expect(SANDBOX_PROCESS_SIGNALS).toEqual(CANONICAL_SANDBOX_PROCESS_SIGNALS);
     expect(CONTROL_PLANE_SANDBOX_PROCESS_SIGNALS).toEqual(CANONICAL_SANDBOX_PROCESS_SIGNALS);
     expect(sandboxEgressModeSchema.options).toEqual([...EGRESS_MODES]);
+    expect(sandboxEgressModeSchema.options).toEqual(CANONICAL_SANDBOX_EGRESS_MODE_SCHEMA.options);
+
+    const validRepository = { platform: 'github', fullName: 'acme/widgets' };
+    const repositoryCases: Array<{ value: unknown; accepted: boolean }> = [
+      ...SANDBOX_REPOSITORY_PLATFORMS.map(platform => ({
+        value: { ...validRepository, platform },
+        accepted: true,
+      })),
+      { value: { ...validRepository, fullName: 'a/b' }, accepted: true },
+      {
+        value: {
+          ...validRepository,
+          fullName: `${'a'.repeat(250)}/${'b'.repeat(249)}`,
+        },
+        accepted: true,
+      },
+      {
+        value: {
+          ...validRepository,
+          fullName: `${'a'.repeat(250)}/${'b'.repeat(250)}`,
+        },
+        accepted: false,
+      },
+      {
+        value: { ...validRepository, branch: 'b'.repeat(MAX_GIT_BRANCH_LENGTH) },
+        accepted: true,
+      },
+      {
+        value: { ...validRepository, branch: 'b'.repeat(MAX_GIT_BRANCH_LENGTH + 1) },
+        accepted: false,
+      },
+      { value: { ...validRepository, branch: '' }, accepted: false },
+      { value: { ...validRepository, platform: 'sourcehut' }, accepted: false },
+      { value: { ...validRepository, fullName: 'acme' }, accepted: false },
+      { value: { ...validRepository, fullName: 'acme/..' }, accepted: false },
+      { value: { ...validRepository, fullName: './widgets' }, accepted: false },
+      { value: { ...validRepository, extra: true }, accepted: false },
+    ];
+    const patchCases: Array<{ value: unknown; accepted: boolean }> = [
+      { value: {}, accepted: true },
+      { value: { label: null }, accepted: true },
+      { value: { label: 'x' }, accepted: true },
+      { value: { label: 'x'.repeat(200) }, accepted: true },
+      { value: { label: 'x'.repeat(201) }, accepted: false },
+      { value: { label: '' }, accepted: false },
+      ...EGRESS_MODES.map(egressMode => ({
+        value: { egressMode },
+        accepted: true,
+      })),
+      { value: { egressMode: 'open' }, accepted: false },
+      { value: { egressAllowlist: [] }, accepted: true },
+      { value: { egressAllowlist: Array(100).fill('registry.example.com') }, accepted: true },
+      { value: { egressAllowlist: Array(101).fill('registry.example.com') }, accepted: false },
+      { value: { egressAllowlist: ['a'.repeat(512)] }, accepted: true },
+      { value: { egressAllowlist: ['a'.repeat(513)] }, accepted: false },
+      { value: { egressAllowlist: [''] }, accepted: false },
+      { value: { extra: true }, accepted: false },
+    ];
+
+    for (const [name, sdkSchema, canonicalSchema] of [
+      ['sandboxRepositorySchema', sandboxRepositorySchema, CANONICAL_SANDBOX_REPOSITORY_SCHEMA],
+      ['sandboxPatchSchema', sandboxPatchSchema, CANONICAL_SANDBOX_PATCH_SCHEMA],
+    ] as const) {
+      const cases = name === 'sandboxRepositorySchema' ? repositoryCases : patchCases;
+      for (const { value, accepted } of cases) {
+        const label = `${name} ${JSON.stringify(value)}`;
+        expect(sdkSchema.safeParse(value).success, label).toBe(accepted);
+        expect(canonicalSchema.safeParse(value).success, label).toBe(accepted);
+      }
+    }
+
+    for (const maxBranchLength of [1, 5, MAX_GIT_BRANCH_LENGTH]) {
+      const sdkSchema = createSandboxRepositorySchema(maxBranchLength);
+      const canonicalSchema = CANONICAL_CREATE_SANDBOX_REPOSITORY_SCHEMA(maxBranchLength);
+      const atLimit = { ...validRepository, branch: 'b'.repeat(maxBranchLength) };
+      const overLimit = { ...validRepository, branch: 'b'.repeat(maxBranchLength + 1) };
+      expect(sdkSchema.safeParse(atLimit).success).toBe(true);
+      expect(canonicalSchema.safeParse(atLimit).success).toBe(true);
+      expect(sdkSchema.safeParse(overLimit).success).toBe(false);
+      expect(canonicalSchema.safeParse(overLimit).success).toBe(false);
+    }
+
+    const defaultSchemas = [
+      ['createSandboxRepositorySchema()', createSandboxRepositorySchema()],
+      [
+        'CANONICAL_CREATE_SANDBOX_REPOSITORY_SCHEMA()',
+        CANONICAL_CREATE_SANDBOX_REPOSITORY_SCHEMA(),
+      ],
+      ['sandboxRepositorySchema', sandboxRepositorySchema],
+      ['CANONICAL_SANDBOX_REPOSITORY_SCHEMA', CANONICAL_SANDBOX_REPOSITORY_SCHEMA],
+    ] as const;
+    const defaultAtLimit = {
+      ...validRepository,
+      branch: 'b'.repeat(MAX_GIT_BRANCH_LENGTH),
+    };
+    const defaultOverLimit = {
+      ...validRepository,
+      branch: 'b'.repeat(MAX_GIT_BRANCH_LENGTH + 1),
+    };
+    for (const [name, schema] of defaultSchemas) {
+      expect(schema.safeParse(defaultAtLimit).success, `${name} default at limit`).toBe(true);
+      expect(schema.safeParse(defaultOverLimit).success, `${name} default over limit`).toBe(false);
+    }
   });
 });

@@ -2234,6 +2234,10 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
         `${obligation} has no native task`
       );
     }
+    const browserAcl = ciTasks.find(task => task.obligations.includes('dedicated/browser-acl'));
+    assert.ok(browserAcl, 'browser ACL runs natively on the postgres sidecar');
+    assert.equal(browserAcl.profile, 'postgres');
+    assert.equal(browserAcl.input.kind, 'browser-acl');
     for (const obligation of [
       'dedicated/format-check',
       'dedicated/repo-guards',
@@ -2264,7 +2268,7 @@ test('GHA-delegated CI obligations stay on GHA without poisoning suite ci', () =
       'mobile_ssh_rust',
       'mobile_diagram_host',
     ]) {
-      assert.equal(filters[name], 'true', `${name} triggers delegated GHA obligations`);
+      assert.equal(filters[name], 'true', `${name} triggers its obligation`);
     }
   } finally {
     git(['reset', '--quiet', '--hard', base]);

@@ -419,11 +419,13 @@ function profile(family, id, row = {}) {
     if (family === 'extension' && id.startsWith('extension/e2e-chrome')) return 'hosted';
     if (
       family === 'dedicated' &&
-      /mobile-ssh-rust|mobile-diagram-host|browser-acl|vercel-firewall-rules/.test(id)
+      /mobile-ssh-rust|mobile-diagram-host|vercel-firewall-rules/.test(id)
     ) {
       return 'hosted';
     }
-    if (family === 'dedicated' && /session-sync-postgres|sts-db-lease/.test(id)) return 'postgres';
+    if (family === 'dedicated' && /session-sync-postgres|sts-db-lease|browser-acl/.test(id)) {
+      return 'postgres';
+    }
     if (family === 'workspace-tests') {
       // The workspace expansion marks the latency-ingest row fast in code;
       // every row the packer cannot pack (fast rows, the python suite, the

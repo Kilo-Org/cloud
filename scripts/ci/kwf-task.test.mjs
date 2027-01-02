@@ -358,6 +358,7 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'test-scripts-shard',
     'test-scripts-db',
     'uts-postgres',
+    'browser-acl',
     'cloud-agent-row',
     'workspace-packed-bin',
     'mobile-typecheck',
@@ -373,6 +374,10 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
   assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
+  const browserAclTask = fullPlan.tasks.find(task => task.input.kind === 'browser-acl');
+  assert.ok(browserAclTask, 'full plan runs the browser ACL proof natively');
+  assert.equal(browserAclTask.profile, 'postgres');
+  assert.equal(resolvedFull.get(browserAclTask.key).supported, true);
   const hosted = [...resolvedFull.values()].filter(command => !command.supported);
   assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
   assert.ok(
@@ -2662,7 +2667,7 @@ const filterPairs = step =>
   step.args.flatMap((arg, index) => (arg === '--filter' ? [step.args[index + 1]] : []));
 
 test('repo-guards stays zero-install while node task kinds install first', () => {
-  for (const kind of ['repo-guards', 'browser-acl', 'vercel-firewall-rules']) {
+  for (const kind of ['repo-guards', 'vercel-firewall-rules']) {
     const resolved = resolveTaskCommand(installTask({ kind }));
     assert.equal(
       resolved.steps.some(entry => entry.command === 'pnpm' && entry.args[0] === 'install'),
@@ -2672,12 +2677,11 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
   }
   const guards = resolveTaskCommand(installTask({ kind: 'repo-guards' }));
   assert.ok(guards.steps.length > 0);
-  const browserAcl = resolveTaskCommand(installTask({ kind: 'browser-acl' }));
-  assert.ok(browserAcl.steps.length > 0);
   const e2e = resolveTaskCommand(installTask({ kind: 'extension-e2e-shard', shard: 1, total: 4 }));
   assert.equal(e2e.steps.length, 0);
 
   const cases = [
+    ['browser-acl', {}],
     ['format-check', {}],
     ['lint-group', { group: 'web-1', affected: affectedFixture }],
     ['typecheck-group', { group: 'web', affected: affectedFixture }],
@@ -2718,6 +2722,8 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
       `${kind} has exactly one install step`
     );
   }
+  const browserAcl = resolveTaskCommand(installTask({ kind: 'browser-acl' }));
+  assert.deepEqual(filterPairs(browserAcl.steps[0]), ['@kilocode/db...']);
 
   const webLint = resolveTaskCommand(
     installTask({ kind: 'lint-group', group: 'web-1', affected: affectedFixture })
@@ -2818,6 +2824,28 @@ test('repo-guards stays zero-install while node task kinds install first', () =>
     const resolved = resolveTaskCommand(installTask({ kind }));
     assert.deepEqual(filterPairs(resolved.steps[0]), ['kilo-app...', 'kilocode-monorepo']);
   }
+});
+
+test('browser-acl runs on the postgres sidecar without Docker or sudo', () => {
+  const resolved = resolveTaskCommand({
+    version: 1,
+    taskKey: 'ci/dedicated/browser-acl',
+    suite: 'ci',
+    profile: 'postgres',
+    input: { kind: 'browser-acl' },
+  });
+  assert.equal(resolved.supported, true);
+  assert.equal(resolved.unsupportedReason, null);
+  assert.deepEqual(resolved.steps[0].args.slice(0, 2), ['install', '--frozen-lockfile']);
+  assert.deepEqual(filterPairs(resolved.steps[0]), ['@kilocode/db...']);
+  assert.deepEqual(resolved.steps[1], {
+    command: 'bash',
+    args: ['services/sts/sql/browser-acl/check-browser-acl.sh'],
+    env: {
+      KWF_NATIVE_POSTGRES: '1',
+      DATABASE_URL: 'postgresql://postgres:postgres@localhost:5432/postgres',
+    },
+  });
 });
 
 test('seed manifest and store layout are validated before selecting the seed', () => {

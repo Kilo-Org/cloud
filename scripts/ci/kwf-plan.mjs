@@ -75,12 +75,13 @@ const PNPM_STORE_ENV = 'PNPM_STORE_DIR';
 const UNSAFE_DISPOSITION_PROFILES = new Set(['isolated', 'hosted']);
 
 // ci obligations that need GitHub Actions capabilities the native sandbox does
-// not provide: GitHub OIDC, nested Docker/sudo, dual privileged PostgreSQL
-// services, Rust+sshd, or hosted Rust/Chromium runners. ci.yml still enforces
-// them; the native plan stays execute for every other ci obligation.
+// not provide: GitHub OIDC, dual-version privileged PostgreSQL services
+// (sts-db-lease asserts PostgreSQL 15 and 17), sudo/mount namespaces plus TLS
+// host resolution (uts-postgres/migration-gate), Rust+sshd, or hosted
+// Rust/Chromium runners. ci.yml still enforces them; the native plan stays
+// execute for every other ci obligation.
 export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
   'dedicated/vercel-firewall-rules',
-  'dedicated/browser-acl',
   'dedicated/sts-db-lease-postgres',
   'uts-postgres/migration-gate',
   'dedicated/mobile-ssh-rust-integration',
@@ -1001,7 +1002,7 @@ function makeDedicatedTask(row, addTask, filters) {
     return;
   }
   if (id === 'dedicated/browser-acl') {
-    addTask({ ...base, profile: 'isolated', input: { kind: 'browser-acl' } });
+    addTask({ ...base, profile: 'postgres', input: { kind: 'browser-acl' } });
     return;
   }
   if (id === 'dedicated/vercel-firewall-rules') {

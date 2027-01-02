@@ -102,6 +102,7 @@ function buildMockUpload(
     removeAttachment: jest.fn(),
     clearAttachments: jest.fn(),
     replaceAttachments: jest.fn(),
+    discardAttachments: jest.fn(),
     hasUploadingAttachments: false,
     getAttachmentsData: jest.fn<() => CloudAgentAttachments | undefined>(),
     finalizeAttachments: jest.fn(async () => undefined),

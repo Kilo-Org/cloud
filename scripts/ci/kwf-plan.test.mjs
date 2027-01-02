@@ -2202,7 +2202,7 @@ test('web-test full shards partition every Jest file once and keep Postgres test
   assert.equal(
     coveredWebFiles.size,
     webFiles.length,
-    '100% of apps/web test files are covered across the 72 shards'
+    '100% of apps/web test files are covered across the 96 shards'
   );
   for (const file of webFiles) {
     if (!webTestShards.requiresPostgres(file)) continue;
@@ -2353,7 +2353,7 @@ test('kwf-plan runs from a sparse policy checkout without apps/ and keeps pure w
   }
 });
 
-test('partition drift and protected changed files fail closed to postgres for all 72 shards', () => {
+test('partition drift and protected changed files fail closed to postgres for all 96 shards', () => {
   const { dir, base, git } = fixture;
   try {
     git(['reset', '--quiet', '--hard', base]);
@@ -2393,12 +2393,12 @@ test('partition drift and protected changed files fail closed to postgres for al
     };
     const timingShardsPath = join(dir, 'scripts/ci/web-test-timing-shards.cjs');
     const timingShardsSource = readFileSync(timingShardsPath, 'utf8');
-    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 2;/);
+    assert.match(timingShardsSource, /const DB_SHARD_COST_MULTIPLIER = 2\.4;/);
     writeFileSync(
       timingShardsPath,
       timingShardsSource.replace(
-        'const DB_SHARD_COST_MULTIPLIER = 2;',
-        'const DB_SHARD_COST_MULTIPLIER = 3;'
+        'const DB_SHARD_COST_MULTIPLIER = 2.4;',
+        'const DB_SHARD_COST_MULTIPLIER = 2;'
       )
     );
     assert.equal(

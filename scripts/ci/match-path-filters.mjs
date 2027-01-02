@@ -26,7 +26,7 @@ const FULL_WEB_TEST_PATTERNS = [
   'apps/web/.env*',
   'apps/web/src/tests/setup/**',
   // Runtime-invisible DB migrations, partition provisioners, email templates, and
-  // ultra-high-fanout core hubs (>1,000 related suites) must run all 72 shards.
+  // ultra-high-fanout core hubs (>1,000 related suites) must run all 96 shards.
   'apps/web/src/lib/kfactory/migrations/**',
   'apps/web/src/lib/usage-partitions.ts',
   'apps/web/src/lib/integrations/db/webhook-event-partitions.ts',
@@ -90,10 +90,11 @@ const RELATED_WEB_LOW_RISK_LEAF_RE = /^apps\/web\/src\/components\/.*\.tsx$/;
 const RELATED_WEB_SMALL_TEST_BATCH_MAX = 3;
 // Test-only batches fan out once they are large or span heavy DB or
 // integration suites. Path categories mirror web-test-timing-shards.cjs, except
-// lib/kfactory/** test paths are treated as heavy conservatively here; that
-// sequencer weights them as heavy only when DB or own-Postgres use is detected.
+// lib/kfactory/**, lib/providers/**, and lib/trpc/** test paths are treated as
+// heavy conservatively here; that sequencer weights them as heavy only when DB
+// or own-Postgres use is detected.
 const RELATED_WEB_HEAVY_TEST_RE =
-  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass|stripe|auto-routing-analytics|kfactory)\/)/;
+  /(?:\.integration(?:\.test)?\.[cm]?[jt]sx?$|(?:^|\/)(?:app\/api|routers)\/|(?:^|\/)lib\/(?:deletion-queue|integrations|kilo-pass(?:-org)?|providers|trpc|stripe|auto-routing-analytics|kfactory)\/)/;
 
 // Test files have no importers, so --findRelatedTests returns the file itself
 // and they never saturate a high-fanout root. Extension set matches
@@ -180,7 +181,7 @@ export const WEB_SOURCE_GUARD_TESTS = [
   'packages/web-shared/src/lib/auth/openai/config.test.ts',
 ];
 const MAX_RELATED_FILES = 30;
-export const FULL_WEB_SHARDS = Array.from({ length: 72 }, (_, index) => index + 1);
+export const FULL_WEB_SHARDS = Array.from({ length: 96 }, (_, index) => index + 1);
 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
 // apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
@@ -307,7 +308,7 @@ const WEB_JEST_TEST_RE =
 // detector attributed to the web workspace. A change outside apps/web (for
 // example a mobile change) that a Playwright spec under apps/web/tests reads as
 // data selects `web` in test_only_packages with no Jest file, so the package
-// name alone must not fan out all 72 web-test shards. When the detector names
+// name alone must not fan out all 96 web-test shards. When the detector names
 // web with no apps/web test file at all, fail closed so a new attribution rule
 // cannot silently skip web-test.
 export function webTestFromTestOnly(affected) {
@@ -395,7 +396,7 @@ export function evaluateFilters({
   // PRs and merge-queue entries with a valid base may narrow to related tests when every
   // web-relevant changed file is a web/web-shared/ai-gateway source file and no shared input
   // changed. Files in graph-verified disjoint workspaces (e.g. apps/mobile in a multi-PR
-  // merge_group batch) do not force a 72-shard full web-test fallback.
+  // merge_group batch) do not force a 96-shard full web-test fallback.
   const canRunRelated = eventName === 'pull_request' || eventName === 'merge_group';
   const webSourceFiles = changedFiles.filter(file =>
     RELATED_WEB_ROOTS.some(pattern => pattern.test(file))

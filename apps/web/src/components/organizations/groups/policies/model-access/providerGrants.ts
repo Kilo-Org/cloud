@@ -13,8 +13,8 @@ import {
   withoutVirtualProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 
-export type ProviderGrantEntry = readonly [modelId: string, label: string];
-export type ProviderGrantIndex = Map<string, ProviderGrantEntry[]>;
+type ProviderGrantEntry = readonly [modelId: string, label: string];
+type ProviderGrantIndex = Map<string, ProviderGrantEntry[]>;
 
 function grantLabel(displayName: string, byokOnly: boolean, variants: ReadonlySet<string>) {
   const limits = [
@@ -90,6 +90,9 @@ export function buildProviderGrantIndex(
 /**
  * The models a policy grants through its selected providers, with labels for those providers.
  * For display only: these models are not part of the policy's model list.
+ *
+ * A label names the limits of the grant: BYOK-only offerings need the organization's own key, and
+ * some providers serve only certain variants of a model.
  */
 export function getProviderGrantsFromIndex(
   index: ProviderGrantIndex,
@@ -99,31 +102,6 @@ export function getProviderGrantsFromIndex(
   if (isVirtualProviderAlone(selectedProviders)) return grants;
   for (const [slug, entries] of index) {
     if (!selectedProviders.has(slug)) continue;
-    for (const [modelId, label] of entries) {
-      appendGrant(grants, modelId, label);
-    }
-  }
-  return grants;
-}
-
-/**
- * The models a policy grants through its selected providers, with labels for those providers.
- * For display only: these models are not part of the policy's model list.
- *
- * A label names the limits of the grant: BYOK-only offerings need the organization's own key, and
- * some providers serve only certain variants of a model.
- */
-export function getProviderGrants(
-  providers: readonly NormalizedProvider[],
-  selectedProviders: ReadonlySet<string>,
-  isKiloByokOnlyOffering: IsKiloByokOnlyOffering = NO_KILO_BYOK_ONLY_OFFERINGS
-): Map<string, string[]> {
-  const grants = new Map<string, string[]>();
-  if (isVirtualProviderAlone(selectedProviders)) return grants;
-  for (const provider of providers) {
-    const slug = normalizeInferenceProviderId(provider.slug);
-    if (!selectedProviders.has(slug)) continue;
-    const entries = collectProviderGrantEntries(provider, slug, isKiloByokOnlyOffering);
     for (const [modelId, label] of entries) {
       appendGrant(grants, modelId, label);
     }

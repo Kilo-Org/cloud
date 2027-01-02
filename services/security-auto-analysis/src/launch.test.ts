@@ -47,6 +47,7 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { triageSecurityFinding } from './triage.js';
+import { invalidateGatewayCatalogCache } from './gateway-model.js';
 import { logger } from './logger.js';
 import { FIXTURE_PREPARE_TOKEN, mintPrepareToken } from './sts-token.test-fixture.js';
 
@@ -78,6 +79,7 @@ const CALLBACK_SECRET = 'test-callback-token-secret';
 const workerConfig = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
 
 afterEach(() => {
+  invalidateGatewayCatalogCache();
   vi.unstubAllGlobals();
 });
 

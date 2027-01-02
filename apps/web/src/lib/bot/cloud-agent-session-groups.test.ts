@@ -8,8 +8,6 @@ import {
 import {
   markBotRequestCloudAgentSessionTerminalStrict,
   recordBotRequestCloudAgentSession,
-  recordBotRequestCloudAgentSessionResultErrorStrict,
-  recordBotRequestCloudAgentSessionResultStrict,
 } from '@/lib/bot/request-logging';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -137,14 +135,16 @@ describe('bot request Cloud Agent session groups', () => {
       })
     ).resolves.toBe(false);
 
-    await recordBotRequestCloudAgentSessionResultStrict({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: firstCloudAgentSessionId,
+      status: 'completed',
       finalMessage: 'first final message',
     });
-    await recordBotRequestCloudAgentSessionResultStrict({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
+      status: 'completed',
       finalMessage: 'second final message',
     });
 
@@ -191,11 +191,8 @@ describe('bot request Cloud Agent session groups', () => {
       cloudAgentSessionId,
       status: 'completed',
       kiloSessionId: `kilo-result-error-${randomUUID()}`,
-    });
-    await recordBotRequestCloudAgentSessionResultErrorStrict({
-      botRequestId,
-      cloudAgentSessionId,
-      errorMessage: 'ingest returned no final assistant text',
+      finalMessage: 'missing final assistant text',
+      resultError: 'ingest returned no final assistant text',
     });
 
     await expect(
@@ -235,17 +232,14 @@ describe('bot request Cloud Agent session groups', () => {
       cloudAgentSessionId: firstCloudAgentSessionId,
       status: 'completed',
       kiloSessionId: `kilo-result-error-first-${randomUUID()}`,
+      finalMessage: 'missing final assistant text',
+      resultError: 'ingest returned no final assistant text',
     });
     await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
       status: 'completed',
       kiloSessionId: `kilo-result-error-second-${randomUUID()}`,
-    });
-    await recordBotRequestCloudAgentSessionResultErrorStrict({
-      botRequestId,
-      cloudAgentSessionId: firstCloudAgentSessionId,
-      errorMessage: 'ingest returned no final assistant text',
     });
 
     await expect(
@@ -261,9 +255,10 @@ describe('bot request Cloud Agent session groups', () => {
       })
     ).resolves.toBe(false);
 
-    await recordBotRequestCloudAgentSessionResultStrict({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
+      status: 'completed',
       finalMessage: 'second final message',
     });
 
@@ -318,14 +313,16 @@ describe('bot request Cloud Agent session groups', () => {
       cloudAgentSessionId: secondCloudAgentSessionId,
       status: 'completed',
     });
-    await recordBotRequestCloudAgentSessionResultStrict({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: firstCloudAgentSessionId,
+      status: 'completed',
       finalMessage: 'first final message',
     });
-    await recordBotRequestCloudAgentSessionResultStrict({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId: secondCloudAgentSessionId,
+      status: 'completed',
       finalMessage: 'second final message',
     });
 

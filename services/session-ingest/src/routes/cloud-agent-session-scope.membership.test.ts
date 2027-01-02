@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as WorkerUtils from '@kilocode/worker-utils';
+import type * as SessionCreationFenceModule from '../services/session-creation-fence';
 import type * as SessionTitleModule from '../services/session-title';
 
 vi.mock('cloudflare:workers', () => ({
@@ -13,7 +14,10 @@ vi.mock('../dos/SessionIngestDO', () => ({
   getSessionIngestDO: vi.fn(() => ({ isRetired: vi.fn(async () => false) })),
 }));
 vi.mock('../ingest/direct-ingest', () => ({ handleDirectIngestRequest: vi.fn() }));
-vi.mock('../services/session-access', () => ({ resolveAccessibleKiloSession: vi.fn() }));
+vi.mock('../services/session-access', () => ({
+  resolveAccessibleKiloSession: vi.fn(),
+  verifyVerifiedKiloSessionAccess: vi.fn(),
+}));
 vi.mock('../services/session-export', () => ({ getSessionExport: vi.fn() }));
 vi.mock('../services/session-title', async importOriginal => ({
   ...(await importOriginal<typeof SessionTitleModule>()),
@@ -21,6 +25,10 @@ vi.mock('../services/session-title', async importOriginal => ({
 }));
 vi.mock('../services/user-session-admission', () => ({
   canCreateCliSessionForUser: vi.fn(),
+}));
+vi.mock('../services/session-creation-fence', async importOriginal => ({
+  ...(await importOriginal<typeof SessionCreationFenceModule>()),
+  readCommittedSessionRetirement: vi.fn(),
 }));
 vi.mock('../session-events', () => ({
   mapSessionEventRow: vi.fn(),
@@ -42,6 +50,7 @@ import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { getSessionExport } from '../services/session-export';
 import { applyReportedSessionTitle } from '../services/session-title';
+import { readCommittedSessionRetirement } from '../services/session-creation-fence';
 import { cloudAgentSessionScopeApi } from './cloud-agent-session-scope';
 
 // The worktree-scope module is deliberately not mocked: these requests run the
@@ -114,6 +123,7 @@ describe('Cloud Agent session scope membership on the v2 route', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     workerUtils.hasOrganizationAccess.mockResolvedValue(true);
+    vi.mocked(readCommittedSessionRetirement).mockResolvedValue(false);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
       getScopedChildAccessWithEpoch: vi.fn(async () => ({ access: null, epoch: 0 })),
       putScopedChildValidated: vi.fn(async () => undefined),

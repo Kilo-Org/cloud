@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
+import { sqliteD1 } from '../test/sqlite-d1';
 import {
   acquireInitializationLease,
   renewDispatchLease,
@@ -16,6 +17,7 @@ import {
   startChunk,
   SCHEDULER_ACTIVE_LEASE_MS,
   SCHEDULER_DISPATCH_LEASE_MS,
+  SCHEDULER_LANE_CANDIDATES_SQL,
   SCHEDULER_LANE_HEADS_SQL,
   SCHEDULER_LIVE_SQL,
   SCHEDULER_QUEUE_LEASE_MS,
@@ -27,6 +29,8 @@ import {
   liveChunks,
   storedChunk,
   claimMany,
+  recordingD1,
+  explainPlan,
   paidCase,
   independentEntries,
   useSchedulerSqliteLifecycle,
@@ -267,21 +271,168 @@ describe('scheduler (production migrations and real SQLite)', () => {
     expect(storedChunks(sqlite).filter(row => row.status === 'pending')).toHaveLength(10);
   }, 30_000);
 
-  it('fills one deep lane up to its model cap from a single pass', async () => {
+  it('fills one deep lane up to its model cap with bounded dispatch round trips', async () => {
     insertRun(sqlite, 'deep-lane');
     await scheduleRunChunks(db, {
       runId: 'deep-lane',
       entries: [{ model: 'deep/model', variant: '' }],
       repetitions: 1,
-      caseIds: Array.from({ length: 12 }, (_, index) => `case-${index}`),
+      caseIds: Array.from({ length: 40 }, (_, index) => `case-${index}`),
       chunkSize: 1,
     });
-    const config = schedulerConfig('{"slots":8,"modelConcurrency":8}');
-    const claims = await claimScheduledChunks(db, config, NOW, 'deep-lane');
-    expect(claims).toHaveLength(8);
-    expect(claims.map(claim => claim.chunk)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
-    expect(new Set(claims.map(claim => claim.slot)).size).toBe(8);
+    const config = schedulerConfig('{"slots":12,"modelConcurrency":12}');
+    const recorded: string[] = [];
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const claims = await claimScheduledChunks(
+      recordingD1(counted, recorded),
+      config,
+      NOW,
+      'deep-lane'
+    );
+    expect(claims).toHaveLength(12);
+    expect(claims.map(claim => claim.chunk)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index)
+    );
+    expect(new Set(claims.map(claim => claim.slot)).size).toBe(12);
+    // One lane walk plus one bounded follow-up fetch claim the whole model cap; the old
+    // one-chunk-per-lane loop needed a lane walk and a claim batch for every round.
+    expect(recorded.filter(sql => sql === SCHEDULER_LANE_HEADS_SQL)).toHaveLength(1);
+    expect(roundTrips).toBeLessThanOrEqual(8);
     expect(await claimScheduledChunks(db, config, NOW, 'deep-lane-full')).toEqual([]);
+  });
+
+  it('skips deferred and exhausted lane heads without hiding later runnable chunks', async () => {
+    insertRun(sqlite, 'skipped-heads');
+    await scheduleRunChunks(db, {
+      runId: 'skipped-heads',
+      entries: [{ model: 'skip/model', variant: '' }],
+      repetitions: 1,
+      caseIds: ['case-0', 'case-1', 'case-2', 'case-3'],
+      chunkSize: 1,
+    });
+    const chunks = storedChunks(sqlite);
+    const byChunk = (chunk: number) => {
+      const row = chunks.find(item => item.chunk === chunk);
+      if (!row) throw new Error(`Missing chunk ${chunk}`);
+      return row;
+    };
+    sqlite.prepare('UPDATE scheduler_chunks SET attempts = 2 WHERE id = ?').run(byChunk(0).id);
+    sqlite
+      .prepare('UPDATE scheduler_chunks SET available_at = ? WHERE id = ?')
+      .run(NOW + 1, byChunk(1).id);
+    sqlite
+      .prepare('UPDATE scheduler_chunks SET available_at = ? WHERE id = ?')
+      .run(NOW + 1_000, byChunk(2).id);
+    // Chunk 3 is runnable despite the exhausted head, a deferred chunk ahead of it and an
+    // earlier chunk deferred into the future.
+    const claims = await claimScheduledChunks(
+      db,
+      schedulerConfig('{"slots":4,"modelConcurrency":4}'),
+      NOW,
+      'skipped-heads'
+    );
+    expect(claims.map(claim => claim.chunk)).toEqual([3]);
+  });
+
+  it('keeps lane, model and run eligibility out of the per-chunk lane seeks', () => {
+    for (const sql of [SCHEDULER_LANE_HEADS_SQL, SCHEDULER_LANE_CANDIDATES_SQL]) {
+      const plan = explainPlan(sqlite, sql);
+      expect(plan).not.toContain('SCAN scheduler_chunks');
+      const recursiveStep = plan.indexOf('RECURSIVE STEP');
+      const outerRunScan = plan.indexOf('SCAN run USING INDEX IX_benchmark_runs_running');
+      expect(recursiveStep).toBeGreaterThan(-1);
+      expect(outerRunScan).toBeGreaterThan(recursiveStep);
+      // Each lane-level probe runs once after the recursive walk instead of on every seek
+      // branch, so an ineligible lane/model/run cannot scan its pending backlog.
+      expect(plan.split('SEARCH failure USING')).toHaveLength(2);
+      expect(plan.split('SEARCH cooldown USING')).toHaveLength(2);
+      expect(plan.split('SEARCH scheduler_runs EXISTS')).toHaveLength(2);
+      expect(plan.indexOf('SEARCH failure USING')).toBeGreaterThan(outerRunScan);
+      expect(plan.indexOf('SEARCH cooldown USING')).toBeGreaterThan(outerRunScan);
+      expect(plan.indexOf('SEARCH scheduler_runs EXISTS')).toBeGreaterThan(outerRunScan);
+    }
+  });
+
+  it('filters model cooldowns at the boundary through the lane query', async () => {
+    insertRun(sqlite, 'cooldown-lanes');
+    await scheduleRunChunks(db, {
+      runId: 'cooldown-lanes',
+      entries: [
+        { model: 'cool/model', variant: '' },
+        { model: 'warm/model', variant: '' },
+      ],
+      repetitions: 1,
+      caseIds: ['case'],
+      chunkSize: 1,
+    });
+    sqlite
+      .prepare("INSERT INTO scheduler_cooldowns (scope, key, until) VALUES ('model', ?, ?)")
+      .run('cool/model', NOW + 1);
+    const claims = await claimScheduledChunks(
+      db,
+      schedulerConfig('{"slots":2}'),
+      NOW,
+      'cooldown-lanes'
+    );
+    expect(claims.map(claim => claim.model)).toEqual(['warm/model']);
+    sqlite
+      .prepare("UPDATE scheduler_cooldowns SET until = ? WHERE scope = 'model' AND key = ?")
+      .run(NOW, 'cool/model');
+    const after = await claimScheduledChunks(
+      db,
+      schedulerConfig('{"slots":2}'),
+      NOW,
+      'cooldown-lanes-after'
+    );
+    expect(after.map(claim => claim.model)).toEqual(['cool/model']);
+  });
+
+  it('accounts failed conditional claims without consuming slots or abandoning eligible work', async () => {
+    insertRun(sqlite, 'claim-race');
+    await scheduleRunChunks(db, {
+      runId: 'claim-race',
+      entries: [
+        { model: 'race/model-a', variant: '' },
+        { model: 'race/model-b', variant: '' },
+      ],
+      repetitions: 1,
+      caseIds: ['case-a', 'case-b'],
+      chunkSize: 1,
+    });
+    const rows = storedChunks(sqlite);
+    const stale = rows[0];
+    if (!stale) throw new Error('Expected seeded chunks');
+    let raced = false;
+    const racing = {
+      prepare: db.prepare.bind(db),
+      exec: db.exec.bind(db),
+      batch(statements: D1PreparedStatement[]) {
+        if (!raced) {
+          raced = true;
+          // One selected chunk leaves pending before its conditional update commits.
+          sqlite
+            .prepare("UPDATE scheduler_chunks SET status = 'completed' WHERE id = ?")
+            .run(stale.id);
+        }
+        return db.batch(statements);
+      },
+    } as unknown as D1Database;
+    const claims = await claimScheduledChunks(
+      racing,
+      schedulerConfig('{"slots":2,"modelConcurrency":2}'),
+      NOW,
+      'claim-race'
+    );
+    expect(claims).toHaveLength(2);
+    expect(new Set(claims.map(claim => claim.id)).size).toBe(2);
+    expect(new Set(claims.map(claim => claim.slot)).size).toBe(2);
+    expect(claims.some(claim => claim.id === stale.id)).toBe(false);
+    // The stale claim did not count against the slot budget and the freed slot was filled
+    // by the next runnable chunk in the same pass.
+    expect(liveChunks(sqlite)).toHaveLength(2);
   });
 
   it('runs one dispatch pass at a time through the shared lease and releases it', async () => {
@@ -438,38 +589,44 @@ describe('scheduler (production migrations and real SQLite)', () => {
       sqlite.prepare("SELECT COUNT(*) AS n FROM scheduler_chunks WHERE status = 'pending'").get()
     ).toEqual({ n: runs.length * models * 2 * 2 * perLaneChunks - 249 });
 
-    const plan = (sql: string) =>
-      (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+    const plan = (sql: string, now?: number) =>
+      (now === undefined
+        ? (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all() as { detail: string }[])
+        : (sqlite.prepare(`EXPLAIN QUERY PLAN ${sql}`).all({ '?1': now }) as { detail: string }[])
+      )
         .map(row => row.detail)
         .join('\n');
     expect(plan(SCHEDULER_LIVE_SQL)).not.toContain('SCAN scheduler_chunks');
-    expect(plan(SCHEDULER_LANE_HEADS_SQL)).not.toContain('SCAN scheduler_chunks');
-    expect(plan(SCHEDULER_LANE_HEADS_SQL)).toContain('IX_scheduler_chunks_lane');
+    expect(plan(SCHEDULER_LANE_HEADS_SQL, NOW)).not.toContain('SCAN scheduler_chunks');
+    expect(plan(SCHEDULER_LANE_HEADS_SQL, NOW)).toContain('IX_scheduler_chunks_lane');
 
-    const started = performance.now();
-    const claims = await claimScheduledChunks(db, schedulerConfig(), NOW, 'scale');
-    const elapsed = performance.now() - started;
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips += 1;
+    });
+    const claims = await claimScheduledChunks(counted, schedulerConfig(), NOW, 'scale');
     expect(claims).toHaveLength(1);
     expect(claims[0]?.slot).toBe(249);
-    expect(elapsed).toBeLessThan(3_000);
+    // Fixed work budget: lease, occupancy, cooldowns, one lane walk, one claim batch, release.
+    expect(roundTrips).toBeLessThanOrEqual(8);
 
     sqlite
       .prepare(
         "UPDATE scheduler_chunks SET status = 'pending', slot = NULL, token = NULL, lease_until = 0 WHERE status IN ('queued', 'active')"
       )
       .run();
-    const drainStarted = performance.now();
+    roundTrips = 0;
     const drained = await claimScheduledChunks(
-      db,
+      counted,
       schedulerConfig('{"modelConcurrency":250}'),
       NOW,
       'scale-drain'
     );
-    const drainElapsed = performance.now() - drainStarted;
     expect(drained).toHaveLength(250);
     expect(new Set(drained.map(claim => claim.slot)).size).toBe(250);
     expect(new Set(drained.map(claim => claim.id)).size).toBe(250);
-    expect(drainElapsed).toBeLessThan(3_000);
+    // Lease, occupancy, cooldowns, one lane walk, five bounded claim batches and release.
+    expect(roundTrips).toBeLessThanOrEqual(10);
   }, 120_000);
 
   it('lets same-token redeliveries resume the executing claim but begin its paid case once', async () => {

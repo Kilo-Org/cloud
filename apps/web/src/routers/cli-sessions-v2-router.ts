@@ -162,6 +162,7 @@ import {
   verifySessionPullRequestLink,
 } from '@/lib/integrations/platforms/github/pr-link-identity';
 import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+import { tenantCachePredicate } from '@/lib/integrations/platforms/github/webhook-handlers/tenant-predicates';
 import {
   createEmptyPrObservations,
   prObservationsSchema,
@@ -1860,14 +1861,8 @@ function associatedPrCacheIdentity(
     eq(github_branch_pull_requests.git_url, normalizeGitUrl(gitUrl)),
     eq(github_branch_pull_requests.pr_number, prNumber),
     session.organization_id
-      ? and(
-          eq(github_branch_pull_requests.owned_by_organization_id, session.organization_id),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        )
-      : and(
-          eq(github_branch_pull_requests.owned_by_user_id, userId),
-          isNull(github_branch_pull_requests.owned_by_organization_id)
-        )
+      ? tenantCachePredicate({ kind: 'organization', organizationId: session.organization_id })
+      : tenantCachePredicate({ kind: 'user', userId })
   ) as SQL;
 }
 

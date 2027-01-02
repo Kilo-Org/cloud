@@ -7,13 +7,13 @@ import { TokenMintingService } from './token-minting-service.js';
 const {
   findUserForToken,
   findCreatorExecutionAuthorization,
-  organizationExists,
+  findOrgBotTokenLookup,
   ensureBotUserForOrg,
   isDirectOrgMember,
 } = vi.hoisted(() => ({
   findUserForToken: vi.fn(),
   findCreatorExecutionAuthorization: vi.fn(),
-  organizationExists: vi.fn(),
+  findOrgBotTokenLookup: vi.fn(),
   ensureBotUserForOrg: vi.fn(),
   isDirectOrgMember: vi.fn(),
 }));
@@ -22,7 +22,7 @@ vi.mock('../db/queries.js', () => ({
   getWorkerDb: vi.fn(() => ({})),
   findUserForToken,
   findCreatorExecutionAuthorization,
-  organizationExists,
+  findOrgBotTokenLookup,
   ensureBotUserForOrg,
   isDirectOrgMember,
 }));
@@ -65,7 +65,7 @@ describe('webhook token minting', () => {
   beforeEach(() => {
     findUserForToken.mockReset();
     findCreatorExecutionAuthorization.mockReset();
-    organizationExists.mockReset();
+    findOrgBotTokenLookup.mockReset();
     ensureBotUserForOrg.mockReset();
     isDirectOrgMember.mockReset();
     isDirectOrgMember.mockResolvedValue(true);
@@ -84,7 +84,15 @@ describe('webhook token minting', () => {
       },
       isDirectMember: true,
     });
-    organizationExists.mockResolvedValue(true);
+    findOrgBotTokenLookup.mockResolvedValue({
+      botUser: {
+        id: 'webhook-bot-org-1',
+        api_token_pepper: 'bot-pepper',
+        blocked_at: null,
+        blocked_reason: null,
+      },
+      isDirectMember: true,
+    });
     ensureBotUserForOrg.mockResolvedValue({
       id: 'webhook-bot-org-1',
       api_token_pepper: 'bot-pepper',
@@ -119,11 +127,99 @@ describe('webhook token minting', () => {
     expect(claims).toMatchObject({
       kiloUserId: 'webhook-bot-org-1',
       organizationId,
+      apiTokenPepper: 'bot-pepper',
     });
     expect(claims).not.toMatchObject({
       organizationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     });
+    expect(findOrgBotTokenLookup).toHaveBeenCalledOnce();
+    expect(findOrgBotTokenLookup).toHaveBeenCalledWith(expect.anything(), organizationId);
+    expect(ensureBotUserForOrg).not.toHaveBeenCalled();
+    expect(isDirectOrgMember).not.toHaveBeenCalled();
+    expect(findUserForToken).not.toHaveBeenCalled();
   });
+
+  it('rejects a missing or deleted organization without bot provisioning', async () => {
+    findOrgBotTokenLookup.mockResolvedValue(null);
+
+    await expect(service().mintToken({ orgId: 'org-1', triggerId: 'trigger-1' })).rejects.toThrow(
+      'Organization not found: org-1'
+    );
+    expect(findOrgBotTokenLookup).toHaveBeenCalledOnce();
+    expect(ensureBotUserForOrg).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { blocked_at: '2026-10-21T00:00:00Z', blocked_reason: null },
+    { blocked_at: null, blocked_reason: 'account deleted' },
+  ])('rejects blocked or soft-deleted bot users without provisioning or repair', async disabled => {
+    findOrgBotTokenLookup.mockResolvedValue({
+      botUser: {
+        id: 'webhook-bot-org-1',
+        api_token_pepper: null,
+        ...disabled,
+      },
+      isDirectMember: false,
+    });
+
+    await expect(service().mintToken({ orgId: 'org-1', triggerId: 'trigger-1' })).rejects.toThrow(
+      'Webhook bot user is blocked'
+    );
+    expect(ensureBotUserForOrg).not.toHaveBeenCalled();
+  });
+
+  it('provisions the bot user when the lookup finds no bot', async () => {
+    findOrgBotTokenLookup.mockResolvedValue({
+      botUser: null,
+      isDirectMember: false,
+    });
+    ensureBotUserForOrg.mockResolvedValue({
+      id: 'provisioned-bot',
+      api_token_pepper: 'provisioned-pepper',
+      blocked_at: null,
+      blocked_reason: null,
+    });
+
+    const result = await service().mintToken({ orgId: 'org-1', triggerId: 'trigger-1' });
+
+    expect(ensureBotUserForOrg).toHaveBeenCalledWith(expect.anything(), 'org-1');
+    expect(result).toMatchObject({ userId: 'provisioned-bot', isBot: true });
+    expect(decodeJwt(result.token)).toMatchObject({
+      kiloUserId: 'provisioned-bot',
+      apiTokenPepper: 'provisioned-pepper',
+    });
+  });
+
+  it.each([
+    { isDirectMember: false, api_token_pepper: 'bot-pepper' },
+    { isDirectMember: true, api_token_pepper: null },
+    { isDirectMember: true, api_token_pepper: '' },
+    { isDirectMember: true, api_token_pepper: '   ' },
+  ])(
+    'falls back to provisioning when membership or pepper is incomplete: %j',
+    async ({ isDirectMember, api_token_pepper }) => {
+      findOrgBotTokenLookup.mockResolvedValue({
+        botUser: {
+          id: 'webhook-bot-org-1',
+          api_token_pepper,
+          blocked_at: null,
+          blocked_reason: null,
+        },
+        isDirectMember,
+      });
+      ensureBotUserForOrg.mockResolvedValue({
+        id: 'repaired-bot',
+        api_token_pepper: 'repaired-pepper',
+        blocked_at: null,
+        blocked_reason: null,
+      });
+
+      const result = await service().mintToken({ orgId: 'org-1', triggerId: 'trigger-1' });
+
+      expect(ensureBotUserForOrg).toHaveBeenCalledWith(expect.anything(), 'org-1');
+      expect(result).toMatchObject({ userId: 'repaired-bot', isBot: true });
+    }
+  );
 
   it('mints creator assertions with org billing and no bot', async () => {
     const organizationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -161,7 +257,7 @@ describe('webhook token minting', () => {
       'oauth/creator'
     );
     expect(findUserForToken).not.toHaveBeenCalled();
-    expect(organizationExists).not.toHaveBeenCalled();
+    expect(findOrgBotTokenLookup).not.toHaveBeenCalled();
     expect(isDirectOrgMember).not.toHaveBeenCalled();
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
   });
@@ -188,7 +284,7 @@ describe('webhook token minting', () => {
       'no longer a direct organization member'
     );
     expect(findCreatorExecutionAuthorization).toHaveBeenCalledTimes(2);
-    expect(organizationExists).not.toHaveBeenCalled();
+    expect(findOrgBotTokenLookup).not.toHaveBeenCalled();
     expect(findUserForToken).not.toHaveBeenCalled();
     expect(isDirectOrgMember).not.toHaveBeenCalled();
     expect(ensureBotUserForOrg).not.toHaveBeenCalled();
@@ -244,7 +340,8 @@ describe('webhook token minting', () => {
   it.each([
     { blocked_at: new Date(), blocked_reason: null },
     { blocked_at: null, blocked_reason: 'disabled' },
-  ])('rejects disabled organization bot users', async disabled => {
+  ])('rejects disabled organization bot users returned by provisioning', async disabled => {
+    findOrgBotTokenLookup.mockResolvedValue({ botUser: null, isDirectMember: false });
     ensureBotUserForOrg.mockResolvedValue({
       id: 'webhook-bot-org-1',
       api_token_pepper: 'bot-pepper',
@@ -254,6 +351,7 @@ describe('webhook token minting', () => {
     await expect(service().mintToken({ orgId: 'org-1', triggerId: 'trigger-1' })).rejects.toThrow(
       'Webhook bot user is blocked'
     );
+    expect(ensureBotUserForOrg).toHaveBeenCalledOnce();
   });
 });
 

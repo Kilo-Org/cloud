@@ -14,6 +14,7 @@ import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 import { i18n } from '@/i18n';
 
+import { ACTION_REQUIRED_KEYS } from './action-required-keys';
 import { PlatformOverviewScreen } from './platform-overview-screen';
 import { ProviderConnectState } from './provider-connect-state';
 import { ReviewerPreferencesSection } from './reviewer-preferences-section';
@@ -748,6 +749,28 @@ describe('PlatformOverviewScreen actionRequired banner', () => {
       expect(texts).toContain('Code Reviewer needs attention');
     }
   });
+
+  it.each(['future_reason', 'constructor', '__proto__', ''])(
+    'renders a safe attention fallback for unknown reason %s',
+    async reason => {
+      config.data = makeConfig({
+        actionRequired: { ...makeActionRequired(reason), additiveServerField: true },
+      });
+
+      const renderer = await render();
+      const texts = collectText(renderer.toJSON());
+
+      expect(texts).toContain('Code Reviewer needs attention');
+      expect(texts).toContain('Contact support');
+      if (reason !== '') {
+        expect(texts).not.toContain(reason);
+      }
+      for (const knownReason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
+        expect(texts).not.toContain(i18n.t(ACTION_REQUIRED_KEYS[knownReason].description));
+      }
+      expect(recoveryControls(renderer, 'Contact support')).toHaveLength(1);
+    }
+  );
 });
 
 describe('PlatformOverviewScreen actionRequired recovery', () => {
@@ -904,6 +927,30 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
       expect(launchBrowser).not.toHaveBeenCalled();
     }
   );
+
+  it('opens support recovery without a browser for an unknown reason', async () => {
+    config.data = makeConfig({ actionRequired: makeActionRequired('future_reason') });
+
+    await pressRecovery('Contact support');
+
+    expect(openExternal).toHaveBeenCalledWith(`mailto:${SUPPORT_EMAIL}`, {
+      label: SUPPORT_EMAIL,
+    });
+    expect(launchBrowser).not.toHaveBeenCalled();
+    expect(handoffUrl).not.toHaveBeenCalled();
+  });
+
+  it('keeps the unknown-reason fallback as plain text for a member who cannot edit', async () => {
+    permission.canEdit = false;
+    config.data = makeConfig({ actionRequired: makeActionRequired('future_reason') });
+
+    const renderer = await render();
+    const texts = collectText(renderer.toJSON());
+
+    expect(texts).toContain('Code Reviewer needs attention');
+    expect(texts).toContain('Contact support');
+    expect(recoveryControls(renderer, 'Contact support')).toHaveLength(0);
+  });
 
   it('keeps the label as plain text for a member who cannot edit the config', async () => {
     permission.canEdit = false;

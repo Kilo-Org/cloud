@@ -511,3 +511,92 @@ export async function recursiveNonConsumingHelperEarlyReturn() {
   }
   return response;
 }
+
+export async function webClientRetryAndNonOkEarlyReturn() {
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    return { ok: false };
+  }
+  if (response.status === 429 || response.status >= 500) return { ok: false }; // reported
+  if (!response.ok) return { ok: false }; // reported
+  return response;
+}
+
+export async function injectedFetchImplEarlyThrow(fetchImpl: typeof fetch) {
+  const response = await fetchImpl(url);
+  if (!response.ok) throw new Error('request failed'); // reported
+  return response;
+}
+
+function wrapUnlessBreakSkips(response: Response, mode: string): Response | undefined {
+  switch (mode) {
+    case 'skip':
+      if (flag) break;
+      return new Response(response.body);
+    default:
+      return new Response(response.body);
+  }
+}
+
+export async function conditionalBreakWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapUnlessBreakSkips(response, mode); // reported
+  return response;
+}
+
+function wrapUnlessFinallyBreaks(response: Response, mode: string): Response | undefined {
+  switch (mode) {
+    case 'skip':
+      try {
+        return new Response(response.body);
+      } finally {
+        if (flag) break;
+      }
+    default:
+      return new Response(response.body);
+  }
+}
+
+export async function finallyBreakWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapUnlessFinallyBreaks(response, mode); // reported
+  return response;
+}
+
+class LocalFetchClient {
+  githubFetch: typeof fetch = fetch;
+}
+
+export async function localClassFetchEarlyReturn(client: LocalFetchClient) {
+  const response = await client.githubFetch(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}
+
+class ConstructorFetchClient {
+  constructor(private readonly githubFetch: typeof fetch) {}
+
+  async request() {
+    const response = await this.githubFetch(url);
+    if (flag) return { ok: false }; // reported
+    return response;
+  }
+}
+
+interface BaseNamedFetchClient {
+  githubFetch: GitHubEgressFetch | null;
+}
+
+interface ExtendedNamedFetchClient extends BaseNamedFetchClient {
+  id: string;
+}
+
+declare const extendedNamedFetchClient: ExtendedNamedFetchClient;
+
+export async function interfaceExtendsFetchEarlyReturn() {
+  const response = await extendedNamedFetchClient.githubFetch!(url);
+  if (flag) return { ok: false }; // reported
+  return response;
+}

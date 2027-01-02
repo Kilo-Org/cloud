@@ -247,6 +247,121 @@ public class TerminalEmulatorSecurityTest {
     }
 
     @Test
+    public void decCaraAndDecRaraClampCoordinatesWithinMargins() {
+        StubOutput output = new StubOutput();
+        TerminalEmulator emulator = new TerminalEmulator(output, 6, 5, 100, new StubClient());
+
+        feed(emulator, "\u001b[?6h\u001b[?69h");
+        feed(emulator, "\u001b[4;5r");
+        feed(emulator, "\u001b[4;5s");
+
+        feed(emulator, "\u001b[1;1;5;5;1$r");
+        assertEquals(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(3, 3))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+        assertEquals(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(4, 4))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+        assertEquals(
+            0,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(2, 3))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+        assertEquals(
+            0,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(3, 2))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+
+        feed(emulator, "\u001b[;;;;1$t");
+        assertEquals(
+            0,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(3, 3))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+        assertEquals(
+            0,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(4, 4))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+
+        feed(emulator, "\u001b[1;1;5;5;1$r");
+        feed(emulator, "\u001b[99;99;99;99;1$t");
+        assertEquals(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(3, 3))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+        assertEquals(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            TextStyle.decodeEffect(emulator.getScreen().getStyleAt(4, 4))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+    }
+
+    @Test
+    public void setOrClearEffectClampsOutOfBoundsCoordinates() {
+        TerminalBuffer buffer = new TerminalBuffer(6, 100, 5);
+
+        buffer.setOrClearEffect(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            true,
+            false,
+            true,
+            -3,
+            99,
+            -2,
+            -4,
+            99,
+            99
+        );
+
+        for (int row = 0; row < 5; row++) {
+            for (int column = 0; column < 6; column++) {
+                assertEquals(
+                    TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+                    TextStyle.decodeEffect(buffer.getStyleAt(row, column))
+                        & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+                );
+            }
+        }
+
+        buffer.setOrClearEffect(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            false,
+            false,
+            true,
+            0,
+            6,
+            0,
+            4,
+            2,
+            2
+        );
+        buffer.setOrClearEffect(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            false,
+            false,
+            true,
+            0,
+            6,
+            5,
+            0,
+            10,
+            6
+        );
+        assertEquals(
+            TextStyle.CHARACTER_ATTRIBUTE_BOLD,
+            TextStyle.decodeEffect(buffer.getStyleAt(0, 0))
+                & TextStyle.CHARACTER_ATTRIBUTE_BOLD
+        );
+    }
+
+    @Test
     public void terminalRowCapsCombiningMarksAndPreventsShortOverflow() {
         TerminalRow row = new TerminalRow(80, TextStyle.NORMAL);
         row.setChar(0, 'a', TextStyle.NORMAL);

@@ -4,8 +4,9 @@ import {
   appendWorktreeSessionManifestEntry,
   parseWorktreeSessionManifest as readWorktreeSessionManifest,
   removeWorktreeSessionManifestSessions,
+  type WorktreeSessionManifestEntry,
 } from '@kilocode/session-ingest-contracts';
-import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 
 import type { WorktreeTransaction } from './worktree-deletion.js';
 
@@ -66,14 +67,14 @@ export async function lockWorktreeManifests(
   tx: WorktreeTransaction,
   worktreeIds: readonly string[]
 ): Promise<void> {
-  for (const worktreeId of [...new Set(worktreeIds)].sort()) {
-    await tx
-      .select({ session_manifest: cloud_agent_worktrees.session_manifest })
-      .from(cloud_agent_worktrees)
-      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId))
-      .limit(1)
-      .for('update');
-  }
+  const uniqueIds = [...new Set(worktreeIds)].sort();
+  if (uniqueIds.length === 0) return;
+  await tx
+    .select({ worktree_id: cloud_agent_worktrees.worktree_id })
+    .from(cloud_agent_worktrees)
+    .where(sql`${cloud_agent_worktrees.worktree_id} = ANY(${sql.param(uniqueIds)}::text[])`)
+    .orderBy(asc(cloud_agent_worktrees.worktree_id))
+    .for('update');
 }
 
 /**
@@ -85,25 +86,46 @@ export async function removeDeletedSessionsFromManifests(
   tx: WorktreeTransaction,
   rows: readonly DeletedManifestSession[]
 ): Promise<void> {
-  for (const [worktreeId, sessionIds] of worktreesBySession(rows)) {
-    const [worktree] = await tx
-      .select({ session_manifest: cloud_agent_worktrees.session_manifest })
-      .from(cloud_agent_worktrees)
-      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId))
-      .limit(1)
-      .for('update');
-    if (!worktree) continue;
+  const sessionsByWorktree = worktreesBySession(rows);
+  if (sessionsByWorktree.size === 0) return;
+  const worktreeIds = [...sessionsByWorktree.keys()].sort();
+  const worktrees = await tx
+    .select({
+      worktree_id: cloud_agent_worktrees.worktree_id,
+      session_manifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(sql`${cloud_agent_worktrees.worktree_id} = ANY(${sql.param(worktreeIds)}::text[])`)
+    .orderBy(asc(cloud_agent_worktrees.worktree_id))
+    .for('update');
+  const updates: { worktree_id: string; session_manifest: WorktreeSessionManifestEntry[] }[] = [];
+  for (const worktree of worktrees) {
+    const sessionIds = sessionsByWorktree.get(worktree.worktree_id);
+    if (sessionIds === undefined) continue;
     const current = readWorktreeSessionManifest(worktree.session_manifest);
     if (!current.valid) {
-      console.warn(JSON.stringify({ event: 'worktree_session_manifest_invalid', worktreeId }));
+      console.warn(
+        JSON.stringify({
+          event: 'worktree_session_manifest_invalid',
+          worktreeId: worktree.worktree_id,
+        })
+      );
     }
     const next = removeWorktreeSessionManifestSessions(current.entries, sessionIds);
     if (next.length === current.entries.length) continue;
-    await tx
-      .update(cloud_agent_worktrees)
-      .set({ session_manifest: next })
-      .where(eq(cloud_agent_worktrees.worktree_id, worktreeId));
+    updates.push({ worktree_id: worktree.worktree_id, session_manifest: next });
   }
+  if (updates.length === 0) return;
+  await tx.execute(sql`
+    UPDATE ${cloud_agent_worktrees} AS worktree
+    SET session_manifest = updates.session_manifest,
+        updated_at = now()
+    FROM jsonb_to_recordset(${JSON.stringify(updates)}::jsonb) AS updates(
+      worktree_id text,
+      session_manifest jsonb
+    )
+    WHERE worktree.worktree_id = updates.worktree_id
+  `);
 }
 
 /**

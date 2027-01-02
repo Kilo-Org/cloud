@@ -356,6 +356,57 @@ function variableDeclaredTypeNode(variable: Variable): Node | null {
   return null;
 }
 
+function parameterPropertyMember(parameter: Node): { name: string; type: Node } | null {
+  if (parameter.type !== 'TSParameterProperty') return null;
+  const inner = (parameter as { parameter?: unknown }).parameter;
+  if (!isNode(inner) || inner.type !== 'Identifier') return null;
+  const identifier = inner as ESTree.Identifier;
+  const typeNode = typeAnnotationNode(identifier);
+  if (typeNode === null) return null;
+  return { name: identifier.name, type: typeNode };
+}
+
+function classMemberTypeNode(classNode: Node, propertyName: string): Node | null {
+  const body = (classNode as { body?: unknown }).body;
+  if (!isNode(body) || body.type !== 'ClassBody') return null;
+  const members = (body as { body?: unknown }).body;
+  if (!Array.isArray(members)) return null;
+  for (const member of members) {
+    if (!isNode(member)) continue;
+    if (member.type === 'PropertyDefinition') {
+      const property = member as {
+        key?: unknown;
+        typeAnnotation?: { typeAnnotation?: unknown };
+      };
+      if (isNode(property.key) && propertyKeyName(property.key) === propertyName) {
+        const typeNode = property.typeAnnotation?.typeAnnotation;
+        if (isNode(typeNode)) return typeNode;
+      }
+      continue;
+    }
+    if (member.type !== 'MethodDefinition') continue;
+    const method = member as {
+      key?: unknown;
+      value?: {
+        returnType?: { typeAnnotation?: unknown };
+        params?: unknown;
+      };
+    };
+    if (isNode(method.key) && propertyKeyName(method.key) === propertyName) {
+      const typeNode = method.value?.returnType?.typeAnnotation;
+      if (isNode(typeNode)) return typeNode;
+    }
+    const params = method.value?.params;
+    if (!Array.isArray(params)) continue;
+    for (const param of params) {
+      if (!isNode(param)) continue;
+      const memberInfo = parameterPropertyMember(param);
+      if (memberInfo !== null && memberInfo.name === propertyName) return memberInfo.type;
+    }
+  }
+  return null;
+}
+
 function collectTypeEnvironment(program: Node): TypeDeclarationEnvironment {
   const declarations = new Map<string, Node[]>();
   const classes: TypeDeclarationEnvironment['classes'] = [];
@@ -393,7 +444,12 @@ function collectTypeEnvironment(program: Node): TypeDeclarationEnvironment {
     return null;
   };
   const visit = (node: Node) => {
-    if (node.type === 'TSTypeAliasDeclaration' || node.type === 'TSInterfaceDeclaration') {
+    if (
+      node.type === 'TSTypeAliasDeclaration' ||
+      node.type === 'TSInterfaceDeclaration' ||
+      node.type === 'ClassDeclaration' ||
+      node.type === 'ClassExpression'
+    ) {
       const id = (node as { id?: unknown }).id;
       if (isNode(id) && id.type === 'Identifier') addDeclaration(id.name, node);
     }
@@ -407,6 +463,14 @@ function collectTypeEnvironment(program: Node): TypeDeclarationEnvironment {
             if (!isNode(member)) continue;
             const info = collectClassMemberType(member);
             if (info !== null) members.set(info.name, info.type);
+            if (member.type !== 'MethodDefinition') continue;
+            const params = (member as { value?: { params?: unknown } }).value?.params;
+            if (!Array.isArray(params)) continue;
+            for (const param of params) {
+              if (!isNode(param)) continue;
+              const parameterInfo = parameterPropertyMember(param);
+              if (parameterInfo !== null) members.set(parameterInfo.name, parameterInfo.type);
+            }
           }
         }
       }
@@ -417,6 +481,18 @@ function collectTypeEnvironment(program: Node): TypeDeclarationEnvironment {
   visit(program);
   classes.sort((left, right) => left.end - left.start - (right.end - right.start));
   return { declarations, classes };
+}
+
+function interfaceHeritageTypeName(heritage: Node): string | null {
+  const typed = heritage as { expression?: unknown; typeName?: unknown; id?: unknown };
+  for (const candidate of [typed.expression, typed.typeName, typed.id]) {
+    if (!isNode(candidate)) continue;
+    if (candidate.type === 'Identifier') return candidate.name;
+    if (candidate.type === 'MemberExpression') {
+      return memberPropertyName(candidate as ESTree.MemberExpression);
+    }
+  }
+  return null;
 }
 
 function referenceTypeName(node: Node): string | null {
@@ -473,9 +549,30 @@ function typeNodeHasFetchProperty(
     );
   }
   if (typed.type === 'TSInterfaceDeclaration') {
-    return (
-      isNode(typed.body) && typeNodeHasFetchProperty(typed.body, propertyName, sourceCode, visited)
-    );
+    if (
+      isNode(typed.body) &&
+      typeNodeHasFetchProperty(typed.body, propertyName, sourceCode, visited)
+    ) {
+      return true;
+    }
+    const heritage = (node as { extends?: unknown }).extends;
+    if (!Array.isArray(heritage)) return false;
+    return heritage.some(item => {
+      if (!isNode(item)) return false;
+      const name = interfaceHeritageTypeName(item);
+      if (name === null || visited.has(name)) return false;
+      const declarations = typeEnvironments.get(sourceCode)?.declarations.get(name);
+      if (declarations === undefined) return false;
+      const nextVisited = new Set(visited);
+      nextVisited.add(name);
+      return declarations.some(declaration =>
+        typeNodeHasFetchProperty(declaration, propertyName, sourceCode, nextVisited)
+      );
+    });
+  }
+  if (typed.type === 'ClassDeclaration' || typed.type === 'ClassExpression') {
+    const memberType = classMemberTypeNode(node, propertyName);
+    return memberType !== null && isInjectedFetchTypeNode(memberType);
   }
   if (typed.type === 'TSTypeReference') {
     const name = referenceTypeName(node);
@@ -539,8 +636,34 @@ function typeNodePropertyType(
     return typeNodePropertyType(typed.typeAnnotation, propertyName, sourceCode, visited);
   }
   if (typed.type === 'TSInterfaceDeclaration') {
-    if (!isNode(typed.body)) return null;
-    return typeNodePropertyType(typed.body, propertyName, sourceCode, visited);
+    if (isNode(typed.body)) {
+      const bodyType = typeNodePropertyType(typed.body, propertyName, sourceCode, visited);
+      if (bodyType !== null) return bodyType;
+    }
+    const heritage = (node as { extends?: unknown }).extends;
+    if (!Array.isArray(heritage)) return null;
+    for (const item of heritage) {
+      if (!isNode(item)) continue;
+      const name = interfaceHeritageTypeName(item);
+      if (name === null || visited.has(name)) continue;
+      const declarations = typeEnvironments.get(sourceCode)?.declarations.get(name);
+      if (declarations === undefined) continue;
+      const nextVisited = new Set(visited);
+      nextVisited.add(name);
+      for (const declaration of declarations) {
+        const propertyType = typeNodePropertyType(
+          declaration,
+          propertyName,
+          sourceCode,
+          nextVisited
+        );
+        if (propertyType !== null) return propertyType;
+      }
+    }
+    return null;
+  }
+  if (typed.type === 'ClassDeclaration' || typed.type === 'ClassExpression') {
+    return classMemberTypeNode(node, propertyName);
   }
   if (typed.type === 'TSTypeReference') {
     const name = referenceTypeName(node);
@@ -957,68 +1080,105 @@ function containsConsumeOrCancel(
   return found;
 }
 
-function statementsAlwaysExit(statements: readonly Node[]): boolean {
-  return statements.some(statement => statementAlwaysExits(statement));
+type FlowSummary = {
+  normal: boolean;
+  break: boolean;
+  continue: boolean;
+};
+
+const NORMAL_FLOW: FlowSummary = { normal: true, break: false, continue: false };
+
+function mergeFlows(left: FlowSummary, right: FlowSummary): FlowSummary {
+  return {
+    normal: left.normal || right.normal,
+    break: left.break || right.break,
+    continue: left.continue || right.continue,
+  };
+}
+
+function statementsFlow(statements: readonly Node[]): FlowSummary {
+  let normal = true;
+  let canBreak = false;
+  let canContinue = false;
+  for (const statement of statements) {
+    if (!normal) break;
+    const summary = statementFlow(statement);
+    canBreak ||= summary.break;
+    canContinue ||= summary.continue;
+    normal = summary.normal;
+  }
+  return { normal, break: canBreak, continue: canContinue };
 }
 
 function blockAlwaysExits(block: ESTree.BlockStatement): boolean {
-  return statementsAlwaysExit(block.body);
+  const flow = statementsFlow(block.body);
+  return !flow.normal && !flow.break && !flow.continue;
 }
 
-function switchAlwaysExits(statement: ESTree.SwitchStatement): boolean {
+function switchFlow(statement: ESTree.SwitchStatement): FlowSummary {
   const cases = statement.cases;
-  if (!Array.isArray(cases) || cases.length === 0) return false;
-  if (!cases.some(clause => clause.test === null)) return false;
-  return cases.every((_, index) => {
-    for (let cursor = index; cursor < cases.length; cursor += 1) {
-      const clause = cases[cursor];
-      const consequent = clause?.consequent ?? [];
-      if (statementsAlwaysExit(consequent)) return true;
-      const last = consequent[consequent.length - 1];
-      if (
-        last !== undefined &&
-        (last.type === 'BreakStatement' || last.type === 'ContinueStatement')
-      ) {
-        return false;
-      }
+  if (!Array.isArray(cases) || cases.length === 0) return NORMAL_FLOW;
+  const hasDefault = cases.some(clause => clause.test === null);
+  let normal = !hasDefault;
+  let canContinue = false;
+  for (let index = 0; index < cases.length; index += 1) {
+    let reachesNext = true;
+    for (let cursor = index; cursor < cases.length && reachesNext; cursor += 1) {
+      const summary = statementsFlow(cases[cursor]?.consequent ?? []);
+      if (summary.break) normal = true;
+      if (summary.continue) canContinue = true;
+      reachesNext = summary.normal;
     }
-    return false;
-  });
+    if (reachesNext) normal = true;
+  }
+  return { normal, break: false, continue: canContinue };
 }
 
-function tryStatementAlwaysExits(statement: ESTree.TryStatement): boolean {
-  if (statement.finalizer !== null && blockAlwaysExits(statement.finalizer)) return true;
-  const blockExits = blockAlwaysExits(statement.block);
-  if (statement.handler === null) return blockExits;
-  return blockExits && blockAlwaysExits(statement.handler.body);
+function tryStatementFlow(statement: ESTree.TryStatement): FlowSummary {
+  const block = statementsFlow(statement.block.body);
+  const beforeFinalizer =
+    statement.handler === null
+      ? block
+      : mergeFlows(block, statementsFlow(statement.handler.body.body));
+  if (statement.finalizer === null) return beforeFinalizer;
+  const finalizer = statementsFlow(statement.finalizer.body);
+  return {
+    normal: beforeFinalizer.normal && finalizer.normal,
+    break: finalizer.break || (beforeFinalizer.break && finalizer.normal),
+    continue: finalizer.continue || (beforeFinalizer.continue && finalizer.normal),
+  };
 }
 
-function statementAlwaysExits(statement: Node): boolean {
+function statementFlow(statement: Node): FlowSummary {
   switch (statement.type) {
     case 'ReturnStatement':
     case 'ThrowStatement':
-      return true;
+      return { normal: false, break: false, continue: false };
+    case 'BreakStatement':
+      return { normal: false, break: true, continue: false };
+    case 'ContinueStatement':
+      return { normal: false, break: false, continue: true };
     case 'BlockStatement':
-      return blockAlwaysExits(statement);
+      return statementsFlow(statement.body);
     case 'IfStatement':
-      return (
-        statement.alternate !== null &&
-        statementAlwaysExits(statement.consequent) &&
-        statementAlwaysExits(statement.alternate)
-      );
+      return statement.alternate === null
+        ? mergeFlows(statementFlow(statement.consequent), NORMAL_FLOW)
+        : mergeFlows(statementFlow(statement.consequent), statementFlow(statement.alternate));
     case 'SwitchStatement':
-      return switchAlwaysExits(statement);
+      return switchFlow(statement);
     case 'TryStatement':
-      return tryStatementAlwaysExits(statement);
-    case 'LabeledStatement':
-      return statementAlwaysExits(statement.body);
+      return tryStatementFlow(statement);
+    case 'LabeledStatement': {
+      const body = statementFlow(statement.body);
+      return { normal: body.normal || body.break, break: false, continue: body.continue };
+    }
     default:
-      return false;
+      return NORMAL_FLOW;
   }
 }
 
 function catchFallsThrough(handler: ESTree.CatchClause): boolean {
-  return !blockAlwaysExits(handler.body);
+  return statementsFlow(handler.body.body).normal;
 }
 
 function guaranteedConsumeOrCancel(

@@ -619,3 +619,112 @@ export async function recursiveConsumingHelperEarlyReturn() {
   }
   return response;
 }
+
+export async function webClientRetryAndNonOkEarlyReturnAfterCancel() {
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    return { ok: false };
+  }
+  if (response.status === 429 || response.status >= 500) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+export async function injectedFetchImplEarlyThrowAfterCancel(fetchImpl: typeof fetch) {
+  const response = await fetchImpl(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error('request failed');
+  }
+  return response;
+}
+
+function wrapAfterConditionalBreak(response: Response, mode: string): Response {
+  switch (mode) {
+    case 'skip':
+      if (flag) break;
+      return new Response(response.body);
+    default:
+      return new Response(response.body);
+  }
+  return new Response(response.body);
+}
+
+export async function switchBreakWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapAfterConditionalBreak(response, mode);
+  return response;
+}
+
+function wrapWithFinallyBreakFallback(response: Response, mode: string): Response {
+  switch (mode) {
+    case 'skip':
+      try {
+        return new Response(response.body);
+      } finally {
+        if (flag) break;
+      }
+    default:
+      return new Response(response.body);
+  }
+  return new Response(response.body);
+}
+
+export async function finallyBreakWrappingHelperFallbackEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapWithFinallyBreakFallback(response, mode);
+  return response;
+}
+
+class CancelLocalFetchClient {
+  githubFetch: typeof fetch = fetch;
+}
+
+export async function localClassFetchCancel(client: CancelLocalFetchClient) {
+  const response = await client.githubFetch(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}
+
+class CancelConstructorFetchClient {
+  constructor(private readonly githubFetch: typeof fetch) {}
+
+  async request() {
+    const response = await this.githubFetch(url);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return { ok: false };
+    }
+    return response;
+  }
+}
+
+interface BaseCancelClient {
+  githubFetch: GitHubEgressFetch | null;
+}
+
+interface ExtendedCancelClient extends BaseCancelClient {
+  id: string;
+}
+
+declare const extendedCancelClient: ExtendedCancelClient;
+
+export async function interfaceExtendsFetchCancel() {
+  const response = await extendedCancelClient.githubFetch!(url);
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    return { ok: false };
+  }
+  return response;
+}

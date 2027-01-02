@@ -19,12 +19,14 @@ import {
   MAX_FEEDBACK_TOOL_LENGTH,
 } from './schemas';
 import { MAX_SEARCH_QUERY_LENGTH } from './search';
+import { cappedSearchResults, MAX_RESULT_BYTES } from './call';
 import type {
   Catalog,
   ForwardedAuth,
   GrantProps,
   OtpSubmitOutcome,
   ProtectedRequestsApi,
+  SearchResult,
 } from './types';
 
 /** The default fetch handlers take the Worker ExecutionContext. */
@@ -1593,6 +1595,75 @@ describe('tools/call search', () => {
     // The payload stays parseable JSON, so the agent can build the call.
     const payload = JSON.parse(result.content[0]!.text) as { results: unknown[] };
     expect(payload.results.length).toBeGreaterThan(0);
+  });
+
+  it('caps an over-cap search with bounded serialization probes and no per-call encoder', () => {
+    const filler = 'z'.repeat(800);
+    const results: SearchResult[] = Array.from({ length: 50 }, (_, index) => ({
+      path: `blob.${String(index).padStart(2, '0')}`,
+      kind: 'query',
+      summary: 'Get the stored blob.',
+      tags: ['blob'],
+      score: 1,
+      inputSchema: {
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'object',
+        properties: { blob: { type: 'string', examples: [filler] } },
+      },
+    }));
+
+    const globalScope = globalThis as unknown as { TextEncoder: typeof TextEncoder };
+    const OriginalTextEncoder = globalScope.TextEncoder;
+    let encoderConstructions = 0;
+    class CountingTextEncoder extends OriginalTextEncoder {
+      constructor() {
+        super();
+        encoderConstructions += 1;
+      }
+    }
+    globalScope.TextEncoder = CountingTextEncoder;
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let capped: ReturnType<typeof cappedSearchResults> | null = null;
+    let stringifyCalls = 0;
+    try {
+      capped = cappedSearchResults(results);
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+      globalScope.TextEncoder = OriginalTextEncoder;
+    }
+    if (capped === null) throw new Error('search capping did not return a result');
+
+    expect(capped.truncated).toBe(true);
+    const payload = capped.payload as {
+      results: SearchResult[];
+      truncated: true;
+      message: string;
+    };
+    expect(payload).toEqual(JSON.parse(capped.text));
+    expect(capped.text).toBe(JSON.stringify(payload));
+    expect(payload.results.length).toBeGreaterThan(0);
+    expect(payload.results.length).toBeLessThan(results.length);
+    expect(payload.results.map(hit => hit.path)).toEqual(
+      results.slice(0, payload.results.length).map(hit => hit.path)
+    );
+    const dropped = results.length - payload.results.length;
+    expect(payload.message).toContain(`Dropped ${dropped} of ${results.length}`);
+
+    const encoder = new OriginalTextEncoder();
+    expect(encoder.encode(capped.text).byteLength).toBeLessThanOrEqual(MAX_RESULT_BYTES);
+    const nextPayload = {
+      results: results.slice(0, payload.results.length + 1),
+      truncated: true,
+      message: `Dropped ${dropped - 1} of ${results.length} results to stay within the ${MAX_RESULT_BYTES}-byte tool-result cap. Use a narrower query or a lower "limit" to see them.`,
+    };
+    expect(encoder.encode(JSON.stringify(nextPayload)).byteLength).toBeGreaterThan(
+      MAX_RESULT_BYTES
+    );
+
+    // One full-payload probe plus a binary search over the remaining prefixes.
+    expect(stringifyCalls).toBeLessThanOrEqual(1 + Math.ceil(Math.log2(results.length)));
+    expect(encoderConstructions).toBe(0);
   });
 });
 

@@ -44,31 +44,42 @@ const runOxlint = (fixture: string) => {
   return promise;
 };
 
-test('reports every non-fatal UTF-8 TextDecoder flowing into JSON.parse', async () => {
+test('reports non-fatal TextDecoder and Buffer decodes flowing into JSON.parse', async () => {
   const fixture = 'invalid-utf8-json.ts';
   const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
   const lines = source.split('\n');
-  const expected = lines.flatMap((line, index) =>
-    line.endsWith('// reported') ? [index + 1] : []
-  );
+  const expected = lines.flatMap((line, index) => {
+    if (line.endsWith('// reported')) return [{ line: index + 1, kind: 'text-decoder' }];
+    if (line.endsWith('// reported-buffer')) return [{ line: index + 1, kind: 'buffer' }];
+    return [];
+  });
   const { exitCode, stdout } = await runOxlint(fixture);
   const report = JSON.parse(stdout) as OxlintOutput;
 
   assert.ok(
     report.diagnostics.every(
-      diagnostic =>
-        diagnostic.code === 'strict-utf8-json(require-fatal-utf8-decoder)' &&
-        diagnostic.message.includes('{ fatal: true }') &&
-        diagnostic.message.includes('JSON.parse')
+      diagnostic => diagnostic.code === 'strict-utf8-json(require-fatal-utf8-decoder)'
     )
   );
-  assert.deepEqual(
-    report.diagnostics
-      .map(diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length)
-      .sort((left, right) => left - right),
-    expected
-  );
-  assert.equal(expected.length, 12);
+  const actual = report.diagnostics
+    .map(diagnostic => ({
+      line: source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length,
+      message: diagnostic.message,
+    }))
+    .sort((left, right) => left.line - right.line);
+  assert.equal(actual.length, expected.length);
+  for (const [index, expectation] of expected.entries()) {
+    const diagnostic = actual[index];
+    assert.equal(diagnostic?.line, expectation.line);
+    assert.ok(diagnostic?.message.includes('{ fatal: true }'));
+    assert.ok(diagnostic?.message.includes('JSON.parse'));
+    if (expectation.kind === 'buffer') {
+      assert.ok(diagnostic?.message.includes('Buffer.prototype.toString()'));
+    } else {
+      assert.ok(!diagnostic?.message.includes('Buffer.prototype.toString()'));
+    }
+  }
+  assert.equal(expected.length, 29);
   assert.equal(exitCode, 1);
 });
 

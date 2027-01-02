@@ -380,8 +380,8 @@ async function ensureDailyPart(
     } catch (error) {
       if (isBudget(error)) {
         // The next run resumes this hour slice by slice instead of restarting it whole.
+        // The daily loop's catch persists this progress together with deferral/gap updates.
         hourSlices[label] = { hourStart: hourIso, slices: {}, gaps: [] };
-        await writeCursor(env, cursor);
         throw error;
       }
       if (!isPermanentWindowFailure(error)) throw error;
@@ -903,9 +903,9 @@ async function deliverHour(
     return await deliverHourWhole(env, token, baseUrl, hour, cursor, http, budget);
   } catch (error) {
     if (isBudget(error)) {
+      // The hourly loop's catch persists this progress together with deferral/gap updates.
       cursor.pendingHourly = null;
       cursor.hourlyProgress = { hourStart: hour.toISOString(), slices: {}, gaps: [] };
-      await writeCursor(env, cursor);
       throw error;
     }
     if (isPermanentWindowFailure(error)) {

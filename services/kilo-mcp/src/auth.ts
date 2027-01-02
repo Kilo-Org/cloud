@@ -111,6 +111,22 @@ type CachedKiloIdentity = {
  */
 const verifiedIdentityCache = new Map<string, CachedKiloIdentity>();
 
+type InFlightKiloVerification = {
+  /** Cache generation when the upstream attempt started. */
+  generation: number;
+  promise: Promise<VerifiedKiloIdentity | null>;
+};
+
+/**
+ * Concurrent cache misses for the same key share one upstream verification.
+ * Bounded FIFO by insertion order; entries are removed when the attempt
+ * settles so failures are never cached.
+ */
+const inFlightVerifications = new Map<string, InFlightKiloVerification>();
+
+/** Bumped by `clearKiloSessionTokenCache` to fence off pre-clear settlements. */
+let cacheGeneration = 0;
+
 // WebCrypto's `crypto.subtle.digest` is asynchronous and costs ~0.1 ms per call
 // under workerd/Node, which dominates a cached verification. A compact
 // synchronous SHA-256 over the short cache-key string is ~8x faster and works
@@ -235,7 +251,13 @@ function readCachedIdentity(key: string): VerifiedKiloIdentity | null {
   return cloneIdentity(entry.identity);
 }
 
-function writeCachedIdentity(key: string, identity: VerifiedKiloIdentity): void {
+function writeCachedIdentity(
+  key: string,
+  identity: VerifiedKiloIdentity,
+  generation: number
+): void {
+  // A verification started before an explicit clear must not repopulate it.
+  if (generation !== cacheGeneration) return;
   const nowMs = Date.now();
   const expiresAtMs =
     identity.cloudAgentAuthority === undefined
@@ -253,7 +275,9 @@ function writeCachedIdentity(key: string, identity: VerifiedKiloIdentity): void 
 
 /** Drop every cached verification (tests and explicit logout/reset paths). */
 export function clearKiloSessionTokenCache(): void {
+  cacheGeneration++;
   verifiedIdentityCache.clear();
+  inFlightVerifications.clear();
 }
 
 const SAFE_ERROR_CODE = /^[A-Z][A-Z0-9_]{0,40}$/;
@@ -298,10 +322,12 @@ function diagnosticErrorName(error: unknown): string {
  * Positive identities are cached briefly (bounded LRU, clamped to any
  * `cloudAgentAuthority.expiresAt`, and at most VERIFY_TOKEN_CACHE_TTL_MS) so
  * repeated verification in the same request and shortly after reuses one
- * upstream lookup. The short TTL bounds the stale-auth window because apps/web
- * remains the trust anchor for revocation and pepper rotation and the cache
- * lives per isolate. Failures are never cached and evict any entry for the key.
- * Expired entries always fall through to a fresh upstream verification.
+ * upstream lookup. Concurrent cache misses for the same key share one bounded
+ * in-flight upstream verification. The short TTL bounds the stale-auth window
+ * because apps/web remains the trust anchor for revocation and pepper rotation
+ * and the cache lives per isolate. Failures are never cached and evict any
+ * entry for the key. Expired entries always fall through to a fresh upstream
+ * verification.
  *
  * The token is never logged, and failure details are reduced to bounded
  * diagnostics (a closed-vocabulary reason, numeric HTTP status, and sanitized
@@ -315,6 +341,13 @@ export async function verifyKiloSessionToken(
   const cached = readCachedIdentity(cacheKey);
   if (cached) return cached;
 
+  const existing = inFlightVerifications.get(cacheKey);
+  if (existing) {
+    const identity = await existing.promise;
+    return identity === null ? null : cloneIdentity(identity);
+  }
+
+  const generation = cacheGeneration;
   type FailureReason =
     | 'http_error'
     | 'timeout'
@@ -324,73 +357,94 @@ export async function verifyKiloSessionToken(
     | 'invalid_authority'
     | 'missing_authority';
 
-  const fail = (reason: FailureReason, details?: { status?: number; error?: unknown }): null => {
-    // A failed verification must not leave an older cached identity behind.
-    verifiedIdentityCache.delete(cacheKey);
-    const errorCode = details?.error === undefined ? undefined : diagnosticErrorCode(details.error);
-    console.error(
-      JSON.stringify({
-        event: 'kilo_mcp.session_token_verify.failed',
-        reason,
-        ...(details?.status !== undefined ? { status: details.status } : {}),
-        ...(details?.error !== undefined
-          ? {
-              errorName: diagnosticErrorName(details.error),
-              ...(errorCode !== undefined ? { errorCode } : {}),
-            }
-          : {}),
-      })
-    );
-    return null;
-  };
-  const doFetch = options.fetchImpl ?? fetch;
-  let stage: 'fetch' | 'parse_json' = 'fetch';
-  try {
-    const response = await doFetch(`${options.webBaseUrl}/api/user`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${options.token}`,
-        Accept: 'application/json',
-        ...traceHeaders(options.trace),
-      },
-      // The identity must come from apps/web itself; a redirect would be a
-      // different host answering for the token.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(VERIFY_TOKEN_TIMEOUT_MS),
-    });
-    if (!response.ok) return fail('http_error', { status: response.status });
-    stage = 'parse_json';
-    const body: unknown = await response.json();
-    if (typeof body !== 'object' || body === null || Array.isArray(body))
-      return fail('invalid_body');
-    const id = (body as Record<string, unknown>)['id'];
-    if (typeof id !== 'string' || id.length === 0) return fail('invalid_body');
-    if ('cloudAgentAuthority' in body) {
-      const parsed = CloudAgentAuthoritySchema.safeParse(body.cloudAgentAuthority);
-      if (
-        !parsed.success ||
-        parsed.data.ownerId !== id ||
-        parsed.data.expiresAt <= Math.floor(Date.now() / 1000)
-      )
-        return fail('invalid_authority');
-      const identity: VerifiedKiloIdentity = {
-        kiloUserId: id,
-        cloudAgentAuthority: parsed.data,
-      };
-      writeCachedIdentity(cacheKey, identity);
-      return cloneIdentity(identity);
+  const verify = async (): Promise<VerifiedKiloIdentity | null> => {
+    const fail = (reason: FailureReason, details?: { status?: number; error?: unknown }): null => {
+      // A failed verification must not leave an older cached identity behind,
+      // but a pre-clear settlement must not remove a post-clear cached entry.
+      if (generation === cacheGeneration) verifiedIdentityCache.delete(cacheKey);
+      const errorCode =
+        details?.error === undefined ? undefined : diagnosticErrorCode(details.error);
+      console.error(
+        JSON.stringify({
+          event: 'kilo_mcp.session_token_verify.failed',
+          reason,
+          ...(details?.status !== undefined ? { status: details.status } : {}),
+          ...(details?.error !== undefined
+            ? {
+                errorName: diagnosticErrorName(details.error),
+                ...(errorCode !== undefined ? { errorCode } : {}),
+              }
+            : {}),
+        })
+      );
+      return null;
+    };
+    const doFetch = options.fetchImpl ?? fetch;
+    let stage: 'fetch' | 'parse_json' = 'fetch';
+    try {
+      const response = await doFetch(`${options.webBaseUrl}/api/user`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${options.token}`,
+          Accept: 'application/json',
+          ...traceHeaders(options.trace),
+        },
+        // The identity must come from apps/web itself; a redirect would be a
+        // different host answering for the token.
+        redirect: 'manual',
+        signal: AbortSignal.timeout(VERIFY_TOKEN_TIMEOUT_MS),
+      });
+      if (!response.ok) return fail('http_error', { status: response.status });
+      stage = 'parse_json';
+      const body: unknown = await response.json();
+      if (typeof body !== 'object' || body === null || Array.isArray(body))
+        return fail('invalid_body');
+      const id = (body as Record<string, unknown>)['id'];
+      if (typeof id !== 'string' || id.length === 0) return fail('invalid_body');
+      if ('cloudAgentAuthority' in body) {
+        const parsed = CloudAgentAuthoritySchema.safeParse(body.cloudAgentAuthority);
+        if (
+          !parsed.success ||
+          parsed.data.ownerId !== id ||
+          parsed.data.expiresAt <= Math.floor(Date.now() / 1000)
+        )
+          return fail('invalid_authority');
+        const identity: VerifiedKiloIdentity = {
+          kiloUserId: id,
+          cloudAgentAuthority: parsed.data,
+        };
+        writeCachedIdentity(cacheKey, identity, generation);
+        return identity;
+      }
+      if (hasCloudAgentAuthorityClaim(options.token)) return fail('missing_authority');
+      const identity: VerifiedKiloIdentity = { kiloUserId: id };
+      writeCachedIdentity(cacheKey, identity, generation);
+      return identity;
+    } catch (error) {
+      // Non-2xx, malformed body, timeout and transport errors all answer the same
+      // way. Log only bounded diagnostics: raw errors could carry the request
+      // (and so the bearer).
+      const errorName = diagnosticErrorName(error);
+      if (errorName === 'AbortError' || errorName === 'TimeoutError')
+        return fail('timeout', { error });
+      return fail(stage === 'parse_json' ? 'invalid_json' : 'fetch_error', { error });
     }
-    if (hasCloudAgentAuthorityClaim(options.token)) return fail('missing_authority');
-    const identity: VerifiedKiloIdentity = { kiloUserId: id };
-    writeCachedIdentity(cacheKey, identity);
-    return cloneIdentity(identity);
-  } catch (error) {
-    // Non-2xx, malformed body, timeout and transport errors all answer the same
-    // way. Log only bounded diagnostics: raw errors could carry the request
-    // (and so the bearer).
-    const errorName = diagnosticErrorName(error);
-    if (errorName === 'AbortError' || errorName === 'TimeoutError')
-      return fail('timeout', { error });
-    return fail(stage === 'parse_json' ? 'invalid_json' : 'fetch_error', { error });
+  };
+
+  const promise = verify();
+  const entry: InFlightKiloVerification = { generation, promise };
+  while (inFlightVerifications.size >= VERIFY_TOKEN_CACHE_MAX_ENTRIES) {
+    const oldest = inFlightVerifications.keys().next().value;
+    if (oldest === undefined) break;
+    inFlightVerifications.delete(oldest);
   }
+  inFlightVerifications.set(cacheKey, entry);
+
+  const identity = await promise.finally(() => {
+    // Remove only this attempt, never a post-clear replacement for the key.
+    if (inFlightVerifications.get(cacheKey) === entry) {
+      inFlightVerifications.delete(cacheKey);
+    }
+  });
+  return identity === null ? null : cloneIdentity(identity);
 }

@@ -10,7 +10,9 @@ import {
 import type { SpendAlertRuleKind } from '@kilocode/app-shared/organizations';
 import {
   authorizedBillingContactsForScopes,
+  mapSpendAlertRuleRow,
   parseSpendAlertScopeKey,
+  spendAlertRuleColumns,
   type SpendAlertRecipients,
   type SpendAlertRuleView,
 } from './settings';
@@ -349,16 +351,7 @@ export function createSpendAlertSweepStore(database: Db): SpendAlertSweepStore {
           scopeKey: spend_alert_settings.scope_key,
           enabled: spend_alert_settings.enabled,
           ruleId: spend_alert_rules.id,
-          kind: spend_alert_rules.kind,
-          ruleEnabled: spend_alert_rules.enabled,
-          thresholdMicrodollars: spend_alert_rules.threshold_microdollars,
-          windowHours: spend_alert_rules.window_hours,
-          multiplierBasisPoints: spend_alert_rules.multiplier_basis_points,
-          emailEnabled: spend_alert_rules.email_enabled,
-          pushEnabled: spend_alert_rules.push_enabled,
-          firing: spend_alert_rule_state.firing,
-          conditionStartedAt: spend_alert_rule_state.condition_started_at,
-          lastValueMicrodollars: spend_alert_rule_state.last_value_microdollars,
+          ...spendAlertRuleColumns,
         })
         .from(spend_alert_settings)
         .leftJoin(spend_alert_rules, eq(spend_alert_rules.settings_id, spend_alert_settings.id))
@@ -376,24 +369,10 @@ export function createSpendAlertSweepStore(database: Db): SpendAlertSweepStore {
         // scope is decided with no rules rather than being mistaken for an
         // unconfigured owner and skipped.
         const ruleId: string | null = row.ruleId ?? null;
-        const kind: SpendAlertRuleKind | null = row.kind ?? null;
-        if (ruleId === null || kind === null) continue;
+        const rule = mapSpendAlertRuleRow(row);
+        if (ruleId === null || rule === null) continue;
 
-        rulesByScope.get(row.scopeKey)?.push({
-          ruleId,
-          kind,
-          // The rule columns are NOT NULL; the fallbacks only satisfy the left
-          // join's nullable type and cannot be reached once `ruleId` is set.
-          enabled: row.ruleEnabled ?? true,
-          thresholdMicrodollars: row.thresholdMicrodollars,
-          windowHours: row.windowHours,
-          multiplierBasisPoints: row.multiplierBasisPoints,
-          emailEnabled: row.emailEnabled ?? true,
-          pushEnabled: row.pushEnabled ?? false,
-          firing: row.firing ?? false,
-          conditionStartedAt: row.conditionStartedAt ?? null,
-          lastValueMicrodollars: row.lastValueMicrodollars ?? null,
-        });
+        rulesByScope.get(row.scopeKey)?.push({ ruleId, ...rule });
       }
 
       if (enabledByScope.size === 0) return snapshots;

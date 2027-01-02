@@ -5,6 +5,7 @@ import type { Root } from 'react-dom/client';
 import type { ReactNode } from 'react';
 import type { OpenAiChatGptCard as OpenAiChatGptCardComponent } from '@/components/organizations/byok/OpenAiChatGptCard';
 import type { ChatGptSharedServicesCard as ChatGptSharedServicesCardComponent } from './ChatGptSharedServicesCard';
+import type { ChatGptConnectionCardStateMachineProps } from './ChatGptConnectionCard';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -208,5 +209,28 @@ describe('ChatGptConnectionCard OAuth error query parameter', () => {
 
     expect(mockReplace).not.toHaveBeenCalled();
     expect(container.textContent).not.toContain('ChatGPT was not connected');
+  });
+
+  it('requires an organization id only for the shared-services variant', () => {
+    type SharedServicesProps = Extract<
+      ChatGptConnectionCardStateMachineProps,
+      { variant: 'shared_services' }
+    >;
+    type PersonalProps = Extract<ChatGptConnectionCardStateMachineProps, { variant: 'personal' }>;
+    const sharedOrganizationId: SharedServicesProps['organizationId'] = 'org-1';
+    const personalOrganizationId: PersonalProps['organizationId'] = undefined;
+    const sharedRequiresOrganizationId: {} extends Pick<SharedServicesProps, 'organizationId'>
+      ? false
+      : true = true;
+    const personalAllowsOmittedOrganizationId: {} extends Pick<PersonalProps, 'organizationId'>
+      ? true
+      : false = true;
+
+    expect([
+      sharedOrganizationId,
+      personalOrganizationId,
+      sharedRequiresOrganizationId,
+      personalAllowsOmittedOrganizationId,
+    ]).toEqual(['org-1', undefined, true, true]);
   });
 });

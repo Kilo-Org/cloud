@@ -6,6 +6,7 @@ import {
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
+  CANCEL_DECIDER_CASE_TIMEOUT_MS,
   cancelDeciderCase,
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
@@ -931,6 +932,24 @@ describe('cancelDeciderCase', () => {
     await expect(
       cancelDeciderCase(env, { instanceName: 'run:model:2', execution: paidExecution })
     ).rejects.toThrow('container /cancel returned an unexpected body');
+  });
+
+  it('bounds a slow cancellation request and treats it as retryable', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(() => new Promise<Response>(() => {}));
+      const { env } = createEnv(fetch);
+      const pending = cancelDeciderCase(env, {
+        instanceName: 'run:model:2',
+        execution: paidExecution,
+      });
+      const expectation = expect(pending).rejects.toThrow('container /cancel timed out');
+      await vi.advanceTimersByTimeAsync(CANCEL_DECIDER_CASE_TIMEOUT_MS);
+      await expectation;
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

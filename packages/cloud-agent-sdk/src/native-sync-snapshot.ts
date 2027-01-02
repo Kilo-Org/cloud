@@ -9,6 +9,7 @@ import {
   hasUnresolvedKilo2Assets,
   hasIncompleteKilo2Assets,
   kilo2AssetKey,
+  parseKilo2FileReferences,
   readKilo2FileReferences,
   readKilo2Messages,
   type Kilo2FileReference,
@@ -125,7 +126,7 @@ const assetMappingSchema = z
   })
   .passthrough();
 
-type Request = <T>(path: string, init?: RequestInit) => Promise<T>;
+type Request = (path: string, init?: RequestInit) => Promise<unknown>;
 /** Read at most the authorized blob size, canceling the response on overflow. */
 export type NativeAssetReader = (
   path: string,
@@ -182,15 +183,18 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
   const session = withDisplayLocation(snapshot.session);
   const unavailable = new Set(snapshot.unavailableAssetKeys ?? []);
   const messages: Kilo2Message[] = [];
+  const referencesByMessage = new Map<Kilo2Message, readonly Kilo2FileReference[]>();
   const incompleteMessageIDs: string[] = [];
   for (const item of snapshot.messages) {
     if (item.incomplete) {
       incompleteMessageIDs.push(item.message.id);
       continue;
     }
+    const references = parseKilo2FileReferences(item.message);
+    referencesByMessage.set(item.message, references);
     // A reference a later snapshot can still authorize withholds the message: this reader
     // has no retry, so it reports the message instead of showing it half-authorized.
-    if (hasUnresolvedKilo2Assets(item.message, snapshot.assetURLs, unavailable)) {
+    if (hasUnresolvedKilo2Assets(item.message, snapshot.assetURLs, unavailable, references)) {
       incompleteMessageIDs.push(item.message.id);
       continue;
     }
@@ -198,7 +202,7 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
     // text, reasoning and tool output; its withheld attachment is reported, never hidden.
     // An absolute `http(s)` reference is never fetched on purpose, so it is not reported
     // unless the snapshot declared its key unavailable.
-    if (hasIncompleteKilo2Assets(item.message, snapshot.assetURLs, unavailable))
+    if (hasIncompleteKilo2Assets(item.message, snapshot.assetURLs, unavailable, references))
       incompleteMessageIDs.push(item.message.id);
     messages.push(item.message);
   }
@@ -206,10 +210,15 @@ export function projectNativeSnapshot(snapshot: NativeSnapshot): NativeSnapshotP
     session,
     position: snapshot.position,
     revision: snapshot.revision,
-    messages: readKilo2Messages(session, messages, {
-      assetURLs: snapshot.assetURLs,
-      unavailable,
-    }),
+    messages: readKilo2Messages(
+      session,
+      messages,
+      {
+        assetURLs: snapshot.assetURLs,
+        unavailable,
+      },
+      referencesByMessage
+    ),
     incompleteMessageIDs,
   };
 }
@@ -510,7 +519,7 @@ async function readSnapshot(
   options: NativeSnapshotReadOptions = {}
 ): Promise<NativeSnapshot> {
   const path = `/v1/sessions/${encodeURIComponent(sessionID)}`;
-  const state = stateSchema.parse(await request<unknown>(path));
+  const state = stateSchema.parse(await request(path));
   if (state.sessionID !== sessionID) throw new Error('Native snapshot session identity mismatch');
   if (state.deleted) {
     throw Object.assign(new Error('The native session has been deleted'), {
@@ -524,7 +533,7 @@ async function readSnapshot(
   let cursor: string | null = null;
   do {
     const query = `revision=${state.revision}&limit=100${cursor === null ? '' : `&cursor=${encodeURIComponent(cursor)}`}`;
-    const page = pageSchema.parse(await request<unknown>(`${path}/entities?${query}`));
+    const page = pageSchema.parse(await request(`${path}/entities?${query}`));
     if (page.sessionID !== sessionID)
       throw new Error('Native entity page session identity mismatch');
     if (page.revision !== state.revision) throw snapshotChanged();
@@ -580,7 +589,7 @@ async function readSnapshot(
       .filter(hash => !resolvedEntities.has(hash))
       .map(hash => async () => {
         // Non-asset entity bodies are canonical JSON.
-        const value = z.json().parse(await request<unknown>(`${path}/blobs/${hash}`));
+        const value = z.json().parse(await request(`${path}/blobs/${hash}`));
         resolvedEntities.set(hash, value);
       })
   );
@@ -683,8 +692,8 @@ export async function fetchNativeSnapshot(
         }
       );
     });
-  const cancellable: Request = <T>(path: string) =>
-    runRequest(() => request<T>(path, { signal: controller.signal }));
+  const cancellable: Request = path =>
+    runRequest(() => request(path, { signal: controller.signal }));
   const cancellableAsset = readAsset
     ? (path: string, advertisedBytes: number) =>
         runRequest(() => readAsset(path, advertisedBytes, { signal: controller.signal }))

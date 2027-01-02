@@ -11,6 +11,7 @@ import { getV1WorkspaceControl } from './workspace-peer.js';
 import { V1Failure } from './errors.js';
 import {
   CONTROL_REFUSALS,
+  CONTROL_REFUSAL_STATUS,
   controlRefusal,
   controlRefusalStatus,
   type ControlRefusal,
@@ -1097,6 +1098,8 @@ describe('controlError refusal status mapping', () => {
   it('couples each refusal code retryability to its shared table entry', () => {
     for (const [code, entry] of Object.entries(CONTROL_REFUSALS)) {
       expect(controlRefusal(code)).toEqual(entry);
+      expect(CONTROL_REFUSAL_STATUS[code]).toBe(entry.status);
+      expect(controlRefusalStatus(code)).toBe(entry.status);
       for (const retryable of [false, true]) {
         const failure = controlError({ code, message: 'refused', retryable });
         expect(failure.options.retryable).toBe(entry.preservesRetryable ? retryable : undefined);

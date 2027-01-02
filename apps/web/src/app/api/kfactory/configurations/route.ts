@@ -1,19 +1,17 @@
-import { BoundedJsonTooLargeError } from '@/lib/auth/bounded-json';
-import { admitKFactoryApiRequest } from '@/lib/kfactory/api-access';
 import {
   createKFactoryConfigurationInputSchema,
   MAX_KFACTORY_CONFIGURATION_REQUEST_BYTES,
-  type CreateKFactoryConfigurationInput,
 } from '@/lib/kfactory/configurations';
-import { kfactorySafeErrorFields } from '@/lib/kfactory/database';
 import {
-  kfactoryBrowserWriteRefusal,
   kfactoryErrorResponse,
   kfactoryHeadNotAllowed,
   kfactoryJsonResponse,
-  readOptionalKFactoryJsonBody,
 } from '@/lib/kfactory/http';
-import { kfactoryIdempotencyKeySchema } from '@/lib/kfactory/idempotency';
+import {
+  admitKFactoryRoute,
+  kfactoryStorageUnavailable,
+  validateKFactoryWriteRequest,
+} from '@/lib/kfactory/route-handlers';
 import {
   createKFactoryConfigurationForOwner,
   listKFactoryConfigurationsForOwner,
@@ -24,71 +22,47 @@ export function HEAD(): Response {
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
+  const admitted = await admitKFactoryRoute(request);
+  if (!admitted.ok) return admitted.response;
 
   try {
-    const configurations = await listKFactoryConfigurationsForOwner(admission.ownerId);
+    const configurations = await listKFactoryConfigurationsForOwner(admitted.admission.ownerId);
     return kfactoryJsonResponse({ configurations });
   } catch (error) {
-    console.warn('KFactory configurations read unavailable', {
+    return kfactoryStorageUnavailable('KFactory configurations read unavailable', {
       route: '/api/kfactory/configurations',
       operation: 'read',
-      ...kfactorySafeErrorFields(error),
+      error,
     });
-    return kfactoryErrorResponse(503, 'unavailable');
   }
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const admission = await admitKFactoryApiRequest(request);
-  if (!admission.allowed) return admission.response;
-
-  const writeRefusal = kfactoryBrowserWriteRefusal(request, admission.credential);
-  if (writeRefusal) return writeRefusal;
-
-  const idempotencyKey = kfactoryIdempotencyKeySchema.safeParse(
-    request.headers.get('idempotency-key')
-  );
-  if (!idempotencyKey.success) return kfactoryErrorResponse(400, 'invalid_idempotency_key');
-
-  let optionalBody;
-  try {
-    optionalBody = await readOptionalKFactoryJsonBody(
-      request,
-      MAX_KFACTORY_CONFIGURATION_REQUEST_BYTES
-    );
-  } catch (error) {
-    if (error instanceof BoundedJsonTooLargeError) {
-      return kfactoryErrorResponse(413, 'payload_too_large');
-    }
-    throw error;
-  }
-  if (optionalBody.status === 'invalid') return kfactoryErrorResponse(400, 'invalid_request');
-  let createInput: CreateKFactoryConfigurationInput = {};
-  if (optionalBody.status === 'json') {
-    const parsed = createKFactoryConfigurationInputSchema.safeParse(optionalBody.value);
-    if (!parsed.success) return kfactoryErrorResponse(400, 'invalid_request');
-    createInput = parsed.data;
-  }
+  const validated = await validateKFactoryWriteRequest({
+    request,
+    schema: createKFactoryConfigurationInputSchema,
+    maxBytes: MAX_KFACTORY_CONFIGURATION_REQUEST_BYTES,
+    bodyMode: 'optional-or-empty',
+    emptyValue: {},
+  });
+  if (!validated.ok) return validated.response;
 
   try {
     const result = await createKFactoryConfigurationForOwner(
-      admission.ownerId,
-      admission.actorUserId,
-      idempotencyKey.data,
-      createInput
+      validated.admission.ownerId,
+      validated.admission.actorUserId,
+      validated.idempotencyKey,
+      validated.body
     );
     if (result.status === 'conflict') return kfactoryErrorResponse(409, 'idempotency_conflict');
     return kfactoryJsonResponse(result.response, {
       status: result.status === 'applied' ? 201 : 200,
     });
   } catch (error) {
-    console.warn('KFactory configuration write unavailable', {
+    return kfactoryStorageUnavailable('KFactory configuration write unavailable', {
       route: '/api/kfactory/configurations',
       operation: 'write',
-      ...kfactorySafeErrorFields(error),
+      error,
     });
-    return kfactoryErrorResponse(503, 'unavailable');
   }
 }

@@ -22,6 +22,16 @@ export const CONTROL_REFUSALS: Readonly<Record<string, ControlRefusal>> = {
 };
 
 /**
+ * Read-only status view derived from `CONTROL_REFUSALS`, kept for callers that only need the
+ * HTTP status mapping.
+ */
+export const CONTROL_REFUSAL_STATUS: Readonly<Record<string, number>> = Object.freeze(
+  Object.fromEntries(
+    Object.entries(CONTROL_REFUSALS).map(([code, refusal]) => [code, refusal.status])
+  )
+);
+
+/**
  * Looks up the refusal contract for a code without matching inherited `Object.prototype`
  * members such as `constructor` or `toString`.
  */

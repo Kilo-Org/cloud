@@ -32,6 +32,7 @@ import {
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   MAX_MCP_ENV_OR_HEADERS,
+  MAX_MCP_URL_LENGTH,
   MAX_PROFILE_AGENTS,
   MAX_PROFILE_COMMAND_LENGTH,
   MAX_PROFILE_COMMANDS,
@@ -43,8 +44,14 @@ import {
   MAX_PROFILE_VARS,
   MAX_SESSION_ENV_VAR_VALUE_LENGTH,
   MAX_SKILL_NAME_LENGTH,
+  formatMcpCommand,
+  formatMcpRecord,
+  MASKED_SECRET_VALUE,
   mcpLocalConfigInputSchema,
   mcpServerFullInputSchema,
+  mcpUrlSchema,
+  parseMcpRecord,
+  splitMcpCommand,
   mergePermissions,
   parseSkillFrontmatter,
   normalizeLegacyAgentMode,
@@ -444,6 +451,42 @@ describe('profile validation contract', () => {
 });
 
 describe('MCP server input contract', () => {
+  it('shares the masked secret placeholder', () => {
+    expect(MASKED_SECRET_VALUE).toBe('\u2022\u2022\u2022\u2022');
+  });
+
+  it('splits and formats quoted command arguments losslessly', () => {
+    expect(splitMcpCommand(String.raw`tool "--label=foo bar" "say \"hi\"" ""`)).toEqual([
+      'tool',
+      '--label=foo bar',
+      'say "hi"',
+      '',
+    ]);
+    const parts = ['tool', '--label=foo bar', 'say "hi"', '', String.raw`C:\path\to`];
+    expect(splitMcpCommand(formatMcpCommand(parts))).toEqual(parts);
+  });
+
+  it('parses and formats env/header string records', () => {
+    expect(parseMcpRecord('')).toEqual({ ok: true, value: undefined });
+    expect(parseMcpRecord('{}')).toEqual({ ok: true, value: undefined });
+    expect(parseMcpRecord('{"API_KEY":"sk-1"}')).toEqual({
+      ok: true,
+      value: { API_KEY: 'sk-1' },
+    });
+    expect(parseMcpRecord('{"PORT":8080}').ok).toBe(false);
+    expect(parseMcpRecord('[1,2]').ok).toBe(false);
+    const record = { API_KEY: MASKED_SECRET_VALUE };
+    expect(formatMcpRecord(record)).toBe(JSON.stringify(record, null, 2));
+    expect(parseMcpRecord(formatMcpRecord(record))).toEqual({ ok: true, value: record });
+  });
+
+  it('validates remote MCP URLs with the shared schema', () => {
+    expect(mcpUrlSchema.safeParse('https://example.com/mcp').success).toBe(true);
+    expect(mcpUrlSchema.safeParse('not a url').success).toBe(false);
+    expect(
+      mcpUrlSchema.safeParse(`https://example.com/${'a'.repeat(MAX_MCP_URL_LENGTH)}`).success
+    ).toBe(false);
+  });
   it('validates local and remote MCP input within the shared bounds', () => {
     const environment = Object.fromEntries(
       Array.from({ length: MAX_MCP_ENV_OR_HEADERS }, (_, index) => [`KEY_${index}`, 'value'])

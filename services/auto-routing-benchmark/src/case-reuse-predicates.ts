@@ -24,10 +24,37 @@ export function deciderRunScopeSql(input: {
       AND ${run}.engine_identity = ${input.engineIdentitySql}`;
 }
 
+/**
+ * Statement-scope CTE materializing the invalidated profiles of one exact
+ * (router, model, variant, engine_identity) primary-key prefix. Every statement that uses
+ * {@link profileInvalidationFenceSql} over a fixed pair prefix must prepend this to its WITH
+ * clause and pass the CTE name as `profileTableSql`, so SQLite seeks benchmark_profiles once
+ * instead of re-probing it for every candidate slot row.
+ */
+export function invalidatedProfilesCteSql(input: {
+  cteAlias?: string;
+  routerSql: string;
+  engineIdentitySql: string;
+  modelSql: string;
+  variantSql: string;
+}): string {
+  const cte = input.cteAlias ?? 'invalidated_profiles';
+  return `${cte} AS MATERIALIZED (
+    SELECT router, model, variant, engine_identity, repetitions, invalidated_at
+    FROM benchmark_profiles
+    WHERE router = ${input.routerSql}
+      AND model = ${input.modelSql}
+      AND variant = ${input.variantSql}
+      AND engine_identity = ${input.engineIdentitySql}
+      AND invalidated_at IS NOT NULL
+  )`;
+}
+
 /** A profile invalidation fences every run of that exact router/engine/repetitions/model/variant. */
 export function profileInvalidationFenceSql(input: {
   runAlias?: string;
   profileAlias?: string;
+  profileTableSql?: string;
   routerSql: string;
   engineIdentitySql: string;
   sourceModelSql: string;
@@ -35,8 +62,9 @@ export function profileInvalidationFenceSql(input: {
 }): string {
   const run = input.runAlias ?? 'run';
   const profile = input.profileAlias ?? 'profile';
+  const profileTable = input.profileTableSql ?? 'benchmark_profiles';
   return `NOT EXISTS (
-        SELECT 1 FROM benchmark_profiles AS ${profile}
+        SELECT 1 FROM ${profileTable} AS ${profile}
         WHERE ${profile}.router = ${input.routerSql}
           AND ${profile}.engine_identity = ${input.engineIdentitySql}
           AND ${profile}.repetitions = ${run}.repetitions
@@ -47,15 +75,25 @@ export function profileInvalidationFenceSql(input: {
       )`;
 }
 
+/**
+ * Statement-scope CTE materializing the case minimum-revision map once. Every statement that
+ * uses {@link minimumPromptRevisionFloorSql} must prepend this to its WITH clause and bind the
+ * JSON revision map at this placeholder.
+ */
+export function minimumPromptRevisionsCteSql(mapSql = '?'): string {
+  return `minimum_prompt_revisions AS MATERIALIZED (
+    SELECT key, value FROM json_each(${mapSql})
+  )`;
+}
+
 /** A case result below its case's minimum prompt revision may never be reused. */
 export function minimumPromptRevisionFloorSql(input: {
   sourceCaseIdSql: string;
   sourcePromptRevisionSql: string;
-  minimumRevisionsSql: string;
   minimumAlias?: string;
 }): string {
   const minimum = input.minimumAlias ?? 'minimum';
-  return `NOT EXISTS (SELECT 1 FROM json_each(${input.minimumRevisionsSql}) AS ${minimum}
+  return `NOT EXISTS (SELECT 1 FROM minimum_prompt_revisions AS ${minimum}
         WHERE ${minimum}.key = ${input.sourceCaseIdSql}
           AND ${input.sourcePromptRevisionSql} < ${minimum}.value)`;
 }
@@ -77,10 +115,8 @@ export function isUsableGradedResult(row: {
 /** A durable pending output is reusable only when it holds a clean, successful result. */
 export function reusablePendingOutputPayloadSql(alias: string): string {
   return `CASE WHEN json_valid(${alias}.payload) THEN
-        json_type(${alias}.payload, '$.result.exitCode') = 'integer'
-        AND json_extract(${alias}.payload, '$.result.exitCode') = 0
-        AND json_type(${alias}.payload, '$.result.timedOut') = 'false'
-        AND json_extract(${alias}.payload, '$.result.unavailableModelId') IS NULL
+        json_extract(${alias}.payload, '$.result.exitCode', '$.result.timedOut',
+          '$.result.unavailableModelId') IN ('[0,false,null]', '[-0,false,null]')
       ELSE 0 END`;
 }
 

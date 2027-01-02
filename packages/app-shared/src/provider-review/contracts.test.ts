@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
+import { CODE_REVIEW_PLATFORMS } from '../code-review/enums';
 import {
   gitlabInstanceOrigin,
+  nonGitHubProviderPrPlatformSchema,
   providerFingerprintInput,
   providerPrCheckRollupStatus,
   providerPrIdentityKey,
   providerPrLegacyKey,
-  type ProviderPrRef,
+  providerPrPlatformSchema,
   providerPrRefKey,
+  providerPrRefSchema,
   providerPrScopedKey,
+  type ProviderPrRef,
 } from './contracts';
 
 const GITHUB: ProviderPrRef = { platform: 'github', owner: 'acme', repo: 'api', number: 7 };
@@ -24,6 +28,25 @@ const BITBUCKET: ProviderPrRef = {
   repoSlug: 'api',
   prId: 7,
 };
+
+describe('shared provider schemas', () => {
+  it('derives the platform schemas from the canonical platform vocabulary', () => {
+    const nonGitHub = CODE_REVIEW_PLATFORMS.filter(platform => platform !== 'github');
+    expect(providerPrPlatformSchema.options).toEqual([...CODE_REVIEW_PLATFORMS]);
+    expect(nonGitHubProviderPrPlatformSchema.options).toEqual(nonGitHub);
+    expect(nonGitHubProviderPrPlatformSchema.safeParse('github').success).toBe(false);
+    expect(providerPrPlatformSchema.safeParse('unknown').success).toBe(false);
+  });
+
+  it('accepts every ProviderPrRef variant and rejects unknown platforms', () => {
+    for (const ref of [GITHUB, GITLAB, BITBUCKET]) {
+      expect(providerPrRefSchema.parse(ref)).toEqual(ref);
+    }
+    expect(
+      providerPrRefSchema.safeParse({ platform: 'sourcehut', repo: 'api', number: 7 }).success
+    ).toBe(false);
+  });
+});
 
 describe('providerPrRefKey', () => {
   it('is deterministic and canonical for the same ref', () => {

@@ -155,7 +155,7 @@ export function createAwsSetupService(
       const response = await safeRead(async () => {
         const result = await fetcher(new Request(url, { signal }));
         if (result.ok) return result;
-        await result.body?.cancel();
+        await result.body?.cancel().catch(() => undefined);
         throw new AwsRequestError(result.status, 'TemplateUnavailable');
       }, signal);
       const bytes = await readAwsResponseBytes(response, 1024 * 1024);

@@ -71,6 +71,11 @@ export function servedKey(method: string, normalizedRoute: string): string {
   return `${method.toUpperCase()} ${normalizedRoute}`;
 }
 
+/** True when a normalized route is mounted under a tRPC path (`/trpc/`). */
+export function isTrpcRoute(normalizedRoute: string): boolean {
+  return normalizedRoute.includes('/trpc/');
+}
+
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NUMERIC_ID_PATTERN = /^\d+$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -176,7 +181,8 @@ const PLACEHOLDER_SEGMENTS: Readonly<Record<string, true>> = {
  * build time (the tRPC parity manifest maps REST routes, not every procedure),
  * so a label survives only in a registered name's shape, verbatim (no
  * percent-encoding) and passing the identifier checks; anything else becomes
- * `[procedure]`.
+ * `[procedure]`. Caller-supplied labels are still untrusted: detectors and
+ * history writers gate tRPC routes on prior 2xx served history.
  */
 function isCanonicalTrpcProcedure(segment: string): boolean {
   if (segment.length > MAX_TRPC_PROCEDURE_CHARS) return false;

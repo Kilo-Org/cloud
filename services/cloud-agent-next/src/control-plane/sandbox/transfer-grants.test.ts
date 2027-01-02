@@ -3,7 +3,7 @@ import type {
   ControlPlaneTransferGrantFrame,
   ControlPlaneTransferGrantResultFrame,
 } from '../../shared/control-plane-protocol.js';
-import { validateSandboxTransferGrant } from '../../sandbox-control/sandbox-transfer-grant.js';
+import { validateSandboxTransferAuthorization } from '../../sandbox-control/sandbox-transfer-grant.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import { serveTransferGrant } from './transfer-grants.js';
 
@@ -48,7 +48,7 @@ describe('serveTransferGrant', () => {
       ok: true,
     });
     if (!result || !result.ok) throw new Error('expected a grant result');
-    const grant = validateSandboxTransferGrant(`Bearer ${result.grant}`, secret);
+    const grant = validateSandboxTransferAuthorization(`Bearer ${result.grant}`, secret);
     expect(grant).toMatchObject({
       identity: { sandboxId, allocationId, wrapperInstanceId: wrapperId },
       scopes: ['logs', 'workspace_artifacts'],

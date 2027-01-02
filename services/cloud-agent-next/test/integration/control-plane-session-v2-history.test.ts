@@ -586,7 +586,6 @@ describe('workspace DO history and mutation cursors', () => {
         sessionId,
         rootKiloSessionId: kiloSessionId,
         kiloSessionId,
-        metadata: null,
       };
       return [
         readSessionMessagesPage(input),
@@ -753,7 +752,6 @@ describe('workspace DO history and mutation cursors', () => {
         sessionId,
         rootKiloSessionId: kiloSessionId,
         kiloSessionId,
-        metadata: null,
       };
       return [
         readSessionMessagesPage(input),
@@ -1478,7 +1476,6 @@ describe('workspace DO history and mutation cursors', () => {
         sessionId,
         rootKiloSessionId: kiloSessionId,
         kiloSessionId,
-        metadata: null,
       });
       if (page.source.version !== 'v1') throw new Error('Expected a v1 history page');
       expect(page.messages[0]?.parts.map(item => item.id)).toEqual(

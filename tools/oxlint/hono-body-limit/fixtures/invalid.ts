@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import type { Hono as HonoType } from 'hono';
 import * as honoTypes from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -292,6 +293,15 @@ function registerTypeOnlyAliasRoutes(app: HonoType) {
   });
 }
 
+function registerTypedContextRoute(app: Hono) {
+  app.post('/typed-context', async (c: Context<{ Variables: { userId: string } }>) => {
+    const body = await c.req.json(); // reported
+    return c.json(body);
+  });
+}
+
+void registerTypedContextRoute;
+
 function registerNamespaceTypedRoutes(app: honoTypes.Hono<{ Variables: { userId: string } }>) {
   app.on(
     'POST',
@@ -317,3 +327,33 @@ void registerTypedRoutes;
 void registerTypeOnlyAliasRoutes;
 void registerNamespaceTypedRoutes;
 void registerDefaultedTypedRoutes;
+
+function sharedJsonHelper(c: any) {
+  return c.req.json(); // reported
+}
+
+app.post('/helper-shared', async c => sharedJsonHelper(c));
+
+function innerHelper(c: any) {
+  return c.req.json(); // reported
+}
+
+function outerHelper(c: any) {
+  return innerHelper(c);
+}
+
+app.put('/helper-nested', async c => outerHelper(c));
+
+function secondContextHelper(other: unknown, c: any) {
+  void other;
+  return c.req.json(); // reported
+}
+
+app.patch('/helper-second-arg', async c => secondContextHelper(null, c));
+
+function cyclicHelper(c: any, flag: boolean): Promise<unknown> {
+  if (flag) return cyclicHelper(c, false);
+  return c.req.json(); // reported
+}
+
+app.post('/helper-cycle', async c => cyclicHelper(c, true));

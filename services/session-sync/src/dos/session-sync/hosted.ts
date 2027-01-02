@@ -4,7 +4,7 @@ import type {
   HostedPrecreateRequest,
   SessionSyncRetentionPolicy,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
-import { and, eq, isNotNull, lt } from 'drizzle-orm';
+import { and, eq, lt } from 'drizzle-orm';
 
 import { blobs, receipts } from '../../db/sqlite-schema';
 import type { SessionNotification } from '../../notifications/protocol';
@@ -179,7 +179,8 @@ export function advanceLease(
   }
   // The replacement producer starts a new capture position space; the transcript and the
   // monotonic revision survive, but the previous run's receipts cannot be predecessors.
-  db.delete(receipts).where(isNotNull(receipts.batch_id)).run();
+  // eslint-disable-next-line drizzle/enforce-delete-with-where
+  db.delete(receipts).run();
   update(db, {
     producer_epoch: nextEpoch,
     hosted_allocation_id: request.nextAllocationID,

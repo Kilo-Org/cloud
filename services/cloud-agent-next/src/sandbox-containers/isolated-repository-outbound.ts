@@ -1,6 +1,12 @@
-import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
+import {
+  CLOUD_AGENT_SESSION_SYNC_ORIGIN,
+  cloudAgentSyncUploadSession,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
-import { runtimeProxyGatewayInferencePath } from '../kilo/runtime-credential-proxy-routes.js';
+import {
+  isRuntimeProxyEgressPath,
+  runtimeProxyGatewayInferencePath,
+} from '../kilo/runtime-credential-proxy-routes.js';
 import { withRuntimeProxyOrigin } from '../runtime-credential-proxy-origin.js';
 import { isUtsRuntimeHandle } from '../runtime-credential-proxy.js';
 import { isolatedRepositoryWorkerOrigin } from '../sandbox-control/egress-policy.js';
@@ -33,13 +39,6 @@ import {
 } from '../../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 const runtimeArtifactPath = runtimeArtifactHttpPathPattern();
-const modelCatalogPath =
-  /^\/api\/(?:openrouter|gateway)\/(?:models|(?:api\/)?organizations\/[a-zA-Z0-9._-]+\/models)$/;
-const runtimeBackendRead =
-  /^\/api\/(?:user|profile(?:\/balance)?|defaults|users\/notifications|organizations\/[a-zA-Z0-9._-]+\/(?:models|defaults|modes|browser-policy))$/;
-const sessionIngestWrite = /^\/api\/session(?:\/[a-zA-Z0-9_-]+\/(?:ingest|title))?$/;
-const sessionSyncPut = /^\/v1\/sessions\/[a-zA-Z0-9_-]+(?:\/status|\/blobs\/[a-f0-9]{64})?$/;
-const sessionSyncPost = /^\/v1\/sessions\/[a-zA-Z0-9_-]+\/batches$/;
 
 /** Time to response headers for isolated-repository inference. */
 export const ISOLATED_INFERENCE_TIMEOUT_MS = 120_000;
@@ -318,8 +317,7 @@ export async function isolatedRepositoryOutbound(input: {
 
     const sessionSync =
       url.origin === CLOUD_AGENT_SESSION_SYNC_ORIGIN &&
-      ((method === 'PUT' && sessionSyncPut.test(path)) ||
-        (method === 'POST' && sessionSyncPost.test(path)));
+      cloudAgentSyncUploadSession(method, path) !== null;
     const startup =
       url.origin === workerOrigin &&
       ((method === 'GET' && runtimeArtifactPath.test(path)) ||
@@ -328,10 +326,7 @@ export async function isolatedRepositoryOutbound(input: {
       url.origin === workerOrigin && runtimeProxyGatewayInferencePath('provider', method, path);
     const inference = inferencePath ? isolatedRepositoryInferenceOperation(inferencePath) : null;
     const runtime =
-      url.origin === workerOrigin &&
-      (inference ||
-        (method === 'GET' && (modelCatalogPath.test(path) || runtimeBackendRead.test(path))) ||
-        (method === 'POST' && sessionIngestWrite.test(path)));
+      url.origin === workerOrigin && (inference || isRuntimeProxyEgressPath(method, path));
     if (!control && !startup && !runtime && !sessionSync) {
       cancelUnreadRequestBody(request);
       return destinationDenied();

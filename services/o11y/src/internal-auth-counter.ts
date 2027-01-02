@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import * as auth from '@kilocode/worker-utils/internal-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
@@ -31,6 +32,8 @@ export type InternalAuthCounterEnv = O11ySecretsEnv & {
 
 /** The only receivers this reader covers, so no other writer can reach Axiom through it. */
 const RECEIVERS = ['notifications', 'usage-ingest'] as const;
+
+const INTERNAL_AUTH_QUERY_TIMEOUT_MS = 15_000;
 
 const RowSchema = z.object({
   receiver: z.enum(RECEIVERS),
@@ -99,9 +102,11 @@ export async function summarizeInternalAuthCounter(
   }
   let response: Response;
   try {
-    response = await fetch(
+    response = await fetchWithTimeout(
+      fetch,
       `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`,
-      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: sqlFor(window) }
+      { method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: sqlFor(window) },
+      INTERNAL_AUTH_QUERY_TIMEOUT_MS
     );
   } catch (error) {
     log('o11y_internal_auth_summary_failed', {
@@ -111,6 +116,7 @@ export async function summarizeInternalAuthCounter(
     return;
   }
   if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     log('o11y_internal_auth_summary_failed', { reason: 'query', status: response.status });
     return;
   }

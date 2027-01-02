@@ -110,17 +110,6 @@ function usageResponseJson(json: ParsedJson, statusCode: number): unknown {
   throw json.error;
 }
 
-export function parseEmbeddingUsageFromResponse(
-  responseText: string,
-  statusCode: number,
-  provider: ProviderType
-): MicrodollarUsageStats {
-  const json = embeddingResponseSchema.parse(parseUsageResponse(responseText, statusCode));
-  const stats = extractEmbeddingUsage(json, statusCode);
-  priceEmbeddingUsage(stats, json, provider);
-  return stats;
-}
-
 function extractEmbeddingUsage(
   json: z.infer<typeof embeddingResponseSchema>,
   statusCode: number
@@ -177,26 +166,6 @@ function priceEmbeddingUsage(
       provider
     )
   );
-}
-
-/**
- * OpenRouter transcriptions report only `usage.cost`, without `is_byok` or
- * `cost_details`, so a BYOK-served transcription reports just the 5% BYOK fee.
- * The generation id from the `x-generation-id` response header lets
- * `processTokenData` look up the generation, which reports `is_byok` and the
- * upstream inference cost.
- */
-export function parseTranscriptionUsageFromResponse(
-  responseText: string,
-  statusCode: number,
-  requestedModel: string,
-  provider: ProviderType,
-  generationId: string | null
-): MicrodollarUsageStats {
-  const json = transcriptionResponseSchema.parse(parseUsageResponse(responseText, statusCode));
-  const stats = extractTranscriptionUsage(json, statusCode, requestedModel, generationId);
-  priceTranscriptionUsage(stats, json, provider);
-  return stats;
 }
 
 function extractTranscriptionUsage(
@@ -335,6 +304,13 @@ export function countAndStoreEmbeddingUsage(
   return { statsPromise: usageStatsPromise, usagePromise, bodyPromise, pricedStatsPromise };
 }
 
+/**
+ * OpenRouter transcriptions report only `usage.cost`, without `is_byok` or
+ * `cost_details`, so a BYOK-served transcription reports just the 5% BYOK fee.
+ * The generation id from the `x-generation-id` response header lets
+ * `processTokenData` look up the generation, which reports `is_byok` and the
+ * upstream inference cost.
+ */
 export function countAndStoreTranscriptionUsage(
   clonedResponse: Response,
   usageContext: MicrodollarUsageContext,

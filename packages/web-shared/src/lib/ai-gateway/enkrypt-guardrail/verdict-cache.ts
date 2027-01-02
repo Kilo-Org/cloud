@@ -61,6 +61,12 @@ export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 24 * 60 * 60;
  */
 export const ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS = 5 * 60;
 
+/** Maximum number of verdict cache keys sent to Redis in one read or refresh call. */
+const VERDICT_CACHE_BATCH_SIZE = 256;
+
+/** How many verdict cache read batches may be in flight at once. */
+const VERDICT_CACHE_READ_CONCURRENCY = 4;
+
 const UNSCANNABLE_ATTACHMENT_MESSAGE =
   "Your organization's Enkrypt AI guardrail cannot inspect a document or file attachment in this request, so it was not sent. Remove the attachment or send its text as UTF-8, then retry.";
 
@@ -243,9 +249,10 @@ function keyedUnits(
 type VerdictLookup = { failed: boolean; verdicts: Map<string, CachedVerdict> };
 
 /**
- * The cached verdicts of `units`, by key, looked up in one call, and whether the lookup failed: a
- * failed lookup finds no verdict, so every unit is scanned. The cache status of a part is derived
- * from its own units with `cacheStatus`.
+ * The cached verdicts of `units`, by key, looked up in bounded batches issued a bounded number at
+ * a time, and whether any lookup failed. Each batch is looked up independently: a failed batch
+ * finds no verdict for its units, so they are scanned, while verdicts from batches that succeeded
+ * are kept. The cache status of a part is derived from its own units with `cacheStatus`.
  */
 async function lookup(
   organizationId: string,
@@ -253,24 +260,54 @@ async function lookup(
   cache: VerdictCache | null
 ): Promise<VerdictLookup> {
   const verdicts = new Map<string, CachedVerdict>();
-  const keys = units.flatMap(unit => (unit.key ? [unit.key] : []));
+  const keys = [...new Set(units.flatMap(unit => (unit.key ? [unit.key] : [])))];
   if (!cache || keys.length === 0) return { failed: false, verdicts };
-  try {
-    const values = await cache.store.mget(keys);
-    keys.forEach((key, index) => {
-      const verdict = cachedVerdict(values[index], cache.config);
-      if (!verdict) return;
-      verdicts.set(key, verdict);
-      if (verdict === 'allow') cache.hits.add(key);
-    });
-    return { failed: false, verdicts };
-  } catch (error) {
-    warnExceptInTest('[enkrypt-guardrail] verdict cache lookup failed; scanning in full', {
-      organization_id: organizationId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return { failed: true, verdicts };
+  const batches: string[][] = [];
+  for (let start = 0; start < keys.length; start += VERDICT_CACHE_BATCH_SIZE) {
+    batches.push(keys.slice(start, start + VERDICT_CACHE_BATCH_SIZE));
   }
+  const allowHits: string[] = [];
+  let failed = false;
+  let failure: unknown;
+  for (let start = 0; start < batches.length; start += VERDICT_CACHE_READ_CONCURRENCY) {
+    const group = batches.slice(start, start + VERDICT_CACHE_READ_CONCURRENCY);
+    const outcomes = await Promise.allSettled(group.map(async batch => cache.store.mget(batch)));
+    let waveSucceeded = false;
+    for (let index = 0; index < outcomes.length; index += 1) {
+      const outcome = required(outcomes[index]);
+      if (outcome.status === 'rejected') {
+        if (!failed) failure = outcome.reason;
+        failed = true;
+        continue;
+      }
+      const batch = required(group[index]);
+      try {
+        const values = outcome.value;
+        if (!Array.isArray(values)) {
+          throw new TypeError('verdict cache batch response is not an array');
+        }
+        waveSucceeded = true;
+        batch.forEach((key, keyIndex) => {
+          const verdict = cachedVerdict(values[keyIndex], cache.config);
+          if (!verdict) return;
+          verdicts.set(key, verdict);
+          if (verdict === 'allow') allowHits.push(key);
+        });
+      } catch (error) {
+        if (!failed) failure = error;
+        failed = true;
+      }
+    }
+    if (!waveSucceeded) break;
+  }
+  if (failed) {
+    warnExceptInTest('[enkrypt-guardrail] verdict cache lookup failed; scanning uncached units', {
+      organization_id: organizationId,
+      error: failure instanceof Error ? failure.message : String(failure),
+    });
+  }
+  for (const key of allowHits) cache.hits.add(key);
+  return { failed, verdicts };
 }
 
 /**
@@ -340,6 +377,10 @@ function cachedCoverage(
 /** An uncached unit, and the position of its last occurrence among the units of its part. */
 type CallUnit = KeyedUnit & { last: number };
 
+function unitId(unit: KeyedUnit): string {
+  return unit.key ?? unit.text;
+}
+
 /**
  * The units without a cached verdict, each once and each scanned by its own Enkrypt call, so
  * different segments, such as a user message and a tool result, are never judged together. A unit
@@ -350,7 +391,7 @@ function uncachedUnits(units: LookedUpUnit[]): CallUnit[] {
   const calls = new Map<string, CallUnit>();
   units.forEach((unit, index) => {
     if (unit.verdict) return;
-    const id = unit.key ?? unit.text;
+    const id = unitId(unit);
     const call = calls.get(id);
     if (call) call.last = index;
     else calls.set(id, { ...unit, last: index });
@@ -479,16 +520,6 @@ function callOutcomes(
   if (calls.length === 0) return outcomes;
   for (const result of results) if (result) outcomes[callOutcome(result)] += 1;
   return outcomes;
-}
-
-function sumCallOutcomes(each: CallOutcomes[]): CallOutcomes {
-  return {
-    allowed: sum(each.map(outcomes => outcomes.allowed)),
-    flagged: sum(each.map(outcomes => outcomes.flagged)),
-    blocked: sum(each.map(outcomes => outcomes.blocked)),
-    failed: sum(each.map(outcomes => outcomes.failed)),
-    not_sent: sum(each.map(outcomes => outcomes.not_sent)),
-  };
 }
 
 const DECISION_SEVERITY: readonly EnkryptScanReport['decision'][] = [
@@ -750,17 +781,22 @@ type ToolOutcome = {
   totalUnits: number;
   cachedUnits: number;
   outcome:
-    | { kind: 'cached'; verdict: EnkryptVerdictCacheEntry['verdict']; callsSkipped: number }
+    | { kind: 'cached'; verdict: EnkryptVerdictCacheEntry['verdict'] }
     | {
         kind: 'scanned';
         result: EnkryptGuardrailScanResult;
-        cacheEntries: EnkryptVerdictCacheEntry[];
-        failedCallsCached: number;
-        callsCached: number;
-        callOutcomes: CallOutcomes;
         calls: number;
         callsSkipped: number;
       };
+};
+
+/** Aggregates over each unique tool call, counted once even when tools share a unit. */
+type ToolsCalls = {
+  reports: EnkryptScanReport[];
+  failedCallsCached: number;
+  callsCached: number;
+  callOutcomes: CallOutcomes;
+  callsSkipped: number;
 };
 
 function flaggedTool({
@@ -787,12 +823,11 @@ function flaggedTool({
 function toolsReport(
   config: EnkryptGuardrailConfig,
   cache: EnkryptToolScanReport['verdict_cache'],
-  outcomes: ToolOutcome[]
+  outcomes: ToolOutcome[],
+  calls: ToolsCalls
 ): EnkryptToolScanReport {
   const cached = outcomes.filter(each => each.outcome.kind === 'cached');
-  const reports = outcomes.flatMap(({ outcome }) =>
-    outcome.kind === 'scanned' ? [outcome.result.report] : []
-  );
+  const { reports } = calls;
   const flagged = outcomes.flatMap(each => flaggedTool(each) ?? []).sort(bySeverity);
   return {
     scan: scanKind(config),
@@ -809,16 +844,10 @@ function toolsReport(
     cached_characters: sum(outcomes.map(each => each.cachedCharacters)),
     total_units: sum(outcomes.map(each => each.totalUnits)),
     cached_units: sum(outcomes.map(each => each.cachedUnits)),
-    failed_calls_cached: sum(
-      outcomes.map(({ outcome }) => (outcome.kind === 'scanned' ? outcome.failedCallsCached : 0))
-    ),
-    calls_cached: sum(
-      outcomes.map(({ outcome }) => (outcome.kind === 'scanned' ? outcome.callsCached : 0))
-    ),
-    call_outcomes: sumCallOutcomes(
-      outcomes.flatMap(({ outcome }) => (outcome.kind === 'scanned' ? [outcome.callOutcomes] : []))
-    ),
-    calls_skipped: sum(outcomes.map(({ outcome }) => outcome.callsSkipped)),
+    failed_calls_cached: calls.failedCallsCached,
+    calls_cached: calls.callsCached,
+    call_outcomes: calls.callOutcomes,
+    calls_skipped: calls.callsSkipped,
     scanned_characters: sum(reports.map(report => report.scanned_characters)),
     decision: mostSevereDecision([
       ...reports.map(report => report.decision),
@@ -851,19 +880,17 @@ type ToolPlan = {
   totalUnits: number;
   cachedUnits: number;
 } & (
-  | { verdict: CachedVerdict; callsSkipped: number }
+  | { verdict: CachedVerdict; skippedIds: string[] }
   | { calls: CallUnit[]; scans: EnkryptGuardrailScan[] }
 );
 
 /**
  * Plans the tool definitions and response formats. Each segment of each is cached on its own, as
- * for the other parts, so a changed, added, or removed tool rescans only what changed. Each tool
- * with uncached segments is scanned by its own Enkrypt calls, one per uncached unit, so a detection
- * is reported for the tool that fired it. Each call pays Enkrypt's per-call minimum, so an uncached
- * tool set costs more than one combined call would; verdicts are shared across the organization,
- * so that is paid once per tool and detector set. The results are aggregated into one result for
- * the part: it blocks when any tool blocks, and is otherwise unavailable or fails open when any
- * tool's scan is or does.
+ * for the other parts, so a changed, added, or removed tool rescans only what changed. Each
+ * unique uncached unit across all tools is scanned once, at its newest occurrence, so tools that
+ * share or repeat a segment share one Enkrypt call, while each tool still gets that unit's verdict
+ * for its own report. The results are aggregated into one result for the part: it blocks when any
+ * tool blocks, and is otherwise unavailable or fails open when any tool's scan is or does.
  */
 function planTools(
   toolUnits: ToolUnits[],
@@ -890,8 +917,8 @@ function planTools(
       const cachedCharacters = allCached
         ? characters
         : cachedCoverage(rendered, units, characters).cachedCharacters;
-      const callsSkipped = uncachedUnits(units).length;
-      return { tool, characters, cachedCharacters, ...unitCounts, verdict: block, callsSkipped };
+      const skippedIds = uncachedUnits(units).map(unitId);
+      return { tool, characters, cachedCharacters, ...unitCounts, verdict: block, skippedIds };
     }
     if (units.every(unit => unit.verdict === 'allow')) {
       return {
@@ -900,7 +927,7 @@ function planTools(
         cachedCharacters: characters,
         ...unitCounts,
         verdict: 'allow',
-        callsSkipped: 0,
+        skippedIds: [],
       };
     }
     const calls = uncachedUnits(units);
@@ -921,16 +948,58 @@ function planTools(
       scans: callScans(request, coverage, calls),
     };
   });
+  const scanOrder: EnkryptGuardrailScan[] = [];
+  const unitOfScan = new Map<EnkryptGuardrailScan, KeyedUnit>();
+  const resolvedScans = new Map<EnkryptGuardrailScan, EnkryptGuardrailScan>();
+  const canonicalByUnit = new Map<string, EnkryptGuardrailScan>();
+  for (const plan of plans.toReversed()) {
+    if (!('scans' in plan)) continue;
+    const unitOf = new Map(scanUnitEntries(plan.scans, plan.calls));
+    for (const scan of newestFirst(plan.scans, plan.calls)) {
+      const unit = required(unitOf.get(scan));
+      const id = unitId(unit);
+      const canonical = canonicalByUnit.get(id);
+      if (canonical) {
+        resolvedScans.set(scan, canonical);
+        continue;
+      }
+      canonicalByUnit.set(id, scan);
+      resolvedScans.set(scan, scan);
+      scanOrder.push(scan);
+      unitOfScan.set(scan, unit);
+    }
+  }
+  const uniqueScans: EnkryptGuardrailScan[] = [];
+  const seenCanonical = new Set<EnkryptGuardrailScan>();
+  for (const plan of plans) {
+    if (!('scans' in plan)) continue;
+    for (const scan of plan.scans) {
+      const canonical = required(resolvedScans.get(scan));
+      if (seenCanonical.has(canonical)) continue;
+      seenCanonical.add(canonical);
+      uniqueScans.push(canonical);
+    }
+  }
   return {
-    scans: plans.flatMap(plan => ('scans' in plan ? plan.scans : [])),
-    scanOrder: plans
-      .toReversed()
-      .flatMap(plan => ('scans' in plan ? newestFirst(plan.scans, plan.calls) : [])),
-    unitOfScan: new Map(
-      plans.flatMap(plan => ('scans' in plan ? scanUnitEntries(plan.scans, plan.calls) : []))
-    ),
+    scans: uniqueScans,
+    scanOrder,
+    unitOfScan,
     cachedBlock: plans.some(plan => 'verdict' in plan && plan.verdict !== 'allow'),
     finish(resultOf, entryOf) {
+      const uniqueUnits = uniqueScans.map(scan => required(unitOfScan.get(scan)));
+      const uniqueResults = uniqueScans.map(scan => resultOf(scan));
+      const cachedSkippedIds = new Set(
+        plans
+          .flatMap(plan => ('verdict' in plan && plan.verdict !== 'allow' ? plan.skippedIds : []))
+          .filter(id => !canonicalByUnit.has(id))
+      );
+      const calls: ToolsCalls = {
+        reports: uniqueResults.flatMap(result => (result ? [result.report] : [])),
+        failedCallsCached: failedCallsCached(uniqueResults, cache),
+        callsCached: callsCached(uniqueResults, cache),
+        callOutcomes: callOutcomes(uniqueUnits, uniqueResults),
+        callsSkipped: skippedCalls(uniqueResults) + cachedSkippedIds.size,
+      };
       const outcomes = plans.map((plan): ToolOutcome => {
         const { tool, characters, cachedCharacters, totalUnits, cachedUnits } = plan;
         if ('verdict' in plan) {
@@ -940,10 +1009,10 @@ function planTools(
             cachedCharacters,
             totalUnits,
             cachedUnits,
-            outcome: { kind: 'cached', verdict: plan.verdict, callsSkipped: plan.callsSkipped },
+            outcome: { kind: 'cached', verdict: plan.verdict },
           };
         }
-        const results = plan.scans.map(resultOf);
+        const results = plan.scans.map(scan => resultOf(required(resolvedScans.get(scan))));
         return {
           tool,
           characters,
@@ -953,16 +1022,12 @@ function planTools(
           outcome: {
             kind: 'scanned',
             result: combineChunks(plan.scans, results),
-            cacheEntries: plan.scans.flatMap(scan => entryOf(scan) ?? []),
-            failedCallsCached: failedCallsCached(results, cache),
-            callsCached: callsCached(results, cache),
-            callOutcomes: callOutcomes(plan.calls, results),
             calls: plan.calls.length,
             callsSkipped: skippedCalls(results),
           },
         };
       });
-      const report = toolsReport(config, status, outcomes);
+      const report = toolsReport(config, status, outcomes, calls);
       if (report.tools_cached > 0) {
         console.debug('[enkrypt-guardrail] tool definitions', {
           ...scanLogFields(request),
@@ -981,13 +1046,9 @@ function planTools(
                 };
           })
         ),
-        usageRecords: outcomes.flatMap(({ outcome }) =>
-          outcome.kind === 'scanned' ? outcome.result.usageRecords : []
-        ),
+        usageRecords: uniqueResults.flatMap(result => (result ? result.usageRecords : [])),
         report,
-        cacheEntries: outcomes.flatMap(({ outcome }) =>
-          outcome.kind === 'scanned' ? outcome.cacheEntries : []
-        ),
+        cacheEntries: uniqueScans.flatMap(scan => entryOf(scan) ?? []),
       };
     },
   };
@@ -1115,14 +1176,18 @@ export async function refreshRequestVerdicts(
   keys: string[],
   store: EnkryptVerdictCacheStore
 ): Promise<void> {
+  const uniqueKeys = [...new Set(keys)];
+  if (uniqueKeys.length === 0) return;
   try {
-    await store.refresh(keys, {
-      ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
-      minRemainingMs: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS * 1_000,
-    });
+    for (let start = 0; start < uniqueKeys.length; start += VERDICT_CACHE_BATCH_SIZE) {
+      await store.refresh(uniqueKeys.slice(start, start + VERDICT_CACHE_BATCH_SIZE), {
+        ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+        minRemainingMs: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS * 1_000,
+      });
+    }
   } catch (error) {
     warnExceptInTest('[enkrypt-guardrail] verdict cache refresh failed', {
-      keys: keys.length,
+      keys: uniqueKeys.length,
       error: error instanceof Error ? error.message : String(error),
     });
   }

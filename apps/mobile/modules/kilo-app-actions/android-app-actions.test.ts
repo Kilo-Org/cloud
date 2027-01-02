@@ -249,4 +249,18 @@ describe('the module hand-off', () => {
     expect(ACTIVITY_SOURCE).not.toContain('EXTRA_RESULT');
     expect(MODULE_SOURCE).not.toContain('completeAppAction');
   });
+
+  it('ignores non-hierarchical or unreadable URI data', () => {
+    expect(ACTIVITY_SOURCE).toContain('queryParameter(intent.data, field)');
+    expect(ACTIVITY_SOURCE).not.toContain('intent.data?.getQueryParameter');
+    expect(ACTIVITY_SOURCE).toMatch(
+      /fun queryParameter\([\s\S]*?!uri\.isHierarchical[\s\S]*?catch \([A-Za-z0-9_]+: RuntimeException\)/
+    );
+    expect(ACTIVITY_SOURCE).toMatch(
+      /fun slugFromUrl\([\s\S]*?!uri\.isHierarchical[\s\S]*?catch \([A-Za-z0-9_]+: RuntimeException\)/
+    );
+    expect(ACTIVITY_SOURCE).toMatch(
+      /Uri\.parse\(it\)[\s\S]*?catch \([A-Za-z0-9_]+: RuntimeException\)/
+    );
+  });
 });

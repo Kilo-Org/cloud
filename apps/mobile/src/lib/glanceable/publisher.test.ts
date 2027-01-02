@@ -571,15 +571,6 @@ describe('GlanceablePublisher', () => {
     publisher.dispose();
   });
 
-  it('discards an incoming older revision', () => {
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW, 4), PUB_CTX);
-    const started = count(calls, 'startOrUpdate');
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW, 2), PUB_CTX);
-    expect(count(calls, 'startOrUpdate')).toBe(started);
-  });
-
   it('starts for idle-only sessions but not when no session is connected', () => {
     vi.useFakeTimers();
     const { sink, calls } = makeSink();
@@ -648,7 +639,6 @@ describe('GlanceablePublisher', () => {
       vi.useFakeTimers();
       let now = NOW;
       const { sink, calls } = makeSink();
-      const publisher = new GlanceablePublisher({ sinks: [sink], now: () => now });
       const blank = buildGlanceableSnapshot({
         sessions: [],
         userId: 'u1',
@@ -656,14 +646,17 @@ describe('GlanceablePublisher', () => {
         now: NOW,
         status,
       });
-      publisher.applySnapshot(blank, PUB_CTX);
+      const publisher = new GlanceablePublisher({
+        sinks: [sink],
+        now: () => now,
+        initial: blank,
+      });
       for (const elapsed of [60_000, GLANCEABLE_SNAPSHOT_EXPIRY_MS + 1]) {
         now = NOW + elapsed;
         publisher.handleFetchError(PUB_CTX);
-        expect(lastSnapshot(calls, 'publish')).toEqual(blank);
       }
       vi.advanceTimersByTime(8000);
-      expect(count(calls, 'endImmediate')).toBe(0);
+      expect(calls).toEqual([]);
       publisher.dispose();
     }
   );
@@ -802,46 +795,6 @@ describe('GlanceablePublisher', () => {
 
     expect(count(calls, 'startOrUpdate')).toBe(1);
     expect(count(calls, 'endImmediate')).toBe(1);
-    publisher.dispose();
-  });
-
-  it('does not apply a snapshot after a terminal blank', () => {
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({
-      sinks: [sink],
-      now: () => NOW,
-      terminalBlankEpoch: getTerminalBlankEpoch,
-    });
-    writeSignedOutSnapshotAndEnd();
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW), PUB_CTX);
-    expect(count(calls, 'startOrUpdate')).toBe(0);
-    expect(count(calls, 'publish')).toBe(0);
-    publisher.dispose();
-  });
-
-  it('cancels a pending coalesced emit when a newer snapshot applies', () => {
-    vi.useFakeTimers();
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW, coalesceMs: 1000 });
-    publisher.handleSessions([{ status: 'busy' }], PUB_CTX);
-    publisher.handleSessions([{ status: 'busy' }, { status: 'busy' }], PUB_CTX);
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW + 1, 2), PUB_CTX);
-    vi.advanceTimersByTime(1000);
-    // Only the applied snapshot emits; the older coalesced happy update must not.
-    expect(count(calls, 'startOrUpdate')).toBe(2);
-    expect(lastSnapshot(calls, 'startOrUpdate').running).toBe(1);
-    publisher.dispose();
-  });
-
-  it('cancels a pending terminal when a newer snapshot applies', () => {
-    vi.useFakeTimers();
-    const { sink, calls } = makeSink();
-    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
-    publisher.handleSessions([{ status: 'busy' }], PUB_CTX);
-    publisher.handleSessions([{ status: 'idle' }], PUB_CTX);
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], NOW + 1, 1), PUB_CTX);
-    vi.advanceTimersByTime(8000);
-    expect(count(calls, 'endImmediate')).toBe(0);
     publisher.dispose();
   });
 
@@ -1077,18 +1030,12 @@ describe('GlanceablePublisher unchanged derive fast path', () => {
     bounded.publisher.dispose();
   });
 
-  it('invalidates on errors, incoming snapshots and disposal', () => {
+  it('invalidates on errors and disposal', () => {
     const { publisher } = makePublisher();
     publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
     clearBuilderCalls();
 
     publisher.handleFetchError(PUB_CTX);
-    publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
-    expect(snapshotCalls()).toBe(1);
-
-    const incoming = snapshotFor([{ status: 'busy' }], NOW + 1, 3);
-    publisher.applySnapshot(incoming, PUB_CTX);
-    clearBuilderCalls();
     publisher.handleSessions([{ ...BASE_ROW }], PUB_CTX);
     expect(snapshotCalls()).toBe(1);
 

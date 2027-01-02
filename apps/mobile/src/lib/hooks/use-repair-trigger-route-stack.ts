@@ -16,11 +16,9 @@ import {
   TRIGGERS_LIST_ROUTE_NAME,
   withRebuiltParents,
 } from '@/lib/profile-route-stack';
-import {
-  notePendingProfileRetirement,
-  takeRetirableProfileRoutes,
-} from '@/lib/profile-stack-retirement';
 import { triggersListHref } from '@/lib/cloud-triggers/trigger-routes';
+import { notePendingProfileRetirement } from '@/lib/profile-stack-retirement';
+import { useRetireProfileRouteStack } from './use-retire-profile-route-stack';
 
 /** The navigation object a screen of a Stack sees. */
 type StackNavigation = NativeStackNavigationProp<Record<string, undefined>>;
@@ -136,27 +134,5 @@ export function useRepairTriggerRouteStack({
     return unsubscribeDecide;
   }, [navigation, organizationId, router, screenPath, self]);
 
-  // The rebuilt copy of a repaired screen is what finishes the repair: every
-  // trigger screen watches the Stack for the state that puts a rebuilt copy on
-  // top, and removes the original below it then.
-  useEffect(() => {
-    const retire = () => {
-      const state = navigation.getState();
-      const next = takeRetirableProfileRoutes({
-        routes: state.routes,
-        index: state.index,
-        stack: TRIGGER_STACK,
-        now: Date.now(),
-      });
-      if (next === null) {
-        return;
-      }
-      navigation.reset({ ...state, routes: next.routes, index: next.index });
-    };
-    // A screen can mount after the state that retired its original was applied by
-    // another instance, and a navigator reports no further event for a stack that
-    // is already settled, so judge the stack once as this instance mounts.
-    retire();
-    return navigation.addListener('state', retire);
-  }, [navigation]);
+  useRetireProfileRouteStack(navigation, TRIGGER_STACK);
 }

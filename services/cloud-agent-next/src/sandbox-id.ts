@@ -109,6 +109,13 @@ export function parseOrgIdList(raw: string | undefined): Set<string> {
   return new Set(parseCommaSeparatedList(raw));
 }
 
+export function isAnyIdInParsedList(
+  ids: ReadonlySet<string>,
+  ...candidates: (string | undefined)[]
+): boolean {
+  return ids.size > 0 && (ids.has('*') || candidates.some(id => id !== undefined && ids.has(id)));
+}
+
 /**
  * Returns true when orgId is included in a comma-separated org ID list.
  * - Empty/unset list → false for everyone.
@@ -116,10 +123,7 @@ export function parseOrgIdList(raw: string | undefined): Set<string> {
  * - Comma-separated list → true only when orgId is present.
  */
 export function isOrgInList(raw: string | undefined, orgId: string | undefined): boolean {
-  const orgs = parseOrgIdList(raw);
-  if (orgs.size === 0) return false;
-  if (orgs.has('*')) return true;
-  return orgId !== undefined && orgs.has(orgId);
+  return isAnyIdInParsedList(parseOrgIdList(raw), orgId);
 }
 
 export function getManagedOutboundContainerId(

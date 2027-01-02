@@ -1,6 +1,12 @@
 /* eslint-disable max-lines -- every probe answer the Firefox gate reads is parsed here against one payload set: frames, targets, focus, presence and mask boxes */
 import { z } from 'zod';
-import { originPatternMatches, toBrowserOrigin } from './browser-agent-checks';
+import {
+  originPatternMatches,
+  parseBrowserSensitiveProbe,
+  parseSensitiveFieldPresence,
+  toBrowserOrigin,
+} from './browser-agent-checks';
+import type { BrowserSensitiveProbe } from './browser-agent-checks';
 import {
   MASK_FAILED_ERROR,
   maskScreenshotDataUrl,
@@ -18,10 +24,19 @@ import type { EvalTabResult } from './tab-debugger';
 
 /**
  * What one probe run asks the page; `selector` names a `target` probe's
- * element, and carries the JSON candidate array for a `hidden-text` probe.
+ * element, and carries the JSON candidate array for a `hidden-text` or
+ * `snapshot` probe.
  */
 export interface IsolatedProbeRequest {
-  readonly kind: 'boxes' | 'focused' | 'frame' | 'hidden-text' | 'presence' | 'target' | 'values';
+  readonly kind:
+    | 'boxes'
+    | 'focused'
+    | 'frame'
+    | 'hidden-text'
+    | 'presence'
+    | 'snapshot'
+    | 'target'
+    | 'values';
   readonly selector?: string;
 }
 
@@ -45,13 +60,6 @@ export interface IsolatedAgentFrame {
   readonly url: string;
 }
 
-/** The sensitive-target classification the debugger probe answers too, read by `browser-agent-probes.ts`. */
-export interface IsolatedTargetProbe {
-  readonly fields: readonly { readonly kind: string }[];
-  readonly inPaymentForm?: boolean | undefined;
-  readonly paymentFormSubmit: boolean;
-}
-
 /**
  * One `target` probe's answer: the single matched element's classification,
  * and, for an `<iframe>`/`<frame>`, the frame it hosts. A frame the browser
@@ -59,7 +67,7 @@ export interface IsolatedTargetProbe {
  * an undefined `frameId`.
  */
 export interface IsolatedTargetProbeAnswer {
-  readonly probe?: IsolatedTargetProbe | undefined;
+  readonly probe?: BrowserSensitiveProbe | undefined;
   readonly hostedFrame?: { readonly frameId: string | undefined } | undefined;
 }
 
@@ -67,26 +75,21 @@ export interface IsolatedTargetProbeAnswer {
 export const MAIN_FRAME_ID = 0;
 
 const probeTextSchema = z.string();
+const unknownValueSchema = z.unknown();
 const framePayloadSchema = z.object({
   origin: z.string(),
   owners: z.array(z.number().nullable()).optional(),
   parentFrameId: z.number().nullable(),
   url: z.string(),
 });
-const targetProbeSchema = z.object({
-  fields: z.array(z.object({ kind: z.string() })),
-  inPaymentForm: z.boolean().optional(),
-  paymentFormSubmit: z.boolean(),
-});
 const targetPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: z.unknown().optional(),
 });
 const focusedPayloadSchema = z.object({
   frameId: z.number().nullable().optional(),
-  probe: targetProbeSchema.optional(),
+  probe: z.unknown().optional(),
 });
-const presencePayloadSchema = z.object({ closed: z.boolean(), present: z.boolean() });
 const boxSchema = z.object({
   height: z.number(),
   left: z.number(),
@@ -105,8 +108,12 @@ const boxesPayloadSchema = z.object({
   ),
   viewport: z.object({ height: z.number(), width: z.number() }).optional(),
 });
-const hiddenTextPayloadSchema = z.object({ hidden: z.array(z.string()).optional() });
-const sensitiveValuesPayloadSchema = z.object({ values: z.array(z.string()).optional() });
+const snapshotPayloadSchema = z.object({
+  hidden: z.unknown().optional(),
+  values: z.unknown().optional(),
+});
+const snapshotHiddenSchema = z.array(z.string());
+const snapshotValuesSchema = z.array(z.string());
 const capturedScreenshotSchema = z.object({ dataUrl: z.string() }).loose();
 
 const parsePayload = <Payload>(value: unknown, schema: z.ZodType<Payload>): Payload | undefined => {
@@ -205,8 +212,15 @@ export const readIsolatedTargetProbe = async (
     return undefined;
   }
 
+  const probeAnswer =
+    payload.probe === undefined ? undefined : parseBrowserSensitiveProbe(payload.probe);
+
+  if (payload.probe !== undefined && probeAnswer === undefined) {
+    return undefined;
+  }
+
   return {
-    ...(payload.probe === undefined ? {} : { probe: payload.probe }),
+    ...(probeAnswer === undefined ? {} : { probe: probeAnswer }),
     ...('frameId' in payload
       ? { hostedFrame: { frameId: payload.frameId === null ? undefined : String(payload.frameId) } }
       : {}),
@@ -223,7 +237,7 @@ export const readIsolatedTargetProbe = async (
  */
 export const readIsolatedFocusProbe = async (
   probe: IsolatedAgentProbe
-): Promise<{ readonly frameId?: string; readonly probe?: IsolatedTargetProbe } | undefined> => {
+): Promise<{ readonly frameId?: string; readonly probe?: BrowserSensitiveProbe } | undefined> => {
   const [answer] = await runProbe(probe, { kind: 'focused' }, [MAIN_FRAME_ID]);
   const payload = parsePayload(answer?.result, focusedPayloadSchema);
 
@@ -231,11 +245,18 @@ export const readIsolatedFocusProbe = async (
     return undefined;
   }
 
+  const probeAnswer =
+    payload.probe === undefined ? undefined : parseBrowserSensitiveProbe(payload.probe);
+
+  if (payload.probe !== undefined && probeAnswer === undefined) {
+    return undefined;
+  }
+
   if (payload.frameId !== undefined) {
     return payload.frameId === null ? {} : { frameId: String(payload.frameId) };
   }
 
-  return payload.probe === undefined ? {} : { probe: payload.probe };
+  return probeAnswer === undefined ? {} : { probe: probeAnswer };
 };
 
 /** Whether one frame holds a password, one-time-code or payment field; `unknown` when it cannot be read. */
@@ -244,7 +265,7 @@ export const readIsolatedSensitivePresence = async (
   frameId: string
 ): Promise<'absent' | 'present' | 'unknown'> => {
   const [answer] = await runProbe(probe, { kind: 'presence' }, [Number(frameId)]);
-  const payload = parsePayload(answer?.result, presencePayloadSchema);
+  const payload = parseSensitiveFieldPresence(parsePayload(answer?.result, unknownValueSchema));
 
   if (payload === undefined) {
     return 'unknown';
@@ -265,9 +286,9 @@ export interface IsolatedSnapshotProbes {
 
 /**
  * The hidden text among `candidates` and the sensitive field values across
- * `frameIds`, read in the content-script world: the two probe kinds run
- * concurrently per listed frame, and an unreadable or malformed answer yields
- * nothing instead of failing the snapshot.
+ * `frameIds`, read in the content-script world: one combined probe kind runs
+ * per listed frame, and an unreadable or malformed answer yields nothing
+ * instead of failing the snapshot.
  */
 export const readIsolatedSnapshotProbes = async (
   probe: IsolatedAgentProbe,
@@ -280,29 +301,26 @@ export const readIsolatedSnapshotProbes = async (
     return { hiddenText: new Set(), sensitiveValues: [] };
   }
 
-  const hiddenPromise =
-    candidates.length === 0
-      ? Promise.resolve<readonly IsolatedProbeResult[]>([])
-      : runProbe(probe, { kind: 'hidden-text', selector: JSON.stringify(candidates) }, ids);
-  const valuesPromise = runProbe(probe, { kind: 'values' }, ids);
-  const [hiddenResults, valueResults] = await Promise.all([hiddenPromise, valuesPromise]);
+  const results = await runProbe(
+    probe,
+    { kind: 'snapshot', selector: JSON.stringify(candidates) },
+    ids
+  );
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
 
-  for (const { result } of hiddenResults) {
-    const payload = parsePayload(result, hiddenTextPayloadSchema);
+  for (const { result } of results) {
+    const payload = parsePayload(result, snapshotPayloadSchema);
+    const hidden = snapshotHiddenSchema.safeParse(payload?.hidden);
+    const values = snapshotValuesSchema.safeParse(payload?.values);
 
-    for (const text of payload?.hidden ?? []) {
+    for (const text of hidden.success ? hidden.data : []) {
       if (text !== '') {
         hiddenText.add(text);
       }
     }
-  }
 
-  for (const { result } of valueResults) {
-    const payload = parsePayload(result, sensitiveValuesPayloadSchema);
-
-    for (const value of payload?.values ?? []) {
+    for (const value of values.success ? values.data : []) {
       if (value !== '') {
         sensitiveValues.add(value);
       }

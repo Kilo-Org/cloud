@@ -4,6 +4,7 @@ import {
   isExcludedArchiveMetadataName,
 } from './archive-exclusions';
 import { CONFIG_FILE_NAMES } from './config-file';
+import { DeflateOutputLimitError, visitDeflateBlocks } from './deflate-overhead';
 import { IMPORT_CATEGORY_DIRECTORY_NAMES } from './directory-names';
 import {
   MAX_IMPORT_ARCHIVE_ENTRIES,
@@ -145,7 +146,16 @@ type CentralDirectory = {
 };
 
 const nameDecoder = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false });
-const INFLATE_INPUT_CHUNK_BYTES = 512;
+const INFLATE_INPUT_CHUNK_BYTES = 16 * 1024;
+const MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES = 2048;
+const MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES = 2048;
+const MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES = 16384;
+const BITS_PER_BYTE = 8;
+
+type InflateBudget = {
+  zeroOutputInputBits: number;
+  excessInputBits: number;
+};
 
 function invalidArchive(message: string): ImportArchiveError {
   return new ImportArchiveError('invalid-archive', message);
@@ -286,28 +296,90 @@ function validateCentralDirectoryEntries(zipBytes: Uint8Array, central: CentralD
   }
 }
 
+type InflatedEntry = {
+  content: string | null;
+  byteLength: number;
+};
+
 function inflateEntry(
   zipBytes: Uint8Array,
   path: string,
   entry: CentralDirectoryEntry,
-  actualExpandedTotal: number
-): Uint8Array {
+  actualExpandedTotal: number,
+  budget: InflateBudget
+): InflatedEntry {
+  if (
+    entry.compressedSize >
+    MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES + Math.ceil((entry.originalSize * 5) / 4)
+  ) {
+    throw invalidArchive(`${path} has excessive compressed input`);
+  }
+
   const maxOutputBytes = Math.min(
     entry.originalSize,
     MAX_IMPORT_ENTRY_EXPANDED_BYTES,
     MAX_IMPORT_ARCHIVE_EXPANDED_BYTES - actualExpandedTotal
   );
-  const output = new Uint8Array(entry.originalSize);
   let outputLength = 0;
+  let inputBitsWithoutOutput = 0;
+  let excessInputBits = 0;
+  const maxEntryExcessInputBits = MAX_INFLATE_ENTRY_EXCESS_INPUT_BYTES * BITS_PER_BYTE;
 
+  try {
+    for (const block of visitDeflateBlocks(zipBytes.subarray(entry.dataStart, entry.dataEnd), {
+      maxOutputBytes: entry.originalSize,
+    })) {
+      if (block.outputBytes === 0) {
+        inputBitsWithoutOutput += block.inputBits;
+        budget.zeroOutputInputBits += block.inputBits;
+        if (inputBitsWithoutOutput > MAX_INFLATE_INPUT_WITHOUT_OUTPUT_BYTES * BITS_PER_BYTE) {
+          throw invalidArchive(`${path} consumes excessive input without output`);
+        }
+        if (budget.zeroOutputInputBits > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES * BITS_PER_BYTE) {
+          throw invalidArchive('Archive consumes excessive input without output');
+        }
+      } else {
+        inputBitsWithoutOutput = 0;
+      }
+
+      const blockExcessInputBits = block.inputBits - block.outputBytes * 10;
+      if (blockExcessInputBits > 0) {
+        excessInputBits += blockExcessInputBits;
+        if (excessInputBits > maxEntryExcessInputBits) {
+          throw invalidArchive(`${path} has excessive compressed input overhead`);
+        }
+      }
+    }
+  } catch (error) {
+    if (error instanceof ImportArchiveError) throw error;
+    if (error instanceof DeflateOutputLimitError) {
+      throw invalidArchive(`${path} exceeds its declared size`);
+    }
+    throw invalidArchive('Failed to decompress a ZIP entry');
+  }
+
+  budget.excessInputBits += excessInputBits;
+  if (budget.excessInputBits > MAX_INFLATE_ARCHIVE_EXCESS_INPUT_BYTES * BITS_PER_BYTE) {
+    throw invalidArchive('Archive has excessive compressed input overhead');
+  }
+
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+  const textChunks: string[] = [];
+  let unreadable = false;
   const inflate = new Inflate({}, chunk => {
     if (chunk.length === 0) return;
     const nextLength = outputLength + chunk.length;
     if (nextLength > maxOutputBytes) {
       throw invalidArchive(`${path} expands beyond its declared size`);
     }
-    output.set(chunk, outputLength);
     outputLength = nextLength;
+    if (unreadable) return;
+    try {
+      const text = decoder.decode(chunk, { stream: true });
+      if (text.length > 0) textChunks.push(text);
+    } catch {
+      unreadable = true;
+    }
   });
 
   try {
@@ -325,7 +397,14 @@ function inflateEntry(
   if (outputLength !== entry.originalSize) {
     throw invalidArchive(`${path} does not match its declared size`);
   }
-  return output;
+  if (unreadable) return { content: null, byteLength: outputLength };
+  try {
+    const tail = decoder.decode();
+    if (tail.length > 0) textChunks.push(tail);
+  } catch {
+    return { content: null, byteLength: outputLength };
+  }
+  return { content: textChunks.join(''), byteLength: outputLength };
 }
 
 function decodeArchive(
@@ -417,15 +496,31 @@ function decodeArchive(
 
   const decoded: ArchiveEntry[] = [];
   let actualExpandedTotal = 0;
+  const inflateBudget: InflateBudget = { zeroOutputInputBits: 0, excessInputBits: 0 };
   for (const item of inventory) {
-    const bytes =
-      item.entry.compression === 0
-        ? zipBytes.slice(item.entry.dataStart, item.entry.dataEnd)
-        : inflateEntry(zipBytes, item.path, item.entry, actualExpandedTotal);
-    actualExpandedTotal += bytes.byteLength;
-    try {
-      decoded.push({ path: item.path, content: textDecoder.decode(bytes) });
-    } catch {
+    let content: string | null;
+    let byteLength: number;
+    if (item.entry.compression === 0) {
+      const bytes = zipBytes.subarray(item.entry.dataStart, item.entry.dataEnd);
+      byteLength = bytes.byteLength;
+      try {
+        content = textDecoder.decode(bytes);
+      } catch {
+        content = null;
+      }
+    } else {
+      const inflated = inflateEntry(
+        zipBytes,
+        item.path,
+        item.entry,
+        actualExpandedTotal,
+        inflateBudget
+      );
+      content = inflated.content;
+      byteLength = inflated.byteLength;
+    }
+    actualExpandedTotal += byteLength;
+    if (content === null) {
       issues.push(
         archiveIssue(
           'warning',
@@ -434,6 +529,8 @@ function decodeArchive(
           `${item.path} is not valid UTF-8 text`
         )
       );
+    } else {
+      decoded.push({ path: item.path, content });
     }
   }
 

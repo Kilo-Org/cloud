@@ -1,13 +1,10 @@
 /* eslint-disable import/no-nodejs-modules -- vitest-only guard, reads and compiles Swift sources under Node, never bundled into the app */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const moduleSource = readFileSync(
   new URL('ios/KiloSystemSearchModule.swift', import.meta.url),
@@ -19,24 +16,6 @@ const ledgerSource = readFileSync(
 );
 
 const toolchain = swiftToolchain();
-
-function runSwiftChecks([command, ...compilerArgs]: SwiftToolchain): void {
-  const directory = mkdtempSync(join(tmpdir(), 'system-search-ledger-'));
-  const binary = join(directory, 'ledger-tests');
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      fileURLToPath(new URL('ios/KiloSystemSearchLedger.swift', import.meta.url)),
-      fileURLToPath(new URL('tests/KiloSystemSearchLedgerTests.swift', import.meta.url)),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
 
 describe('iOS system search ledger contract', () => {
   it('keeps the existing ledger key and defaults wiring behind the shared owner', () => {
@@ -87,7 +66,14 @@ describe('iOS system search ledger contract', () => {
       if (toolchain === undefined) {
         return;
       }
-      runSwiftChecks(toolchain);
+      runSwiftChecks(toolchain, {
+        prefix: 'system-search-ledger-',
+        binaryName: 'ledger-tests',
+        sources: [
+          new URL('ios/KiloSystemSearchLedger.swift', import.meta.url),
+          new URL('tests/KiloSystemSearchLedgerTests.swift', import.meta.url),
+        ],
+      });
     }
   );
 });

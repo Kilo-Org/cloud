@@ -123,4 +123,35 @@ describe('screen worker runtime', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('stops sibling pools from pulling new jobs after a worker fails', async () => {
+    const stop = { stopped: false };
+    const failGate = Promise.withResolvers<void>();
+    const siblingGate = Promise.withResolvers<void>();
+    const started: string[] = [];
+    const failed = runScreenWorkerPool(
+      ['a', 'b'],
+      1,
+      async job => {
+        started.push(job);
+        await failGate.promise;
+        throw new Error('checkpoint failed');
+      },
+      stop
+    );
+    const sibling = runScreenWorkerPool(
+      ['x', 'y'],
+      1,
+      async job => {
+        started.push(job);
+        await siblingGate.promise;
+      },
+      stop
+    );
+    failGate.resolve();
+    await expect(failed).rejects.toThrow('checkpoint failed');
+    siblingGate.resolve();
+    await sibling;
+    expect(started).toEqual(['a', 'x']);
+  });
 });

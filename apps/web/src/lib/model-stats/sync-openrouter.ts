@@ -3,7 +3,6 @@ import { modelStats } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
-import type { OpenRouterModel as OpenRouterApiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import { deriveModelStatsIdentity } from '@kilocode/worker-utils/kilo-model-id';
 
 /**
@@ -27,6 +26,8 @@ export type SyncOpenRouterResult = {
 
 const MODEL_UPDATE_CHUNK_SIZE = 500;
 
+type OpenRouterInsertData = typeof modelStats.$inferInsert.openrouterData;
+
 type ModelStatsUpdateData = {
   isActive: boolean | null;
   isRecommended: boolean;
@@ -40,8 +41,21 @@ type ModelStatsUpdateData = {
   contextLength: number | null;
   maxOutputTokens: number | null;
   inputModalities: string[] | null;
-  openrouterData: OpenRouterApiModel;
+  openrouterData: OpenRouterCatalogModel;
 };
+
+function buildModelStatsMetadata(model: OpenRouterCatalogModel) {
+  return {
+    ...deriveModelStatsIdentity(model.id),
+    name: modelNameWithRetirement(model),
+    description: model.description,
+    priceInput: toPricePerMillion(model.pricing?.prompt),
+    priceOutput: toPricePerMillion(model.pricing?.completion),
+    contextLength: model.context_length ?? null,
+    maxOutputTokens: model.top_provider?.max_completion_tokens ?? null,
+    inputModalities: model.architecture?.input_modalities ?? null,
+  };
+}
 
 function buildModelStatsUpdateData(
   model: OpenRouterCatalogModel,
@@ -51,15 +65,8 @@ function buildModelStatsUpdateData(
   return {
     isActive,
     isRecommended,
-    ...deriveModelStatsIdentity(model.id),
-    name: modelNameWithRetirement(model),
-    description: model.description,
-    priceInput: toPricePerMillion(model.pricing?.prompt),
-    priceOutput: toPricePerMillion(model.pricing?.completion),
-    contextLength: model.context_length ?? null,
-    maxOutputTokens: model.top_provider?.max_completion_tokens ?? null,
-    inputModalities: model.architecture?.input_modalities ?? null,
-    openrouterData: model as unknown as OpenRouterApiModel,
+    ...buildModelStatsMetadata(model),
+    openrouterData: model,
   };
 }
 
@@ -179,15 +186,8 @@ export async function syncOpenRouterModels(
         isActive: true,
         isRecommended,
         openrouterId: model.id,
-        ...deriveModelStatsIdentity(model.id),
-        name: modelNameWithRetirement(model),
-        description: model.description,
-        priceInput: toPricePerMillion(model.pricing?.prompt),
-        priceOutput: toPricePerMillion(model.pricing?.completion),
-        contextLength: model.context_length ?? null,
-        maxOutputTokens: model.top_provider?.max_completion_tokens ?? null,
-        inputModalities: model.architecture?.input_modalities ?? null,
-        openrouterData: sql`${JSON.stringify(model)}::jsonb` as unknown as OpenRouterApiModel,
+        ...buildModelStatsMetadata(model),
+        openrouterData: sql`${JSON.stringify(model)}::jsonb` as unknown as OpenRouterInsertData,
       });
       newModels.push(model.id);
     }

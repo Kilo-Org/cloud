@@ -15,8 +15,14 @@ import {
   isSnapshotOnlyMessage,
   shouldShowWorkingIndicator,
   toAgentConversationItemList,
-  toAgentConversationItems,
 } from './agents-conversation-adapter';
+
+const toConversationItems = (
+  messages: StoredMessage[]
+): NonNullable<ReturnType<ReturnType<typeof toAgentConversationItemList>['at']>>[] => {
+  const list = toAgentConversationItemList(messages);
+  return Array.from({ length: list.length }, (_unused, index) => list.at(index)!);
+};
 
 const userInfo = (id: string, overrides: Partial<UserMessage> = {}): UserMessage => ({
   agent: '',
@@ -69,7 +75,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([]);
+    expect(toConversationItems(messages)).toStrictEqual([]);
   });
 
   it('keeps a synthetic user text part that is not snapshot progress', () => {
@@ -88,7 +94,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([
+    expect(toConversationItems(messages)).toStrictEqual([
       {
         event: { id: 'p-queued', role: 'user', text: 'queued message', type: 'message' },
         type: 'event',
@@ -111,7 +117,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([]);
+    expect(toConversationItems(messages)).toStrictEqual([]);
   });
 
   it('drops a blank reasoning part', () => {
@@ -130,7 +136,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([]);
+    expect(toConversationItems(messages)).toStrictEqual([]);
   });
 
   it('maps a non-blank reasoning part to a thinking event', () => {
@@ -149,7 +155,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([
+    expect(toConversationItems(messages)).toStrictEqual([
       { event: { id: 'p-think', text: 'Let me think', type: 'thinking' }, type: 'event' },
     ]);
   });
@@ -193,7 +199,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    const items = toAgentConversationItems(messages);
+    const items = toConversationItems(messages);
     expect(items[0]?.type).toBe('tool-exchange');
     expect(items[1]).toStrictEqual({
       event: { id: 'p-think', text: 'thinking', type: 'thinking' },
@@ -219,7 +225,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([]);
+    expect(toConversationItems(messages)).toStrictEqual([]);
   });
 
   it('maps a running tool to a tool-exchange with no result', () => {
@@ -243,7 +249,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    const items = toAgentConversationItems(messages);
+    const items = toConversationItems(messages);
     expect(items).toHaveLength(1);
     expect(items[0]).toStrictEqual({
       toolCall: {
@@ -282,7 +288,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([
+    expect(toConversationItems(messages)).toStrictEqual([
       {
         result: {
           id: 'p-completed-result',
@@ -326,7 +332,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    expect(toAgentConversationItems(messages)).toStrictEqual([
+    expect(toConversationItems(messages)).toStrictEqual([
       {
         result: {
           error: 'command not found',
@@ -375,7 +381,7 @@ describe('agent conversation mapping', () => {
         ],
       },
     ];
-    const items = toAgentConversationItems(messages);
+    const items = toConversationItems(messages);
     expect(items[0]).toMatchObject({
       result: {
         imageDataUrl: 'data:image/png;base64,AAAA',
@@ -656,7 +662,7 @@ describe('snapshot-only message detection', () => {
 
 describe('conversation item memoization', () => {
   const hasImageDataUrl = (
-    item: ReturnType<typeof toAgentConversationItems>[number] | undefined
+    item: ReturnType<typeof toConversationItems>[number] | undefined
   ): boolean => item?.type === 'tool-exchange' && item.result?.imageDataUrl !== undefined;
 
   const countArrayReads = (
@@ -712,7 +718,7 @@ describe('conversation item memoization', () => {
       parts: [firstStreamingPart],
     };
 
-    const first = toAgentConversationItems([historicalMessage, firstFrame]);
+    const first = toConversationItems([historicalMessage, firstFrame]);
     const readsAfterFirst = historicalPartReads;
     expect(readsAfterFirst).toBeGreaterThan(0);
 
@@ -729,7 +735,7 @@ describe('conversation item memoization', () => {
         },
       ],
     };
-    const second = toAgentConversationItems([historicalMessage, secondFrame]);
+    const second = toConversationItems([historicalMessage, secondFrame]);
 
     expect(second[0]).toBe(first[0]);
     expect(historicalPartReads).toBe(readsAfterFirst);
@@ -748,7 +754,7 @@ describe('conversation item memoization', () => {
       },
     } as Extract<Part, { type: 'text' }>;
     const info = assistantInfo('msg-live');
-    const first = toAgentConversationItems([
+    const first = toConversationItems([
       {
         info,
         parts: [stablePart],
@@ -757,7 +763,7 @@ describe('conversation item memoization', () => {
     const readsAfterFirst = stablePartReads;
     expect(readsAfterFirst).toBeGreaterThan(0);
 
-    const second = toAgentConversationItems([
+    const second = toConversationItems([
       {
         info,
         parts: [
@@ -803,21 +809,21 @@ describe('conversation item memoization', () => {
         },
       ],
     };
-    const initial = toAgentConversationItems([message]);
+    const initial = toConversationItems([message]);
     expect(hasImageDataUrl(initial[0])).toBe(false);
 
     rememberToolImage('p-image', {
       dataUrl: 'data:image/png;base64,IMAGE',
       mime: 'image/png',
     });
-    const withImage = toAgentConversationItems([message]);
+    const withImage = toConversationItems([message]);
     expect(withImage[0]).not.toBe(initial[0]);
     expect(withImage[0]).toMatchObject({
       result: { imageDataUrl: 'data:image/png;base64,IMAGE' },
     });
 
     clearToolImages();
-    const cleared = toAgentConversationItems([message]);
+    const cleared = toConversationItems([message]);
     expect(cleared[0]).not.toBe(withImage[0]);
     expect(hasImageDataUrl(cleared[0])).toBe(false);
   });
@@ -848,7 +854,7 @@ describe('conversation item memoization', () => {
         },
       ],
     };
-    const withImage = toAgentConversationItems([message]);
+    const withImage = toConversationItems([message]);
     expect(withImage[0]).toMatchObject({
       result: { imageDataUrl: 'data:image/png;base64,OLD' },
     });
@@ -859,7 +865,7 @@ describe('conversation item memoization', () => {
         mime: 'image/png',
       });
     }
-    const afterEviction = toAgentConversationItems([message]);
+    const afterEviction = toConversationItems([message]);
     expect(afterEviction[0]).not.toBe(withImage[0]);
     expect(hasImageDataUrl(afterEviction[0])).toBe(false);
   });
@@ -886,14 +892,14 @@ describe('conversation item memoization', () => {
         ],
       },
     ];
-    const initial = toAgentConversationItems(messages);
+    const initial = toConversationItems(messages);
     rememberToolImage('p-unrelated', {
       dataUrl: 'data:image/png;base64,OTHER',
       mime: 'image/png',
     });
-    expect(toAgentConversationItems(messages)[0]).toBe(initial[0]);
+    expect(toConversationItems(messages)[0]).toBe(initial[0]);
     clearToolImages();
-    expect(toAgentConversationItems(messages)[0]).toBe(initial[0]);
+    expect(toConversationItems(messages)[0]).toBe(initial[0]);
   });
 
   it('returns an immutable indexed item list across streaming appends', () => {

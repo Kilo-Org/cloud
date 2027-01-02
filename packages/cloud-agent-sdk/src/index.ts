@@ -232,7 +232,7 @@ export {
 export type { RoutedModelRef } from './part-utils';
 export { splitByContiguousPrefix } from './array-utils';
 
-export { getSessionUsageSummary } from './session-usage';
+export { clearSessionUsageSummaryCache, getSessionUsageSummary } from './session-usage';
 export type {
   SessionUsageSummary,
   SessionUsageSummaryModel,
@@ -345,6 +345,7 @@ export type { CloudSessionMessagesWirePage } from './schemas';
 export {
   buildStreamTicketRequestBody,
   CLOUD_AGENT_STREAM_TICKET_PATH,
+  DEFAULT_STREAM_TICKET_TIMEOUT_MS,
   StreamTicketFetchError,
   StreamTicketHttpError,
   parseStreamTicketResponse,

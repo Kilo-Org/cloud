@@ -3,6 +3,7 @@ import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js'
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   CONTROL_WORKLOAD_ENV_VARS,
+  NETWORK_ENV_VARS,
 } from '../shared/runtime-environment.js';
 import { CONTROL_SANDBOX_PROVIDER_ENV } from '../shared/sandbox-provider.js';
 import {
@@ -17,12 +18,12 @@ import {
   WRAPPER_BUNDLES,
   runtimeInstallPath,
 } from '../shared/runtime-distribution.js';
-import { CONTROL_SUPERVISOR_PATH, ENVIRONMENT_BUILDER_PATH } from './container-paths.js';
+import { NATIVE_MAIN_PROCESS_ARGV } from '../sandbox-containers/main-process.js';
 import type { ProviderStartupCommand } from './provider.js';
 import { RUNTIME_ARCHIVE_SCANNER_SOURCE } from './runtime-archive.js';
 import {
+  encodeRuntimeRelease,
   parseRuntimeRelease,
-  serializeRuntimeRelease,
   RUNTIME_BASE_ABI,
   RUNTIME_BASE_BUN_VERSION,
   RUNTIME_FETCH_ATTEMPTS,
@@ -30,9 +31,34 @@ import {
   RUNTIME_FETCH_STALL_MS,
   RUNTIME_HARD_MAX_EXPANDED_BYTES,
   runtimeReleaseHarness,
+  type RuntimeReleaseDescriptor,
 } from './runtime-release.js';
-import { STARTUP_FAILURES, STARTUP_FAILURE_LOCK_PROCESS_NAMES } from './startup-failure.js';
 import { SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV } from '../shared/control-plane-protocol.js';
+import {
+  STARTUP_FAILURES,
+  STARTUP_FAILURE_DIAGNOSTIC_CONTRACT,
+  STARTUP_FAILURE_LOCK_PROCESS_NAMES,
+  STARTUP_FAILURE_LOCK_STATES,
+  STARTUP_FAILURE_STAGES,
+  STARTUP_FAILURE_UNKNOWN,
+} from './startup-failure.js';
+
+const [ACQUIRED_LOCK, HELD_LOCK, FREE_LOCK, PROBE_FAILED_LOCK] = STARTUP_FAILURE_LOCK_STATES;
+const [
+  PREPARE_STAGE,
+  COMPATIBLE_STAGE,
+  COLLECT_STAGE,
+  ARCHIVE_STAGE,
+  EXTRACT_STAGE,
+  RELEASE_STAGE,
+  LINK_STAGE,
+  PREFLIGHT_STAGE,
+  LOCK_STAGE,
+  INSTALL_STAGE,
+  SUPERVISOR_STAGE,
+  PROBE_STAGE,
+] = STARTUP_FAILURE_STAGES;
+const UNKNOWN = STARTUP_FAILURE_UNKNOWN;
 
 const exitCodes = Object.fromEntries(
   Object.entries(STARTUP_FAILURES).map(([code, value]) => [code, value.exitCode])
@@ -72,21 +98,7 @@ const inheritedEnv = [
 ];
 
 // Optional trust settings must stay absent when the launch did not supply them.
-const optionalInheritedEnv = [
-  'NODE_EXTRA_CA_CERTS',
-  'HTTPS_PROXY',
-  'HTTP_PROXY',
-  'NO_PROXY',
-  'https_proxy',
-  'http_proxy',
-  'no_proxy',
-  'NODE_USE_ENV_PROXY',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'GIT_SSL_CAINFO',
-  'CURL_CA_BUNDLE',
-  'REQUESTS_CA_BUNDLE',
-];
+const optionalInheritedEnv = NETWORK_ENV_VARS;
 
 const INSTALLER = String.raw`
 import { createHash, randomUUID } from 'node:crypto';
@@ -100,7 +112,7 @@ class Failure extends Error {
   constructor(code) { super(code); this.code = code; }
 }
 function fail(code) { throw new Failure(code); }
-let stage = 'prepare';
+let stage = ${JSON.stringify(PREPARE_STAGE)};
 function step(name) { stage = name; }
 function deadline() { if (Date.now() >= C.deadlineAt) fail('deadline_exceeded'); }
 function stat(file) {
@@ -133,7 +145,7 @@ function atomicLink(target, link) {
   fs.renameSync(temporary, link);
 }
 function prepare() {
-  step('prepare');
+  step(${JSON.stringify(PREPARE_STAGE)});
   deadline();
   realDirectory(C.root);
   realDirectory(C.logDirectory);
@@ -142,7 +154,7 @@ function prepare() {
   if (lock && (!lock.isFile() || lock.isSymbolicLink())) fail('artifact_invalid');
 }
 function compatible() {
-  step('compatible');
+  step(${JSON.stringify(COMPATIBLE_STAGE)});
   const d = C.descriptor;
   const bun = spawnSync(C.bunPath, ['--version'], { encoding: 'utf8', timeout: Math.max(1, C.deadlineAt - Date.now()) });
   deadline();
@@ -201,7 +213,7 @@ async function download(artifact) {
   fail(failure);
 }
 async function archive(artifact) {
-  step('archive');
+  step(${JSON.stringify(ARCHIVE_STAGE)});
   const file = path.join(C.root, 'archives', artifact.sha256 + '.tar.zst');
   const existing = stat(file);
   if (existing && existing.isFile() && !existing.isSymbolicLink() && existing.size === artifact.transferBytes) {
@@ -228,7 +240,7 @@ async function archive(artifact) {
 }
 async function extract(artifact) {
   const bytes = await archive(artifact);
-  step('extract');
+  step(${JSON.stringify(EXTRACT_STAGE)});
   deadline();
   let scan;
   try {
@@ -261,7 +273,7 @@ function previousRelease() {
   return target;
 }
 function collect(keep) {
-  step('collect');
+  step(${JSON.stringify(COLLECT_STAGE)});
   // The shell holds the allocation's flock through supervisor exec. No other
   // live runtime can be using these directories while setup holds this lock.
   const referenced = new Set();
@@ -310,7 +322,7 @@ async function install() {
   prepare(); compatible();
   // The previous-release read belongs to the release step, not to base
   // compatibility: a corrupt active link must not look like an image problem.
-  step('release');
+  step(${JSON.stringify(RELEASE_STAGE)});
   const previous = previousRelease();
   collect(previous ? [previous] : []);
   const cliArtifact = C.descriptor.artifacts.find(artifact => artifact.role === 'cli');
@@ -318,7 +330,7 @@ async function install() {
   const cli = await extract(cliArtifact);
   const control = await extract(controlArtifact);
   deadline();
-  step('release');
+  step(${JSON.stringify(RELEASE_STAGE)});
   const releaseId = hash(JSON.stringify(C.descriptor));
   const namespace = path.join(C.root, 'releases', releaseId);
   realDirectory(namespace);
@@ -333,7 +345,7 @@ async function install() {
   const release = path.join(namespace, randomUUID());
   fs.renameSync(staging, release);
   // Every alias resolves through active, including during the first install.
-  step('link');
+  step(${JSON.stringify(LINK_STAGE)});
   atomicLink(release, path.join(C.root, 'active'));
   for (const alias of C.aliases) {
     realDirectory(path.dirname(alias));
@@ -357,9 +369,9 @@ try {
   // The write is synchronous because the process exits immediately below.
   try {
     const diagnostic = { stage };
-    if (process.argv.at(-1) !== 'preflight') diagnostic.lock = 'acquired';
+    if (process.argv.at(-1) !== 'preflight') diagnostic.lock = ${JSON.stringify(ACQUIRED_LOCK)};
     const code = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : '';
-    if (!(error instanceof Failure) && /^[A-Z][A-Z0-9_]{0,31}$/.test(code)) diagnostic.causeCode = code;
+    if (!(error instanceof Failure) && C.startupFailureDiagnostic.causeCodes.includes(code)) diagnostic.causeCode = code;
     fs.writeSync(1, JSON.stringify(diagnostic));
   } catch {}
   process.exit(error instanceof Failure ? EXIT[error.code] : EXIT.install_interrupted);
@@ -370,12 +382,13 @@ const lockProbeSource = (processNames: Readonly<Record<string, string>>) => Stri
 import fs from 'node:fs';
 const [lock, stage] = process.argv.slice(1);
 const known = ${JSON.stringify(processNames)};
+const UNKNOWN = ${JSON.stringify(UNKNOWN)};
 const deadline = Date.now() + 1000;
-const result = { lock: 'free', stage };
+const result = { lock: ${JSON.stringify(FREE_LOCK)}, stage };
 let scanned = 0;
 let complete = true;
 let first = null;
-let firstLabel = 'unknown';
+let firstLabel = UNKNOWN;
 let unknownPid = null;
 let unknown = false;
 try {
@@ -393,7 +406,7 @@ try {
     // Forked children share the descriptor and its lock, so every holder is
     // read and one holder outside the platform's names makes the whole result
     // unknown.
-    let label = 'unknown';
+    let label = UNKNOWN;
     try {
       const processName = fs.readFileSync('/proc/' + name + '/comm', 'utf8').trim();
       if (Object.hasOwn(known, processName)) label = known[processName];
@@ -402,19 +415,19 @@ try {
       first = Number(name);
       firstLabel = label;
     }
-    if (label === 'unknown') {
+    if (label === UNKNOWN) {
       unknown = true;
       if (unknownPid === null) unknownPid = Number(name);
     }
   }
 } catch { complete = false; }
-if (!complete) result.lock = 'probe_failed';
+if (!complete) result.lock = ${JSON.stringify(PROBE_FAILED_LOCK)};
 else if (first !== null) {
-  result.lock = 'held';
+  result.lock = ${JSON.stringify(HELD_LOCK)};
   // Pair the pid with the label it belongs to: an unknown label reports the
   // unknown holder, never the first (possibly known) one.
   result.holderPid = unknown ? unknownPid : first;
-  result.holderCommand = unknown ? 'unknown' : firstLabel;
+  result.holderCommand = unknown ? UNKNOWN : firstLabel;
 }
 process.stdout.write(JSON.stringify(result));
 `;
@@ -434,6 +447,7 @@ try {
 const REPORT = String.raw`
 const [url, allocationId, exit, diagnosticText] = process.argv.slice(1);
 const codes = JSON.parse(process.argv.at(-1));
+const contract = JSON.parse(process.argv.at(-2));
 const code = Object.keys(codes).find(name => codes[name] === Number(exit)) || 'install_interrupted';
 // Only the bounded facts the bootstrap observed; a malformed or unexpected
 // value is omitted instead of failing the whole report.
@@ -441,11 +455,11 @@ const diagnostic = {};
 try {
   const parsed = JSON.parse(diagnosticText);
   if (parsed && typeof parsed === 'object') {
-    if (['acquired', 'held', 'free', 'probe_failed'].includes(parsed.lock)) diagnostic.lock = parsed.lock;
-    if (Number.isInteger(parsed.holderPid) && parsed.holderPid > 0 && parsed.holderPid <= 4194304) diagnostic.lockHolderPid = parsed.holderPid;
-    if (typeof parsed.holderCommand === 'string' && /^[A-Za-z0-9._-]{1,32}$/.test(parsed.holderCommand)) diagnostic.lockHolderCommand = parsed.holderCommand;
-    if (typeof parsed.stage === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(parsed.stage)) diagnostic.stage = parsed.stage;
-    if (typeof parsed.causeCode === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(parsed.causeCode)) diagnostic.causeCode = parsed.causeCode;
+    if (contract.lockStates.includes(parsed.lock)) diagnostic.lock = parsed.lock;
+    if (Number.isInteger(parsed.holderPid) && parsed.holderPid > 0 && parsed.holderPid <= contract.lockHolderPidMax) diagnostic.lockHolderPid = parsed.holderPid;
+    if (contract.lockHolderCommands.includes(parsed.holderCommand)) diagnostic.lockHolderCommand = parsed.holderCommand;
+    if (contract.stages.includes(parsed.stage)) diagnostic.stage = parsed.stage;
+    if (contract.causeCodes.includes(parsed.causeCode)) diagnostic.causeCode = parsed.causeCode;
   }
 } catch {}
 try {
@@ -459,7 +473,7 @@ try {
 `;
 
 export function renderRuntimeBootstrap(input: {
-  descriptor: string;
+  descriptor: string | RuntimeReleaseDescriptor;
   artifactBaseUrl: string;
   reportUrl: string;
   allocationId: string;
@@ -467,8 +481,9 @@ export function renderRuntimeBootstrap(input: {
   deadlineAt: number;
   mainProcess?: 'environment-builder';
 }): ProviderStartupCommand {
-  const descriptor = parseRuntimeRelease(input.descriptor);
-  serializeRuntimeRelease(descriptor);
+  const descriptor =
+    typeof input.descriptor === 'string' ? parseRuntimeRelease(input.descriptor) : input.descriptor;
+  encodeRuntimeRelease(descriptor);
   const artifactUrl = new URL(input.artifactBaseUrl);
   const reportUrl = new URL(input.reportUrl);
   if (
@@ -485,14 +500,9 @@ export function renderRuntimeBootstrap(input: {
   )
     throw new Error('Invalid runtime startup URLs');
   if (!Number.isSafeInteger(input.deadlineAt)) throw new Error('Invalid runtime deadline');
-  const mainPath =
-    input.mainProcess === 'environment-builder'
-      ? ENVIRONMENT_BUILDER_PATH
-      : CONTROL_SUPERVISOR_PATH;
-  const mainArgv =
-    input.mainProcess === 'environment-builder'
-      ? `${RUNTIME_BUN_PATH} ${shellQuote(mainPath)}`
-      : `/bin/sh ${shellQuote(mainPath)}`;
+  const mainArgv = NATIVE_MAIN_PROCESS_ARGV[input.mainProcess ?? 'supervisor'];
+  const mainPath = mainArgv[1];
+  const mainCommand = mainArgv.map((arg, index) => (index === 0 ? arg : shellQuote(arg))).join(' ');
   const config = JSON.stringify({
     ...input,
     descriptor,
@@ -500,6 +510,7 @@ export function renderRuntimeBootstrap(input: {
     logDirectory: SANDBOX_LOG_DIRECTORY,
     aliases,
     exitCodes,
+    startupFailureDiagnostic: STARTUP_FAILURE_DIAGNOSTIC_CONTRACT,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,
     bun: RUNTIME_BASE_BUN_VERSION,
     bunPath: RUNTIME_BUN_PATH,
@@ -536,7 +547,7 @@ export function renderRuntimeBootstrap(input: {
     `lock_file=${shellQuote(lockPath)}`,
     'diag=""',
     'lock_state=""',
-    'stage=preflight',
+    `stage=${PREFLIGHT_STAGE}`,
     'startup_exit() {',
     '  startup_rc=$?',
     '  trap - 0',
@@ -549,7 +560,7 @@ export function renderRuntimeBootstrap(input: {
     `        diag=$(printf '{"stage":"%s"}' "$stage")`,
     '      fi',
     '    fi',
-    `    ${node} ${shellQuote(REPORT)} ${shellQuote(input.reportUrl)} ${shellQuote(input.allocationId)} "$startup_rc" "$diag" ${shellQuote(JSON.stringify(exitCodes))} >/dev/null 2>&1 || :`,
+    `    ${node} ${shellQuote(REPORT)} ${shellQuote(input.reportUrl)} ${shellQuote(input.allocationId)} "$startup_rc" "$diag" ${shellQuote(JSON.stringify(STARTUP_FAILURE_DIAGNOSTIC_CONTRACT))} ${shellQuote(JSON.stringify(exitCodes))} >/dev/null 2>&1 || :`,
     '  fi',
     '  exit "$startup_rc"',
     '}',
@@ -559,28 +570,28 @@ export function renderRuntimeBootstrap(input: {
     'preflight_rc=0',
     `preflight_out=$(${installNode} preflight) || preflight_rc=$?`,
     'if [ "$preflight_rc" -ne 0 ]; then diag=$preflight_out; exit "$preflight_rc"; fi',
-    'stage=lock',
+    `stage=${LOCK_STAGE}`,
     'exec 9>"$lock_file"',
     `if /usr/bin/flock -n -E ${STARTUP_FAILURES.install_interrupted.exitCode} 9; then`,
-    '  lock_state=acquired',
+    `  lock_state=${ACQUIRED_LOCK}`,
     'else',
     `  lock_rc=$?`,
-    `  diag=$(${node} ${lockProbe} "$lock_file" lock 2>/dev/null) || diag=""`,
-    `  if [ -z "$diag" ]; then diag='{"lock":"probe_failed","stage":"lock"}'; fi`,
+    `  diag=$(${node} ${lockProbe} "$lock_file" ${LOCK_STAGE} 2>/dev/null) || diag=""`,
+    `  if [ -z "$diag" ]; then diag='{"lock":"${PROBE_FAILED_LOCK}","stage":"${LOCK_STAGE}"}'; fi`,
     '  exit "$lock_rc"',
     'fi',
-    'stage=install',
+    `stage=${INSTALL_STAGE}`,
     'install_rc=0',
     `install_out=$(${installNode} install) || install_rc=$?`,
     'if [ "$install_rc" -ne 0 ]; then diag=$install_out; exit "$install_rc"; fi',
     'cli_path=$install_out',
     'unset bootstrap_config',
-    'stage=supervisor',
+    `stage=${SUPERVISOR_STAGE}`,
     `if [ ! -f ${shellQuote(mainPath)} ]; then exit ${STARTUP_FAILURES.supervisor_missing.exitCode}; fi`,
-    'stage=probe',
+    `stage=${PROBE_STAGE}`,
     `${node} ${shellQuote(PROBE)} "$cli_path" ${shellQuote(descriptor.cliVersion)} ${shellQuote(String(input.deadlineAt))}`,
     'trap - 0',
-    `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainArgv}`,
+    `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainCommand}`,
   ].join('\n');
   return { argv: ['/bin/sh', '-c', script], deadlineAt: input.deadlineAt };
 }

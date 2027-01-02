@@ -111,6 +111,7 @@ describe('createReviewSpectatorStream', () => {
           Authorization: 'Bearer tok-1',
         },
         body: JSON.stringify({ cloudAgentSessionId: 'agent-1', organizationId: 'org-1' }),
+        signal: expect.any(AbortSignal),
       }
     );
     vi.unstubAllGlobals();

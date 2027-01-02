@@ -27,7 +27,7 @@ import type Stripe from 'stripe';
 import { captureException } from '@sentry/nextjs';
 import { sendKiloPassDuplicateCardCanceledEmail } from '@kilocode/web-shared/lib/email';
 import { createHash } from 'node:crypto';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 const KILO_PASS_DUPLICATE_CARD_EMAIL_TYPE = 'kilo_pass_duplicate_card_canceled';
 
@@ -468,7 +468,7 @@ export async function attemptDuplicateCardProviderEnforcement(params: {
         }
         if (
           subscription.id === params.stripeSubscriptionId &&
-          isStripeSubscriptionEnded(subscription.status)
+          isKiloPassSubscriptionEndedStatus(subscription.status)
         ) {
           canceledSubscription = { id: subscription.id };
         } else {

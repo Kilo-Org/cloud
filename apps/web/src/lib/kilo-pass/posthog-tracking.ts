@@ -18,13 +18,11 @@ import type { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kil
 export type { KiloPassPurchaseKind } from '@kilocode/app-shared/commerce';
 
 export type TrackKiloPassPurchaseCompletedParams = {
-  distinctId: string;
   userId: string;
   tier: KiloPassTier;
   cadence: KiloPassCadence;
   purchaseKind: KiloPassPurchaseKind;
   channel: 'stripe';
-  stripeInvoiceId: string;
   amountPaidUsd: number;
   currency: string;
   livemode: boolean;

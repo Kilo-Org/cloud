@@ -4,7 +4,7 @@ import { type EmailLayout, emailHtml } from '../../src/notices/email-layout';
 /** The HTML part every UTS email shares: Web's layout, its dark classes, and escaping. */
 
 const HOSTILE = `<b>&"'`;
-const ESCAPED = '&lt;b&gt;&amp;&quot;&#039;';
+const ESCAPED = '&lt;b&gt;&amp;&quot;&#39;';
 
 const EVERY_BLOCK: EmailLayout = {
   title: HOSTILE,

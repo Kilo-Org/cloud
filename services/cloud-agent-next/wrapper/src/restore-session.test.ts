@@ -541,7 +541,7 @@ describe('restoreSession', () => {
         runProcess(command === selected ? path.join(selectedBin, 'kilo') : command, args, options)
     );
     try {
-      const env = buildWorktreeKiloEnvironment(workspace, path.join(tmpDir, 'home'), {
+      const { env, config } = buildWorktreeKiloEnvironment(workspace, path.join(tmpDir, 'home'), {
         scopeId: 'selected_runtime_restore',
         token: 'synthetic-guest-token',
         targets: {
@@ -551,7 +551,7 @@ describe('restoreSession', () => {
         },
       });
       expect(env.KILO_RUNTIME_CLI_PATH).toBeUndefined();
-      const result = await restoreSession(SESSION_ID, workspace, undefined, { env });
+      const result = await restoreSession(SESSION_ID, workspace, undefined, { env, config });
       expect(result.ok).toBe(true);
       expect(JSON.parse(fs.readFileSync(capturedSnapshot, 'utf8')).info.id).toBe(SESSION_ID);
     } finally {
@@ -574,7 +574,7 @@ describe('restoreSession', () => {
         sessionIngestBaseUrl: 'https://ingest.example.test/worktree',
       },
     };
-    const env = buildWorktreeKiloEnvironment(
+    const { env, config } = buildWorktreeKiloEnvironment(
       workspace,
       home,
       kilo,
@@ -614,7 +614,7 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
     });
 
     await seedSessionIngestRegistration(SESSION_ID, env);
-    expect((await restoreSession(SESSION_ID, workspace, undefined, { env })).ok).toBe(true);
+    expect((await restoreSession(SESSION_ID, workspace, undefined, { env, config })).ok).toBe(true);
     expect(requests).toEqual([
       {
         url: `${kilo.targets.sessionIngestBaseUrl}/api/session/${SESSION_ID}/export`,
@@ -631,8 +631,8 @@ await Bun.write(process.env.RESTORE_CAPTURE_PATH, JSON.stringify({
       XDG_DATA_HOME: env.XDG_DATA_HOME,
       KILOCODE_TOKEN: kilo.token,
       KILO_AUTH_CONTENT: env.KILO_AUTH_CONTENT,
-      KILO_CONFIG_CONTENT: env.KILO_CONFIG_CONTENT,
-      OPENCODE_CONFIG_CONTENT: env.OPENCODE_CONFIG_CONTENT,
+      KILO_CONFIG_CONTENT: JSON.stringify(config),
+      OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
       ingestRegistration: { id: SESSION_ID, ingestPath: `/api/session/${SESSION_ID}/ingest` },
     });
     expect(JSON.stringify(imported)).not.toContain('actual-');

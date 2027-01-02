@@ -29,15 +29,19 @@ export function judgeHostKey(db: SshDatabase, offered: OfferedHostKey): HostKeyV
   if (first === undefined) {
     return { kind: 'unknown' };
   }
-  const sameAlgorithm = known.find(entry => entry.keyAlgorithm === offered.algorithm);
-  if (sameAlgorithm !== undefined) {
-    return sameAlgorithm.fingerprintSha256 === offered.fingerprintSha256
-      ? { kind: 'trusted' }
-      : {
-          kind: 'mismatch',
-          knownAlgorithm: sameAlgorithm.keyAlgorithm,
-          knownFingerprintSha256: sameAlgorithm.fingerprintSha256,
-        };
+  const sameAlgorithm = known.filter(entry => entry.keyAlgorithm === offered.algorithm);
+  if (sameAlgorithm.length > 0) {
+    const mismatch = sameAlgorithm.find(
+      entry => entry.fingerprintSha256 !== offered.fingerprintSha256
+    );
+    if (mismatch === undefined) {
+      return { kind: 'trusted' };
+    }
+    return {
+      kind: 'mismatch',
+      knownAlgorithm: mismatch.keyAlgorithm,
+      knownFingerprintSha256: mismatch.fingerprintSha256,
+    };
   }
   return {
     kind: 'mismatch',

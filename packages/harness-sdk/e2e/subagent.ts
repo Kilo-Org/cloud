@@ -19,7 +19,7 @@
  *   answers without the subagent, and is told the result in a round of its own
  *   when it lands.
  */
-import { Duration, Effect, Fiber, Layer, Schedule } from 'effect';
+import { type Duration, Effect, Fiber, Layer, Schedule } from 'effect';
 import { said } from '../src/core/model.js';
 import { openSession } from '../src/core/run.js';
 import { ToolRegistry } from '../src/core/tool.js';

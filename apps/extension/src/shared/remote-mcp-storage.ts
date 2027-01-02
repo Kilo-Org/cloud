@@ -1,5 +1,9 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
+import {
+  remoteMcpOAuthClientInformationSchema,
+  remoteMcpOAuthTokensSchema,
+} from '@kilocode/app-shared/utils';
 import { ACCOUNT_STORE_KEYS, accountScopeGeneration, scopedStoreKey } from './account-scope';
 import type {
   RemoteMcpAuth,
@@ -58,31 +62,11 @@ interface NormalizedOAuthStore {
 }
 
 const nonEmptyStringSchema = z.string().min(1);
-// SDK OAuthClientInformation: client_id is required; other fields are optional.
-const oauthClientInformationSchema = z
-  .object({
-    client_id: nonEmptyStringSchema,
-    client_id_issued_at: z.number().optional(),
-    client_secret: nonEmptyStringSchema.optional(),
-    client_secret_expires_at: z.number().optional(),
-  })
-  .loose();
-// SDK OAuthTokens: access_token and token_type are required.
-const oauthTokensSchema = z
-  .object({
-    access_token: nonEmptyStringSchema,
-    expires_in: z.number().optional(),
-    id_token: nonEmptyStringSchema.optional(),
-    refresh_token: nonEmptyStringSchema.optional(),
-    scope: nonEmptyStringSchema.optional(),
-    token_type: nonEmptyStringSchema,
-  })
-  .loose();
 const oauthStateSchema = z
   .object({
-    clientInformation: oauthClientInformationSchema.optional(),
+    clientInformation: remoteMcpOAuthClientInformationSchema.optional(),
     codeVerifier: nonEmptyStringSchema.optional(),
-    tokens: oauthTokensSchema.optional(),
+    tokens: remoteMcpOAuthTokensSchema.optional(),
   })
   .strip();
 const authSchema = z.discriminatedUnion('type', [
@@ -637,6 +621,31 @@ export const loadRemoteMcpOAuthState = (
     const current = store.servers.find(server => server.id === serverId);
     return current?.auth.type === 'oauth' ? current.auth.oauth : undefined;
   });
+};
+
+/*
+ * Reads only the server key for a call-time availability check. It skips cached
+ * tool normalization and does not queue on the store update chain, so repeated
+ * tool calls do not contend with status or sign-in writes. The returned record
+ * carries no cached tools.
+ */
+export const loadRemoteMcpServer = async (
+  storageArea: RemoteMcpStorageArea,
+  serverId: string
+): Promise<RemoteMcpServer | undefined> => {
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const raw = await storageArea.getItem(key);
+  if (accountScopeGeneration() !== generation) {
+    return;
+  }
+  const store = normalizeOAuthStore(raw);
+  const current = store.servers.find(server => server.id === serverId);
+  if (current === undefined) {
+    return;
+  }
+  const { cachedTools: _rawCachedTools, ...record } = current;
+  return { ...record, cachedTools: emptyCachedTools() };
 };
 
 export interface RemoteMcpStoreUpdate<Result> {

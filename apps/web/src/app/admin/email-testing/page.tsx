@@ -43,7 +43,8 @@ export default function EmailTestingPage() {
       ? recipientOverride.value
       : (email ?? '');
 
-  const { data: templates } = useQuery(trpc.admin.emailTesting.getTemplates.queryOptions());
+  const templatesQuery = useQuery(trpc.admin.emailTesting.getTemplates.queryOptions());
+  const templates = templatesQuery.data;
 
   useEffect(() => {
     if (templates && templates.length > 0 && !selectedTemplate) {
@@ -119,6 +120,24 @@ export default function EmailTestingPage() {
                     ))}
                   </SelectContent>
                 </Select>
+                {templatesQuery.isError && (
+                  <div
+                    role="alert"
+                    className="text-destructive mt-2 flex items-center justify-between gap-2 text-sm"
+                  >
+                    <span>
+                      {templatesQuery.error?.message || 'Failed to load email templates.'}
+                    </span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={templatesQuery.isFetching}
+                      onClick={() => void templatesQuery.refetch()}
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -161,6 +180,22 @@ export default function EmailTestingPage() {
               <CardDescription>Rendered HTML email</CardDescription>
             </CardHeader>
             <CardContent>
+              {previewQuery.isError && (
+                <div
+                  role="alert"
+                  className="text-destructive flex items-center justify-between gap-2 text-sm"
+                >
+                  <span>{previewQuery.error?.message || 'Failed to load email preview.'}</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={previewQuery.isFetching}
+                    onClick={() => void previewQuery.refetch()}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              )}
               {previewQuery.isPending && (
                 <p className="text-muted-foreground text-sm">Loading preview...</p>
               )}

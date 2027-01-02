@@ -596,8 +596,9 @@ export const LEAN_MAX_MODEL_GROUPS = 64;
 export const LEAN_ROUTERS = ['efficient', 'frontier'];
 
 /** Running runs, capped with LIMIT+1 so an overrun is detected without an unbounded read. */
-export function scopeRunsSql(limit = LEAN_MAX_RUNS) {
-  return `SELECT id FROM benchmark_runs WHERE status = 'running' LIMIT ${limit + 1}`;
+export function scopeRunsSql(limit = LEAN_MAX_RUNS, { includeDetails = false } = {}) {
+  const columns = includeDetails ? 'id, kind, purpose, started_at' : 'id';
+  return `SELECT ${columns} FROM benchmark_runs WHERE status = 'running' LIMIT ${limit + 1}`;
 }
 
 /** Read a capped publication history, then select the latest artifact for each router. */
@@ -1140,10 +1141,11 @@ export function packBatches(probed) {
  * a batch that grew past the envelope (a late graded result, a re-admitted run) refuses before any
  * read or write. `--verify` passes the baseline's batches and the SAME measurement runs again.
  */
-async function resolveLeanScope(executor, previous = null) {
-  const runningSql = scopeRunsSql();
+async function resolveLeanScope(executor, previous = null, { includeRunDetails = false } = {}) {
+  const runningSql = scopeRunsSql(LEAN_MAX_RUNS, { includeDetails: includeRunDetails });
   const runningPlan = await readQueryPlan(executor, runningSql);
-  if (runningPlan.length !== 1 || !/\bIX_benchmark_runs_running\b/.test(runningPlan[0])) {
+  const runningAccess = runningPlan.filter(line => /^(SCAN|SEARCH)\b/.test(line));
+  if (runningAccess.length !== 1 || !/\bIX_benchmark_runs_running\b/.test(runningAccess[0])) {
     throw new VerifyFailed('the live-run scope does not use the running-run index');
   }
   const runningRows = await executor.read(runningSql);
@@ -1153,6 +1155,14 @@ async function resolveLeanScope(executor, previous = null) {
       `refusing a bounded verification over ${liveRunIds.length} running runs (limit ${LEAN_MAX_RUNS}); ` +
         'this is a larger operator decision, not a routine cancel'
     );
+  }
+  // Sort after the cap check so the SQL scan stays bounded by LIMIT on the partial index.
+  if (includeRunDetails) {
+    runningRows.sort((a, b) => {
+      const left = String(a.started_at ?? '');
+      const right = String(b.started_at ?? '');
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
   }
   const publishedSql = scopePublishedSql();
   const publishedPlan = await readQueryPlan(executor, publishedSql);
@@ -1264,7 +1274,10 @@ async function resolveLeanScope(executor, previous = null) {
     })),
   ];
   const scopeRows = sizes.reduce((total, rows) => total + rows, servedRows);
-  return { runIds, publishedRunIds, batches, scopeRows };
+  return {
+    scope: { runIds, publishedRunIds, batches, scopeRows },
+    runningRows,
+  };
 }
 
 /** Plan the cancelled batches for a fresh scope: whole runs first, then splits if one is too big. */
@@ -1393,10 +1406,37 @@ function scopeReport(scope) {
   };
 }
 
+export function planStatementGroups({ expectToken, minRemainingMs, runIds }) {
+  const groups = [];
+  for (const id of runIds) {
+    groups.push({
+      runId: id,
+      statements: buildStatements({
+        expectToken,
+        minRemainingMs,
+        runIds: [id],
+        sweep: false,
+      }),
+    });
+  }
+  groups.push({
+    runId: null,
+    statements: buildStatements({
+      expectToken,
+      minRemainingMs,
+      runIds: [],
+      sweep: true,
+    }),
+  });
+  return groups;
+}
+
 /** Before/after snapshot: bounded + scope-checked on live, exhaustive on the isolated copy. */
-async function readState(executor, scope = null) {
+async function readState(executor, scope = null, { includeRunDetails = false } = {}) {
   if (!executor.lean) return { digest: (await executor.read(stateSql()))[0], scope: null };
-  const resolved = await resolveLeanScope(executor, scope);
+  const { scope: resolved, runningRows } = await resolveLeanScope(executor, scope, {
+    includeRunDetails,
+  });
   const globalSql = leanGlobalSql(resolved.publishedRunIds);
   await assertLeanPlan(executor, globalSql);
   const [global] = await executor.read(globalSql);
@@ -1408,7 +1448,7 @@ async function readState(executor, scope = null) {
     const [rows] = await executor.read(sql);
     cancelled.push(rows);
   }
-  return { digest: combineBatchStates(global, cancelled), scope: resolved };
+  return { digest: combineBatchStates(global, cancelled), scope: resolved, runningRows };
 }
 
 function report(sink, event, fields = {}) {
@@ -1705,13 +1745,20 @@ export async function runLegacyCancel({
     });
 
     if (args.mode === 'dry-run') {
-      const running = await executor.read(runningRunsSql());
-      const ids = running.map(row => String(row.id));
-      const { digest: before, scope } = await readState(executor);
+      const running = executor.lean ? null : await executor.read(runningRunsSql());
+      const {
+        digest: before,
+        scope,
+        runningRows,
+      } = await readState(executor, null, {
+        includeRunDetails: executor.lean,
+      });
+      const runs = executor.lean ? runningRows : running;
+      const ids = runs.map(row => String(row.id));
       if (scope) report(log, 'lean_scope', scopeReport(scope));
       report(log, 'before', before);
       report(log, 'would_cancel', {
-        runs: running.map(row => ({
+        runs: runs.map(row => ({
           id: row.id,
           kind: row.kind,
           purpose: row.purpose,
@@ -1722,26 +1769,10 @@ export async function runLegacyCancel({
       log('-- lease guard, re-evaluated inside every statement --');
       log(lockGuardSql(args.expectToken, args.minRemainingMs));
       // The exact statement set the batched apply sends: per run (park, flip), then the sweep.
-      const planned = [];
-      for (const id of ids) {
-        planned.push({
-          runId: id,
-          statements: buildStatements({
-            expectToken: args.expectToken,
-            minRemainingMs: args.minRemainingMs,
-            runIds: [id],
-            sweep: false,
-          }),
-        });
-      }
-      planned.push({
-        runId: null,
-        statements: buildStatements({
-          expectToken: args.expectToken,
-          minRemainingMs: args.minRemainingMs,
-          runIds: [],
-          sweep: true,
-        }),
+      const planned = planStatementGroups({
+        expectToken: args.expectToken,
+        minRemainingMs: args.minRemainingMs,
+        runIds: ids,
       });
       let total = 0;
       for (const group of planned) {
@@ -1789,30 +1820,13 @@ export async function runLegacyCancel({
         // global sweep (3-5) runs once per pass. Each batch's rows are read separately, so the
         // WRITE side never needs a batch: it is the same guarded statement set, per run.
         const changed = [];
-        for (const id of ids) {
-          changed.push(
-            ...(await executor.write(
-              buildStatements({
-                expectToken: args.expectToken,
-                minRemainingMs: args.minRemainingMs,
-                runIds: [id],
-                sweep: false,
-              })
-            ))
-          );
+        for (const group of planStatementGroups({
+          expectToken: args.expectToken,
+          minRemainingMs: args.minRemainingMs,
+          runIds: ids,
+        })) {
+          changed.push(...(await executor.write(group.statements)));
         }
-        // Terminal runs can still have unfinished chunks. Run the guarded sweep even
-        // when there are no live runs to cancel.
-        changed.push(
-          ...(await executor.write(
-            buildStatements({
-              expectToken: args.expectToken,
-              minRemainingMs: args.minRemainingMs,
-              runIds: [],
-              sweep: true,
-            })
-          ))
-        );
         passes += 1;
         report(log, 'pass', { pass: passes, runIds: ids, changed });
         if (ids.length === 0) break;

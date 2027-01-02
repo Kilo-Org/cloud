@@ -98,15 +98,18 @@ suite('real Kilo v2 harness', () => {
         z.object({ path: z.string().optional(), info: z.unknown().optional() })
       );
       const readWebSearchSources = async (overrides: Record<string, string> = {}) => {
-        const env = await prepareKilo2RuntimeEnvironment({
-          HOME: home,
-          PATH: process.env.PATH ?? '/usr/bin:/bin',
-          KILO_DISABLE_MODELS_FETCH: '1',
-          ...overrides,
+        const { env, config } = await prepareKilo2RuntimeEnvironment({
+          config: {},
+          env: {
+            HOME: home,
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            KILO_DISABLE_MODELS_FETCH: '1',
+            ...overrides,
+          },
         });
         const result = Bun.spawnSync([binary, 'debug', 'config', '--standalone'], {
           cwd,
-          env,
+          env: { ...env, KILO_CONFIG_CONTENT: JSON.stringify(config) },
           timeout: 7000,
         });
         expect(result.exitCode).toBe(0);
@@ -198,6 +201,11 @@ suite('real Kilo v2 harness', () => {
         );
       },
     });
+    const config = {
+      model: 'kilo/fake-deterministic',
+      agents: { title: { disabled: true } },
+      snapshots: false,
+    };
     const env = {
       PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
       HOME: root,
@@ -209,11 +217,7 @@ suite('real Kilo v2 harness', () => {
       KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: 'local-test' } }),
       KILO_API_URL: fake.url.origin,
       KILO_AI_GATEWAY_URL: `${fake.url.origin}/v1`,
-      KILO_CONFIG_CONTENT: JSON.stringify({
-        model: 'kilo/fake-deterministic',
-        agents: { title: { disabled: true } },
-        snapshots: false,
-      }),
+
       KILO_DISABLE_MODELS_FETCH: '1',
       KILO_DISABLE_FFF: '1',
     };
@@ -223,6 +227,7 @@ suite('real Kilo v2 harness', () => {
       createKiloRuntime({
         directory,
         env,
+        config,
         timers: CONTROL_PLANE_TIMERS,
         pidfileDirectory: path.join(root, 'pids'),
         log(message) {
@@ -451,6 +456,16 @@ suite('real Kilo v2 harness', () => {
         });
       },
     });
+    const config = {
+      model: 'kilo/fake-deterministic',
+      agents: { title: { disabled: true } },
+      providers: { kilo: { settings: { baseURL: `${fake.url.origin}/v1` } } },
+      permissions: [
+        { action: '*', resource: '*', effect: 'allow' },
+        { action: 'shell', resource: '*', effect: 'ask' },
+      ],
+      snapshots: false,
+    };
     const env = {
       PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
       HOME: root,
@@ -461,16 +476,7 @@ suite('real Kilo v2 harness', () => {
       KILO_API_KEY: 'local-test',
       KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: 'local-test' } }),
       KILO_API_URL: fake.url.origin,
-      KILO_CONFIG_CONTENT: JSON.stringify({
-        model: 'kilo/fake-deterministic',
-        agents: { title: { disabled: true } },
-        providers: { kilo: { settings: { baseURL: `${fake.url.origin}/v1` } } },
-        permissions: [
-          { action: '*', resource: '*', effect: 'allow' },
-          { action: 'shell', resource: '*', effect: 'ask' },
-        ],
-        snapshots: false,
-      }),
+
       KILO_AI_GATEWAY_URL: `${fake.url.origin}/v1`,
       KILO_DISABLE_MODELS_FETCH: '1',
       KILO_DISABLE_FFF: '1',
@@ -479,6 +485,7 @@ suite('real Kilo v2 harness', () => {
       createKiloRuntime({
         directory,
         env,
+        config,
         timers: CONTROL_PLANE_TIMERS,
         pidfileDirectory: path.join(root, 'pids'),
         log: message => {
@@ -917,42 +924,41 @@ suite('real Kilo v2 harness', () => {
         );
       },
     });
+    const { env: baseEnv, config } = buildWorktreeKiloEnvironment(
+      directory,
+      root,
+      {
+        scopeId: 'local-scope',
+        token: 'local-test',
+        targets: {
+          backendBaseUrl: fake.url.origin,
+          providerBaseUrl: `${fake.url.origin}/api/openrouter`,
+          sessionIngestBaseUrl: fake.url.origin,
+        },
+      },
+      {},
+      { PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}` },
+      {
+        'profile-proof': {
+          type: 'remote',
+          url: `${fake.url.origin}/mcp`,
+          headers: { 'x-profile-proof': 'synthetic-mcp-value' },
+        },
+      }
+    );
     const env: Record<string, string> = {
-      ...withRuntimeProfileEnvironment(
-        buildWorktreeKiloEnvironment(
-          directory,
-          root,
-          {
-            scopeId: 'local-scope',
-            token: 'local-test',
-            targets: {
-              backendBaseUrl: fake.url.origin,
-              providerBaseUrl: `${fake.url.origin}/api/openrouter`,
-              sessionIngestBaseUrl: fake.url.origin,
-            },
-          },
-          {},
-          { PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}` },
-          {
-            'profile-proof': {
-              type: 'remote',
-              url: `${fake.url.origin}/mcp`,
-              headers: { 'x-profile-proof': 'synthetic-mcp-value' },
-            },
-          }
-        ),
-        profile
-      ),
+      ...withRuntimeProfileEnvironment(baseEnv, profile),
       KILO_DISABLE_MODELS_FETCH: '1',
       KILO_DISABLE_FFF: '1',
     };
     expect(env.KILO_CONFIG).toBe(path.join(root, '.config', 'kilo', 'profile.json'));
-    expect(Object.keys(JSON.parse(env.KILO_CONFIG_CONTENT))).toContain('permission');
+    expect(Object.keys(config)).toContain('permission');
     const events: KiloFeedEvent[] = [];
     let profileServer: KiloServer | undefined;
     const runtime = createKiloRuntime({
       directory,
       env,
+      config,
       timers: CONTROL_PLANE_TIMERS,
       pidfileDirectory: path.join(root, 'pids'),
       log: message => {

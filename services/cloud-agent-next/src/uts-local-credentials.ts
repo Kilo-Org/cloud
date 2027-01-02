@@ -5,14 +5,12 @@ import { UTS_ENDPOINTS, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils/bounded-stream-reader';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
+import type { Env } from './types.js';
 
-export type UtsLocalCredentialsEnv = CloudAgentNextSecretsEnv & {
-  STS?: CloudAgentNextSecretsEnv['STS'] & Partial<MintBinding>;
-  /** Selects UTS runtime handles; unset or `legacy` keeps Worker-signed handles. */
-  RUNTIME_HANDLE_ISSUER?: string;
-  /** Selects the C5 sandbox grant; unset or `legacy` keeps the backing session token. */
-  SANDBOX_GRANT_ISSUER?: string;
-};
+export type UtsLocalCredentialsEnv = CloudAgentNextSecretsEnv &
+  Pick<Env, 'RUNTIME_HANDLE_ISSUER' | 'SANDBOX_GRANT_ISSUER'> & {
+    STS?: CloudAgentNextSecretsEnv['STS'] & Partial<MintBinding>;
+  };
 
 /**
  * The one issuer a local-credential route may use. `legacy` keeps every existing route on the

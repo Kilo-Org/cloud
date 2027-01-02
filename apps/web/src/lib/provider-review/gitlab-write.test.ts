@@ -8,7 +8,6 @@ import {
   GITLAB_REQUEST_CHANGES_UNSUPPORTED_REASON,
   GITLAB_STALE_HEAD_REASON,
   addComment,
-  deleteBranch,
   disableAutoMerge,
   enableAutoMerge,
   mergePullRequest,
@@ -1129,35 +1128,6 @@ describe('disableAutoMerge', () => {
       disableAutoMerge({ ...TARGET, expectedHeadSha: 'sha-head' })
     ).rejects.toMatchObject({ kind: 'stale_head' });
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-});
-
-describe('deleteBranch', () => {
-  it('deletes the project branch', async () => {
-    fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
-
-    const result = await deleteBranch({
-      ...TARGET,
-      branchName: 'feature/deploy',
-    });
-
-    expect(result).toEqual({ done: true, replayed: false });
-    const { url, init } = lastRequest();
-    expect(init.method).toBe('DELETE');
-    expect(url.pathname).toBe(
-      `/api/v4/projects/${encodeURIComponent(PROJECT_PATH)}/repository/branches/${encodeURIComponent('feature/deploy')}`
-    );
-  });
-
-  it('treats an already-deleted branch as a replay', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({ message: '404 Branch Not Found' }, 404));
-
-    const result = await deleteBranch({
-      ...TARGET,
-      branchName: 'feature/gone',
-    });
-
-    expect(result).toEqual({ done: true, replayed: true });
   });
 });
 

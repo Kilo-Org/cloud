@@ -94,7 +94,7 @@ const read = (state: StreamState, event: unknown): void => {
 const appendFrame = (state: StreamState, data: string): void => {
   try {
     const event: unknown = JSON.parse(data);
-    if (state.wire.isFailure?.(event) ?? isFailure(event)) {
+    if (isFailure(event)) {
       throw new ModelError({ reason: 'stream', cause: 'The provider failed during the answer' });
     }
     read(state, event);

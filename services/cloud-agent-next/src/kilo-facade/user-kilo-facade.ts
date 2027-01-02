@@ -50,10 +50,15 @@ import type {
 } from '../shared/control-plane-protocol.js';
 import { createMessageId } from '../session/message-id.js';
 import { interruptControlSession } from '../router/control-plane-session.js';
+import type { CloudAgentSessionState } from '../persistence/types.js';
 import {
-  preflightAndAdmitPromptMessage,
+  inspectRuntimeAuthorizationStatus,
+  preflightAndAdmitContinuation,
   pendingQueueFullAdmissionFailure,
+  type QueueMessageContext,
+  type RuntimeAuthorizationInspection,
 } from '../session/queue-message.js';
+import { preflightSessionRuntime } from '../session/model-preflight.js';
 import { parseBasicKiloPrompt } from './basic-prompt.js';
 import {
   readNativeLiveOperation,
@@ -655,6 +660,42 @@ async function defaultAdmitPrompt(params: {
   };
 }
 
+type PromptAdmissionReads = {
+  balance: PromiseSettledResult<BalanceOnlyResult>;
+  metadata: PromiseSettledResult<CloudAgentSessionState | null | undefined>;
+  runtimeAuthorization: PromiseSettledResult<RuntimeAuthorizationInspection>;
+};
+
+async function settlePromptAdmissionReads(params: {
+  env: Env;
+  ctx?: SecretsExecutionContext;
+  userId: string;
+  authToken: string;
+  cloudAgentSessionId: string;
+  procedure: string;
+  admissionContext: QueueMessageContext;
+  validatePromptBalance: (params: PromptBalanceParams) => Promise<BalanceOnlyResult>;
+}): Promise<PromptAdmissionReads> {
+  const [balance, metadata, runtimeAuthorization] = await Promise.allSettled([
+    params.validatePromptBalance({
+      env: params.env,
+      ctx: params.ctx,
+      authToken: params.authToken,
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+    }),
+    preflightSessionRuntime({
+      env: params.env,
+      ctx: params.ctx,
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+      procedure: params.procedure,
+    }),
+    inspectRuntimeAuthorizationStatus(params.cloudAgentSessionId, params.admissionContext),
+  ]);
+  return { balance, metadata, runtimeAuthorization };
+}
+
 async function admitBasicPrompt(params: {
   request: Request;
   env: Env;
@@ -687,15 +728,25 @@ async function admitBasicPrompt(params: {
       'Balance bypass is not supported for public Kilo prompt mutations'
     );
   }
-  const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
+  const admissionContext: QueueMessageContext = {
+    env: params.env,
+    executionCtx: params.ctx,
+    userId: params.userId,
+    authToken: params.authToken,
+  };
+  const reads = await settlePromptAdmissionReads({
     env: params.env,
     ctx: params.ctx,
-    authToken: params.authToken,
     userId: params.userId,
+    authToken: params.authToken,
     cloudAgentSessionId: params.cloudAgentSessionId,
+    procedure: 'kilo.prompt_async',
+    admissionContext,
+    validatePromptBalance: params.deps?.validatePromptBalance ?? defaultValidatePromptBalance,
   });
-  if (!balance.success) {
-    return promptBalanceFailureResponse(balance);
+  if (reads.balance.status === 'rejected') throw reads.balance.reason;
+  if (!reads.balance.value.success) {
+    return promptBalanceFailureResponse(reads.balance.value);
   }
   const command = {
     turn: {
@@ -711,14 +762,13 @@ async function admitBasicPrompt(params: {
   };
   const admitPrompt = params.deps?.admitPrompt ?? defaultAdmitPrompt;
   try {
-    return await preflightAndAdmitPromptMessage(
+    if (reads.metadata.status === 'rejected') throw reads.metadata.reason;
+    if (reads.runtimeAuthorization.status === 'rejected') {
+      throw reads.runtimeAuthorization.reason;
+    }
+    return await preflightAndAdmitContinuation(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      {
-        env: params.env,
-        executionCtx: params.ctx,
-        userId: params.userId,
-        authToken: params.authToken,
-      },
+      admissionContext,
       'kilo.prompt_async',
       () =>
         admitPrompt({
@@ -727,7 +777,11 @@ async function admitBasicPrompt(params: {
           userId: params.userId,
           cloudAgentSessionId: params.cloudAgentSessionId,
           request,
-        })
+        }),
+      {
+        metadata: reads.metadata.value,
+        runtimeAuthorization: reads.runtimeAuthorization.value,
+      }
     );
   } catch (error) {
     return promptPreflightError(error);
@@ -836,7 +890,7 @@ function publicRepositoryTitle(repositoryUrl: string | null): string | null {
     const repository = new URL(repositoryUrl);
     if (repository.protocol !== 'https:' || repository.username || repository.password) return null;
     const title = repository.pathname.split('/').filter(Boolean).slice(-2).join('/');
-    return title.replace(/\.git$/, '') || null;
+    return title.replace(/\.git$/i, '') || null;
   } catch {
     return null;
   }
@@ -1767,15 +1821,25 @@ async function admitHostedCommand(params: {
   if (!params.authToken) {
     return facadeError(500, 'KILO_FACADE_UNAVAILABLE', 'Durable prompt admission is unavailable');
   }
-  const balance = await (params.deps?.validatePromptBalance ?? defaultValidatePromptBalance)({
+  const admissionContext: QueueMessageContext = {
+    env: params.env,
+    executionCtx: params.ctx,
+    userId: params.userId,
+    authToken: params.authToken,
+  };
+  const reads = await settlePromptAdmissionReads({
     env: params.env,
     ctx: params.ctx,
-    authToken: params.authToken,
     userId: params.userId,
+    authToken: params.authToken,
     cloudAgentSessionId: params.cloudAgentSessionId,
+    procedure: 'kilo.command',
+    admissionContext,
+    validatePromptBalance: params.deps?.validatePromptBalance ?? defaultValidatePromptBalance,
   });
-  if (!balance.success) {
-    return promptBalanceFailureResponse(balance);
+  if (reads.balance.status === 'rejected') throw reads.balance.reason;
+  if (!reads.balance.value.success) {
+    return promptBalanceFailureResponse(reads.balance.value);
   }
   const messageId = params.body.messageID ?? createMessageId();
   const command = {
@@ -1798,14 +1862,13 @@ async function admitHostedCommand(params: {
   const admitPrompt = params.deps?.admitPrompt ?? defaultAdmitPrompt;
   let admission: SessionMessageAdmissionResult;
   try {
-    admission = await preflightAndAdmitPromptMessage(
+    if (reads.metadata.status === 'rejected') throw reads.metadata.reason;
+    if (reads.runtimeAuthorization.status === 'rejected') {
+      throw reads.runtimeAuthorization.reason;
+    }
+    admission = await preflightAndAdmitContinuation(
       { cloudAgentSessionId: params.cloudAgentSessionId, ...command },
-      {
-        env: params.env,
-        executionCtx: params.ctx,
-        userId: params.userId,
-        authToken: params.authToken,
-      },
+      admissionContext,
       'kilo.command',
       () =>
         admitPrompt({
@@ -1814,7 +1877,11 @@ async function admitHostedCommand(params: {
           userId: params.userId,
           cloudAgentSessionId: params.cloudAgentSessionId,
           request,
-        })
+        }),
+      {
+        metadata: reads.metadata.value,
+        runtimeAuthorization: reads.runtimeAuthorization.value,
+      }
     );
   } catch (error) {
     return promptPreflightError(error);

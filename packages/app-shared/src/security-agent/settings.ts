@@ -1,21 +1,9 @@
 import * as z from 'zod';
-import { canManageOrganizationBilling, type OrganizationRole } from '../organizations/roles';
 
 export const PERSONAL_SECURITY_SCOPE = 'personal';
 
 export function isPersonalSecurityScope(scope: string): boolean {
   return scope === PERSONAL_SECURITY_SCOPE;
-}
-
-export function canManageSecurityAgent(scope: string, role: OrganizationRole | undefined): boolean {
-  return isPersonalSecurityScope(scope) || canManageOrganizationBilling(role);
-}
-
-export function getSecurityAgentAuditUrl(webBaseUrl: string, scope: string): string {
-  const base = webBaseUrl.endsWith('/') ? webBaseUrl.slice(0, -1) : webBaseUrl;
-  return isPersonalSecurityScope(scope)
-    ? `${base}/security-agent/audit-report`
-    : `${base}/organizations/${encodeURIComponent(scope)}/security-agent/audit-report`;
 }
 
 // `T` stands in for the platform-specific security-agent config shape
@@ -80,32 +68,6 @@ export const SlaDayCountSchema = z.number().int().min(MIN_SLA_DAYS).max(MAX_SLA_
 export const ANALYSIS_MODES = ['auto', 'shallow', 'deep'] as const;
 export const AnalysisModeSchema = z.enum(ANALYSIS_MODES);
 export type AnalysisMode = z.infer<typeof AnalysisModeSchema>;
-
-/**
- * Parses a raw numeric input string into a whole-day count, or `NaN` if it
- * isn't one — any day count validated as 1-365 whole days goes through here.
- *
- * The raw input carries the keypad's own digits, and a keypad follows its
- * script, not the ASCII one: an Arabic-Indic keyboard types `٣٢` for 32.
- * Every decimal digit (`\p{Nd}`) set is ten consecutive code points in
- * ascending order and adjacent sets share no separator, so a digit's value is
- * its offset from the start of its run modulo ten — the same fold the mobile
- * app's `foldDecimalDigits` (apps/mobile/src/lib/format.ts) applies. The
- * mobile settings screens read their `TextInput`s through
- * `parseLocalizedNumber`, which folds inside it, and keep this parser for the
- * domain rule the save path enforces (tests pin both).
- */
-export function parseDayCount(raw: string): number {
-  const folded = raw.trim().replace(/\p{Nd}/gu, digit => {
-    const codePoint = digit.codePointAt(0) ?? 0;
-    let start = codePoint;
-    while (/\p{Nd}/u.test(String.fromCodePoint(start - 1))) {
-      start -= 1;
-    }
-    return String((codePoint - start) % 10);
-  });
-  return /^\d+$/.test(folded) ? Number(folded) : Number.NaN;
-}
 
 export function isValidDayCount(value: number): boolean {
   return SlaDayCountSchema.safeParse(value).success;

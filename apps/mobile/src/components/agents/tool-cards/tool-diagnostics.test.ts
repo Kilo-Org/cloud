@@ -1,9 +1,10 @@
 // oxlint-disable max-lines
 import { type ToolPart } from '@kilocode/cloud-agent-sdk';
+import { readToolDiagnostics, readToolPartDiagnostics } from '@kilocode/app-shared/tool-detail';
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { readToolDiagnostics, readToolPartDiagnostics, ToolDiagnostics } from './tool-diagnostics';
+import { ToolDiagnostics } from './tool-diagnostics';
 
 vi.mock('react-native', () => ({ View: 'View' }));
 vi.mock('@/components/ui/text', async () => {
@@ -151,6 +152,82 @@ describe('readToolDiagnostics', () => {
     expect(diagnostics.every(diagnostic => diagnostic.range === undefined)).toBe(true);
   });
 
+  it('keeps grapheme clusters whole when truncating at 400 code units', () => {
+    const message = `${'a'.repeat(399)}\u{1F600}tail`;
+    const diagnostics = readToolDiagnostics({ 'src/a.ts': [{ severity: 1, message }] }, 'src/a.ts');
+
+    expect(diagnostics).toEqual([{ severity: 1, message: `${'a'.repeat(399)}\u2026` }]);
+  });
+
+  it('keeps grapheme clusters whole without Intl.Segmenter', async () => {
+    const nativeSegmenter = Intl.Segmenter;
+    Reflect.deleteProperty(Intl, 'Segmenter');
+    try {
+      vi.resetModules();
+      const fresh = await import('@kilocode/app-shared/tool-detail');
+      const truncate = (message: string) =>
+        fresh.readToolDiagnostics({ 'src/a.ts': [{ severity: 1, message }] }, 'src/a.ts')[0]
+          ?.message;
+
+      expect(truncate(`${'a'.repeat(399)}e\u0301`)).toBe(`${'a'.repeat(399)}\u2026`);
+      expect(truncate(`${'a'.repeat(399)}\u0E01\u0E31${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u0E01\u0E33${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u0E01\u0E33\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u0645\u064E${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u0645\u064E\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\u102B\u102C${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\u1038${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\u1038\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\u1A61${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\u1A61\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\uAA7B${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\uAA7B\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}e\u0301${'b'.repeat(100)}`)).toBe(
+        `${'a'.repeat(398)}e\u0301\u2026`
+      );
+      expect(truncate(`${'a'.repeat(397)}\u{1F468}\u200D\u{1F469}`)).toBe(
+        `${'a'.repeat(397)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\uDC00${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\uDC00\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u{1F1E9}\u{1F1EA}${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u{1F44D}\u{1F3FD}${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u{1F3FD}${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u{1F3FD}\u2026`
+      );
+    } finally {
+      Object.defineProperty(Intl, 'Segmenter', {
+        configurable: true,
+        value: nativeSegmenter,
+        writable: true,
+      });
+      vi.resetModules();
+    }
+  });
+
+  it('rejects non-plain diagnostic entries and range objects', () => {
+    const nonPlainEntry = Object.assign(new Map(), { severity: 1, message: 'not plain' });
+    const nonPlainRange = Object.assign(new Map(), { start: { line: 0, character: 0 } });
+    const entries = [nonPlainEntry, { severity: 1, message: 'bad range', range: nonPlainRange }];
+    const diagnostics = readToolDiagnostics({ 'src/a.ts': entries }, 'src/a.ts');
+
+    expect(diagnostics).toEqual([{ severity: 1, message: 'bad range' }]);
+  });
+
   it('accepts only plain and null-prototype diagnostic records', () => {
     const filePath = '/workspace/src/a.ts';
     const own = { [filePath]: [{ severity: 1, message: 'ok' }] };
@@ -254,6 +331,19 @@ describe('readToolPartDiagnostics', () => {
       );
 
       expect(readToolPartDiagnostics(part)).toEqual([{ severity: 1, message: 'input error' }]);
+    }
+  });
+
+  it('ignores inherited diagnostics on metadata', () => {
+    // oxlint-disable-next-line no-extend-native -- exercises prototype-safe metadata lookup on a plain object
+    Object.defineProperty(Object.prototype, 'diagnostics', {
+      configurable: true,
+      value: { 'src/a.ts': [{ severity: 1, message: 'inherited' }] },
+    });
+    try {
+      expect(readToolPartDiagnostics(makePart({}))).toEqual([]);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'diagnostics');
     }
   });
 

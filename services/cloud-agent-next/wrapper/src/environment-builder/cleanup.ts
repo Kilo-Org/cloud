@@ -149,7 +149,11 @@ export async function removeBuildCredentials(input: CleanupInput): Promise<strin
     } catch {
       return 'home credential files could not be removed';
     }
-    await truncateWrapperLog(input.logPath);
+    try {
+      await truncateWrapperLog(input.logPath);
+    } catch {
+      return 'builder log could not be truncated';
+    }
   }
   try {
     for (const file of gitMetadataFiles(input.directory, input.home, includeSharedCleanup)) {

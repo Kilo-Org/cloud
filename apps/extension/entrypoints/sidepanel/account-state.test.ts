@@ -293,7 +293,7 @@ describe('account scoped state cleanup', () => {
     const approvalStorage = createLocalApprovalStorage();
     gateSetItemForKey(approvalStorage, {
       gate: gate.promise,
-      gatedKey: 'local:kiloAgentMemories',
+      gatedKey: 'local:kiloAgentMemoriesIndex',
       onStart: () => {
         writeStarted.resolve();
       },

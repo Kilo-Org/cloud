@@ -734,21 +734,30 @@ describe('audit-relay direct hot path', () => {
     expect(mostOpen).toBe(MESSAGE_CONCURRENCY);
   });
 
-  it('matches MESSAGE_CONCURRENCY to the largest main-queue batch size in wrangler.jsonc', () => {
+  it('bounds consumer batch sizes and matches kilo-audit to its DLQ consumer', () => {
     type Consumer = { queue: string; max_batch_size: number };
     type Queues = { queues?: { consumers?: Consumer[] } };
     const config = parseJsonc(wrangler) as Queues & { env?: { local?: Queues } };
-    const consumers = [
-      ...(config.queues?.consumers ?? []),
-      ...(config.env?.local?.queues?.consumers ?? []),
-    ];
-    const main = consumers.filter(consumer => !consumer.queue.endsWith('-dlq'));
+    const production = config.queues?.consumers ?? [];
+    const local = config.env?.local?.queues?.consumers ?? [];
+    const consumers = [...production, ...local];
 
-    expect(main.length).toBeGreaterThan(0);
-    expect(Math.max(...main.map(consumer => consumer.max_batch_size))).toBe(MESSAGE_CONCURRENCY);
-    for (const consumer of main) {
-      expect(consumer.max_batch_size, consumer.queue).toBeLessThanOrEqual(MESSAGE_CONCURRENCY);
+    expect(production.length).toBeGreaterThan(0);
+    for (const consumer of consumers) {
+      expect(Number.isInteger(consumer.max_batch_size), consumer.queue).toBe(true);
+      expect(consumer.max_batch_size, consumer.queue).toBeGreaterThanOrEqual(1);
+      expect(consumer.max_batch_size, consumer.queue).toBeLessThanOrEqual(100);
     }
+
+    const productionByQueue = new Map(production.map(consumer => [consumer.queue, consumer]));
+    const kiloAudit = productionByQueue.get('kilo-audit');
+    const kiloAuditDlq = productionByQueue.get('kilo-audit-dlq');
+    expect(kiloAudit).toBeDefined();
+    expect(kiloAuditDlq).toBeDefined();
+    expect(kiloAudit!.max_batch_size).toBe(100);
+    expect(kiloAudit!.max_batch_size).toBe(kiloAuditDlq!.max_batch_size);
+    expect(MESSAGE_CONCURRENCY).toBe(10);
+    expect(MESSAGE_CONCURRENCY).toBeLessThanOrEqual(kiloAudit!.max_batch_size);
   });
 
   it('matches queue retry policy constants to every wrangler.jsonc consumer', () => {

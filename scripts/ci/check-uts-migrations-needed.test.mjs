@@ -548,7 +548,7 @@ test('missing or non-canonical runs never verify a base', () => {
   }
 });
 
-test('a run without exactly one completed successful migrate job never verifies a base', () => {
+test('a run without exactly one completed successful migration receipt job never verifies a base', () => {
   const cases = [
     { label: 'no jobs', output: '' },
     { label: 'job failed', output: jobRow({ conclusion: 'failure' }) },
@@ -560,6 +560,41 @@ test('a run without exactly one completed successful migrate job never verifies 
     { label: 'wrong job name', output: jobRow({ name: 'uts-migrations / build' }) },
     { label: 'job wrong head sha', output: jobRow({ sha: OTHER }) },
     { label: 'duplicate migrate jobs', output: jobRow() + jobRow() },
+    {
+      label: 'write job and noop receipt both succeeded',
+      output: jobRow() + jobRow({ name: 'uts-migrations / noop' }),
+    },
+    {
+      label: 'noop receipt succeeded while write job failed',
+      output: jobRow({ conclusion: 'failure' }) + jobRow({ name: 'uts-migrations / noop' }),
+    },
+    {
+      label: 'write job cancelled while noop receipt succeeded',
+      output: jobRow({ conclusion: 'cancelled' }) + jobRow({ name: 'uts-migrations / noop' }),
+    },
+    {
+      label: 'both receipt jobs skipped',
+      output:
+        jobRow({ conclusion: 'skipped' }) +
+        jobRow({ name: 'uts-migrations / noop', conclusion: 'skipped' }),
+    },
+    {
+      label: 'noop receipt failed',
+      output: jobRow({ name: 'uts-migrations / noop', conclusion: 'failure' }),
+    },
+    {
+      label: 'noop receipt in progress',
+      output: jobRow({ name: 'uts-migrations / noop', status: 'in_progress', conclusion: '' }),
+    },
+    {
+      label: 'noop receipt wrong head sha',
+      output: jobRow({ name: 'uts-migrations / noop', sha: OTHER }),
+    },
+    {
+      label: 'duplicate noop receipt jobs',
+      output: jobRow({ name: 'uts-migrations / noop' }) + jobRow({ name: 'uts-migrations / noop' }),
+    },
+    { label: 'noop job without caller prefix', output: jobRow({ name: 'noop' }) },
   ];
   for (const testCase of cases) {
     const { outcome } = evaluate({
@@ -571,6 +606,38 @@ test('a run without exactly one completed successful migrate job never verifies 
     assert.equal(outcome.runMigrate, true, testCase.label);
     assert.match(outcome.reason, /verification required/, testCase.label);
   }
+});
+
+test('a completed no-op receipt verifies a base while the write job is skipped', () => {
+  const jobs = [
+    jobRow({ name: 'uts-migrations / migrate', conclusion: 'skipped' }),
+    jobRow({ name: 'uts-migrations / noop' }),
+  ].join('');
+  const { outcome } = evaluate({
+    gitOptions: { logOutput: 'docs/readme.md\0' },
+    ghOptions: {
+      runsRows: [runsRow()],
+      jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobs },
+    },
+  });
+  assert.equal(outcome.runMigrate, false);
+  assert.equal(outcome.baseSha, BEFORE);
+  assert.match(outcome.reason, /already migrated/);
+});
+
+test('a completed write receipt verifies a base while the no-op job is skipped', () => {
+  const jobs = [jobRow(), jobRow({ name: 'uts-migrations / noop', conclusion: 'skipped' })].join(
+    ''
+  );
+  const { outcome } = evaluate({
+    gitOptions: { logOutput: 'docs/readme.md\0' },
+    ghOptions: {
+      runsRows: [runsRow()],
+      jobsByRun: { [`${RUN_ID}:${ATTEMPT}`]: jobs },
+    },
+  });
+  assert.equal(outcome.runMigrate, false);
+  assert.equal(outcome.baseSha, BEFORE);
 });
 
 test('gh api errors and malformed responses fail closed', () => {

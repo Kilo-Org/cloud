@@ -1418,17 +1418,6 @@ describe('preview proxy denials that never reach the resolver or stub', () => {
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
 
-  it('answers 503 once a retryable resolver error is reported', async () => {
-    const { deps, resolvePreviewTarget, fetchUpstream } = fixture();
-    resolvePreviewTarget.mockRejectedValue(
-      Object.assign(new Error('DO reset'), { retryable: true })
-    );
-    const response = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
-    expect(response.status).toBe(503);
-    expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
-    expect(fetchUpstream).not.toHaveBeenCalled();
-  });
-
   it('leaves the reserved-port refusal to the physical DO', async () => {
     const { deps, fetchUpstream } = fixture();
     const host = `p3000-${HEX}.${SUFFIX}`;

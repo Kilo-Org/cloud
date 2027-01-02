@@ -36,6 +36,7 @@ import {
 import { MAX_LISTED_MODELS } from '@/lib/byok/private-provider-models';
 import { toByokPrivateModelId, uniqueModelId } from '@/lib/byok/private-provider-model-id';
 import { listModelsDevPlaceholders } from '@/lib/byok/private-provider-models-dev-placeholders';
+import { createSingleFlightTtlCache } from '@/lib/providers/direct-byok/single-flight-ttl-cache';
 import type {
   ByokPrivateProviderModelsDevProposal,
   ImportedByokPrivateModel,
@@ -336,26 +337,15 @@ function computeProviderSummaries(catalog: ModelsDevCatalog): ModelsDevProviderS
 
 export const MODELS_DEV_CATALOG_CACHE_TTL_MS = 5 * 60_000;
 
-type LoadedCatalogCacheEntry = {
-  catalog: ModelsDevCatalog;
-  expiresAt: number;
-};
-
 // A single parsed catalog is retained so private-provider requests share its identity, letting
-// the canonical ID index cache hit instead of rebuilding on every proposal. Invalidation prevents
-// an in-flight load from repopulating the cache after a refresh.
-let loadedCatalogCache: LoadedCatalogCacheEntry | null = null;
-let loadedCatalogInFlight: {
-  generation: number;
-  promise: Promise<ModelsDevCatalog>;
-} | null = null;
-let loadedCatalogGeneration = 0;
+// the canonical ID index cache hit instead of rebuilding on every proposal.
+const loadedCatalogCache = createSingleFlightTtlCache<ModelsDevCatalog>(
+  MODELS_DEV_CATALOG_CACHE_TTL_MS
+);
 
 /** Drops the cached models.dev catalog, including any in-flight load's result. */
 export function invalidateModelsDevCatalogCache() {
-  loadedCatalogGeneration += 1;
-  loadedCatalogCache = null;
-  loadedCatalogInFlight = null;
+  loadedCatalogCache.invalidate();
 }
 
 /**
@@ -363,36 +353,10 @@ export function invalidateModelsDevCatalogCache() {
  * reuse the parsed catalog and its canonical ID index. Concurrent loads share one read, and
  * rejected loads are not cached.
  */
-export async function loadModelsDevCatalogForPrivateProvider(
+export function loadModelsDevCatalogForPrivateProvider(
   loadCatalog: () => Promise<ModelsDevCatalog> = loadModelsDevCatalog
 ): Promise<ModelsDevCatalog> {
-  const now = Date.now();
-  if (loadedCatalogCache) {
-    if (loadedCatalogCache.expiresAt > now) return loadedCatalogCache.catalog;
-    loadedCatalogCache = null;
-  }
-  const generation = loadedCatalogGeneration;
-  const inFlight = loadedCatalogInFlight;
-  if (inFlight && inFlight.generation === generation) {
-    return inFlight.promise;
-  }
-  const promise = loadCatalog();
-  const inFlightEntry = { generation, promise };
-  loadedCatalogInFlight = inFlightEntry;
-  try {
-    const catalog = await promise;
-    if (generation === loadedCatalogGeneration) {
-      loadedCatalogCache = {
-        catalog,
-        expiresAt: Date.now() + MODELS_DEV_CATALOG_CACHE_TTL_MS,
-      };
-    }
-    return catalog;
-  } finally {
-    if (loadedCatalogInFlight === inFlightEntry) {
-      loadedCatalogInFlight = null;
-    }
-  }
+  return loadedCatalogCache.get(loadCatalog);
 }
 
 type CatalogKeyedCacheEntry<T> = {

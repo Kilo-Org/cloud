@@ -4,13 +4,13 @@ import dynamic from 'next/dynamic';
 import { memo, useDeferredValue, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import type { DiffEditorProps, DiffOnMount } from '@monaco-editor/react';
 import { cloudAgentFileLabel } from '@kilocode/app-shared/cloud-agent';
+import { readToolDiagnostics } from '@kilocode/app-shared/tool-detail';
 import { getFilename } from './toolCardUtils';
 import {
   countLines,
   getUnifiedPatch,
   MAX_TOOL_DIFF_CHARACTERS,
   MAX_TOOL_DIFF_LINES,
-  readToolDiagnostics,
   type ToolFileChanges,
 } from './toolDiffUtils';
 

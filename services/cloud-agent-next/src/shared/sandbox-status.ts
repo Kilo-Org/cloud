@@ -39,13 +39,15 @@ export type PhysicalState = 'stopped' | 'creating' | 'running' | 'stopping' | 'f
 
 export type ConnectionState = 'disconnected' | 'connected' | 'ready';
 
-export const SandboxProviderLabelSchema = z.enum([
-  'Cloudflare',
-  'Cloudflare Containers',
-  'Vercel',
-  'AWS',
+const SANDBOX_PROVIDER_LABELS = [
+  PROVIDER_DESCRIPTORS.cloudflare.label,
+  PROVIDER_DESCRIPTORS['cloudflare-containers'].label,
+  PROVIDER_DESCRIPTORS.vercel.label,
+  PROVIDER_DESCRIPTORS['aws-ec2'].label,
   'Unknown',
-]);
+] as const;
+
+export const SandboxProviderLabelSchema = z.enum(SANDBOX_PROVIDER_LABELS);
 
 export type SandboxProviderLabel = z.infer<typeof SandboxProviderLabelSchema>;
 

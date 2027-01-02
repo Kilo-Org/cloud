@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   cloudAgentSessionIdSchema,
   workspaceAnchorSessionIdSchema,
@@ -379,6 +379,23 @@ describe('optional sandbox runtime metadata', () => {
     });
     expect(result).toEqual({ ...snapshot, runtime });
     expect(JSON.stringify(result)).not.toContain('private');
+  });
+});
+
+describe('SandboxProviderLabelSchema', () => {
+  it('derives its labels from the provider descriptors', async () => {
+    vi.resetModules();
+    const { PROVIDER_DESCRIPTORS } = await import('./sandbox-provider.js');
+    const descriptor = PROVIDER_DESCRIPTORS['aws-ec2'] as unknown as { label: string };
+    const originalLabel = descriptor.label;
+    try {
+      descriptor.label = 'AWS Drift Probe';
+      const { SandboxProviderLabelSchema } = await import('./sandbox-status.js');
+      expect(SandboxProviderLabelSchema.options).toContain('AWS Drift Probe');
+    } finally {
+      descriptor.label = originalLabel;
+      vi.resetModules();
+    }
   });
 });
 

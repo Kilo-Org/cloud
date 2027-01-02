@@ -48,7 +48,7 @@ export const NEW_SIGN_IN_NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 
 /** What identifies the signing-in device, by how the client can prove it. */
 export type SignInDevice =
-  /** The random device cookie a browser holds (see `web-sign-in-device.ts`). */
+  /** The random device cookie a browser holds. */
   | { kind: 'browser_cookie'; secret: string }
   /** The App Attest key of one iOS install, which the admission proof names. */
   | { kind: 'ios_attested_key'; keyId: string }

@@ -14,14 +14,16 @@ import {
   dropTargetSchema,
   maskSnapshotLineName,
   originPatternMatches,
+  parseBrowserRef,
   STALE_REF_ERROR,
   toBrowserOrigin,
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { createIsolatedWorldCache } from './browser-agent-probes';
+import { createIsolatedWorldCache, ISOLATED_AGENT_PROBE_RULES } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
+import { decodeBase64, parsePngDimensionsFromBase64 } from './browser-png';
 import {
   MAIN_FRAME_ID,
   readIsolatedFrames,
@@ -249,22 +251,19 @@ const screencastFrameSchema = z.object({
 });
 
 /**
- * How many base64 characters of a frame are decoded to read its pixel size:
- * a PNG header sits in the first 24 bytes, and a JPEG's frame header follows
- * its application segments, which fit well inside this prefix.
+ * How many base64 characters of a JPEG frame are decoded to read its pixel
+ * size: its frame header follows the application segments, which fit well
+ * inside this prefix.
  */
 const IMAGE_HEADER_BASE64_CHARS = 8192;
-/** The PNG signature: 137 80 78 71 13 10 26 10 opens every PNG. */
-const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10] as const;
 /** `SOF0`..`SOF15` as decimal bytes, minus 196, 200 and 204, which carry something other than a frame. */
 const JPEG_FRAME_MARKERS = new Set([
   192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207,
 ]);
 
-/** The bytes of a base64 prefix, or `undefined` when it is not base64 at all. */
-const decodeBase64 = (text: string): Uint8Array | undefined => {
+const tryDecodeBase64 = (text: string): Uint8Array | undefined => {
   try {
-    return Uint8Array.from(atob(text), character => character.codePointAt(0) ?? 0);
+    return decodeBase64(text);
   } catch {
     return undefined;
   }
@@ -284,27 +283,15 @@ const imagePixelSize = (
   base64: string,
   format: 'jpeg' | 'png'
 ): { readonly height: number; readonly width: number } | undefined => {
+  if (format === 'png') {
+    return parsePngDimensionsFromBase64(base64);
+  }
+
   const prefix = base64.slice(0, IMAGE_HEADER_BASE64_CHARS - (IMAGE_HEADER_BASE64_CHARS % 4));
-  const bytes = decodeBase64(prefix);
+  const bytes = tryDecodeBase64(prefix);
 
   if (bytes === undefined) {
     return undefined;
-  }
-
-  if (format === 'png') {
-    const isPng = bytes.length >= 24 && PNG_SIGNATURE.every((byte, index) => bytes[index] === byte);
-
-    if (!isPng) {
-      return undefined;
-    }
-
-    // IHDR follows the 8-byte signature, a 4-byte length and the 4-byte type: width then height,
-    // Each a 4-byte big-endian integer, so 256 ^ 3 down to 256 ^ 0 are the byte positions.
-    const at = (offset: number): number => bytes[offset] ?? 0;
-    const width = ((at(16) * 256 + at(17)) * 256 + at(18)) * 256 + at(19);
-    const height = ((at(20) * 256 + at(21)) * 256 + at(22)) * 256 + at(23);
-
-    return { height, width };
   }
 
   // 255 216 is the JPEG start-of-image marker: anything else is not a jpeg at all.
@@ -904,9 +891,6 @@ const domGetDocumentResponseSchema = z.object({
 const domQuerySelectorAllResponseSchema = z.object({ nodeIds: z.array(z.number()) });
 const injectedNumberSchema = z.number();
 
-const refPattern = /^(?:ref=)?((?:f\d+)?e\d+)$/u;
-const parseRef = (target: string): string | undefined => refPattern.exec(target.trim())?.[1];
-
 const truncateText = (text: string): string =>
   text.length > MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH
     ? `${text.slice(0, MAX_BROWSER_TOOL_MESSAGE_TEXT_LENGTH)}...`
@@ -968,6 +952,7 @@ const SCRIPTING_SENSITIVE_FOCUSED_BLOCKED_ERROR =
 
 const SCRIPTING_SENSITIVE_GUARD_HELPER = `
 const __probeSensitive = ${runIsolatedAgentProbe.toString()};
+const __probeRules = ${scriptJson(JSON.stringify(ISOLATED_AGENT_PROBE_RULES))};
 const __assertUniqueSelector = (selector) => {
   if (typeof document.querySelectorAll === 'function') {
     const matches = document.querySelectorAll(selector);
@@ -992,7 +977,7 @@ const __assertPlainElement = (el) => {
   }
 };
 const __assertPlainFocused = (active) => {
-  const raw = __probeSensitive('focused', '');
+  const raw = __probeSensitive('focused', '', null, __probeRules);
   let parsed = null;
   try { parsed = typeof raw === 'string' ? JSON.parse(raw) : null; } catch (error) { parsed = null; }
   if (parsed === null || typeof parsed !== 'object') {
@@ -1551,7 +1536,7 @@ const resolveScriptingTarget = (
       readonly selector: string;
     }
   | { readonly error: string; readonly kind: 'error' } => {
-  const ref = parseRef(target);
+  const ref = parseBrowserRef(target);
 
   if (ref === undefined) {
     return { description: target, frameId: undefined, kind: 'ok', selector: target };
@@ -3783,7 +3768,7 @@ export const createBrowserToolSession = ({
     targetText: string,
     refs: ReadonlyMap<string, BrowserToolRefEntry>
   ): Promise<BrowserToolResolvedTarget | undefined> => {
-    const ref = parseRef(targetText);
+    const ref = parseBrowserRef(targetText);
 
     if (ref === undefined) {
       return resolveSelector(targetText);
@@ -5165,7 +5150,12 @@ export const createBrowserToolSession = ({
     backend === 'scripting' && scriptingApi !== undefined
       ? async (request, frameIds) => {
           const results = await scriptingApi.executeScript({
-            args: [request.kind, request.selector ?? ''],
+            args: [
+              request.kind,
+              request.selector ?? '',
+              '',
+              JSON.stringify(ISOLATED_AGENT_PROBE_RULES),
+            ],
             func: runIsolatedAgentProbe,
             target:
               frameIds === undefined

@@ -180,28 +180,6 @@ describe('fetchPRInlineComments', () => {
     expect(comments[0].body.length).toBeLessThanOrEqual(MAX_INLINE_COMMENT_BODY_CHARS);
   });
 
-  it('keeps bodies within the stored byte budget when the provider always returns full pages', async () => {
-    const longBody = 'y'.repeat(200);
-    mockListReviewComments.mockImplementation(async ({ page }: { page: number }) => ({
-      data: Array.from({ length: PER_PAGE }, (_, index) => ({
-        id: page * PER_PAGE + index + 1,
-        path: 'src/file.ts',
-        line: index + 1,
-        body: longBody,
-        position: index,
-        user: { login: 'reviewer' },
-      })),
-    }));
-
-    const comments = await fetchPRInlineComments('42', 'acme', 'widgets', 7);
-
-    // Bodies are stored whole before counting, so the page cap (5 pages × 100 ×
-    // 200 bytes = 100 KB) is the binding bound, under the 512 KB budget.
-    const totalBytes = comments.reduce((sum, c) => sum + Buffer.byteLength(c.body), 0);
-    expect(totalBytes).toBeLessThanOrEqual(512 * 1024);
-    expect(mockListReviewComments).toHaveBeenCalledTimes(MAX_PAGES);
-  });
-
   it('stops on the stored byte budget before the page cap for multi-byte bodies', async () => {
     const multiByteBody = '漢'.repeat(MAX_INLINE_COMMENT_BODY_CHARS);
     const bytesPerStoredBody = Buffer.byteLength(

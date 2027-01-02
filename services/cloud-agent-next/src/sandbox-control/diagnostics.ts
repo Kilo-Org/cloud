@@ -19,71 +19,8 @@ const coalescedDiagnostics = new Map<
   { fields: ControlDiagnosticFields; stableFields: string; occurrences: number }
 >();
 
-const EVENT_TYPES = new Set([
-  'sandbox.ready',
-  'sandbox.heartbeat',
-  'session.event',
-  'session.preparing',
-  'session.message.outcome',
-  'session.status',
-  'session.updated',
-  'session.created',
-  'session.deleted',
-  'session.error',
-  'session.idle',
-  'session.turn.close',
-  'message.updated',
-  'message.removed',
-  'message.part.updated',
-  'message.part.delta',
-  'message.part.removed',
-  'question.asked',
-  'question.replied',
-  'question.rejected',
-  'permission.asked',
-  'permission.replied',
-]);
-
-const CAUSES = new Set([
-  'idle',
-  'heartbeat_expired',
-  'kilo_unhealthy',
-  'control_replaced',
-  'control_disconnected',
-  'session_delivery_failed',
-  'environment_failed',
-  'environment_stopped',
-  'provider_unknown',
-  'runtime_unhealthy',
-  'preparation_interrupted',
-  'preparation_timeout',
-  'attach_exhausted',
-  'prompt_exhausted',
-  'credential_containment_unavailable',
-  'demand',
-  'sandbox_create_failed',
-  'terminal',
-  'failed',
-  'recovered',
-  'hello',
-  'instance confirmed',
-  'stop attempt',
-  'stop retries exhausted',
-  'observe:active',
-  'observe:terminal',
-  'observe:unknown',
-]);
-
-export function diagnosticEventType(value: string): string {
-  return EVENT_TYPES.has(value) ? value : 'other';
-}
-
 export function sanitizeDiagnosticToken(value: string): string {
   return value.replace(/[^a-zA-Z0-9_.:-]/g, '_').slice(0, CONTROL_DIAGNOSTIC_STRING_MAX_LENGTH);
-}
-
-export function diagnosticCause(value: string): string {
-  return CAUSES.has(value) ? value.replaceAll(' ', '_') : 'other';
 }
 
 const DELTA_PROGRESS_EVENTS = new Set(['socket_frame_received']);

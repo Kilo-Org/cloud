@@ -194,7 +194,7 @@ export function BitbucketConnectSetup({
                     <a
                       href={CREATE_WORKSPACE_TOKEN_URL}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                       className="text-link hover:text-link-hover inline-flex items-center gap-1 text-sm underline underline-offset-4"
                     >
                       Create a workspace access token in Bitbucket

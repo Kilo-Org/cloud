@@ -63,6 +63,11 @@ import {
   DIFF_VERTICAL_PADDING,
   useDiffFontMetrics,
 } from '@/components/pr-review/diff/diff-font-metrics';
+import {
+  diffCodeBaseStyle,
+  diffLabelBaseStyle,
+  rowBackgroundFor,
+} from '@/components/pr-review/diff/diff-row-styles';
 import { highlightRunChildren } from '@/components/pr-review/diff/highlight-runs';
 
 // The row's only horizontal inset is the gutter's trailing `pr-2`. The row
@@ -90,16 +95,6 @@ type DiffLineProps = {
 // bounded font scale.
 function gutterTextFor(line: ParsedDiffLine): string {
   return `${diffLineNumber(line) ?? ''}`;
-}
-
-function rowBackgroundFor(type: ParsedDiffLine['type']): string {
-  if (type === 'add') {
-    return 'bg-good-tile-bg';
-  }
-  if (type === 'del') {
-    return 'bg-danger-tile-bg';
-  }
-  return 'bg-transparent';
 }
 
 function markerColorFor(
@@ -153,23 +148,12 @@ function DiffLineImpl({ line, language, onTap, isSelected }: Readonly<DiffLinePr
     paddingVertical: DIFF_VERTICAL_PADDING,
     paddingEnd: CODE_END_PADDING,
   };
-  const codeBaseStyle: TextStyle = {
-    ...LTR_TEXT_DIRECTION,
-    fontFamily: 'JetBrainsMono_500Medium',
-    fontSize: metrics.codeFontSize,
-    lineHeight: metrics.lineHeight,
-  };
+  const codeBaseStyle: TextStyle = diffCodeBaseStyle(metrics);
   const gutterTextBase: TextStyle = {
     ...LTR_TEXT_DIRECTION,
-    fontFamily: 'JetBrainsMono_500Medium',
-    fontSize: metrics.labelFontSize,
-    lineHeight: metrics.lineHeight,
+    ...diffLabelBaseStyle(metrics),
   };
-  const noNewlineBase: TextStyle = {
-    fontFamily: 'JetBrainsMono_500Medium',
-    fontSize: metrics.labelFontSize,
-    lineHeight: metrics.lineHeight,
-  };
+  const noNewlineBase: TextStyle = diffLabelBaseStyle(metrics);
 
   // Selection ring: painted as a thick left border in the primary color
   // (works on both add/del/context backgrounds). Concrete Tailwind color

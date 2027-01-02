@@ -64,6 +64,13 @@
       "when": 1796935382136,
       "tag": "0008_generated_title",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1797000000000,
+      "tag": "0009_blobs_pending_epoch_idx",
+      "breakpoints": true
     }
   ]
 }

@@ -378,6 +378,34 @@ describe('enqueueUserDeletionTargets', () => {
     expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
   });
 
+  it('rejects a null trusted user-id hint when the email now matches a Cloud user', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ google_user_email: 'null-hint@example.com' });
+    const [result] = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id },
+      targets: [{ email: user.google_user_email, trustedUserId: null }],
+    });
+    expect(result).toEqual({ status: 'invalid', code: 'user_hint_mismatch' });
+  });
+
+  it('enqueues authoritative absence when a null trusted user-id hint still has no Cloud user', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const [result] = await enqueueUserDeletionTargets({
+      actor: { kiloUserId: admin.id },
+      targets: [{ email: 'still-absent@example.com', trustedUserId: null }],
+    });
+    expect(result.status).toBe('enqueued');
+    if (result.status !== 'enqueued') return;
+    const [request] = await db
+      .select()
+      .from(user_deletion_requests)
+      .where(eq(user_deletion_requests.id, result.requestId));
+    expect(request?.user_id).toBeNull();
+    expect(request?.cloud_subject_resolution).toBe(
+      UserDeletionCloudSubjectResolution.AuthoritativeAbsence
+    );
+  });
+
   it('deduplicates repeated targets, preserves result order, and uses one transaction', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const first = await insertTestUser({ google_user_email: 'batch-one@example.com' });

@@ -1,87 +1,21 @@
 /* eslint-disable max-lines -- cohesive suite for debounce, fence, flush, size, eviction, and corrupt-read contracts */
-/* eslint-disable require-await, @typescript-eslint/require-await -- the fake KV factories settle without await because they resolve immediately */
 import * as Sentry from '@sentry/react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  armInMemoryEncryptedKv,
+  kvMock,
+  inMemoryEncryptedKvStore as kvStore,
+  seedInMemoryEncryptedKv,
+  storageKey,
+} from '@/test/in-memory-encrypted-kv';
 
-// The drafts module imports the native encrypted-kv chain; the fake below is
+// The drafts module imports the native encrypted-kv chain; the shared fake is
 // an in-memory Map-backed KV that mirrors the real upsert/list semantics so
 // eviction and scope behavior behave like the SQLCipher store.
-const kvStore = new Map<
-  string,
-  { scope: string; k: string; v: string; updatedAt: number; hasVisibleText?: boolean | null }
->();
-let nextUpdatedAt = 1;
-
-function isMockStorageEnvironmentError(value: unknown): boolean {
-  const signals = ['SQLITE_FULL', 'database or disk is full', 'SQLITE_READONLY'];
-  let current: unknown = value;
-  for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
-    const candidate = current;
-    if (signals.some(signal => candidate.message.includes(signal))) {
-      return true;
-    }
-    current = candidate.cause;
-  }
-  return false;
-}
-
-function isBlankCandidateValue(raw: string): boolean {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'string' && !/[!-~]/.test(parsed);
-  } catch {
-    return false;
-  }
-}
-
-function compareDraftRows(
-  a: { k: string; updatedAt: number },
-  b: { k: string; updatedAt: number }
-): number {
-  if (a.updatedAt !== b.updatedAt) {
-    return a.updatedAt - b.updatedAt;
-  }
-  if (a.k === b.k) {
-    return 0;
-  }
-  return a.k < b.k ? -1 : 1;
-}
-
-const kvMock = vi.hoisted(() => ({
-  isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
-  getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
-  getItems: vi.fn(
-    async (_scope: string, _keys: readonly string[]): Promise<Map<string, string>> => new Map()
-  ),
-  setItem: vi.fn(
-    // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
-    async (
-      _scope: string,
-      _k: string,
-      _v: string,
-      _options?: { hasVisibleText?: boolean | null }
-    ): Promise<void> => undefined
-  ),
-  removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
-  removeItemIfValue: vi.fn(
-    async (_scope: string, _k: string, _v: string): Promise<boolean> => false
-  ),
-  removeItems: vi.fn(async (_scope: string, _keys: readonly string[]): Promise<void> => undefined),
-  listEntries: vi.fn(async (_scope: string): Promise<{ k: string; updatedAt: number }[]> => []),
-  countEntries: vi.fn(async (_scope: string): Promise<number> => 0),
-  listOldestKeys: vi.fn(
-    async (_scope: string, _limit: number): Promise<{ k: string; updatedAt: number }[]> => []
-  ),
-  listBlankStringCandidates: vi.fn(
-    async (
-      _scope: string,
-      _after: { k: string; updatedAt: number } | null,
-      _limit: number
-    ): Promise<{ k: string; v: string; updatedAt: number; hasVisibleText?: boolean | null }[]> => []
-  ),
-}));
-
-vi.mock('@/lib/persist/encrypted-kv', () => kvMock);
+vi.mock('@/lib/persist/encrypted-kv', async () => {
+  const shared = await import('@/test/in-memory-encrypted-kv');
+  return shared.kvMock;
+});
 
 vi.mock('@sentry/react-native', () => ({
   captureException: vi.fn(),
@@ -162,27 +96,6 @@ function isReviewDraft(value: unknown): value is ReviewDraftItem[] {
   );
 }
 
-function storageKey(scope: string, k: string): string {
-  return `${scope}\u0000${k}`;
-}
-
-// eslint-disable-next-line max-params -- test helper mirrors kv row fields including visibility metadata
-function seedStoredValue(
-  scope: string,
-  k: string,
-  v: string,
-  hasVisibleText?: boolean | null
-): void {
-  kvStore.set(storageKey(scope, k), {
-    scope,
-    k,
-    v,
-    updatedAt: nextUpdatedAt,
-    hasVisibleText,
-  });
-  nextUpdatedAt += 1;
-}
-
 let breadcrumbs: TelemetryBreadcrumb[] = [];
 
 beforeEach(() => {
@@ -191,98 +104,10 @@ beforeEach(() => {
   setBreadcrumbSink(breadcrumb => {
     breadcrumbs.push(breadcrumb);
   });
-  kvStore.clear();
-  nextUpdatedAt = 1;
+  armInMemoryEncryptedKv();
   resetDraftTimersForTests();
   resetReplyDraftCacheForTests();
   forgetShapeMismatchesForTests();
-  kvMock.getItem.mockImplementation(
-    async (scope, k) => kvStore.get(storageKey(scope, k))?.v ?? null
-  );
-  kvMock.getItems.mockImplementation(async (scope, keys) => {
-    const found = new Map<string, string>();
-    for (const k of keys) {
-      const entry = kvStore.get(storageKey(scope, k));
-      if (entry) {
-        found.set(k, entry.v);
-      }
-    }
-    return found;
-  });
-  // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
-  kvMock.setItem.mockImplementation(async (scope, k, v, options) => {
-    kvStore.set(storageKey(scope, k), {
-      scope,
-      k,
-      v,
-      updatedAt: nextUpdatedAt,
-      hasVisibleText: options?.hasVisibleText ?? null,
-    });
-    nextUpdatedAt += 1;
-  });
-  kvMock.removeItem.mockImplementation(async (scope, k) => {
-    kvStore.delete(storageKey(scope, k));
-  });
-  kvMock.getItems.mockImplementation(async (scope, keys) => {
-    const found = new Map<string, string>();
-    for (const key of keys) {
-      const entry = kvStore.get(storageKey(scope, key));
-      if (entry) {
-        found.set(key, entry.v);
-      }
-    }
-    return found;
-  });
-  kvMock.removeItemIfValue.mockImplementation(async (scope, k, v) => {
-    const key = storageKey(scope, k);
-    const entry = kvStore.get(key);
-    if (entry?.v === v) {
-      kvStore.delete(key);
-      return true;
-    }
-    return false;
-  });
-  kvMock.removeItems.mockImplementation(async (scope, keys) => {
-    for (const key of keys) {
-      kvStore.delete(storageKey(scope, key));
-    }
-  });
-  const rowsForScope = (scope: string) =>
-    [...kvStore.values()].filter(entry => entry.scope === scope).toSorted(compareDraftRows);
-  kvMock.listEntries.mockImplementation(async scope =>
-    rowsForScope(scope).map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-  );
-  kvMock.countEntries.mockImplementation(async scope => rowsForScope(scope).length);
-  kvMock.listOldestKeys.mockImplementation(async (scope, limit) =>
-    rowsForScope(scope)
-      .slice(0, limit)
-      .map(entry => ({ k: entry.k, updatedAt: entry.updatedAt }))
-  );
-  kvMock.listBlankStringCandidates.mockImplementation(async (scope, after, limit) =>
-    rowsForScope(scope)
-      .filter(entry => {
-        if (entry.hasVisibleText === true) {
-          return false;
-        }
-        if (entry.hasVisibleText === false) {
-          return true;
-        }
-        return isBlankCandidateValue(entry.v);
-      })
-      .filter(
-        entry =>
-          after === null ||
-          entry.updatedAt > after.updatedAt ||
-          (entry.updatedAt === after.updatedAt && entry.k > after.k)
-      )
-      .slice(0, limit)
-      .map(entry => ({
-        k: entry.k,
-        v: entry.hasVisibleText === false ? '' : entry.v,
-        updatedAt: entry.updatedAt,
-        hasVisibleText: entry.hasVisibleText ?? null,
-      }))
-  );
 });
 
 afterEach(() => {
@@ -458,7 +283,7 @@ describe('merge, reply, and comment keys restore per account and destination', (
     // Another build persisted a method this one does not know. The text is
     // still the person's, so the record must load rather than be classified as
     // a shape mismatch (which `drafts.ts` leaves stored for the other build).
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       draftScope('u1'),
       key,
       JSON.stringify({ title: 'T', message: 'M', method: 'octopus' })
@@ -671,7 +496,7 @@ describe('epoch fence', () => {
   });
 
   it('clears the draft even after an epoch bump (explicit user intent)', async () => {
-    seedStoredValue('draft:u1', 'k', '"old"');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '"old"');
     bumpAuthEpoch();
     await clearDraft('u1', 'k');
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
@@ -682,7 +507,7 @@ describe('epoch fence', () => {
 describe('clear', () => {
   it('cancels the pending write and removes the stored entry', async () => {
     vi.useFakeTimers();
-    seedStoredValue('draft:u1', 'k', '"old"');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '"old"');
     saveDraft('u1', 'k', 'new');
     await clearDraft('u1', 'k');
     expect(kvMock.removeItem).toHaveBeenCalledWith('draft:u1', 'k');
@@ -701,14 +526,7 @@ describe('clear', () => {
     // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
     kvMock.setItem.mockImplementationOnce(async (scope, k, v, options) => {
       await gate;
-      kvStore.set(storageKey(scope, k), {
-        scope,
-        k,
-        v,
-        updatedAt: nextUpdatedAt,
-        hasVisibleText: options?.hasVisibleText ?? null,
-      });
-      nextUpdatedAt += 1;
+      seedInMemoryEncryptedKv(scope, k, v, options?.hasVisibleText);
     });
     const firstWrite = (async () => {
       saveDraft('u1', 'k', 'a');
@@ -744,7 +562,7 @@ describe('size cap', () => {
   });
 
   it('loads null and reports Sentry for a stored value over the cap', async () => {
-    seedStoredValue('draft:u1', 'k', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedInMemoryEncryptedKv('draft:u1', 'k', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
@@ -788,7 +606,7 @@ describe('unsupported serialization boundary', () => {
   });
 
   it('leaves a previously stored draft untouched when serialization fails', async () => {
-    seedStoredValue('draft:u1', 'k', '"old"');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '"old"');
     const circular: Record<string, unknown> = {};
     circular.self = circular;
     saveDraft('u1', 'k', circular);
@@ -799,13 +617,13 @@ describe('unsupported serialization boundary', () => {
 
 describe('corrupt read', () => {
   it('loads null and reports Sentry for a value that is not valid JSON', async () => {
-    seedStoredValue('draft:u1', 'k', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'k', 'not-json{{{');
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
 
   it('reports safe fixed context without overriding native error grouping', async () => {
-    seedStoredValue('draft:u1', 'k', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'k', 'not-json{{{');
     await loadDraft('u1', 'k', isStringDraft);
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
       level: 'warning',
@@ -816,19 +634,19 @@ describe('corrupt read', () => {
 
 describe('shape validation', () => {
   it('loads null and reports Sentry when a composer draft is not a string', async () => {
-    seedStoredValue('draft:u1', 'k', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '42');
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
 
   it('loads null and reports Sentry when a review draft is not an array', async () => {
-    seedStoredValue('draft:u1', 'k', '{"id":"c1"}');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '{"id":"c1"}');
     await expect(loadDraft('u1', 'k', isReviewDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
 
   it('loads null and reports Sentry when a review draft holds a malformed item', async () => {
-    seedStoredValue(
+    seedInMemoryEncryptedKv(
       'draft:u1',
       'k',
       '[{"id":42,"path":"a.ts","side":"RIGHT","line":1,"body":"x"}]'
@@ -838,7 +656,7 @@ describe('shape validation', () => {
   });
 
   it('uses a fixed fingerprint for a recognized shape mismatch', async () => {
-    seedStoredValue('draft:u1', 'k', '{}');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '{}');
     await loadDraft('u1', 'k', isStringDraft);
     expect(Sentry.captureException).toHaveBeenCalledWith(expect.any(Error), {
       level: 'warning',
@@ -850,7 +668,7 @@ describe('shape validation', () => {
 
 describe('unloadable entry handling', () => {
   it('removes a value that is not valid JSON, so the next load reports nothing', async () => {
-    seedStoredValue('draft:u1', 'k', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'k', 'not-json{{{');
 
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(kvStore.has(storageKey('draft:u1', 'k'))).toBe(false);
@@ -860,7 +678,7 @@ describe('unloadable entry handling', () => {
   });
 
   it('keeps a value that fails its shape guard and reports it once per process', async () => {
-    seedStoredValue('draft:u1', 'k', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '42');
 
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     // Valid JSON that another build can read: it may be that build's draft, so
@@ -873,20 +691,20 @@ describe('unloadable entry handling', () => {
   });
 
   it('reports a mismatch again after a write replaced the stored value', async () => {
-    seedStoredValue('draft:u1', 'k', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '42');
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
 
     saveDraft('u1', 'k', 'repaired');
     await flushDraft('u1', 'k');
-    seedStoredValue('draft:u1', 'k', '7');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '7');
 
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(2);
   });
 
   it('removes a value over the size cap', async () => {
-    seedStoredValue('draft:u1', 'k', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedInMemoryEncryptedKv('draft:u1', 'k', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
 
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(kvStore.has(storageKey('draft:u1', 'k'))).toBe(false);
@@ -896,7 +714,7 @@ describe('unloadable entry handling', () => {
   });
 
   it('keeps a draft written after the failed read', async () => {
-    seedStoredValue('draft:u1', 'k', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'k', 'not-json{{{');
     kvMock.removeItemIfValue.mockResolvedValueOnce(false);
 
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
@@ -906,7 +724,7 @@ describe('unloadable entry handling', () => {
   });
 
   it('forgets a shape mismatch only when the conditional clear removed the row', async () => {
-    seedStoredValue('draft:u1', 'k', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '42');
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
 
@@ -917,13 +735,13 @@ describe('unloadable entry handling', () => {
 
     await expect(clearDraftIfStill('u1', 'k', '42')).resolves.toBe('removed');
     expect(kvStore.has(storageKey('draft:u1', 'k'))).toBe(false);
-    seedStoredValue('draft:u1', 'k', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '42');
     await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
     expect(Sentry.captureException).toHaveBeenCalledTimes(2);
   });
 
   it('leaves a pending newer save intact when a conditional clear removes the old value', async () => {
-    seedStoredValue('draft:u1', 'k', '"old"');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '"old"');
     saveDraft('u1', 'k', 'newer');
 
     await expect(clearDraftIfStill('u1', 'k', '"old"')).resolves.toBe('removed');
@@ -933,7 +751,7 @@ describe('unloadable entry handling', () => {
   });
 
   it('reports a failed conditional clear and lets the next clear retry', async () => {
-    seedStoredValue('draft:u1', 'k', '"old"');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '"old"');
     kvMock.removeItemIfValue.mockRejectedValueOnce(new Error('store busy'));
 
     await expect(clearDraftIfStill('u1', 'k', '"old"')).resolves.toBe('failed');
@@ -944,7 +762,7 @@ describe('unloadable entry handling', () => {
   });
 
   it('keeps the read report and the removal failure as separate events', async () => {
-    seedStoredValue('draft:u1', 'k', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'k', 'not-json{{{');
     // A persistent implementation, not a `Once` queue: a change that skips the
     // removal must not leave a queued rejection for the next case.
     kvMock.removeItemIfValue.mockRejectedValue(new Error('store busy'));
@@ -961,10 +779,10 @@ describe('unloadable entry handling', () => {
 
 describe('batched draft loads', () => {
   it('loads valid siblings while reporting and clearing corrupt or oversized entries', async () => {
-    seedStoredValue('draft:u1', 'good', '"kept"');
-    seedStoredValue('draft:u1', 'bad', 'not-json{{{');
-    seedStoredValue('draft:u1', 'huge', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
-    seedStoredValue('draft:u1', 'other', '"sibling"');
+    seedInMemoryEncryptedKv('draft:u1', 'good', '"kept"');
+    seedInMemoryEncryptedKv('draft:u1', 'bad', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'huge', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedInMemoryEncryptedKv('draft:u1', 'other', '"sibling"');
 
     const [good, bad, huge, other, missing] = await loadDrafts('u1', [
       { entityKey: 'good', isValid: isStringDraft },
@@ -984,8 +802,8 @@ describe('batched draft loads', () => {
   });
 
   it('leaves a shape-mismatched sibling stored without suppressing valid ones', async () => {
-    seedStoredValue('draft:u1', 'good', '"kept"');
-    seedStoredValue('draft:u1', 'wrong', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'good', '"kept"');
+    seedInMemoryEncryptedKv('draft:u1', 'wrong', '42');
 
     const [good, wrong] = await loadDrafts('u1', [
       { entityKey: 'good', isValid: isStringDraft },
@@ -998,8 +816,8 @@ describe('batched draft loads', () => {
   });
 
   it('falls back to independent reads when the batched read fails', async () => {
-    seedStoredValue('draft:u1', 'a', '"A"');
-    seedStoredValue('draft:u1', 'b', '"B"');
+    seedInMemoryEncryptedKv('draft:u1', 'a', '"A"');
+    seedInMemoryEncryptedKv('draft:u1', 'b', '"B"');
     kvMock.getItems.mockRejectedValueOnce(new Error('batch unavailable'));
 
     const [a, b] = await loadDrafts('u1', [
@@ -1030,10 +848,10 @@ describe('loadDrafts', () => {
   });
 
   it('reads all requested keys in one getItems call and preserves nullable values', async () => {
-    seedStoredValue('draft:u1', 'a', JSON.stringify('first'));
-    seedStoredValue('draft:u1', 'b', JSON.stringify('second'));
-    seedStoredValue('draft:u1', 'n', 'null');
-    seedStoredValue('draft:u1', 'other', JSON.stringify('outside'));
+    seedInMemoryEncryptedKv('draft:u1', 'a', JSON.stringify('first'));
+    seedInMemoryEncryptedKv('draft:u1', 'b', JSON.stringify('second'));
+    seedInMemoryEncryptedKv('draft:u1', 'n', 'null');
+    seedInMemoryEncryptedKv('draft:u1', 'other', JSON.stringify('outside'));
 
     const allowsNull = (value: unknown): value is string | null =>
       value === null || typeof value === 'string';
@@ -1050,10 +868,10 @@ describe('loadDrafts', () => {
   });
 
   it('shares oversize, corrupt, and shape-mismatch cleanup with loadDraft', async () => {
-    seedStoredValue('draft:u1', 'ok', JSON.stringify('value'));
-    seedStoredValue('draft:u1', 'corrupt', 'not-json{{{');
-    seedStoredValue('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
-    seedStoredValue('draft:u1', 'mismatch', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'ok', JSON.stringify('value'));
+    seedInMemoryEncryptedKv('draft:u1', 'corrupt', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedInMemoryEncryptedKv('draft:u1', 'mismatch', '42');
 
     const loaded = await loadDrafts('u1', ['ok', 'corrupt', 'oversize', 'mismatch'], isStringDraft);
 
@@ -1101,8 +919,8 @@ async function flushReplyMicrotasks(depth: number): Promise<void> {
 
 describe('reply draft batch cache', () => {
   it('coalesces concurrent reply loads into one deduplicated batch read', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('alpha'));
-    seedStoredValue('draft:u1', 'reply:b', JSON.stringify('beta'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('alpha'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:b', JSON.stringify('beta'));
 
     const loaded = await Promise.all([
       loadReplyDraft('u1', 'reply:a'),
@@ -1125,7 +943,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('invalidates a cached value when a save is scheduled and waits for the write on read', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('old'));
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('old');
     expect(kvMock.getItems).toHaveBeenCalledTimes(1);
 
@@ -1139,7 +957,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('invalidates on clearDraft and waits for an in-flight clear before reading', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('saved'));
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
     const gate = Promise.withResolvers<undefined>();
     kvMock.removeItem.mockImplementationOnce(async (scope, k) => {
@@ -1170,14 +988,7 @@ describe('reply draft batch cache', () => {
     // eslint-disable-next-line max-params -- mock mirrors setItem's optional metadata argument
     kvMock.setItem.mockImplementationOnce(async (scope, k, v, options) => {
       await gate.promise;
-      kvStore.set(storageKey(scope, k), {
-        scope,
-        k,
-        v,
-        updatedAt: nextUpdatedAt,
-        hasVisibleText: options?.hasVisibleText ?? null,
-      });
-      nextUpdatedAt += 1;
+      seedInMemoryEncryptedKv(scope, k, v, options?.hasVisibleText);
     });
 
     saveDraft('u1', 'k', 'first');
@@ -1191,7 +1002,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('invalidates on clearDraftIfStill', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('saved'));
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
 
     await clearDraftIfStill('u1', 'reply:a', JSON.stringify('saved'));
@@ -1201,7 +1012,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('does not let a delayed batch result publish after an invalidation', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('stale'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('stale'));
     const delayed = Promise.withResolvers<Map<string, string>>();
     kvMock.getItems.mockImplementationOnce(() => delayed.promise);
 
@@ -1219,7 +1030,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('does not cache a transient batch read failure as a missing draft', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('saved'));
     kvMock.getItems.mockRejectedValueOnce(new Error('kv down'));
 
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBeNull();
@@ -1264,7 +1075,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('clears the cache when the auth epoch changes', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('saved'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('saved'));
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('saved');
 
     bumpAuthEpoch();
@@ -1274,7 +1085,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('drops an in-flight batch read on an auth-epoch bump without retrying or caching it', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('old-account'));
     const delayed = Promise.withResolvers<Map<string, string>>();
     kvMock.getItems.mockImplementationOnce(() => delayed.promise);
 
@@ -1288,13 +1099,13 @@ describe('reply draft batch cache', () => {
     await expect(loading).resolves.toBeNull();
     expect(kvMock.getItems).toHaveBeenCalledTimes(1);
 
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('new-account'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('new-account'));
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('new-account');
     expect(kvMock.getItems).toHaveBeenCalledTimes(2);
   });
 
   it('skips queued reads whose auth epoch was superseded before the batch ran', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('old-account'));
     const draftsModule = await import('./drafts');
     const settled = Promise.withResolvers<undefined>();
     const spy = vi
@@ -1313,7 +1124,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('skips queued reads fenced by clearReplyDraftCache before the batch ran', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('old-account'));
     const draftsModule = await import('./drafts');
     const settled = Promise.withResolvers<undefined>();
     const spy = vi
@@ -1332,7 +1143,7 @@ describe('reply draft batch cache', () => {
   });
 
   it('does not retry or cache a reader fenced by clearReplyDraftCache at the same epoch', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('old-account'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('old-account'));
     const delayed = Promise.withResolvers<Map<string, string>>();
     kvMock.getItems.mockImplementationOnce(() => delayed.promise);
 
@@ -1346,14 +1157,14 @@ describe('reply draft batch cache', () => {
     await expect(loading).resolves.toBeNull();
     expect(kvMock.getItems).toHaveBeenCalledTimes(1);
 
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('new-account'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('new-account'));
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('new-account');
     expect(kvMock.getItems).toHaveBeenCalledTimes(2);
   });
 
   it('drops cached entries and invalidates in-flight readers at the account boundary', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('cached'));
-    seedStoredValue('draft:u1', 'reply:b', JSON.stringify('delayed'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('cached'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:b', JSON.stringify('delayed'));
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('cached');
 
     const delayed = Promise.withResolvers<Map<string, string>>();
@@ -1371,9 +1182,9 @@ describe('reply draft batch cache', () => {
   });
 
   it('invalidates reply cache entries removed by draft eviction', async () => {
-    seedStoredValue('draft:u1', 'reply:a', JSON.stringify('cached reply'));
+    seedInMemoryEncryptedKv('draft:u1', 'reply:a', JSON.stringify('cached reply'));
     for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
-      seedStoredValue('draft:u1', `old:${index}`, JSON.stringify(`draft-${index}`));
+      seedInMemoryEncryptedKv('draft:u1', `old:${index}`, JSON.stringify(`draft-${index}`));
     }
     await expect(loadReplyDraft('u1', 'reply:a')).resolves.toBe('cached reply');
     expect(kvMock.getItems).toHaveBeenCalledTimes(1);
@@ -1388,7 +1199,7 @@ describe('reply draft batch cache', () => {
 
 describe('loadDraft coalescing', () => {
   it('keeps the single-key getItem path for a lone load', async () => {
-    seedStoredValue('draft:u1', 'a', JSON.stringify('alone'));
+    seedInMemoryEncryptedKv('draft:u1', 'a', JSON.stringify('alone'));
 
     await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('alone');
 
@@ -1398,8 +1209,8 @@ describe('loadDraft coalescing', () => {
   });
 
   it('coalesces concurrent same-scope loads into one getItems call with per-request validators', async () => {
-    seedStoredValue('draft:u1', 'a', JSON.stringify('first'));
-    seedStoredValue('draft:u1', 'b', JSON.stringify({ title: 'T' }));
+    seedInMemoryEncryptedKv('draft:u1', 'a', JSON.stringify('first'));
+    seedInMemoryEncryptedKv('draft:u1', 'b', JSON.stringify({ title: 'T' }));
 
     const [a, b, missing] = await Promise.all([
       loadDraft('u1', 'a', isStringDraft),
@@ -1416,8 +1227,8 @@ describe('loadDraft coalescing', () => {
   });
 
   it('drains the queue so later turns return to the single-key path', async () => {
-    seedStoredValue('draft:u1', 'a', JSON.stringify('a'));
-    seedStoredValue('draft:u1', 'b', JSON.stringify('b'));
+    seedInMemoryEncryptedKv('draft:u1', 'a', JSON.stringify('a'));
+    seedInMemoryEncryptedKv('draft:u1', 'b', JSON.stringify('b'));
 
     await expect(loadDraft('u1', 'a', isStringDraft)).resolves.toBe('a');
     await expect(loadDraft('u1', 'b', isStringDraft)).resolves.toBe('b');
@@ -1427,8 +1238,8 @@ describe('loadDraft coalescing', () => {
   });
 
   it('reports one batched read failure and resolves every request to null', async () => {
-    seedStoredValue('draft:u1', 'a', JSON.stringify('a'));
-    seedStoredValue('draft:u1', 'b', JSON.stringify('b'));
+    seedInMemoryEncryptedKv('draft:u1', 'a', JSON.stringify('a'));
+    seedInMemoryEncryptedKv('draft:u1', 'b', JSON.stringify('b'));
     kvMock.getItems.mockRejectedValueOnce(new Error('kv down'));
 
     const results = await Promise.all([
@@ -1446,9 +1257,9 @@ describe('loadDraft coalescing', () => {
   });
 
   it('skips the store for blank userId and never mixes user scopes in one query', async () => {
-    seedStoredValue('draft:u1', 'a', JSON.stringify('u1-a'));
-    seedStoredValue('draft:u1', 'b', JSON.stringify('u1-b'));
-    seedStoredValue('draft:u2', 'a', JSON.stringify('u2-a'));
+    seedInMemoryEncryptedKv('draft:u1', 'a', JSON.stringify('u1-a'));
+    seedInMemoryEncryptedKv('draft:u1', 'b', JSON.stringify('u1-b'));
+    seedInMemoryEncryptedKv('draft:u2', 'a', JSON.stringify('u2-a'));
 
     await expect(
       Promise.all([loadDraft('', 'a', isStringDraft), loadDraft('', 'b', isStringDraft)])
@@ -1470,10 +1281,10 @@ describe('loadDraft coalescing', () => {
   });
 
   it('preserves per-entry corrupt, oversize, and shape-mismatch handling in a batch', async () => {
-    seedStoredValue('draft:u1', 'ok', JSON.stringify('value'));
-    seedStoredValue('draft:u1', 'corrupt', 'not-json{{{');
-    seedStoredValue('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
-    seedStoredValue('draft:u1', 'mismatch', '42');
+    seedInMemoryEncryptedKv('draft:u1', 'ok', JSON.stringify('value'));
+    seedInMemoryEncryptedKv('draft:u1', 'corrupt', 'not-json{{{');
+    seedInMemoryEncryptedKv('draft:u1', 'oversize', `"${'x'.repeat(DRAFT_MAX_BYTES + 1)}"`);
+    seedInMemoryEncryptedKv('draft:u1', 'mismatch', '42');
 
     const results = await Promise.all([
       loadDraft('u1', 'ok', isStringDraft),
@@ -1593,7 +1404,7 @@ describe('write rejection boundary', () => {
 
   it('clearDraft reports and returns false when the remove fails', async () => {
     kvMock.removeItem.mockRejectedValueOnce(new Error('kv down'));
-    seedStoredValue('draft:u1', 'k', '"old"');
+    seedInMemoryEncryptedKv('draft:u1', 'k', '"old"');
     await expect(clearDraft('u1', 'k')).resolves.toBe(false);
     expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
@@ -1615,7 +1426,7 @@ describe('eviction at the entry cap', () => {
   it('evicts the oldest entries down to 100 after a save that overflows', async () => {
     // 101 stored entries: saving one more key makes 102, overflowing by two.
     for (let index = 0; index < DRAFT_MAX_ENTRIES + 1; index += 1) {
-      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+      seedInMemoryEncryptedKv('draft:u1', `old-${index}`, `"${index}"`);
     }
     saveDraft('u1', 'newest', 'v');
     await flushDraft('u1', 'newest');
@@ -1632,7 +1443,7 @@ describe('eviction at the entry cap', () => {
 
   it('does not evict when the scope is at or below the cap', async () => {
     for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
-      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+      seedInMemoryEncryptedKv('draft:u1', `old-${index}`, `"${index}"`);
     }
     saveDraft('u1', 'old-0', 'updated');
     await flushDraft('u1', 'old-0');
@@ -1644,7 +1455,7 @@ describe('eviction at the entry cap', () => {
 
   it('does not read stored values while the scope is at or below the cap', async () => {
     for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
-      seedStoredValue('draft:u1', `old-${index}`, `"${index}"`);
+      seedInMemoryEncryptedKv('draft:u1', `old-${index}`, `"${index}"`);
     }
     saveDraft('u1', 'old-0', 'updated');
     await flushDraft('u1', 'old-0');
@@ -1655,11 +1466,11 @@ describe('eviction at the entry cap', () => {
 
   it('drops a newer empty text draft instead of much older drafts that hold text', async () => {
     for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
-      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+      seedInMemoryEncryptedKv('draft:u1', `text-${index}`, `"${index}"`);
     }
     // Seeded last, so it is the newest entry: the old rule would keep it and
     // drop `text-0`.
-    seedStoredValue('draft:u1', 'empty-text', '""');
+    seedInMemoryEncryptedKv('draft:u1', 'empty-text', '""');
     saveDraft('u1', 'overflow', 'v');
     await flushDraft('u1', 'overflow');
 
@@ -1681,11 +1492,11 @@ describe('eviction at the entry cap', () => {
     };
     // The review draft is the oldest entry, so the old rule dropped exactly the
     // text a reader would come back for.
-    seedStoredValue('draft:u1', reviewKey, JSON.stringify([reviewItem]));
+    seedInMemoryEncryptedKv('draft:u1', reviewKey, JSON.stringify([reviewItem]));
     for (let index = 0; index < DRAFT_MAX_ENTRIES - 2; index += 1) {
-      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+      seedInMemoryEncryptedKv('draft:u1', `text-${index}`, `"${index}"`);
     }
-    seedStoredValue('draft:u1', agentComposerDraftKey('idle'), '""');
+    seedInMemoryEncryptedKv('draft:u1', agentComposerDraftKey('idle'), '""');
     saveDraft('u1', agentComposerDraftKey('other'), 'second composer');
     await flushDraft('u1', agentComposerDraftKey('other'));
 
@@ -1696,9 +1507,9 @@ describe('eviction at the entry cap', () => {
   });
 
   it('falls back to the oldest text drafts when no empty draft is left', async () => {
-    seedStoredValue('draft:u1', 'empty-text', '""');
+    seedInMemoryEncryptedKv('draft:u1', 'empty-text', '""');
     for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
-      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+      seedInMemoryEncryptedKv('draft:u1', `text-${index}`, `"${index}"`);
     }
     saveDraft('u1', 'overflow', 'v');
     await flushDraft('u1', 'overflow');
@@ -1716,11 +1527,11 @@ describe('eviction at the entry cap', () => {
     const mergeKey = prMergeDraftKey('acme', 'kilo', 9);
     // A JSON object whose strings are empty is still a merge draft: only a
     // JSON string can be an empty text draft.
-    seedStoredValue('draft:u1', mergeKey, JSON.stringify({ title: '' }));
+    seedInMemoryEncryptedKv('draft:u1', mergeKey, JSON.stringify({ title: '' }));
     for (let index = 0; index < DRAFT_MAX_ENTRIES - 2; index += 1) {
-      seedStoredValue('draft:u1', `text-${index}`, `"${index}"`);
+      seedInMemoryEncryptedKv('draft:u1', `text-${index}`, `"${index}"`);
     }
-    seedStoredValue('draft:u1', 'empty-text', '""');
+    seedInMemoryEncryptedKv('draft:u1', 'empty-text', '""');
     saveDraft('u1', 'overflow', 'v');
     await flushDraft('u1', 'overflow');
 
@@ -1734,9 +1545,9 @@ describe('eviction at the entry cap', () => {
     // Non-blank candidates (visible non-ASCII text) fill the first candidate
     // page, so only cursor pagination reaches the blank draft behind them.
     for (let index = 0; index < DRAFT_MAX_ENTRIES; index += 1) {
-      seedStoredValue('draft:u1', `visible-${index}`, '"é"');
+      seedInMemoryEncryptedKv('draft:u1', `visible-${index}`, '"é"');
     }
-    seedStoredValue('draft:u1', 'empty-late', '""');
+    seedInMemoryEncryptedKv('draft:u1', 'empty-late', '""');
     saveDraft('u1', 'overflow', 'v');
     await flushDraft('u1', 'overflow');
 
@@ -1795,7 +1606,7 @@ describe('eviction at the entry cap', () => {
 
   it('evicts a known-blank draft written via saveDraft without parsing its value', async () => {
     for (let index = 0; index < DRAFT_MAX_ENTRIES - 1; index += 1) {
-      seedStoredValue('draft:u1', `visible-${index}`, '"é"', true);
+      seedInMemoryEncryptedKv('draft:u1', `visible-${index}`, '"é"', true);
     }
     saveDraft('u1', 'blank', '   ');
     await flushDraft('u1', 'blank');

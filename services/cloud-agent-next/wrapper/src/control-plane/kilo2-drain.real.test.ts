@@ -99,6 +99,16 @@ suite('real Kilo v2 drain completion', () => {
           });
         },
       });
+      const config = {
+        model: 'kilo/fake-deterministic',
+        agents: {
+          title: { disabled: true },
+          drain_child: { mode: 'subagent', system: 'DRAIN_CHILD_SYSTEM' },
+        },
+        providers: { kilo: { settings: { baseURL: `${fake.url.origin}/v1` } } },
+        permissions: [{ action: '*', resource: '*', effect: 'allow' }],
+        snapshots: false,
+      };
       const env = {
         PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
         HOME: root,
@@ -112,21 +122,12 @@ suite('real Kilo v2 drain completion', () => {
         KILO_AI_GATEWAY_URL: `${fake.url.origin}/v1`,
         KILO_DISABLE_MODELS_FETCH: '1',
         KILO_DISABLE_FFF: '1',
-        KILO_CONFIG_CONTENT: JSON.stringify({
-          model: 'kilo/fake-deterministic',
-          agents: {
-            title: { disabled: true },
-            drain_child: { mode: 'subagent', system: 'DRAIN_CHILD_SYSTEM' },
-          },
-          providers: { kilo: { settings: { baseURL: `${fake.url.origin}/v1` } } },
-          permissions: [{ action: '*', resource: '*', effect: 'allow' }],
-          snapshots: false,
-        }),
       };
       const sessionId = `ses_${'d'.repeat(26)}`;
       const runtime = createKiloRuntime({
         directory,
         env,
+        config,
         timers: CONTROL_PLANE_TIMERS,
         pidfileDirectory: path.join(root, 'pids'),
         log: message => {

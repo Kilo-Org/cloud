@@ -47,14 +47,14 @@ describe('repositoryActionAccessibleLabel', () => {
       repositoryActionAccessibleLabel({
         action: 'Open GitHub',
         provider: 'GitHub',
-        providerPhrase: 'Open GitHub',
+        providerPhrase: 'Connect GitHub',
       })
     ).toBe('Open GitHub');
     expect(
       repositoryActionAccessibleLabel({
         action: 'Connect GitLab',
         provider: 'GitLab',
-        providerPhrase: 'Connect GitLab',
+        providerPhrase: 'Connect GitLab to continue',
       })
     ).toBe('Connect GitLab');
   });
@@ -64,14 +64,14 @@ describe('repositoryActionAccessibleLabel', () => {
       repositoryActionAccessibleLabel({
         action: 'GitHub-u qoş',
         provider: 'GitHub',
-        providerPhrase: 'GitHub-u qoş',
+        providerPhrase: 'GitHub qoşul',
       })
     ).toBe('GitHub-u qoş');
     expect(
       repositoryActionAccessibleLabel({
         action: 'Bitbucketን አገናኝ',
         provider: 'Bitbucket',
-        providerPhrase: 'Bitbucketን አገናኝ',
+        providerPhrase: 'Bitbucket አገናኝ',
       })
     ).toBe('Bitbucketን አገናኝ');
   });
@@ -102,6 +102,10 @@ describe('repositoryActionAccessibleLabel', () => {
             providerPhrase: phrase,
           });
           expect(label, where).not.toBe('');
+          const actionMentionsProvider = action
+            .toLocaleLowerCase()
+            .includes(provider.toLocaleLowerCase());
+          expect(label, where).toBe(actionMentionsProvider ? action : phrase);
           // The brands are not translated, so a case-insensitive count finds
           // every mention a screen reader would repeat.
           const mentions = label.toLocaleLowerCase().split(provider.toLocaleLowerCase()).length - 1;

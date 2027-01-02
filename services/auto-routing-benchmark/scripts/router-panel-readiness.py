@@ -58,17 +58,13 @@ def selection_manifest(manifest, records, failed_families):
 
 
 def check_family(arguments):
-    driver_dir, out, cache, instance_ids = arguments
+    driver_dir, out, cache, cfg, manifest, tasks = arguments
     panel = load_router_panel()
     driver = panel.load_driver(driver_dir)
-    spec_path = panel.frozen_spec(out)
-    cfg = panel.load_config(driver, out, spec_path)
     results = []
     with panel.adapter(driver, cfg), panel.github_cache(driver, cache, out):
-        manifest, cfg, tasks = driver.census.check_candidates(Path(out))
-        by_id = {task["instance_id"]: task for task in tasks}
-        for task_id in instance_ids:
-            task = by_id[task_id]
+        for task in tasks:
+            task_id = task["instance_id"]
             record_path = Path(out) / "readiness-tasks" / f"{task_id}.json"
             existed = record_path.exists()
             record = driver.census.readiness_record(Path(out), task, manifest, cfg)
@@ -92,14 +88,18 @@ def main():
     driver = panel.load_driver(args.driver_dir)
     spec_path = panel.frozen_spec(out)
     cfg = panel.load_config(driver, out, spec_path)
-    manifest = panel.check_candidates(driver, out, spec_path)
+    with panel.adapter(driver, cfg):
+        manifest, candidate_cfg, tasks = driver.census.check_candidates(out)
+    by_id = {task["instance_id"]: task for task in tasks}
     families = manifest["families"]
     context = multiprocessing.get_context("spawn")
     with context.Pool(args.workers, maxtasksperchild=1) as pool:
         pending, next_family, launched = {}, 0, 0
         failed_families = set()
+        records = None
         while True:
-            records = load_canonical_records(driver, out, manifest)
+            if records is None:
+                records = load_canonical_records(driver, out, manifest)
             if driver.census.select_ready(selection_manifest(manifest, records, failed_families), records, cfg)["complete"]:
                 break
             while next_family < len(families) and len(pending) < args.workers:
@@ -108,19 +108,22 @@ def main():
                 family = families[index]
                 if family_decided(family, records):
                     continue
-                pending[index] = pool.apply_async(check_family, ((args.driver_dir, str(out), args.github_cache, family["instance_ids"]),))
+                family_tasks = [by_id[task_id] for task_id in family["instance_ids"]]
+                pending[index] = pool.apply_async(check_family, ((args.driver_dir, str(out), args.github_cache, candidate_cfg, manifest, family_tasks),))
                 launched += 1
             if not pending:
                 break
             done = next((index for index, result in pending.items() if result.ready()), None)
             if done is None:
                 next(iter(pending.values())).wait(5)
+                records = None
                 continue
             try:
                 pending.pop(done).get()
             except Exception as error:
                 failed_families.add(done)
                 print(json.dumps({"family": families[done]["repo"], "index": done, "error": f"{type(error).__name__}: {error}"}), flush=True)
+                records = None
                 continue
             records = load_canonical_records(driver, out, manifest)
             results = []
@@ -131,14 +134,15 @@ def main():
                 if records[task_id]["ready"]:
                     break
             print(json.dumps({"family": families[done]["repo"], "index": done, "results": results}), flush=True)
-        for index, result in pending.items():
-            result.wait()
-            try:
-                result.get()
-            except Exception as error:
-                failed_families.add(index)
-                print(json.dumps({"family": families[index]["repo"], "index": index, "error": f"{type(error).__name__}: {error}"}), flush=True)
-        records = load_canonical_records(driver, out, manifest)
+        if pending:
+            for index, result in pending.items():
+                result.wait()
+                try:
+                    result.get()
+                except Exception as error:
+                    failed_families.add(index)
+                    print(json.dumps({"family": families[index]["repo"], "index": index, "error": f"{type(error).__name__}: {error}"}), flush=True)
+            records = load_canonical_records(driver, out, manifest)
     ready_families = [index for index, family in enumerate(families) if any(records.get(task_id, {}).get("ready") is True for task_id in family["instance_ids"])]
     print(json.dumps({"launched": launched, "ready_families": len(ready_families)}))
 

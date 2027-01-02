@@ -169,12 +169,28 @@ function installDom() {
   const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
-  if (!window.location) {
-    Object.defineProperty(window, 'location', {
-      value: new URL('https://example.test/'),
-      configurable: true,
-    });
-  }
+  const location = new URL('https://example.test/');
+  Object.defineProperty(window, 'location', {
+    value: location,
+    configurable: true,
+    writable: true,
+  });
+  const historyState = { marker: 'preserved' };
+  const history = {
+    state: historyState as unknown,
+    replaceState: jest.fn((state: unknown, _title: string, url?: string | URL | null) => {
+      history.state = state;
+      if (url !== undefined && url !== null) {
+        const next = new URL(String(url), location.href);
+        location.href = next.href;
+      }
+    }),
+  };
+  Object.defineProperty(window, 'history', {
+    value: history,
+    configurable: true,
+    writable: true,
+  });
   const container = document.getElementById('root');
   if (!container) throw new Error('React root missing');
   const globals = {
@@ -310,9 +326,10 @@ describe('UserAdminTabbedSections', () => {
     expect(probe('billing')?.querySelector('[data-draft="billing"]')?.textContent).toBe('2');
 
     await click(trigger('organizations'));
-    expect(mockRouterReplace).toHaveBeenLastCalledWith('/admin/users/user-1?tab=organizations', {
-      scroll: false,
-    });
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(window.history.replaceState).toHaveBeenCalledTimes(1);
+    expect(window.location.pathname).toBe('/admin/users/user-1');
+    expect(window.location.search).toBe('?tab=organizations');
     expect(panel('billing')?.getAttribute('data-state')).toBe('inactive');
     expect(panel('billing')?.hasAttribute('hidden')).toBe(true);
     expect(panel('billing')?.className).toContain('data-[state=inactive]:hidden');
@@ -326,7 +343,10 @@ describe('UserAdminTabbedSections', () => {
     );
 
     await click(trigger('billing'));
-    expect(mockRouterReplace).toHaveBeenLastCalledWith('/admin/users/user-1', { scroll: false });
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(window.history.replaceState).toHaveBeenCalledTimes(2);
+    expect(window.location.pathname).toBe('/admin/users/user-1');
+    expect(window.location.search).toBe('');
     expect(panel('billing')?.getAttribute('data-state')).toBe('active');
     expect(panel('billing')?.hasAttribute('hidden')).toBe(false);
     expect(panel('organizations')?.getAttribute('data-state')).toBe('inactive');
@@ -370,5 +390,86 @@ describe('UserAdminTabbedSections', () => {
     expect(panel('kiloclaw')?.getAttribute('data-state')).toBe('inactive');
     expect(panel('admin-tools')?.getAttribute('data-state')).toBe('inactive');
     expect(mockMounts).toEqual({ billing: 1, 'admin-tools': 1, kiloclaw: 1 });
+  });
+
+  it('updates only the tab param through replaceState while preserving state, other params, and hash', async () => {
+    window.location.href =
+      'https://example.test/admin/users/user-1?filter=active&tab=organizations#activity';
+    mockTabParam = 'organizations';
+    await render();
+
+    const initialHistoryState = window.history.state;
+    await click(trigger('kiloclaw'));
+
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(window.history.state).toBe(initialHistoryState);
+    expect(window.location.pathname).toBe('/admin/users/user-1');
+    expect(window.location.search).toBe('?filter=active&tab=kiloclaw');
+    expect(window.location.hash).toBe('#activity');
+    expect(panel('kiloclaw')?.getAttribute('data-state')).toBe('active');
+
+    await click(trigger('billing'));
+
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(window.history.state).toBe(initialHistoryState);
+    expect(window.location.search).toBe('?filter=active');
+    expect(window.location.hash).toBe('#activity');
+    expect(panel('billing')?.getAttribute('data-state')).toBe('active');
+  });
+
+  it('still switches tabs in client state when replaceState throws', async () => {
+    await render();
+
+    window.history.replaceState = () => {
+      throw new Error('history update blocked');
+    };
+    await click(trigger('organizations'));
+
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(panel('organizations')?.getAttribute('data-state')).toBe('active');
+    expect(panel('billing')?.getAttribute('data-state')).toBe('inactive');
+    expect(probe('organizations')).not.toBeNull();
+    expect(mockMounts).toEqual({ billing: 1, organizations: 1 });
+
+    await click(trigger('billing'));
+
+    expect(panel('billing')?.getAttribute('data-state')).toBe('active');
+    expect(panel('organizations')?.getAttribute('data-state')).toBe('inactive');
+    expect(mockMounts).toEqual({ billing: 1, organizations: 1 });
+  });
+
+  it('lets external URL changes supersede local tab state', async () => {
+    await render();
+
+    await click(trigger('organizations'));
+    expect(panel('organizations')?.getAttribute('data-state')).toBe('active');
+
+    await act(async () => {
+      window.location.href = 'https://example.test/admin/users/user-1?tab=kiloclaw';
+      mockSetTabParam('kiloclaw');
+    });
+
+    expect(panel('kiloclaw')?.getAttribute('data-state')).toBe('active');
+    expect(panel('organizations')?.getAttribute('data-state')).toBe('inactive');
+    expect(probe('kiloclaw')).not.toBeNull();
+    expect(mockMounts).toEqual({ billing: 1, organizations: 1, kiloclaw: 1 });
+  });
+
+  it('uses one history update and zero router navigations per tab switch', async () => {
+    await render();
+
+    const switches = ['organizations', 'kiloclaw', 'admin-tools', 'billing'] as const;
+    for (const tab of switches) {
+      await click(trigger(tab));
+    }
+
+    expect(mockRouterReplace).not.toHaveBeenCalled();
+    expect(window.history.replaceState).toHaveBeenCalledTimes(switches.length);
+    expect(mockMounts).toEqual({
+      billing: 1,
+      organizations: 1,
+      kiloclaw: 1,
+      'admin-tools': 1,
+    });
   });
 });

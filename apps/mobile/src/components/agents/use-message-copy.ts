@@ -8,14 +8,9 @@ import { announcingToast } from '@/lib/a11y/announcing-toast';
 
 import { i18n } from '@/i18n';
 
-import {
-  childSessionCallbackCopyText,
-  parseChildSessionCallbackMessage,
-} from './child-session-callback';
-import { collectCopyableText, messageTextParts } from './collect-copyable-text';
 import { COPY_TOAST_DURATION_MS } from './copy-toast-duration';
+import { resolveMessageCopyText } from './message-copy-payload';
 import { type MessageDeliveryStatement } from './message-failure-state';
-import { parseRuntimeContinuationMessage } from './runtime-continuation';
 
 export function useMessageCopy(deliveryState?: Pick<MessageDeliveryStatement, 'status'>) {
   const copyMessage = useCallback(
@@ -25,13 +20,7 @@ export function useMessageCopy(deliveryState?: Pick<MessageDeliveryStatement, 's
       // child-session callback row copies its result or failure copy rather than
       // the generated wrapper and JSON. A runtime continuation prompt is
       // synthetic transport wording, so it never reaches the clipboard.
-      if (parseRuntimeContinuationMessage(message, deliveryState) !== null) {
-        return;
-      }
-      const callback = parseChildSessionCallbackMessage(message);
-      const text = callback
-        ? (childSessionCallbackCopyText(callback) ?? '')
-        : collectCopyableText({ parts: messageTextParts(message.parts) });
+      const text = resolveMessageCopyText(message, deliveryState);
       if (!text) {
         return;
       }

@@ -5,9 +5,7 @@ import {
   type CloudAgentRunStateReport,
 } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import {
-  type CloudAgentAssistantFailureReason,
   type CloudAgentFailureCode,
-  type CloudAgentProviderOwnership,
   type WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { logger } from '../../logger.js';
@@ -35,18 +33,8 @@ import {
 import type { ReportAnchor } from '../../sandbox-session/report-outbox.js';
 import { errorLogFields } from '../sandbox/error-log-fields.js';
 import { messageFailureText, storedDiagnosticText } from './failure-messages.js';
+import type { ControlPlaneReportFacts } from './message-settlement.js';
 import type { SessionMessage } from './messages.js';
-
-/**
- * Bounded facts supplied by the settling caller and retained in the message's
- * settlement record for polling (spec §5).
- */
-export type ControlPlaneReportFacts = {
-  assistantReason?: CloudAgentAssistantFailureReason;
-  providerOwnership?: CloudAgentProviderOwnership;
-  workspaceSubtype?: WorkspaceFailureSubtype;
-  gateResult?: 'pass' | 'fail';
-};
 
 /**
  * Subtypes added after the public failure contract froze. The callback and public

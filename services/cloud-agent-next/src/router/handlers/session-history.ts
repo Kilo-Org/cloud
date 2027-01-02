@@ -1,6 +1,7 @@
 import { TRPCError } from '@trpc/server';
 import {
   cloudAgentSessionIdSchema,
+  cloudToolPartDetailWireSchema,
   toolPartDetailRequestSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
@@ -14,7 +15,7 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logger } from '../../logger.js';
 import { errorDetails } from '../../telemetry/error-diagnostics.js';
 import {
-  decodeSessionHistoryCursor,
+  resolveHistoryCursor,
   sessionHistoryPageInputSchema,
 } from '../../control-plane/session/history.js';
 import type { ToolPartDetail } from '../../control-plane/session/tool-detail.js';
@@ -56,7 +57,7 @@ async function requireHistoryAccess(
     kiloUserId: ctx.userId,
     cloudAgentSessionId: input.sessionId,
     validatedSessionAccess: ctx.validatedSessionAccess,
-    expectedOrganizationId: scopedPersonal ? null : historyTenant(ctx, input.organizationId),
+    expectedOrganizationId: historyTenant(ctx, input.organizationId),
   });
   if (
     scopedPersonal &&
@@ -77,23 +78,17 @@ export const getSessionMessagesPage = cloudAgentSessionHistoryHydrateProcedure
   )
   .query(async ({ input, ctx }) => {
     const access = await requireHistoryAccess(ctx, input);
-    if (input.cursor !== undefined) {
-      let cursor: ReturnType<typeof decodeSessionHistoryCursor>;
-      try {
-        cursor = decodeSessionHistoryCursor(input.cursor);
-      } catch {
-        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid session history cursor' });
-      }
-      if (
-        cursor.sessionId !== input.sessionId ||
-        cursor.rootKiloSessionId !== access.kiloSessionId ||
-        cursor.kiloSessionId !== (input.kiloSessionId ?? access.kiloSessionId)
-      ) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Session history cursor belongs to another session',
-        });
-      }
+    try {
+      resolveHistoryCursor(input.cursor, {
+        sessionId: input.sessionId,
+        rootKiloSessionId: access.kiloSessionId,
+        kiloSessionId: input.kiloSessionId ?? access.kiloSessionId,
+      });
+    } catch (error) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: error instanceof Error ? error.message : 'Invalid session history cursor',
+      });
     }
     try {
       return await getSandboxSessionStub(
@@ -150,7 +145,7 @@ export const getSessionToolPartDetail = cloudAgentToolDetailHydrateProcedure
         partId: input.partId,
         callId: input.callId,
       });
-      detail = result as ToolPartDetail | null;
+      detail = result === null ? null : cloudToolPartDetailWireSchema.parse(result);
     } catch (error) {
       if (error instanceof TRPCError) throw error;
       logger

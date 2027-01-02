@@ -287,8 +287,7 @@ export function createSessionQuestionHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId:
-              utsSessionReaderUserId === undefined ? expectedSessionOrganizationId(ctx) : null,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
         }

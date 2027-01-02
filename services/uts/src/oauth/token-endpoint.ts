@@ -1077,7 +1077,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
             dpopJkt: proof.jkt,
             clientIp: requestNetwork(request).clientIp,
           },
-          attestation.gate
+          attestation.gate,
+          request.signal
         );
         if (gate instanceof Response) return gate;
       }

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { blobs, receipts } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
+import * as erase from '../../src/dos/session-sync/erase';
 import {
   LIMITS,
   blobAckSchema,
@@ -570,6 +571,30 @@ describe('deletion', () => {
 
     const listed = await testEnv.SESSION_SYNC_R2.list({ prefix: blobPrefix(principal, id) });
     expect(listed.objects).toEqual([]);
+  });
+
+  it('emits unqualified deletes for the tombstoned tables', async () => {
+    const { id, principal } = await setup();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: id });
+    const deletes: string[] = [];
+
+    await runInDurableObject(stub, (_instance, state) => {
+      const db = drizzle(state.storage, {
+        logger: {
+          logQuery(query) {
+            if (/^\s*delete\b/i.test(query)) deletes.push(query);
+          },
+        },
+      });
+      erase.tombstone(db, principal, id, Date.now(), 'local');
+    });
+
+    const cleared = deletes.map(query => {
+      const normalized = query.replace(/\s+/g, ' ').trim().toLowerCase();
+      expect(normalized).not.toContain(' where ');
+      return normalized.match(/^delete from [`"]?([a-z_]+)[`"]?$/)?.[1];
+    });
+    expect(cleared).toEqual(['entities', 'receipts', 'session_status']);
   });
 
   it('removes an upload that finishes after deletion', async () => {

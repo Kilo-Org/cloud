@@ -5,6 +5,7 @@ import { type KiloPassBillingEntry, type KiloPassCreditEntry } from '@/lib/kilo-
 import {
   hasRetentionBudget,
   reconcileFirstPage,
+  retryFailedInfiniteFirstPage,
   withInfiniteRetention,
 } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
@@ -85,13 +86,6 @@ function buildKiloPassCreditHistoryQueryOptions(trpc: ReturnType<typeof useTRPC>
 }
 
 /**
- * A reconnect retry of a cold open asks for page one only. The option is only
- * typed on `queryClient.infiniteQuery`, so it joins the fetch options by spread
- * rather than as a written property.
- */
-const FIRST_PAGE_ONLY = { pages: 1 };
-
-/**
  * Reconcile page one when an enabled ledger reopens or reconnects with stale
  * retained pages. Keeping the refresh to page one avoids re-requesting every
  * cached page, and `reconcileFirstPage` leaves the cached rows on screen until
@@ -126,15 +120,7 @@ function useReconcileStaleFirstPage(queryKey: readonly unknown[], enabled: boole
         // cancel or duplicate the request the screen is already waiting on.
         return;
       }
-      const retryFirstPage = async () => {
-        try {
-          await current.fetch({ ...current.options, ...FIRST_PAGE_ONLY }, { cancelRefetch: false });
-        } catch {
-          // A failed reconnect keeps the failure surface as it was; the next
-          // reconnect or Retry asks again.
-        }
-      };
-      void retryFirstPage();
+      void retryFailedInfiniteFirstPage(current);
     });
   }, [enabled, queryClient, queryKey]);
 }

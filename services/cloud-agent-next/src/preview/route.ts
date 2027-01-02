@@ -44,7 +44,7 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
 import { setPreviewParentMarkers } from './socket-auth.js';
-import { gateResponseBody, previewSocketGate, relaySockets } from './websocket-bridge.js';
+import { gatePreviewResponse, previewSocketGate } from './websocket-bridge.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -59,7 +59,7 @@ import {
   PREVIEW_UNAVAILABLE_TEXT,
 } from './container-port-fetch.js';
 import { isPreviewReservedPath, previewReturnPath } from './return-path.js';
-import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
+import { applyPreviewUpstreamHeaders, previewUpstreamUrl } from '../shared/preview-headers.js';
 import { fetchPreviewUpstream } from './upstreams.js';
 import { resolveWorkspacePreviewTarget } from './workspace-target.js';
 import {
@@ -873,9 +873,7 @@ function upstreamRequest(
   for (const { name, value } of forwarded) {
     headers.append(name, value);
   }
-  headers.delete('Origin');
-  headers.set('Origin', `http://localhost:${port}`);
-  headers.set('Host', previewUpstreamHost(port));
+  applyPreviewUpstreamHeaders(headers, port, 'always');
   // Every upstream reads or strips the markers before the request leaves the Worker.
   headers.set(PREVIEW_MARKER_PORT_HEADER, String(port));
   headers.set(PREVIEW_MARKER_ALLOCATION_HEADER, coordinates.allocationRef);
@@ -1171,41 +1169,18 @@ async function handleProxy(
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
-  if (sanitized.webSocket === null || sanitized.webSocket === undefined) {
-    const body: ReadableStream<Uint8Array> | null = sanitized.body;
-    if (body === null || (expiresAtMs === undefined && socketCheck === undefined)) {
-      return sanitized;
-    }
-    return new Response(
-      gateResponseBody(body, {
-        expiresAtMs,
-        ...(socketCheck === undefined
-          ? {}
-          : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
-      }),
-      { status: sanitized.status, headers: sanitized.headers }
-    );
-  }
-  if (socketCheck === undefined || sanitized.status !== 101) {
+  if (
+    sanitized.webSocket !== null &&
+    sanitized.webSocket !== undefined &&
+    (socketCheck === undefined || sanitized.status !== 101)
+  ) {
     return sanitized;
   }
-  const pair = new WebSocketPair();
-  relaySockets(pair[1], sanitized.webSocket, {
-    gate: previewSocketGate({ check: socketCheck, expiresAtMs }),
-    ...(expiresAtMs === undefined
+  return gatePreviewResponse(sanitized, {
+    ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
+    ...(socketCheck === undefined
       ? {}
-      : {
-          deadline: {
-            atMs: expiresAtMs,
-            closeCode: 1008,
-            reason: 'Preview session expired',
-          },
-        }),
-  });
-  return new Response(null, {
-    status: sanitized.status,
-    headers: sanitized.headers,
-    webSocket: pair[0],
+      : { gate: previewSocketGate({ check: socketCheck, expiresAtMs }) }),
   });
 }
 

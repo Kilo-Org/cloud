@@ -36,11 +36,6 @@ export function translate(key: string, options?: TOptions): string {
   return glanceableTranslate(key, options);
 }
 
-/** The authoritative widget snapshot held by native storage. */
-export function lastWidgetSnapshot(): GlanceableAgentsSnapshot | null {
-  return getStoredWidgetSnapshot();
-}
-
 /** Upper bound on reusing freshly built widget props, even with no earlier boundary. */
 const WIDGET_PROPS_CACHE_TTL_MS = 60_000;
 
@@ -77,7 +72,7 @@ function validUntilFor(
   return validUntil;
 }
 
-function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot) {
+function buildPropsAndHomeDataForSnapshot(snapshot: GlanceableAgentsSnapshot) {
   const homeData = getHomeWidgetDataForSnapshot(snapshot);
   return {
     homeData,
@@ -91,6 +86,16 @@ function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot) {
   };
 }
 
+/** The widget props for `snapshot`, built from the matching Home data when present. */
+export function buildPropsForSnapshot(snapshot: GlanceableAgentsSnapshot): AndroidWidgetProps {
+  return buildPropsAndHomeDataForSnapshot(snapshot).props;
+}
+
+/** Native storage is authoritative; Home-only data covers an empty native widget. */
+export function currentWidgetSnapshot(): GlanceableAgentsSnapshot | null {
+  return getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
+}
+
 function buildCachedWidgetProps(
   snapshot: GlanceableAgentsSnapshot,
   now: number
@@ -99,7 +104,7 @@ function buildCachedWidgetProps(
   const actionFeedback = getSurfaceExtras().actionFeedback;
   const writeEpoch = getWidgetSnapshotWriteEpoch();
   const homeDataVersion = getHomeWidgetDataVersion();
-  const { homeData, props } = buildPropsForSnapshot(snapshot);
+  const { homeData, props } = buildPropsAndHomeDataForSnapshot(snapshot);
   return {
     props,
     rtl: isWidgetRtl(),
@@ -134,17 +139,11 @@ function freshCachedWidgetProps(now: number): CachedWidgetProps | null {
 /** The widget props for `snapshot`, with the deadline and staleness checks every redraw runs. */
 export function widgetPropsFor(snapshot: GlanceableAgentsSnapshot): AndroidWidgetProps {
   if (snapshot !== getLastWrittenWidgetSnapshot()) {
-    return buildPropsForSnapshot(snapshot).props;
+    return buildPropsForSnapshot(snapshot);
   }
   const cached = buildCachedWidgetProps(snapshot, Date.now());
   widgetPropsCache = cached;
   return cached.props;
-}
-
-/** A delayed render must check the current snapshot and its deadline, not cached props. */
-export function getCurrentWidgetProps(): AndroidWidgetProps | null {
-  const snapshot = getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
-  return snapshot === null ? null : widgetPropsFor(snapshot);
 }
 
 export function renderWidgetNow(props: AndroidWidgetProps): void {
@@ -157,7 +156,7 @@ export function renderWidgetNow(props: AndroidWidgetProps): void {
       if (cached !== null) {
         return renderActiveAgentsWidget(cached.props, info, cached.rtl);
       }
-      const snapshot = getStoredWidgetSnapshot() ?? getLastHomeWidgetData()?.snapshot ?? null;
+      const snapshot = currentWidgetSnapshot();
       if (snapshot !== null) {
         const built = buildCachedWidgetProps(snapshot, now);
         widgetPropsCache = built;

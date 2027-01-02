@@ -1,6 +1,8 @@
 import { sameRepositoryIdentity } from '@kilocode/cloud-agent-profile';
-import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
-import { launchRepositoryIdentity } from '../../session/environment-launch.js';
+import {
+  hostedRepositoryFullName,
+  launchRepositoryIdentity,
+} from '../../session/environment-launch.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import type { ControlPlaneRouteSpec } from '../../shared/control-plane-protocol.js';
 import { encodeBranchMode } from '../../shared/branch-selection.js';
@@ -37,9 +39,7 @@ export function launchRepoFullName(metadata: SessionMetadata): string | undefine
           sameRepositoryIdentity(candidate.identity, launch)
         );
   if (member !== undefined) return member.repoFullName;
-  if (repository.type === 'github') return repository.repo;
-  if (repository.type === 'gitlab') return repoFullNameFromGitUrl(repository.url, repository.url);
-  return undefined;
+  return hostedRepositoryFullName(repository);
 }
 
 /** Whether the observation belongs to the launch repository. */

@@ -12,7 +12,7 @@ export type IsolatedRepositoryInferenceReady = z.infer<
 
 export function isIsolatedRepositoryInferenceReady(bytes: Uint8Array): boolean {
   try {
-    const raw = new TextDecoder().decode(bytes);
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
     return IsolatedRepositoryInferenceReadySchema.safeParse(JSON.parse(raw)).success;
   } catch {
     return false;

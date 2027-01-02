@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "explicit-intl-locale", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "explicit-intl-locale/require-explicit-locale": "error" }
+}

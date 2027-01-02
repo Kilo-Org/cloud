@@ -94,7 +94,7 @@ type ChangeState =
     }
   | { status: 'failed'; message: string };
 
-const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+const DATE = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
 const DAY_MS = 86_400_000;
 const EXPIRY_SOON_DAYS = 14;
 const EXPIRY_PRESETS = [

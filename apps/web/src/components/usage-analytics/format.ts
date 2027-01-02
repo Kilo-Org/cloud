@@ -68,8 +68,8 @@ const utcDateTimeOptions: Intl.DateTimeFormatOptions = {
   minute: '2-digit',
   hourCycle: 'h23',
 };
-const utcDateTimeFormat = new Intl.DateTimeFormat(undefined, utcDateTimeOptions);
-const utcRequestTimeFormat = new Intl.DateTimeFormat(undefined, {
+const utcDateTimeFormat = new Intl.DateTimeFormat('en-US', utcDateTimeOptions);
+const utcRequestTimeFormat = new Intl.DateTimeFormat('en-US', {
   ...utcDateTimeOptions,
   second: '2-digit',
   fractionalSecondDigits: 3,

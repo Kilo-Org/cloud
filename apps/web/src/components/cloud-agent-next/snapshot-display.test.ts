@@ -18,7 +18,7 @@ describe('formatSnapshotTime', () => {
         (_locales, options) => new DateTimeFormat('en-GB', { ...options, timeZone })
       );
     expect(formatSnapshotTime(Date.parse('2026-10-24T21:32:19Z'))).toBe(expected);
-    expect(formatter).toHaveBeenCalledWith(undefined, {
+    expect(formatter).toHaveBeenCalledWith('en-US', {
       month: 'short',
       day: 'numeric',
       hour: '2-digit',

@@ -7,7 +7,7 @@ const usdFormatter = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 6,
 });
 
-const timeFormatter = new Intl.DateTimeFormat(undefined, {
+const timeFormatter = new Intl.DateTimeFormat('en-US', {
   month: 'short',
   day: 'numeric',
   hour: '2-digit',

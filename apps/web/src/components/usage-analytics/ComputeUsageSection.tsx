@@ -27,7 +27,7 @@ import {
 } from '@/components/ui/table';
 import type { DateRange } from './hooks';
 
-const secondsFormatter = new Intl.NumberFormat();
+const secondsFormatter = new Intl.NumberFormat('en-US');
 
 export function ComputeUsageSection({
   organizationId,

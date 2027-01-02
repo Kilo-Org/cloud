@@ -12,7 +12,7 @@ export const DEFAULT_PAGE_SIZE = 100;
 
 const ROW_CACHE_MIN_SIZE = 500;
 const ROW_CACHE_TTL_MS = 5 * 60 * 1000;
-const sortCollator = new Intl.Collator();
+const sortCollator = new Intl.Collator('en-US');
 
 export type UsageTableColumn = {
   key: string;

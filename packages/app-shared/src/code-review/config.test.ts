@@ -3,6 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCodeReviewConfigPatch,
   createCodeReviewConfigDefaults,
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
   type CodeReviewStoredConfig,
 } from './config';
 
@@ -263,5 +267,28 @@ describe('applyCodeReviewConfigPatch', () => {
     // Unrelated fields preserved.
     expect(merged.manuallyAddedRepositories).toEqual(stored.manuallyAddedRepositories);
     expect(merged.repositoryModelOverrides).toEqual(stored.repositoryModelOverrides);
+  });
+});
+
+describe('ExcludedBaseBranchNameSchema', () => {
+  it('trims surrounding whitespace and accepts a valid branch name', () => {
+    expect(ExcludedBaseBranchNameSchema.parse('  release/v1.2  ')).toBe('release/v1.2');
+  });
+
+  it('rejects blank input and names longer than 255 characters', () => {
+    expect(ExcludedBaseBranchNameSchema.safeParse('   ').success).toBe(false);
+    expect(ExcludedBaseBranchNameSchema.safeParse('a'.repeat(255)).success).toBe(true);
+    expect(ExcludedBaseBranchNameSchema.safeParse('a'.repeat(256)).success).toBe(false);
+  });
+
+  it('rejects interior whitespace and control characters', () => {
+    expect(ExcludedBaseBranchNameSchema.safeParse('release candidate').success).toBe(false);
+    expect(ExcludedBaseBranchNameSchema.safeParse('release\u0007').success).toBe(false);
+  });
+
+  it('exports the canonical excluded-branch limits', () => {
+    expect(MAX_EXCLUDED_BASE_BRANCHES).toBe(100);
+    expect(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY).toBe(100);
+    expect(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES).toBe(1_000);
   });
 });

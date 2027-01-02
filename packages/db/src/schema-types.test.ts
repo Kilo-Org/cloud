@@ -1,6 +1,10 @@
 import {
   CODE_REVIEW_ACTION_REQUIRED_REASONS,
   COUNCIL_MAX_SPECIALISTS,
+  ExcludedBaseBranchNameSchema as APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA,
+  MAX_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY as APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES as APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from '@kilocode/app-shared/code-review';
 import {
   KiloPassOrgAgreementState as APP_SHARED_KILO_PASS_ORG_AGREEMENT_STATE,
@@ -131,6 +135,10 @@ import {
   TriageConfidenceSchema,
   TriageSuggestedActionSchema,
   enkryptRequestLogSchema,
+  ExcludedBaseBranchNameSchema,
+  MAX_EXCLUDED_BASE_BRANCHES,
+  MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY,
+  MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
 
@@ -2407,5 +2415,18 @@ describe('organization mode contract', () => {
     expect(parseRoute('a'.repeat(APP_SHARED_MODE_SLUG_MAX_LENGTH))).toBe(true);
     expect(parseRoute('a'.repeat(APP_SHARED_MODE_SLUG_MAX_LENGTH + 1))).toBe(false);
     expect(parseRoute('review_er')).toBe(false);
+  });
+});
+
+describe('excluded base branch contract', () => {
+  it('re-exports the canonical schema and limits by reference', () => {
+    expect(ExcludedBaseBranchNameSchema).toBe(APP_SHARED_EXCLUDED_BASE_BRANCH_NAME_SCHEMA);
+    expect(MAX_EXCLUDED_BASE_BRANCHES).toBe(APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES);
+    expect(MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY).toBe(
+      APP_SHARED_MAX_EXCLUDED_BASE_BRANCHES_PER_REPOSITORY
+    );
+    expect(MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES).toBe(
+      APP_SHARED_MAX_REPOSITORY_EXCLUDED_BASE_BRANCHES
+    );
   });
 });

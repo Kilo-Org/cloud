@@ -53,6 +53,21 @@ describe('promo credit encryption', () => {
     expect(warn).toHaveBeenCalled();
   });
 
+  test('assigns distinct stable placeholder codes to distinct ciphertexts', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    setEnvironment('development');
+    const decryption = await readPromoCodeKey();
+    const ciphertext = encryptWithSymmetricKey('placeholder-stability', FIXTURE_KEY);
+    const code = decryptPromoCode(ciphertext, decryption);
+    expect(code).toMatch(/^TEST-PROMO-[0-9A-Z]{6}$/);
+    expect(decryptPromoCode(ciphertext, decryption)).toBe(code);
+
+    const otherCodes = Array.from({ length: 20 }, (_, index) =>
+      decryptPromoCode(encryptWithSymmetricKey(`placeholder-${index}`, FIXTURE_KEY), decryption)
+    );
+    expect(new Set([code, ...otherCodes]).size).toBe(21);
+  });
+
   test('still fails loudly on a key mismatch in production', async () => {
     setEnvironment('production');
     const decryption = await readPromoCodeKey();

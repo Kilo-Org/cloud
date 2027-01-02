@@ -12,11 +12,14 @@ const activeKeyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
 const legacyKeyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY';
 const placeholderCodes = new Map<string, string>();
 const placeholderKey: PromoCodeKey = { key: '', allowPlaceholder: true };
+let nextPlaceholderSequence = 0;
 
 function placeholderPromoCode(encrypted: string): string {
   const previous = placeholderCodes.get(encrypted);
   if (previous !== undefined) return previous;
-  const code = `TEST-PROMO-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  nextPlaceholderSequence += 1;
+  const sequence = nextPlaceholderSequence.toString(36).toUpperCase().padStart(6, '0');
+  const code = `TEST-PROMO-${sequence}`;
   placeholderCodes.set(encrypted, code);
   return code;
 }

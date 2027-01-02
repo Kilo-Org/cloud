@@ -171,7 +171,7 @@ function isMissingDeleteError(code: string | undefined): boolean {
   return code === 'NoSuchKey' || code === 'NotFound';
 }
 
-function isMissingObjectError(error: unknown): boolean {
+export function isMissingObjectError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { name, code, Code, $metadata } = error as {
     name?: string;

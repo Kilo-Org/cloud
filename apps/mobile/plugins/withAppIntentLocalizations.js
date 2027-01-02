@@ -5,6 +5,7 @@ const { withDangerousMod, withInfoPlist, withXcodeProject } = require('expo/conf
 
 const { assertIntentCopy, renderLocalizableStrings } = require('./app-intent-copy.js');
 const { mergeIntoResourcesPhase } = require('./app-intent-resources.js');
+const { findApplicationTargetUuid } = require('./xcode-target-helpers.js');
 
 // Writes the main app target's `Localizable.strings`, one `<tag>.lproj` file
 // per language.
@@ -44,30 +45,6 @@ const { mergeIntoResourcesPhase } = require('./app-intent-resources.js');
 /** The bundle name of this file's `.lproj` entries. */
 const STRINGS_FILE = 'Localizable.strings';
 
-/** The one native target product type that is the app itself (`TargetType.APPLICATION`). */
-const APPLICATION_PRODUCT_TYPE = 'com.apple.product-type.application';
-
-/** The xcodeproj quotes a product type it wrote; compare it unquoted. */
-const trimQuotes = value => String(value ?? '').replace(/^"|"$/g, '');
-
-/**
- * The uuid of the app target — the native target that builds an application,
- * not the widget extension or any other target the plugins add.
- */
-function appTargetUuid(project) {
-  const targets = project.pbxNativeTargetSection();
-  const uuid = Object.keys(targets).find(
-    key =>
-      !key.endsWith('_comment') && trimQuotes(targets[key].productType) === APPLICATION_PRODUCT_TYPE
-  );
-  if (!uuid) {
-    throw new Error(
-      'withAppIntentLocalizations: no application target in the Xcode project — run this after prebuild created it'
-    );
-  }
-  return uuid;
-}
-
 module.exports = function withAppIntentLocalizations(
   config,
   { languages, copy, additionalStrings } = {}
@@ -104,7 +81,12 @@ module.exports = function withAppIntentLocalizations(
   const withResources = cfg =>
     withXcodeProject(cfg, projectConfig => {
       const project = projectConfig.modResults;
-      const targetUuid = appTargetUuid(project);
+      const targetUuid = findApplicationTargetUuid(project);
+      if (!targetUuid) {
+        throw new Error(
+          'withAppIntentLocalizations: no application target in the Xcode project — run this after prebuild created it'
+        );
+      }
       const phase = project.addBuildPhase(
         resourceFiles,
         'PBXResourcesBuildPhase',

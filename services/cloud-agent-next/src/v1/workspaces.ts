@@ -500,7 +500,6 @@ export function workspaceSpecFor(input: {
     payer:
       owner.orgId === null ? { type: 'user', id: owner.userId } : { type: 'org', id: owner.orgId },
     placement: {
-      provider: layers.provider,
       ...(layers.egressMode === undefined
         ? {}
         : {

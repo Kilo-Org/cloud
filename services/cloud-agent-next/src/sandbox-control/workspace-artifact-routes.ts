@@ -32,6 +32,10 @@ function streamFailure(result: StreamToBucketResult): Response | null {
       return Response.json({ error: 'Missing request body' }, { status: 400 });
     case 'hash_mismatch':
       return Response.json({ error: 'Content hash mismatch' }, { status: 422 });
+    case 'timeout':
+      return Response.json({ error: 'Request timeout' }, { status: 408 });
+    case 'aborted':
+      return Response.json({ error: 'Request aborted' }, { status: 499 });
     case 'storage_unavailable':
       return Response.json({ error: 'Artifact storage unavailable' }, { status: 503 });
   }

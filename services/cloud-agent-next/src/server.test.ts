@@ -19,7 +19,10 @@ import {
   CONTROL_LOG_STORE_FAILED,
   WORKSPACE_ARTIFACT_STORE_FAILED,
 } from './sandbox-control/storage-failure.js';
-import { WORKSPACE_ARTIFACT_MAX_FILE_BYTES } from './shared/workspace-artifacts.js';
+import {
+  WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+  WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS,
+} from './shared/workspace-artifacts.js';
 import { previewLabel } from './preview/host.js';
 import { PREVIEW_SESSION_MISSING_TEXT } from './preview/container-port-fetch.js';
 import {
@@ -5753,6 +5756,144 @@ describe('server workspace artifact transfer routes', () => {
       env
     );
     expect(wrongScope.status).toBe(403);
+  });
+
+  async function flushArtifactMicrotasks(): Promise<void> {
+    for (let index = 0; index < 50; index += 1) await Promise.resolve();
+  }
+
+  function stallingArtifactBody(cancel: () => void, onPull: () => void) {
+    return new ReadableStream<Uint8Array>(
+      {
+        pull() {
+          onPull();
+          return new Promise<void>(() => undefined);
+        },
+        cancel,
+      },
+      { highWaterMark: 0 }
+    );
+  }
+
+  it('bounds a stalled artifact upload, releases its reservation, and ignores a late put', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const env = artifactEnv();
+      let resolvePut!: (value: { size: number }) => void;
+      env.WORKSPACE_ARTIFACTS_BUCKET.put.mockImplementation(
+        () =>
+          new Promise<{ size: number }>(resolve => {
+            resolvePut = resolve;
+          })
+      );
+      const reserve = vi.fn().mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' });
+      const commit = vi.fn();
+      const release = vi.fn().mockResolvedValue(undefined);
+      env.SANDBOX_CONTROL.getByName.mockReturnValue({
+        reserveWorkspaceArtifactUpload: reserve,
+        commitWorkspaceArtifact: commit,
+        releaseWorkspaceArtifactReservation: release,
+      });
+      const cancel = vi.fn();
+      let notifyPull: () => void = () => {};
+      const pullSeen = new Promise<void>(resolve => {
+        notifyPull = resolve;
+      });
+      const request = new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: stallingArtifactBody(cancel, () => notifyPull()),
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' });
+
+      let response: Response | undefined;
+      let routeError: unknown;
+      void Promise.resolve(fetchWorker(request, env)).then(
+        result => {
+          response = result;
+        },
+        (error: unknown) => {
+          routeError = error;
+        }
+      );
+      await pullSeen;
+      await vi.advanceTimersByTimeAsync(WORKSPACE_ARTIFACT_TRANSFER_TIMEOUT_MS);
+      await flushArtifactMicrotasks();
+
+      expect(routeError).toBeUndefined();
+      expect(response).toBeDefined();
+      const timedOut = response as Response;
+      expect(timedOut.status).toBe(408);
+      await expect(timedOut.json()).resolves.toEqual({ error: 'Request timeout' });
+      expect(cancel).toHaveBeenCalled();
+      expect(release).toHaveBeenCalledWith(identity, 'sandbox_test/object');
+      expect(commit).not.toHaveBeenCalled();
+      expect(env.WORKSPACE_ARTIFACTS_BUCKET.delete).not.toHaveBeenCalled();
+
+      resolvePut({ size: 4 });
+      await flushArtifactMicrotasks();
+      expect(commit).not.toHaveBeenCalled();
+      expect(release).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects an aborted artifact upload with 499 and releases its reservation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const env = artifactEnv();
+      env.WORKSPACE_ARTIFACTS_BUCKET.put.mockImplementation(
+        () => new Promise<never>(() => undefined)
+      );
+      const reserve = vi.fn().mockResolvedValue({ status: 'ok', objectKey: 'sandbox_test/object' });
+      const commit = vi.fn();
+      const release = vi.fn().mockResolvedValue(undefined);
+      env.SANDBOX_CONTROL.getByName.mockReturnValue({
+        reserveWorkspaceArtifactUpload: reserve,
+        commitWorkspaceArtifact: commit,
+        releaseWorkspaceArtifactReservation: release,
+      });
+      const controller = new AbortController();
+      const cancel = vi.fn();
+      let notifyPull: () => void = () => {};
+      const pullSeen = new Promise<void>(resolve => {
+        notifyPull = resolve;
+      });
+      const request = new Request(url('path=report.txt'), {
+        method: 'PUT',
+        headers: {
+          Authorization: authorization,
+          'Content-Length': '4',
+          'X-Content-SHA256': contentHash,
+        },
+        body: stallingArtifactBody(cancel, () => notifyPull()),
+        signal: controller.signal,
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' });
+
+      let response: Response | undefined;
+      void Promise.resolve(fetchWorker(request, env)).then(result => {
+        response = result;
+      });
+      await pullSeen;
+      controller.abort();
+      await flushArtifactMicrotasks();
+
+      expect(response).toBeDefined();
+      const aborted = response as Response;
+      expect(aborted.status).toBe(499);
+      await expect(aborted.json()).resolves.toEqual({ error: 'Request aborted' });
+      expect(cancel).toHaveBeenCalled();
+      expect(release).toHaveBeenCalledWith(identity, 'sandbox_test/object');
+      expect(commit).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('deletes an artifact with the expected hash', async () => {

@@ -205,6 +205,194 @@ describe('sandbox transfer HTTP helpers', () => {
       })
     ).toEqual({ status: 'hash_mismatch' });
   });
+
+  function observeStreamToBucket(promise: ReturnType<typeof streamToBucket>): {
+    settled: boolean;
+    result?: Awaited<ReturnType<typeof streamToBucket>>;
+  } {
+    const outcome: {
+      settled: boolean;
+      result?: Awaited<ReturnType<typeof streamToBucket>>;
+    } = { settled: false };
+    void promise.then(result => {
+      outcome.settled = true;
+      outcome.result = result;
+    });
+    return outcome;
+  }
+
+  function stalledTimeoutBucket(): R2Bucket {
+    return {
+      put: vi.fn(() => new Promise<never>(() => undefined)),
+    } as unknown as R2Bucket;
+  }
+
+  function uploadOptions(deadlineMs: number) {
+    return {
+      maxBytes: 100,
+      sha256: 'e'.repeat(64),
+      contentType: 'application/octet-stream',
+      deadlineMs,
+    };
+  }
+
+  it('times out a stalled put and cancels the request without waiting for cancellation', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const cancel = vi.fn(() => new Promise<void>(() => undefined));
+      let notifyPull: () => void = () => {};
+      const pullSeen = new Promise<void>(resolve => {
+        notifyPull = resolve;
+      });
+      const request = streamRequest(stallingStream(cancel, notifyPull), {
+        headers: { 'Content-Length': '4' },
+      });
+      const outcome = observeStreamToBucket(
+        streamToBucket(stalledTimeoutBucket(), 'key', request, uploadOptions(25))
+      );
+      await pullSeen;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(outcome.settled).toBe(true);
+      expect(outcome.result).toEqual({ status: 'timeout' });
+      expect(cancel).toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces one total deadline while the body keeps making progress', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const cancel = vi.fn();
+      let chunks = 0;
+      let pending: ReturnType<typeof setTimeout> | undefined;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            return new Promise<void>(resolve => {
+              pending = setTimeout(() => {
+                pending = undefined;
+                chunks += 1;
+                controller.enqueue(new Uint8Array([chunks]));
+                resolve();
+              }, 10);
+            });
+          },
+          cancel() {
+            cancel();
+            if (pending !== undefined) clearTimeout(pending);
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const bucket = {
+        put: vi.fn(async (_key, stream: ReadableStream<Uint8Array>) => {
+          const reader = stream.getReader();
+          while (true) {
+            const { done } = await reader.read();
+            if (done) break;
+          }
+          return { size: chunks };
+        }),
+      } as unknown as R2Bucket;
+      const request = streamRequest(body, { headers: { 'Content-Length': '100' } });
+      const outcome = observeStreamToBucket(
+        streamToBucket(bucket, 'key', request, uploadOptions(25))
+      );
+      await vi.advanceTimersByTimeAsync(24);
+      expect(chunks).toBeGreaterThanOrEqual(2);
+      expect(outcome.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await flushMicrotasks();
+      expect(outcome.settled).toBe(true);
+      expect(outcome.result).toEqual({ status: 'timeout' });
+      expect(cancel).toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a stalled put promptly and clears the deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const controller = new AbortController();
+      const cancel = vi.fn(() => new Promise<void>(() => undefined));
+      let notifyPull: () => void = () => {};
+      const pullSeen = new Promise<void>(resolve => {
+        notifyPull = resolve;
+      });
+      const request = streamRequest(stallingStream(cancel, notifyPull), {
+        headers: { 'Content-Length': '4' },
+        signal: controller.signal,
+      });
+      const outcome = observeStreamToBucket(
+        streamToBucket(stalledTimeoutBucket(), 'key', request, uploadOptions(120_000))
+      );
+      await pullSeen;
+      controller.abort();
+      await flushMicrotasks();
+      expect(outcome.settled).toBe(true);
+      expect(outcome.result).toEqual({ status: 'aborted' });
+      expect(cancel).toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects a pre-aborted request and cancels its body', async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const request = streamRequest(stallingStream(cancel), {
+      headers: { 'Content-Length': '4' },
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(
+      streamToBucket(stalledTimeoutBucket(), 'key', request, uploadOptions(120_000))
+    ).resolves.toEqual({ status: 'aborted' });
+    await flushMicrotasks();
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('contains a late put rejection after timing out', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let rejectPut!: (error: unknown) => void;
+      const bucket = {
+        put: vi.fn(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectPut = reject;
+            })
+        ),
+      } as unknown as R2Bucket;
+      let notifyPull: () => void = () => {};
+      const pullSeen = new Promise<void>(resolve => {
+        notifyPull = resolve;
+      });
+      const cancel = vi.fn();
+      const request = streamRequest(stallingStream(cancel, notifyPull), {
+        headers: { 'Content-Length': '4' },
+      });
+      const outcome = observeStreamToBucket(
+        streamToBucket(bucket, 'key', request, uploadOptions(25))
+      );
+      await pullSeen;
+      await vi.advanceTimersByTimeAsync(25);
+      await flushMicrotasks();
+      expect(outcome.result).toEqual({ status: 'timeout' });
+      rejectPut(new Error('late storage failure'));
+      await flushMicrotasks();
+      expect(outcome.result).toEqual({ status: 'timeout' });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('sandbox transfer authorization secret read failures', () => {

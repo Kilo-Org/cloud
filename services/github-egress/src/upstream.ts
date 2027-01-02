@@ -294,7 +294,10 @@ export function createUpstream(deps: UpstreamDeps): Upstream {
         if (CONNECT_FAILURE_CODES.has(code)) deps.invalidateAddress?.(input.host, address);
         fail(isTlsError(error) ? 'tls_failed' : 'connection_failed');
       });
-      created.once('upgrade', () => fail('connection_failed'));
+      created.once('upgrade', (_incoming, socket) => {
+        socket.destroy();
+        fail('connection_failed');
+      });
       created.once('response', incoming => {
         try {
           if (settled) {

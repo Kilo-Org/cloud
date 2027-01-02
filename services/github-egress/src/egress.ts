@@ -186,13 +186,19 @@ function limitedRequestBody(
   failure: () => 'request_too_large' | 'content_length_mismatch' | null;
 } {
   let sent = 0;
+  let stopped = false;
   let failureReason: 'request_too_large' | 'content_length_mismatch' | null = null;
   const onSourceError = (error: Error): void => {
     counter.destroy(error);
   };
+  const ignoreSourceError = (): void => undefined;
   const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
     source.unpipe(counter);
     source.removeListener('error', onSourceError);
+    // A late caller reset after the refusal starts flushing must not become an unhandled error.
+    source.on('error', ignoreSourceError);
     if (!source.readableEnded) source.pause();
   };
   const counter = new Transform({

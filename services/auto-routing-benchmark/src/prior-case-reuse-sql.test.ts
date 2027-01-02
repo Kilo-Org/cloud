@@ -802,6 +802,52 @@ describe('reuse statements on production migrations', () => {
       .run(runId, model, caseId, score, error);
   }
 
+  it('materializes the profile invalidation fence once per statement', () => {
+    const statements = [
+      PRIOR_CASE_RESULTS_REUSE_SQL,
+      PRIOR_PENDING_OUTPUTS_REUSE_SQL,
+      ADOPT_CASE_RESULT_SQL,
+      ADOPT_PENDING_OUTPUT_SQL,
+    ];
+    for (const statement of statements) {
+      expect(statement.match(/invalidated_profiles AS MATERIALIZED/g)).toHaveLength(1);
+      expect(statement).toContain('FROM invalidated_profiles AS profile');
+      expect(statement).not.toContain('FROM benchmark_profiles AS profile');
+      const statementPlan = plan(statement);
+      expect(statementPlan).toContain('MATERIALIZE invalidated_profiles');
+      expect(
+        statementPlan.match(
+          /SEARCH benchmark_profiles USING (?:COVERING )?INDEX sqlite_autoindex_benchmark_profiles_1 \(router=\? AND model=\? AND variant=\? AND engine_identity=\?\)/g
+        ) ?? []
+      ).toHaveLength(1);
+      expect(statementPlan).not.toContain('SCAN benchmark_profiles');
+      expect(statementPlan).not.toContain(
+        'SEARCH profile USING INDEX sqlite_autoindex_benchmark_profiles_1'
+      );
+    }
+    for (const [statement, count] of [
+      [PRIOR_CASE_RESULTS_REUSE_SQL, 1],
+      [PRIOR_PENDING_OUTPUTS_REUSE_SQL, 1],
+      [ADOPT_CASE_RESULT_SQL, 2],
+      [ADOPT_PENDING_OUTPUT_SQL, 2],
+    ] as const) {
+      expect(statement.match(/FROM invalidated_profiles AS profile/g) ?? []).toHaveLength(count);
+    }
+  });
+
+  it('keeps explicit numbered placeholders in the reuse statements', () => {
+    for (const [statement, count] of [
+      [PRIOR_CASE_RESULTS_REUSE_SQL, 7],
+      [PRIOR_PENDING_OUTPUTS_REUSE_SQL, 8],
+    ] as const) {
+      const placeholders = statement.match(/\?\d*/g) ?? [];
+      expect(placeholders).not.toContain('?');
+      expect(new Set(placeholders)).toEqual(
+        new Set(Array.from({ length: count }, (_, index) => `?${index + 1}`))
+      );
+    }
+  });
+
   it('walks settled runs newest-first and seeks each run by its row primary key', () => {
     for (const statement of [PRIOR_CASE_RESULTS_REUSE_SQL, PRIOR_PENDING_OUTPUTS_REUSE_SQL]) {
       expect(statement.match(/minimum_prompt_revisions AS MATERIALIZED/g)).toHaveLength(1);

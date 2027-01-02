@@ -3,6 +3,8 @@ import { logger } from './logger.js';
 import {
   CATALOG_CACHE_MAX_ENTRIES,
   CATALOG_CACHE_TTL_MS,
+  CATALOG_FAILURE_CACHE_TTL_MS,
+  CATALOG_IN_FLIGHT_MAX_ENTRIES,
   DEFAULT_SECURITY_MODEL,
   createGatewayModel,
   invalidateGatewayCatalogCache,
@@ -171,6 +173,21 @@ describe('gateway model catalog cache', () => {
     payerUserId: 'user-1',
   };
 
+  it('normalizes the organization id when keying cached catalogs', async () => {
+    const fetchMock = stubCatalog([{ id: 'vendor/current' }]);
+
+    await resolveGatewayModelWithCatalog('vendor/current', {
+      ...payerConnection,
+      headers: { 'x-kilocode-organizationid': 'ORG-1' },
+    });
+    await resolveGatewayModelWithCatalog('vendor/current', {
+      ...payerConnection,
+      headers: { 'x-kilocode-organizationid': 'org-1' },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('reuses a cached catalog across launches despite rotated auth and trace headers', async () => {
     const fetchMock = stubCatalog([
       { id: 'vendor/current', opencode: { ai_sdk_provider: 'openai' } },
@@ -313,6 +330,48 @@ describe('gateway model catalog cache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES + 1);
   });
 
+  it('keeps fresh catalogs when transient failures fill the failure cache', async () => {
+    let unavailable = false;
+    const fetchMock = vi.fn(async () =>
+      unavailable
+        ? new Response('unavailable', { status: 503 })
+        : Response.json({ data: [{ id: 'vendor/current' }] })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const callUser = (payerUserId: string) =>
+      resolveGatewayModelWithCatalog('vendor/current', { ...payerConnection, payerUserId });
+
+    for (let index = 0; index < CATALOG_CACHE_MAX_ENTRIES; index++) {
+      await callUser(`user-${index}`);
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(CATALOG_CACHE_MAX_ENTRIES);
+
+    unavailable = true;
+    for (let index = 0; index < CATALOG_CACHE_MAX_ENTRIES + 1; index++) {
+      await expect(callUser(`outage-${index}`)).resolves.toEqual({
+        model: 'vendor/current',
+        catalog: null,
+      });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(
+      CATALOG_CACHE_MAX_ENTRIES + (CATALOG_CACHE_MAX_ENTRIES + 1) * 2
+    );
+
+    unavailable = false;
+    await expect(callUser('user-0')).resolves.toMatchObject({
+      model: 'vendor/current',
+      catalog: [{ id: 'vendor/current' }],
+    });
+    await expect(callUser('outage-64')).resolves.toEqual({
+      model: 'vendor/current',
+      catalog: null,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(
+      CATALOG_CACHE_MAX_ENTRIES + (CATALOG_CACHE_MAX_ENTRIES + 1) * 2
+    );
+  });
+
   it('clears cached entries on invalidation', async () => {
     const fetchMock = stubCatalog([{ id: 'vendor/current' }]);
 
@@ -346,8 +405,82 @@ describe('gateway model catalog cache', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('does not cache failed catalog reads', async () => {
-    const fetchMock = vi.fn(async () => new Response('unavailable', { status: 503 }));
+  it('caches transient failures for the negative TTL and recovers afterwards', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const start = new Date('2027-01-01T00:00:00.000Z').getTime();
+    vi.setSystemTime(start);
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    await expect(
+      resolveGatewayModelWithCatalog('vendor/current', payerConnection)
+    ).resolves.toEqual({ model: 'vendor/current', catalog: null });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    vi.setSystemTime(start + CATALOG_FAILURE_CACHE_TTL_MS - 1);
+    await expect(
+      resolveGatewayModelWithCatalog('vendor/current', payerConnection)
+    ).resolves.toEqual({ model: 'vendor/current', catalog: null });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    fetchMock.mockImplementation(async () => Response.json({ data: [{ id: 'vendor/current' }] }));
+    vi.setSystemTime(start + CATALOG_FAILURE_CACHE_TTL_MS);
+    await expect(
+      resolveGatewayModelWithCatalog('vendor/current', payerConnection)
+    ).resolves.toMatchObject({ model: 'vendor/current' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('coalesces concurrent cold catalog fetches for the same cache key', async () => {
+    let resolveFetch!: (response: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          resolveFetch = resolve;
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = resolveGatewayModelWithCatalog('vendor/current', payerConnection);
+    const second = resolveGatewayModelWithCatalog('vendor/current', payerConnection);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+
+    resolveFetch(Response.json({ data: [{ id: 'vendor/current' }] }));
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { model: 'vendor/current', catalog: [{ id: 'vendor/current' }] },
+      { model: 'vendor/current', catalog: [{ id: 'vendor/current' }] },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not coalesce concurrent fetches for callers without a payer', async () => {
+    const resolvers: ((response: Response) => void)[] = [];
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>(resolve => {
+          resolvers.push(resolve);
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const first = resolveGatewayModelWithCatalog('vendor/current', connection);
+    const second = resolveGatewayModelWithCatalog('vendor/current', connection);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    for (const resolve of resolvers) {
+      resolve(Response.json({ data: [{ id: 'vendor/current' }] }));
+    }
+
+    await expect(Promise.all([first, second])).resolves.toEqual([
+      { model: 'vendor/current', catalog: [{ id: 'vendor/current' }] },
+      { model: 'vendor/current', catalog: [{ id: 'vendor/current' }] },
+    ]);
+  });
+
+  it('does not negatively cache non-429 4xx refusals', async () => {
+    const fetchMock = vi.fn(async () => new Response('unauthorized', { status: 401 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(logger, 'warn').mockImplementation(() => {});
 
@@ -358,7 +491,113 @@ describe('gateway model catalog cache', () => {
       resolveGatewayModelWithCatalog('vendor/current', payerConnection)
     ).resolves.toEqual({ model: 'vendor/current', catalog: null });
 
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('negatively caches 429 responses', async () => {
+    const fetchMock = vi.fn(async () => new Response('rate limited', { status: 429 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    await expect(
+      resolveGatewayModelWithCatalog('vendor/current', payerConnection)
+    ).resolves.toEqual({ model: 'vendor/current', catalog: null });
+    await expect(
+      resolveGatewayModelWithCatalog('vendor/current', payerConnection)
+    ).resolves.toEqual({ model: 'vendor/current', catalog: null });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears a cached failure on invalidation', async () => {
+    const fetchMock = vi.fn(async () => new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    await resolveGatewayModelWithCatalog('vendor/current', payerConnection);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    invalidateGatewayCatalogCache();
+    await resolveGatewayModelWithCatalog('vendor/current', payerConnection);
     expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not cache failures from a fetch that started before invalidation', async () => {
+    let resolveFirst!: (response: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>(resolve => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementation(async () => new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    vi.spyOn(logger, 'warn').mockImplementation(() => {});
+
+    const inFlight = resolveGatewayModelWithCatalog('vendor/current', payerConnection);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    invalidateGatewayCatalogCache();
+    resolveFirst(new Response('unavailable', { status: 503 }));
+
+    await expect(inFlight).resolves.toEqual({ model: 'vendor/current', catalog: null });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(
+      resolveGatewayModelWithCatalog('vendor/current', payerConnection)
+    ).resolves.toEqual({ model: 'vendor/current', catalog: null });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('bounds concurrent in-flight fetches without evicting active entries', async () => {
+    const resolvers = new Map<string, (response: Response) => void>();
+    let currentToken = '';
+    const fetchMock = vi.fn(() => {
+      const token = currentToken;
+      return new Promise<Response>(resolve => {
+        resolvers.set(token, resolve);
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const inFlight: Promise<unknown>[] = [];
+    for (let index = 0; index < CATALOG_IN_FLIGHT_MAX_ENTRIES; index++) {
+      currentToken = `user-${index}`;
+      inFlight.push(
+        resolveGatewayModelWithCatalog('vendor/current', {
+          ...payerConnection,
+          payerUserId: `user-${index}`,
+        })
+      );
+    }
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(CATALOG_IN_FLIGHT_MAX_ENTRIES));
+
+    // At capacity, overflow requests run directly without evicting live coalesced entries.
+    currentToken = 'user-overflow';
+    inFlight.push(
+      resolveGatewayModelWithCatalog('vendor/current', {
+        ...payerConnection,
+        payerUserId: 'user-overflow',
+      })
+    );
+    await vi.waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledTimes(CATALOG_IN_FLIGHT_MAX_ENTRIES + 1)
+    );
+
+    // user-0 is still in the in-flight map, so a repeat call coalesces rather than refetching.
+    const repeatUser0 = resolveGatewayModelWithCatalog('vendor/current', {
+      ...payerConnection,
+      payerUserId: 'user-0',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(CATALOG_IN_FLIGHT_MAX_ENTRIES + 1);
+
+    for (const [key, resolve] of resolvers) {
+      resolve(Response.json({ data: [{ id: 'vendor/current' }, { id: key }] }));
+    }
+    await expect(repeatUser0).resolves.toEqual({
+      model: 'vendor/current',
+      catalog: [{ id: 'vendor/current' }, { id: 'user-0' }],
+    });
+    await expect(Promise.all(inFlight)).resolves.toHaveLength(CATALOG_IN_FLIGHT_MAX_ENTRIES + 1);
   });
 
   it('keeps the catalog when an entry has a string id and malformed optional metadata', async () => {

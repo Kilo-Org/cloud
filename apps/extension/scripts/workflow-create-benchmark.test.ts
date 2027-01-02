@@ -734,15 +734,23 @@ describe('benchmark attempt file guards', () => {
   it('rejects non-object attempt JSON records', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kilo-bench-attempts-test-'));
     try {
-      for (const content of ['[]', 'null', '"text"']) {
-        await writeFile(join(dir, 'attempt-1.json'), content);
-        const failure = await captureFailure(readAttemptRecord(dir, 1));
-        expect(failure).toBeInstanceOf(Error);
-        expect((failure as Error).message).toContain('attempt-1.json');
-      }
+      const invalidContents = ['[]', 'null', '"text"'];
+      await Promise.all(
+        invalidContents.map(async (content, offset) => {
+          const attempt = offset + 1;
+          const fileName = `attempt-${attempt}.json`;
+          await writeFile(join(dir, fileName), content);
+          const failure = await captureFailure(readAttemptRecord(dir, attempt));
+          expect(failure).toBeInstanceOf(Error);
+          expect((failure as Error).message).toContain(fileName);
+        })
+      );
 
-      await writeFile(join(dir, 'attempt-2.json'), '{"orgIdHash":"hash-a"}');
-      await expect(readAttemptRecord(dir, 2)).resolves.toStrictEqual({ orgIdHash: 'hash-a' });
+      const validAttempt = invalidContents.length + 1;
+      await writeFile(join(dir, `attempt-${validAttempt}.json`), '{"orgIdHash":"hash-a"}');
+      await expect(readAttemptRecord(dir, validAttempt)).resolves.toStrictEqual({
+        orgIdHash: 'hash-a',
+      });
     } finally {
       await removeDir(dir);
     }

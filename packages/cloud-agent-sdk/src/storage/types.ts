@@ -14,7 +14,19 @@ type SessionStorage = {
   getMessageInfo(messageId: string): MessageInfo | undefined;
 
   // Parts (sorted by ID within their message)
-  upsertPart(messageId: string, part: Part, eventTime?: number, authoritative?: boolean): void;
+  /**
+   * `authoritative` bypasses the tool lifecycle stale-update guard.
+   * `preserveOrderingEvidence` keeps the ordering evidence already stored for
+   * an existing part instead of deriving it from this update, for
+   * metadata-only rewrites.
+   */
+  upsertPart(
+    messageId: string,
+    part: Part,
+    eventTime?: number,
+    authoritative?: boolean,
+    preserveOrderingEvidence?: boolean
+  ): void;
   /**
    * Append one streamed chunk to a text part, seeding the part when it is not
    * stored yet.

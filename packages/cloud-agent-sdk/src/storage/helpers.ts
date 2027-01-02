@@ -357,7 +357,8 @@ function upsertPartDroppingStaleSyntheticParts(
   part: Part,
   eventTime: number | undefined,
   evidence: PartOrderingEvidence,
-  authoritative = false
+  authoritative = false,
+  preserveOrderingEvidence = false
 ): Part[] {
   const incomingId = part.id;
   const incomingType = part.type;
@@ -404,7 +405,9 @@ function upsertPartDroppingStaleSyntheticParts(
         evidence,
         messageId,
         part.id,
-        eventTime ?? partSettledAt(part) ?? storedEventTime
+        preserveOrderingEvidence
+          ? storedEventTime
+          : (eventTime ?? partSettledAt(part) ?? storedEventTime)
       );
       return arr;
     }
@@ -440,7 +443,9 @@ function upsertPartDroppingStaleSyntheticParts(
       evidence,
       messageId,
       nextPart.id,
-      eventTime ?? partSettledAt(nextPart) ?? storedEventTime
+      preserveOrderingEvidence
+        ? storedEventTime
+        : (eventTime ?? partSettledAt(nextPart) ?? storedEventTime)
     );
     return nextArr;
   }

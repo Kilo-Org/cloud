@@ -284,7 +284,7 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
       return messages.get(messageId);
     },
 
-    upsertPart(messageId, part, eventTime, authoritative) {
+    upsertPart(messageId, part, eventTime, authoritative, preserveOrderingEvidence) {
       flushPendingDeltas();
       const arr = parts.get(messageId) ?? [];
       const nextArr = upsertPartDroppingStaleSyntheticParts(
@@ -293,7 +293,8 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
         part,
         eventTime,
         partEvidence,
-        authoritative
+        authoritative,
+        preserveOrderingEvidence
       );
       // A rejected update (a stale lifecycle or a preview of a stored tool)
       // hands back the caller's own array: nothing changed, so publish nothing.

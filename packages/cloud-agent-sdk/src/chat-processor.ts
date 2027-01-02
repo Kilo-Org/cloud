@@ -352,6 +352,7 @@ function rewriteStoredParts(
         messageId,
         { ...part, sessionID: targetSessionId },
         undefined,
+        true,
         true
       );
     }

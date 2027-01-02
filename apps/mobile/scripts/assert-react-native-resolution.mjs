@@ -13,98 +13,16 @@
 // This script resolves the real Metro config for `expo-asset`'s import, then evaluates
 // the module Metro picked against a stubbed `react-native` to read its exports.
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 
 import { createContractFailures } from './contract-failures.mjs';
-
-const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-// `react-native-css`'s Metro plugin writes `nativewind-env.d.ts` relative to the cwd.
-process.chdir(appDir);
-
-const appRequire = createRequire(path.join(appDir, 'package.json'));
-const config = appRequire(path.join(appDir, 'metro.config.js'));
-const { resolve } = loadMetroResolver();
-
-// `metro-resolver` is not a direct dependency: load the copy `metro` resolves, so the
-// guard runs the resolver the bundle is built with.
-function loadMetroResolver() {
-  const candidates = [];
-  try {
-    candidates.push(createRequire(appRequire.resolve('metro')));
-  } catch {}
-  candidates.push(appRequire);
-  for (const candidate of candidates) {
-    try {
-      return candidate('metro-resolver');
-    } catch {}
-  }
-  throw new Error('Cannot load metro-resolver: neither it nor its `metro` host resolves.');
-}
-
-// The context mirrors `createModuleResolver` in
-// `metro/src/node-haste/DependencyGraph/createModuleResolver.js`: the fields Metro's
-// resolver reads, backed by the real file system and package lookups.
-const packageCache = new Map();
-function readPackageJson(packageJsonPath) {
-  if (!packageCache.has(packageJsonPath)) {
-    let packageJson = null;
-    try {
-      packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-    } catch {}
-    packageCache.set(packageJsonPath, packageJson);
-  }
-  return packageCache.get(packageJsonPath);
-}
-function getPackageForModule(absolutePath) {
-  let dir = path.dirname(absolutePath);
-  for (;;) {
-    const packageJsonPath = path.join(dir, 'package.json');
-    if (fs.existsSync(packageJsonPath)) {
-      const packageJson = readPackageJson(packageJsonPath);
-      if (packageJson === null) return null;
-      return { rootPath: dir, packageJson, packageRelativePath: path.relative(dir, absolutePath) };
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-function fileSystemLookup(filePath) {
-  try {
-    const realPath = fs.realpathSync.native(filePath);
-    const type = fs.statSync(realPath).isDirectory() ? 'd' : 'f';
-    return { exists: true, realPath, type };
-  } catch {
-    return { exists: false };
-  }
-}
-const context = {
-  ...config.resolver,
-  allowHaste: false,
-  assetExts: new Set(config.resolver.assetExts),
-  customResolverOptions: {},
-  doesFileExist: filePath => {
-    try {
-      return fs.statSync(filePath).isFile();
-    } catch {
-      return false;
-    }
-  },
-  fileSystemLookup,
-  getPackage: packageJsonPath => readPackageJson(packageJsonPath),
-  getPackageForModule,
-  mainFields: config.resolver.resolverMainFields,
-  platforms: new Set(config.resolver.platforms ?? ['ios', 'android', 'native', 'web']),
-  preferNativePlatform: true,
-  projectRoot: config.projectRoot,
-  redirectModulePath: modulePath => modulePath,
-  resolveAsset: () => null,
-  sourceExts: new Set(config.resolver.sourceExts),
-  unstable_logWarning: () => {},
-};
+import {
+  appDir,
+  appRequire,
+  readPackageJson,
+  resolveFrom as resolveMetro,
+} from './metro-resolver-harness.mjs';
 
 function packageRoot(packageName) {
   let dir = path.dirname(appRequire.resolve(packageName));
@@ -160,7 +78,7 @@ function evaluateProxyExports(proxyPath) {
 }
 
 function resolveFrom(originModulePath, specifier) {
-  const resolution = resolve({ ...context, originModulePath }, specifier, 'android');
+  const resolution = resolveMetro(originModulePath, specifier, 'android');
   if (resolution.type !== 'sourceFile') return null;
   return resolution.filePath;
 }

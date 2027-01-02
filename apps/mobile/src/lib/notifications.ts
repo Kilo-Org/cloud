@@ -63,7 +63,11 @@ import {
   restorePersistedGlanceable,
 } from '@/lib/glanceable/persist';
 import { setNotificationPermissionGrantedValue } from '@/lib/glanceable/live-activity-switch';
-import { getActiveUserId, getSelectedOrganizationId } from '@/lib/glanceable/scope';
+import {
+  getActiveUserId,
+  getSelectedOrganizationId,
+  readSignedInScope,
+} from '@/lib/glanceable/scope';
 import {
   getGlanceableSinks,
   type GlanceableSink,
@@ -758,26 +762,21 @@ export async function runGlanceableBackgroundRefresh(): Promise<BackgroundTask.B
   await readWaitingAsk();
   const authEpoch = currentAuthEpoch();
   const blankEpoch = getTerminalBlankEpoch();
-  const restoredScope = getRestoredSignedInScope();
-  if (restoredScope?.status === 'absent') {
+  // The restore just read both identity hints concurrently; reuse its answer
+  // instead of paying for two more serial keychain round trips. Without one,
+  // read the same three-outcome scope so an unreadable organization selection
+  // is never folded into the personal scope.
+  const scope = getRestoredSignedInScope() ?? (await readSignedInScope());
+  if (scope.status === 'absent') {
     return BackgroundTask.BackgroundTaskResult.Success;
   }
-  let userId: string | null = null;
-  let organizationId: string | null = null;
-  if (restoredScope?.status === 'known') {
-    // The restore just read both identity hints concurrently; reuse its answer
-    // instead of paying for two more serial keychain round trips.
-    userId = restoredScope.userId;
-    organizationId = restoredScope.organizationId;
-  } else {
-    [userId, organizationId] = await Promise.all([getActiveUserId(), getSelectedOrganizationId()]);
-    if (userId === null) {
-      return BackgroundTask.BackgroundTaskResult.Success;
-    }
+  if (scope.status === 'unavailable') {
+    return BackgroundTask.BackgroundTaskResult.Failed;
   }
   if (currentAuthEpoch() !== authEpoch || getTerminalBlankEpoch() !== blankEpoch) {
     return BackgroundTask.BackgroundTaskResult.Failed;
   }
+  const { userId, organizationId } = scope;
   try {
     await publishTrayOnce({ userId, organizationId });
   } catch (error) {
@@ -1314,16 +1313,43 @@ export type DevicePushTokenOutcome =
   | { kind: 'lookup-failed' };
 
 /**
- * Three-outcome device push token read for sign-out cleanup. `'none'` means
- * the permission is not granted (denied or undetermined), so the device never
- * obtained a token this install and there is nothing to unregister. `'token'`
- * is the stable per-device Expo push token. `'lookup-failed'` means either
- * expo call threw, so a server row may exist and reconciliation must re-read.
+ * Three-outcome device push token read gated on an active notification
+ * permission. `'none'` means the permission is not granted (denied or
+ * undetermined), so there is nothing to register or report as enabled.
+ * `'token'` is the stable per-device Expo push token. `'lookup-failed'` means
+ * either expo call threw, so a server row may exist and reconciliation must
+ * re-read.
  */
 export async function getDevicePushTokenOutcome(): Promise<DevicePushTokenOutcome> {
   try {
     const token = await getDevicePushToken();
     return token === null ? { kind: 'none' } : { kind: 'token', token };
+  } catch {
+    return { kind: 'lookup-failed' };
+  }
+}
+
+/**
+ * Three-outcome device push token read for sign-out cleanup. Unlike
+ * `getDevicePushTokenOutcome`, a `DENIED` permission still reads the stable
+ * Expo push token without prompting: the permission may have been revoked
+ * after the server row was registered, so the cleanup must still target it.
+ * `'none'` is returned only when the permission was never decided
+ * (`UNDETERMINED`), so the install never obtained a token. `'lookup-failed'`
+ * means either expo call threw or returned an empty token.
+ */
+export async function getDevicePushTokenForCleanup(): Promise<DevicePushTokenOutcome> {
+  try {
+    const { status } = await Notifications.getPermissionsAsync();
+    if (status === Notifications.PermissionStatus.UNDETERMINED) {
+      return { kind: 'none' };
+    }
+    const tokenResponse = await Notifications.getExpoPushTokenAsync({
+      projectId: getProjectId(),
+    });
+    return tokenResponse.data
+      ? { kind: 'token', token: tokenResponse.data }
+      : { kind: 'lookup-failed' };
   } catch {
     return { kind: 'lookup-failed' };
   }

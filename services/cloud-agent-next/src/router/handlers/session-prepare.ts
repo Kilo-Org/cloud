@@ -23,6 +23,7 @@ import { SECURITY_AGENT_PLATFORM } from '@kilocode/worker-utils/security-auto-an
 import { SIDEBAR_PARENT_ADMISSION_HEADER } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as z from 'zod';
 import { logger, withLogTags } from '../../logger.js';
+import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../../cloud-agent-authority.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { getWorkspaceStub } from '../../control-plane/workspace/workspace-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
@@ -404,7 +405,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
           sidebarAdmission.length === 0 ||
           sidebarAdmission.length > 8192)
       ) {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
+        throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
       }
       if (!mayClaimOrigin(ctx, input.createdOnPlatform)) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Session origin denied' });

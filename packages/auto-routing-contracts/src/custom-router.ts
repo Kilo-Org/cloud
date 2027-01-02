@@ -22,6 +22,7 @@ import {
   RegionalClassifiersSchema,
 } from './classifier-policy';
 import { BenchmarkProfileFailureClassSchema, BenchmarkProfileFailureSchema } from './benchmark';
+import { BENCHMARK_PROJECT_SLUG_PATTERN } from '@kilocode/app-shared/utils';
 import { GATEWAY_HEADER_VALUE_MAX_LENGTH } from './header-limits';
 
 // ADR 0005: docs/adr/0005-custom-auto-routers.md
@@ -34,7 +35,7 @@ export {
 export const MAX_CUSTOM_ROUTERS_PER_OWNER = 10;
 export const MAX_CUSTOM_ROUTER_ENTRIES = 20;
 export const MAX_CUSTOM_ROUTER_NAME_LENGTH = 100;
-export const CUSTOM_ROUTER_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+export const CUSTOM_ROUTER_SLUG_PATTERN = BENCHMARK_PROJECT_SLUG_PATTERN;
 
 // Shares the gateway's client header cap; bounded fields keep serialized classifier usage
 // records compact for Durable Object storage.
@@ -699,7 +700,9 @@ export async function verifyAutoDecision(
   if (!valid) return { ok: false, reason: 'bad_signature' };
   let json: unknown;
   try {
-    json = JSON.parse(new TextDecoder().decode(payloadBytes));
+    json = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(payloadBytes)
+    );
   } catch {
     return { ok: false, reason: 'malformed' };
   }

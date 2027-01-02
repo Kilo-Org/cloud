@@ -15,6 +15,7 @@ import {
   type EnvironmentBuildStatusRow,
   isBuildActive,
 } from '@/lib/cloud-environments/environment-build-copy';
+import { chunkEnvironmentIds } from '@kilocode/cloud-agent-sdk/environment-build-status';
 import {
   forgetEnvironmentChoice,
   usePersistedEnvironmentChoice,
@@ -27,21 +28,10 @@ const NO_REPOSITORY = { platform: 'github', fullName: '' } as const;
 /** While a build runs, its stage changes without a person asking. */
 const BUILD_POLL_MS = 3_000;
 
-/** Matches the server's `buildStatuses` input bound. */
-const BUILD_STATUS_BATCH_MAX = 100;
-
 type KnownBuildStatus = {
   status: EnvironmentBuildStatusRow;
   updatedAt: number;
 };
-
-function chunkEnvironmentIds(environmentIds: readonly string[]): string[][] {
-  const chunks: string[][] = [];
-  for (let index = 0; index < environmentIds.length; index += BUILD_STATUS_BATCH_MAX) {
-    chunks.push(environmentIds.slice(index, index + BUILD_STATUS_BATCH_MAX));
-  }
-  return chunks;
-}
 
 /** Everything the new-session form reads about the repository's environments. */
 export type SessionEnvironment = {

@@ -812,8 +812,8 @@ async function main(
       wakeups.environment(spec, runtimeKey(spec), runtimeEnv),
     runtimes: {
       ensure: input => runtimes.ensure(input),
-      installCredentials: async (key, nextEnv, cloudAgentMcp) => {
-        await runtimes.get(key)?.installCredentials(nextEnv, cloudAgentMcp);
+      installCredentials: async (key, nextEnv, cloudAgentMcp, config) => {
+        await runtimes.get(key)?.installCredentials(nextEnv, cloudAgentMcp, config);
         turnsRef.current?.credentialsInstalled(key);
       },
       isUnavailable: key => {
@@ -886,6 +886,7 @@ async function main(
     },
     detachTerminals: directory =>
       terminalsRef.current?.detachDirectory(directory) ?? Promise.resolve(),
+    directoryForSession: kiloSessionId => terminalsRef.current?.directoryForSession(kiloSessionId),
     onDiagnostic: diagnostics.onDiagnostic,
     log: logToFile,
   });

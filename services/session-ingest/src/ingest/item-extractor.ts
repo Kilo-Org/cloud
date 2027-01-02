@@ -36,46 +36,6 @@ function isRawRootKeyData(raw: number[]): boolean {
   }
 }
 
-function isValidUtf8(buf: Uint8Array): boolean {
-  let i = 0;
-  const len = buf.length;
-  while (i < len) {
-    const b0 = buf[i];
-    if (b0 <= 0x7f) {
-      i += 1;
-      continue;
-    }
-    if (b0 >= 0xc2 && b0 <= 0xdf) {
-      if (i + 1 >= len || (buf[i + 1] & 0xc0) !== 0x80) return false;
-      i += 2;
-      continue;
-    }
-    if (b0 >= 0xe0 && b0 <= 0xef) {
-      if (i + 2 >= len) return false;
-      const b1 = buf[i + 1];
-      const b2 = buf[i + 2];
-      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80) return false;
-      if (b0 === 0xe0 && b1 < 0xa0) return false; // overlong
-      if (b0 === 0xed && b1 >= 0xa0) return false; // UTF-16 surrogate half
-      i += 3;
-      continue;
-    }
-    if (b0 >= 0xf0 && b0 <= 0xf4) {
-      if (i + 3 >= len) return false;
-      const b1 = buf[i + 1];
-      const b2 = buf[i + 2];
-      const b3 = buf[i + 3];
-      if ((b1 & 0xc0) !== 0x80 || (b2 & 0xc0) !== 0x80 || (b3 & 0xc0) !== 0x80) return false;
-      if (b0 === 0xf0 && b1 < 0x90) return false; // overlong
-      if (b0 === 0xf4 && b1 > 0x8f) return false; // > U+10FFFF
-      i += 4;
-      continue;
-    }
-    return false;
-  }
-  return true;
-}
-
 function leadingJsonWhitespaceLen(buf: Uint8Array): number {
   let i = 0;
   while (i < buf.length) {
@@ -107,6 +67,7 @@ type LexContainer = {
 type LexItemType = 'object' | 'array' | 'string' | 'scalar';
 
 const QUOTATION_MARK = 0x22;
+const CLOSING_QUOTE_BYTES = new Uint8Array([QUOTATION_MARK]);
 const REVERSE_SOLIDUS = 0x5c;
 const LEFT_BRACE = 0x7b;
 const RIGHT_BRACE = 0x7d;
@@ -155,6 +116,10 @@ function isScalarDelimiter(byte: number): boolean {
 
 export function createItemExtractor(r2Key: string, options: ItemExtractorOptions = {}) {
   const pending: Record<string, unknown>[] = [];
+  // Raw whole-item JSON byte spans aligned 1-to-1 with `pending`. Completed
+  // object items are recorded from the byte lexer; oversized and non-object
+  // elements never enter `pending` and are not recorded.
+  const pendingItemByteLengths: number[] = [];
   let parseError: Error | null = null;
   let skippedItemCount = 0;
   let oversizedItemCount = 0;
@@ -203,42 +168,47 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   let lexerRootArrayHead = 0;
   let currentDataArrayTracked = false;
   let lexerItemMissingComma = false;
-  // Streaming RFC 3629 UTF-8 state for skipped oversized-item bytes (including held utf8Tail).
-  let skipUtf8Rem = 0;
-  let skipUtf8Min = 0x80;
-  let skipUtf8Max = 0xbf;
+  // Non-data string tokens longer than the forwarding cap have their interior
+  // bytes validated here but withheld from @streamparser/json's tokenizer so it
+  // cannot buffer arbitrarily large decoded strings.
+  let lexerSkippingNonDataString = false;
+  // Streaming RFC 3629 UTF-8 state shared by the primary lexer pass and the
+  // oversized-item byte-skip pass. Every payload byte is validated once.
+  let utf8Rem = 0;
+  let utf8Min = 0x80;
+  let utf8Max = 0xbf;
 
-  function resetSkipUtf8() {
-    skipUtf8Rem = 0;
-    skipUtf8Min = 0x80;
-    skipUtf8Max = 0xbf;
+  function resetUtf8() {
+    utf8Rem = 0;
+    utf8Min = 0x80;
+    utf8Max = 0xbf;
   }
 
-  function stepSkipUtf8(byte: number): boolean {
-    if (skipUtf8Rem > 0) {
-      if (byte < skipUtf8Min || byte > skipUtf8Max) return false;
-      skipUtf8Rem -= 1;
-      skipUtf8Min = 0x80;
-      skipUtf8Max = 0xbf;
+  function stepUtf8(byte: number): boolean {
+    if (utf8Rem > 0) {
+      if (byte < utf8Min || byte > utf8Max) return false;
+      utf8Rem -= 1;
+      utf8Min = 0x80;
+      utf8Max = 0xbf;
       return true;
     }
     if (byte <= 0x7f) return true;
     if (byte >= 0xc2 && byte <= 0xdf) {
-      skipUtf8Rem = 1;
-      skipUtf8Min = 0x80;
-      skipUtf8Max = 0xbf;
+      utf8Rem = 1;
+      utf8Min = 0x80;
+      utf8Max = 0xbf;
       return true;
     }
     if (byte >= 0xe0 && byte <= 0xef) {
-      skipUtf8Rem = 2;
-      skipUtf8Min = byte === 0xe0 ? 0xa0 : 0x80;
-      skipUtf8Max = byte === 0xed ? 0x9f : 0xbf;
+      utf8Rem = 2;
+      utf8Min = byte === 0xe0 ? 0xa0 : 0x80;
+      utf8Max = byte === 0xed ? 0x9f : 0xbf;
       return true;
     }
     if (byte >= 0xf0 && byte <= 0xf4) {
-      skipUtf8Rem = 3;
-      skipUtf8Min = byte === 0xf0 ? 0x90 : 0x80;
-      skipUtf8Max = byte === 0xf4 ? 0x8f : 0xbf;
+      utf8Rem = 3;
+      utf8Min = byte === 0xf0 ? 0x90 : 0x80;
+      utf8Max = byte === 0xf4 ? 0x8f : 0xbf;
       return true;
     }
     return false;
@@ -786,6 +756,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         (lexerItemType === 'object' || lexerItemType === 'array') &&
         lexerStack.length < lexerItemRootDepth
       ) {
+        if (!lexerByteSkipping && lexerItemType === 'object' && options.validateStructure) {
+          pendingItemByteLengths.push(lexerItemBytes);
+        }
         endLexerItem();
         return true;
       }
@@ -1026,13 +999,6 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       toWrite = combined.subarray(0, combined.length - tailLen);
     }
     if (toWrite.length === 0) return;
-    if (!isValidUtf8(toWrite)) {
-      activeTokenizer = null;
-      itemParser = null;
-      utf8Tail = EMPTY_BYTES;
-      setParseError('Invalid UTF-8 byte sequence in JSON stream');
-      return;
-    }
 
     let slicePos = 0;
     while (slicePos < toWrite.length && !parseError) {
@@ -1102,16 +1068,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         maxBytes: MAX_SINGLE_ITEM_BYTES,
       });
     }
-    resetSkipUtf8();
-    for (let k = 0; k < utf8Tail.length; k += 1) {
-      if (!stepSkipUtf8(utf8Tail[k])) {
-        activeTokenizer = null;
-        itemParser = null;
-        utf8Tail = EMPTY_BYTES;
-        setParseError('Invalid UTF-8 byte sequence at oversized item boundary');
-        return;
-      }
-    }
+    // The primary lexer pass already validated every byte up to this boundary,
+    // including any bytes held in utf8Tail. Reuse that state instead of
+    // replaying or double-validating them.
     const tokenizerSawItem = itemParser !== null || (type === 'array' && skippingItem);
     skippingItem = true;
     itemParser = null;
@@ -1128,8 +1087,8 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   }
 
   function finishByteSkip() {
-    if (skipUtf8Rem !== 0) {
-      resetSkipUtf8();
+    if (utf8Rem !== 0) {
+      resetUtf8();
       lexerByteSkipping = false;
       lexerSkipKind = null;
       skippingItem = false;
@@ -1138,7 +1097,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       setParseError('Incomplete UTF-8 byte sequence inside skipped oversized item');
       return;
     }
-    resetSkipUtf8();
+    resetUtf8();
     lexerByteSkipping = false;
     lexerSkipKind = null;
     skippingItem = false;
@@ -1205,7 +1164,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
         let i = cursor;
         while (i < chunk.length && !parseError) {
           const byte = chunk[i];
-          if (!stepSkipUtf8(byte)) {
+          if (!stepUtf8(byte)) {
             setParseError('Invalid UTF-8 byte sequence inside skipped oversized item');
             cursor = i + 1;
             return;
@@ -1276,9 +1235,39 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
             break;
           }
         }
-        stepLexerByte(byte, Boolean(options.validateStructure));
+        if (!stepUtf8(byte)) {
+          activeTokenizer = null;
+          itemParser = null;
+          utf8Tail = EMPTY_BYTES;
+          setParseError('Invalid UTF-8 byte sequence in JSON stream');
+          return;
+        }
+        const wasSkippingNonDataString = lexerSkippingNonDataString;
+        stepLexerByte(byte, wasSkippingNonDataString || Boolean(options.validateStructure));
         if (parseError) return;
         i += 1;
+        if (wasSkippingNonDataString) {
+          if (!lexerInString) {
+            lexerSkippingNonDataString = false;
+            writeSliceToTokenizer(CLOSING_QUOTE_BYTES);
+            if (parseError) return;
+            cursor = i;
+          }
+        } else if (
+          !lexerItemActive &&
+          lexerInString &&
+          !lexerEscape &&
+          lexerUnicode === 0 &&
+          utf8Rem === 0 &&
+          lexerTokenBytes >= ROOT_KEY_RAW_CAP
+        ) {
+          if (i > cursor) {
+            writeSliceToTokenizer(chunk.subarray(cursor, i));
+            if (parseError) return;
+            cursor = i;
+          }
+          lexerSkippingNonDataString = true;
+        }
         // Flush before the per-chunk root-array FIFO grows large on crafted
         // `[[],...]` payloads, bounding memory to O(1) without quadratic copying.
         if (lexerRootArrays.length >= 4096) break;
@@ -1304,8 +1293,10 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       }
 
       if (i > cursor) {
-        writeSliceToTokenizer(chunk.subarray(cursor, i));
-        if (parseError) return;
+        if (!lexerSkippingNonDataString) {
+          writeSliceToTokenizer(chunk.subarray(cursor, i));
+          if (parseError) return;
+        }
         cursor = i;
       }
     }
@@ -1321,8 +1312,9 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       setParseError('Tokenizer ended in the middle of a token (state: skipped item)');
       return;
     }
-    if (utf8Tail.length > 0) {
+    if (utf8Rem !== 0 || utf8Tail.length > 0) {
       utf8Tail = EMPTY_BYTES;
+      resetUtf8();
       setParseError('Incomplete UTF-8 byte sequence at end of JSON stream');
       return;
     }
@@ -1332,6 +1324,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
   return {
     tokenizer: { write, end },
     pending,
+    pendingItemByteLengths,
     getParseError: () => parseError,
     getDataArray: () => dataArray,
     hasUniqueDataArray: () => rootDataMembers === 1 && dataArray === 'present',
@@ -1348,6 +1341,7 @@ export function createItemExtractor(r2Key: string, options: ItemExtractorOptions
       !lexerItemActive &&
       !lexerByteSkipping &&
       lexerStack.length === 0 &&
-      !lexerInString,
+      !lexerInString &&
+      !lexerSkippingNonDataString,
   };
 }

@@ -37,6 +37,7 @@ import {
   isCodingPlanDisabledForNewSignups,
   type CodingPlanId,
 } from '@/lib/coding-plans/pricing';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   codingPlanTerminationValues,
@@ -104,17 +105,6 @@ export class CodingPlanCredentialReassignmentError extends Error {
 
 function credentialReassignmentError(message: string): CodingPlanCredentialReassignmentError {
   return new CodingPlanCredentialReassignmentError(message);
-}
-
-function databaseConstraint(error: unknown): string | null {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
-    if ('constraint' in current && typeof current.constraint === 'string') {
-      return current.constraint;
-    }
-    current = 'cause' in current ? current.cause : null;
-  }
-  return null;
 }
 
 // Credential validation calls the live provider API per key. Bound the fan-out so
@@ -968,7 +958,7 @@ export async function uploadKeysToInventory(
     if (error instanceof Error && error.message.includes('already present in inventory')) {
       throw new CodingPlanInventoryUploadError(error.message);
     }
-    if (databaseConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
+    if (getUniqueViolationConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
       throw new CodingPlanInventoryUploadError(
         'One or more BytePlus seats are already attached to inventory.'
       );
@@ -1421,7 +1411,7 @@ export async function replaceInventoryCredential(
     });
   } catch (error) {
     if (error instanceof CodingPlanInventoryReplacementError) throw error;
-    if (databaseConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
+    if (getUniqueViolationConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
       throw inventoryReplacementError(
         'The resolved BytePlus seat is already attached to inventory.'
       );

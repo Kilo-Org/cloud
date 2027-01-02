@@ -418,13 +418,13 @@ export type GatewayDeniedModelsRequest = Omit<AutoRoutingDeniedModelsRequest, 'o
     | { organizationId: string | null; apiKind: GatewayChatApiKind }
   );
 
-async function mayNameCatalogModeKeyModel(model: string): Promise<boolean> {
+export async function mayNameCatalogModeKeyModel(model: string): Promise<boolean> {
   if (isByokPrivateModelId(model.toLowerCase())) return true;
   const directByok = await getDirectByokModel(model.toLowerCase());
   return directByok !== null && supportsCatalogMode(directByok.provider);
 }
 
-async function resolveCatalogModeCandidateIds(
+export async function resolveCatalogModeCandidateIds(
   candidateIds: ReadonlyArray<string>,
   loadStoredByokKeys: () => Promise<StoredByokKeys>
 ): Promise<string[]> {

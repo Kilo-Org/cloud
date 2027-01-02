@@ -38,3 +38,24 @@ export const securityFindingSelection = {
   owned_by_organization_id: security_findings.owned_by_organization_id,
   owned_by_user_id: security_findings.owned_by_user_id,
 };
+
+export const analysisCallbackFindingSelection = {
+  id: security_findings.id,
+  owned_by_organization_id: security_findings.owned_by_organization_id,
+  owned_by_user_id: security_findings.owned_by_user_id,
+  severity: security_findings.severity,
+  package_name: security_findings.package_name,
+  package_ecosystem: security_findings.package_ecosystem,
+  dependency_scope: security_findings.dependency_scope,
+  cve_id: security_findings.cve_id,
+  ghsa_id: security_findings.ghsa_id,
+  title: security_findings.title,
+  vulnerable_version_range: security_findings.vulnerable_version_range,
+  patched_version: security_findings.patched_version,
+  analysis_status: security_findings.analysis_status,
+  analysis: security_findings.analysis,
+  analysis_started_at: security_findings.analysis_started_at,
+  session_id: security_findings.session_id,
+  cli_session_id: security_findings.cli_session_id,
+  ignored_reason: security_findings.ignored_reason,
+} as const;

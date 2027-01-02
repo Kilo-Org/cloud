@@ -3,35 +3,15 @@ import { describe, expect, it } from 'vitest';
 import {
   ANALYSIS_MODES,
   AnalysisModeSchema,
-  canManageSecurityAgent,
-  getSecurityAgentAuditUrl,
   getSecurityRepositoriesInScope,
   getSettingsBackGuardOptions,
   getSettingsDirtyState,
   isSecurityConfigPatchDirty,
   isValidDayCount,
-  parseDayCount,
   SlaDayCountSchema,
 } from './settings';
 
 describe('Security Agent helpers', () => {
-  it('builds owner-aware web audit URLs', () => {
-    expect(getSecurityAgentAuditUrl('https://app.kilo.ai/', 'personal')).toBe(
-      'https://app.kilo.ai/security-agent/audit-report'
-    );
-    expect(getSecurityAgentAuditUrl('https://app.kilo.ai', 'org_123')).toBe(
-      'https://app.kilo.ai/organizations/org_123/security-agent/audit-report'
-    );
-  });
-
-  it('allows only personal, owner, admin, and billing manager policy changes', () => {
-    expect(canManageSecurityAgent('personal', undefined)).toBe(true);
-    expect(canManageSecurityAgent('org_123', 'owner')).toBe(true);
-    expect(canManageSecurityAgent('org_123', 'admin')).toBe(true);
-    expect(canManageSecurityAgent('org_123', 'billing_manager')).toBe(true);
-    expect(canManageSecurityAgent('org_123', 'member')).toBe(false);
-  });
-
   it('compares scalar and repository-array patches', () => {
     const config = {
       analysisMode: 'auto',
@@ -185,39 +165,6 @@ describe('getSettingsBackGuardOptions', () => {
   });
 });
 
-describe('parseDayCount', () => {
-  it('parses a plain integer string', () => {
-    expect(parseDayCount('30')).toBe(30);
-  });
-
-  it('parses keypad digit systems to the same integers as ASCII', () => {
-    // Arabic-Indic U+0660-0669, Persian U+06F0-06F9, Devanagari U+0966-096F,
-    // fullwidth U+FF10-FF19.
-    expect(parseDayCount('٣٢')).toBe(32);
-    expect(parseDayCount('۳۶۵')).toBe(365);
-    expect(parseDayCount('१२')).toBe(12);
-    expect(parseDayCount('１２')).toBe(12);
-    expect(parseDayCount(' ٣ ')).toBe(3);
-  });
-
-  it('rejects non-digit input', () => {
-    expect(Number.isNaN(parseDayCount('abc'))).toBe(true);
-  });
-
-  it('rejects mixed digit-script and letter input', () => {
-    expect(Number.isNaN(parseDayCount('١a'))).toBe(true);
-    expect(Number.isNaN(parseDayCount('١.5'))).toBe(true);
-  });
-
-  it('rejects empty input', () => {
-    expect(Number.isNaN(parseDayCount(''))).toBe(true);
-  });
-
-  it('rejects decimal input', () => {
-    expect(Number.isNaN(parseDayCount('1.5'))).toBe(true);
-  });
-});
-
 describe('isValidDayCount', () => {
   it('accepts the 1-365 boundary values', () => {
     expect(isValidDayCount(1)).toBe(true);
@@ -280,19 +227,18 @@ describe('invalid day/lead-time input can never classify as dirty-valid', () => 
     slaLowDays: 2,
   };
 
-  const cases: { field: keyof SlaConfig; raw: string }[] = [
-    { field: 'slaNotificationWarningDays', raw: '' },
-    { field: 'slaCriticalDays', raw: '0' },
-    { field: 'slaHighDays', raw: '400' },
-    { field: 'slaMediumDays', raw: 'abc' },
-    { field: 'slaLowDays', raw: '1.5' },
+  const cases: { field: keyof SlaConfig; value: number }[] = [
+    { field: 'slaNotificationWarningDays', value: Number.NaN },
+    { field: 'slaCriticalDays', value: 0 },
+    { field: 'slaHighDays', value: 400 },
+    { field: 'slaMediumDays', value: Number.NaN },
+    { field: 'slaLowDays', value: 1.5 },
   ];
 
-  it.each(cases)('$field = "$raw" forces dirty-invalid, never dirty-valid', ({ field, raw }) => {
-    const parsed = parseDayCount(raw);
-    const valid = isValidDayCount(parsed);
+  it.each(cases)('$field = $value forces dirty-invalid, never dirty-valid', ({ field, value }) => {
+    const valid = isValidDayCount(value);
     expect(valid).toBe(false);
-    const patch: Partial<SlaConfig> = { [field]: parsed };
+    const patch: Partial<SlaConfig> = { [field]: value };
     expect(getSettingsDirtyState(config, patch, valid)).toBe('dirty-invalid');
   });
 });

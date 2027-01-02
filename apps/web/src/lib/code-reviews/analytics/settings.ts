@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { sql } from 'drizzle-orm';
 
 import {
   CodeReviewAgentConfigSchema,
@@ -29,14 +29,6 @@ export function getReviewAnalyticsEnabledFromConfig(config: unknown): boolean {
   }
 
   return parsed.data.review_analytics_enabled ?? DEFAULT_REVIEW_ANALYTICS_ENABLED;
-}
-
-export async function isReviewAnalyticsEnabled(input: {
-  owner: ReviewAnalyticsOwner;
-  platform: ReviewAnalyticsPlatform;
-}): Promise<boolean> {
-  const config = await getReviewAnalyticsConfigRow(input);
-  return getReviewAnalyticsEnabledFromConfig(config?.config);
 }
 
 export async function setReviewAnalyticsEnabled(input: {
@@ -87,23 +79,4 @@ export async function setReviewAnalyticsEnabled(input: {
   }
 
   return getReviewAnalyticsEnabledFromConfig(saved.config);
-}
-
-async function getReviewAnalyticsConfigRow(input: {
-  owner: ReviewAnalyticsOwner;
-  platform: ReviewAnalyticsPlatform;
-}) {
-  const [config] = await db
-    .select()
-    .from(agent_configs)
-    .where(
-      and(
-        eq(agent_configs.agent_type, 'code_review'),
-        eq(agent_configs.platform, input.platform),
-        eq(agent_configs.owned_by_organization_id, input.owner.id)
-      )
-    )
-    .limit(1);
-
-  return config ?? null;
 }

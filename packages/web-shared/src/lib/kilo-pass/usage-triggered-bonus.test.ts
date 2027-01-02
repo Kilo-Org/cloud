@@ -191,7 +191,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -241,7 +240,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
       await maybeIssueKiloPassBonusFromUsageThreshold({
         kiloUserId: user.id,
-        nowIso: currentStreakMonths === 1 ? '2026-10-15T00:00:00Z' : '2026-11-15T00:00:00Z',
         db,
       });
 
@@ -279,7 +277,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -336,7 +333,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -375,7 +371,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -438,7 +433,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -483,7 +477,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -560,7 +553,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-03-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -597,7 +589,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -657,7 +648,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: '2026-06-01T00:00:00.000Z',
       db,
     });
 
@@ -705,7 +695,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: '2026-06-01T00:00:00.000Z',
       db,
     });
 
@@ -741,7 +730,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -806,7 +794,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -928,7 +915,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db: countingDb,
     });
 
@@ -980,7 +966,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
       await maybeIssueKiloPassBonusFromUsageThreshold({
         kiloUserId: user.id,
-        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
         db: countingDb,
       });
 
@@ -1028,7 +1013,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
       db: racingDb,
     });
 
@@ -1093,7 +1077,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
       db: racingDb,
     });
 
@@ -1158,7 +1141,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db: racingDb,
     });
 
@@ -1221,7 +1203,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db: racingDb,
     });
 
@@ -1284,7 +1265,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db: racingDb,
     });
 
@@ -1340,7 +1320,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -1374,7 +1353,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -1430,7 +1408,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
       await maybeIssueKiloPassBonusFromUsageThreshold({
         kiloUserId: user.id,
-        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
         db,
       });
 
@@ -1477,7 +1454,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
       await maybeIssueKiloPassBonusFromUsageThreshold({
         kiloUserId: user.id,
-        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
         db,
       });
 
@@ -1538,7 +1514,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
       await maybeIssueKiloPassBonusFromUsageThreshold({
         kiloUserId: user.id,
-        nowIso: new Date('2026-01-15T00:00:00.000Z').toISOString(),
         db,
       });
 
@@ -1615,7 +1590,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-02-15T00:00:00.000Z').toISOString(),
       db,
     });
 
@@ -1687,7 +1661,6 @@ describe('maybeIssueKiloPassBonusFromUsageThreshold', () => {
 
     await maybeIssueKiloPassBonusFromUsageThreshold({
       kiloUserId: user.id,
-      nowIso: new Date('2026-12-15T00:00:00.000Z').toISOString(),
       db,
     });
 

@@ -2656,6 +2656,100 @@ describe('stack proxy link fault injection', () => {
     expect(f.stack.grants.fresh()).toBe(false);
     await f.stop();
   });
+
+  it('escalates reconnect backoff across prompt post-snapshot closes up to the 30 s cap', async () => {
+    vi.useFakeTimers();
+    const onReady = vi.fn();
+    const onDisconnected = vi.fn();
+    const attempts: number[] = [];
+    const f = link({
+      onReady,
+      onDisconnected,
+      reconnectDelayMs: attempt => {
+        attempts.push(attempt);
+        return 0;
+      },
+    });
+    for (let cycle = 0; cycle < 7; cycle += 1) {
+      const socket = f.sockets[cycle];
+      if (!socket) throw new Error('Missing socket');
+      await handshake(socket);
+      socket.emitClose(1006);
+      await flushMicrotasks();
+      expect(onDisconnected).toHaveBeenCalledTimes(cycle + 1);
+      await vi.waitFor(() => expect(f.sockets).toHaveLength(cycle + 2));
+      expect(attempts).toHaveLength(cycle + 1);
+      // The default delay formula caps at 30 s; the attempt sequence itself must escalate.
+      expect(Math.min(30_000, 500 * 2 ** (attempts[cycle] ?? 0))).toBe(
+        Math.min(30_000, 500 * 2 ** (cycle + 1))
+      );
+    }
+    expect(attempts).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(onReady).toHaveBeenCalledTimes(7);
+    await f.stop();
+  });
+
+  it('does not reset reconnect backoff when unrenewed grants expire on a ready link', async () => {
+    vi.useFakeTimers();
+    const attempts: number[] = [];
+    const f = link({
+      reconnectDelayMs: attempt => {
+        attempts.push(attempt);
+        return 0;
+      },
+    });
+    const [first] = f.sockets;
+    if (!first) throw new Error('Missing socket');
+    await handshake(first);
+    first.emitClose(1006);
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    await handshake(second);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(second.closed).toBe(4408);
+    expect(f.stack.grants.fresh()).toBe(false);
+    await flushMicrotasks();
+    // The link was ready for 30 s, but its grants had expired, so backoff escalates instead of resetting.
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(3));
+    expect(attempts).toEqual([1, 2]);
+    await f.stop();
+  });
+
+  it('resets reconnect backoff after a renewed link stays healthy for 30 s', async () => {
+    vi.useFakeTimers();
+    const attempts: number[] = [];
+    const onDisconnected = vi.fn();
+    const f = link({
+      onDisconnected,
+      reconnectDelayMs: attempt => {
+        attempts.push(attempt);
+        return 0;
+      },
+    });
+    const [first] = f.sockets;
+    if (!first) throw new Error('Missing socket');
+    await handshake(first);
+    first.emitClose(1006);
+    await flushMicrotasks();
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    await handshake(second);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(second.sent.at(-1)).toEqual({ type: 'heartbeat' });
+    second.receive({ type: 'renew', freshForMs: 30_000 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(f.stack.grants.fresh()).toBe(true);
+    second.emitClose(1006);
+    await flushMicrotasks();
+    expect(onDisconnected).toHaveBeenCalledTimes(2);
+    // Backoff resets to attempt 0, so the next reconnect uses the 500 ms base delay.
+    await vi.waitFor(() => expect(f.sockets).toHaveLength(3));
+    expect(attempts).toEqual([1, 0]);
+    await f.stop();
+  });
 });
 
 describe('stack proxy egress over real sockets', () => {

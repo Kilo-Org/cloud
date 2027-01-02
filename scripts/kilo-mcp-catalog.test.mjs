@@ -142,11 +142,9 @@ const prToolingGate = "steps.catalog_changes.outputs.tooling == 'true'";
 // pattern does not.
 const prToolingPattern =
   '^apps/web/src/scripts/mcp-catalog/|^\\.github/workflows/kilo-mcp-catalog\\.yml$|^\\.github/workflows/kilo-mcp-catalog-publish\\.yml$|^scripts/kilo-mcp-catalog\\.test\\.mjs$|^scripts/kilo-mcp-catalog-runtime\\.test\\.mjs$|^scripts/catalog-pr-publish(_test)?\\.py$';
-// Same-repo PRs always take the normal warm lane (21 GiB, full host pnpm
-// seed); the fast lane must never run the web-tRPC dump. Forks fall back to
-// the large Blacksmith runner.
-const prRunnerExpression =
-  "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL) || (vars.RUNNER_LARGE_LABEL || 'ubuntu-latest') }}";
+// The PR job runs on the large Blacksmith runner, which holds the web/tRPC
+// install and root-router dump.
+const prRunnerExpression = "${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404-arm' }}";
 // The paths the change-detection step must recognise. The workflow-path
 // entries tolerate the grep escaping (`\.yml`, `\.test\.mjs`) so the required
 // check keeps running the dump whenever the catalog can actually change, and
@@ -330,22 +328,16 @@ function assertPnpmCacheSteps(job, gate, jobName) {
 }
 
 /**
- * The PR job runs on the warm pool: the ci-tools action selects the baked
- * pnpm and falls back to the pinned installer elsewhere, the pnpm-store action
- * mounts the warm store or a Blacksmith sticky disk, and setup-node reads the
- * repo's .nvmrc without a second pnpm cache because the store is already
- * mounted. Both actions and setup-node are gated on catalog changes, so an
- * unrelated PR pays only the checkout and the tree diff.
+ * The PR job sets up the pinned pnpm and mounts the Blacksmith sticky disk;
+ * setup-node reads the repo's .nvmrc without a second pnpm cache because the
+ * store is already mounted. Both actions and setup-node are gated on catalog
+ * changes, so an unrelated PR pays only the checkout and the tree diff.
  */
-function assertWarmPnpmSteps(job, gate, jobName) {
+function assertPnpmSteps(job, gate, jobName) {
   const ciTools = job.steps.filter(step => step.uses === './.github/actions/ci-tools');
   assert.equal(ciTools.length, 1, `${jobName}: exactly one ci-tools setup step`);
   assert.equal(ciTools[0].if, gate, `${jobName}: ci-tools is gated on catalog changes`);
-  assert.equal(
-    ciTools[0].with?.['baked-tools'],
-    '${{ vars.KWF_BAKED_TOOLS }}',
-    `${jobName}: ci-tools receives the baked-tools switch`
-  );
+  assert.equal(ciTools[0].with, undefined, `${jobName}: ci-tools needs no inputs`);
   const stores = job.steps.filter(step => step.uses === './.github/actions/pnpm-store');
   assert.equal(stores.length, 1, `${jobName}: exactly one pnpm-store mount step`);
   assert.equal(stores[0].if, gate, `${jobName}: the store mount is gated on catalog changes`);
@@ -363,9 +355,10 @@ function assertWarmPnpmSteps(job, gate, jobName) {
   const nodeIndex = job.steps.indexOf(node);
   const installIndex = job.steps.findIndex(step => /^pnpm\b.*\binstall\b/.test(step.run ?? ''));
   assert.ok(
-    job.steps.indexOf(ciTools[0]) < job.steps.indexOf(stores[0]) &&
-      job.steps.indexOf(stores[0]) < nodeIndex &&
-      nodeIndex < installIndex,
+    job.steps.indexOf(ciTools[0]) > -1 &&
+      job.steps.indexOf(stores[0]) > job.steps.indexOf(ciTools[0]) &&
+      nodeIndex > job.steps.indexOf(stores[0]) &&
+      installIndex > nodeIndex,
     `${jobName}: ci-tools, then pnpm-store, then Node, then the install`
   );
 }
@@ -615,8 +608,8 @@ function validate(workflow) {
   );
   assert.equal(
     detect['runs-on'],
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}",
-    `${detectJobName}: fast detection runs on KWF fast-lane runners for same-repo PRs/merge_group/main with Blacksmith fallback`
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}",
+    `${detectJobName}: detection runs on the default Blacksmith runner`
   );
   assert.equal(
     detect.outputs.catalog,
@@ -632,20 +625,9 @@ function validate(workflow) {
   assert.equal(pr.needs, undefined, `${prJobName}: depth-1 job with no dependency hop`);
   assert.equal(pr.name, 'catalog (PR)', 'the required context is published by the single PR job');
   assert.deepEqual(pr.permissions, { contents: 'read' });
-  assert.equal(
-    pr['runs-on'],
-    prRunnerExpression,
-    `${prJobName}: warm pool with Blacksmith fallback`
-  );
-  const prWarmCheckout = findStep(
-    pr,
-    step => step.name === 'Fast warm checkout',
-    'PR warm checkout'
-  );
-  assert.equal(prWarmCheckout.if, "${{ startsWith(runner.name, 'kwf-spot-') }}");
-  assert.equal(prWarmCheckout.env?.GH_TOKEN, undefined, 'the PR warm checkout uses no token');
+  assert.equal(pr['runs-on'], prRunnerExpression, `${prJobName}: large Blacksmith runner`);
   const prCheckout = findStep(pr, step => /\/checkout@/.test(step.uses ?? ''), 'PR checkout');
-  assert.equal(prCheckout.if, "${{ !startsWith(runner.name, 'kwf-spot-') }}");
+  assert.equal(prCheckout.if, undefined);
   assert.equal(prCheckout.with['persist-credentials'], false);
   const prepareCheckout = findStep(
     prepare,
@@ -748,8 +730,8 @@ function validate(workflow) {
   assert.ok(release >= 0, `${prJobName}: the detection step must exist`);
   assert.deepEqual(
     pr.steps.slice(0, release).map(step => step.name ?? step.uses),
-    ['Fast warm checkout', 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'],
-    `${prJobName}: only the two checkouts run before detection`
+    ['useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'],
+    `${prJobName}: only the checkout runs before detection`
   );
   const prPatterns = detectionPatterns(prDetect, prJobName);
   assert.equal(prPatterns.length, 2, `${prJobName}: catalog and tooling patterns`);
@@ -824,7 +806,7 @@ function validate(workflow) {
     /\bsecrets\s*(?:\.|\[)|github\.token|id-token|sts-bundle|kilo_cli_|@kilocode\/cli|KILO_API_KEY|KILO_AUTH_CONTENT/,
     'the PR job needs neither provider auth nor a CLI installation'
   );
-  assertWarmPnpmSteps(pr, prChangeGate, 'PR job');
+  assertPnpmSteps(pr, prChangeGate, 'PR job');
 
   // One install pass covers the wiring check and the dump. Splitting it back
   // into a root-only pass and a wider pass resolves and links the same
@@ -1581,13 +1563,10 @@ for (const [name, defect] of [
     workflow => (workflow.jobs[prJobName].permissions.contents = 'write'),
   ],
   [
-    'the PR job selects the fast lane',
+    'the PR job moves to another runner',
     workflow => {
-      const job = workflow.jobs[prJobName];
-      job['runs-on'] = job['runs-on'].replace(
-        "startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL",
-        "((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))"
-      );
+      workflow.jobs[prJobName]['runs-on'] =
+        "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}";
     },
   ],
   [

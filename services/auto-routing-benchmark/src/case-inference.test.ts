@@ -547,8 +547,28 @@ describe('case inference handler', () => {
     expect(upstream).toHaveLength(0);
   });
 
+  it('skips reconciling a clear payer before dispatch', async () => {
+    gatewayReplies = [sse()];
+    const reconcilePayer = vi.fn(async () => {});
+    const response = await handleCaseInference(deps({ reconcilePayer }), {
+      api: 'chat/completions',
+      request: await request(),
+      db,
+    });
+    expect(response.status).toBe(200);
+    expect(reconcilePayer).not.toHaveBeenCalled();
+    expect(upstream).toHaveLength(1);
+  });
+
   it('re-checks the spend cap after reconciling prior receipts and before dispatch', async () => {
-    const requestId = seedExecutedRequest({ state: 'completed' });
+    const requestId = seedExecutedRequest({ state: 'admitted' });
+    sqlite
+      .prepare(
+        `UPDATE paid_model_requests
+         SET owner_type = 'user', owner_id = 'user-1', platform_covered = 0
+         WHERE id = ?`
+      )
+      .run(requestId);
     const response = await handleCaseInference(
       deps({
         reconcilePayer: async () => {

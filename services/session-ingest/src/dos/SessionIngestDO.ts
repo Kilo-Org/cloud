@@ -134,6 +134,7 @@ import {
 } from './session-live-summary';
 import {
   MAX_KILO_SDK_SESSION_SNAPSHOT_BYTES,
+  PersonalDiffVerificationCache,
   createPreviousPartLayoutChecker,
   personalDiffVersion,
   readKiloSdkMessages,
@@ -612,6 +613,11 @@ type IngestLifecycleEvent =
 
 export { afterIngestOrderCursor, ingestOrderCursor, type IngestOrderCursor };
 
+export type StoredExportStreamResult =
+  | { kind: 'ok'; stream: ReadableStream<Uint8Array> }
+  | { kind: 'deleted' }
+  | { kind: 'missing' };
+
 export type CloneItemType = 'session' | 'message' | 'part' | 'session_diff';
 
 export const CLONE_ITEM_TYPES: CloneItemType[] = ['session', 'message', 'part', 'session_diff'];
@@ -816,6 +822,17 @@ export class SessionIngestDO extends DurableObject<Env> {
   private briefingExcerptInFlight: BriefingExcerptIdentity | null = null;
   /** Count of live activity persists currently awaiting Postgres, so concurrent batches see them. */
   private activityPersistInFlightCount = 0;
+  /** Monotonic row-mutation generation used to reject stale preselected history references. */
+  private mutationGeneration = 0;
+  private readonly personalDiffCache = new PersonalDiffVerificationCache();
+
+  private bumpMutationGeneration(): void {
+    this.mutationGeneration += 1;
+  }
+
+  private invalidatePersonalDiffCache(): void {
+    this.personalDiffCache.invalidate();
+  }
 
   constructor(state: DurableObjectState, env: Env) {
     super(state, env);
@@ -1006,6 +1023,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     });
     if (published === 'retired') {
       if (!this.schemaReady) await this.ensureMigrated();
+      this.invalidatePersonalDiffCache();
       writeIngestMetaValue(this.db, 'deleted', 'true');
     }
     // An acknowledged writer commit authorizes this exact in-memory batch. A failed or
@@ -1057,7 +1075,10 @@ export class SessionIngestDO extends DurableObject<Env> {
                 });
                 // Outside the transaction's catch above, so a SQLite marker
                 // failure propagates instead of reading as 'scope_changed'.
-                if (confirmedRetired) writeIngestMetaValue(this.db, 'deleted', 'true');
+                if (confirmedRetired) {
+                  this.invalidatePersonalDiffCache();
+                  writeIngestMetaValue(this.db, 'deleted', 'true');
+                }
                 return applied;
               }
             )
@@ -1075,6 +1096,7 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   private writePersonalDiffOrganizationFence(): void {
+    this.invalidatePersonalDiffCache();
     writeIngestMetaIfChanged(this.db, {
       key: 'personalDiffOrganizationFence',
       incomingValue: 'true',
@@ -1542,6 +1564,12 @@ export class SessionIngestDO extends DurableObject<Env> {
     };
     const applyLiveRows = () => {
       const ok = this.ctx.storage.transactionSync(writeLiveRows);
+      if (ok) {
+        this.bumpMutationGeneration();
+        if (storedItems.some(item => item.type === 'session_diff')) {
+          this.invalidatePersonalDiffCache();
+        }
+      }
       // Mark activity as in flight synchronously when rows commit to SQLite,
       // before any post-commit await (scoped Postgres COMMIT or scheduleAlarm)
       // can let a concurrent ingest observe stored rows with null activity meta.
@@ -2305,7 +2333,9 @@ export class SessionIngestDO extends DurableObject<Env> {
       if (requestedLimit <= 0 && before !== undefined) return { kind: 'invalid_data' as const };
       return null;
     }
-    return readKiloSdkMessages(this.db, this.env.SESSION_INGEST_R2, params);
+    return readKiloSdkMessages(this.db, this.env.SESSION_INGEST_R2, params, {
+      getMutationGeneration: () => this.mutationGeneration,
+    });
   }
 
   async readLatestAssistantResult() {
@@ -2362,7 +2392,12 @@ export class SessionIngestDO extends DurableObject<Env> {
         ? { kind: 'retryable_failure' }
         : null;
     if (version === null) return pendingResult();
-    const diff = await readProvenPersonalDiff(this.db, this.env.SESSION_INGEST_R2, version);
+    const diff = await readProvenPersonalDiff(
+      this.db,
+      this.env.SESSION_INGEST_R2,
+      version,
+      this.personalDiffCache
+    );
     if (!this.isPersonalDiffSession()) return null;
     const current = readIngestMetaValue(this.db, 'provenPersonalDiffVersion');
     if (current === null) return pendingResult();
@@ -2383,13 +2418,17 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /**
-   * Stream the full stored session for a user-data export, or null when this object has never
-   * stored a session. Unlike `getAllStream`, a missing or uninitialized object is absent rather
-   * than an empty transcript; a stored session with no messages still yields a stream.
+   * Stream the full stored session for a user-data export. Unlike `getAllStream`, a missing or
+   * uninitialized object is absent rather than an empty transcript; a stored session with no
+   * messages still yields a stream. Status checks and stream construction share this DO turn.
    */
-  async getStoredExportStream(): Promise<ReadableStream<Uint8Array> | null> {
-    if (!this.hasStoredSchema()) return null;
-    return this.buildSessionExportStream({});
+  async getStoredExportStream(
+    options: { requireStoredItems?: boolean } = {}
+  ): Promise<StoredExportStreamResult> {
+    if (!this.hasStoredSchema()) return { kind: 'missing' };
+    if (this.isDeleted()) return { kind: 'deleted' };
+    if (options.requireStoredItems && this.isEmpty()) return { kind: 'missing' };
+    return { kind: 'ok', stream: this.buildSessionExportStream({}) };
   }
 
   /** Include later messages using the same session-info projection as snapshot shares. */
@@ -3713,6 +3752,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (this.ctx.id.name && this.ctx.id.name !== doKey)
       throw new Error('Session identity conflict');
     if (!this.schemaReady) await this.ensureMigrated();
+    this.invalidatePersonalDiffCache();
     writeIngestMetaValue(this.db, 'deleted', 'true');
   }
 
@@ -3720,6 +3760,7 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (this.isDeleted()) return true;
     if (!(await readCommittedSessionRetirement(this.env, kiloUserId, sessionId))) return false;
     if (!this.schemaReady) await this.ensureMigrated();
+    this.invalidatePersonalDiffCache();
     writeIngestMetaValue(this.db, 'deleted', 'true');
     return true;
   }
@@ -3747,6 +3788,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     kiloUserId: string;
     sessionId: string;
   }): Promise<void> {
+    this.bumpMutationGeneration();
+    this.invalidatePersonalDiffCache();
     if (!this.schemaReady) await this.ensureMigrated();
     this.db
       .insert(ingestMeta)
@@ -3765,6 +3808,8 @@ export class SessionIngestDO extends DurableObject<Env> {
     kiloUserId: string;
     sessionId: string;
   }): Promise<void> {
+    this.bumpMutationGeneration();
+    this.invalidatePersonalDiffCache();
     await this.ctx.storage.deleteAlarm();
     await Promise.allSettled([...this.activeR2Writes]);
     const keys = new Set(
@@ -3800,6 +3845,8 @@ export class SessionIngestDO extends DurableObject<Env> {
       this.db.delete(agentNotificationDispatch).run();
       this.db.delete(ingestMeta).where(ne(ingestMeta.key, 'deleted')).run();
     });
+    this.bumpMutationGeneration();
+    this.invalidatePersonalDiffCache();
     await this.ctx.storage.deleteAlarm();
   }
 
@@ -3828,6 +3875,8 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   private async wipeStorage(kiloUserId: string, sessionId: string): Promise<void> {
+    this.bumpMutationGeneration();
+    this.invalidatePersonalDiffCache();
     if ((await this.isRetired(kiloUserId, sessionId)) || this.isDeleted()) {
       throw new Error('Session deleted');
     }
@@ -3851,6 +3900,8 @@ export class SessionIngestDO extends DurableObject<Env> {
       this.db.delete(agentNotificationDispatch).run();
       this.db.delete(ingestMeta).run();
     });
+    this.bumpMutationGeneration();
+    this.invalidatePersonalDiffCache();
     await this.ctx.storage.deleteAlarm();
 
     // Delete the captured R2 objects last, after the SQLite wipe is complete.
@@ -4032,54 +4083,60 @@ export class SessionIngestDO extends DurableObject<Env> {
       };
     }
 
-    for (const row of params.rows) {
-      // A copied message row keeps the same contribution rule the ingest path stores, so a
-      // replacement in the destination never reads the copied body either.
-      const costUsd =
-        row.itemType === 'message'
-          ? storedAssistantMessageCostUsd({
-              item_data: row.itemData,
-              item_data_r2_key: row.itemDataR2Key,
-            })
-          : null;
-      this.db
-        .insert(ingestItems)
-        .values({
-          item_id: row.itemId,
-          item_type: row.itemType,
-          item_data: row.itemData,
-          item_data_r2_key: row.itemDataR2Key,
-          ingested_at: row.ingestedAt,
-          cost_usd: costUsd,
-        })
-        .onConflictDoUpdate({
-          target: ingestItems.item_id,
-          set: {
+    // The rows and stage metadata commit together so a failed insert cannot leave partial
+    // cloned rows visible under an unchanged mutation generation.
+    this.ctx.storage.transactionSync(() => {
+      for (const row of params.rows) {
+        // A copied message row keeps the same contribution rule the ingest path stores, so a
+        // replacement in the destination never reads the copied body either.
+        const costUsd =
+          row.itemType === 'message'
+            ? storedAssistantMessageCostUsd({
+                item_data: row.itemData,
+                item_data_r2_key: row.itemDataR2Key,
+              })
+            : null;
+        this.db
+          .insert(ingestItems)
+          .values({
+            item_id: row.itemId,
             item_type: row.itemType,
             item_data: row.itemData,
             item_data_r2_key: row.itemDataR2Key,
             ingested_at: row.ingestedAt,
             cost_usd: costUsd,
-          },
-        })
-        .run();
-    }
+          })
+          .onConflictDoUpdate({
+            target: ingestItems.item_id,
+            set: {
+              item_type: row.itemType,
+              item_data: row.itemData,
+              item_data_r2_key: row.itemDataR2Key,
+              ingested_at: row.ingestedAt,
+              cost_usd: costUsd,
+            },
+          })
+          .run();
+      }
 
-    writeCloneMeta(this.db, 'cloneSourceSessionId', params.sourceSessionId);
-    writeCloneMeta(this.db, 'cloneDestinationSessionId', params.destinationSessionId);
-    // Staged rows are written here, outside the ingest loop, so the running cost no longer
-    // describes them: drop it and let the destination seed from its copied rows once.
-    this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
-    // Keep "no cut key <=> full clone" true on every write, without relying on
-    // resets wiping the whole meta table.
-    if (params.upToMessageId !== undefined) {
-      writeCloneMeta(this.db, 'cloneUpToMessageId', params.upToMessageId);
-    } else {
-      this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'cloneUpToMessageId')).run();
-    }
-    writeCloneMeta(this.db, 'cloneNextCursor', JSON.stringify(params.nextCursor));
-    writeCloneMeta(this.db, 'cloneRollingDigest', params.rollingDigest);
-    writeCloneMeta(this.db, 'cloneCopiedItemCount', String(params.copiedItemCount));
+      writeCloneMeta(this.db, 'cloneSourceSessionId', params.sourceSessionId);
+      writeCloneMeta(this.db, 'cloneDestinationSessionId', params.destinationSessionId);
+      // Staged rows are written here, outside the ingest loop, so the running cost no longer
+      // describes them: drop it and let the destination seed from its copied rows once.
+      this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
+      // Keep "no cut key <=> full clone" true on every write, without relying on
+      // resets wiping the whole meta table.
+      if (params.upToMessageId !== undefined) {
+        writeCloneMeta(this.db, 'cloneUpToMessageId', params.upToMessageId);
+      } else {
+        this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'cloneUpToMessageId')).run();
+      }
+      writeCloneMeta(this.db, 'cloneNextCursor', JSON.stringify(params.nextCursor));
+      writeCloneMeta(this.db, 'cloneRollingDigest', params.rollingDigest);
+      writeCloneMeta(this.db, 'cloneCopiedItemCount', String(params.copiedItemCount));
+    });
+    this.bumpMutationGeneration();
+    this.invalidatePersonalDiffCache();
 
     return {
       status: 'staged',

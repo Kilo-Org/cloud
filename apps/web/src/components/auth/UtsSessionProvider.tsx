@@ -20,6 +20,7 @@ import {
 } from '@/lib/auth/browser-sign-out';
 import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
+import { clearAuditReportQueries } from '@/lib/security-agent/audit-report-query';
 import { clearAgentProfileQueries } from '@/lib/cloud-agent/profile-query-cache';
 import {
   BROWSER_SESSION_CHECK_HEADER,
@@ -73,6 +74,7 @@ export function useBrowserViewer() {
   return {
     status: uts?.status ?? 'loading',
     identityPending: user === undefined,
+    identityUnavailable: viewer.kind === 'unavailable',
     id: user?.id,
     kiloUserId: user?.id,
     name: user?.google_user_name,
@@ -238,9 +240,11 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   }, []);
 
   const clearSignedInDevices = useCallback(() => {
-    // Cached device lists are session-scoped; a sign-out, session end, or back-forward cache
-    // restore must not let a later mount reuse them, even when no devices card is mounted.
+    // Cached device lists and audit reports are session-scoped; a sign-out, session end, or
+    // back-forward cache restore must not let a later mount reuse them, even when no card or
+    // report page is mounted.
     queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
+    clearAuditReportQueries(queryClient);
   }, [queryClient]);
 
   const clearKiloPassQueries = useCallback(() => {

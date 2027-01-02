@@ -89,6 +89,9 @@ const GITLAB_SEGMENTS = ['platform=gitlab', 'identity=acme', 'identity=review-co
 /** The diff position the comment-composer screen insists on. */
 const COMPOSER_POSITION = ['path=src/greeting.ts', 'side=RIGHT', 'line=2'];
 
+/** The head SHA the fixture's overview returns for the merge fence. */
+const MERGE_HEAD_SHA = '0123456789abcdef0123456789abcdef01234567';
+
 /**
  * The long body the route screens open with under `state=long`: the edit
  * sheet takes it as its `body` param, the two composers as the draft they
@@ -126,6 +129,9 @@ function screenParams(surface: PrReviewRouteSurface, query: string): string[] {
     // lives in the discussion list. The GitHub route carries the body.
     const body = /(?:^|&)state=long(?:&|$)/.test(query) ? LONG_BODY : MARKDOWN_BODY;
     return [...GITHUB_TRIPLE, 'commentId=1', 'kind=review', `body=${encodeURIComponent(body)}`];
+  }
+  if (surface === 'screen-merge') {
+    return [...shape, `expectedHeadSha=${MERGE_HEAD_SHA}`];
   }
   return [...shape];
 }

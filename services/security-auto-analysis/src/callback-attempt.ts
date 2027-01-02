@@ -7,8 +7,8 @@ import {
 import { timingSafeEqual } from '@kilocode/encryption';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { securityFindingSelection } from './db/finding-selection.js';
-import type { SecurityFindingRecord } from './db/queries.js';
+import { analysisCallbackFindingSelection } from './db/finding-selection.js';
+import type { AnalysisCallbackFindingRecord } from './db/queries.js';
 
 // clock_timestamp() is volatile, so Hyperdrive never answers these authorization reads from its cache.
 const LIVE_READ = sql<string>`clock_timestamp()`;
@@ -19,10 +19,15 @@ type CallbackAttemptState = 'running' | 'not-yet-running' | 'inactive';
 
 type AttemptFailure = { status: 'not-yet-running' | 'inactive' };
 type VerifiedAttempt =
-  | { status: 'running'; db: WorkerDb; claimToken: string; finding?: SecurityFindingRecord }
+  | { status: 'running'; db: WorkerDb; claimToken: string; finding?: AnalysisCallbackFindingRecord }
   | AttemptFailure;
 type VerifiedFoundAttempt =
-  | { status: 'running'; db: WorkerDb; claimToken: string; finding: SecurityFindingRecord }
+  | {
+      status: 'running';
+      db: WorkerDb;
+      claimToken: string;
+      finding: AnalysisCallbackFindingRecord;
+    }
   | AttemptFailure;
 
 async function verifyAnalysisAttempt(
@@ -56,11 +61,11 @@ async function verifyAnalysisAttempt(
     liveRead: LIVE_READ,
   };
   let row:
-    | { queueStatus: string; claimToken: string | null; finding?: SecurityFindingRecord }
+    | { queueStatus: string; claimToken: string | null; finding?: AnalysisCallbackFindingRecord }
     | undefined;
   if (includeFinding) {
     [row] = await db
-      .select({ ...fields, finding: securityFindingSelection })
+      .select({ ...fields, finding: analysisCallbackFindingSelection })
       .from(security_analysis_queue)
       .innerJoin(security_findings, eq(security_findings.id, security_analysis_queue.finding_id))
       .where(where)
@@ -96,7 +101,7 @@ export type VerifiedAnalysisCallbackAttempt =
   | {
       status: 'running';
       db: WorkerDb;
-      finding: SecurityFindingRecord;
+      finding: AnalysisCallbackFindingRecord;
       activeAttemptToken: string;
     }
   | { status: 'not-yet-running' | 'inactive' };

@@ -100,6 +100,31 @@ describe('mobile timing sequencer', () => {
     }
   });
 
+  it('partitions both mobile projects across 4 related shards exactly once each', async () => {
+    const specs = sampleSpecs(manifest);
+    const shards: TestSpecification[][] = [];
+    for (let index = 1; index <= 4; index += 1) {
+      const sequencer = createSequencer({ index, count: 4 });
+      shards.push(await sequencer.shard(specs));
+    }
+    expectExactPartition(specs, shards);
+    for (const shard of shards) {
+      const weights = shard.map(spec => weightOf(spec, manifest));
+      expect(weights).toEqual([...weights].sort((left, right) => right - left));
+    }
+  });
+
+  it('keeps a related selection smaller than four specs lossless across four shards', async () => {
+    const specs = sampleSpecs(manifest).slice(0, 2);
+    const shards: TestSpecification[][] = [];
+    for (let index = 1; index <= 4; index += 1) {
+      const sequencer = createSequencer({ index, count: 4 });
+      shards.push(await sequencer.shard(specs));
+    }
+    expectExactPartition(specs, shards);
+    expect(shards.filter(shard => shard.length === 0)).toHaveLength(2);
+  });
+
   it('keeps pure-only and mounted-only projects exactly partitioned', async () => {
     const specs = sampleSpecs(manifest);
     const pure = specs.filter(spec => spec.project.name === 'mobile-pure');

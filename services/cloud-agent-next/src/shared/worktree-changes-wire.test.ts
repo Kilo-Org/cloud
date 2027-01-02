@@ -1,3 +1,4 @@
+import { WORKTREE_CHANGES_READY_EVENT as CANONICAL_WORKTREE_CHANGES_READY_EVENT } from '@kilocode/app-shared/cloud-agent';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { z } from 'zod';
 import {
@@ -44,6 +45,7 @@ import {
   type WorktreeChangesFile,
   type WorktreeFileRecord,
 } from './worktree-changes-wire.js';
+import { WORKTREE_CHANGES_READY_EVENT } from './protocol.js';
 
 const file: WorktreeChangesFile = {
   path: 'src/example.ts',
@@ -85,6 +87,12 @@ const fileSchemas = [worktreeChangesFileSchema, publicFileSchema];
 const captureSchemas = [sessionGitSummaryResultSchema, worktreeChangesCaptureSchema];
 const fileRecordSchemas = [worktreeFileRecordSchema, publicFileRecordSchema];
 const snapshotCaptureSchemas = [sessionGitSnapshotResultSchema, publicSnapshotCaptureSchema];
+
+describe('worktree changes ready event parity', () => {
+  it('keeps the worker event mirror equal to the canonical cloud-agent contract', () => {
+    expect(WORKTREE_CHANGES_READY_EVENT).toBe(CANONICAL_WORKTREE_CHANGES_READY_EVENT);
+  });
+});
 
 describe('standalone worktree wire/public schema parity', () => {
   it('accepts independent net recovery and rejects duplicate or oversized recovery in both contracts', () => {

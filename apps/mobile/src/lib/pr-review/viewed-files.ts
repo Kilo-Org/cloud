@@ -40,7 +40,6 @@ const rawViewedFileMapSchema = z.record(z.string(), z.unknown());
 const VIEWED_FILES_PR_LIMIT = 20;
 const VIEWED_FILES_CACHE_TTL_MS = 60_000;
 const SHARD_READ_MAX_ATTEMPTS = 5;
-const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 const VIEWED_PATHS_SCOPE = `${PR_REVIEW_VIEWED_KEY}:paths`;
 
 /** The encrypted-KV calls this module uses, kept structural so the lazy import
@@ -1222,33 +1221,6 @@ async function toggleViewedFileLegacyFallback(
   writeEpoch += 1;
 }
 
-async function delayMs(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-  setTimeout(() => {
-    resolve(undefined);
-  }, ms);
-  await promise;
-}
-
-// Mirrors deleteStoredValueWithRetry's cadence: a scope clear that gives up
-// after one attempt leaves durable shards behind for the next account to read.
-async function clearKvScopeWithRetry(kv: ViewedFilesKv): Promise<void> {
-  for (const retryDelayMs of KV_CLEAR_RETRY_DELAYS_MS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      await kv.clearScope(PR_REVIEW_VIEWED_KEY);
-      // eslint-disable-next-line no-await-in-loop -- the path scope clears alongside the metadata scope
-      await kv.clearScope(VIEWED_PATHS_SCOPE);
-      return;
-    } catch {
-      // eslint-disable-next-line no-await-in-loop -- backoff between attempts
-      await delayMs(retryDelayMs);
-    }
-  }
-  await kv.clearScope(PR_REVIEW_VIEWED_KEY);
-  await kv.clearScope(VIEWED_PATHS_SCOPE);
-}
-
 export async function clearViewedFiles(): Promise<void> {
   storeFence.beginClear();
   shardCache.clear();
@@ -1263,6 +1235,10 @@ export async function clearViewedFiles(): Promise<void> {
       lastTouchedKey = null;
       legacyFallbackMap = {};
       const kv = await loadKv();
+      // Without encrypted KV only the legacy key is deleted. Writing a durable
+      // fence here could never be removed by recordClearSuccess (no KV scope
+      // can prove the clear landed), permanently blocking the legacy fallback.
+      const preDeleteFencePersisted = kv ? await storeFence.writeClearFence(kv) : false;
       const failures: Error[] = [];
       let legacyDeleteFailed = false;
       const recordFailure = (error: unknown): void => {
@@ -1270,7 +1246,7 @@ export async function clearViewedFiles(): Promise<void> {
       };
       if (kv) {
         try {
-          await clearKvScopeWithRetry(kv);
+          await storeFence.clearDataScopesWithRetry(kv);
         } catch (error) {
           recordFailure(error);
         }
@@ -1287,7 +1263,8 @@ export async function clearViewedFiles(): Promise<void> {
       if (failure !== undefined) {
         const { clearFencePersisted, legacyMarkerPersisted } = await storeFence.recordClearFailure(
           kv,
-          legacyDeleteFailed
+          legacyDeleteFailed,
+          preDeleteFencePersisted
         );
         if (!clearFencePersisted || !legacyMarkerPersisted) {
           captureTelemetry({

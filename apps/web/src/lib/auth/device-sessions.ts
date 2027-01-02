@@ -8,6 +8,7 @@ import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { createHash, randomBytes } from 'node:crypto';
+import { deleteExpiredRowsInBatches } from './delete-expired-rows';
 import { persistAttestedKey, type VerifyAdmissionOk } from './native-admission';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -970,21 +971,11 @@ export const DEVICE_REFRESH_TOKEN_CLEANUP_MAX_BATCHES = 10;
  */
 export async function cleanupExpiredDeviceRefreshTokens(): Promise<number> {
   const cutoff = new Date().toISOString();
-  let deleted = 0;
-  for (let batch = 0; batch < DEVICE_REFRESH_TOKEN_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${device_refresh_tokens}
-      WHERE token_hash = ANY (ARRAY(
-        SELECT token_hash FROM ${device_refresh_tokens}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    deleted += batchDeleted;
-    if (batchDeleted < DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE) break;
-  }
-  return deleted;
+  return deleteExpiredRowsInBatches({
+    table: device_refresh_tokens,
+    keyColumn: 'token_hash',
+    cutoff,
+    batchSize: DEVICE_REFRESH_TOKEN_CLEANUP_BATCH_SIZE,
+    maxBatches: DEVICE_REFRESH_TOKEN_CLEANUP_MAX_BATCHES,
+  });
 }

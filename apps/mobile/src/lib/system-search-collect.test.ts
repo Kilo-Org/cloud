@@ -2,6 +2,7 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the SecureStore mock and the unused query function settle without await because they resolve immediately */
 import { CODE_REVIEW_PLATFORMS } from '@kilocode/app-shared/code-review';
 import type * as CodeReviewModule from '@kilocode/app-shared/code-review';
+import type * as OrganizationsModule from '@kilocode/app-shared/organizations';
 import { SECURITY_FINDING_QUERY_NARROWING_KEYS } from '@kilocode/app-shared/security-agent';
 import { QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +34,21 @@ vi.mock('expo-secure-store', () => ({
   setItemAsync: vi.fn(async () => undefined),
   deleteItemAsync: vi.fn(async () => undefined),
 }));
+
+// Wrap the shared membership schema so only a collector decoding through that
+// export observes the synthetic organization appended here.
+vi.mock('@kilocode/app-shared/organizations', async importOriginal => {
+  const actual = await importOriginal<typeof OrganizationsModule>();
+  const sentinel = 'org-shared-schema-drift';
+  return {
+    ...actual,
+    OrganizationMembershipListSchema: actual.OrganizationMembershipListSchema.transform(list =>
+      list.some(entry => entry.organizationId === sentinel)
+        ? [...list, { organizationId: `${sentinel}-seen` }]
+        : list
+    ),
+  };
+});
 
 // Extend the canonical vocabulary with a synthetic provider so a hard-coded
 // provider list cannot pass the drift tests below.
@@ -310,6 +326,17 @@ describe('collectSystemSearchDocuments', () => {
 
     // The organizations nested under one the account owns are openable too.
     expect(accessibleOrganizations).toEqual(new Set(['org-1', 'org-1-child', 'org-2']));
+  });
+
+  it('decodes the membership list through the shared schema export', async () => {
+    const client = new QueryClient();
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-shared-schema-drift' }]);
+
+    const { accessibleOrganizations } = await collectSystemSearchDocuments(client);
+
+    expect(accessibleOrganizations).toEqual(
+      new Set(['org-shared-schema-drift', 'org-shared-schema-drift-seen'])
+    );
   });
 
   it('names no organization while the membership list has not settled', async () => {
@@ -1265,11 +1292,10 @@ describe('collectSystemSearchDocuments session catalog', () => {
     expect(sessions).toEqual([{ id: 'personal', title: 'Personal session' }]);
   });
 
-  it('publishes the catalog only from a settled read of an openable scope', async () => {
-    // The publish replaces the device's titles, so it needs a read of a scope
-    // the account can open: a settled read of any other scope carries only
-    // that scope's rows, and replacing with them would drop the titles the run
-    // did not re-read.
+  it('publishes an empty catalog when the only settled read belongs to a revoked organization', async () => {
+    // The membership list settled without this organization, so its cached
+    // rows are revoked. Publishing an empty catalog clears the device's stored
+    // titles instead of leaving the revoked organization's sessions offered.
     const client = new QueryClient();
     client.setQueryData(
       [['cliSessionsV2', 'list'], { type: 'infinite', input: { organizationId: 'org-1' } }],
@@ -1286,7 +1312,88 @@ describe('collectSystemSearchDocuments session catalog', () => {
 
     const { sessions } = await collectSystemSearchDocuments(client);
 
+    expect(sessions).toEqual([]);
+  });
+
+  it('publishes an empty catalog when only a narrowed list belongs to a revoked organization', async () => {
+    const client = new QueryClient();
+    client.setQueryData(
+      [
+        ['cliSessionsV2', 'list'],
+        { type: 'infinite', input: { organizationId: 'org-1', createdOnPlatform: 'ios' } },
+      ],
+      {
+        pages: [
+          {
+            cliSessions: [{ session_id: 'org-session', title: 'Org session' }],
+            nextCursor: null,
+          },
+        ],
+      }
+    );
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { sessions } = await collectSystemSearchDocuments(client);
+
+    expect(sessions).toEqual([]);
+  });
+
+  it('publishes an empty catalog when only live sessions belong to a revoked organization', async () => {
+    const client = new QueryClient();
+    client.setQueryData(ACTIVE_SESSIONS_KEY, {
+      sessions: [
+        { id: 'live-org', title: 'Live org session', organizationId: 'org-1', gitBranch: null },
+      ],
+    });
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { sessions } = await collectSystemSearchDocuments(client);
+
+    expect(sessions).toEqual([]);
+  });
+
+  it('keeps the catalog untouched when no sessions read settled', async () => {
+    // A cold launch collects before the history loads. A settled membership
+    // list alone is not evidence that a scope's sessions were read, so the
+    // stored catalog must be preserved.
+    const client = new QueryClient();
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { sessions } = await collectSystemSearchDocuments(client);
+
     expect(sessions).toBeNull();
+  });
+
+  it('attributes a row missing its organization to the query scope', async () => {
+    // The organization list dropped org-1 while another openable scope settled.
+    // A row from org-1's query that omits organization_id still belongs to
+    // org-1 and must not pass the catalog filter as a personal session.
+    const client = new QueryClient();
+    client.setQueryData(SESSION_LIST_KEY, {
+      pages: [
+        { cliSessions: [{ session_id: 'personal', title: 'Personal session' }], nextCursor: null },
+      ],
+    });
+    client.setQueryData(
+      [['cliSessionsV2', 'list'], { type: 'infinite', input: { organizationId: 'org-1' } }],
+      {
+        pages: [
+          {
+            cliSessions: [{ session_id: 'org-session', title: 'Org session' }],
+            nextCursor: null,
+          },
+        ],
+      }
+    );
+    client.setQueryData(ORGANIZATIONS_KEY, [{ organizationId: 'org-2' }]);
+
+    const { documents, sessions } = await collectSystemSearchDocuments(client);
+
+    expect(sessions).toEqual([{ id: 'personal', title: 'Personal session' }]);
+    expect(documents.map(document => document.id)).toContain(
+      '/(app)/agent-chat/org-session?organizationId=org-1'
+    );
+    expect(documents.map(document => document.id)).not.toContain('/(app)/agent-chat/org-session');
   });
 
   it('leaves an unattributed live session out of a published picker', async () => {

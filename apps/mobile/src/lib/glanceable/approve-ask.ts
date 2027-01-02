@@ -13,11 +13,8 @@ import { ackSessionAttention } from '@/lib/session-attention';
 import { trpcClient } from '@/lib/trpc';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 
-import { whenGlanceableAckHydrationSettled } from './ack-hydration';
-import { subscribeAskBound, whenAskBindingSettled } from './ask-binding';
 import { NotApprovableError, resolveCloudAgentSessionId } from './cloud-agent-session';
-import { createGlanceablePublisher } from './create-publisher';
-import { resolveAnsweredRaises } from './attention-rows';
+import { type GlanceableSnapshotPublisher, runOneShotPublish } from './one-shot-publish';
 import {
   type PendingPermissionTarget,
   readPendingPermissionIds,
@@ -363,15 +360,6 @@ const GLANCEABLE_REFRESH_DEADLINE_MS = 10_000;
 /** One tray row: the snapshot fields plus the id the recorded ask names. */
 type TraySessionRow = GlanceableSessionRow & { id: string };
 
-type GlanceableSnapshotPublisher = {
-  handleSessions(
-    rows: readonly GlanceableSessionRow[],
-    ctx: { userId: string; organizationId: string | null }
-  ): void;
-  /** Write the last frame again, for a fact the sinks read at draw time. */
-  redraw?: () => void;
-};
-
 type SessionStatusResult = string | null;
 
 export type RefreshGlanceableSnapshotDeps = {
@@ -512,88 +500,63 @@ export async function refreshGlanceableSnapshot(
   if (localScopeKey !== null && localScopeKey !== expectedScopeKey) {
     return;
   }
-  const publisher: GlanceableSnapshotPublisher = deps?.createPublisher
-    ? deps.createPublisher()
-    : createGlanceablePublisher({
-        context: ctx,
-        // Skip the answered session's row so a stale status sync does not
-        // re-surface Approve while leaving other waiting sessions eligible.
-        skipWaitingAskSessionId: input.askEnded ? input.answeredKiloSessionId : undefined,
-        // One-shot refresh publisher: redraws explicitly after binding settles,
-        // and its own subscriptions must not outlive the run.
-        redrawOnAskBound: false,
-        replayOnSignOutCleared: false,
-      });
-  // Listen before the first derive so a binding that lands while the tray is
-  // being read or polled is not missed, and redraw only when one did.
-  let bindingLanded = false;
-  const didBindingLand = () => bindingLanded;
-  const unsubscribeAskBound = subscribeAskBound(() => {
-    bindingLanded = true;
-  });
-  try {
-    // Armed once before the loop so a fresh headless process waits once for KV hydration.
-    const hydrationSettled = whenGlanceableAckHydrationSettled();
-    // The authoritative publish: one full tray read, immediately.
-    const initialRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
-    if (initialRows !== null) {
-      await hydrationSettled;
-      publisher.handleSessions(resolveAnsweredRaises(initialRows), ctx);
-    }
+  await runOneShotPublish(
+    {
+      context: ctx,
+      // Skip the answered session's row so a stale status sync does not
+      // re-surface Approve while leaving other waiting sessions eligible.
+      skipWaitingAskSessionId: input.askEnded ? input.answeredKiloSessionId : undefined,
+      createPublisher: deps?.createPublisher,
+    },
+    async publishRows => {
+      // The authoritative publish: one full tray read, immediately.
+      const initialRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
+      if (initialRows !== null) {
+        await publishRows(initialRows);
+      }
 
-    // While the answered session still trails as waiting, only its own status is
-    // polled: the full roster read is expensive and its result is not needed
-    // until the status sync has landed.
-    let waitedMs = 0;
-    let settled = false;
+      // While the answered session still trails as waiting, only its own status is
+      // polled: the full roster read is expensive and its result is not needed
+      // until the status sync has landed.
+      let waitedMs = 0;
+      let settled = false;
 
-    if (
-      initialRows !== null &&
-      deadlineMs > 0 &&
-      hasWaitingAnsweredSession(initialRows, input.answeredKiloSessionId)
-    ) {
-      for (let attempt = 0; waitedMs < deadlineMs && !settled; attempt += 1) {
-        const remainingMs = deadlineMs - waitedMs;
-        const delayMs = nextPollDelayMs({
-          pollIntervalMs: pollMs,
-          maxPollIntervalMs: maxPollMs,
-          attempt,
-          remainingMs,
-          random,
-        });
-        // eslint-disable-next-line no-await-in-loop -- backoff wait between targeted polls
-        await sleep(delayMs);
-        waitedMs += delayMs;
-        if (!isLocalScopeCurrent(expectedScopeKey)) {
-          break;
+      if (
+        initialRows !== null &&
+        deadlineMs > 0 &&
+        hasWaitingAnsweredSession(initialRows, input.answeredKiloSessionId)
+      ) {
+        for (let attempt = 0; waitedMs < deadlineMs && !settled; attempt += 1) {
+          const remainingMs = deadlineMs - waitedMs;
+          const delayMs = nextPollDelayMs({
+            pollIntervalMs: pollMs,
+            maxPollIntervalMs: maxPollMs,
+            attempt,
+            remainingMs,
+            random,
+          });
+          // eslint-disable-next-line no-await-in-loop -- backoff wait between targeted polls
+          await sleep(delayMs);
+          waitedMs += delayMs;
+          if (!isLocalScopeCurrent(expectedScopeKey)) {
+            break;
+          }
+          try {
+            // eslint-disable-next-line no-await-in-loop -- one targeted status read per poll tick
+            const status = await fetchSessionStatus(input.answeredKiloSessionId);
+            settled = !isNeedsInputAttentionKind(status);
+          } catch {
+            break;
+          }
         }
-        try {
-          // eslint-disable-next-line no-await-in-loop -- one targeted status read per poll tick
-          const status = await fetchSessionStatus(input.answeredKiloSessionId);
-          settled = !isNeedsInputAttentionKind(status);
-        } catch {
-          break;
+      }
+
+      if (settled && isLocalScopeCurrent(expectedScopeKey)) {
+        const finalRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
+        if (finalRows !== null) {
+          await publishRows(finalRows);
         }
       }
     }
-
-    if (settled && isLocalScopeCurrent(expectedScopeKey)) {
-      const finalRows = await fetchTrayRowsOrNull(fetchRows, input.organizationId);
-      if (finalRows !== null) {
-        await hydrationSettled;
-        publisher.handleSessions(resolveAnsweredRaises(finalRows), ctx);
-      }
-    }
-    // The surface reads the ask's request binding at draw time, and the select
-    // above starts that read. The headless caller ends with this promise, so wait
-    // for it and draw again only when that read actually recorded a binding:
-    // the card left behind must offer Approve for the ask it names, not the
-    // frame written before the binding landed.
-    await whenAskBindingSettled();
-    if (didBindingLand()) {
-      publisher.redraw?.();
-    }
-  } finally {
-    unsubscribeAskBound();
-  }
+  );
 }

@@ -28,7 +28,7 @@ export const ORDERED_LIST_MARKER_SOURCE = `(\\d{1,9})([.)])(?=[ \\t]|${LINE_END_
 export const SETEXT_UNDERLINE_SOURCE = `(?:=+|-+)(?=[ \\t]*${LINE_END_SOURCE})`;
 
 /** A thematic break: three or more of the same character ending the line. */
-export const THEMATIC_BREAK_SOURCE = `(?:(?:\\*[ \\t]*){3,}|(?:-[ \\t]*){3,}|(?:_[ \\t]*){3,})(?=[ \\t]*${LINE_END_SOURCE})`;
+export const THEMATIC_BREAK_SOURCE = `(?:\\*(?:[ \\t]*\\*){2,}|-(?:[ \\t]*-){2,}|_(?:[ \\t]*_){2,})(?=[ \\t]*${LINE_END_SOURCE})`;
 
 /** An opening fence marker and info string; backtick info strings cannot hold a backtick. */
 export const FENCE_OPENER_SOURCE = `(?:(\`{3,})([^\`\\n\\r]*)(?=${LINE_END_SOURCE})|(~{3,})([^\\n\\r]*)(?=${LINE_END_SOURCE}))`;

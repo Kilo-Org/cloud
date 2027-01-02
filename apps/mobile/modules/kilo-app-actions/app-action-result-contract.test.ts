@@ -41,6 +41,15 @@ describe('the app-action result contract', () => {
     expect(
       appActionOutcome({
         ok: false,
+        action: 'OpenSession',
+        retryable: false,
+        code: 'cancelled',
+        message: '',
+      })
+    ).toBe('cancelled');
+    expect(
+      appActionOutcome({
+        ok: false,
         action: 'StartAgent',
         retryable: true,
         code: 'start-failed',

@@ -1,4 +1,5 @@
 import { EVENT_SERVICE_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import type { KiloTokenPayload } from '@kilocode/worker-utils/kilo-token';
 import {
   findKiloUserPepper,
   findKiloUserPepperWithDeviceSession,
@@ -86,6 +87,7 @@ export type AuthenticateTokenOptions = {
   getActiveDeviceSession?: GetActiveDeviceSession;
   /** The invocation's context, so a bundle revalidation runs under its `waitUntil`. */
   ctx?: SecretsExecutionContext;
+  allowVerifiedPayload?: (payload: KiloTokenPayload) => boolean | Promise<boolean>;
 };
 
 /** Seconds a client waits before it retries while the account check cannot answer. */
@@ -162,6 +164,7 @@ export async function authenticateToken(
     workerEnv: env.WORKER_ENV,
     connectionString: env.HYPERDRIVE.connectionString,
     resourceAudience: { audience: EVENT_SERVICE_AUDIENCE, mode: 'allow-legacy' },
+    ...(options.allowVerifiedPayload ? { allowVerifiedPayload: options.allowVerifiedPayload } : {}),
     ...(customLookup
       ? {
           ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
@@ -210,6 +213,7 @@ export type BearerAuthStage = 'bearer_gate' | 'legacy_auth' | 'uts_account';
 export type BearerAuthResult =
   | ({ outcome: 'user' } & AuthResult)
   | { outcome: 'unauthorized' }
+  | { outcome: 'rate_limited' }
   /** A UTS answer to send as is: 401/403 with the challenge, 503 with Retry-After, or 500. */
   | { outcome: 'refused'; response: Response };
 
@@ -224,6 +228,8 @@ export async function authenticateBearer(
   options: AuthenticateTokenOptions & {
     gate?: UtsUserGate<'connectTicket'>;
     onStage?: (stage: BearerAuthStage) => void;
+    /** Runs after cryptographic verification and before any account lookup; false rate-limits. */
+    beforeAccountLookup?: (userId: string) => boolean | Promise<boolean>;
   } = {}
 ): Promise<BearerAuthResult> {
   const gate = options.gate ?? eventServiceUserGate;
@@ -235,7 +241,33 @@ export async function authenticateBearer(
   if (decision.kind === 'refused') return { outcome: 'refused', response: decision.response };
   if (decision.kind === 'legacy') {
     options.onStage?.('legacy_auth');
-    const auth = await authenticateToken(token, env, options);
+    let rateLimited = false;
+    const { beforeAccountLookup, allowVerifiedPayload } = options;
+    const markBefore = (allowed: boolean): boolean => {
+      if (!allowed) rateLimited = true;
+      return allowed;
+    };
+    const checkBefore = (payload: KiloTokenPayload): boolean | Promise<boolean> => {
+      if (!beforeAccountLookup) return true;
+      const allowed = beforeAccountLookup(payload.kiloUserId);
+      return typeof allowed === 'boolean' ? markBefore(allowed) : allowed.then(markBefore);
+    };
+    const composedAllowVerifiedPayload =
+      beforeAccountLookup || allowVerifiedPayload
+        ? (payload: KiloTokenPayload): boolean | Promise<boolean> => {
+            if (!allowVerifiedPayload) return checkBefore(payload);
+            const allowed = allowVerifiedPayload(payload);
+            if (typeof allowed === 'boolean') return allowed ? checkBefore(payload) : false;
+            return allowed.then(value => (value ? checkBefore(payload) : false));
+          }
+        : undefined;
+    const auth = await authenticateToken(token, env, {
+      ...options,
+      ...(composedAllowVerifiedPayload
+        ? { allowVerifiedPayload: composedAllowVerifiedPayload }
+        : {}),
+    });
+    if (rateLimited) return { outcome: 'rate_limited' };
     return auth
       ? {
           outcome: 'user',
@@ -247,6 +279,13 @@ export async function authenticateBearer(
 
   options.onStage?.('uts_account');
   const userId = decision.caller.userId;
+  if (decision.claims.exp * 1000 <= Date.now()) {
+    return { outcome: 'unauthorized' };
+  }
+  if (options.beforeAccountLookup) {
+    const allowed = await options.beforeAccountLookup(userId);
+    if (!allowed) return { outcome: 'rate_limited' };
+  }
   let account: KiloUserPepperResult | null | undefined;
   try {
     account = await (options.getUserPepper ?? findKiloUserPepper)(

@@ -6,6 +6,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_snapshots,
 } from '@kilocode/db/schema';
+import { mapWithConcurrency } from '@kilocode/web-shared/lib/concurrency';
 import { dispatchAgentBriefingPush } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { briefingHasActivity } from '@kilocode/app-shared/agent-briefing';
 import {
@@ -29,23 +30,6 @@ const RUNNING_EXPIRY_GRACE_MS = 2 * 60_000;
 export const BRIEFING_EXPIRED_SNAPSHOT_BATCH_SIZE = 100;
 const BRIEFING_EXPIRED_SNAPSHOT_MAX_BATCHES = 100;
 export const BRIEFING_NOTIFICATION_PUSH_CONCURRENCY = 8;
-
-async function forEachWithConcurrency<T>(
-  items: readonly T[],
-  concurrency: number,
-  worker: (item: T) => Promise<void>
-): Promise<void> {
-  let next = 0;
-  const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      const item = items[index];
-      if (item !== undefined) await worker(item);
-    }
-  });
-  await Promise.all(workers);
-}
 
 async function pruneExpiredBriefingSnapshots(iso: string): Promise<void> {
   for (let batch = 0; batch < BRIEFING_EXPIRED_SNAPSHOT_MAX_BATCHES; batch += 1) {
@@ -310,7 +294,7 @@ export async function sweepAgentBriefings(now = new Date()) {
       return true;
     });
     const accepted: string[] = [];
-    await forEachWithConcurrency(
+    await mapWithConcurrency(
       dispatchable,
       BRIEFING_NOTIFICATION_PUSH_CONCURRENCY,
       async ({ row }) => {

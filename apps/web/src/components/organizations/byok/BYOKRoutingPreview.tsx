@@ -7,7 +7,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import type { RootRouter } from '@/routers/root-router';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
-import { CLOUD_AGENT_METADATA_STALE_TIME } from '@/lib/cloud-agent/constants';
+import { MODEL_CATALOG_CACHE_OPTIONS } from '@/lib/cloud-agent/constants';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -33,11 +33,6 @@ type RouteStep = Extract<ByokRoutingPreview, { kind: 'routes' }>['steps'][number
 const API_KINDS = Object.keys(API_KIND_LABELS).filter(isApiKind);
 
 const GATEWAY_NAMES = { vercel: 'Vercel AI Gateway', openrouter: 'OpenRouter' } as const;
-
-const MODEL_CATALOG_CACHE_OPTIONS = {
-  staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
-  gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
-};
 
 /** Whether picker intent has requested the routing preview's model catalog. */
 export function shouldLoadRoutingPreviewModelCatalog(requested: boolean) {

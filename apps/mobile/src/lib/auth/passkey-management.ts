@@ -13,7 +13,9 @@ import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
-import { PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
+import { PASSKEY_APPROVAL_PATH, PASSKEY_ROUTES } from '@/lib/auth/passkey-routes';
+import { WEB_BASE_URL } from '@/lib/config';
+import { isSameOriginPathUrl } from '@/lib/url-authority';
 
 /**
  * What a management authorization is minted for. The server binds each
@@ -100,16 +102,16 @@ function proofFailure(
     case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
       return 'device-unsupported';
     }
-    case 'INVALID_CODE': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.invalidCode: {
       return 'invalid-code';
     }
-    case 'INVALID_TICKET': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.invalidTicket: {
       return 'invalid-ticket';
     }
-    case 'CODE_IN_PROGRESS': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.codeInProgress: {
       return 'in-progress';
     }
-    case 'TOO_MANY_ATTEMPTS': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.tooManyAttempts: {
       return 'too-many-attempts';
     }
     case ADMISSION_REQUIRED: {
@@ -233,7 +235,7 @@ export async function requestManagementCode(_email: string): Promise<ManagementC
     if (result.errorCode === 'RATE_LIMITED' || result.errorCode === 'SIGNUP-RATE-LIMITED') {
       return { status: 'error', failure: 'rate-limited' };
     }
-    if (result.errorCode === 'TOO_MANY_ATTEMPTS') {
+    if (result.errorCode === PASSKEY_MANAGEMENT_ERROR_CODES.tooManyAttempts) {
       return { status: 'error', failure: 'too-many-attempts' };
     }
     // A send failure has three answers the panel acts on: the domain needs the
@@ -335,10 +337,10 @@ function ssoFailure(errorCode: string | undefined): SsoApprovalFailure {
       // client parses.
       return 'retryable';
     }
-    case 'SSO_APPROVAL_INVALID': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalInvalid: {
       return 'expired';
     }
-    case 'SSO_NOT_REQUIRED': {
+    case PASSKEY_MANAGEMENT_ERROR_CODES.ssoNotRequired: {
       return 'sso-not-required';
     }
     case PASSKEY_MANAGEMENT_ERROR_CODES.deviceUnsupported: {
@@ -389,7 +391,10 @@ export async function startPasskeyManagementSso(params: {
     return { status: 'error', failure: ssoFailure(result.errorCode) };
   }
   const parsed = ssoStartSchema.safeParse(result.data);
-  if (!parsed.success) {
+  if (
+    !parsed.success ||
+    !isSameOriginPathUrl(parsed.data.approvalUrl, WEB_BASE_URL, PASSKEY_APPROVAL_PATH)
+  ) {
     return { status: 'error', failure: 'retryable' };
   }
   return {
@@ -416,7 +421,10 @@ export async function collectPasskeyManagementSso(params: {
     headers
   );
   if (!result.ok) {
-    if (result.errorCode === 'SSO_APPROVAL_PENDING' || result.httpStatus === 425) {
+    if (
+      result.errorCode === PASSKEY_MANAGEMENT_ERROR_CODES.ssoApprovalPending ||
+      result.httpStatus === 425
+    ) {
       return { status: 'pending' };
     }
     return { status: 'error', failure: ssoFailure(result.errorCode) };

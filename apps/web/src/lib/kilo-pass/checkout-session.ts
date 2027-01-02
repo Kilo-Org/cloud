@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 
 import { checkoutLockPool, db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { getKiloPassPriceMetadataForId } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import type { CheckoutSessionLike } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { checkoutSessionMatchesProductMetadata } from '@/lib/kilo-pass/checkout-metadata';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { kiloPassCheckoutLockRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { RELEASE_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 import { TRPCError } from '@trpc/server';
 import type Stripe from 'stripe';
 
@@ -68,15 +69,6 @@ if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
 end
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return 1
-end
-return 0
-`;
-
-// Deletes the lock only while this request still owns it, so a request that outlived its TTL
-// cannot release the lock a later request holds.
-const RELEASE_CHECKOUT_LOCK_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
 end
 return 0
 `;
@@ -201,7 +193,7 @@ async function withRedisCheckoutLock<T>(
   } finally {
     if (lockMayBeHeld) {
       try {
-        await redis.eval(RELEASE_CHECKOUT_LOCK_SCRIPT, [key], [token]);
+        await redis.eval(RELEASE_REDIS_LEASE_SCRIPT, [key], [token]);
       } catch {
         // The TTL releases it.
       }
@@ -214,7 +206,7 @@ async function assertNoActiveSubscription(
   userId: string
 ): Promise<void> {
   const existing = await getKiloPassStateForUser(connection, userId);
-  if (existing && !isStripeSubscriptionEnded(existing.status)) {
+  if (existing && !isKiloPassSubscriptionEndedStatus(existing.status)) {
     throw new TRPCError({
       code: 'BAD_REQUEST',
       message: subscriptionGuardMessage(existing.status),
@@ -360,7 +352,7 @@ async function createOrReuseKiloPassCheckoutSessionLocked(
       subscription =>
         subscription.metadata.type === 'kilo-pass' &&
         subscription.metadata.kiloUserId === params.userId &&
-        !isStripeSubscriptionEnded(subscription.status)
+        !isKiloPassSubscriptionEndedStatus(subscription.status)
     );
     liveStripeSubscriptionStatus = liveSubscription?.status ?? null;
     if (liveStripeSubscriptionStatus || !subscriptions.has_more) {

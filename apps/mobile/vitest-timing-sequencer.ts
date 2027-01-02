@@ -5,11 +5,12 @@ import { BaseSequencer, type TestSpecification, type Vitest } from 'vitest/node'
 import { z } from 'zod';
 
 // Deterministic duration-weighted sharding for the mobile Vitest projects.
-// `scripts/ci/kwf-task.mjs` runs the suite as 24 `--shard=N/24` jobs, and
-// Vitest's default sequencer slices by sha1 file count, so a few slow suites
-// bunch into the tail shards. Longest-processing-time-first bin packing over
-// the checked-in timing manifest (written by `scripts/update-vitest-timings.mjs`)
-// spreads those suites across shards.
+// `scripts/ci/kwf-task.mjs` runs the full suite as 24 `--shard=N/24` jobs and
+// scoped related runs as 4 `--shard=N/4` jobs, and Vitest's default sequencer
+// slices by sha1 file count, so a few slow suites bunch into the tail shards.
+// Longest-processing-time-first bin packing over the checked-in timing
+// manifest (written by `scripts/update-vitest-timings.mjs`) spreads those
+// suites across shards.
 
 export const MOBILE_ROOT = fileURLToPath(new URL('.', import.meta.url));
 export const TIMING_MANIFEST_PATH = fileURLToPath(

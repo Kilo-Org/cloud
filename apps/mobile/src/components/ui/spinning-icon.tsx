@@ -1,15 +1,9 @@
 import { type LucideIcon } from '@/components/ui/icons';
 import { useEffect } from 'react';
-import Animated, {
-  cancelAnimation,
-  Easing,
-  makeMutable,
-  useAnimatedStyle,
-  withRepeat,
-  withTiming,
-} from 'react-native-reanimated';
+import Animated, { Easing, useAnimatedStyle } from 'react-native-reanimated';
 
 import { useMotionPolicy } from '@/lib/a11y/motion';
+import { createAnimationClock } from '@/lib/animation-clock';
 
 type SpinningIconProps = {
   icon: LucideIcon;
@@ -19,35 +13,13 @@ type SpinningIconProps = {
   spinning?: boolean;
 };
 
-/**
- * One module-level rotation clock shared by every animating SpinningIcon.
- * Refcounted: 0→1 starts withRepeat; 1→0 cancels and resets.
- */
-const rotationProgress = makeMutable(0);
-let rotationRefCount = 0;
-
-function retainRotationClock(): void {
-  rotationRefCount += 1;
-  if (rotationRefCount === 1) {
-    rotationProgress.value = 0;
-    rotationProgress.value = withRepeat(
-      withTiming(360, { duration: 1000, easing: Easing.linear }),
-      -1,
-      false
-    );
-  }
-}
-
-function releaseRotationClock(): void {
-  if (rotationRefCount <= 0) {
-    return;
-  }
-  rotationRefCount -= 1;
-  if (rotationRefCount === 0) {
-    cancelAnimation(rotationProgress);
-    rotationProgress.value = 0;
-  }
-}
+const rotationClock = createAnimationClock({
+  duration: 1000,
+  easing: Easing.linear,
+  initialValue: 0,
+  reverse: false,
+  toValue: 360,
+});
 
 type AnimatedSpinningIconProps = {
   icon: LucideIcon;
@@ -57,12 +29,12 @@ type AnimatedSpinningIconProps = {
 
 function AnimatedSpinningIcon({ icon: Icon, size, color }: Readonly<AnimatedSpinningIconProps>) {
   useEffect(() => {
-    retainRotationClock();
-    return releaseRotationClock;
+    rotationClock.retain();
+    return rotationClock.release;
   }, []);
 
   const animatedStyle = useAnimatedStyle(() => ({
-    transform: [{ rotate: `${rotationProgress.value}deg` }],
+    transform: [{ rotate: `${rotationClock.progress.value}deg` }],
   }));
 
   return (

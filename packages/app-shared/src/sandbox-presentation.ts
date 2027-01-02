@@ -214,8 +214,8 @@ export function sandboxCapacityForService(service: string): SandboxCapacity | nu
   }
 }
 
-const MEBIBYTE_BYTES = 1024 ** 2;
-const MEGABYTE_BYTES = 1_000_000;
+export const MEBIBYTE_BYTES = 1024 ** 2;
+export const MEGABYTE_BYTES = 1_000_000;
 
 export type ContainerCapacity = {
   vcpu: number;
@@ -223,14 +223,91 @@ export type ContainerCapacity = {
   diskBytes: number;
 };
 
+export const containerUsageMetadataSchema = z
+  .record(z.string().min(1).max(64), z.string().max(512))
+  .refine(
+    metadata => Object.keys(metadata).length <= 16,
+    'Metadata may contain at most 16 entries'
+  );
+
+export const cloudAgentDurableObjectIdSchema = z.string().trim().min(1).max(256);
+
+/**
+ * Provider identity envelope for billing reconciliation. Only validates the
+ * durable object id so legacy rows with non-string capacity fields still parse.
+ */
+export const cloudAgentProviderIdentityMetadataSchema = z
+  .object({ durable_object_id: cloudAgentDurableObjectIdSchema })
+  .passthrough();
+
+/** Container usage metadata written by the Cloud Agent billing producer. */
+export const cloudAgentContainerMetadataSchema = z
+  .object({
+    durable_object_id: cloudAgentDurableObjectIdSchema,
+    container_class: z.string().optional(),
+    vcpu: z.string().optional(),
+    memory_mib: z.string().optional(),
+    disk_mb: z.string().optional(),
+  })
+  .passthrough();
+
+export function containerCapacityFromUnits(units: {
+  vcpu: number;
+  memoryMiB: number;
+  diskMB: number;
+}): ContainerCapacity | null {
+  const { vcpu, memoryMiB, diskMB } = units;
+  if (
+    !Number.isInteger(vcpu) ||
+    vcpu <= 0 ||
+    !Number.isInteger(memoryMiB) ||
+    memoryMiB <= 0 ||
+    !Number.isInteger(diskMB) ||
+    diskMB <= 0
+  ) {
+    return null;
+  }
+  return {
+    vcpu,
+    memoryBytes: memoryMiB * MEBIBYTE_BYTES,
+    diskBytes: diskMB * MEGABYTE_BYTES,
+  };
+}
+
+export function parseRecordedContainerCapacity(
+  metadata: { vcpu?: string; memory_mib?: string; disk_mb?: string } | null | undefined
+): ContainerCapacity | null {
+  if (!metadata) return null;
+  return containerCapacityFromUnits({
+    vcpu: Number(metadata.vcpu),
+    memoryMiB: Number(metadata.memory_mib),
+    diskMB: Number(metadata.disk_mb),
+  });
+}
+
+export function buildCloudAgentContainerMetadata(input: {
+  containerClass: string;
+  durableObjectId: string;
+  capacity: SandboxCapacity;
+  origin?: string;
+  billingUserId?: string;
+}): Record<string, string> {
+  const { capacity } = input;
+  return {
+    container_class: input.containerClass,
+    durable_object_id: input.durableObjectId,
+    vcpu: String(capacity.vcpu),
+    memory_mib: String(capacity.memoryMiB),
+    ...('diskMB' in capacity ? { disk_mb: String(capacity.diskMB) } : {}),
+    ...(input.origin ? { origin: input.origin } : {}),
+    ...(input.billingUserId ? { billingUserId: input.billingUserId } : {}),
+  };
+}
+
 export function containerCapacityForService(service: string): ContainerCapacity | null {
   const capacity = sandboxCapacityForService(service);
   if (!capacity) return null;
-  return {
-    vcpu: capacity.vcpu,
-    memoryBytes: capacity.memoryMiB * MEBIBYTE_BYTES,
-    diskBytes: capacity.diskMB * MEGABYTE_BYTES,
-  };
+  return containerCapacityFromUnits(capacity);
 }
 
 export function formatContainerCapacity(capacity: { vcpu: number; memoryBytes: number }): string {

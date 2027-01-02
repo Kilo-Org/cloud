@@ -1,4 +1,4 @@
-import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -10,6 +10,7 @@ import migrations from './drizzle/migrations.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { createProviderRuntime, runProviderStop } from './provider-runtime.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import { adoptWorkspaceSpec } from './workspace-spec.js';
 
 const SANDBOX_ID = 'ses-abcdef';
@@ -96,35 +97,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const kv = new Map<string, unknown>();
-  const storage = {
-    get: async (key: string) => kv.get(key),
-    put: async (key: string, value: unknown) => {
-      kv.set(key, value);
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, { kvStore: kv });
   const db = drizzle(storage);
   await migrate(db, migrations);
   sqlite

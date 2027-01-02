@@ -1,3 +1,5 @@
+import { withKiloConfig } from './kilo-server-auth.js';
+import { runtimeHarness } from './control-plane/runtime-harness.js';
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
@@ -21,11 +23,11 @@ import {
   unlinkPinnedEntryAt,
   unlinkTrustedFileAt,
 } from './control-plane/sandbox-files.js';
+import { ISOLATED_GIT_CONFIG_ARGS, ISOLATED_GIT_ENV } from './control-plane/git-isolation.js';
 import {
   createWorkloadSpawn,
   grantWorkloadReadAccess,
   separatesFromWrapper,
-  WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
   type WorkloadIdentity,
 } from './control-plane/workload-identity.js';
 import {
@@ -40,15 +42,6 @@ import {
   logToFile,
   runProcess,
 } from './utils.js';
-
-const ISOLATED_GIT_ENV: NodeJS.ProcessEnv = {
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_CONFIG_GLOBAL: '/dev/null',
-  GIT_ATTR_NOSYSTEM: '1',
-  GIT_TERMINAL_PROMPT: '0',
-  GIT_NO_REPLACE_OBJECTS: '1',
-  GIT_LFS_SKIP_SMUDGE: '1',
-};
 
 const STRIPPED_GIT_ENV_KEYS = new Set([
   'GIT_DIR',
@@ -73,17 +66,7 @@ const STRIPPED_GIT_ENV_KEYS = new Set([
 const ISOLATED_GIT_GLOBAL_ARGS = [
   '--no-pager',
   '--no-optional-locks',
-  ...WORKLOAD_HARDENED_GIT_CONFIG_ARGS,
-  '-c',
-  'core.attributesFile=/dev/null',
-  '-c',
-  'filter.lfs.smudge=',
-  '-c',
-  'filter.lfs.clean=',
-  '-c',
-  'filter.lfs.process=',
-  '-c',
-  'filter.lfs.required=false',
+  ...ISOLATED_GIT_CONFIG_ARGS,
 ] as const;
 
 function isolatedGitEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
@@ -554,6 +537,7 @@ export type RestoreSessionOptions = {
   /** Unprivileged workload identity to drop to for import and workspace git commands. */
   workload?: WorkloadIdentity;
   env?: NodeJS.ProcessEnv;
+  config?: Record<string, unknown>;
   importTimeoutMs?: number;
   importTerminationGraceMs?: number;
   downloadTimeoutMs?: number;
@@ -2910,27 +2894,35 @@ export async function restoreSession(
     const completedImport = new AbortController();
     let completionTimer: ReturnType<typeof setTimeout> | undefined;
     let pendingOutput = '';
-    const importResult = await runProcess(selectedRuntimeCli(process.env), ['import', tmpPath], {
-      cwd: workspacePath,
-      env: importEnv,
-      inheritEnv: false,
-      ...(workload === undefined ? {} : { spawn: createWorkloadSpawn(workload) }),
-      timeoutMs: importTimeoutMs,
-      signal: options.signal
-        ? AbortSignal.any([options.signal, completedImport.signal])
-        : completedImport.signal,
-      terminationGraceMs: options.importTerminationGraceMs,
-      onOutput: (stream, output) => {
-        if (stream !== 'stdout' || completionTimer !== undefined) return;
-        pendingOutput += output;
-        const lines = pendingOutput.split('\n');
-        pendingOutput = (lines.pop() ?? '').slice(-512);
-        if (!lines.some(line => line.replace(/\r$/, '') === `Imported session: ${kiloSessionId}`))
-          return;
-        // Kilo prints this after committing import; its instance disposal can leave the CLI alive.
-        completionTimer = setTimeout(() => completedImport.abort(), 1_000);
-      },
-    }).finally(() => {
+    const importResult = await withKiloConfig(
+      options.config,
+      runtimeHarness().supportsConfigContentFile,
+      (overlay, configFd) =>
+        runProcess(selectedRuntimeCli(process.env), ['import', tmpPath], {
+          cwd: workspacePath,
+          env: { ...importEnv, ...overlay },
+          configFd,
+          inheritEnv: false,
+          ...(workload === undefined ? {} : { spawn: createWorkloadSpawn(workload) }),
+          timeoutMs: importTimeoutMs,
+          signal: options.signal
+            ? AbortSignal.any([options.signal, completedImport.signal])
+            : completedImport.signal,
+          terminationGraceMs: options.importTerminationGraceMs,
+          onOutput: (stream, output) => {
+            if (stream !== 'stdout' || completionTimer !== undefined) return;
+            pendingOutput += output;
+            const lines = pendingOutput.split('\n');
+            pendingOutput = (lines.pop() ?? '').slice(-512);
+            if (
+              !lines.some(line => line.replace(/\r$/, '') === `Imported session: ${kiloSessionId}`)
+            )
+              return;
+            // Kilo prints this after committing import; its instance disposal can leave the CLI alive.
+            completionTimer = setTimeout(() => completedImport.abort(), 1_000);
+          },
+        })
+    ).finally(() => {
       if (completionTimer !== undefined) clearTimeout(completionTimer);
     });
     const importedBeforeCleanup =

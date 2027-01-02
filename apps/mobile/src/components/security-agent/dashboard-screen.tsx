@@ -82,6 +82,18 @@ import { useSecurityRouteForegroundRefresh } from '@/lib/hooks/use-security-rout
 // under, and the operation key a reconcile row replays.
 type SyncIntent = { repoFullName?: string; operationKey?: string };
 
+// Persisted outbox input is unknown until validated: retry reads only a string
+// repository filter and treats malformed data as no filter.
+function readOutboxRepoFullName(input: unknown): string | undefined {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- persisted outbox input arrives decoded from storage and has no static shape to narrow against
+  if (input === null || typeof input !== 'object' || !('repoFullName' in input)) {
+    return undefined;
+  }
+  const repoFullName = input.repoFullName;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- the stored repoFullName field must be validated as a string at runtime
+  return typeof repoFullName === 'string' ? repoFullName : undefined;
+}
+
 // A submit whose sync the screen is still waiting to see: `at` is when it
 // reported, and `duplicate` marks the ledger refusing it because the same submit
 // was already in flight (whose command may not exist yet).
@@ -989,8 +1001,10 @@ export function DashboardScreen({ scope }: Readonly<{ scope: string }>) {
             lastError={securitySyncReconcileCopy()}
             retryable
             onRetry={() => {
-              const input = row.input as { repoFullName?: string };
-              startSync({ repoFullName: input.repoFullName, operationKey: row.operationKey });
+              startSync({
+                repoFullName: readOutboxRepoFullName(row.input),
+                operationKey: row.operationKey,
+              });
             }}
             onDiscard={() => {
               void removeOutboxRow(row.fingerprint);

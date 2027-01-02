@@ -12,7 +12,8 @@ from study import NON_RESOLVING_STATUSES, STATUS_BUDGET_LIMITED, active_candidat
 
 def phase_data(out, phase):
     cfg = config()
-    return _phase_data(out, phase, cfg, active_candidates(out, cfg))
+    panel, tasks, rows, missing, _ = _phase_data(out, phase, cfg, active_candidates(out, cfg))
+    return panel, tasks, rows, missing
 
 
 def _phase_data(out, phase, cfg, active):
@@ -59,16 +60,22 @@ def _phase_data(out, phase, cfg, active):
                 attempts[-1]["hiddenGradeValid"] = grade_valid(grade)
             if len(attempts) == (2 if phase == "discovery" else 1):
                 rows[(task["instance_id"], candidate["label"])] = attempts
-    return panel, tasks, rows, missing
+    return panel, tasks, rows, missing, receipts
 
 
 def excluded_outcomes(out, phase, panel, cfg):
     return _excluded_outcomes(out, phase, panel, cfg, active_candidates(out, cfg))
 
 
-def _excluded_outcomes(out, phase, panel, cfg, candidates):
+def _empty_excluded_outcomes():
+    return {"candidates": [], "attemptedRollouts": 0, "statuses": {}, "providerRefusedRollouts": 0, "knownCostLowerUsd": 0.0, "committedCostUpperUsd": 0.0, "unresolvedRequests": 0, "qualityComparison": "Excluded, not a cognitive failure. Costs and retained unknown bounds still count against the study budget."}
+
+
+def _excluded_outcomes(out, phase, panel, cfg, candidates, receipts=None):
     active = {candidate["label"] for candidate in candidates}
     excluded = {candidate["label"] for candidate in cfg["candidates"]} - active
+    if not excluded:
+        return _empty_excluded_outcomes()
     runs = {
         f"{task['instance_id']}--{label}--{rep}"
         for task in panel["tasks"] if task["split"] == phase
@@ -83,8 +90,9 @@ def _excluded_outcomes(out, phase, panel, cfg, candidates):
         path = out / "rollouts" / run / "result.json"
         if path.exists():
             statuses[load(path)["status"]] += 1
-    with sqlite3.connect((out / "budget.sqlite").resolve().as_uri() + "?mode=ro", uri=True) as db:
-        receipts = db.execute("SELECT run,bound,actual,state FROM requests").fetchall()
+    if receipts is None:
+        with sqlite3.connect((out / "budget.sqlite").resolve().as_uri() + "?mode=ro", uri=True) as db:
+            receipts = db.execute("SELECT run,bound,actual,state FROM requests").fetchall()
     for run, bound, actual, state in receipts:
         if run not in runs:
             continue
@@ -197,13 +205,13 @@ def write_frozen(path, value):
 def analyze(out, phase):
     cfg = config()
     candidates = active_candidates(out, cfg)
-    panel, tasks, rows, missing = _phase_data(out, phase, cfg, candidates)
+    panel, tasks, rows, missing, receipts = _phase_data(out, phase, cfg, candidates)
     scope = scope_digest(out, cfg)
     report = {"version": 1, "phase": phase, "panel_sha256": digest(panel), "missingOrInvalidRuns": missing, "pools": {}, "limitations": ["Small historical public repository panel; possible pretraining exposure.", "Policy predictions use issue text only, never hidden tests or task IDs.", "Paired intervals use repository families; few families do not establish broad superiority.", "Selection results replay independent fixed-model runs, not production classifier-inclusive routing.", "Costs exclude VM infrastructure and predictor CPU."]}
     report["outcomeDefinition"] = "Resolved within preregistered bounds. Budget/time exhaustion or an accounting-aborted rollout without a usable patch is completion failure, not an executed hidden-test semantic grade. Infrastructure-invalid, provider-operational (provider_unavailable or provider_refused), or missing results are excluded from every arm; statuses remain separate."
     report["billingDefinition"] = "Unresolved bills are not zero. Monetary intervals use settled known charges as lower bounds and all retained request maxima as upper bounds. Cost-efficiency gates compare candidate upper bounds with baseline lower bounds."
     report["exclusion_manifest_sha256"] = scope
-    report["excludedOutcomes"] = _excluded_outcomes(out, phase, panel, cfg, candidates)
+    report["excludedOutcomes"] = _excluded_outcomes(out, phase, panel, cfg, candidates, receipts)
     if report["excludedOutcomes"]["candidates"]:
         report["limitations"].append("User-authorized candidate exclusion prevents a superiority claim over the original full pool.")
     frozen = {"version": 1, "panel_sha256": digest(panel), "source_sha256": digest(Path(__file__).read_text()), "exclusion_manifest_sha256": scope, "pools": {}}

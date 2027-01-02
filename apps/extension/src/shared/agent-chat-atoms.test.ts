@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 // Atoms module lives under entrypoints/ but has no #imports dependency.
 // Imported here, under src/, because that is where the vitest glob runs.
 import {
+  activeConversationRunsAtom,
   clearPerConversationAtoms,
   compactingConversationIdsAtom,
   contextUsageAtomFamily,
@@ -15,6 +16,7 @@ import {
   sessionCostAtomFamily,
   streamingMessageIdAtomFamily,
 } from '@/entrypoints/sidepanel/agent-chat-atoms';
+import type { ConversationRunState } from '@/entrypoints/sidepanel/agent-chat-atoms';
 import {
   activeConversationIdAtom,
   conversationModeAtom,
@@ -59,13 +61,42 @@ describe('per-conversation atom eviction', () => {
 
   it('clearPerConversationAtoms clears run-state on sign-out', () => {
     const store = getDefaultStore();
-    store.set(runningConversationIdsAtom, ['conversation-1']);
+    const firstAbort = new AbortController();
+    const secondAbort = new AbortController();
+    store.set(
+      activeConversationRunsAtom,
+      new Map<string, ConversationRunState>([
+        [
+          'conversation-1',
+          {
+            abort: firstAbort,
+            selectedTabId: 2,
+            selectedTabTitle: 'Tab',
+            selectedTabUrl: 'https://example.test/',
+            token: 1,
+          },
+        ],
+        [
+          'conversation-2',
+          {
+            abort: secondAbort,
+            selectedTabId: 3,
+            selectedTabTitle: 'Other tab',
+            selectedTabUrl: 'https://example.test/other',
+            token: 2,
+          },
+        ],
+      ])
+    );
     store.set(compactingConversationIdsAtom, ['conversation-2']);
 
     clearPerConversationAtoms();
 
     expect(store.get(runningConversationIdsAtom)).toStrictEqual([]);
+    expect(store.get(activeConversationRunsAtom).size).toBe(0);
     expect(store.get(compactingConversationIdsAtom)).toStrictEqual([]);
+    expect(firstAbort.signal.aborted).toBe(true);
+    expect(secondAbort.signal.aborted).toBe(true);
   });
 
   it('clearPerConversationAtoms wipes a conversation that has only a streaming entry', () => {

@@ -10,7 +10,7 @@ import { KiloPassActiveSubscriptionCard } from '@/components/profile/kilo-pass/K
 import { KiloPassLoadingCard } from '@/components/profile/kilo-pass/KiloPassLoadingCard';
 import { KiloPassSubscribeCard } from '@/components/profile/kilo-pass/KiloPassSubscribeCard';
 import { KiloPassReferralButton } from '@/components/referrals/KiloPassReferralButton';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
 
 export function ProfileKiloPassSection({
@@ -22,7 +22,9 @@ export function ProfileKiloPassSection({
   const query = useQuery(trpc.kiloPass.getState.queryOptions());
   const subscription = query.data?.subscription ?? null;
   const activeSubscription =
-    subscription != null && !isStripeSubscriptionEnded(subscription.status) ? subscription : null;
+    subscription != null && !isKiloPassSubscriptionEndedStatus(subscription.status)
+      ? subscription
+      : null;
   const usageQuery = useQuery({
     ...trpc.kiloPass.getAverageMonthlyUsageLast3Months.queryOptions(),
     enabled:

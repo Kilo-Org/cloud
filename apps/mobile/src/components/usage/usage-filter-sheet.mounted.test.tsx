@@ -10,6 +10,7 @@ import { renderWithProviders } from '@/test/render-with-providers';
 
 import { foldForSearch } from '../../i18n/fold-for-search';
 import { UsageFilterSheet, UsageFilterSheetView } from './usage-filter-sheet';
+import { normalizeFontScale } from './usage-list-height';
 import {
   addUsageFilter,
   clearUsageFilters,
@@ -448,6 +449,10 @@ describe('UsageFilterSheetView states', () => {
       single.renderer.root.findAll(type('RowGroupItem')).map(group => group.props.position)
     ).toEqual(['only']);
     single.unmount();
+  });
+
+  it('normalizes non-positive and non-finite font scales', () => {
+    expect([0, -1, Number.NaN].map(scale => normalizeFontScale(scale))).toEqual([1, 1, 1]);
   });
 
   it('sizes the viewport from the row geometry and font scale', async () => {

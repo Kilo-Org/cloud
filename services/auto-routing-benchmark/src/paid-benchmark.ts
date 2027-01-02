@@ -28,6 +28,7 @@ import {
   benchmarkProjectId,
   type BenchmarkPayerType,
   type BenchmarkUsageReceipt,
+  type BenchmarkUsageReceiptResponse,
   type CustomRouterBenchmarkContext,
   type PaidBenchmarkCaseStatus,
   type PaidBenchmarkProgress,
@@ -38,8 +39,6 @@ import type { Hono } from 'hono';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_WEB_USAGE_RECEIPTS_READ,
-  webInternalSender,
-  webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { GOVERNED_ROUTE_TABLE } from './auth';
@@ -106,7 +105,7 @@ import {
   type PaidBenchmarkPlan,
   type StoredDraw,
 } from './paid-benchmark-plan';
-import { drainPaidBillingOutbox } from './paid-billing';
+import { drainPaidBillingOutbox, postWebInternalJson } from './paid-billing';
 import { exactPairKey } from './db';
 import { PAID_BENCHMARK_ACTIVE_REQUEST_STATUSES_SQL } from './db-schema';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
@@ -116,8 +115,7 @@ import {
   minimumCaseRevisions,
 } from './measurement-revision';
 import { variantFromStorage } from './reasoning-effort';
-import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
-import { currentTraceContext, traceLogFields, withTraceHeaders } from './trace';
+import type { StsBrokerEnv } from './secrets';
 
 /** How long a displayed quote stays confirmable. */
 export const PAID_QUOTE_TTL_MS = 30 * 60 * 1000;
@@ -1320,8 +1318,10 @@ export async function reconcilePaidUsageReceipts(
     limit?: number;
     fetchImpl?: typeof fetch;
     now?: number;
-    /** Exact model requests to inspect (the bounded per-payer path); omitted = fair scan. */
+    /** Exact model requests to inspect; omitted = fair scan unless `owner` is given. */
     modelRequestIds?: readonly string[];
+    /** Restrict the bounded lookup to one payer's admitted requests. */
+    owner?: { ownerType: BenchmarkPayerType; ownerId: string };
     /** Sub-second re-read delays after a pending first read; `[]` reads exactly once per pass. */
     pollDelaysMs?: readonly number[];
     /** Caller's abort, e.g. a disconnected request: stops the pass, including awaits. */
@@ -1357,24 +1357,35 @@ export async function reconcilePaidUsageReceipts(
     platform_organization_id: string | null;
   };
   const scopedIds = options.modelRequestIds;
-  const admitted = scopedIds
+  const owner = options.owner;
+  const admitted = owner
     ? await db
         .prepare(
           `SELECT * FROM paid_model_requests
           WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
-            AND id IN (${scopedIds.map(() => '?').join(', ')})
+            AND owner_type = ? AND owner_id = ?
           ORDER BY updated_at, id LIMIT ?`
         )
-        .bind(...scopedIds, limit)
+        .bind(owner.ownerType, owner.ownerId, limit)
         .all<AdmittedRow>()
-    : await db
-        .prepare(
-          `SELECT * FROM paid_model_requests
-          WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
-          ORDER BY updated_at, id LIMIT ?`
-        )
-        .bind(limit)
-        .all<AdmittedRow>();
+    : scopedIds
+      ? await db
+          .prepare(
+            `SELECT * FROM paid_model_requests
+            WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
+              AND id IN (${scopedIds.map(() => '?').join(', ')})
+            ORDER BY updated_at, id LIMIT ?`
+          )
+          .bind(...scopedIds, limit)
+          .all<AdmittedRow>()
+      : await db
+          .prepare(
+            `SELECT * FROM paid_model_requests
+            WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
+            ORDER BY updated_at, id LIMIT ?`
+          )
+          .bind(limit)
+          .all<AdmittedRow>();
   const summary = { recorded: 0, pending: 0, mismatched: 0 };
   if (admitted.results.length === 0) return summary;
   // The native writer commits the usage row in a deferred task after the response body
@@ -1473,6 +1484,10 @@ export async function reconcilePaidUsageReceipts(
       summary.mismatched += 1;
       continue;
     }
+    if (expectedPayerType === null || expectedPayerId === null) {
+      summary.mismatched += 1;
+      continue;
+    }
     if (
       receipt.payerType !== expectedPayerType ||
       receipt.payerId !== expectedPayerId ||
@@ -1493,12 +1508,8 @@ export async function reconcilePaidUsageReceipts(
         microdollars: receipt.microdollars,
         expected: {
           owner: {
-            ownerType: platformCovered
-              ? 'organization'
-              : row.owner_type === 'organization'
-                ? 'organization'
-                : 'user',
-            ownerId: platformCovered ? (platformOrgId as string) : (row.owner_id as string),
+            ownerType: platformCovered ? 'organization' : expectedPayerType,
+            ownerId: expectedPayerId,
           },
           model: row.model,
           variant: row.variant,
@@ -1554,20 +1565,11 @@ export async function reconcilePaidPayerReceipts(
   }
 ): Promise<{ recorded: number; pending: number; mismatched: number }> {
   const limit = Math.min(Math.max(input.limit ?? 5, 1), 20);
-  const ids = await env.BENCH_DB.prepare(
-    `SELECT id FROM paid_model_requests
-    WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
-      AND owner_type = ? AND owner_id = ?
-    ORDER BY updated_at, id LIMIT ?`
-  )
-    .bind(input.ownerType, input.ownerId, limit)
-    .all<{ id: string }>();
-  if (ids.results.length === 0) return { recorded: 0, pending: 0, mismatched: 0 };
   return reconcilePaidUsageReceipts(env, {
     limit,
     fetchImpl: input.fetchImpl,
     now: input.now,
-    modelRequestIds: ids.results.map(row => row.id),
+    owner: { ownerType: input.ownerType, ownerId: input.ownerId },
     signal: input.signal,
     deadline: input.deadline,
     ctx: input.ctx,
@@ -1588,93 +1590,19 @@ async function readUsageReceipts(
   const remaining = (limits.deadline ?? Date.now() + 10_000) - Date.now();
   const timeout = AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining)));
   const signal = limits.signal ? AbortSignal.any([limits.signal, timeout]) : timeout;
-  const url = new URL(BENCHMARK_USAGE_RECEIPTS_PATH, env.KILO_WEB_API_BASE_URL).href;
-  // Production and the local stack send a `web:usage.receipts.read` STS token; any other
-  // development deployment sends the internal secret. Without one the receipts are unreachable.
-  const credential = await webInternalCredential(
-    webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
-    STS_WEB_USAGE_RECEIPTS_READ,
-    {
-      header: 'x-internal-api-key',
-      secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
-    },
-    url,
-    { ctx, signal, brokerProof: () => stsBrokerProof(env) }
-  );
-  if (credential.kind === 'unavailable') return null;
-  let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: withTraceHeaders(
-        { 'content-type': 'application/json', [credential.header]: credential.value },
-        currentTraceContext()
-      ),
-      body: JSON.stringify({ usageIds }),
-      signal,
-    });
-  } catch (error) {
-    logUsageReceiptsReadFailed({
-      reason: 'fetch_failed',
-      usageCount: usageIds.length,
-      error: formatError(error).error,
-    });
-    return null;
-  }
-  if (!response.ok) {
-    logUsageReceiptsReadFailed({
-      reason: 'http_error',
-      usageCount: usageIds.length,
-      status: response.status,
-    });
-    return null;
-  }
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch (error) {
-    // Only a syntax failure means the payload was present but malformed. An abort, timeout or
-    // interrupted body stream is a failed read, not invalid JSON.
-    if (error instanceof SyntaxError) {
-      logUsageReceiptsReadFailed({
-        reason: 'invalid_json',
-        usageCount: usageIds.length,
-      });
-    } else {
-      logUsageReceiptsReadFailed({
-        reason: 'fetch_failed',
-        usageCount: usageIds.length,
-        error: formatError(error).error,
-      });
-    }
-    return null;
-  }
-  const parsed = BenchmarkUsageReceiptResponseSchema.safeParse(body);
-  if (!parsed.success) {
-    logUsageReceiptsReadFailed({
-      reason: 'invalid_response',
-      usageCount: usageIds.length,
-    });
-    return null;
-  }
-  return parsed.data.receipts;
-}
-
-/** Bounded failure attribution for a paid usage-receipt read; never includes ids or payloads. */
-function logUsageReceiptsReadFailed(input: {
-  reason: 'fetch_failed' | 'http_error' | 'invalid_json' | 'invalid_response';
-  usageCount: number;
-  status?: number;
-  error?: string;
-}): void {
-  console.warn(
-    JSON.stringify({
-      event: 'benchmark_paid_usage_receipts_read_failed',
-      ...input,
-      ...traceLogFields(currentTraceContext()),
-    })
-  );
+  const result = await postWebInternalJson<BenchmarkUsageReceiptResponse>(env, {
+    path: BENCHMARK_USAGE_RECEIPTS_PATH,
+    scope: STS_WEB_USAGE_RECEIPTS_READ,
+    body: { usageIds },
+    schema: BenchmarkUsageReceiptResponseSchema,
+    failureEvent: 'benchmark_paid_usage_receipts_read_failed',
+    failureContext: { usageCount: usageIds.length },
+    logCredentialUnavailable: false,
+    fetchImpl,
+    ctx,
+    signal,
+  });
+  return result.ok ? result.data.receipts : null;
 }
 
 /**

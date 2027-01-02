@@ -87,7 +87,8 @@ jest.mock('@kilocode/web-shared/lib/admin-utils-serverside', () => ({}));
 jest.mock('@kilocode/web-shared/lib/getRootSpan', () => ({ sentryRootSpan: () => undefined }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({}));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus', () => ({}));
-jest.mock('@kilocode/web-shared/lib/kilo-pass/threshold', () => ({
+jest.mock('@kilocode/worker-utils/kilo-pass-bonus-projection', () => ({
+  ...jest.requireActual('@kilocode/worker-utils/kilo-pass-bonus-projection'),
   getEffectiveKiloPassThreshold: () => null,
 }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/issuance', () => ({}));

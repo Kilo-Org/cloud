@@ -4,14 +4,12 @@ import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import { toast } from 'sonner-native';
 
+import { type McpServerInput } from '@kilocode/app-shared/agent-profile';
+
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { McpServerRowView } from '@/components/profiles/mcp-server-row';
 import { McpFormSheet, type McpSaveFailure } from '@/components/profiles/mcp-form-sheet';
-import {
-  type McpServerPayload,
-  mcpServerRows,
-  type McpServerSource,
-} from '@/components/profiles/profile-mcp-model';
+import { mcpServerRows, type McpServerSource } from '@/components/profiles/profile-mcp-model';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
@@ -107,7 +105,7 @@ export function ProfileMcpScreen({
 
   useCloseEditorOnDeniedPermission(permission, handleClose);
 
-  const saveServer = async (target: McpServerSource | null, payload: McpServerPayload) => {
+  const saveServer = async (target: McpServerSource | null, payload: McpServerInput) => {
     // The form this save belongs to. A remount keeps it alive; a later open or
     // close replaces it, and this attempt must then leave the new form alone.
     const generation = form.generation();

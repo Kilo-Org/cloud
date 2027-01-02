@@ -32,8 +32,10 @@ import {
   type CatalogRow,
   type ForwardedAuth,
   type ProtectedRequestsApi,
+  type SearchResult,
 } from './types';
 import { traceHeaders, type TraceContext } from './trace';
+import { exceedsDeclaredContentLength, readBoundedReaderBytes } from './bounded-body';
 import { createToolSchemaCache } from './tool-schema-cache';
 import {
   labelSavingsModes,
@@ -96,6 +98,30 @@ export const MAX_CATALOG_RESPONSE_BYTES = 2 * 1024 * 1024;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 
+/** UTF-8 byte length without allocating an encoded buffer. */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 type BoundedResponseRead =
   | { ok: true; body: unknown }
   | { ok: false; reason: 'too_large' }
@@ -106,13 +132,9 @@ async function readBoundedResponseJson(
   maxBytes: number,
   signal?: AbortSignal
 ): Promise<BoundedResponseRead> {
-  const declared = response.headers?.get?.('content-length') ?? null;
-  if (declared !== null) {
-    const declaredBytes = Number(declared);
-    if (Number.isFinite(declaredBytes) && declaredBytes > maxBytes) {
-      await response.body?.cancel().catch(() => {});
-      return { ok: false, reason: 'too_large' };
-    }
+  if (exceedsDeclaredContentLength(response.headers, maxBytes)) {
+    await response.body?.cancel().catch(() => {});
+    return { ok: false, reason: 'too_large' };
   }
   const reader = response.body?.getReader?.() as
     | ReadableStreamDefaultReader<Uint8Array>
@@ -144,44 +166,14 @@ async function readBoundedResponseJson(
       return { ok: true, body: null };
     }
   }
-  if (signal?.aborted) {
-    await reader.cancel(signal.reason).catch(() => {});
-    return { ok: false, reason: 'read_error', error: signal.reason };
-  }
-  const onAbort = () => {
-    void reader.cancel(signal?.reason).catch(() => {});
-  };
-  signal?.addEventListener('abort', onAbort, { once: true });
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (signal?.aborted) {
-        return { ok: false, reason: 'read_error', error: signal.reason };
-      }
-      if (done) break;
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return { ok: false, reason: 'too_large' };
-      }
-      chunks.push(value);
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    return { ok: false, reason: 'read_error', error: signal?.aborted ? signal.reason : error };
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
-  const combined = new Uint8Array(totalBytes);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
+  const read = await readBoundedReaderBytes(reader, maxBytes, signal);
+  if (!read.ok) {
+    return read.reason === 'too_large'
+      ? { ok: false, reason: 'too_large' }
+      : { ok: false, reason: 'read_error', error: read.error };
   }
   try {
-    return { ok: true, body: JSON.parse(UTF8_DECODER.decode(combined)) };
+    return { ok: true, body: JSON.parse(UTF8_DECODER.decode(read.bytes)) };
   } catch {
     return { ok: true, body: null };
   }
@@ -335,36 +327,359 @@ export function decodeStringifiedInput(
   return parsed;
 }
 
+type SerializedArray = {
+  source: unknown[];
+  items: string[];
+  prefixBytes: number[];
+  joinedBytes: number;
+  serializedCount: number;
+  complete: boolean;
+  overflowed: boolean;
+};
+
+/**
+ * Measure UTF-8 bytes with a reused bounded scratch buffer. Returns the exact
+ * length when it is at most `limit`, otherwise `limit + 1`; work stops shortly
+ * past the limit instead of scanning or allocating the whole string.
+ */
+function measureUtf8Capped(text: string, limit: number, scratch: Uint8Array): number {
+  if (limit < 0) return limit + 1;
+  if (text.length === 0) return 0;
+  let chars = 0;
+  let bytes = 0;
+  while (chars < text.length) {
+    const remaining = limit - bytes;
+    if (remaining < 0) return limit + 1;
+    const capacity = Math.min(scratch.length, remaining + 4);
+    const target = capacity === scratch.length ? scratch : scratch.subarray(0, capacity);
+    const chunk = chars === 0 ? text : text.slice(chars);
+    const { read, written } = UTF8_ENCODER.encodeInto(chunk, target);
+    chars += read;
+    bytes += written;
+    if (bytes > limit) return limit + 1;
+    if (read === chunk.length) return bytes;
+    if (read === 0) return limit + 1;
+    if (capacity < remaining + 4) continue;
+    return limit + 1;
+  }
+  return bytes;
+}
+
+/** Exact UTF-8 byte length using the same bounded scratch buffer. */
+function measureUtf8Exact(text: string, scratch: Uint8Array): number {
+  let chars = 0;
+  let bytes = 0;
+  while (chars < text.length) {
+    const chunk = chars === 0 ? text : text.slice(chars);
+    const { read, written } = UTF8_ENCODER.encodeInto(chunk, scratch);
+    chars += read;
+    bytes += written;
+    if (read === 0) break;
+  }
+  return bytes;
+}
+
+function createSerializedArray(source: unknown[]): SerializedArray {
+  return {
+    source,
+    items: [],
+    prefixBytes: [0],
+    joinedBytes: 0,
+    serializedCount: 0,
+    complete: source.length === 0,
+    overflowed: false,
+  };
+}
+
+/**
+ * Serialize array items on demand, each at most once, stopping as soon as the
+ * joined items alone exceed the cap. The overflowing item is kept in `items`
+ * but marked in `prefixBytes`, so the largest fitting prefix is strictly
+ * smaller than `items.length`.
+ */
+function extendSerializedArrayCapped(
+  serialized: SerializedArray,
+  limit: number,
+  scratch: Uint8Array
+): void {
+  while (
+    !serialized.complete &&
+    !serialized.overflowed &&
+    serialized.serializedCount < serialized.source.length
+  ) {
+    const index = serialized.serializedCount;
+    const text = JSON.stringify(serialized.source[index]) ?? 'null';
+    serialized.items.push(text);
+    serialized.serializedCount += 1;
+    const separator = index > 0 ? 1 : 0;
+    const remaining = limit - serialized.joinedBytes - separator;
+    const bytes = remaining < 0 ? remaining + 1 : measureUtf8Capped(text, remaining, scratch);
+    if (bytes > remaining) {
+      serialized.overflowed = true;
+      serialized.joinedBytes = limit + 1;
+      serialized.prefixBytes.push(serialized.joinedBytes);
+      break;
+    }
+    serialized.joinedBytes += separator + bytes;
+    serialized.prefixBytes.push(serialized.joinedBytes);
+  }
+  serialized.complete = serialized.serializedCount >= serialized.source.length;
+}
+
+/** Serialize every remaining item once and record exact prefix byte lengths. */
+function extendSerializedArrayExact(serialized: SerializedArray, scratch: Uint8Array): void {
+  while (serialized.serializedCount < serialized.source.length) {
+    const index = serialized.serializedCount;
+    const text = JSON.stringify(serialized.source[index]) ?? 'null';
+    serialized.items.push(text);
+    serialized.serializedCount += 1;
+    const separator = index > 0 ? 1 : 0;
+    serialized.joinedBytes += separator + measureUtf8Exact(text, scratch);
+    serialized.prefixBytes.push(serialized.joinedBytes);
+  }
+  serialized.complete = true;
+}
+
+/** Serialize remaining items without re-serializing any earlier item. */
+function materializeSerializedArray(serialized: SerializedArray): void {
+  while (serialized.serializedCount < serialized.source.length) {
+    const index = serialized.serializedCount;
+    serialized.items.push(JSON.stringify(serialized.source[index]) ?? 'null');
+    serialized.serializedCount += 1;
+  }
+  serialized.complete = true;
+}
+
+/**
+ * Fit the largest prefix of already-serialized array items into the cap.
+ * Candidate probes only measure the short envelope suffix; item text is never
+ * re-stringified or re-encoded.
+ */
 function fitArrayPrefix(
-  array: unknown[],
+  serialized: SerializedArray,
   maxBytes: number,
-  build: (items: unknown[], kept: number) => string
-): string | null {
-  // Measure the empty-array envelope once, then walk items linearly so each
-  // element is serialized at most once instead of re-stringifying on every
-  // probe. Reserve worst-case digit width for `returnedCount` and trim by one
-  // if the final serialization still exceeds `maxBytes`.
-  const maxDigits = String(array.length).length;
-  const emptyEnvelopeBytes = UTF8_ENCODER.encode(build([], 0)).byteLength;
-  if (emptyEnvelopeBytes > maxBytes) return null;
+  wrap: (kept: number) => { prefix: string; suffix: string }
+): { text: string; kept: number } | null {
+  const empty = wrap(0);
+  if (utf8ByteLength(empty.prefix) + utf8ByteLength(empty.suffix) > maxBytes) return null;
 
-  const budget = maxBytes - emptyEnvelopeBytes - Math.max(0, maxDigits - 1) * 2;
-  let usedBytes = 0;
-  let kept = 0;
-  for (let i = 0; i < array.length; i += 1) {
-    const serialized = JSON.stringify(array[i]) ?? 'null';
-    const itemBytes = UTF8_ENCODER.encode(serialized).byteLength + (i > 0 ? 1 : 0);
-    if (usedBytes + itemBytes > budget) break;
-    usedBytes += itemBytes;
-    kept = i + 1;
+  const { items, prefixBytes } = serialized;
+  let low = 0;
+  // When serialization stopped on an overflowing item, that item cannot be
+  // part of the fitting prefix and its prefix byte length is only a sentinel.
+  let high = serialized.overflowed ? items.length - 1 : items.length;
+  let best = 0;
+  while (low <= high) {
+    const kept = Math.floor((low + high) / 2);
+    const { prefix, suffix } = wrap(kept);
+    const bytes = utf8ByteLength(prefix) + prefixBytes[kept] + utf8ByteLength(suffix);
+    if (bytes <= maxBytes) {
+      best = kept;
+      low = kept + 1;
+    } else {
+      high = kept - 1;
+    }
+  }
+  const { prefix, suffix } = wrap(best);
+  return { text: `${prefix}${items.slice(0, best).join(',')}${suffix}`, kept: best };
+}
+
+/** Cut at a code-point boundary and append the marker; encode only up to the cap. */
+function truncateWithMarker(text: string, maxBytes: number): { text: string; truncated: boolean } {
+  const marker = `\n${TRUNCATION_MARKER}`;
+  const budget = Math.max(0, maxBytes - utf8ByteLength(marker));
+  const target = new Uint8Array(budget);
+  const { written } = UTF8_ENCODER.encodeInto(text, target);
+  // TextDecoder defaults to non-fatal UTF-8, then drop a trailing replacement
+  // character left by a multi-byte sequence cut at the buffer boundary.
+  const cut = UTF8_DECODER.decode(target.subarray(0, written)).replace(/\uFFFD+$/, '');
+  return { text: `${cut}${marker}`, truncated: true };
+}
+
+/**
+ * Serialize search hits so an over-cap payload is still valid JSON.
+ *
+ * Every hit carries its published input schema, so a 50-row result can pass the
+ * tool-result cap. Cutting the serialized text at a byte boundary (what
+ * `serializeWithCap` does for the call tool's opaque upstream data) leaves the
+ * agent with unparseable JSON and no count of what was dropped. Drop hits from
+ * the end instead — the ranking already puts the best matches first — and say
+ * in the payload how many were dropped, so nothing is lost silently.
+ *
+ * Each hit is serialized once into a cache; the fitting probes measure only the
+ * short envelope text and never re-stringify items or encode candidate
+ * payloads. The maximal fitting prefix is found by binary search over cached
+ * item byte lengths.
+ */
+export function cappedSearchResults(results: SearchResult[]): {
+  text: string;
+  truncated: boolean;
+  payload: Record<string, unknown>;
+} {
+  const scratch = new Uint8Array(MAX_RESULT_BYTES + 4);
+  const serialized = createSerializedArray(results);
+  extendSerializedArrayCapped(serialized, MAX_RESULT_BYTES, scratch);
+  const prefix = '{"results":[';
+  const suffix = ']}';
+  if (
+    !serialized.overflowed &&
+    utf8ByteLength(prefix) + serialized.joinedBytes + utf8ByteLength(suffix) <= MAX_RESULT_BYTES
+  ) {
+    const text = `${prefix}${serialized.items.join(',')}${suffix}`;
+    return { text, truncated: false, payload: { results } };
+  }
+  const messageFor = (kept: number): string =>
+    `Dropped ${results.length - kept} of ${results.length} results to stay within the ${MAX_RESULT_BYTES}-byte tool-result cap. Use a narrower query or a lower "limit" to see them.`;
+  const fitted = fitArrayPrefix(serialized, MAX_RESULT_BYTES, kept => ({
+    prefix,
+    suffix: `],"truncated":true,"message":${JSON.stringify(messageFor(kept))}}`,
+  }));
+  if (fitted !== null) {
+    const payload = {
+      results: results.slice(0, fitted.kept),
+      truncated: true,
+      message: messageFor(fitted.kept),
+    };
+    return { text: fitted.text, truncated: true, payload };
+  }
+  // Unreachable in practice: an empty result list with the drop notice is far
+  // under the cap.
+  const emptyPayload = { results: [], truncated: true };
+  return { text: JSON.stringify(emptyPayload), truncated: true, payload: emptyPayload };
+}
+
+const STALE_CURSOR_KEYS = new Set([
+  'nextCursor',
+  'next_cursor',
+  'cursor',
+  'nextPageToken',
+  'next_page_token',
+  'hasMore',
+  'has_more',
+]);
+
+type SerializedRecordField = {
+  key: string;
+  keyJson: string;
+  serialized?: string;
+  array?: SerializedArray;
+};
+
+function hasCustomToJSON(value: object): boolean {
+  return typeof (value as { toJSON?: unknown }).toJSON === 'function';
+}
+
+function fieldValueText(field: SerializedRecordField): string {
+  return field.array ? `[${field.array.items.join(',')}]` : (field.serialized ?? 'null');
+}
+
+function buildRecordText(fields: SerializedRecordField[]): string {
+  const parts = fields.map(field => `${field.keyJson}:${fieldValueText(field)}`);
+  return `{${parts.join(',')}}`;
+}
+
+function serializeGenericWithCap(
+  data: unknown,
+  maxBytes: number,
+  scratch: Uint8Array,
+  summarize?: (data: unknown, maxBytes: number) => { text: string; truncated: boolean } | null
+): { text: string; truncated: boolean } {
+  const full = JSON.stringify(data) ?? 'null';
+  if (measureUtf8Capped(full, maxBytes, scratch) <= maxBytes) {
+    return { text: full, truncated: false };
+  }
+  const summary = summarize?.(data, maxBytes);
+  if (summary) return summary;
+  return truncateWithMarker(full, maxBytes);
+}
+
+function serializeRecordWithCap(
+  data: Record<string, unknown>,
+  maxBytes: number,
+  scratch: Uint8Array,
+  summarize?: (data: unknown, maxBytes: number) => { text: string; truncated: boolean } | null
+): { text: string; truncated: boolean } {
+  const entries = Object.entries(data);
+  for (const [, value] of entries) {
+    if (Array.isArray(value) && hasCustomToJSON(value)) {
+      return serializeGenericWithCap(data, maxBytes, scratch, summarize);
+    }
+  }
+  let nonEmptyArrays = 0;
+  for (const [, value] of entries) {
+    if (Array.isArray(value) && value.length > 0) nonEmptyArrays += 1;
+  }
+  const fields: SerializedRecordField[] = [];
+  let totalBytes = 2;
+  let count = 0;
+  let bestKey: string | null = null;
+  let bestArray: SerializedArray | null = null;
+  let bestArrayBytes = 0;
+  for (const [key, value] of entries) {
+    const keyJson = JSON.stringify(key);
+    let field: SerializedRecordField;
+    let valueBytes: number;
+    if (Array.isArray(value)) {
+      const array = createSerializedArray(value);
+      if (nonEmptyArrays > 1) {
+        extendSerializedArrayExact(array, scratch);
+      } else if (value.length > 0) {
+        extendSerializedArrayCapped(array, maxBytes, scratch);
+      }
+      valueBytes = 2 + array.joinedBytes;
+      field = { key, keyJson, array };
+      if (value.length > 0 && valueBytes > bestArrayBytes) {
+        bestKey = key;
+        bestArray = array;
+        bestArrayBytes = valueBytes;
+      }
+    } else {
+      const serialized = JSON.stringify(value);
+      if (serialized === undefined) continue;
+      valueBytes = measureUtf8Capped(serialized, maxBytes, scratch);
+      field = { key, keyJson, serialized };
+    }
+    totalBytes += (count > 0 ? 1 : 0) + utf8ByteLength(keyJson) + 1 + valueBytes;
+    fields.push(field);
+    count += 1;
   }
 
-  let candidate = build(array.slice(0, kept), kept);
-  while (UTF8_ENCODER.encode(candidate).byteLength > maxBytes && kept > 0) {
-    kept -= 1;
-    candidate = build(array.slice(0, kept), kept);
+  if (totalBytes <= maxBytes) {
+    return { text: buildRecordText(fields), truncated: false };
   }
-  return UTF8_ENCODER.encode(candidate).byteLength <= maxBytes ? candidate : null;
+  const summary = summarize?.(data, maxBytes);
+  if (summary) return summary;
+
+  if (bestKey !== null && bestArray !== null) {
+    const targetKey = bestKey;
+    const targetArray = bestArray;
+    // Drop continuation tokens/flags that would skip past the items removed
+    // from this page, and namespace truncation metadata so upstream fields
+    // such as `totalCount` or `truncated` are never overwritten.
+    const baseParts: string[] = [];
+    for (const field of fields) {
+      if (field.key === targetKey || STALE_CURSOR_KEYS.has(field.key)) continue;
+      baseParts.push(`${field.keyJson}:${fieldValueText(field)}`);
+    }
+    const basePrefix = baseParts.length > 0 ? `${baseParts.join(',')},` : '';
+    const prefix = `{${basePrefix}${JSON.stringify(targetKey)}:[`;
+    const fitted = fitArrayPrefix(targetArray, maxBytes, kept => {
+      const totalCount = targetArray.source.length;
+      const metadata = JSON.stringify({
+        truncated: true,
+        field: targetKey,
+        totalCount,
+        returnedCount: kept,
+        message: `Truncated "${targetKey}" from ${totalCount} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass a smaller limit or filter parameters if the endpoint supports them.`,
+      });
+      return { prefix, suffix: `],"_truncation":${metadata}}` };
+    });
+    if (fitted !== null) {
+      return { text: fitted.text, truncated: true };
+    }
+  }
+  if (bestArray !== null) materializeSerializedArray(bestArray);
+  return truncateWithMarker(buildRecordText(fields), maxBytes);
 }
 
 /**
@@ -385,90 +700,42 @@ export function serializeWithCap(
   text: string;
   truncated: boolean;
 } {
-  const full = JSON.stringify(data) ?? 'null';
-  const encoded = UTF8_ENCODER.encode(full);
-  if (encoded.byteLength <= maxBytes) {
-    return { text: full, truncated: false };
+  // Callers such as the environment draft readout pass an infinite cap to
+  // mean "never truncate". Serialize the full payload without sizing a typed
+  // array from the cap; NaN and negative infinity fall through as a zero cap.
+  if (!Number.isFinite(maxBytes)) {
+    if (maxBytes > 0) return { text: JSON.stringify(data) ?? 'null', truncated: false };
+    maxBytes = 0;
   }
-  const summary = summarize?.(data, maxBytes);
-  if (summary) return summary;
-
-  if (Array.isArray(data) && data.length > 0) {
-    const fitted = fitArrayPrefix(data, maxBytes, (items, kept) =>
-      JSON.stringify({
-        items,
-        truncated: true,
-        totalCount: data.length,
-        returnedCount: kept,
-        message: `Truncated ${data.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass filter or pagination parameters if the endpoint supports them.`,
-      })
-    );
-    if (fitted !== null) {
-      return { text: fitted, truncated: true };
+  const scratch = new Uint8Array(Math.max(4, maxBytes + 4));
+  if (Array.isArray(data) && !hasCustomToJSON(data)) {
+    const serialized = createSerializedArray(data);
+    if (data.length > 0) extendSerializedArrayCapped(serialized, maxBytes, scratch);
+    if (!serialized.overflowed && 2 + serialized.joinedBytes <= maxBytes) {
+      return { text: `[${serialized.items.join(',')}]`, truncated: false };
     }
-  } else if (typeof data === 'object' && data !== null) {
-    const record = data as Record<string, unknown>;
-    let bestKey: string | null = null;
-    let bestArray: unknown[] | null = null;
-    let bestBytes = 0;
-    for (const [key, value] of Object.entries(record)) {
-      if (Array.isArray(value) && value.length > 0) {
-        const valueBytes = UTF8_ENCODER.encode(JSON.stringify(value) ?? '[]').byteLength;
-        if (valueBytes > bestBytes) {
-          bestKey = key;
-          bestArray = value;
-          bestBytes = valueBytes;
-        }
-      }
-    }
-    if (bestKey !== null && bestArray !== null) {
-      const targetKey = bestKey;
-      const targetArray = bestArray;
-      // Drop continuation tokens/flags that would skip past the items removed
-      // from this page, and namespace truncation metadata so upstream fields
-      // such as `totalCount` or `truncated` are never overwritten.
-      const baseRecord = Object.create(null) as Record<string, unknown>;
-      for (const [key, value] of Object.entries(record)) {
-        if (
-          key === targetKey ||
-          key === 'nextCursor' ||
-          key === 'next_cursor' ||
-          key === 'cursor' ||
-          key === 'nextPageToken' ||
-          key === 'next_page_token' ||
-          key === 'hasMore' ||
-          key === 'has_more'
-        ) {
-          continue;
-        }
-        baseRecord[key] = value;
-      }
-      const fitted = fitArrayPrefix(targetArray, maxBytes, (items, kept) =>
-        JSON.stringify({
-          ...baseRecord,
-          [targetKey]: items,
-          _truncation: {
-            truncated: true,
-            field: targetKey,
-            totalCount: targetArray.length,
-            returnedCount: kept,
-            message: `Truncated "${targetKey}" from ${targetArray.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass a smaller limit or filter parameters if the endpoint supports them.`,
-          },
-        })
-      );
+    const summary = summarize?.(data, maxBytes);
+    if (summary) return summary;
+    if (data.length > 0) {
+      const fitted = fitArrayPrefix(serialized, maxBytes, kept => {
+        const message = `Truncated ${data.length} items to ${kept} to stay within the ${maxBytes}-byte tool-result cap. Pass filter or pagination parameters if the endpoint supports them.`;
+        const suffixStart = `],"truncated":true,"totalCount":${data.length},"returnedCount":${kept},"message":`;
+        return {
+          prefix: '{"items":[',
+          suffix: `${suffixStart}${JSON.stringify(message)}}`,
+        };
+      });
       if (fitted !== null) {
-        return { text: fitted, truncated: true };
+        return { text: fitted.text, truncated: true };
       }
     }
+    materializeSerializedArray(serialized);
+    return truncateWithMarker(`[${serialized.items.join(',')}]`, maxBytes);
   }
-  const marker = `\n${TRUNCATION_MARKER}`;
-  const budget = Math.max(0, maxBytes - UTF8_ENCODER.encode(marker).byteLength);
-  // Cut at a code-point boundary: TextDecoder defaults to non-fatal UTF-8,
-  // then drop a trailing replacement character left by a split multi-byte
-  // sequence.
-  const decoder = new TextDecoder();
-  const cut = decoder.decode(encoded.subarray(0, budget)).replace(/\uFFFD+$/, '');
-  return { text: `${cut}${marker}`, truncated: true };
+  if (typeof data === 'object' && data !== null && !Array.isArray(data) && !hasCustomToJSON(data)) {
+    return serializeRecordWithCap(data as Record<string, unknown>, maxBytes, scratch, summarize);
+  }
+  return serializeGenericWithCap(data, maxBytes, scratch, summarize);
 }
 
 type TrpcErrorBody = {
@@ -593,6 +860,41 @@ function logUpstreamFetchFailure(input: {
       ...(errorCode !== undefined ? { errorCode } : {}),
       ...(input.trace !== undefined ? { traceId: input.trace.traceId } : {}),
     })
+  );
+}
+
+/**
+ * Log a failed upstream fetch and throw the caller-visible classification: an
+ * ambiguous failure for mutations, a retryable network error for queries.
+ */
+function throwUpstreamFetchFailure(input: {
+  path: string;
+  row: CatalogRow;
+  method: string;
+  aborted: boolean;
+  error: unknown;
+  trace?: TraceContext;
+}): never {
+  logUpstreamFetchFailure({
+    path: input.path,
+    kind: input.row.kind,
+    method: input.method,
+    aborted: input.aborted,
+    error: input.error,
+    trace: input.trace,
+  });
+  if (input.row.kind === 'mutation') {
+    // The request may have reached apps/web before the connection failed, so
+    // the write's outcome is unknown: say so instead of telling the agent to
+    // retry blindly.
+    throw ambiguousMutationFailure(input.path, { cause: input.error });
+  }
+  // Network-level failure: retryable, and safe to surface — no token in it.
+  throw new JsonRpcFailure(
+    INTERNAL_ERROR,
+    `Could not reach the Kilo API for "${input.path}". Retry the call.`,
+    { path: input.path, retryable: true },
+    { cause: input.error }
   );
 }
 
@@ -1021,9 +1323,9 @@ async function fetchCatalogCallAfterAuthority(options: {
       ) {
         throw error;
       }
-      logUpstreamFetchFailure({
+      throwUpstreamFetchFailure({
         path,
-        kind: row.kind,
+        row,
         method: postInput ? 'POST' : 'GET',
         aborted:
           controller.signal.aborted === true ||
@@ -1033,19 +1335,6 @@ async function fetchCatalogCallAfterAuthority(options: {
         error,
         trace: options.trace,
       });
-      if (row.kind === 'mutation') {
-        // The request may have reached apps/web before the connection failed, so
-        // the write's outcome is unknown: say so instead of telling the agent to
-        // retry blindly.
-        throw ambiguousMutationFailure(path, { cause: error });
-      }
-      // Network-level failure: retryable, and safe to surface — no token in it.
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `Could not reach the Kilo API for "${path}". Retry the call.`,
-        { path, retryable: true },
-        { cause: error }
-      );
     }
 
     if (
@@ -1074,9 +1363,9 @@ async function fetchCatalogCallAfterAuthority(options: {
       if (options.signal?.aborted) {
         throw bodyRead.error;
       }
-      logUpstreamFetchFailure({
+      throwUpstreamFetchFailure({
         path,
-        kind: row.kind,
+        row,
         method: postInput ? 'POST' : 'GET',
         aborted:
           controller.signal.aborted === true ||
@@ -1086,15 +1375,6 @@ async function fetchCatalogCallAfterAuthority(options: {
         error: bodyRead.error,
         trace: options.trace,
       });
-      if (row.kind === 'mutation') {
-        throw ambiguousMutationFailure(path, { cause: bodyRead.error });
-      }
-      throw new JsonRpcFailure(
-        INTERNAL_ERROR,
-        `Could not reach the Kilo API for "${path}". Retry the call.`,
-        { path, retryable: true },
-        { cause: bodyRead.error }
-      );
     }
     if (row.kind === 'mutation') {
       throw ambiguousMutationFailure(path);

@@ -34,8 +34,8 @@ function decodePunycodeDigit(code: number): number {
   return -1;
 }
 
-function adaptPunycodeBias(delta: number, numPoints: number, firstTime: boolean): number {
-  delta = firstTime ? Math.floor(delta / 700) : delta >> 1;
+export function adaptPunycodeBias(delta: number, numPoints: number, firstTime: boolean): number {
+  delta = firstTime ? Math.floor(delta / 700) : Math.floor(delta / 2);
   delta += Math.floor(delta / numPoints);
   let k = 0;
   while (delta > 455) {
@@ -46,7 +46,7 @@ function adaptPunycodeBias(delta: number, numPoints: number, firstTime: boolean)
 }
 
 /** Decodes an RFC 3492 A-label body, returning null when it is malformed. */
-function decodePunycode(input: string): string | null {
+export function decodePunycode(input: string): string | null {
   if (input.length === 0) return null;
   const output: number[] = [];
   const delimiter = input.lastIndexOf('-');

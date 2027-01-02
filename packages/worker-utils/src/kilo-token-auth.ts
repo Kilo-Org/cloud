@@ -157,7 +157,7 @@ type KiloBearerVerificationParams = {
   allowBlocked?: boolean;
   onRefusal?: (reason: KiloBearerRefusal) => void;
   /** Runs after token/audience/env/device-claim checks and before any account lookup. */
-  allowVerifiedPayload?: (payload: KiloTokenPayload) => boolean;
+  allowVerifiedPayload?: (payload: KiloTokenPayload) => boolean | Promise<boolean>;
 } & KiloBearerAudienceOptions;
 
 export type KiloBearerRefusal =
@@ -253,10 +253,15 @@ async function verifyKiloBearer(
   }
 
   // Callers may refuse a verified payload (for example, a disallowed authority
-  // claim) before spending any account or device-session lookup.
-  if (params.allowVerifiedPayload && !params.allowVerifiedPayload(payload)) {
-    params.onRefusal?.('payload_refused');
-    return null;
+  // claim) before spending any account or device-session lookup. A synchronous
+  // predicate stays synchronous so existing callers pay no extra microtask.
+  if (params.allowVerifiedPayload) {
+    const allowed = params.allowVerifiedPayload(payload);
+    const admitted = typeof allowed === 'boolean' ? allowed : await allowed;
+    if (!admitted) {
+      params.onRefusal?.('payload_refused');
+      return null;
+    }
   }
 
   const deviceSessionId = payload.deviceSessionId;

@@ -266,17 +266,6 @@ export function findStandaloneOpenAiConnectCookie(
   return { state: legacyState, cookieName: legacyName };
 }
 
-export function readStandaloneOpenAiConnectCookie(
-  cookieHeader: string | null,
-  secure: boolean,
-  queryState?: string | null
-): string | null {
-  if (queryState !== undefined) {
-    return findStandaloneOpenAiConnectCookie(cookieHeader, secure, queryState)?.state ?? null;
-  }
-  return readSingleCookieState(cookieHeader, openAiConnectCookieName(secure));
-}
-
 export function isMatchingStandaloneOpenAiConnectCallback(
   cookieHeader: string | null,
   queryState: string | null,

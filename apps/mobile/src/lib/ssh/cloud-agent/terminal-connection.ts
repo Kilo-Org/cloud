@@ -227,8 +227,7 @@ export class TerminalConnection {
       return;
     }
 
-    this.flushPendingOutput();
-    this.socketOpen = false;
+    this.closeSocket('Terminal reconnecting');
     const socket = this.socketFor(url);
     this.socket = socket;
 

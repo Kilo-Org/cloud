@@ -55,7 +55,8 @@ async function cancelBody(response: Response): Promise<void> {
 
 /** A timeout or transport failure, preserving whether the request timed out. */
 function transportError(error: unknown, action?: 'login' | 'create'): ManagerError {
-  const timedOut = error instanceof Error && error.name === 'TimeoutError';
+  const timedOut =
+    (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
   const source = action === undefined ? 'manager' : `manager ${action}`;
   return new ManagerError({
     status: 'unreachable',

@@ -1,7 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { deleteForward } from './forwards';
+import {
+  deleteForward,
+  getForward,
+  listForwardsForHost,
+  type SshForward,
+  SshForwardConflictError,
+  updateForward,
+} from './forwards';
 import { stopForwardEverywhere } from './forwards-runtime';
+import { deleteHost } from './hosts';
 import { useSshBackupImport } from './use-backup-import';
 import { useSshForwardMutations } from './use-forwards';
 import {
@@ -14,7 +22,7 @@ import {
 } from './use-ssh';
 
 type MutationOptions = {
-  mutationFn?: (variables: string) => Promise<unknown>;
+  mutationFn?: (variables: unknown) => Promise<unknown>;
   onSuccess?: (data: unknown, variables: unknown, context: unknown) => unknown;
 };
 
@@ -28,6 +36,7 @@ const state = vi.hoisted(() => ({
 
 vi.mock('react', () => ({
   useCallback: <T>(fn: T): T => fn,
+  useEffect: () => undefined,
   useRef: (value: unknown) => ({ current: value }),
   useState: (value: unknown) => [
     typeof value === 'function' ? (value as () => unknown)() : value,
@@ -100,15 +109,14 @@ vi.mock('./snippets', () => ({
 vi.mock('./forwards', () => ({
   createForward: vi.fn(),
   deleteForward: vi.fn(),
+  getForward: vi.fn(),
   listForwardsForHost: vi.fn(() => []),
-  SshForwardConflictError: class SshForwardConflictError extends Error {},
+  SshForwardConflictError: class MockSshForwardConflictError extends Error {},
   updateForward: vi.fn(),
 }));
 
 vi.mock('./forwards-runtime', () => ({
-  forwardsSnapshot: () => new Map(),
   stopForwardEverywhere: vi.fn(),
-  subscribeForwards: () => () => undefined,
 }));
 
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: vi.fn() }));
@@ -161,9 +169,27 @@ function triggerMutation(index: number): void {
   options.onSuccess?.(undefined, undefined, undefined);
 }
 
+function forwardWithId(id: string): SshForward {
+  return {
+    id,
+    hostId: 'host-1',
+    direction: 'local',
+    bindHost: '127.0.0.1',
+    bindPort: 8080,
+    destinationHost: 'localhost',
+    destinationPort: 80,
+    autoStart: false,
+    label: null,
+  };
+}
+
 beforeEach(() => {
   vi.mocked(stopForwardEverywhere).mockReset();
   vi.mocked(deleteForward).mockReset();
+  vi.mocked(getForward).mockReset();
+  vi.mocked(listForwardsForHost).mockReset();
+  vi.mocked(updateForward).mockReset();
+  vi.mocked(deleteHost).mockReset();
   state.mutations.length = 0;
   state.invalidationKeys.length = 0;
   state.pendingInvalidations.length = 0;
@@ -228,6 +254,161 @@ describe('SSH query invalidation scope', () => {
 
     expect(stopForwardEverywhere).toHaveBeenCalledWith('forward-1');
     expect(deleteForward).toHaveBeenCalledWith(expect.anything(), 'forward-1');
+  });
+
+  it('stops the previous listener when a saved forward changes its binding and resolves while the stop is pending', async () => {
+    const previous: SshForward = {
+      id: 'forward-1',
+      hostId: 'host-1',
+      direction: 'local',
+      bindHost: '127.0.0.1',
+      bindPort: 8080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+      autoStart: false,
+      label: null,
+    };
+    const updated: SshForward = { ...previous, bindPort: 8081 };
+    vi.mocked(getForward).mockReturnValue(previous);
+    vi.mocked(updateForward).mockReturnValue(updated);
+    vi.mocked(stopForwardEverywhere).mockReturnValue(new Promise<void>(() => undefined));
+    useSshForwardMutations();
+    const save = state.mutations[0];
+    if (save?.mutationFn === undefined) {
+      throw new Error('save mutation was not registered');
+    }
+
+    await save.mutationFn({
+      id: 'forward-1',
+      forward: {
+        hostId: updated.hostId,
+        direction: updated.direction,
+        bindHost: updated.bindHost,
+        bindPort: updated.bindPort,
+        destinationHost: updated.destinationHost,
+        destinationPort: updated.destinationPort,
+        autoStart: updated.autoStart,
+        label: updated.label,
+      },
+    });
+
+    expect(getForward).toHaveBeenCalledWith(expect.anything(), 'forward-1');
+    expect(stopForwardEverywhere).toHaveBeenCalledWith('forward-1');
+  });
+
+  it('keeps a listener running when a saved forward only changes its label or auto-start', async () => {
+    const previous: SshForward = {
+      id: 'forward-1',
+      hostId: 'host-1',
+      direction: 'local',
+      bindHost: '127.0.0.1',
+      bindPort: 8080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+      autoStart: false,
+      label: null,
+    };
+    const updated: SshForward = { ...previous, autoStart: true, label: 'renamed' };
+    vi.mocked(getForward).mockReturnValue(previous);
+    vi.mocked(updateForward).mockReturnValue(updated);
+    useSshForwardMutations();
+    const save = state.mutations[0];
+    if (save?.mutationFn === undefined) {
+      throw new Error('save mutation was not registered');
+    }
+
+    await save.mutationFn({
+      id: 'forward-1',
+      forward: {
+        hostId: updated.hostId,
+        direction: updated.direction,
+        bindHost: updated.bindHost,
+        bindPort: updated.bindPort,
+        destinationHost: updated.destinationHost,
+        destinationPort: updated.destinationPort,
+        autoStart: updated.autoStart,
+        label: updated.label,
+      },
+    });
+
+    expect(stopForwardEverywhere).not.toHaveBeenCalled();
+  });
+
+  it('leaves the listener running when saving a forward is refused', async () => {
+    vi.mocked(getForward).mockReturnValue({
+      id: 'forward-1',
+      hostId: 'host-1',
+      direction: 'local',
+      bindHost: '127.0.0.1',
+      bindPort: 8080,
+      destinationHost: 'localhost',
+      destinationPort: 80,
+      autoStart: false,
+      label: null,
+    });
+    vi.mocked(updateForward).mockImplementation(() => {
+      throw new SshForwardConflictError('already forwarded');
+    });
+    useSshForwardMutations();
+    const save = state.mutations[0];
+    if (save?.mutationFn === undefined) {
+      throw new Error('save mutation was not registered');
+    }
+
+    await expect(
+      save.mutationFn({
+        id: 'forward-1',
+        forward: {
+          hostId: 'host-1',
+          direction: 'local',
+          bindHost: '127.0.0.1',
+          bindPort: 8080,
+          destinationHost: 'localhost',
+          destinationPort: 80,
+          autoStart: false,
+          label: null,
+        },
+      })
+    ).rejects.toBeInstanceOf(SshForwardConflictError);
+    expect(stopForwardEverywhere).not.toHaveBeenCalled();
+  });
+
+  it('stops cascaded forward listeners after deleting a host without waiting for teardown', async () => {
+    vi.mocked(listForwardsForHost).mockReturnValue([
+      forwardWithId('forward-1'),
+      forwardWithId('forward-2'),
+    ]);
+    vi.mocked(stopForwardEverywhere).mockReturnValue(new Promise<void>(() => undefined));
+    useSshHostMutations();
+    const remove = state.mutations[1];
+    if (remove?.mutationFn === undefined) {
+      throw new Error('remove mutation was not registered');
+    }
+
+    await remove.mutationFn('host-1');
+
+    expect(listForwardsForHost).toHaveBeenCalledWith(expect.anything(), 'host-1');
+    expect(deleteHost).toHaveBeenCalledWith(expect.anything(), 'host-1');
+    expect(
+      vi.mocked(listForwardsForHost).mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    ).toBeLessThan(vi.mocked(deleteHost).mock.invocationCallOrder[0] ?? Number.NEGATIVE_INFINITY);
+    expect(stopForwardEverywhere).toHaveBeenCalledWith('forward-1');
+    expect(stopForwardEverywhere).toHaveBeenCalledWith('forward-2');
+  });
+
+  it('leaves forwards running when deleting a host fails', async () => {
+    vi.mocked(listForwardsForHost).mockReturnValue([forwardWithId('forward-1')]);
+    vi.mocked(deleteHost).mockImplementation(() => {
+      throw new Error('delete failed');
+    });
+    useSshHostMutations();
+    const remove = state.mutations[1];
+    if (remove?.mutationFn === undefined) {
+      throw new Error('remove mutation was not registered');
+    }
+
+    await expect(remove.mutationFn('host-1')).rejects.toThrow('delete failed');
+    expect(stopForwardEverywhere).not.toHaveBeenCalled();
   });
 
   it('invalidates forwards and backup on every forward write', () => {

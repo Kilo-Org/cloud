@@ -6,7 +6,10 @@ import {
   type GlanceableAgentsSnapshot,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { bumpAuthEpoch, currentAuthEpoch } from '@/lib/auth/auth-epoch';
-import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
+import {
+  _resetWidgetStoreClassCacheForTests,
+  WIDGET_STORE_CLASS_MARKER,
+} from '@/lib/auth/secure-store-gated';
 import { MobileUtsError } from '@/lib/auth/uts-error';
 import {
   confirmGlanceableOrgMembership,
@@ -31,6 +34,7 @@ import {
   unregisterGlanceableSink,
 } from '@/lib/glanceable/sink-registry';
 import { setProtectedDataAvailable } from '@/lib/protected-data';
+import { GLANCEABLE_SNAPSHOT_KEY, HOME_WIDGET_DATA_KEY } from '@/lib/glanceable/widget-store';
 import {
   ACTIVE_USER_ID_KEY,
   ANDROID_NOTIFICATION_CHANNELS_MARKER_KEY,
@@ -1055,7 +1059,7 @@ describe('cold-start body tap carries the session organization', () => {
       href: '/(app)/agent-chat/cli1?via=push',
       organizationId: null,
     });
-    expect(replyDraft.takeNeedsInputReplyDraft('cli1')).toBe('ship to shadow');
+    expect(replyDraft.peekNeedsInputReplyDraft('cli1')).toBe('ship to shadow');
   });
 
   it('stashes no organization for a Personal session push', async () => {
@@ -3265,7 +3269,9 @@ describe('runGlanceableBackgroundRefresh', () => {
   });
 
   it('reads nothing and writes nothing while signed out', async () => {
-    mocks.getItemAsync.mockImplementation(() => null);
+    mocks.getItemAsync.mockImplementation((key: string) =>
+      key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null
+    );
     _setGlanceableSinksLoaderForTests(() => undefined);
     const sink = makeFakeSink();
     registerGlanceableSink(sink);
@@ -3278,6 +3284,81 @@ describe('runGlanceableBackgroundRefresh', () => {
     expect(sink.startOrUpdate).not.toHaveBeenCalled();
     unregisterGlanceableSink(sink);
   });
+
+  it.each([
+    ['rejecting', true],
+    ['unverified null', false],
+  ] as const)(
+    'fails closed without publishing when the restored organization selection is %s',
+    async (_label, rejects) => {
+      _resetGlanceablePersistForTests();
+      _resetWidgetStoreClassCacheForTests();
+      useMockPersistStore();
+      _setGlanceableSinksLoaderForTests(() => undefined);
+      const sink = makeFakeSink();
+      registerGlanceableSink(sink);
+      mocks.getItemAsync.mockImplementation((key: string) => {
+        if (key === ACTIVE_USER_ID_KEY) {
+          return Promise.resolve('u1');
+        }
+        if (key === ORGANIZATION_STORAGE_KEY) {
+          if (rejects) {
+            return Promise.reject(new Error('keychain locked'));
+          }
+          return Promise.resolve(null);
+        }
+        if (key === GLANCEABLE_SNAPSHOT_KEY || key === HOME_WIDGET_DATA_KEY) {
+          return Promise.resolve('not-json');
+        }
+        return Promise.resolve(null);
+      });
+
+      try {
+        expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+        expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+        expect(sink.publish).not.toHaveBeenCalled();
+        expect(sink.startOrUpdate).not.toHaveBeenCalled();
+      } finally {
+        unregisterGlanceableSink(sink);
+      }
+    }
+  );
+
+  it.each([
+    ['rejecting', true],
+    ['unverified null', false],
+  ] as const)(
+    'fails closed without publishing when the fallback organization selection is %s',
+    async (_label, rejects) => {
+      _resetGlanceablePersistForTests();
+      _resetWidgetStoreClassCacheForTests();
+      useMockPersistStore();
+      _setGlanceableSinksLoaderForTests(() => undefined);
+      const sink = makeFakeSink();
+      registerGlanceableSink(sink);
+      mocks.getItemAsync.mockImplementation((key: string) => {
+        if (key === ACTIVE_USER_ID_KEY) {
+          return Promise.resolve('u1');
+        }
+        if (key === ORGANIZATION_STORAGE_KEY) {
+          if (rejects) {
+            return Promise.reject(new Error('keychain locked'));
+          }
+          return Promise.resolve(null);
+        }
+        return Promise.resolve(null);
+      });
+
+      try {
+        expect(await runGlanceableBackgroundRefresh()).toBe(FAILED);
+        expect(mocks.activeSessionsList).not.toHaveBeenCalled();
+        expect(sink.publish).not.toHaveBeenCalled();
+        expect(sink.startOrUpdate).not.toHaveBeenCalled();
+      } finally {
+        unregisterGlanceableSink(sink);
+      }
+    }
+  );
 
   it('keeps the last snapshot and reports a failed run when the tray read fails', async () => {
     mockSecureStoreKeys();
@@ -4571,5 +4652,65 @@ describe('notification permission and token events', () => {
     expect(mocks.captureEvent).toHaveBeenCalledWith('notification_token_updated', {
       action: 'unregistered',
     });
+  });
+});
+
+describe('getDevicePushTokenForCleanup', () => {
+  it('reads the device token when permission is denied without prompting', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({
+      kind: 'token',
+      token: 'cleanup-token',
+    });
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.getExpoPushTokenAsync).toHaveBeenCalledWith({ projectId: 'proj-1' });
+  });
+
+  it('reads the device token when permission is granted', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'granted' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({
+      kind: 'token',
+      token: 'cleanup-token',
+    });
+  });
+
+  it('returns none when permission was never decided', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'none' });
+    expect(mocks.getExpoPushTokenAsync).not.toHaveBeenCalled();
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it('reports a lookup failure when the denied-permission token read throws', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockRejectedValue(new Error('native unavailable'));
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'lookup-failed' });
+  });
+
+  it('reports a lookup failure when the token is empty', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: '' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'lookup-failed' });
+  });
+
+  it('keeps getDevicePushTokenOutcome gated on granted permission', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenOutcome } = await loadNotifications();
+
+    await expect(getDevicePushTokenOutcome()).resolves.toEqual({ kind: 'none' });
+    expect(mocks.getExpoPushTokenAsync).not.toHaveBeenCalled();
   });
 });

@@ -50,7 +50,6 @@ export class MutationOutboxStore {
   private mutationEpoch = 0;
   private lifecycleEpoch = 0;
   private pins = 0;
-  private readonly leaseReleases: (() => void)[] = [];
   private waiters: (() => void)[] = [];
   private readonly listeners = new Set<StoreListener>();
 
@@ -93,13 +92,6 @@ export class MutationOutboxStore {
       this.maybeRetire();
     };
   }
-
-  /**
-   * Back-compatible lease surface for headless callers. Every `retain` must be
-   * paired with `release` once the caller's operations settle.
-   */
-  retain = (): void => void this.leaseReleases.push(this.pin());
-  release = (): void => void this.leaseReleases.pop()?.();
 
   /**
    * Tracks whether the identity is still resolving. Loading identity holds the

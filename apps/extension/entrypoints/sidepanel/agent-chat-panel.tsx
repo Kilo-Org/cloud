@@ -5,6 +5,7 @@ import type { JSX } from 'react';
 import { getDefaultStore, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { AlertTriangle } from 'lucide-react';
 import {
+  activeConversationRunsAtom,
   compactingConversationIdsAtom,
   contextUsageAtomFamily,
   conversationHistoryActionsAtom,
@@ -99,17 +100,20 @@ import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
 import { MessageComposer } from './message-composer';
 import { useGatewayModels } from './use-gateway-models';
-import { loadRemoteMcpStore, remoteMcpAuthChanged } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
 import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
-import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
+import {
+  executeRemoteMcpToolCall,
+  selectVerifiedRemoteMcpServers,
+} from './agent-remote-mcp-tool-runtime';
 import { useAgentMemories } from './use-agent-memories';
 import { useAgentWorkflows } from './use-agent-workflows';
 import type { AgentMemory } from '@/src/shared/agent-memories';
 import { formatAgentMemoryIndex } from '@/src/shared/agent-memories';
 import { requestApproval } from './pending-approval';
 import { workflowRunRequestAtom } from './workflow-settings-state';
-import { sanitizeTabContextText, sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
+import { sanitizeTabContextTitle, sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
 import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
@@ -142,14 +146,6 @@ const readPanelId = (): string => {
 };
 
 const panelId = readPanelId();
-
-interface ConversationRunState {
-  readonly abort: AbortController;
-  readonly selectedTabId: number;
-  readonly selectedTabTitle: string;
-  readonly selectedTabUrl: string;
-  readonly token: number;
-}
 
 export const getSelectedInspectableTabId = ({
   inspectableTabs,
@@ -259,7 +255,7 @@ export const formatSystemEnvironment = ({
   }
 
   const lines = [
-    `Selected tab title: ${sanitizeTabContextText(selectedTab.title)}`,
+    `Selected tab title: ${sanitizeTabContextTitle(selectedTab.title)}`,
     `Selected tab URL: ${sanitizeTabContextUrl(selectedTab.url)}`,
     `Current time: ${new Date().toISOString()}`,
     `Timezone: ${new Intl.DateTimeFormat().resolvedOptions().timeZone}`,
@@ -409,7 +405,6 @@ export const AgentChatPanel = ({
   const store = useStore();
   const credential = useAccountCredential();
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
-  const setRunningConversationIds = useSetAtom(runningConversationIdsAtom);
   const compactingConversationIds = useAtomValue(compactingConversationIdsAtom);
   const setCompactingConversationIds = useSetAtom(compactingConversationIdsAtom);
   const workflowRunRequest = useAtomValue(workflowRunRequestAtom);
@@ -446,7 +441,6 @@ export const AgentChatPanel = ({
   const conversationStoreRef = useRef(conversationStore);
   const memoriesRef = useRef(memories);
   const workflowsRef = useRef(workflows);
-  const runStatesRef = useRef(new Map<string, ConversationRunState>());
   const runTokenRef = useRef(0);
   const draftsHydratedRef = useRef(false);
   const remoteMcpRefreshedRef = useRef(false);
@@ -649,7 +643,6 @@ export const AgentChatPanel = ({
   workflowsRef.current = workflows;
 
   useEffect(() => {
-    const runStates = runStatesRef.current;
     const commitStreamingFor = (conversationIds: Iterable<string>): boolean => {
       let committed = false;
       for (const conversationId of conversationIds) {
@@ -661,15 +654,18 @@ export const AgentChatPanel = ({
       new Set([
         ...streamingAssistantTextAtomFamily.getParams(),
         ...streamingThinkingTextAtomFamily.getParams(),
-        ...runStates.keys(),
+        ...store.get(activeConversationRunsAtom).keys(),
       ]);
     return () => {
-      const runConversationIds = new Set(runStates.keys());
-      for (const runState of runStates.values()) {
+      const runStateEntries = [...store.get(activeConversationRunsAtom).entries()];
+      const runConversationIds = new Set(runStateEntries.map(([conversationId]) => conversationId));
+      // Drop run state before aborting so aborted runners see isCurrentRun() === false.
+      if (runStateEntries.length > 0) {
+        store.set(activeConversationRunsAtom, new Map());
+      }
+      for (const [, runState] of runStateEntries) {
         runState.abort.abort();
       }
-      // Drop run state before committing so aborted runners see isCurrentRun() === false.
-      runStates.clear();
       for (const conversationId of runConversationIds) {
         if (hasAtomFamilyParam(streamingMessageIdAtomFamily, conversationId)) {
           store.set(streamingMessageIdAtomFamily(conversationId), undefined);
@@ -687,11 +683,6 @@ export const AgentChatPanel = ({
         // The storage hook's cleanup clears the shared atom before this cleanup runs.
         store.set(conversationStoreAtom, undefined);
       }
-      if (runConversationIds.size > 0) {
-        setRunningConversationIds(currentIds =>
-          currentIds.filter(currentId => !runConversationIds.has(currentId))
-        );
-      }
       flushConversationStore();
     };
     // CommitStreamingText reads the stable store and conversation setters.
@@ -706,7 +697,7 @@ export const AgentChatPanel = ({
       const pendingIds = new Set([
         ...streamingAssistantTextAtomFamily.getParams(),
         ...streamingThinkingTextAtomFamily.getParams(),
-        ...runStatesRef.current.keys(),
+        ...store.get(activeConversationRunsAtom).keys(),
       ]);
       for (const conversationId of pendingIds) {
         commitStreamingText(conversationId);
@@ -798,9 +789,9 @@ export const AgentChatPanel = ({
 
     abortRunsWithoutInspectableTab({
       inspectableTabIds: new Set(inspectableTabs.map(tab => tab.id)),
-      runs: runStatesRef.current.values(),
+      runs: store.get(activeConversationRunsAtom).values(),
     });
-  }, [inspectableTabs, isLoadingTabs]);
+  }, [inspectableTabs, isLoadingTabs, store]);
 
   useEffect(() => {
     if (!isConversationStoreLoaded || inspectableTabs.length === 0) {
@@ -999,7 +990,7 @@ export const AgentChatPanel = ({
     const abort = new AbortController();
     const runToken = (runTokenRef.current += 1);
     const isCurrentRun = (): boolean =>
-      runStatesRef.current.get(conversationId)?.token === runToken;
+      store.get(activeConversationRunsAtom).get(conversationId)?.token === runToken;
     const appendRunEvents = (nextEvents: AgentConversationEvent[]): void => {
       if (isCurrentRun()) {
         appendEvents(conversationId, nextEvents);
@@ -1029,15 +1020,22 @@ export const AgentChatPanel = ({
     };
     const currentRunHasUsage = (): boolean => hasUsage;
 
-    runStatesRef.current.set(conversationId, {
-      abort,
-      selectedTabId: runTab.selectedTabId,
-      selectedTabTitle: runTab.selectedTab.title,
-      selectedTabUrl: runTab.selectedTab.url,
-      token: runToken,
-    });
-    setRunningConversationIds(currentIds =>
-      currentIds.includes(conversationId) ? currentIds : [...currentIds, conversationId]
+    store.set(
+      activeConversationRunsAtom,
+      current =>
+        new Map([
+          ...current,
+          [
+            conversationId,
+            {
+              abort,
+              selectedTabId: runTab.selectedTabId,
+              selectedTabTitle: runTab.selectedTab.title,
+              selectedTabUrl: runTab.selectedTab.url,
+              token: runToken,
+            },
+          ] as const,
+        ])
     );
 
     return {
@@ -1057,10 +1055,14 @@ export const AgentChatPanel = ({
     if (hasAtomFamilyParam(streamingMessageIdAtomFamily, conversationId)) {
       store.set(streamingMessageIdAtomFamily(conversationId), undefined);
     }
-    runStatesRef.current.delete(conversationId);
-    setRunningConversationIds(currentIds =>
-      currentIds.filter(currentId => currentId !== conversationId)
-    );
+    store.set(activeConversationRunsAtom, current => {
+      if (!current.has(conversationId)) {
+        return current;
+      }
+      const next = new Map(current);
+      next.delete(conversationId);
+      return next;
+    });
   };
 
   const dropQueuedMessageIfAborted = (conversationId: string, aborted: boolean): void => {
@@ -1100,7 +1102,7 @@ export const AgentChatPanel = ({
     const runSelectedModel = modelOptions.find(option => option.id === runModel);
     const runThinkingOptions = runSelectedModel?.variants ?? [];
     const runThinkingEffort = conversation.thinkingEffort ?? runThinkingOptions[0] ?? '';
-    const runStateEntry = runStatesRef.current.get(conversationId);
+    const runStateEntry = store.get(activeConversationRunsAtom).get(conversationId);
     if (runStateEntry === undefined) {
       cleanupRun();
       return;
@@ -1147,14 +1149,10 @@ export const AgentChatPanel = ({
         browserCaller,
         conversationEvents: conversationEventsForGateway,
         executeRemoteMcpToolCall: event => {
-          const liveServers = store.get(remoteMcpStoreAtom).servers;
-          const verifiedServers = remoteMcpServers.flatMap(initial => {
-            const live = liveServers.find(current => current.id === initial.id);
-            return live !== undefined &&
-              live.url === initial.url &&
-              !remoteMcpAuthChanged(initial.auth, live.auth)
-              ? [live]
-              : [];
+          const verifiedServers = selectVerifiedRemoteMcpServers({
+            initialServers: remoteMcpServers,
+            liveServers: store.get(remoteMcpStoreAtom).servers,
+            mode: runMode,
           });
           return executeRemoteMcpToolCall({
             event,
@@ -1218,7 +1216,7 @@ export const AgentChatPanel = ({
        */
       if (
         runOwesTabLease({
-          currentRunToken: runStatesRef.current.get(conversationId)?.token,
+          currentRunToken: store.get(activeConversationRunsAtom).get(conversationId)?.token,
           runToken: runState.runToken,
         })
       ) {
@@ -1322,7 +1320,7 @@ export const AgentChatPanel = ({
   };
 
   const stopRun = (): void => {
-    runStatesRef.current.get(activeConversationId)?.abort.abort();
+    store.get(activeConversationRunsAtom).get(activeConversationId)?.abort.abort();
   };
 
   const retryTurn = (conversationId: string, errorEventId: string): void => {
@@ -1737,7 +1735,7 @@ export const AgentChatPanel = ({
 
   const abortConversationRun = useCallback(
     (conversationId: string): void => {
-      runStatesRef.current.get(conversationId)?.abort.abort();
+      store.get(activeConversationRunsAtom).get(conversationId)?.abort.abort();
       // The finally in startTurn still detects the owed lease via runOwesTabLease (a missing run
       // Counts as owed), but release eagerly so a stopped turn does not keep the tab until its
       // Last command unwinds; another conversation would queue on it with no timeout.

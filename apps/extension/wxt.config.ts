@@ -108,6 +108,7 @@ export default defineConfig({
       'apps/extension/tests/**',
       'packages/app-shared/src/**',
       'packages/cloud-agent-sdk/src/**',
+      'packages/harness-sdk/src/core/effort.ts',
       'packages/session-ingest-contracts/src/**',
       'packages/sts-contracts/src/assertion-keys.ts',
       'packages/sts-contracts/src/service-names.ts',

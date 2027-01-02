@@ -4,81 +4,14 @@ import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
+import { extractMethodBody, stripJavaComments } from './terminal-source.test-helpers';
+
 const bufferSource = stripJavaComments(
   readFileSync(
     new URL('android/src/main/java/com/termux/terminal/TerminalBuffer.java', import.meta.url),
     'utf8'
   )
 );
-
-function stripJavaComments(source: string): string {
-  let result = '';
-  for (let i = 0; i < source.length;) {
-    const ch = source[i];
-    const next = source[i + 1];
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      result += ch;
-      i++;
-      while (i < source.length) {
-        const current = source[i];
-        result += current;
-        i++;
-        if (current === '\\' && i < source.length) {
-          result += source[i];
-          i++;
-        } else if (current === quote) {
-          break;
-        }
-      }
-      continue;
-    }
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < source.length && source[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-    result += ch;
-    i++;
-  }
-  return result;
-}
-
-function findClosingBrace(source: string, openIndex: number): number {
-  let depth = 0;
-  for (let i = openIndex; i < source.length; i++) {
-    if (source[i] === '{') depth++;
-    if (source[i] === '}') {
-      depth--;
-      if (depth === 0) return i;
-    }
-  }
-  throw new Error('Unbalanced braces in TerminalBuffer.java');
-}
-
-function extractMethodBody(source: string, name: string, signatureHint?: string): string {
-  const pattern = new RegExp(
-    `\\b(?:public|private|protected)\\s+[\\w<>\\[\\]]+\\s+${name}\\s*\\(`,
-    'g'
-  );
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(source))) {
-    const openParen = source.indexOf('(', match.index);
-    const closeParen = source.indexOf(')', openParen);
-    const header = source.slice(match.index, closeParen + 1);
-    if (signatureHint && !header.includes(signatureHint)) continue;
-    const open = source.indexOf('{', closeParen);
-    const close = findClosingBrace(source, open);
-    return source.slice(open + 1, close);
-  }
-  throw new Error(`Missing TerminalBuffer method: ${name}`);
-}
 
 function translateJava(body: string): string {
   let code = body;
@@ -548,5 +481,60 @@ describe('TerminalBuffer column-changing resize', () => {
     const effectLine = buffer.mLines[effectRow] as TransactionRow | null;
     expect(effectLine).not.toBeNull();
     expect((effectLine as TransactionRow).getStyle(0)).toBe(1);
+  });
+
+  it('clamps setOrClearEffect coordinates and skips empty spans without allocating rows', () => {
+    const harness = createHarness();
+    const buffer = harness.create(5, 20, 4);
+    buffer.mLines.fill(null);
+    harness.resetAllocations();
+
+    buffer.setOrClearEffect(1, true, false, true, -3, 99, -2, -4, 99, 99);
+    expect(harness.allocations).toBe(4);
+    for (let row = 0; row < 4; row++) {
+      const line = buffer.mLines[buffer.externalToInternalRow(row)] as
+        | (TransactionRow & {
+            mStyle: number[];
+          })
+        | null;
+      expect(line).not.toBeNull();
+      expect((line as TransactionRow & { mStyle: number[] }).mStyle.length).toBe(5);
+      for (let column = 0; column < 5; column++) expect(line?.getStyle(column)).toBe(1);
+    }
+    expect(buffer.mLines[4]).toBeNull();
+
+    const emptyHarness = createHarness();
+    const emptyBuffer = emptyHarness.create(5, 20, 4);
+    emptyBuffer.mLines.fill(null);
+    emptyHarness.resetAllocations();
+
+    emptyBuffer.setOrClearEffect(1, true, false, true, 0, 5, 0, 4, 2, 2);
+    emptyBuffer.setOrClearEffect(1, true, false, true, 0, 5, 5, 0, 10, 5);
+    emptyBuffer.setOrClearEffect(1, true, false, true, 0, 5, -3, 0, -1, 5);
+    expect(emptyHarness.allocations).toBe(0);
+  });
+
+  it('uses clamped continuation margins for stream-mode rows affected by clamping', () => {
+    const harness = createHarness();
+    const buffer = harness.create(5, 20, 4);
+    buffer.mLines.fill(null);
+    harness.resetAllocations();
+
+    buffer.setOrClearEffect(1, true, false, false, -4, 3, -1, -2, 3, 99);
+
+    expect(harness.allocations).toBe(3);
+    const first = buffer.mLines[buffer.externalToInternalRow(0)] as TransactionRow | null;
+    const second = buffer.mLines[buffer.externalToInternalRow(1)] as TransactionRow | null;
+    const last = buffer.mLines[buffer.externalToInternalRow(2)] as TransactionRow | null;
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(last).not.toBeNull();
+    for (const row of [first, second]) {
+      for (let column = 0; column < 5; column++) {
+        expect(row?.getStyle(column)).toBe(column < 3 ? 1 : 0);
+      }
+    }
+    for (let column = 0; column < 5; column++) expect(last?.getStyle(column)).toBe(1);
+    expect(buffer.mLines[buffer.externalToInternalRow(3)]).toBeNull();
   });
 });

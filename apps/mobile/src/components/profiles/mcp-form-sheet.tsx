@@ -3,15 +3,16 @@ import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { type McpServerInput } from '@kilocode/app-shared/agent-profile';
+
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
 import { ERROR_KEYS, errorKeyFor, FIELD_FOR_ERROR } from '@/components/profiles/mcp-form-errors';
-import { type ProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
+import { type ProfileSaveRefusal, profileSaveRefusalStatus } from './profile-save-failure';
 import {
   buildMcpServerPayload,
   initialMcpFormState,
   type McpFormError,
   type McpFormType,
-  type McpServerPayload,
   type McpServerSource,
   validateMcpForm,
 } from '@/components/profiles/profile-mcp-model';
@@ -55,7 +56,7 @@ type McpFormSheetProps = Readonly<{
    * Persist the validated payload. The caller owns create-vs-update and closes
    * the sheet on success; on failure it returns with the sheet still open.
    */
-  onSave: (payload: McpServerPayload) => Promise<void>;
+  onSave: (payload: McpServerInput) => Promise<void>;
   /** The last save refusal, each arm rendered where it belongs in the sheet. */
   saveFailure?: McpSaveFailure | null;
   /** A field changed, so the refusal it corrects no longer applies. */
@@ -163,16 +164,10 @@ export function McpFormSheet({
     { value: 'remote' as const, label: t('profiles.mcp.remoteType') },
   ];
 
-  // The one refusal line: a create past the cap names the cap as a warning, and
-  // any other refusal keeps the error tone.
-  let refusalMessage: string | null = null;
-  let refusalTone: 'warn' | 'error' = 'error';
-  if (saveFailure?.kind === 'limit') {
-    refusalMessage = t('profiles.mcp.limitReached', { max: MAX_PROFILE_MCP_SERVERS });
-    refusalTone = 'warn';
-  } else if (saveFailure?.kind === 'refused') {
-    refusalMessage = t('profiles.mcp.saveFailed');
-  }
+  const { message: refusalMessage, tone: refusalTone } = profileSaveRefusalStatus(saveFailure, {
+    limit: t('profiles.mcp.limitReached', { max: MAX_PROFILE_MCP_SERVERS }),
+    saveFailed: t('profiles.mcp.saveFailed'),
+  });
 
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>

@@ -116,6 +116,7 @@ export type Harness = {
       /** Reads one page of this session's Cloud history; v2 restores from it. */
       readHistoryPage?(cursor: string | undefined): Promise<unknown>;
       env: Record<string, string>;
+      config?: Record<string, unknown>;
       freshAllocation?: true;
       /** Restore workspace files from session ingest. Kilo v2 has no such source. */
       restoreFiles: boolean;

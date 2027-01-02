@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { ACTIVE_EPISODE_TTL_SECONDS } from '../src/alerting/alert-episode';
 import {
   evaluateContainerAllocations,
   NATIVE_CONTAINER_APP,
@@ -25,7 +26,14 @@ function instance(id: string, state: string) {
 
 function makeEnv(token = 'test-token') {
   const store = new Map<string, string>();
-  const get = vi.fn(async (key: string) => store.get(key) ?? null);
+  const get = vi.fn(async (keyOrKeys: string | string[]) => {
+    if (Array.isArray(keyOrKeys)) {
+      const result = new Map<string, string | null>();
+      for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+      return result;
+    }
+    return store.get(keyOrKeys) ?? null;
+  });
   const put = vi.fn(async (key: string, value: string, _options?: KVNamespacePutOptions) => {
     store.set(key, value);
   });
@@ -246,11 +254,14 @@ describe('evaluateContainerAllocations', () => {
         { expirationTtl: ttl }
       );
       if (severity === 'page') {
-        expect(put).toHaveBeenCalledWith(
-          EPISODE_KEY,
-          JSON.stringify({ active: true, consecutiveBelowCount: 0 })
-        );
         expect(put).toHaveBeenCalledTimes(2);
+        const episodePut = put.mock.calls.find(([key]) => key === EPISODE_KEY);
+        expect(episodePut?.[2]).toEqual({ expirationTtl: ACTIVE_EPISODE_TTL_SECONDS });
+        expect(JSON.parse(String(episodePut?.[1]))).toEqual({
+          active: true,
+          consecutiveBelowCount: 0,
+          ttlRefreshedAt: expect.any(Number) as number,
+        });
       } else {
         expect(put).toHaveBeenCalledTimes(1);
       }
@@ -270,6 +281,7 @@ describe('evaluateContainerAllocations', () => {
     expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 2,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
   });
 
@@ -293,6 +305,7 @@ describe('evaluateContainerAllocations', () => {
     expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
   });
 
@@ -320,12 +333,20 @@ describe('evaluateContainerAllocations', () => {
     store.set(markerKey, new Date().toISOString());
     const notify = vi.fn(async (_alert: AlertPayload) => {});
     await evaluateAt(env, 1500, notify);
-    expect(store.get(EPISODE_KEY)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 1 }));
+    expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 1,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
     expect(notify).not.toHaveBeenCalled();
 
     // A recross before three clears resets the streak without paging.
     await evaluateAt(env, 5000, notify);
-    expect(store.get(EPISODE_KEY)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
+    expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
     expect(notify).not.toHaveBeenCalled();
 
     for (let check = 0; check < 3; check += 1) {
@@ -383,6 +404,7 @@ describe('evaluateContainerAllocations', () => {
     expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
   });
 });

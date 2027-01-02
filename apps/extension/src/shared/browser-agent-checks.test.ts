@@ -16,6 +16,7 @@ import {
   maskSensitiveValues,
   MASKED_VALUE,
   originPatternMatches,
+  parseBrowserRef,
   runsPageCode,
   SENSITIVE_REASON,
   sensitiveReasonForField,
@@ -47,6 +48,23 @@ describe('origin normalisation', () => {
     expect(toBrowserOrigin('chrome-extension://abc/sidepanel.html')).toBeUndefined();
     expect(toBrowserOrigin('about:blank')).toBeUndefined();
     expect(toBrowserOrigin(absentUrl)).toBeUndefined();
+  });
+});
+
+describe('snapshot element reference parsing', () => {
+  it('extracts a ref with or without the ref= prefix and whitespace', () => {
+    expect(parseBrowserRef('e12')).toBe('e12');
+    expect(parseBrowserRef(' ref=e12 ')).toBe('e12');
+    expect(parseBrowserRef('f1e12')).toBe('f1e12');
+    expect(parseBrowserRef('ref=f1e12')).toBe('f1e12');
+  });
+
+  it('leaves selectors and malformed references undefined', () => {
+    expect(parseBrowserRef('#submit')).toBeUndefined();
+    expect(parseBrowserRef('.e12')).toBeUndefined();
+    expect(parseBrowserRef('ref=e')).toBeUndefined();
+    expect(parseBrowserRef('f1e')).toBeUndefined();
+    expect(parseBrowserRef('e12 button')).toBeUndefined();
   });
 });
 

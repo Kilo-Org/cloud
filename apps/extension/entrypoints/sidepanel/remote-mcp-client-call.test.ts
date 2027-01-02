@@ -262,6 +262,7 @@ describe('remote MCP tool call', () => {
     stale.reject(new StreamableHTTPError(404, 'Session not found'));
 
     await expect(pending).resolves.toMatchObject({ isError: true });
+    // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the connect count.
     expect(mocks.connect).toHaveBeenCalledTimes(1);
   });
 

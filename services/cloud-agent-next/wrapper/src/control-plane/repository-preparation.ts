@@ -2,6 +2,7 @@ import {
   CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH,
   CONTROL_PLANE_COMMAND_TEXT_MAX_LENGTH,
   CONTROL_PLANE_SETUP_EVENTS,
+  CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH,
   type ControlPlaneCommandFailure,
   type ControlPlaneRouteSpec,
   type ControlPlaneSetupCommandKind,
@@ -13,6 +14,9 @@ import { WrapperBootstrapError } from '../bootstrap-error.js';
 import { cleanTerminalOutput, gitOperationError, type GitRouteClass } from '../git-errors.js';
 import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
+import { withGitLfsDisabledEnv } from './git-isolation.js';
+
+export { withGitLfsDisabledEnv } from './git-isolation.js';
 import { matchesProviderReviewRef } from '../../../src/shared/git-branch.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
 import {
@@ -42,7 +46,7 @@ export const BITMAP_CLONE_HISTORY_DEEPEN = 200;
 const CLONE_RETRY_ATTEMPTS = 3;
 const CLONE_RETRY_BACKOFF_MS = [1_000, 2_000];
 /** Upper bound on one setup-output event so a chatty command cannot flood the wire. */
-export const SETUP_OUTPUT_EVENT_LIMIT = 8_192;
+export const SETUP_OUTPUT_EVENT_LIMIT = CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH;
 /** Coalescing window for streamed setup output. */
 export const SETUP_OUTPUT_FLUSH_INTERVAL_MS = 250;
 /** Per-command character budget for live-streamed setup output, including the final tail. */
@@ -151,50 +155,6 @@ export function managedGitHubPreparationGitArgs(
   // `:443`, so explicit 443 is eligible and only a non-empty port is excluded.
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || url.port !== '') return [];
   return [...MANAGED_GITHUB_PREPARATION_GIT_CONFIG];
-}
-
-const GIT_LFS_DISABLE_ENTRIES = [
-  ['filter.lfs.smudge', ''],
-  ['filter.lfs.clean', ''],
-  ['filter.lfs.process', ''],
-  ['filter.lfs.required', 'false'],
-] as const;
-
-/**
- * Return a copy of `env` that disables system/global git config and every
- * git-lfs filter, preserving existing enumerated `GIT_CONFIG_*` slots (the
- * platform credential helper, useHttpPath, and personal signing) at their
- * original indices. Re-running it on an environment that already disables
- * git-lfs is a no-op beyond the fixed keys.
- */
-export function withGitLfsDisabledEnv(env: Record<string, string>): Record<string, string> {
-  const result: Record<string, string> = {
-    ...env,
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_LFS_SKIP_SMUDGE: '1',
-  };
-  const rawCount = env.GIT_CONFIG_COUNT;
-  const parsedCount = rawCount !== undefined && /^\d+$/.test(rawCount) ? Number(rawCount) : 0;
-  const count = Number.isSafeInteger(parsedCount) ? parsedCount : 0;
-  const effective = new Map<string, string>();
-  for (let index = 0; index < count; index += 1) {
-    const key = env[`GIT_CONFIG_KEY_${index}`];
-    if (key !== undefined) effective.set(key, env[`GIT_CONFIG_VALUE_${index}`] ?? '');
-  }
-  const missing = GIT_LFS_DISABLE_ENTRIES.filter(([key, value]) => effective.get(key) !== value);
-  if (missing.length === 0) return result;
-  // Append at the active count so indices stay contiguous. Slots at or above
-  // the count are inactive by Git's contract and can be safely reused instead
-  // of resurrecting them by raising the count past a stale key.
-  let next = count;
-  for (const [key, value] of missing) {
-    result[`GIT_CONFIG_KEY_${next}`] = key;
-    result[`GIT_CONFIG_VALUE_${next}`] = value;
-    next += 1;
-  }
-  result.GIT_CONFIG_COUNT = String(next);
-  return result;
 }
 
 /**

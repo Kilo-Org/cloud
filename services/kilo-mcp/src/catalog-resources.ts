@@ -80,14 +80,62 @@ function visibleRows(catalog: Catalog, includeGuarded: boolean): CatalogRow[] {
   return rows;
 }
 
+type CatalogView = {
+  areas: readonly string[];
+  paths: readonly string[];
+  endpointsByArea: ReadonlyMap<string, readonly CatalogRow[]>;
+};
+
+const catalogViewCache = new WeakMap<Catalog, { public?: CatalogView; guarded?: CatalogView }>();
+
+function viewFor(catalog: Catalog, includeGuarded: boolean): CatalogView {
+  let cached = catalogViewCache.get(catalog);
+  if (!cached) {
+    cached = {};
+    catalogViewCache.set(catalog, cached);
+  }
+  const cacheKey = includeGuarded ? 'guarded' : 'public';
+  const existing = cached[cacheKey];
+  if (existing) return existing;
+
+  const rows = visibleRows(catalog, includeGuarded);
+  const areas = new Set<string>();
+  const endpointsByArea = new Map<string, CatalogRow[]>();
+  const addEndpoint = (area: string, row: CatalogRow) => {
+    let endpoints = endpointsByArea.get(area);
+    if (!endpoints) {
+      endpoints = [];
+      endpointsByArea.set(area, endpoints);
+    }
+    endpoints.push(row);
+  };
+
+  for (const row of rows) {
+    const path = row.path;
+    const dot = path.indexOf('.');
+    areas.add(dot > 0 ? path.slice(0, dot) : path);
+    addEndpoint(path, row);
+    for (let index = path.indexOf('.'); index > 0; index = path.indexOf('.', index + 1)) {
+      addEndpoint(path.slice(0, index), row);
+    }
+  }
+
+  for (const endpoints of endpointsByArea.values()) {
+    endpoints.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  const view: CatalogView = {
+    areas: [...areas].sort(),
+    paths: rows.map(row => row.path).sort(),
+    endpointsByArea,
+  };
+  cached[cacheKey] = view;
+  return view;
+}
+
 /** Distinct sorted area names (first dot-segment) visible in `catalog`. */
 export function listCatalogAreas(catalog: Catalog, includeGuarded: boolean): string[] {
-  const areas = new Set<string>();
-  for (const row of visibleRows(catalog, includeGuarded)) {
-    const dot = row.path.indexOf('.');
-    areas.add(dot > 0 ? row.path.slice(0, dot) : row.path);
-  }
-  return [...areas].sort();
+  return [...viewFor(catalog, includeGuarded).areas];
 }
 
 /**
@@ -134,17 +182,15 @@ export function readCatalogResource(
   } catch {
     return null;
   }
-  const endpoints = visibleRows(catalog, includeGuarded)
-    .filter(row => row.path === area || row.path.startsWith(`${area}.`))
-    .sort((a, b) => a.path.localeCompare(b.path))
-    .map(row => ({
-      path: row.path,
-      kind: row.kind,
-      summary: row.summary,
-      tags: row.tags,
-      ...(isGuardedRow(row) ? { requiresApproval: true } : {}),
-    }));
-  if (endpoints.length === 0) return null;
+  const matchingRows = viewFor(catalog, includeGuarded).endpointsByArea.get(area);
+  if (!matchingRows || matchingRows.length === 0) return null;
+  const endpoints = matchingRows.map(row => ({
+    path: row.path,
+    kind: row.kind,
+    summary: row.summary,
+    tags: row.tags,
+    ...(isGuardedRow(row) ? { requiresApproval: true } : {}),
+  }));
   return {
     uri,
     mimeType: 'application/json',
@@ -186,13 +232,10 @@ export function completeCatalogResourceArgument(options: {
 }): CompletionResult | null {
   const { uriTemplate, argumentName, value, catalog, includeGuarded } = options;
   if (uriTemplate === CATALOG_AREA_TEMPLATE_URI && argumentName === 'area') {
-    return filterCompletions(listCatalogAreas(catalog, includeGuarded), value);
+    return filterCompletions(viewFor(catalog, includeGuarded).areas, value);
   }
   if (uriTemplate === CATALOG_ENDPOINT_TEMPLATE_URI && argumentName === 'path') {
-    const paths = visibleRows(catalog, includeGuarded)
-      .map(row => row.path)
-      .sort();
-    return filterCompletions(paths, value);
+    return filterCompletions(viewFor(catalog, includeGuarded).paths, value);
   }
   return null;
 }

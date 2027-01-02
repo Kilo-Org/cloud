@@ -3,8 +3,6 @@ import {
   createBotRequest as createBotRequestRow,
   markBotRequestCloudAgentSessionTerminalStrict,
   recordBotRequestCloudAgentSession,
-  recordBotRequestCloudAgentSessionResultErrorStrict,
-  recordBotRequestCloudAgentSessionResultStrict,
 } from '@/lib/bot/request-logging';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -222,43 +220,6 @@ describe('bot request logging', () => {
     expect(new Date(row.terminal_at ?? '').toISOString()).toBe(terminalAt);
   });
 
-  it('records a child Cloud Agent session final message and clears result errors', async () => {
-    const botRequestId = await createBotRequest();
-    const spawnGroupId = randomUUID();
-    const cloudAgentSessionId = `cas-child-result-${randomUUID()}`;
-    const fetchedAt = new Date('2026-01-04T05:06:07.000Z').toISOString();
-    createdCloudAgentSessionIds.add(cloudAgentSessionId);
-
-    await recordBotRequestCloudAgentSession({
-      botRequestId,
-      spawnGroupId,
-      cloudAgentSessionId,
-    });
-    await recordBotRequestCloudAgentSessionResultErrorStrict({
-      botRequestId,
-      cloudAgentSessionId,
-      errorMessage: 'previous fetch error',
-    });
-
-    await recordBotRequestCloudAgentSessionResultStrict({
-      botRequestId,
-      cloudAgentSessionId,
-      finalMessage: 'final assistant message',
-      fetchedAt,
-    });
-
-    const row = expectSingleRow(
-      await db
-        .select()
-        .from(bot_request_cloud_agent_sessions)
-        .where(eq(bot_request_cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId))
-    );
-
-    expect(row.final_message).toBe('final assistant message');
-    expect(new Date(row.final_message_fetched_at ?? '').toISOString()).toBe(fetchedAt);
-    expect(row.final_message_error).toBeNull();
-  });
-
   it('persists terminal status and a completed result in one update without overwriting stored results', async () => {
     const botRequestId = await createBotRequest();
     const spawnGroupId = randomUUID();
@@ -325,16 +286,12 @@ describe('bot request logging', () => {
       spawnGroupId,
       cloudAgentSessionId,
     });
-    await recordBotRequestCloudAgentSessionResultStrict({
+    await markBotRequestCloudAgentSessionTerminalStrict({
       botRequestId,
       cloudAgentSessionId,
-      finalMessage: 'stale final message',
-    });
-
-    await recordBotRequestCloudAgentSessionResultErrorStrict({
-      botRequestId,
-      cloudAgentSessionId,
-      errorMessage: 'x'.repeat(4100),
+      status: 'completed',
+      finalMessage: 'missing final summary',
+      resultError: 'x'.repeat(4100),
     });
 
     const row = expectSingleRow(
@@ -344,8 +301,7 @@ describe('bot request logging', () => {
         .where(eq(bot_request_cloud_agent_sessions.cloud_agent_session_id, cloudAgentSessionId))
     );
 
-    expect(row.final_message).toBeNull();
-    expect(row.final_message_fetched_at).toBeNull();
+    expect(row.final_message).toBe('missing final summary');
     expect(row.final_message_error).toHaveLength(4000);
   });
 

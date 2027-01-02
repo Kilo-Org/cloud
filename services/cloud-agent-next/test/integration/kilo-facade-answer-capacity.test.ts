@@ -2,7 +2,6 @@ import { SELF, env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { QUEUED_MESSAGE_LIMIT } from '../../src/control-plane/session/messages.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
-import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import { createMessageId } from '../../src/session/message-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
@@ -10,9 +9,13 @@ import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-p
 import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import {
-  clearTestSessionIngestState,
-  writeTestSessionIngestState,
-} from './helpers/session-ingest-double.js';
+  buildFacadePromptPayload,
+  buildFacadeSessionMetadata,
+  clearFacadeRoots,
+  facadeStubFor,
+  installFacadeBackendResponder,
+  seedFacadeRoots,
+} from './helpers/kilo-facade-fixture.js';
 import { waitFor } from './wait-for.js';
 
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -36,73 +39,16 @@ const publicDirectory = `/cloud-agent/sessions/${kiloSessionId}`;
  * Durable Objects and the durable queue real, and records every outbound
  * backend call so a leaked balance read is observable.
  */
-type FetchScope = {
-  fetch: typeof fetch;
-  __answerCapacityOriginalFetch?: typeof fetch;
-  __answerCapacityRequests?: string[];
-};
-
-function facadeStub() {
-  return env.USER_KILO_FACADE.get(env.USER_KILO_FACADE.idFromName(USER_ID));
-}
-
-async function installBackendResponder(): Promise<{
-  release: () => Promise<void>;
-  requests: () => Promise<string[]>;
-}> {
-  const facade = facadeStub();
-  await runInDurableObject(facade, () => {
-    const scope = globalThis as unknown as FetchScope;
-    scope.__answerCapacityOriginalFetch ??= scope.fetch;
-    scope.__answerCapacityRequests = [];
-    scope.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = input instanceof Request ? input : new Request(String(input), init);
-      const url = new URL(request.url);
-      scope.__answerCapacityRequests?.push(url.pathname);
-      if (url.pathname.endsWith('/balance')) {
-        return Response.json({ balance: 20, isDepleted: false });
-      }
-      if (url.pathname.endsWith('/models/validate')) return Response.json({ valid: true });
-      throw new Error(`unexpected outbound fetch ${url.origin}${url.pathname}`);
-    };
-  });
-  return {
-    release: async () => {
-      await runInDurableObject(facade, () => {
-        const scope = globalThis as unknown as FetchScope;
-        if (scope.__answerCapacityOriginalFetch !== undefined) {
-          scope.fetch = scope.__answerCapacityOriginalFetch;
-          delete scope.__answerCapacityOriginalFetch;
-        }
-        delete scope.__answerCapacityRequests;
-      });
-    },
-    requests: () =>
-      runInDurableObject(facade, () => {
-        const scope = globalThis as unknown as FetchScope;
-        return [...(scope.__answerCapacityRequests ?? [])];
-      }),
-  };
-}
-
 function metadata(input: { sandboxId: string }) {
-  return parseSessionMetadata({
-    metadataSchemaVersion: 2,
-    identity: {
-      sessionId: cloudAgentSessionId,
-      userId: USER_ID,
-      orgId: ORG_ID,
-      createdOnPlatform: 'cloud-agent-web',
-    },
-    auth: { kiloSessionId, kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
-    agent: { mode: 'code', model: 'test/model' },
-    repository: { type: 'git', url: 'https://github.com/acme/widgets.git', platform: 'github' },
-    workspace: {
-      branchName: 'kilo/answer-capacity',
-      sandboxId: input.sandboxId,
-      sandboxProvider: 'cloudflare-containers',
-    },
-    lifecycle: { version: 1, timestamp: 1 },
+  return buildFacadeSessionMetadata({
+    sessionId: cloudAgentSessionId,
+    userId: USER_ID,
+    orgId: ORG_ID,
+    createdOnPlatform: 'cloud-agent-web',
+    kiloSessionId,
+    kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+    branchName: 'kilo/answer-capacity',
+    sandboxId: input.sandboxId,
   });
 }
 
@@ -127,25 +73,13 @@ async function registerColdSession(): Promise<{
 }
 
 function promptPayload(messageId: string, prompt: string): ControlPlanePromptPayload {
-  return {
-    messageId,
-    turn: { type: 'prompt', prompt },
-    agent: { mode: 'code', model: 'test/model' },
-  };
+  return buildFacadePromptPayload(messageId, prompt);
 }
 
 function seedFacadeRoot(): Promise<void> {
-  return runInDurableObject(facadeStub(), async (_instance, state) => {
-    await writeTestSessionIngestState(state.storage, {
-      roots: [{ kiloSessionId, cloudAgentSessionId, title: 'answer capacity' }],
-    });
-  });
-}
-
-function clearFacadeRoots(): Promise<void> {
-  return runInDurableObject(facadeStub(), async (_instance, state) => {
-    await clearTestSessionIngestState(state.storage);
-  });
+  return seedFacadeRoots(USER_ID, [
+    { kiloSessionId, cloudAgentSessionId, title: 'answer capacity' },
+  ]);
 }
 
 function postAnswer(body: unknown = { answers: [['Blue']] }): Promise<Response> {
@@ -170,7 +104,7 @@ async function fillQueueAndAsk(stub: DurableObjectStub<SandboxSessionV2>): Promi
 }
 
 afterEach(async () => {
-  await clearFacadeRoots().catch(() => undefined);
+  await clearFacadeRoots(USER_ID).catch(() => undefined);
   await reset();
 });
 
@@ -178,7 +112,7 @@ describe('facade answer capacity', { timeout: 30_000 }, () => {
   it('refuses a question reply for capacity with the retryable prompt error', async () => {
     const { stub } = await registerColdSession();
     await seedFacadeRoot();
-    const backend = await installBackendResponder();
+    const backend = await installFacadeBackendResponder(facadeStubFor(USER_ID));
     try {
       const sent = await fillQueueAndAsk(stub);
 
@@ -206,7 +140,7 @@ describe('facade answer capacity', { timeout: 30_000 }, () => {
   it('refuses a question reply that carries no text and keeps the question pending', async () => {
     const { stub } = await registerColdSession();
     await seedFacadeRoot();
-    const backend = await installBackendResponder();
+    const backend = await installFacadeBackendResponder(facadeStubFor(USER_ID));
     try {
       const promptId = createMessageId();
       await stub.send(promptPayload(promptId, 'start'));
@@ -239,7 +173,7 @@ describe('facade answer capacity', { timeout: 30_000 }, () => {
   it('keeps the reply pending after a capacity refusal', async () => {
     const { stub, peer } = await registerColdSession();
     await seedFacadeRoot();
-    const backend = await installBackendResponder();
+    const backend = await installFacadeBackendResponder(facadeStubFor(USER_ID));
     try {
       await fillQueueAndAsk(stub);
 

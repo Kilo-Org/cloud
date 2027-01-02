@@ -197,3 +197,21 @@ export async function shadowedResponseOwnerDoesNotAliasOuterResponse() {
   if (flag) return { ok: false }; // reported
   return response;
 }
+
+export async function webClientRetryAndNonOkEarlyReturn() {
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    return { ok: false };
+  }
+  if (response.status === 429 || response.status >= 500) return { ok: false }; // reported
+  if (!response.ok) return { ok: false }; // reported
+  return response;
+}
+
+export async function injectedFetchImplEarlyThrow(fetchImpl: typeof fetch) {
+  const response = await fetchImpl(url);
+  if (!response.ok) throw new Error('request failed'); // reported
+  return response;
+}

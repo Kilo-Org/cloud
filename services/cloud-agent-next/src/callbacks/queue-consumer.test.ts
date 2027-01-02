@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
 import { signQueueMessage } from '../do-capability.js';
 import { CALLBACK_PROVENANCE_QUEUE, type CallbackJob } from './types.js';
+import { createMessageId } from '../shared/message-id.js';
 import { CALLBACK_BATCH_CONCURRENCY, createCallbackQueueConsumer } from './queue-consumer.js';
 import type { DeliveryResult } from './delivery.js';
 
@@ -66,12 +67,38 @@ describe('createCallbackQueueConsumer', () => {
     expect(deliverCallbackJob).not.toHaveBeenCalled();
   });
 
+  const messageId = createMessageId();
+  const interactionJob = {
+    type: 'interaction' as const,
+    target: { url: 'workspace:child-session' },
+    parentSession: { userId: 'user-1', messageId },
+    payload: {
+      cloudAgentSessionId: 'child-session',
+      question: {
+        id: 'question-1',
+        questions: [{ question: 'Continue?', header: 'Confirm', options: [] }],
+      },
+    },
+  };
+
   it.each([
     ['no object', 'job'],
     ['an empty body', {}],
     ['a target that is no URL', { ...makeJob('m'), target: { url: 'nowhere' } }],
     ['an unknown status', { ...makeJob('m'), payload: { ...makeJob('m').payload, status: 'x' } }],
     ['an interaction without a question', { type: 'interaction', target: { url: 'workspace:x' } }],
+    ['an interaction with a non-URL target', { ...interactionJob, target: { url: 'nowhere' } }],
+    [
+      'an interaction with an empty parentSession userId',
+      { ...interactionJob, parentSession: { ...interactionJob.parentSession, userId: '' } },
+    ],
+    [
+      'an interaction with a non-canonical parentSession messageId',
+      {
+        ...interactionJob,
+        parentSession: { ...interactionJob.parentSession, messageId: 'not-canonical' },
+      },
+    ],
     ['a callback job that claims a type', { ...makeJob('m'), type: 'interaction' }],
   ])('dead-letters a malformed message with %s', async (_name, body) => {
     const malformed = { ...makeMessage('malformed'), body };

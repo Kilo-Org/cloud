@@ -44,13 +44,6 @@ type McpDescriptionKey =
   | 'modelChat.mcp.unavailableDescription'
   | 'modelChat.mcp.unreachableDescription';
 
-/**
- * The dot on the header control. The same four tones `StatusDot` draws: green
- * when the tools are there, amber while a discovery runs or found nothing,
- * red when a server failed, and grey when the chat has the feature off.
- */
-type McpTone = 'good' | 'warn' | 'danger' | 'muted';
-
 export type McpSettingsView = {
   /**
    * The switch's position. Off when the chat has the setting off, and off when
@@ -70,7 +63,6 @@ export type McpSettingsView = {
   readonly retry: boolean;
   /** Whether a discovery is in flight, so the switch can show it is working. */
   readonly busy: boolean;
-  readonly tone: McpTone;
 };
 
 /** The switch is off, so no server was contacted and no tool is sent. */
@@ -82,11 +74,10 @@ const OFF: McpSettingsView = {
   toolCount: 0,
   retry: false,
   busy: false,
-  tone: 'muted',
 };
 
 /** A server that is not there (`missing`), or no connection in this build (`idle`). */
-function unavailable(tone: McpTone): McpSettingsView {
+function unavailable(): McpSettingsView {
   return {
     enabled: false,
     toggleable: false,
@@ -95,7 +86,6 @@ function unavailable(tone: McpTone): McpSettingsView {
     toolCount: 0,
     retry: false,
     busy: false,
-    tone,
   };
 }
 
@@ -116,7 +106,6 @@ function retryable(kind: 'unauthorized' | 'unreachable' | 'missing' | 'protocol'
     toolCount: 0,
     retry: true,
     busy: false,
-    tone: 'danger',
   };
 }
 
@@ -137,7 +126,6 @@ function behind(flag: ChatFlag): McpSettingsView {
     toolCount: 0,
     retry: true,
     busy: false,
-    tone: 'warn',
   };
 }
 
@@ -159,7 +147,6 @@ export function mcpSettingsView(state: KiloMcpState, flag: ChatFlag): McpSetting
       toolCount: 0,
       retry: false,
       busy: true,
-      tone: 'warn',
     };
   }
   if (state.status === 'ready') {
@@ -172,7 +159,6 @@ export function mcpSettingsView(state: KiloMcpState, flag: ChatFlag): McpSetting
         toolCount: 0,
         retry: true,
         busy: false,
-        tone: 'warn',
       };
     }
     return {
@@ -183,7 +169,6 @@ export function mcpSettingsView(state: KiloMcpState, flag: ChatFlag): McpSetting
       toolCount: state.tools.length,
       retry: false,
       busy: false,
-      tone: 'good',
     };
   }
   if (state.status === 'failed' && state.retryable) {
@@ -191,7 +176,7 @@ export function mcpSettingsView(state: KiloMcpState, flag: ChatFlag): McpSetting
   }
   /* `missing` is a server that is not there any more, and `idle` is a build
      with no server to reach. Neither is a Retry's to fix. */
-  return unavailable(state.status === 'failed' ? 'danger' : 'muted');
+  return unavailable();
 }
 
 /** The group switch's row, named by key so the sheet draws it directly. */
@@ -199,22 +184,20 @@ export type SettingsToolsView = {
   readonly titleKey: 'modelChat.mcp.settingsToolsTitle';
   readonly subtitleKey: 'modelChat.mcp.settingsToolsSubtitle';
   readonly statusKey: 'modelChat.mcp.settingsToolsOn' | 'modelChat.mcp.settingsToolsOff';
-  readonly tone: McpTone;
 };
 
 /**
  * The one switch for the settings-changing tools.
  *
- * On is green because the tools are sent to the model; off is grey because the
- * group is not. There is no third state: the switch is the whole feature, and
- * the line under it says which way it is.
+ * On when the tools are sent to the model and off when the group is not. There
+ * is no third state: the switch is the whole feature, and the line under it
+ * says which way it is.
  */
 export function settingsToolsView(enabled: boolean): SettingsToolsView {
   return {
     titleKey: 'modelChat.mcp.settingsToolsTitle',
     subtitleKey: 'modelChat.mcp.settingsToolsSubtitle',
     statusKey: enabled ? 'modelChat.mcp.settingsToolsOn' : 'modelChat.mcp.settingsToolsOff',
-    tone: enabled ? 'good' : 'muted',
   };
 }
 
@@ -244,8 +227,6 @@ export type RemoteMcpServerRow = {
   readonly retry: boolean;
   /** Whether the row offers a Sign in: an OAuth server refused, and only the person can fix it. */
   readonly signIn: boolean;
-  readonly canEdit: true;
-  readonly canDelete: true;
 };
 
 /**
@@ -314,28 +295,8 @@ export function remoteServerRows(
       toolCount: server.enabled ? (state?.toolCount ?? 0) : 0,
       retry: remoteRetry(server.enabled, state),
       signIn: server.enabled && state?.status === 'signIn',
-      canEdit: true,
-      canDelete: true,
     };
   });
-}
-
-/**
- * The Kilo row: the enable/disable view the sheet already draws, plus the two
- * actions it must not offer.
- *
- * The Kilo server is the build's own, so the person may turn it on or off for a
- * chat and nothing else. `canEdit` and `canDelete` are here so the sheet draws
- * the row from the same shape as a remote one and hides the two actions the
- * same way, rather than special-casing the Kilo server in its markup.
- */
-export type KiloMcpServerRow = McpSettingsView & {
-  readonly canEdit: false;
-  readonly canDelete: false;
-};
-
-export function kiloServerRow(view: McpSettingsView): KiloMcpServerRow {
-  return { ...view, canEdit: false, canDelete: false };
 }
 
 /** The copy a server form shows under a field it cannot save yet. */

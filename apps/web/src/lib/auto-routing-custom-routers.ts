@@ -1,4 +1,5 @@
 import 'server-only';
+import { RELEASE_REDIS_LEASE_SCRIPT, RENEW_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -1076,15 +1077,6 @@ function routerFenceRetryDelayMs(baseMs: number): number {
   return Math.max(1, Math.round(baseMs * (0.5 + Math.random())));
 }
 
-// Deletes the lease only while this operation still owns it, so a lease that expired cannot
-// release the lock a later operation holds.
-const FENCE_RELEASE_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('DEL', KEYS[1])
-end
-return 0
-`;
-
 // Re-acquiring with the same token succeeds after a lost reply, as in the cron run lock.
 const FENCE_ACQUIRE_SCRIPT = `
 if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
@@ -1092,15 +1084,6 @@ if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2]) then
 end
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return 1
-end
-return 0
-`;
-
-// Renews the lease only while this operation still owns it, so a holder that outlives the
-// initial TTL keeps the fence past the Worker call and its recovery pause.
-const FENCE_RENEW_SCRIPT = `
-if redis.call('GET', KEYS[1]) == ARGV[1] then
-  return redis.call('PEXPIRE', KEYS[1], ARGV[2])
 end
 return 0
 `;
@@ -1160,7 +1143,7 @@ async function acquireRedisRouterFence(
 async function renewRedisRouterFence(routerId: string, token: string): Promise<boolean> {
   const redis = await getRedisClient();
   const result = await redis.eval(
-    FENCE_RENEW_SCRIPT,
+    RENEW_REDIS_LEASE_SCRIPT,
     [autoRoutingCustomRouterBenchmarkLockRedisKey(routerId)],
     [token, ROUTER_BENCHMARK_FENCE_TTL_MS]
   );
@@ -1171,7 +1154,7 @@ async function releaseRedisRouterFence(routerId: string, token: string): Promise
   try {
     const redis = await getRedisClient();
     await redis.eval(
-      FENCE_RELEASE_SCRIPT,
+      RELEASE_REDIS_LEASE_SCRIPT,
       [autoRoutingCustomRouterBenchmarkLockRedisKey(routerId)],
       [token]
     );

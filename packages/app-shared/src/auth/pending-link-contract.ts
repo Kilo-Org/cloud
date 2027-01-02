@@ -96,3 +96,14 @@ export const PendingLinkErrorResponseSchema = z.object({
 });
 
 export type PendingLinkErrorResponse = z.infer<typeof PendingLinkErrorResponseSchema>;
+
+export const PendingLinkOfferWireSchema = z.object({
+  token: z.string().min(1),
+  provider: z.string().min(1),
+  email: z.string().min(1),
+  methods: z.array(z.string().min(1)),
+  emailCode: z.boolean(),
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+
+export type PendingLinkOfferWire = z.infer<typeof PendingLinkOfferWireSchema>;

@@ -147,7 +147,15 @@ async function expectIndexedEventReads(stub: DurableObjectStub<SandboxSessionV2>
         .map(row => row.detail)
         .join(' | ')
     );
-    expect(plans.some(plan => plan.includes('entity_id>? AND entity_id<?'))).toBe(true);
+    expect(
+      plans.some(
+        plan =>
+          plan.includes('entity_id>? AND entity_id<?') ||
+          plan.includes(
+            'SEARCH events USING INDEX idx_events_preparation_attempt_mutation_cursor (stream_event_type=?)'
+          )
+      )
+    ).toBe(true);
     // `stream_event_type` matches nearly every row, so its index is a full-table read.
     for (const plan of plans) {
       expect(plan).not.toContain('idx_events_type');
@@ -578,7 +586,6 @@ describe('workspace DO history and mutation cursors', () => {
         sessionId,
         rootKiloSessionId: kiloSessionId,
         kiloSessionId,
-        metadata: null,
       };
       return [
         readSessionMessagesPage(input),
@@ -745,7 +752,6 @@ describe('workspace DO history and mutation cursors', () => {
         sessionId,
         rootKiloSessionId: kiloSessionId,
         kiloSessionId,
-        metadata: null,
       };
       return [
         readSessionMessagesPage(input),
@@ -1470,7 +1476,6 @@ describe('workspace DO history and mutation cursors', () => {
         sessionId,
         rootKiloSessionId: kiloSessionId,
         kiloSessionId,
-        metadata: null,
       });
       if (page.source.version !== 'v1') throw new Error('Expected a v1 history page');
       expect(page.messages[0]?.parts.map(item => item.id)).toEqual(

@@ -271,7 +271,7 @@ function abortError(signal: AbortSignal, deps: EnkryptDetectDependencies): Detec
   return signal.aborted ? 'timeout' : null;
 }
 
-async function captureErrorBody(
+async function consumeErrorBody(
   response: Response,
   requestLog: EnkryptRequestLog,
   signal: AbortSignal,
@@ -356,7 +356,7 @@ async function detectOnce(
   const creditsCost = parseCreditsCost(response);
   if (!response.ok) {
     if (requestLog) {
-      capturedBody = captureErrorBody(
+      capturedBody = consumeErrorBody(
         response,
         requestLog,
         signal,

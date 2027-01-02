@@ -8,7 +8,6 @@ import {
 
 export {
   AUTH_ERROR_CODES,
-  isAuthErrorCode,
   SIGN_IN_METHOD_SSO_REQUIRED_ERROR,
   type AuthErrorType,
 } from '@kilocode/app-shared/auth';

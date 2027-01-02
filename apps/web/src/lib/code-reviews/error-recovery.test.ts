@@ -25,6 +25,18 @@ describe('getCodeReviewFailureRecovery', () => {
     });
   });
 
+  it.each([
+    'GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of . Reconnect the GitLab integration, then retry.',
+    'GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
+    'Dispatch failed: GitLab rejected the connected credential while preparing this review of    . Reconnect the GitLab integration, then retry.',
+  ])(
+    'rejects malformed messages with an empty or whitespace-only repository name (%p)',
+    message => {
+      expect(getCodeReviewFailureRecovery(message)).toBeNull();
+    }
+  );
+
   it.each([null, undefined, '', 'Some unrelated failure'])(
     'returns null for messages that are not GitLab credential rejections (%p)',
     message => {

@@ -71,7 +71,31 @@ function installDbMock(state: DbState) {
           }
           if (tableName === 'agent_briefing_preferences') {
             if (state.briefingReadThrows) throw new Error('briefing read failed');
-            return state.briefingEnabled === undefined ? [] : [{ enabled: state.briefingEnabled }];
+            if (state.briefingEnabled === undefined) return [];
+            const reports = state.briefingReports ?? [];
+            if (reports.length === 0) {
+              return [
+                {
+                  enabled: state.briefingEnabled,
+                  snapshotId: null,
+                  facts: null,
+                  morningEndAt: null,
+                  organizationId: null,
+                  contextKey: null,
+                  membershipUserId: null,
+                },
+              ];
+            }
+            state.onBriefingReportRead?.();
+            return reports.map(report => ({
+              enabled: state.briefingEnabled,
+              snapshotId: 'snapshot-1',
+              facts: report.facts,
+              morningEndAt: report.morningEndAt,
+              organizationId: null,
+              contextKey: 'context-1',
+              membershipUserId: null,
+            }));
           }
           if (tableName === 'agent_briefing_snapshots') {
             state.onBriefingReportRead?.();

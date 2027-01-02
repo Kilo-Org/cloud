@@ -19,10 +19,11 @@ const REGIONAL_KEY_WAIT_MS = 2_000;
 
 async function classifierModelResponse(
   c: Context<HonoEnv>,
-  info: ClassifierModelInfo,
+  info: ClassifierModelInfo | Promise<ClassifierModelInfo>,
   savedRegionalModel?: string | null
 ): Promise<AutoRoutingClassifierModelResponse> {
-  const [regionalModel, keyConfigured] = await Promise.all([
+  const [modelInfo, regionalModel, keyConfigured] = await Promise.all([
+    info,
     // KV may not serve a value yet that this request just wrote.
     savedRegionalModel === undefined ? getRegionalClassifierModel(c.env) : savedRegionalModel,
     readRegionalClassifierKey(c.env, requestContext(c), REGIONAL_KEY_WAIT_MS).then(
@@ -31,9 +32,9 @@ async function classifierModelResponse(
     ),
   ]);
   return {
-    model: info.model,
-    override: info.override,
-    benchmarkWinner: info.benchmarkWinner,
+    model: modelInfo.model,
+    override: modelInfo.override,
+    benchmarkWinner: modelInfo.benchmarkWinner,
     defaultModel: DEFAULT_CLASSIFIER_MODEL,
     regional: {
       model: regionalModel,
@@ -43,8 +44,7 @@ async function classifierModelResponse(
 }
 
 export const getClassifierModelHandler: Handler<HonoEnv> = async c => {
-  const info = await getClassifierModelInfo(c.env, requestContext(c));
-  return c.json(await classifierModelResponse(c, info));
+  return c.json(await classifierModelResponse(c, getClassifierModelInfo(c.env, requestContext(c))));
 };
 
 export const putClassifierModelHandler: Handler<HonoEnv> = async c => {
@@ -63,8 +63,13 @@ export const putClassifierModelHandler: Handler<HonoEnv> = async c => {
   if ('regionalModel' in parsed.data) {
     const { regionalModel } = parsed.data;
     await setRegionalClassifierModel(c.env, regionalModel);
-    const info = await getClassifierModelInfo(c.env, requestContext(c));
-    return c.json(await classifierModelResponse(c, info, regionalModel));
+    return c.json(
+      await classifierModelResponse(
+        c,
+        getClassifierModelInfo(c.env, requestContext(c)),
+        regionalModel
+      )
+    );
   }
 
   const info = await setClassifierModel(c.env, parsed.data.model, requestContext(c));

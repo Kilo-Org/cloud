@@ -5,9 +5,10 @@ import { isPublicIp } from '../../../packages/app-shared/src/ip-address';
 /**
  * Whether the egress may connect to this address: a public unicast IPv4 or IPv6 address. The
  * canonical helper strips brackets from IPv6 literals, so require a bare address before delegating.
+ * IPv4-mapped IPv6 addresses are refused even when they carry a public IPv4 address.
  */
 export function isPublicAddress(address: string): boolean {
-  return isIP(address) !== 0 && isPublicIp(address);
+  return isIP(address) !== 0 && isPublicIp(address, { allowIpv4Mapped: false });
 }
 
 export type LookupAddress = { address: string; family: number };

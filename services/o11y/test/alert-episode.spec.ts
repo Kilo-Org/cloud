@@ -1,20 +1,34 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ACTIVE_EPISODE_TTL_REFRESH_SECONDS,
+  ACTIVE_EPISODE_TTL_SECONDS,
   CONSECUTIVE_BELOW_TO_RESOLVE,
   alertEpisodeKey,
   readAlertEpisodeState,
   readAlertEpisodeStates,
+  shouldRefreshActiveEpisodeTtl,
   transitionAlertEpisode,
   writeAlertEpisodeState,
   type AlertEpisodeState,
 } from '../src/alerting/alert-episode';
 import { observePageEpisode } from '../src/alerting/page-episode';
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 function makeKv(entries?: Record<string, string>) {
   const store = new Map(Object.entries(entries ?? {}));
   const puts: Array<{ key: string; value: string; options?: KVNamespacePutOptions }> = [];
   return {
-    get: async (key: string) => store.get(key) ?? null,
+    get: async (keyOrKeys: string | string[]) => {
+      if (Array.isArray(keyOrKeys)) {
+        const result = new Map<string, string | null>();
+        for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+        return result;
+      }
+      return store.get(keyOrKeys) ?? null;
+    },
     put: async (key: string, value: string, options?: KVNamespacePutOptions) => {
       puts.push({ key, value, options });
       store.set(key, value);
@@ -235,14 +249,21 @@ describe('alert episode state storage', () => {
     }
   });
 
-  it('writes an active episode to only the canonical key without a TTL when escaping is needed', async () => {
+  it('writes an active episode to only the canonical key with a bounded TTL when escaping is needed', async () => {
     const kv = makeKv();
     await writeAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd', {
       active: true,
       consecutiveBelowCount: 0,
     });
     expect(kv.puts).toHaveLength(1);
-    for (const entry of kv.puts) expect(entry.options).toBeUndefined();
+    for (const entry of kv.puts) {
+      expect(entry.options).toEqual({ expirationTtl: ACTIVE_EPISODE_TTL_SECONDS });
+      expect(JSON.parse(entry.value)).toEqual({
+        active: true,
+        consecutiveBelowCount: 0,
+        ttlRefreshedAt: expect.any(Number) as number,
+      });
+    }
   });
 
   it('keeps colon-colliding tuples and percent-named tuples isolated', async () => {
@@ -263,10 +284,12 @@ describe('alert episode state storage', () => {
     await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a:b', 'c', 'd')).resolves.toEqual({
       state: { active: true, consecutiveBelowCount: 0 },
       absent: false,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
     await expect(readAlertEpisodeState(kv, 'page:error_rate', 'a%3Ab', 'c', 'd')).resolves.toEqual({
       state: { active: true, consecutiveBelowCount: 1 },
       absent: false,
+      ttlRefreshedAt: expect.any(Number) as number,
     });
   });
 
@@ -309,13 +332,60 @@ describe('alert episode state storage', () => {
     });
   });
 
-  it('writes an active episode without a TTL so a telemetry gap cannot close it', async () => {
+  it('writes an active episode with a bounded TTL and refresh timestamp', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
     const kv = makeKv();
     await writeAlertEpisodeState(kv, 'page:error_rate', 'openai', 'gpt-4', 'kilo-gateway', {
       active: true,
       consecutiveBelowCount: 0,
     });
-    expect(kv.puts.at(-1)?.options).toBeUndefined();
+    expect(kv.puts.at(-1)?.options).toEqual({ expirationTtl: ACTIVE_EPISODE_TTL_SECONDS });
+    expect(JSON.parse(kv.puts.at(-1)?.value ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: 1_700_000_000_000,
+    });
+  });
+
+  it('reads legacy active records without a refresh timestamp and refreshes them on next observation', async () => {
+    const kv = makeKv({
+      'o11y:episode:page:error_rate:openai:gpt-4:kilo-gateway': JSON.stringify({
+        active: true,
+        consecutiveBelowCount: 1,
+      }),
+    });
+    const read = await readAlertEpisodeState(
+      kv,
+      'page:error_rate',
+      'openai',
+      'gpt-4',
+      'kilo-gateway'
+    );
+    expect(read).toEqual({
+      state: { active: true, consecutiveBelowCount: 1 },
+      absent: false,
+    });
+    expect(read.ttlRefreshedAt).toBeUndefined();
+    expect(shouldRefreshActiveEpisodeTtl(read, 1_700_000_000_000)).toBe(true);
+  });
+
+  it('only refreshes active episode TTLs once per refresh interval', () => {
+    const now = 1_700_000_000_000;
+    const refreshMs = ACTIVE_EPISODE_TTL_REFRESH_SECONDS * 1000;
+    const active = { state: { active: true as const, consecutiveBelowCount: 0 }, absent: false };
+    expect(
+      shouldRefreshActiveEpisodeTtl({ ...active, ttlRefreshedAt: now - refreshMs + 1 }, now)
+    ).toBe(false);
+    expect(shouldRefreshActiveEpisodeTtl({ ...active, ttlRefreshedAt: now - refreshMs }, now)).toBe(
+      true
+    );
+    expect(
+      shouldRefreshActiveEpisodeTtl(
+        { state: { active: false, consecutiveBelowCount: 0 }, absent: false },
+        now
+      )
+    ).toBe(false);
   });
 
   it('reads unambiguous legacy keys for escaped dimensions in bulk and keys the map by canonical key', async () => {
@@ -461,7 +531,14 @@ describe('observePageEpisode', () => {
     const events: string[] = [];
     const store = new Map<string, string>();
     const kv = {
-      get: async (key: string) => store.get(key) ?? null,
+      get: async (keyOrKeys: string | string[]) => {
+        if (Array.isArray(keyOrKeys)) {
+          const result = new Map<string, string | null>();
+          for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+          return result;
+        }
+        return store.get(keyOrKeys) ?? null;
+      },
       put: async (key: string, value: string) => {
         events.push(key === episodeKey ? 'episode' : 'marker');
         store.set(key, value);
@@ -478,7 +555,11 @@ describe('observePageEpisode', () => {
     });
 
     expect(events).toEqual(['notify', 'episode', 'marker']);
-    expect(store.get(episodeKey)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
+    expect(JSON.parse(store.get(episodeKey) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
     expect(store.has(markerKey)).toBe(true);
   });
 
@@ -491,7 +572,14 @@ describe('observePageEpisode', () => {
         store,
         puts,
         kv: {
-          get: async (key: string) => store.get(key) ?? null,
+          get: async (keyOrKeys: string | string[]) => {
+            if (Array.isArray(keyOrKeys)) {
+              const result = new Map<string, string | null>();
+              for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+              return result;
+            }
+            return store.get(keyOrKeys) ?? null;
+          },
           put: async (key: string, value: string) => {
             puts.push(key);
             store.set(key, value);
@@ -512,9 +600,11 @@ describe('observePageEpisode', () => {
     });
     expect(pages).toBe(0);
     expect(above.puts).toEqual([episodeKey]);
-    expect(above.store.get(episodeKey)).toBe(
-      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
-    );
+    expect(JSON.parse(above.store.get(episodeKey) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
 
     const below = makeStore();
     await observePageEpisode(below.kv, 'error_rate', dimension, 'below', {
@@ -524,9 +614,11 @@ describe('observePageEpisode', () => {
     });
     expect(pages).toBe(0);
     expect(below.puts).toEqual([episodeKey]);
-    expect(below.store.get(episodeKey)).toBe(
-      JSON.stringify({ active: true, consecutiveBelowCount: 1 })
-    );
+    expect(JSON.parse(below.store.get(episodeKey) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 1,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
   });
 
   it('pages a closed episode again even while its cooldown marker is still live', async () => {
@@ -535,7 +627,14 @@ describe('observePageEpisode', () => {
       [markerKey, new Date().toISOString()],
     ]);
     const kv = {
-      get: async (key: string) => store.get(key) ?? null,
+      get: async (keyOrKeys: string | string[]) => {
+        if (Array.isArray(keyOrKeys)) {
+          const result = new Map<string, string | null>();
+          for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+          return result;
+        }
+        return store.get(keyOrKeys) ?? null;
+      },
       put: async (key: string, value: string) => {
         store.set(key, value);
       },
@@ -552,6 +651,112 @@ describe('observePageEpisode', () => {
     });
 
     expect(pages).toBe(1);
-    expect(store.get(episodeKey)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
+    expect(JSON.parse(store.get(episodeKey) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      ttlRefreshedAt: expect.any(Number) as number,
+    });
+  });
+
+  it('does not rewrite an unchanged active episode with a fresh TTL timestamp', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const store = new Map<string, string>([
+      [
+        episodeKey,
+        JSON.stringify({ active: true, consecutiveBelowCount: 0, ttlRefreshedAt: now - 1_000 }),
+      ],
+    ]);
+    const puts: Array<{ value: string; options?: KVNamespacePutOptions }> = [];
+    const kv = {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string, options?: KVNamespacePutOptions) => {
+        puts.push({ value, options });
+        store.set(key, value);
+      },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
+    } as unknown as KVNamespace;
+
+    await observePageEpisode(kv, 'error_rate', dimension, 'above', {
+      notify: async () => {
+        throw new Error('an ongoing episode must not page again');
+      },
+    });
+
+    expect(puts).toEqual([]);
+  });
+
+  it('migrates a legacy unchanged active episode to a bounded TTL without paging', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const store = new Map<string, string>([
+      [episodeKey, JSON.stringify({ active: true, consecutiveBelowCount: 0 })],
+    ]);
+    const puts: Array<{ value: string; options?: KVNamespacePutOptions }> = [];
+    const kv = {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string, options?: KVNamespacePutOptions) => {
+        puts.push({ value, options });
+        store.set(key, value);
+      },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
+    } as unknown as KVNamespace;
+
+    await observePageEpisode(kv, 'error_rate', dimension, 'above', {
+      notify: async () => {
+        throw new Error('an ongoing episode must not page again');
+      },
+    });
+
+    expect(puts).toEqual([
+      {
+        value: JSON.stringify({ active: true, consecutiveBelowCount: 0, ttlRefreshedAt: now }),
+        options: { expirationTtl: ACTIVE_EPISODE_TTL_SECONDS },
+      },
+    ]);
+  });
+
+  it('refreshes an unchanged stale active episode TTL without paging or closing it', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const stale = now - ACTIVE_EPISODE_TTL_REFRESH_SECONDS * 1000;
+    const store = new Map<string, string>([
+      [
+        episodeKey,
+        JSON.stringify({ active: true, consecutiveBelowCount: 0, ttlRefreshedAt: stale }),
+      ],
+    ]);
+    const puts: Array<{ key: string; value: string; options?: KVNamespacePutOptions }> = [];
+    const kv = {
+      get: async (key: string) => store.get(key) ?? null,
+      put: async (key: string, value: string, options?: KVNamespacePutOptions) => {
+        puts.push({ key, value, options });
+        store.set(key, value);
+      },
+      delete: async (key: string) => {
+        store.delete(key);
+      },
+    } as unknown as KVNamespace;
+
+    await observePageEpisode(kv, 'error_rate', dimension, 'above', {
+      notify: async () => {
+        throw new Error('an ongoing episode must not page again');
+      },
+    });
+
+    expect(puts).toEqual([
+      {
+        key: episodeKey,
+        value: JSON.stringify({ active: true, consecutiveBelowCount: 0, ttlRefreshedAt: now }),
+        options: { expirationTtl: ACTIVE_EPISODE_TTL_SECONDS },
+      },
+    ]);
   });
 });

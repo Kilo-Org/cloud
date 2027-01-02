@@ -1,21 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
-const oxlintBinary = path.join(
-  fixtureDirectory,
-  '..',
-  '..',
-  '..',
-  '..',
-  'node_modules',
-  '.bin',
-  'oxlint'
-);
+const testDirectory = path.dirname(fileURLToPath(import.meta.url));
+const fixtureDirectory = path.join(testDirectory, '..', 'fixtures');
+const repositoryRoot = path.join(testDirectory, '..', '..', '..', '..');
+const oxlintBinary = path.join(repositoryRoot, 'node_modules', '.bin', 'oxlint');
 
 type OxlintOutput = {
   readonly diagnostics: readonly {
@@ -70,6 +63,101 @@ test('reports awaited stream cancel calls without rejection handling', async () 
   );
   assert.equal(expected.length, 30);
   assert.equal(exitCode, 1);
+});
+
+const runRootOxlint = async (files: readonly string[]) => {
+  const { promise, resolve } = Promise.withResolvers<{
+    exitCode: number | undefined;
+    stdout: string;
+  }>();
+  execFile(
+    oxlintBinary,
+    ['--config', '.oxlintrc.json', '--format', 'json', ...files],
+    { cwd: repositoryRoot },
+    (error, stdout) => {
+      resolve({
+        exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
+        stdout,
+      });
+    }
+  );
+  const { exitCode, stdout } = await promise;
+  return { exitCode, report: JSON.parse(stdout) as OxlintOutput };
+};
+
+test('applies the rule to audit-relay service sources', async () => {
+  const serviceFiles = [
+    'services/audit-relay/src/relay/axiom.ts',
+    'services/audit-relay/src/relay/infisical-audit.ts',
+    'services/audit-relay/src/relay/slack.ts',
+  ];
+  const clean = await runRootOxlint(serviceFiles);
+  assert.deepEqual(
+    clean.report.diagnostics.filter(diagnostic =>
+      diagnostic.code.startsWith('guarded-stream-cancel(')
+    ),
+    []
+  );
+  assert.equal(clean.exitCode, 0);
+
+  const temporaryDirectory = mkdtempSync(
+    path.join(repositoryRoot, 'services', 'audit-relay', 'src', 'relay', '.cancel-fixture-')
+  );
+  try {
+    const invalidSource = path.join(temporaryDirectory, 'invalid-cancel.ts');
+    writeFileSync(
+      invalidSource,
+      'export async function f(response: Response) {\n  await response.body?.cancel();\n}\n'
+    );
+    const invalid = await runRootOxlint([path.relative(repositoryRoot, invalidSource)]);
+    assert.deepEqual(
+      invalid.report.diagnostics
+        .filter(diagnostic => diagnostic.code.startsWith('guarded-stream-cancel('))
+        .map(diagnostic => diagnostic.code),
+      ['guarded-stream-cancel(require-rejection-handling)']
+    );
+    assert.equal(invalid.exitCode, 1);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+});
+
+test('applies the rule to cloud-agent-next service sources', async () => {
+  const serviceFiles = [
+    'services/cloud-agent-next/src/agent-sandbox/aws/object-store.ts',
+    'services/cloud-agent-next/src/byoc/aws-setup-service.ts',
+    'services/cloud-agent-next/src/control-plane/session/history-hydration.ts',
+    'services/cloud-agent-next/src/session-ingest-runtime-token.ts',
+  ];
+  const clean = await runRootOxlint(serviceFiles);
+  assert.deepEqual(
+    clean.report.diagnostics.filter(diagnostic =>
+      diagnostic.code.startsWith('guarded-stream-cancel(')
+    ),
+    []
+  );
+  assert.equal(clean.exitCode, 0);
+
+  const temporaryDirectory = mkdtempSync(
+    path.join(repositoryRoot, 'services', 'cloud-agent-next', 'src', '.cancel-fixture-')
+  );
+  try {
+    const invalidSource = path.join(temporaryDirectory, 'invalid-cancel.ts');
+    writeFileSync(
+      invalidSource,
+      'export async function f(response: Response) {\n  await response.body?.cancel();\n}\n'
+    );
+    const invalid = await runRootOxlint([path.relative(repositoryRoot, invalidSource)]);
+    assert.deepEqual(
+      invalid.report.diagnostics
+        .filter(diagnostic => diagnostic.code.startsWith('guarded-stream-cancel('))
+        .map(diagnostic => diagnostic.code),
+      ['guarded-stream-cancel(require-rejection-handling)']
+    );
+    assert.equal(invalid.exitCode, 1);
+  } finally {
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
 });
 
 test('accepts guarded cancel calls, unawaited cancel calls and non-stream receivers', async () => {

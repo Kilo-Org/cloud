@@ -12,7 +12,6 @@ import { z } from 'zod';
 export const MAX_WORKTREE_CHANGES_FILES = 1_000;
 export const MAX_WORKTREE_CHANGES_BYTES = 256 * 1024;
 export const WORKTREE_CHANGED_EVENT = 'session.worktree.changed';
-export const WORKTREE_CHANGES_READY_EVENT = 'cloud.worktree.changes.ready';
 export const WORKTREE_FILE_SCHEMA_VERSION = 1;
 export const MAX_WORKTREE_FILE_BYTES = 512 * 1024;
 export const MAX_WORKTREE_SNAPSHOT_BYTES = 10 * 1024 * 1024;
@@ -199,6 +198,15 @@ function measureStringWork(text: string): StringWorkMeasurement {
 export function worktreeChangesBaseRef(branch: string | undefined): string | undefined {
   if (branch === undefined) return undefined;
   return `refs/remotes/origin/${branch}`;
+}
+
+/**
+ * The comparison ref for a requested branch, ignoring synthetic full refs such as
+ * review refs. A missing branch or a full ref means the repository's default.
+ */
+export function worktreeChangesGuardedBaseRef(branch: string | undefined): string | undefined {
+  if (branch === undefined || branch.startsWith('refs/')) return undefined;
+  return worktreeChangesBaseRef(branch);
 }
 
 const repositoryRelativePathSchema = z

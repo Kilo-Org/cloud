@@ -1,8 +1,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
+import type { AgentMode, RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
-import { loadRemoteMcpServerRecord, remoteMcpAuthChanged } from '@/src/shared/remote-mcp-storage';
-import type { RemoteMcpServerRecord, RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
+import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
+import { loadRemoteMcpServer, remoteMcpAuthChanged } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
 import {
   capRemoteMcpToolResult,
@@ -13,6 +13,45 @@ import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import { callRemoteMcpTool } from './remote-mcp-client';
 
 type FetchLike = typeof fetch;
+
+const isAvailableServer = (server: RemoteMcpServer | undefined): server is RemoteMcpServer =>
+  server !== undefined && server.enabled && server.status === 'connected';
+
+const findAvailableServer = (
+  servers: readonly RemoteMcpServer[],
+  serverId: string
+): RemoteMcpServer | undefined => {
+  const server = servers.find(candidate => candidate.id === serverId);
+  return isAvailableServer(server) ? server : undefined;
+};
+
+const isSameServerConnection = (
+  snapshot: RemoteMcpServer,
+  persisted: RemoteMcpServer | undefined
+): persisted is RemoteMcpServer =>
+  persisted !== undefined &&
+  persisted.enabled &&
+  persisted.url === snapshot.url &&
+  !remoteMcpAuthChanged(snapshot.auth, persisted.auth);
+
+export const selectVerifiedRemoteMcpServers = ({
+  initialServers,
+  liveServers,
+  mode,
+}: {
+  readonly initialServers: readonly RemoteMcpServer[];
+  readonly liveServers: readonly RemoteMcpServer[];
+  readonly mode: AgentMode;
+}): RemoteMcpServer[] =>
+  initialServers.flatMap(initial => {
+    const live = liveServers.find(current => current.id === initial.id);
+    return live !== undefined &&
+      live.url === initial.url &&
+      !remoteMcpAuthChanged(initial.auth, live.auth) &&
+      (mode !== 'safe' || live.allowInSafeMode)
+      ? [live]
+      : [];
+  });
 
 const getMcpErrorText = (result: CallToolResult): string => {
   const text = result.content
@@ -49,28 +88,31 @@ export const executeRemoteMcpToolCall = async ({
     return { error: resolution.error, ok: false };
   }
 
-  const server = servers.find(candidate => candidate.id === resolution.route.serverId);
+  const unavailable = { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+  const snapshotServer = findAvailableServer(servers, resolution.route.serverId);
 
-  if (server === undefined || !server.enabled || server.status !== 'connected') {
-    return { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+  if (snapshotServer === undefined) {
+    return unavailable;
   }
 
+  let server = snapshotServer;
   if (storageArea !== undefined) {
-    let persisted: RemoteMcpServerRecord | undefined;
+    let persisted: RemoteMcpServer | undefined = undefined;
     try {
-      persisted = await loadRemoteMcpServerRecord(storageArea, server.id);
+      persisted = await loadRemoteMcpServer(storageArea, snapshotServer.id);
     } catch {
-      return { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+      return unavailable;
     }
-    if (
-      persisted === undefined ||
-      !persisted.enabled ||
-      persisted.status !== 'connected' ||
-      persisted.url !== server.url ||
-      remoteMcpAuthChanged(persisted.auth, server.auth)
-    ) {
-      return { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+    /*
+     * Connection status comes from the verified live snapshot. Mount refresh
+     * publishes a reconnected server before its batch storage write lands, so
+     * the persisted status can still be stale while the server is callable.
+     * Removal, disabling, URL changes and credential changes still block calls.
+     */
+    if (!isSameServerConnection(snapshotServer, persisted)) {
+      return unavailable;
     }
+    server = persisted;
   }
 
   const raw = await callRemoteMcpTool({

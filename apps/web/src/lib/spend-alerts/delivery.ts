@@ -128,16 +128,24 @@ function isDeliveryPayload(value: unknown): value is SpendAlertDeliveryPayload {
   const payload = value as Partial<SpendAlertDeliveryPayload>;
   return (
     typeof payload.valueMicrodollars === 'number' &&
-    typeof payload.thresholdMicrodollars === 'number'
+    typeof payload.thresholdMicrodollars === 'number' &&
+    (payload.windowHours === null || typeof payload.windowHours === 'number') &&
+    (payload.multiplierBasisPoints === null || typeof payload.multiplierBasisPoints === 'number') &&
+    (payload.baselineHourlyMicrodollars === null ||
+      typeof payload.baselineHourlyMicrodollars === 'number')
   );
 }
 
 function recipientsOf(value: unknown): SpendAlertRecipients {
   if (value === null || typeof value !== 'object') return { userIds: [], emails: [] };
   const recipients = value as Partial<SpendAlertRecipients>;
+  const stringEntries = (entries: unknown): string[] =>
+    Array.isArray(entries)
+      ? entries.filter((entry): entry is string => typeof entry === 'string')
+      : [];
   return {
-    userIds: Array.isArray(recipients.userIds) ? recipients.userIds : [],
-    emails: Array.isArray(recipients.emails) ? recipients.emails : [],
+    userIds: stringEntries(recipients.userIds),
+    emails: stringEntries(recipients.emails),
   };
 }
 

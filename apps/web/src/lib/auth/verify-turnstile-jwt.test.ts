@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { createHmac, hkdfSync } from 'node:crypto';
 import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
-import { verifyPurposeJwt } from './purpose-jwt-secret';
 import jwt from 'jsonwebtoken';
 
 // Mock Next.js server functions - must be before imports that use them
@@ -117,6 +116,18 @@ describe('verifyTurnstileJWT', () => {
   /** A token as Web minted it before the purpose keys: the shared secret and no `kid`. */
   function legacyToken(ip: string, iat: number) {
     return jwt.sign({ ...payloadFor(ip), iat }, testSecret, { algorithm: 'HS256' });
+  }
+
+  /** A validly signed token carrying an arbitrary payload to exercise claim validation. */
+  function signedPayload(payload: unknown) {
+    const header = Buffer.from(
+      JSON.stringify({ alg: 'HS256', typ: 'JWT', kid: 'hkdf-v1' })
+    ).toString('base64url');
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const sig = createHmac('sha256', derivedKey('kilo:turnstile-jwt:v1'))
+      .update(`${header}.${body}`)
+      .digest('base64url');
+    return `${header}.${body}.${sig}`;
   }
 
   beforeEach(() => {
@@ -239,35 +250,6 @@ describe('verifyTurnstileJWT', () => {
   });
 
   it.each([
-    ['null iat', { ...payloadFor(testIP), iat: null }],
-    ['boolean false iat', { ...payloadFor(testIP), iat: false }],
-    ['string "0" iat', { ...payloadFor(testIP), iat: '0' }],
-    ['object iat', { ...payloadFor(testIP), iat: {} }],
-    ['negative iat', { ...payloadFor(testIP), iat: -1 }],
-  ] as const)(
-    'refuses a kid-less raw-secret token with non-numeric or negative iat (%s)',
-    async (_label, payload) => {
-      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString(
-        'base64url'
-      );
-      const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-      const sig = createHmac('sha256', testSecret).update(`${header}.${body}`).digest('base64url');
-      await expect(verifyPurposeJwt('turnstile-jwt', `${header}.${body}.${sig}`)).rejects.toThrow(
-        'jwt key id required'
-      );
-    }
-  );
-
-  it('refuses a kid-less raw-secret token whose decoded payload is JSON null', async () => {
-    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-    const body = Buffer.from('null').toString('base64url');
-    const sig = createHmac('sha256', testSecret).update(`${header}.${body}`).digest('base64url');
-    await expect(verifyPurposeJwt('turnstile-jwt', `${header}.${body}.${sig}`)).rejects.toThrow(
-      'jwt key id required'
-    );
-  });
-
-  it.each([
     ['the shared secret under the Turnstile key id', testSecret, 'hkdf-v1'],
     [
       'the account-linking key under the Turnstile key id',
@@ -283,6 +265,45 @@ describe('verifyTurnstileJWT', () => {
         ...(keyid === undefined ? {} : { keyid }),
       }),
     });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const result = await verifyTurnstileJWT('test-context');
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.response.status).toBe(401);
+      await expect(result.response.json()).resolves.toEqual({
+        error: 'Invalid security verification',
+      });
+    }
+  });
+
+  it.each([
+    ['null iat', { ...payloadFor(testIP), iat: null }],
+    ['boolean false iat', { ...payloadFor(testIP), iat: false }],
+    ['string "0" iat', { ...payloadFor(testIP), iat: '0' }],
+    ['object iat', { ...payloadFor(testIP), iat: {} }],
+    ['negative iat', { ...payloadFor(testIP), iat: -1 }],
+  ] as const)(
+    'refuses a validly signed token with non-numeric or negative iat (%s)',
+    async (_label, payload) => {
+      mockCookiesGet.mockReturnValue({ value: signedPayload(payload) });
+      mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+      const result = await verifyTurnstileJWT('test-context');
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.response.status).toBe(401);
+        await expect(result.response.json()).resolves.toEqual({
+          error: 'Invalid security verification',
+        });
+      }
+    }
+  );
+
+  it('refuses a validly signed token whose decoded payload is JSON null', async () => {
+    mockCookiesGet.mockReturnValue({ value: signedPayload(null) });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
     const result = await verifyTurnstileJWT('test-context');

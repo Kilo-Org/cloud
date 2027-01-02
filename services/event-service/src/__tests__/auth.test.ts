@@ -465,6 +465,98 @@ describe('authenticateBearer', () => {
     expect(lookup).not.toHaveBeenCalled();
   });
 
+  it('runs an async beforeAccountLookup after legacy verification and before the lookup', async () => {
+    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
+    const { feed } = await fixture;
+    const lookup = vi.fn(getUserPepper);
+    const beforeAccountLookup = vi.fn(async () => false);
+    const result = await authenticateBearer(
+      token,
+      { ...makeEnv(), UTS_FEED: feed },
+      {
+        getUserPepper: lookup,
+        gate,
+        beforeAccountLookup,
+        ctx: { waitUntil: () => undefined },
+      }
+    );
+    expect(result).toEqual({ outcome: 'rate_limited' });
+    expect(beforeAccountLookup).toHaveBeenCalledExactlyOnceWith('user-xyz-789');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('runs an async beforeAccountLookup after UTS verification and before the lookup', async () => {
+    const { feed } = await fixture;
+    const lookup = vi.fn(getUserPepper);
+    const beforeAccountLookup = vi.fn(async () => false);
+    const result = await authenticateBearer(
+      await mint(),
+      { ...makeEnv(), UTS_FEED: feed },
+      {
+        getUserPepper: lookup,
+        gate,
+        beforeAccountLookup,
+        ctx: { waitUntil: () => undefined },
+      }
+    );
+    expect(result).toEqual({ outcome: 'rate_limited' });
+    expect(beforeAccountLookup).toHaveBeenCalledExactlyOnceWith('user-uts-1');
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('propagates beforeAccountLookup failures on the UTS path instead of answering 503', async () => {
+    const { feed } = await fixture;
+    const lookup = vi.fn(getUserPepper);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      await expect(
+        authenticateBearer(
+          await mint(),
+          { ...makeEnv(), UTS_FEED: feed },
+          {
+            getUserPepper: lookup,
+            gate,
+            beforeAccountLookup: async () => {
+              throw new Error('limiter unavailable');
+            },
+            ctx: { waitUntil: () => undefined },
+          }
+        )
+      ).rejects.toThrow('limiter unavailable');
+      expect(lookup).not.toHaveBeenCalled();
+      expect(JSON.stringify(errorLog.mock.calls)).not.toContain('account_check_failed');
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('refuses an already expired verified UTS decision before beforeAccountLookup or account lookup', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const expiredGate = {
+      decide: async () => ({
+        kind: 'uts',
+        caller: {
+          userId: 'user-uts-1',
+          clientId: FIXTURE_CLIENT,
+          org: null,
+          sessionId: FIXTURE_SESSION,
+        },
+        claims: { sub: 'user-uts-1', iat: now - 600, exp: now - 1 },
+      }),
+    } as unknown as typeof gate;
+    const lookup = vi.fn(getUserPepper);
+    const beforeAccountLookup = vi.fn(async () => true);
+    const result = await authenticateBearer('opaque-uts-token', makeEnv(), {
+      getUserPepper: lookup,
+      gate: expiredGate,
+      beforeAccountLookup,
+      ctx: { waitUntil: () => undefined },
+    });
+    expect(result).toEqual({ outcome: 'unauthorized' });
+    expect(beforeAccountLookup).not.toHaveBeenCalled();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
   it('refuses an account the database no longer has or marks blocked', async () => {
     currentPepperByUserId.delete('user-uts-1');
     await expect(authenticate(await mint())).resolves.toEqual({ outcome: 'unauthorized' });

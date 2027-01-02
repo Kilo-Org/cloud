@@ -1,8 +1,47 @@
 import { GIT_CREDENTIAL_HELPER, GIT_SIGNING_HELPER } from './runtime-distribution';
 import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
 
+/**
+ * Largest serialized Kilo CLI config passed through `KILO_CONFIG_CONTENT` and
+ * `OPENCODE_CONFIG_CONTENT`. Linux `execve` rejects an environment string
+ * longer than MAX_ARG_STRLEN (131,072 bytes including `NAME=` and the NUL), so
+ * 120 KiB leaves headroom for the variable name and the rest of the launch
+ * environment.
+ */
+export const MAX_KILO_CONFIG_BYTES = 120 * 1024;
+export const MAX_KILO_CONFIG_FILE_BYTES = 1024 * 1024;
+
+export type KiloRuntimeConfig = Record<string, unknown>;
+export type KiloRuntimeInput = { env: Record<string, string>; config: KiloRuntimeConfig };
+
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
 export const PNPM_STORE_ENV_VAR = 'pnpm_config_store_dir';
+
+/**
+ * CA-bundle variables that replace the default trust store, so each must point
+ * to the full system bundle.
+ */
+export const CA_BUNDLE_ENV_VARS = [
+  'SSL_CERT_FILE',
+  'GIT_SSL_CAINFO',
+  'CURL_CA_BUNDLE',
+  'REQUESTS_CA_BUNDLE',
+] as const;
+
+/** CA trust and proxy-bypass names a process needs to reach egress. */
+export const NETWORK_TRUST_ENV_VARS = [
+  'NODE_EXTRA_CA_CERTS',
+  ...CA_BUNDLE_ENV_VARS,
+  'SSL_CERT_DIR',
+  'NO_PROXY',
+  'no_proxy',
+  'NODE_USE_ENV_PROXY',
+] as const;
+
+export const PROXY_ENV_VARS = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const;
+
+/** The complete inherited network environment: trust names and proxies. */
+export const NETWORK_ENV_VARS = [...NETWORK_TRUST_ENV_VARS, ...PROXY_ENV_VARS] as const;
 
 /**
  * Launch-env gate that makes a session's HEAD-read timeout report the specific
@@ -337,3 +376,15 @@ export const LEGACY_CONTROL_HOME_DIR_NAME = 'kilo-worktrees';
 /** Runtime-owned Git credentials never belong in prepared environment archives. */
 export const CONTROL_GIT_CREDENTIAL_RECORD_PATH = '.local/share/kilo/cloud-agent/git-credentials';
 export const HOME_CREDENTIAL_FILES = ['.git-credentials', '.config/git/credentials'] as const;
+
+/** Canonical Basic credential username per managed Git provider. */
+export const GIT_CREDENTIAL_USERNAMES = {
+  github: 'x-access-token',
+  gitlab: 'oauth2',
+  bitbucket: 'x-token-auth',
+} as const;
+export type GitCredentialPlatform = keyof typeof GIT_CREDENTIAL_USERNAMES;
+
+export function gitCredentialUsername(platform: GitCredentialPlatform | undefined): string {
+  return GIT_CREDENTIAL_USERNAMES[platform ?? 'github'];
+}

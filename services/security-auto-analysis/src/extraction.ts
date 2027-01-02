@@ -33,7 +33,19 @@ const ExtractionResponseSchema = z.object({
 });
 
 export async function extractSandboxAnalysis(params: {
-  finding: SecurityFindingRecord;
+  finding: Pick<
+    SecurityFindingRecord,
+    | 'id'
+    | 'package_name'
+    | 'package_ecosystem'
+    | 'severity'
+    | 'dependency_scope'
+    | 'cve_id'
+    | 'ghsa_id'
+    | 'title'
+    | 'vulnerable_version_range'
+    | 'patched_version'
+  >;
   rawMarkdown: string;
   authToken: string;
   model: string;

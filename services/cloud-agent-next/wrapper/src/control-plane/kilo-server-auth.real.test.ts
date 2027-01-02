@@ -35,6 +35,7 @@ suite('pinned Kilo server password', () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), 'kilo-auth-781-'));
     let server: KiloServer | undefined;
     const runtime = createKiloRuntime({
+      config: { share: 'disabled' },
       directory: root,
       env: {
         PATH: `${path.dirname(path.resolve(binary))}:${process.env.PATH ?? ''}`,
@@ -43,7 +44,6 @@ suite('pinned Kilo server password', () => {
         XDG_DATA_HOME: path.join(root, 'data'),
         XDG_CACHE_HOME: path.join(root, 'cache'),
         XDG_STATE_HOME: path.join(root, 'state'),
-        KILO_CONFIG_CONTENT: JSON.stringify({ share: 'disabled' }),
       },
       timers: CONTROL_PLANE_TIMERS,
       pidfileDirectory: path.join(root, 'pids'),

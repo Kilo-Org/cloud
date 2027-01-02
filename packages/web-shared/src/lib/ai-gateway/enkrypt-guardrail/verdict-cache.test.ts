@@ -1583,13 +1583,193 @@ describe('scanRequestWithVerdictCache', () => {
     expect(store.mget).not.toHaveBeenCalled();
   });
 
-  it('looks up every segment of a long conversation in a single call', async () => {
+  it('looks up every segment of a long conversation in bounded batches', async () => {
     const segments = Array.from({ length: 1_044 }, (_, index) => segment('user', `m${index}`));
     const store = memoryStore();
+    const mget = store.mget.getMockImplementation();
+    let inFlight = 0;
+    let peak = 0;
+    store.mget.mockImplementation(async keys => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      try {
+        return await mget!(keys);
+      } finally {
+        inFlight -= 1;
+      }
+    });
 
     await scanConversation(makeRequest(segments), deps(store));
 
-    expect(store.mget.mock.calls).toEqual([[keysFor(segments)]]);
+    expect(store.mget.mock.calls).toHaveLength(5);
+    expect(store.mget.mock.calls.every(([batch]) => batch.length <= 256)).toBe(true);
+    expect(store.mget.mock.calls.flatMap(([batch]) => batch)).toEqual(keysFor(segments));
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+  });
+
+  it('looks up a repeated segment key once', async () => {
+    const repeated = [
+      segment('user', 'again'),
+      segment('assistant', 'reply'),
+      segment('user', 'again'),
+    ];
+    const store = memoryStore();
+
+    await scanConversation(makeRequest(repeated), deps(store));
+
+    expect(store.mget.mock.calls).toEqual([[keysFor(repeated.slice(0, 2))]]);
+  });
+
+  it('keeps the verdicts of a successful batch when a later batch fails', async () => {
+    const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const keys = keysFor(segments);
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(async keys => {
+      batch += 1;
+      if (batch === 1) return keys.map(() => 'allow');
+      throw new Error('unreachable');
+    });
+    const onCacheHits = jest.fn();
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), {
+      ...dependencies,
+      onCacheHits,
+    });
+
+    expect(store.mget).toHaveBeenCalledTimes(2);
+    expect(onCacheHits).toHaveBeenCalledWith(keys.slice(0, 256));
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments).slice(256)));
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 256,
+      attempts: 44,
+    });
+    expect(result.cacheEntries).toHaveLength(44);
+  });
+
+  it('keeps looking up later batches when an earlier batch fails', async () => {
+    const segments = Array.from({ length: 1_044 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(async keys => {
+      batch += 1;
+      if (batch === 1) throw new Error('unreachable');
+      if (batch === 5) {
+        return keys.map((_, index) =>
+          index === keys.length - 1
+            ? JSON.stringify({ action: 'block', detectors: ['keyword_detector'] })
+            : 'allow'
+        );
+      }
+      return keys.map(() => 'allow');
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(5);
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.verdict).toMatchObject({ action: 'block' });
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 788,
+      attempts: 0,
+      calls_skipped: 256,
+    });
+  });
+
+  it('keeps a cached block from a successful batch when a later batch fails', async () => {
+    const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(async keys => {
+      batch += 1;
+      if (batch === 1) {
+        return keys.map((_, index) =>
+          index === 0
+            ? JSON.stringify({ action: 'block', detectors: ['keyword_detector'] })
+            : 'allow'
+        );
+      }
+      throw new Error('unreachable');
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(2);
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+    expect(result.verdict).toMatchObject({ action: 'block' });
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 256,
+      attempts: 0,
+      calls_skipped: 44,
+    });
+  });
+
+  it('stops looking up later batches when every batch in a wave fails', async () => {
+    const segments = Array.from({ length: 1_044 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    store.mget.mockRejectedValue(new Error('unreachable'));
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(4);
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments)));
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 0,
+      attempts: 1_044,
+    });
+  });
+
+  it('keeps verdicts from a batch when another batch throws synchronously', async () => {
+    const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(keys => {
+      batch += 1;
+      if (batch === 1) throw new Error('sync failure');
+      return Promise.resolve(keys.map(() => 'allow'));
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(2);
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments).slice(0, 256)));
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 44,
+      attempts: 256,
+    });
+  });
+
+  it('keeps verdicts from a batch when another batch returns a malformed response', async () => {
+    const segments = Array.from({ length: 300 }, (_, index) => segment('user', `m${index}`));
+    const store = memoryStore();
+    let batch = 0;
+    store.mget.mockImplementation(async keys => {
+      batch += 1;
+      if (batch === 1) return null as unknown as unknown[];
+      return keys.map(() => 'allow');
+    });
+    const dependencies = deps(store);
+
+    const result = await scanConversation(makeRequest(segments), dependencies);
+
+    expect(store.mget).toHaveBeenCalledTimes(2);
+    expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(segments).slice(0, 256)));
+    expect(result.report).toMatchObject({
+      verdict_cache: 'error',
+      cached_units: 44,
+      attempts: 256,
+    });
   });
 
   describe('splitting', () => {
@@ -2420,7 +2600,7 @@ describe('scanRequestWithVerdictCache', () => {
       ]);
     });
 
-    it('batches one lookup across parts while keeping each part cache status', async () => {
+    it('deduplicates one lookup across parts while keeping each part cache status', async () => {
       const conversationKeys = keysFor(conversation);
       const firstKey = conversationKeys[0]!;
       const store = memoryStore([firstKey]);
@@ -2437,7 +2617,6 @@ describe('scanRequestWithVerdictCache', () => {
             ...tools.flatMap(each => toolKeys(each)),
             ...keysFor(system, {}, 'system'),
             ...conversationKeys,
-            firstKey,
           ],
         ],
       ]);
@@ -2760,7 +2939,7 @@ describe('scanRequestWithVerdictCache', () => {
         allowed(keysFor(conversation))
       );
       expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
-        '[enkrypt-guardrail] verdict cache lookup failed; scanning in full',
+        '[enkrypt-guardrail] verdict cache lookup failed; scanning uncached units',
         { organization_id: organizationId, error: 'The operation timed out.' }
       );
       expect(console.debug).toHaveBeenCalledWith(
@@ -2920,13 +3099,14 @@ describe('scanRequestWithVerdictCache', () => {
       expect(secondResults[0]?.cacheEntries).toEqual(allowed([toolKey(changedFormat)]));
     });
 
-    it('scans a segment shared by two tools in the calls of each', async () => {
+    it('scans a segment shared by two tools once and caches it once', async () => {
       const shared = segment('tool parameters', '{"path":"string"}');
       const definitions: RequestToolDefinition[] = ['read', 'stat'].map(name => ({
         kind: 'tool',
         name,
         segments: [segment(`tool: ${name}`, `The ${name} tool.`), shared],
       }));
+      const uniqueSegments = [definitions[0]!.segments[0]!, shared, definitions[1]!.segments[0]!];
       const dependencies = deps(memoryStore());
 
       const results = await scanRequestWithVerdictCache(
@@ -2934,10 +3114,157 @@ describe('scanRequestWithVerdictCache', () => {
         dependencies
       );
 
-      expect(sorted(scannedTexts(dependencies))).toEqual(
-        sorted(definitions.flatMap(each => unitTexts(each.segments)))
+      expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(uniqueSegments)));
+      expect(toolsReport(results)).toMatchObject({
+        tools_total: 2,
+        tools_scanned: 2,
+        tools_flagged: 0,
+        total_units: 4,
+        attempts: 3,
+        credits_cost: 9,
+        calls_skipped: 0,
+      });
+      expect(results[0]?.usageRecords).toHaveLength(3);
+      expect(results[0]?.cacheEntries).toEqual(allowed(keysFor(uniqueSegments, {}, 'tools')));
+    });
+
+    it('scans a segment shared by two tools once without a cache store', async () => {
+      const shared = segment('tool parameters', '{"path":"string"}');
+      const definitions: RequestToolDefinition[] = ['read', 'stat'].map(name => ({
+        kind: 'tool',
+        name,
+        segments: [segment(`tool: ${name}`, `The ${name} tool.`), shared],
+      }));
+      const uniqueSegments = [definitions[0]!.segments[0]!, shared, definitions[1]!.segments[0]!];
+      const dependencies = deps(null);
+
+      const results = await scanRequestWithVerdictCache(
+        makeRequest([], {}, { tools: definitions }),
+        dependencies
       );
-      expect(toolsReport(results)).toMatchObject({ tools_scanned: 2, attempts: 4 });
+
+      expect(sorted(scannedTexts(dependencies))).toEqual(sorted(unitTexts(uniqueSegments)));
+      expect(toolsReport(results)).toMatchObject({
+        tools_scanned: 2,
+        attempts: 3,
+        credits_cost: 9,
+        calls_skipped: 0,
+      });
+      expect(results[0]?.usageRecords).toHaveLength(3);
+      expect(results[0]?.cacheEntries).toEqual([]);
+    });
+
+    it.each([
+      ['with a cache store', true],
+      ['without a cache store', false],
+    ])('flags every tool sharing a blocked segment %s', async (_name, cacheEnabled) => {
+      const shared = segment('tool parameters', '{"path":"string"}');
+      const definitions: RequestToolDefinition[] = ['read', 'stat'].map(name => ({
+        kind: 'tool',
+        name,
+        segments: [segment(`tool: ${name}`, `The ${name} tool.`), shared],
+      }));
+      const sharedText = renderSegment(shared);
+      const dependencies = deps(cacheEnabled ? memoryStore() : null, text =>
+        enkryptResponse(
+          { injection_attack: text === sharedText ? 1 : 0 },
+          text === sharedText ? 'Blocked shared segment' : null
+        )
+      );
+
+      const results = await scanRequestWithVerdictCache(
+        makeRequest([], {}, { tools: definitions }),
+        dependencies
+      );
+
+      expect(scannedTexts(dependencies)).toEqual([sharedText]);
+      expect(toolsReport(results)).toMatchObject({
+        decision: 'blocked',
+        tools_total: 2,
+        tools_scanned: 2,
+        tools_flagged: 2,
+        attempts: 1,
+        credits_cost: 3,
+        calls_skipped: 2,
+        flagged_tools: [
+          { kind: 'tool', name: 'read', detectors_fired: ['injection_attack'], error: null },
+          { kind: 'tool', name: 'stat', detectors_fired: ['injection_attack'], error: null },
+        ],
+      });
+      expect(results[0]?.usageRecords).toHaveLength(1);
+      if (cacheEnabled) {
+        expect(results[0]?.cacheEntries).toEqual([
+          {
+            key: unitKey(sharedText, {}, 'tools'),
+            verdict: { action: 'block', detectors: ['injection_attack'] },
+            ttlSeconds: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+          },
+        ]);
+      } else {
+        expect(results[0]?.cacheEntries).toEqual([]);
+      }
+    });
+
+    it('does not double-count skipped calls shared by a cached-block tool and another tool', async () => {
+      const shared = segment('tool parameters', '{"path":"string"}');
+      const blocked: RequestToolDefinition = {
+        kind: 'tool',
+        name: 'blocked',
+        segments: [segment('tool: blocked', 'Blocked tool.'), shared],
+      };
+      const other: RequestToolDefinition = {
+        kind: 'tool',
+        name: 'other',
+        segments: [segment('tool: other', 'Other tool.'), shared],
+      };
+      const store = memoryStore();
+      await rememberRequestVerdict(
+        {
+          key: keysFor(blocked.segments.slice(0, 1), {}, 'tools')[0]!,
+          verdict: { action: 'block', detectors: ['injection_attack'] },
+          ttlSeconds: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+        },
+        store
+      );
+      const dependencies = deps(store);
+
+      const results = await scanRequestWithVerdictCache(
+        makeRequest([], {}, { tools: [blocked, other] }),
+        dependencies
+      );
+
+      expect(dependencies.fetch).not.toHaveBeenCalled();
+      expect(toolsReport(results)).toMatchObject({
+        verdict_cache: 'hit',
+        tools_total: 2,
+        tools_cached: 1,
+        tools_scanned: 0,
+        calls_skipped: 2,
+      });
+    });
+
+    it('counts skipped calls of shared tool units once when an earlier part blocks', async () => {
+      const shared = segment('tool parameters', '{"path":"string"}');
+      const definitions: RequestToolDefinition[] = ['read', 'stat'].map(name => ({
+        kind: 'tool',
+        name,
+        segments: [segment(`tool: ${name}`, `The ${name} tool.`), shared],
+      }));
+      const dependencies = deps(null, text =>
+        enkryptResponse({ injection_attack: text === renderSegment(conversation[0]!) ? 1 : 0 })
+      );
+
+      const results = await scanRequestWithVerdictCache(
+        makeRequest([conversation[0]!], {}, { tools: definitions }),
+        dependencies
+      );
+
+      expect(toolsReport(results)).toMatchObject({
+        tools_total: 2,
+        tools_scanned: 0,
+        attempts: 0,
+        calls_skipped: 3,
+      });
     });
 
     it('blocks on a cached tool block without any call', async () => {
@@ -4138,6 +4465,40 @@ describe('rememberRequestVerdict', () => {
 });
 
 describe('refreshRequestVerdicts', () => {
+  it('deduplicates keys and renews them in bounded batches', async () => {
+    const store = memoryStore();
+    const keys = Array.from({ length: 300 }, (_, index) => `key-${index}`);
+    const withDuplicates = [...keys, keys[0]!, keys[10]!];
+
+    await refreshRequestVerdicts(withDuplicates, store);
+
+    expect(store.refresh).toHaveBeenCalledTimes(2);
+    expect(store.refresh.mock.calls.every(([batch]) => batch.length <= 256)).toBe(true);
+    expect(store.refresh.mock.calls.flatMap(([batch]) => batch)).toEqual(keys);
+  });
+
+  it('does nothing for an empty key list', async () => {
+    const store = memoryStore();
+
+    await expect(refreshRequestVerdicts([], store)).resolves.toBeUndefined();
+
+    expect(store.refresh).not.toHaveBeenCalled();
+  });
+
+  it('stops at the first failed batch and logs the unique key count', async () => {
+    const store = memoryStore();
+    store.refresh.mockResolvedValueOnce(1).mockRejectedValueOnce(new Error('unreachable'));
+    const keys = Array.from({ length: 600 }, (_, index) => `key-${index}`);
+
+    await expect(refreshRequestVerdicts(keys, store)).resolves.toBeUndefined();
+
+    expect(store.refresh).toHaveBeenCalledTimes(2);
+    expect(mockedWarnExceptInTest).toHaveBeenCalledWith(
+      '[enkrypt-guardrail] verdict cache refresh failed',
+      { keys: 600, error: 'unreachable' }
+    );
+  });
+
   it('renews only allows with more than a failed scan allow left', async () => {
     const store = memoryStore();
     await rememberRequestVerdict(allowed(['genuine'])[0]!, store);

@@ -28,7 +28,6 @@ export { recentPrKey };
 
 type RecentPrsKv = StoreFenceKv;
 
-const KV_CLEAR_RETRY_DELAYS_MS = [250, 500, 1000] as const;
 const fence = createPrReviewStoreFence(PR_REVIEW_RECENTS_KEY);
 
 let kvModulePromise: Promise<RecentPrsKv | null> | null = null;
@@ -316,35 +315,12 @@ export function markRecentPrFailed(ref: RecentPrRef): Promise<void> {
   });
 }
 
-async function delayMs(ms: number): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<undefined>();
-  setTimeout(() => {
-    resolve(undefined);
-  }, ms);
-  await promise;
-}
-
-// Mirrors deleteStoredValueWithRetry's cadence: a scope clear that gives up
-// after one attempt leaves durable entries behind for the next account to read.
-async function clearKvScopeWithRetry(kv: RecentPrsKv): Promise<void> {
-  for (const retryDelayMs of KV_CLEAR_RETRY_DELAYS_MS) {
-    try {
-      // eslint-disable-next-line no-await-in-loop -- retry cadence: each attempt must settle before the next backoff
-      await kv.clearScope(PR_REVIEW_RECENTS_KEY);
-      return;
-    } catch {
-      // eslint-disable-next-line no-await-in-loop -- backoff between attempts
-      await delayMs(retryDelayMs);
-    }
-  }
-  await kv.clearScope(PR_REVIEW_RECENTS_KEY);
-}
-
 export async function clearRecentPrs(): Promise<void> {
   fence.beginClear();
   try {
     await chainSave(PR_REVIEW_RECENTS_KEY, async () => {
       const kv = await loadKv();
+      const preDeleteFencePersisted = await fence.writeClearFence(kv);
       const failures: Error[] = [];
       let legacyDeleteFailed = false;
       const recordFailure = (error: unknown): void => {
@@ -354,7 +330,7 @@ export async function clearRecentPrs(): Promise<void> {
         recordFailure(new Error('encrypted-kv unavailable'));
       } else {
         try {
-          await clearKvScopeWithRetry(kv);
+          await fence.clearDataScopesWithRetry(kv);
         } catch (error) {
           recordFailure(error);
         }
@@ -369,7 +345,8 @@ export async function clearRecentPrs(): Promise<void> {
       if (failure !== undefined) {
         const { clearFencePersisted, legacyMarkerPersisted } = await fence.recordClearFailure(
           kv,
-          legacyDeleteFailed
+          legacyDeleteFailed,
+          preDeleteFencePersisted
         );
         if (!clearFencePersisted || !legacyMarkerPersisted) {
           captureTelemetry({

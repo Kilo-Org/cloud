@@ -29,6 +29,17 @@ export const attributionsMetadata = sqliteTable(
       table.created_at,
       table.id
     ),
+    index('idx_target_status_branch_created_id')
+      .on(
+        table.organization_id,
+        table.project_id,
+        table.file_path,
+        table.status,
+        table.branch,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.branch} IS NOT NULL`),
     index('idx_target_created_id').on(
       table.organization_id,
       table.project_id,
@@ -57,8 +68,11 @@ export const linesAdded = sqliteTable(
     line_hash: text('line_hash').notNull(),
   },
   table => [
-    index('idx_attribution_added').on(table.attributions_metadata_id),
     index('idx_hash_added').on(table.line_hash),
+    index('idx_attribution_added_line_number').on(
+      table.attributions_metadata_id,
+      table.line_number
+    ),
   ]
 );
 

@@ -10,7 +10,6 @@ import {
 import {
   security_audit_log,
   security_analysis_owner_state,
-  security_findings,
   type SecurityAgentCommand,
 } from '@kilocode/db/schema';
 import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
@@ -26,7 +25,6 @@ import {
   releaseOrphanedStartReservation,
   settlePreparedActiveRestartClaim,
   transitionManualAnalysisQueueFromStart,
-  tryAcquireAnalysisStartLease,
   type SecurityFindingRecord,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
@@ -275,49 +273,34 @@ export async function processManualAnalysisStart(params: {
     // its slot is already counted at reservation time and the count here must
     // not include it again.
     const admission = await params.db.transaction(async tx => {
+      const ownerWhere =
+        owner.type === 'org'
+          ? eq(security_analysis_owner_state.owned_by_organization_id, owner.id)
+          : eq(security_analysis_owner_state.owned_by_user_id, owner.id);
       const ownerValues =
         owner.type === 'org'
           ? { owned_by_organization_id: owner.id, owned_by_user_id: null }
           : { owned_by_organization_id: null, owned_by_user_id: owner.id };
-      await tx.insert(security_analysis_owner_state).values(ownerValues).onConflictDoNothing();
-      await tx
-        .select({ id: security_analysis_owner_state.id })
-        .from(security_analysis_owner_state)
-        .where(
-          owner.type === 'org'
-            ? eq(security_analysis_owner_state.owned_by_organization_id, owner.id)
-            : eq(security_analysis_owner_state.owned_by_user_id, owner.id)
-        )
-        .for('update')
-        .limit(1);
-
-      const [findingStatus] = await tx
-        .select({
-          analysisStatus: security_findings.analysis_status,
-          status: security_findings.status,
-        })
-        .from(security_findings)
-        .where(eq(security_findings.id, params.command.findingId))
-        .limit(1);
-      const status = findingStatus?.analysisStatus ?? null;
-      if (findingStatus && findingStatus.status !== 'open') {
-        return { kind: 'not_eligible' } as const;
-      }
-      if (status === 'running') {
-        return { kind: 'in_progress' } as const;
-      }
-      if (status === 'pending') {
-        return { kind: 'pre_reserved' } as const;
+      // Lock first; the owner-state row is only created on the cold path so
+      // the claiming hot path performs no speculative write.
+      const lockOwnerState = () =>
+        tx
+          .select({ id: security_analysis_owner_state.id })
+          .from(security_analysis_owner_state)
+          .where(ownerWhere)
+          .for('update')
+          .limit(1);
+      const lockedState = await lockOwnerState();
+      if (lockedState.length === 0) {
+        await tx.insert(security_analysis_owner_state).values(ownerValues).onConflictDoNothing();
+        await lockOwnerState();
       }
 
-      // Inflight = findings already pending/running plus scheduled queue
-      // claims that reserve a slot while the finding status is still null.
-      // Split into two disjoint index-friendly arms so Postgres can use the
-      // partial in-flight indexes on both tables instead of scanning every
-      // owner finding and joining each one. Arm 1 requires
-      // `analysis_status IN ('pending', 'running')`; arm 2 requires
-      // `analysis_status IS NULL` and a unique queue row per finding, so the
-      // arms cannot overlap and count(*) matches the distinct finding count.
+      // Under READ COMMITTED the owner-state FOR UPDATE above must stay a
+      // separate statement before reading any other table so the lock wait
+      // completes before this statement takes its snapshot. After that, fold
+      // finding eligibility, the disjoint partial-index-friendly inflight
+      // count arms, and the conditional lease update into one round trip.
       const ownerFindingMatch =
         owner.type === 'org'
           ? sql`f.owned_by_organization_id = ${owner.id}::uuid`
@@ -326,34 +309,81 @@ export async function processManualAnalysisStart(params: {
         owner.type === 'org'
           ? sql`q.owned_by_organization_id = ${owner.id}::uuid`
           : sql`q.owned_by_user_id = ${owner.id}`;
-      const inflight = await tx.execute<{ total: number | string | null }>(sql`
-        SELECT (
-          (
-            SELECT count(*)::int
-            FROM security_findings f
-            WHERE ${ownerFindingMatch}
-              AND f.analysis_status IN ('pending', 'running')
-              AND f.id <> ${params.command.findingId}::uuid
-          ) + (
-            SELECT count(*)::int
-            FROM security_analysis_queue q
-            INNER JOIN security_findings f ON f.id = q.finding_id
-            WHERE ${ownerQueueMatch}
-              AND ${ownerFindingMatch}
-              AND f.analysis_status IS NULL
-              AND q.queue_status IN ('pending', 'running')
-              AND q.finding_id <> ${params.command.findingId}::uuid
-          )
-        ) AS total
+      const admissionResult = await tx.execute<{
+        kind: 'not_eligible' | 'in_progress' | 'pre_reserved' | 'owner_cap' | 'leased';
+      }>(sql`
+        WITH finding_status AS (
+          SELECT status, analysis_status
+          FROM security_findings
+          WHERE id = ${params.command.findingId}::uuid
+          LIMIT 1
+        ),
+        decision AS (
+          SELECT
+            CASE
+              WHEN EXISTS (
+                SELECT 1 FROM finding_status WHERE status <> 'open'
+              ) THEN 'not_eligible'
+              WHEN EXISTS (
+                SELECT 1 FROM finding_status WHERE analysis_status = 'running'
+              ) THEN 'in_progress'
+              WHEN EXISTS (
+                SELECT 1 FROM finding_status WHERE analysis_status = 'pending'
+              ) THEN 'pre_reserved'
+              ELSE 'candidate'
+            END AS kind
+        ),
+        inflight AS (
+          SELECT
+            CASE
+              WHEN (SELECT kind FROM decision) = 'candidate' THEN (
+                (
+                  SELECT count(*)::int
+                  FROM security_findings f
+                  WHERE ${ownerFindingMatch}
+                    AND f.analysis_status IN ('pending', 'running')
+                    AND f.id <> ${params.command.findingId}::uuid
+                ) + (
+                  SELECT count(*)::int
+                  FROM security_analysis_queue q
+                  INNER JOIN security_findings f ON f.id = q.finding_id
+                  WHERE ${ownerQueueMatch}
+                    AND ${ownerFindingMatch}
+                    AND f.analysis_status IS NULL
+                    AND q.queue_status IN ('pending', 'running')
+                    AND q.finding_id <> ${params.command.findingId}::uuid
+                )
+              )
+              ELSE 0
+            END AS total
+        ),
+        lease AS (
+          UPDATE security_findings
+          SET
+            analysis_status = 'pending',
+            updated_at = now()
+          WHERE id = ${params.command.findingId}::uuid
+            AND status = 'open'
+            AND (
+              analysis_status IS NULL
+              OR analysis_status = 'completed'
+              OR analysis_status = 'failed'
+            )
+            AND (SELECT kind FROM decision) = 'candidate'
+            AND (SELECT total FROM inflight) < ${SECURITY_ANALYSIS_OWNER_CAP}
+          RETURNING id
+        )
+        SELECT
+          CASE
+            WHEN decision.kind <> 'candidate' THEN decision.kind
+            WHEN inflight.total >= ${SECURITY_ANALYSIS_OWNER_CAP} THEN 'owner_cap'
+            WHEN EXISTS (SELECT 1 FROM lease) THEN 'leased'
+            ELSE 'in_progress'
+          END AS kind
+        FROM decision
+        CROSS JOIN inflight
       `);
-      if (Number(inflight.rows[0]?.total ?? 0) >= SECURITY_ANALYSIS_OWNER_CAP) {
-        return { kind: 'owner_cap' } as const;
-      }
-      const leased = await tryAcquireAnalysisStartLease(tx, params.command.findingId);
-      if (!leased) {
-        return { kind: 'in_progress' } as const;
-      }
-      return { kind: 'leased' } as const;
+      return { kind: admissionResult.rows[0]?.kind ?? 'in_progress' };
     });
 
     if (admission.kind === 'owner_cap') {

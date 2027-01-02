@@ -20,7 +20,6 @@ import {
   releaseOrphanedStartReservation,
   settlePreparedActiveRestartClaim,
   transitionManualAnalysisQueueFromStart,
-  tryAcquireAnalysisStartLease,
 } from './db/queries.js';
 import type * as QueriesModule from './db/queries.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
@@ -56,7 +55,6 @@ vi.mock('./db/queries.js', async importOriginal => {
     prepareActiveAnalysisRestart: vi.fn(),
     settlePreparedActiveRestartClaim: vi.fn(async () => undefined),
     transitionManualAnalysisQueueFromStart: vi.fn(async () => undefined),
-    tryAcquireAnalysisStartLease: vi.fn(async () => true),
     releaseOrphanedStartReservation: vi.fn(async () => undefined),
   };
 });
@@ -89,16 +87,20 @@ const finding = {
 
 /**
  * Fake db for the serialized manual admission flow. `transaction(work)` runs
- * `work(tx)`, where `tx` resolves the admission reads in order: owner-state
- * row (`for('update')`), finding status (`admissionAnalysisStatus`), then the
- * inflight count via `execute` (`inflightTotal`). The outer db resolves the
+ * `work(tx)`, where `tx` locks the owner-state row (`admissionOps` records the
+ * lock/insert/combined operations) and then resolves the single combined CTE
+ * via `execute` from the admission options. The outer db resolves the
  * post-admission reads in order: finding lookup (static `finding`), actor row,
  * config row.
  */
 function fakeAdmissionDb(options: {
   admissionAnalysisStatus: string | null;
+  admissionFindingStatus?: string;
   inflightTotal?: number | string;
   admissionStatements?: unknown[];
+  admissionOps?: string[];
+  ownerStateExists?: boolean;
+  admissionLease?: boolean;
   actorRow?: unknown;
   configRow?: unknown;
   queueRowId?: string | null;
@@ -115,38 +117,49 @@ function fakeAdmissionDb(options: {
   });
 
   function makeTxExecutor() {
-    let selectCount = 0;
+    let ownerLocked = options.ownerStateExists !== false;
     return {
       select: () => {
-        selectCount += 1;
-        if (selectCount === 1) {
-          return {
-            from: () => ({
-              where: () => ({
-                for: () => ({ limit: async () => [{ id: 'owner-state-row' }] }),
-              }),
-            }),
-          };
-        }
+        options.admissionOps?.push('lock');
+        const rows = ownerLocked ? [{ id: 'owner-state-row' }] : [];
+        ownerLocked = true;
         return {
           from: () => ({
             where: () => ({
-              limit: async () => [
-                {
-                  analysisStatus: options.admissionAnalysisStatus,
-                  status: 'open',
-                },
-              ],
+              for: () => ({ limit: async () => rows }),
             }),
           }),
         };
       },
       execute: async (statement: unknown) => {
         options.admissionStatements?.push(statement);
-        return { rows: [{ total: options.inflightTotal ?? 0 }] };
+        options.admissionOps?.push('combined');
+        const status = options.admissionAnalysisStatus;
+        let kind: string;
+        if (
+          options.admissionFindingStatus !== undefined &&
+          options.admissionFindingStatus !== 'open'
+        ) {
+          kind = 'not_eligible';
+        } else if (status === 'running') {
+          kind = 'in_progress';
+        } else if (status === 'pending') {
+          kind = 'pre_reserved';
+        } else if (Number(options.inflightTotal ?? 0) >= 3) {
+          kind = 'owner_cap';
+        } else if (options.admissionLease === false) {
+          kind = 'in_progress';
+        } else {
+          kind = 'leased';
+        }
+        return { rows: [{ kind }] };
       },
       insert: () => ({
-        values: () => ({ onConflictDoNothing: async () => undefined }),
+        values: () => ({
+          onConflictDoNothing: async () => {
+            options.admissionOps?.push('insert');
+          },
+        }),
       }),
       update: () => ({ set: updateSet }),
     };
@@ -249,8 +262,6 @@ beforeEach(() => {
   vi.mocked(settlePreparedActiveRestartClaim).mockResolvedValue(undefined);
   vi.mocked(transitionManualAnalysisQueueFromStart).mockReset();
   vi.mocked(transitionManualAnalysisQueueFromStart).mockResolvedValue(undefined);
-  vi.mocked(tryAcquireAnalysisStartLease).mockReset();
-  vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(true);
   vi.mocked(releaseOrphanedStartReservation).mockReset();
   vi.mocked(releaseOrphanedStartReservation).mockResolvedValue(undefined);
   vi.mocked(transitionAnalysisStartLifecycle).mockReset();
@@ -320,10 +331,12 @@ describe('processManualAnalysisStart', () => {
 
   it('enforces owner cap before claiming a manual queue row', async () => {
     const statements: unknown[] = [];
+    const operations: string[] = [];
     const db = fakeAdmissionDb({
       admissionAnalysisStatus: null,
       inflightTotal: 3,
       admissionStatements: statements,
+      admissionOps: operations,
       queueRowId: null,
     });
 
@@ -337,6 +350,8 @@ describe('processManualAnalysisStart', () => {
     ).resolves.toEqual({ status: 'owner-cap' });
     expect(startSecurityAnalysis).not.toHaveBeenCalled();
 
+    expect(operations).toEqual(['lock', 'combined']);
+    expect(statements).toHaveLength(1);
     const query = new PgDialect().sqlToQuery(statements[0] as never);
     expect(query.sql).not.toContain('LEFT JOIN');
     expect(query.sql).not.toMatch(/\)\s*OR\s*\(/);
@@ -347,12 +362,21 @@ describe('processManualAnalysisStart', () => {
     expect(query.sql).toContain("q.queue_status IN ('pending', 'running')");
     expect(query.sql).toContain('f.id <>');
     expect(query.sql).toContain('q.finding_id <>');
+    expect(query.sql).toContain('INNER JOIN security_findings f ON f.id = q.finding_id');
+    expect(query.sql).toContain('UPDATE security_findings');
+    expect(query.sql).toContain("analysis_status = 'pending'");
+    expect(query.sql).toMatch(/\(SELECT total FROM inflight\) < \$/);
+    expect(query.sql).not.toContain('<= $');
     expect(query.params).toEqual([
+      command.findingId,
       command.owner.organizationId,
       command.findingId,
       command.owner.organizationId,
       command.owner.organizationId,
       command.findingId,
+      command.findingId,
+      3,
+      3,
     ]);
   });
 
@@ -387,15 +411,23 @@ describe('processManualAnalysisStart', () => {
     expect(query.sql.match(/f\.owned_by_user_id =/g)).toHaveLength(2);
     expect(query.sql.match(/q\.owned_by_user_id =/g)).toHaveLength(1);
     expect(query.sql).not.toContain('owned_by_organization_id =');
+    expect(query.sql).not.toMatch(/f\.owned_by_user_id = \$\d+::uuid/);
+    expect(query.sql).not.toMatch(/q\.owned_by_user_id = \$\d+::uuid/);
     expect(query.sql).toContain('f.analysis_status IS NULL');
     expect(query.sql).toContain("f.analysis_status IN ('pending', 'running')");
     expect(query.sql).toContain("q.queue_status IN ('pending', 'running')");
+    expect(query.sql).toMatch(/\(SELECT total FROM inflight\) < \$/);
+    expect(query.sql).not.toContain('<= $');
     expect(query.params).toEqual([
+      command.findingId,
       userOwner.userId,
       command.findingId,
       userOwner.userId,
       userOwner.userId,
       command.findingId,
+      command.findingId,
+      3,
+      3,
     ]);
   });
 
@@ -447,9 +479,11 @@ describe('processManualAnalysisStart', () => {
   });
 
   it('skips the launch lease for both pre-reserved and worker-leased admission', async () => {
+    const preReservedStatements: unknown[] = [];
     const preReservedDb = fakeAdmissionDb({
       admissionAnalysisStatus: 'pending',
       queueRowId: 'queue-row',
+      admissionStatements: preReservedStatements,
     });
     vi.mocked(startSecurityAnalysis).mockResolvedValue({ started: true, triageOnly: false });
     await processManualAnalysisStart({
@@ -464,12 +498,17 @@ describe('processManualAnalysisStart', () => {
       } as unknown as CloudflareEnv,
       command,
     });
-    expect(tryAcquireAnalysisStartLease).not.toHaveBeenCalled();
+    expect(preReservedStatements).toHaveLength(1);
+    expect(new PgDialect().sqlToQuery(preReservedStatements[0] as never).sql).toContain(
+      'UPDATE security_findings'
+    );
 
     vi.mocked(startSecurityAnalysis).mockClear();
+    const unreservedStatements: unknown[] = [];
     const unreservedDb = fakeAdmissionDb({
       admissionAnalysisStatus: null,
       queueRowId: 'queue-row',
+      admissionStatements: unreservedStatements,
     });
     await processManualAnalysisStart({
       db: unreservedDb as never,
@@ -483,10 +522,48 @@ describe('processManualAnalysisStart', () => {
       } as unknown as CloudflareEnv,
       command,
     });
-    expect(tryAcquireAnalysisStartLease).toHaveBeenCalledWith(expect.anything(), command.findingId);
+    expect(unreservedStatements).toHaveLength(1);
+    expect(new PgDialect().sqlToQuery(unreservedStatements[0] as never).sql).toContain(
+      'UPDATE security_findings'
+    );
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
       expect.objectContaining({ preReserved: true })
     );
+  });
+
+  it('locks owner state before conditionally inserting on the cold path', async () => {
+    const hotOperations: string[] = [];
+    const hotDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      actorRow: null,
+      admissionOps: hotOperations,
+    });
+    await expect(
+      processManualAnalysisStart({
+        db: hotDb as never,
+        env: {} as CloudflareEnv,
+        command,
+        isFinalAttempt: false,
+      })
+    ).resolves.toEqual({ status: 'actor-missing' });
+    expect(hotOperations).toEqual(['lock', 'combined']);
+
+    const coldOperations: string[] = [];
+    const coldDb = fakeAdmissionDb({
+      admissionAnalysisStatus: null,
+      actorRow: null,
+      ownerStateExists: false,
+      admissionOps: coldOperations,
+    });
+    await expect(
+      processManualAnalysisStart({
+        db: coldDb as never,
+        env: {} as CloudflareEnv,
+        command,
+        isFinalAttempt: false,
+      })
+    ).resolves.toEqual({ status: 'actor-missing' });
+    expect(coldOperations).toEqual(['lock', 'insert', 'lock', 'combined']);
   });
 
   it('rejects manual starts when the analysis actor is missing', async () => {
@@ -510,10 +587,10 @@ describe('processManualAnalysisStart', () => {
   it('rejects duplicate manual starts after an active queue row wins admission', async () => {
     const db = fakeAdmissionDb({
       admissionAnalysisStatus: null,
+      admissionLease: false,
       queueRowId: null,
       actorRow: { id: 'user-123', api_token_pepper: null },
     });
-    vi.mocked(tryAcquireAnalysisStartLease).mockResolvedValue(false);
 
     await expect(
       processManualAnalysisStart({

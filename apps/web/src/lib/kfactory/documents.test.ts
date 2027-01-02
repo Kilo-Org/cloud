@@ -24,33 +24,13 @@ import {
 import { hashKFactoryRequest } from './idempotency';
 import { readKFactoryJournalPage } from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import { contentVersions, documentRevisions, documents, idempotencyRecords } from './schema';
 import { createKFactoryTask, reviseKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
 import { prdDrivenWorkflow, quickFixWorkflow } from './workflows.fixture';
 
 jest.setTimeout(60_000);
-
-function memoryStore(options: { failPutText?: string; beforePut?: () => Promise<void> } = {}) {
-  const objects = new Map<string, string>();
-  let puts = 0;
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      puts += 1;
-      await options.beforePut?.();
-      objects.set(key, text);
-      if (options.failPutText === text) throw new Error('Blob write confirmation failed');
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store, puts: () => puts };
-}
 
 async function createConfigurationPin(
   db: KFactoryDatabase,

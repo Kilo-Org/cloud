@@ -93,21 +93,6 @@ export function shouldCenterPartDetail(
   return hasState && Object.keys(input).length === 0 && !output;
 }
 
-/**
- * Resolve a part by id from a surface's live messages. The sheet host calls
- * this on every render so an open sheet tracks the part as it streams.
- */
-export function findPartById(messages: readonly StoredMessage[], partId: string): Part | null {
-  for (const message of messages) {
-    for (const part of message.parts) {
-      if (part.id === partId) {
-        return part;
-      }
-    }
-  }
-  return null;
-}
-
 type PartLocation = {
   readonly part: Part;
   readonly record: MessageIndexRecord;

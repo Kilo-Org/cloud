@@ -355,6 +355,13 @@ class ArmExecution(unittest.TestCase):
         model.unavailable = set(unavailable)
         return model
 
+    def test_paid_model_wrappers_keep_distinct_deadline_messages(self):
+        for model_class, label in ((router_study.RoutedModel, "gateway router"), (router_study.FixedModel, "fixed solver")):
+            model = model_class.__new__(model_class)
+            model.deadline = time.monotonic() - 1
+            with self.subTest(label=label), self.assertRaisesRegex(TimeoutError, f"WallTimeLimited before {label} dispatch"):
+                model.query([])
+
     def test_fixed_arm_uses_paid_solver_factory_with_budget_hooks(self):
         with tempfile.TemporaryDirectory() as temporary:
             model = self.fixed_model(temporary)
@@ -1192,6 +1199,13 @@ class FrozenCoverage(unittest.TestCase):
             self.assertNotIn("runtime_command", approval)
             self.assertNotIn("financing_sha256", approval)
             self.assertNotIn("additional_cap_usd", approval)
+            recompute = mock.Mock(side_effect=AssertionError("execution identity must be reused"))
+            with mock.patch.object(router_study, "helper", recompute):
+                reused = router_study.run_approval(Path("unused"), manifest, plan, "pilot", "batch", ["one"], pricing, financing=financing, execution_identity=identity)
+            recompute.assert_not_called()
+            self.assertEqual(reused, approval)
+            with self.assertRaisesRegex(ValueError, "execution identity"):
+                router_study.run_approval(Path("unused"), manifest, plan, "pilot", "batch", ["one"], pricing, financing=financing, execution_identity={"serving_argv": ["different"]})
             with self.assertRaisesRegex(ValueError, "cost forecast"):
                 router_study.run_approval(Path("unused"), manifest, plan, "pilot", "batch", ["one"], pricing)
             drifted = {**financing, "classifier_allowance_usd": "9"}

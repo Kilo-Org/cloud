@@ -108,7 +108,7 @@ import { computeKiloPassBonusCreditsUsd } from '@kilocode/web-shared/lib/kilo-pa
 import { KiloPassError } from '@/lib/kilo-pass/errors';
 import { getKiloPassPlanChangeBlockedReason } from '@/lib/kilo-pass/plan-change-eligibility';
 import { readKiloPassPeriodInferenceMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { computeIssueMonth } from '@kilocode/web-shared/lib/kilo-pass/issue-month';
 import { getStripeReportedEndedAtIso } from '@kilocode/web-shared/lib/kilo-pass/stripe-handlers-utils';
 import { createOrReuseKiloPassCheckoutSession } from '@/lib/kilo-pass/checkout-session';
@@ -346,7 +346,7 @@ const GetStateInputSchema = z
   .object({
     includeAverageMonthlyUsageLast3Months: z.boolean().optional(),
   })
-  .optional();
+  .nullish();
 
 const GetStateOutputSchema = z.object({
   subscription: KiloPassSubscriptionStateSchema.nullable(),
@@ -1918,7 +1918,7 @@ export const kiloPassRouter = createTRPCRouter({
     .query(async ({ ctx }) => {
       const subscription = await getKiloPassStateForUser(readDb, ctx.user.id);
       return {
-        showPromoBanner: !subscription || isStripeSubscriptionEnded(subscription.status),
+        showPromoBanner: !subscription || isKiloPassSubscriptionEndedStatus(subscription.status),
       };
     }),
 
@@ -2052,7 +2052,7 @@ export const kiloPassRouter = createTRPCRouter({
       // the whole answer, and no provider read can revive it. Reading the
       // provider here turned a lapsed pass into a load error whenever that read
       // failed, so every terminal state answers before the provider is touched.
-      if (isStripeSubscriptionEnded(subscriptionBase.status)) {
+      if (isKiloPassSubscriptionEndedStatus(subscriptionBase.status)) {
         const endedState = buildEndedKiloPassSubscriptionState({
           kiloUserId: ctx.user.id,
           subscription: subscriptionBase,
@@ -2136,7 +2136,7 @@ export const kiloPassRouter = createTRPCRouter({
         }),
       ]);
 
-      if (isStripeSubscriptionEnded(stripeSubscription.status)) {
+      if (isKiloPassSubscriptionEndedStatus(stripeSubscription.status)) {
         const endedState = buildEndedKiloPassSubscriptionState({
           kiloUserId: ctx.user.id,
           subscription: subscriptionBase,
@@ -2797,7 +2797,7 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
-      if (isStripeSubscriptionEnded(subscription.status)) {
+      if (isKiloPassSubscriptionEndedStatus(subscription.status)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
           message: 'Kilo Pass subscription has already ended.',

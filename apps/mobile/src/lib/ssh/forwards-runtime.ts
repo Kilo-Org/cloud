@@ -28,6 +28,7 @@ type SessionForwards = {
   records: Map<string, ForwardRecord>;
   nativeSessionId: string | null;
   statuses: ReadonlyMap<string, ForwardStatus>;
+  pendingErrorIds: Set<string>;
 };
 
 type StartContext = {
@@ -40,24 +41,16 @@ type StartContext = {
 const EMPTY_STATUSES: ReadonlyMap<string, ForwardStatus> = new Map();
 
 const sessions = new Map<string, SessionForwards>();
-const listeners = new Set<() => void>();
 const sessionListeners = new Map<string, Set<() => void>>();
-let stateVersion = 0;
-let aggregateSnapshot: ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> = new Map();
-let aggregateVersion = -1;
 let clearGeneration = 0;
 const pendingStops = new Set<Promise<void>>();
+type PendingAutoStart = {
+  readonly invalidated: Set<string>;
+};
+const pendingAutoStarts = new Map<string, PendingAutoStart>();
 
 let queuedSessions = new Set<string>();
-let queuedGlobal = false;
 let flushQueued = false;
-
-export function subscribeForwards(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
 
 /** Subscribes to one session's status map without hearing other sessions. */
 export function subscribeSessionForwards(sessionId: string, listener: () => void): () => void {
@@ -84,19 +77,6 @@ export function sessionForwardsSnapshot(sessionId: string): ReadonlyMap<string, 
   return sessions.get(sessionId)?.statuses ?? EMPTY_STATUSES;
 }
 
-/** Every session's forwards, by session id and then forward id. */
-export function forwardsSnapshot(): ReadonlyMap<string, ReadonlyMap<string, ForwardStatus>> {
-  if (aggregateVersion !== stateVersion) {
-    const next = new Map<string, ReadonlyMap<string, ForwardStatus>>();
-    for (const [sessionId, entry] of sessions) {
-      next.set(sessionId, entry.statuses);
-    }
-    aggregateSnapshot = next;
-    aggregateVersion = stateVersion;
-  }
-  return aggregateSnapshot;
-}
-
 const STOPPED: ForwardRecord = { kind: 'stopped' };
 
 function statusOf(record: ForwardRecord): ForwardStatus {
@@ -112,7 +92,6 @@ function refreshSession(entry: SessionForwards): void {
     statuses.set(forwardId, statusOf(record));
   }
   entry.statuses = statuses;
-  stateVersion += 1;
 }
 
 function notifySessionNow(sessionId: string): void {
@@ -130,22 +109,14 @@ function flushQueuedNotifications(): void {
   }
   flushQueued = false;
   const sessionIds = queuedSessions;
-  const notifyGlobal = queuedGlobal;
   queuedSessions = new Set();
-  queuedGlobal = false;
   for (const sessionId of sessionIds) {
     notifySessionNow(sessionId);
-  }
-  if (notifyGlobal) {
-    for (const listener of new Set(listeners)) {
-      listener();
-    }
   }
 }
 
 function scheduleNotification(sessionId: string): void {
   queuedSessions.add(sessionId);
-  queuedGlobal = true;
   if (!flushQueued) {
     flushQueued = true;
     queueMicrotask(flushQueuedNotifications);
@@ -156,10 +127,6 @@ function notifyNow(sessionIds: readonly string[]): void {
   for (const sessionId of sessionIds) {
     queuedSessions.delete(sessionId);
     notifySessionNow(sessionId);
-  }
-  queuedGlobal = false;
-  for (const listener of new Set(listeners)) {
-    listener();
   }
 }
 
@@ -172,6 +139,7 @@ function entryFor(sessionId: string): SessionForwards {
     records: new Map(),
     nativeSessionId: null,
     statuses: EMPTY_STATUSES,
+    pendingErrorIds: new Set(),
   };
   sessions.set(sessionId, created);
   return created;
@@ -184,8 +152,21 @@ function updateRecord(
 ): SessionForwards {
   const entry = entryFor(sessionId);
   entry.records.set(forwardId, record);
+  prunePendingErrors(entry);
   refreshSession(entry);
   return entry;
+}
+
+function prunePendingErrors(entry: SessionForwards): void {
+  if (entry.pendingErrorIds.size === 0) {
+    return;
+  }
+  for (const record of entry.records.values()) {
+    if (record.kind === 'starting') {
+      return;
+    }
+  }
+  entry.pendingErrorIds.clear();
 }
 
 function setRecord(sessionId: string, forwardId: string, record: ForwardRecord): void {
@@ -226,6 +207,15 @@ async function completeStart(
       sessions.get(sessionId) !== entry ||
       entry.records.get(forward.id) !== starting
     ) {
+      entry.pendingErrorIds.delete(handle.forwardId);
+      prunePendingErrors(entry);
+      await stopQuietly(handle);
+      return;
+    }
+    if (entry.pendingErrorIds.has(handle.forwardId)) {
+      entry.pendingErrorIds.delete(handle.forwardId);
+      updateRecord(sessionId, forward.id, { kind: 'failed', code: 'Forwarding' });
+      scheduleNotification(sessionId);
       await stopQuietly(handle);
       return;
     }
@@ -286,6 +276,9 @@ export async function stopForward(sessionId: string, forwardId: string): Promise
 }
 
 export async function stopForwardEverywhere(forwardId: string): Promise<void> {
+  for (const pending of pendingAutoStarts.values()) {
+    pending.invalidated.add(forwardId);
+  }
   await Promise.all([...sessions.keys()].map(sessionId => stopForward(sessionId, forwardId)));
 }
 
@@ -299,44 +292,59 @@ export async function autoStartForwards(
   forwards: readonly SshForward[]
 ): Promise<void> {
   const generation = clearGeneration;
-  await resetSessionForwards(sessionId);
-  if (generation !== clearGeneration) {
-    return;
-  }
-  const entry = entryFor(sessionId);
-  entry.nativeSessionId = nativeSessionId;
-  const candidates: { forward: SshForward; starting: ForwardRecord }[] = [];
-  for (const forward of forwards) {
-    if (forward.autoStart) {
-      const current = entry.records.get(forward.id) ?? STOPPED;
-      if (current.kind !== 'starting' && current.kind !== 'listening') {
-        const starting: ForwardRecord = { kind: 'starting' };
-        entry.records.set(forward.id, starting);
-        candidates.push({ forward, starting });
+  const pending: PendingAutoStart = { invalidated: new Set() };
+  pendingAutoStarts.set(sessionId, pending);
+  try {
+    await resetSessionForwards(sessionId);
+    if (generation !== clearGeneration || pendingAutoStarts.get(sessionId) !== pending) {
+      return;
+    }
+    const entry = entryFor(sessionId);
+    entry.nativeSessionId = nativeSessionId;
+    const candidates: { forward: SshForward; starting: ForwardRecord }[] = [];
+    for (const forward of forwards) {
+      if (forward.autoStart && !pending.invalidated.has(forward.id)) {
+        const current = entry.records.get(forward.id) ?? STOPPED;
+        if (current.kind !== 'starting' && current.kind !== 'listening') {
+          const starting: ForwardRecord = { kind: 'starting' };
+          entry.records.set(forward.id, starting);
+          candidates.push({ forward, starting });
+        }
       }
     }
+    if (candidates.length > 0) {
+      refreshSession(entry);
+      notifyNow([sessionId]);
+    }
+    const context: StartContext = {
+      sessionId,
+      entry,
+      nativeSessionId,
+      generation,
+    };
+    await Promise.all(
+      candidates.map(({ forward, starting }) => completeStart(forward, starting, context))
+    );
+  } finally {
+    if (pendingAutoStarts.get(sessionId) === pending) {
+      pendingAutoStarts.delete(sessionId);
+    }
   }
-  if (candidates.length > 0) {
-    refreshSession(entry);
-    notifyNow([sessionId]);
-  }
-  const context: StartContext = {
-    sessionId,
-    entry,
-    nativeSessionId,
-    generation,
-  };
-  await Promise.all(
-    candidates.map(({ forward, starting }) => completeStart(forward, starting, context))
-  );
 }
 
 /**
- * The package reported a forward failure on a native session. The event names
- * no forward, so every listener of that connection is marked failed: the
- * session-level failure is what took them down.
+ * The package reported a forward failure on a native session. When the event
+ * names the native forward, only that listener is marked failed and stopped,
+ * including one that is still starting. Without an id, every listener of that
+ * connection is marked failed: the session-level failure took them all down.
  */
-export async function handleForwardError(nativeSessionId: string): Promise<void> {
+export async function handleForwardError(
+  nativeSessionId: string,
+  nativeForwardId?: string
+): Promise<void> {
+  if (nativeForwardId?.length === 0) {
+    return;
+  }
   const found = [...sessions.entries()].find(
     ([, item]) => item.nativeSessionId === nativeSessionId
   );
@@ -344,6 +352,36 @@ export async function handleForwardError(nativeSessionId: string): Promise<void>
     return;
   }
   const [sessionId, entry] = found;
+  if (nativeForwardId !== undefined) {
+    let matched: { forwardId: string; handle: Forward } | undefined = undefined;
+    for (const [forwardId, record] of entry.records) {
+      if (record.kind === 'listening' && record.handle.forwardId === nativeForwardId) {
+        matched = { forwardId, handle: record.handle };
+        break;
+      }
+    }
+    if (matched !== undefined) {
+      entry.pendingErrorIds.delete(nativeForwardId);
+      updateRecord(sessionId, matched.forwardId, { kind: 'failed', code: 'Forwarding' });
+      notifyNow([sessionId]);
+      await stopQuietly(matched.handle);
+      return;
+    }
+    let hasStarting = false;
+    for (const record of entry.records.values()) {
+      if (record.kind === 'starting') {
+        hasStarting = true;
+        break;
+      }
+    }
+    if (hasStarting) {
+      entry.pendingErrorIds.add(nativeForwardId);
+    } else {
+      entry.pendingErrorIds.delete(nativeForwardId);
+    }
+    return;
+  }
+  entry.pendingErrorIds.clear();
   const handles: Forward[] = [];
   let changed = false;
   for (const [forwardId, record] of entry.records) {
@@ -407,6 +445,7 @@ export function adoptForwards(
     }
   }
   if (changed || created) {
+    prunePendingErrors(entry);
     refreshSession(entry);
     notifyNow([sessionId]);
   }
@@ -428,7 +467,6 @@ export async function resetSessionForwards(sessionId: string): Promise<void> {
     return;
   }
   sessions.delete(sessionId);
-  stateVersion += 1;
   notifyNow([sessionId]);
   await Promise.all(listeningHandles(entry).map(handle => stopQuietly(handle)));
 }
@@ -440,6 +478,7 @@ export async function resetSessionForwards(sessionId: string): Promise<void> {
  */
 export async function clearAllSessionForwards(): Promise<void> {
   clearGeneration += 1;
+  pendingAutoStarts.clear();
   const handles: Forward[] = [];
   for (const entry of sessions.values()) {
     for (const handle of listeningHandles(entry)) {
@@ -449,7 +488,6 @@ export async function clearAllSessionForwards(): Promise<void> {
   if (sessions.size > 0) {
     const sessionIds = [...sessions.keys()];
     sessions.clear();
-    stateVersion += 1;
     notifyNow(sessionIds);
   }
   const inFlight = [...pendingStops];

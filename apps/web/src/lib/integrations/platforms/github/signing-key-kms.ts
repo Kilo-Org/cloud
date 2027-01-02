@@ -88,7 +88,7 @@ function storeStsSession(key: string, session: StsSession): void {
 async function exchangeStsSession(
   region: string,
   roleArn: string,
-  fetchImpl: AwsFetch
+  fetchImpl: (request: Request, init?: RequestInit) => Promise<Response>
 ): Promise<StsSession> {
   const token = await withTimeout(getVercelOidcToken(), 5_000, 'OIDC timeout').catch(() => '');
   if (!token) throw new GitHubSigningKeyKmsError('OidcTokenUnavailable');
@@ -107,7 +107,7 @@ async function exchangeStsSession(
       cache: 'no-store',
       signal: AbortSignal.timeout(10_000),
     });
-    const response = await fetchImpl(request);
+    const response = await fetchImpl(request, { signal: AbortSignal.timeout(10_000) });
     if (!response.ok) {
       await response.body?.cancel();
       throw new GitHubSigningKeyKmsError('WebIdentityRejected');
@@ -131,7 +131,7 @@ async function resolveStsSession(
   key: string,
   region: string,
   roleArn: string,
-  fetchImpl: AwsFetch
+  fetchImpl: (request: Request, init?: RequestInit) => Promise<Response>
 ): Promise<StsSession> {
   const existing = stsSessions.get(key);
   if (existing && Date.now() < existing.refreshAt) return existing;

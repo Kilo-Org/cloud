@@ -72,7 +72,6 @@ export function NewSessionProfileRow({
               {attention}
               {renderProfileRowBody({
                 t,
-                profile,
                 isProfileLoading,
                 isProfileError,
                 onRetryProfile,

@@ -90,6 +90,12 @@ export function androidSessionMemoryKey(token: string, sessionId: string): strin
   return `android:${sessionId}:${token}`;
 }
 
+/** The final per-card result of a batched platform delivery. */
+export type SessionCardSendOutcome =
+  | { status: 'accepted' }
+  | { status: 'skipped' }
+  | { status: 'failed'; error: unknown };
+
 /** Each platform's IO is optional: a caller without it delivers the other platform only. */
 export type SessionCardDeliveryDeps = {
   listIosSessionActivityTokens?: (
@@ -102,6 +108,12 @@ export type SessionCardDeliveryDeps = {
     timestampSeconds: number,
     isCurrent?: () => Promise<boolean>
   ) => Promise<boolean>;
+  /** Batch APNs session card delivery, aligned with the sends in order. */
+  sendIosSessionLiveActivities?: (
+    sends: readonly SessionCardSend[],
+    timestampSeconds: number,
+    isCurrent?: () => Promise<boolean>
+  ) => Promise<readonly SessionCardSendOutcome[]>;
   listAndroidSessionTokens?: (
     userId: string,
     organizationId: string | null
@@ -111,6 +123,11 @@ export type SessionCardDeliveryDeps = {
     send: AndroidSessionSend,
     isCurrent?: () => Promise<boolean>
   ) => Promise<boolean>;
+  /** Batch Expo session card delivery, aligned with the sends in order. */
+  sendAndroidSessionLiveUpdates?: (
+    sends: readonly AndroidSessionSend[],
+    isCurrent?: () => Promise<boolean>
+  ) => Promise<readonly SessionCardSendOutcome[]>;
   sessionCardMemory?: SessionCardMemory;
   isCurrent?: () => Promise<boolean>;
 };
@@ -279,13 +296,15 @@ async function listTargets(
   params: { userId: string; organizationId: string | null },
   deps: SessionCardDeliveryDeps
 ): Promise<SessionCardTarget[]> {
+  const hasIos =
+    deps.sendIosSessionLiveActivities !== undefined ||
+    deps.sendIosSessionLiveActivity !== undefined;
+  const hasAndroid =
+    deps.sendAndroidSessionLiveUpdates !== undefined ||
+    deps.sendAndroidSessionLiveUpdate !== undefined;
   const [ios, android] = await Promise.all([
-    deps.sendIosSessionLiveActivity
-      ? (deps.listIosSessionActivityTokens?.(params.userId, params.organizationId) ?? [])
-      : [],
-    deps.sendAndroidSessionLiveUpdate
-      ? (deps.listAndroidSessionTokens?.(params.userId, params.organizationId) ?? [])
-      : [],
+    hasIos ? (deps.listIosSessionActivityTokens?.(params.userId, params.organizationId) ?? []) : [],
+    hasAndroid ? (deps.listAndroidSessionTokens?.(params.userId, params.organizationId) ?? []) : [],
   ]);
   return [
     ...ios.map(({ token, sessionId }) => ({
@@ -303,6 +322,25 @@ async function listTargets(
   ];
 }
 
+function plannedAndroidSend(
+  target: SessionCardTarget,
+  plan: { send: SessionCardSend; content: SessionLiveActivityContentState },
+  params: { nowSeconds: number }
+): AndroidSessionSend {
+  const { send, content } = plan;
+  const dismissAfterMs =
+    send.event === 'end'
+      ? Math.max(0, ((send.dismissalDateSeconds ?? params.nowSeconds) - params.nowSeconds) * 1000)
+      : undefined;
+  return {
+    token: target.token,
+    sessionId: target.sessionId,
+    event: send.event,
+    content,
+    ...(dismissAfterMs === undefined ? {} : { dismissAfterMs }),
+  };
+}
+
 /** Send one planned card; resolves true when the transport accepted it. */
 async function sendPlanned(
   target: SessionCardTarget,
@@ -310,26 +348,18 @@ async function sendPlanned(
   params: { timestampSeconds: number; nowSeconds: number },
   deps: SessionCardDeliveryDeps
 ): Promise<boolean> {
-  const { send, content } = plan;
   if (target.platform === 'ios') {
     return (
-      (await deps.sendIosSessionLiveActivity?.(send, params.timestampSeconds, deps.isCurrent)) ??
-      false
+      (await deps.sendIosSessionLiveActivity?.(
+        plan.send,
+        params.timestampSeconds,
+        deps.isCurrent
+      )) ?? false
     );
   }
-  const dismissAfterMs =
-    send.event === 'end'
-      ? Math.max(0, ((send.dismissalDateSeconds ?? params.nowSeconds) - params.nowSeconds) * 1000)
-      : undefined;
   return (
     (await deps.sendAndroidSessionLiveUpdate?.(
-      {
-        token: target.token,
-        sessionId: target.sessionId,
-        event: send.event,
-        content,
-        ...(dismissAfterMs === undefined ? {} : { dismissAfterMs }),
-      },
+      plannedAndroidSend(target, plan, params),
       deps.isCurrent
     )) ?? false
   );
@@ -392,25 +422,95 @@ export async function deliverSessionCards(
   if (sends.length === 0) return;
   if (deps.isCurrent && !(await deps.isCurrent())) return;
 
-  const results = await Promise.allSettled(
-    sends.map(async ({ target, plan }) => {
-      if (!(await sendPlanned(target, plan, params, deps))) return;
-      // An accepted end retires the card's row, so its memory goes with it.
-      if (plan.send.event === 'end') await deps.sessionCardMemory?.delete([target.key]);
-      else await deps.sessionCardMemory?.put(target.key, plan.content);
-    })
-  );
   const failures = new Map<string, number>();
-  for (const result of results) {
-    if (result.status !== 'rejected') continue;
-    const label = diagnosticMessageAcrossRpc('session_card_delivery', result.reason);
-    const status = boundedTransportStatus(result.reason);
+  const recordFailure = (reason: unknown) => {
+    const label = diagnosticMessageAcrossRpc('session_card_delivery', reason);
+    const status = boundedTransportStatus(reason);
     const key =
       status === undefined || label.includes(`status=${status}`)
         ? label
         : `${label}; status=${status}`;
     failures.set(key, (failures.get(key) ?? 0) + 1);
-  }
+  };
+  const deliverOutcome = async (item: (typeof sends)[number], outcome: SessionCardSendOutcome) => {
+    if (outcome.status === 'failed') {
+      recordFailure(outcome.error);
+      return;
+    }
+    if (outcome.status !== 'accepted') return;
+    try {
+      // An accepted end retires the card's row, so its memory goes with it.
+      if (item.plan.send.event === 'end') await deps.sessionCardMemory?.delete([item.target.key]);
+      else await deps.sessionCardMemory?.put(item.target.key, item.plan.content);
+    } catch (error) {
+      recordFailure(error);
+    }
+  };
+  const runPlatform = async (
+    items: typeof sends,
+    batch: ((items: typeof sends) => Promise<readonly SessionCardSendOutcome[]>) | undefined,
+    single: ((item: (typeof sends)[number]) => Promise<boolean>) | undefined
+  ) => {
+    if (items.length === 0) return;
+    let outcomes: readonly SessionCardSendOutcome[];
+    if (batch !== undefined) {
+      try {
+        outcomes = await batch(items);
+      } catch (error) {
+        outcomes = items.map(() => ({ status: 'failed' as const, error }));
+      }
+    } else if (single !== undefined) {
+      outcomes = await Promise.all(
+        items.map(async item => {
+          try {
+            return (await single(item))
+              ? ({ status: 'accepted' } as const)
+              : ({ status: 'skipped' } as const);
+          } catch (error) {
+            return { status: 'failed' as const, error };
+          }
+        })
+      );
+    } else {
+      return;
+    }
+    await Promise.allSettled(
+      items.map((item, index) => deliverOutcome(item, outcomes[index] ?? { status: 'skipped' }))
+    );
+  };
+  const iosItems = sends.filter(({ target }) => target.platform === 'ios');
+  const androidItems = sends.filter(({ target }) => target.platform === 'android');
+  const iosBatch = deps.sendIosSessionLiveActivities;
+  const androidBatch = deps.sendAndroidSessionLiveUpdates;
+  await Promise.allSettled([
+    runPlatform(
+      iosItems,
+      iosBatch === undefined
+        ? undefined
+        : items =>
+            iosBatch(
+              items.map(item => item.plan.send),
+              params.timestampSeconds,
+              deps.isCurrent
+            ),
+      deps.sendIosSessionLiveActivity === undefined
+        ? undefined
+        : item => sendPlanned(item.target, item.plan, params, deps)
+    ),
+    runPlatform(
+      androidItems,
+      androidBatch === undefined
+        ? undefined
+        : items =>
+            androidBatch(
+              items.map(item => plannedAndroidSend(item.target, item.plan, params)),
+              deps.isCurrent
+            ),
+      deps.sendAndroidSessionLiveUpdate === undefined
+        ? undefined
+        : item => sendPlanned(item.target, item.plan, params, deps)
+    ),
+  ]);
   const failed = [...failures.values()].reduce((total, count) => total + count, 0);
   if (failed > 0) {
     const boundedFailures = Object.fromEntries(

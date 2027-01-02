@@ -1,5 +1,8 @@
 import { DrizzleQueryError } from 'drizzle-orm';
+import type { SessionLiveActivityContentState } from '@kilocode/notifications';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { STS_WEB_GLANCEABLE_SNAPSHOT_READ } from '@kilocode/sts-contracts';
+import type { GrantPair } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as ApnsLiveActivityModule from './apns-live-activity';
@@ -7,7 +10,16 @@ import { sendLiveActivityApns } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import type * as ApnsWidgetModule from './apns-widget';
 import type * as ExpoPushModule from './expo-push';
+import { sendPushNotifications } from './expo-push';
 import { glanceableDeliveryDeps, selectWidgetTargets } from './glanceable-delivery-deps';
+import { pairKey } from './delivery-grants';
+import {
+  androidSessionMemoryKey,
+  deliverSessionCards,
+  type AndroidSessionSend,
+  type SessionCardSend,
+  type SessionCardSource,
+} from './session-card-delivery';
 import { checkWidgetGrantRevocations } from '../auth';
 import { okBundle } from '../__tests__/sts-bundle';
 
@@ -17,6 +29,7 @@ const fakeDb = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   deleteError: undefined as Error | undefined,
   deleteCalls: 0,
+  deleteConditions: [] as unknown[],
   retired: [] as Record<string, unknown>[],
   selectCalls: 0,
   selectError: undefined as Error | undefined,
@@ -44,7 +57,8 @@ vi.mock('@kilocode/db/client', () => ({
     delete: () => {
       fakeDb.deleteCalls++;
       return {
-        where: async () => {
+        where: async (condition: unknown) => {
+          fakeDb.deleteConditions.push(condition);
           if (fakeDb.deleteError) throw fakeDb.deleteError;
         },
       };
@@ -374,6 +388,412 @@ describe('glanceableDeliveryDeps scoped activity reads', () => {
     } finally {
       fakeDb.rows = [];
     }
+  });
+});
+
+function conditionStrings(value: unknown): string[] {
+  const out: string[] = [];
+  const seen = new Set<object>();
+  const visit = (node: unknown) => {
+    if (node === null || node === undefined) return;
+    if (typeof node === 'string') {
+      out.push(node);
+      return;
+    }
+    if (typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    const record = node as Record<string, unknown>;
+    if (Array.isArray(record.queryChunks)) {
+      for (const chunk of record.queryChunks) visit(chunk);
+    } else if ('value' in record && typeof record.value === 'string') {
+      out.push(record.value);
+    }
+  };
+  visit(value);
+  return out;
+}
+
+describe('glanceableDeliveryDeps batched session card delivery', () => {
+  const LIVE_SID = '00000000-0000-4000-8000-000000000001';
+  const REVOKED_SID = '00000000-0000-4000-8000-000000000002';
+  const HELD_SID = '00000000-0000-4000-8000-000000000003';
+  const SHARED_TOKEN = 'ExponentPushToken[shared-device]';
+  const updatedAt = '2026-10-12T10:00:00.000Z';
+
+  function row(values: {
+    id: string;
+    token: string;
+    kind: 'ios_session_activity' | 'android_session_ongoing';
+    sessionId: string;
+    utsSid: string | null;
+  }) {
+    return {
+      updated_at: updatedAt,
+      superseded_at: null,
+      retired_at: null,
+      grant_id: null,
+      grant_expires_at: null,
+      expired: false,
+      ...values,
+    };
+  }
+
+  function grantedEnv() {
+    const state = {
+      live: new Set<string>(),
+      held: new Set<string>(),
+      down: false,
+      asked: [] as GrantPair[][],
+    };
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'minted.uts.token',
+        jti: 'jti-grants',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const { env, apnsGet, expoGet } = fakeEnv({
+      WORKER_ENV: 'development',
+      STS: { mintTokens, getBundle: vi.fn() },
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const body = (await new Request(input, init).json()) as { pairs: GrantPair[] };
+      state.asked.push(body.pairs);
+      if (state.down) return new Response(null, { status: 503 });
+      return Response.json({
+        live: body.pairs.filter(pair => state.live.has(pairKey(pair.user_id, pair.sid))),
+        held: body.pairs.filter(pair => state.held.has(pairKey(pair.user_id, pair.sid))),
+      });
+    });
+    return { env, state, fetchSpy, apnsGet, expoGet };
+  }
+
+  function source(sessionId: string): SessionCardSource {
+    return {
+      sessionId,
+      row: {
+        title: 'Fixture session',
+        status: 'busy',
+        statusUpdatedAt: '2026-10-12T09:00:00.000Z',
+        scheduledAt: null,
+        approvalKey: null,
+      },
+    };
+  }
+
+  function androidSend(token: string, sessionId: string): AndroidSessionSend {
+    return {
+      token,
+      sessionId,
+      event: 'update',
+      content: { sessionId } as never,
+    };
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeDb.rows = [];
+    fakeDb.deleteCalls = 0;
+    fakeDb.deleteConditions = [];
+    fakeDb.deleteError = undefined;
+    vi.mocked(sendPushNotifications).mockReset();
+  });
+
+  afterEach(() => {
+    fakeDb.rows = [];
+    vi.restoreAllMocks();
+  });
+
+  it('checks mixed live, revoked, held, malformed and legacy Android grants in one batch', async () => {
+    fakeDb.rows = [
+      row({
+        id: 'row-live',
+        token: SHARED_TOKEN,
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_live',
+        utsSid: LIVE_SID,
+      }),
+      row({
+        id: 'row-revoked',
+        token: SHARED_TOKEN,
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_revoked',
+        utsSid: REVOKED_SID,
+      }),
+      row({
+        id: 'row-held',
+        token: SHARED_TOKEN,
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_held',
+        utsSid: HELD_SID,
+      }),
+      row({
+        id: 'row-malformed',
+        token: SHARED_TOKEN,
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_malformed',
+        utsSid: 'not-a-uuid',
+      }),
+      row({
+        id: 'row-legacy',
+        token: 'ExponentPushToken[legacy-device]',
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_legacy',
+        utsSid: null,
+      }),
+    ];
+    const { env, state, fetchSpy } = grantedEnv();
+    state.live.add(pairKey('user-1', LIVE_SID));
+    state.held.add(pairKey('user-1', HELD_SID));
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    await deps.listAndroidSessionTokens!('user-1', null);
+    const admitted: string[] = [];
+    vi.mocked(sendPushNotifications).mockImplementation(
+      async (messages, _token, _current, admit, options) => {
+        const submitted = admit === undefined ? messages : await admit(messages);
+        for (const message of submitted) {
+          const sessionId = (message.data as { content: { sessionId: string } }).content.sessionId;
+          admitted.push(sessionId);
+          options?.onMessageOutcome?.(message, { status: 'accepted', ticketId: `t-${sessionId}` });
+        }
+        return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
+      }
+    );
+
+    const outcomes = await deps.sendAndroidSessionLiveUpdates!([
+      androidSend(SHARED_TOKEN, 'ses_live'),
+      androidSend(SHARED_TOKEN, 'ses_revoked'),
+      androidSend(SHARED_TOKEN, 'ses_held'),
+      androidSend(SHARED_TOKEN, 'ses_malformed'),
+      androidSend('ExponentPushToken[legacy-device]', 'ses_legacy'),
+      androidSend('ExponentPushToken[unlisted]', 'ses_unlisted'),
+    ]);
+
+    expect(admitted).toEqual(['ses_live', 'ses_legacy']);
+    expect(outcomes.map(outcome => outcome.status)).toEqual([
+      'accepted',
+      'skipped',
+      'skipped',
+      'skipped',
+      'accepted',
+      'skipped',
+    ]);
+    expect(state.asked).toEqual([
+      [
+        { user_id: 'user-1', sid: LIVE_SID },
+        { user_id: 'user-1', sid: REVOKED_SID },
+        { user_id: 'user-1', sid: HELD_SID },
+      ],
+    ]);
+    fetchSpy.mockRestore();
+  });
+
+  it('fails closed for stamped Android cards and still sends legacy cards while UTS is unavailable', async () => {
+    fakeDb.rows = [
+      row({
+        id: 'row-stamped',
+        token: SHARED_TOKEN,
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_stamped',
+        utsSid: LIVE_SID,
+      }),
+      row({
+        id: 'row-legacy',
+        token: 'ExponentPushToken[legacy-device]',
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_legacy',
+        utsSid: null,
+      }),
+    ];
+    const { env, state, fetchSpy } = grantedEnv();
+    state.down = true;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    await deps.listAndroidSessionTokens!('user-1', null);
+    const admitted: string[] = [];
+    vi.mocked(sendPushNotifications).mockImplementation(
+      async (messages, _token, _current, admit, options) => {
+        const submitted = admit === undefined ? messages : await admit(messages);
+        for (const message of submitted) {
+          const sessionId = (message.data as { content: { sessionId: string } }).content.sessionId;
+          admitted.push(sessionId);
+          options?.onMessageOutcome?.(message, { status: 'accepted', ticketId: `t-${sessionId}` });
+        }
+        return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
+      }
+    );
+
+    const outcomes = await deps.sendAndroidSessionLiveUpdates!([
+      androidSend(SHARED_TOKEN, 'ses_stamped'),
+      androidSend('ExponentPushToken[legacy-device]', 'ses_legacy'),
+    ]);
+
+    expect(admitted).toEqual(['ses_legacy']);
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['skipped', 'accepted']);
+    expect(state.asked).toHaveLength(1);
+    fetchSpy.mockRestore();
+    warn.mockRestore();
+  });
+
+  it('correlates mixed tickets on one device to their own session and keeps memory per card', async () => {
+    fakeDb.rows = [
+      row({
+        id: 'row-a',
+        token: SHARED_TOKEN,
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_a',
+        utsSid: LIVE_SID,
+      }),
+      row({
+        id: 'row-b',
+        token: SHARED_TOKEN,
+        kind: 'android_session_ongoing',
+        sessionId: 'ses_b',
+        utsSid: LIVE_SID,
+      }),
+    ];
+    const { env, state, fetchSpy } = grantedEnv();
+    state.live.add(pairKey('user-1', LIVE_SID));
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    vi.mocked(sendPushNotifications).mockImplementation(
+      async (messages, _token, _current, admit, options) => {
+        const submitted = admit === undefined ? messages : await admit(messages);
+        for (const message of submitted) {
+          const sessionId = (message.data as { content: { sessionId: string } }).content.sessionId;
+          if (sessionId === 'ses_a') {
+            options?.onMessageOutcome?.(message, { status: 'accepted', ticketId: 'ticket-a' });
+          } else {
+            options?.onMessageOutcome?.(message, { status: 'stale' });
+          }
+        }
+        return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
+      }
+    );
+    const memory = new Map<string, SessionLiveActivityContentState>();
+    await deliverSessionCards(
+      {
+        userId: 'user-1',
+        organizationId: null,
+        sources: [source('ses_a'), source('ses_b')],
+        updatedAt,
+        timestampSeconds: 7,
+        nowSeconds: Date.parse(updatedAt) / 1000,
+      },
+      {
+        ...deps,
+        sessionCardMemory: {
+          list: async () => new Map(memory),
+          put: async (key, content) => {
+            memory.set(key, content);
+          },
+          delete: async keys => {
+            for (const key of keys) memory.delete(key);
+          },
+        },
+      }
+    );
+
+    expect([...memory.keys()]).toEqual([androidSessionMemoryKey(SHARED_TOKEN, 'ses_a')]);
+    const deleted = fakeDb.deleteConditions.flatMap(conditionStrings);
+    expect(deleted).toContain('ses_b');
+    expect(deleted).not.toContain('ses_a');
+    expect(fakeDb.deleteCalls).toBe(1);
+    fetchSpy.mockRestore();
+  });
+
+  it('checks iOS grant pairs in bounded groups right before each group of APNs sends', async () => {
+    const pairs = Array.from({ length: 201 }, (_, index) => ({
+      token: index.toString(16).padStart(64, '0'),
+      sessionId: `ses_${index}`,
+      sid: `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
+    }));
+    fakeDb.rows = pairs.map((pair, index) =>
+      row({
+        id: `row-${index}`,
+        token: pair.token,
+        kind: 'ios_session_activity',
+        sessionId: pair.sessionId,
+        utsSid: pair.sid,
+      })
+    );
+    const { env, state, fetchSpy } = grantedEnv();
+    for (const pair of pairs) state.live.add(pairKey('user-1', pair.sid));
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    const listed = await deps.listIosSessionActivityTokens!('user-1', null);
+    let sends = 0;
+    vi.mocked(sendLiveActivityApns).mockImplementation(async () => {
+      sends++;
+      if (sends === 1) state.live.clear();
+      return { attempted: 1, ok: 1, failed: 0 };
+    });
+    const planned: SessionCardSend[] = listed.map(({ token }) => ({
+      token,
+      event: 'update',
+      content: { name: 'SessionLiveActivity', props: '{}' },
+      priority: 5,
+      relevanceScore: 1,
+    }));
+
+    const outcomes = await deps.sendIosSessionLiveActivities!(planned, 7);
+
+    expect(state.asked.map(group => group.length)).toEqual([200, 1]);
+    expect(outcomes.slice(0, 200).every(outcome => outcome.status === 'accepted')).toBe(true);
+    expect(outcomes[200]?.status).toBe('skipped');
+    expect(sends).toBe(200);
+    fetchSpy.mockRestore();
+  });
+
+  it('honors the UTS pair limit for Android without dropping later deliverable cards', async () => {
+    const rows = Array.from({ length: 201 }, (_, index) => ({
+      id: `row-${index}`,
+      token: `ExponentPushToken[device-${index}]`,
+      kind: 'android_session_ongoing' as const,
+      sessionId: `ses_${index}`,
+      utsSid: `00000000-0000-4000-8000-${index.toString(16).padStart(12, '0')}`,
+      superseded_at: null,
+    }));
+    fakeDb.rows = rows;
+    const { env, state, fetchSpy } = grantedEnv();
+    for (const item of rows) state.live.add(pairKey('user-1', item.utsSid));
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+    await deps.listAndroidSessionTokens!('user-1', null);
+    const admitted: string[] = [];
+    vi.mocked(sendPushNotifications).mockImplementation(
+      async (messages, _token, _current, admit, options) => {
+        const submitted = admit === undefined ? messages : await admit(messages);
+        for (const message of submitted) {
+          const sessionId = (message.data as { content: { sessionId: string } }).content.sessionId;
+          admitted.push(sessionId);
+          options?.onMessageOutcome?.(message, { status: 'accepted', ticketId: `t-${sessionId}` });
+        }
+        return { ticketTokenPairs: [], staleTokens: [], ticketErrors: [] };
+      }
+    );
+
+    const outcomes = await deps.sendAndroidSessionLiveUpdates!(
+      rows.map(item => androidSend(item.token, item.sessionId))
+    );
+
+    expect(admitted).toHaveLength(201);
+    expect(state.asked.map(group => group.length)).toEqual([200, 1]);
+    expect(outcomes.every(outcome => outcome.status === 'accepted')).toBe(true);
+    fetchSpy.mockRestore();
+  });
+
+  it('returns empty outcomes for empty batch sends without reading credentials', async () => {
+    const { env, fetchSpy, apnsGet, expoGet } = grantedEnv();
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    expect(await deps.sendIosSessionLiveActivities!([], 7)).toEqual([]);
+    expect(await deps.sendAndroidSessionLiveUpdates!([])).toEqual([]);
+    expect(apnsGet).not.toHaveBeenCalled();
+    expect(expoGet).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
   });
 });
 

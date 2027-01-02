@@ -312,8 +312,10 @@ export async function refreshGlanceableSnapshot(
         {
           listIosSessionActivityTokens: deps.listIosSessionActivityTokens,
           sendIosSessionLiveActivity: deps.sendIosSessionLiveActivity,
+          sendIosSessionLiveActivities: deps.sendIosSessionLiveActivities,
           listAndroidSessionTokens: deps.listAndroidSessionTokens,
           sendAndroidSessionLiveUpdate: deps.sendAndroidSessionLiveUpdate,
+          sendAndroidSessionLiveUpdates: deps.sendAndroidSessionLiveUpdates,
           sessionCardMemory: cardMemory,
           isCurrent,
         }

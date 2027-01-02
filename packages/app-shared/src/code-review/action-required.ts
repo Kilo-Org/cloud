@@ -26,7 +26,31 @@ export type CodeReviewActionRequiredState = {
   triggeringReviewId?: string;
   lastErrorMessage: string;
   emailSentAt?: string;
+  projectPath?: string;
+  projectUrl?: string;
 };
+
+const GITLAB_PROJECT_PATH_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function normalizeGitLabProjectPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 255) return undefined;
+  const segments = trimmed.split('/');
+  if (segments.length < 2) return undefined;
+
+  for (const segment of segments) {
+    if (
+      !GITLAB_PROJECT_PATH_SEGMENT_PATTERN.test(segment) ||
+      segment.includes('..') ||
+      segment.endsWith('.')
+    ) {
+      return undefined;
+    }
+  }
+
+  return segments.join('/');
+}
 
 export type CodeReviewActionRequiredCopy = {
   title: string;
@@ -235,7 +259,7 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
     description:
       'Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for this project. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.',
-    recoveryLabel: 'Update GitLab integration',
+    recoveryLabel: 'Update GitLab project settings',
   },
   byok_invalid_key: {
     title: CODE_REVIEW_ACTION_REQUIRED_TITLE,
@@ -257,7 +281,17 @@ const COPY_BY_REASON: Record<CodeReviewActionRequiredReason, CodeReviewActionReq
 };
 
 export function getCodeReviewActionRequiredCopy(
-  reason: CodeReviewActionRequiredReason
+  reason: CodeReviewActionRequiredReason,
+  projectPath?: string
 ): CodeReviewActionRequiredCopy {
-  return COPY_BY_REASON[reason];
+  const copy = COPY_BY_REASON[reason];
+  if (reason !== 'gitlab_project_access_required') return copy;
+
+  const normalizedProjectPath = normalizeGitLabProjectPath(projectPath);
+  if (!normalizedProjectPath) return copy;
+
+  return {
+    ...copy,
+    description: `Code Reviewer was disabled because Kilo cannot create a GitLab Project Access Token for project ${normalizedProjectPath}. Grant Maintainer access or enable Project Access Tokens, then enable Code Reviewer again.`,
+  };
 }

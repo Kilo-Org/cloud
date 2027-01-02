@@ -476,6 +476,77 @@ describe('CodeReviewJobsCard', () => {
     expect(findButton(dom.container, 'Retry')).toBeDefined();
   });
 
+  it('links a GitLab project-access failure to the project token settings safely', async () => {
+    await render(
+      'gitlab',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'gitlab',
+              status: 'failed',
+              terminal_reason: 'gitlab_project_access_required',
+              pr_url: 'https://gitlab.example.test/gitlab/group/project/-/merge_requests/1',
+              repo_full_name: 'group/project',
+              pr_title: 'GitLab merge request',
+            },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+
+    const settingsLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('Update GitLab project settings')
+    );
+    expect(settingsLink?.getAttribute('href')).toBe(
+      'https://gitlab.example.test/gitlab/group/project/-/settings/access_tokens'
+    );
+    expect(settingsLink?.getAttribute('target')).toBe('_blank');
+    expect(settingsLink?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(settingsLink?.textContent).not.toContain('Update GitLab integration');
+  });
+
+  it('falls back to internal GitLab Code Reviewer settings when the review has no safe project URLs', async () => {
+    await render(
+      'gitlab',
+      {
+        isLoading: false,
+        data: {
+          success: true,
+          reviews: [
+            {
+              ...REVIEW,
+              platform: 'gitlab',
+              status: 'failed',
+              terminal_reason: 'gitlab_project_access_required',
+              pr_url: 'javascript:alert(1)',
+              repo_full_name: 'group/project',
+              pr_title: 'GitLab merge request',
+            },
+          ],
+          total: 1,
+          hasMore: false,
+        },
+      },
+      'org-1'
+    );
+
+    const settingsLink = Array.from(dom.container.querySelectorAll('a')).find(anchor =>
+      anchor.textContent?.includes('Update GitLab project settings')
+    );
+    expect(settingsLink?.getAttribute('href')).toBe(
+      '/organizations/org-1/code-reviews?platform=gitlab'
+    );
+    expect(settingsLink?.getAttribute('target')).toBeNull();
+    expect(settingsLink?.getAttribute('rel')).toBeNull();
+  });
+
   it.each([
     ['github', 'GitHub pull request', 'GitHub URL'],
     ['gitlab', 'GitLab merge request', 'GitLab URL'],

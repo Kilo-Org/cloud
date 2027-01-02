@@ -71,6 +71,7 @@ import {
   thinkingEffortLabel,
 } from '@/lib/code-reviews/core/model-variants';
 import {
+  buildGitLabProjectAccessTokenSettingsUrlFromReviewUrl,
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
   isCodeReviewActionRequiredReason,
@@ -776,16 +777,31 @@ export function CodeReviewJobsCard({
               const actionRequiredReason = isCodeReviewActionRequiredReason(review.terminal_reason)
                 ? review.terminal_reason
                 : null;
+              const actionRequiredProjectPath =
+                actionRequiredReason === 'gitlab_project_access_required'
+                  ? review.repo_full_name
+                  : undefined;
+              const actionRequiredProjectUrl =
+                actionRequiredReason === 'gitlab_project_access_required'
+                  ? buildGitLabProjectAccessTokenSettingsUrlFromReviewUrl(
+                      review.repo_full_name,
+                      review.pr_url
+                    )
+                  : undefined;
               const actionRequiredCopy = actionRequiredReason
-                ? getCodeReviewActionRequiredCopy(actionRequiredReason)
+                ? getCodeReviewActionRequiredCopy(actionRequiredReason, actionRequiredProjectPath)
                 : null;
               const actionRequiredRecoveryHref = actionRequiredReason
                 ? getCodeReviewActionRequiredRecoveryHref(
                     actionRequiredReason,
                     organizationId,
-                    platform
+                    platform,
+                    actionRequiredProjectUrl
                   )
                 : null;
+              const actionRequiredExternalRecoveryUrl = actionRequiredRecoveryHref
+                ? toSafeHttpUrl(actionRequiredRecoveryHref)
+                : undefined;
               const terminalReasonCopy = getCodeReviewTerminalReasonCopy(review.terminal_reason, {
                 platform: review.platform,
                 organizationId,
@@ -975,7 +991,16 @@ export function CodeReviewJobsCard({
                           actionRequiredCopy &&
                           actionRequiredRecoveryHref && (
                             <Button variant="outline" size="sm" asChild className="gap-2">
-                              {actionRequiredRecoveryHref.startsWith('mailto:') ? (
+                              {actionRequiredExternalRecoveryUrl ? (
+                                <a
+                                  href={actionRequiredExternalRecoveryUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                >
+                                  {actionRequiredCopy.recoveryLabel}
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              ) : actionRequiredRecoveryHref.startsWith('mailto:') ? (
                                 <a href={actionRequiredRecoveryHref}>
                                   {actionRequiredCopy.recoveryLabel}
                                   <ExternalLink className="h-3 w-3" />

@@ -266,13 +266,21 @@ describe('classifyCodeReviewActionRequiredFailure', () => {
     jest.dontMock('@kilocode/app-shared/code-review');
   });
 
-  it('routes GitLab project access recovery to GitLab integrations', () => {
+  it('routes GitLab project access recovery to GitLab Code Reviewer settings as a fallback', () => {
     expect(getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required')).toBe(
-      '/integrations/gitlab'
+      '/code-reviews?platform=gitlab'
     );
     expect(getCodeReviewActionRequiredRecoveryHref('gitlab_project_access_required', 'org-1')).toBe(
-      '/organizations/org-1/integrations/gitlab'
+      '/organizations/org-1/code-reviews?platform=gitlab'
     );
+    expect(
+      getCodeReviewActionRequiredRecoveryHref(
+        'gitlab_project_access_required',
+        'org-1',
+        'gitlab',
+        'https://gitlab.example.test/group/project/-/settings/access_tokens'
+      )
+    ).toBe('https://gitlab.example.test/group/project/-/settings/access_tokens');
   });
 
   it('routes selected model recovery to Code Reviewer settings', () => {
@@ -737,9 +745,83 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
 
     const config = await getStoredConfig('gitlab');
     expect(config?.is_enabled).toBe(false);
-    expect(getCodeReviewActionRequiredState(config)?.reason).toBe('gitlab_project_access_required');
+    const state = getCodeReviewActionRequiredState(config);
+    expect(state?.reason).toBe('gitlab_project_access_required');
+    expect(state?.projectPath).toBe('group/one');
+    expect(state?.projectUrl).toBe('https://gitlab.com/group/one/-/settings/access_tokens');
     expect(config?.config).toEqual(expect.objectContaining(selection));
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledWith(
+      testUser.google_user_email,
+      expect.objectContaining({
+        reason: expect.stringContaining('for project group/one.'),
+        recoveryLabel: 'Update GitLab project settings',
+        recoveryUrl: 'https://gitlab.com/group/one/-/settings/access_tokens',
+      })
+    );
+  });
+
+  it('persists the affected GitLab project path and custom instance settings URL for legacy states', async () => {
+    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
+    await insertGitLabConfig({
+      selected_repository_ids: [101],
+      manually_added_repositories: [
+        { id: 101, name: 'one', full_name: 'group/one', private: false },
+      ],
+    });
+    await db.insert(platform_integrations).values({
+      owned_by_user_id: testUser.id,
+      platform: 'gitlab',
+      integration_type: 'oauth',
+      integration_status: 'active',
+      platform_account_id: '98',
+      metadata: { gitlab_instance_url: 'https://gitlab.example.test/gitlab' },
+    });
+    const errorMessage =
+      'Dispatch failed: Failed to create Project Access Token for GitLab code review on group/one. Error: GitLab create Project Access Token failed: 400 - {"message":"400 Bad request - User does not have permission"}';
+
+    await disableCodeReviewForActionRequiredFailure({
+      owner,
+      platform: 'gitlab',
+      reviewId: crypto.randomUUID(),
+      platformProjectId: 101,
+      reason: 'gitlab_project_access_required',
+      errorMessage,
+    });
+
+    const config = await getStoredConfig('gitlab');
+    const state = getCodeReviewActionRequiredState(config);
+    expect(state?.projectPath).toBe('group/one');
+    expect(state?.projectUrl).toBe(
+      'https://gitlab.example.test/gitlab/group/one/-/settings/access_tokens'
+    );
+    expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledWith(
+      testUser.google_user_email,
+      expect.objectContaining({
+        reason: expect.stringContaining('for project group/one.'),
+        recoveryUrl: 'https://gitlab.example.test/gitlab/group/one/-/settings/access_tokens',
+      })
+    );
+  });
+
+  it('keeps a legacy GitLab action-required state parseable without project details', () => {
+    const legacyState = getCodeReviewActionRequiredState({
+      runtime_state: {
+        code_review_action_required: {
+          reason: 'gitlab_project_access_required',
+          detectedAt: '2026-01-01T00:00:00.000Z',
+          lastSeenAt: '2026-01-01T00:00:00.000Z',
+          lastErrorMessage: 'Code Reviewer was disabled.',
+        },
+      },
+    });
+
+    expect(legacyState).toMatchObject({
+      reason: 'gitlab_project_access_required',
+      lastErrorMessage: 'Code Reviewer was disabled.',
+    });
+    expect(legacyState?.projectPath).toBeUndefined();
+    expect(legacyState?.projectUrl).toBeUndefined();
   });
 
   it('resolves the failing GitLab project from the review when platformProjectId is omitted', async () => {

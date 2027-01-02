@@ -1,3 +1,4 @@
+import React from 'react';
 import Link from 'next/link';
 import { ExternalLink, TriangleAlert } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -7,6 +8,7 @@ import {
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
 } from '@/lib/code-reviews/action-required-shared';
+import { toSafeHttpUrl } from '@/lib/safe-http-url';
 
 type CodeReviewActionRequiredAlertProps = {
   actionRequired: CodeReviewActionRequiredState;
@@ -21,12 +23,14 @@ export function CodeReviewActionRequiredAlert({
   platform,
   compact = false,
 }: CodeReviewActionRequiredAlertProps) {
-  const copy = getCodeReviewActionRequiredCopy(actionRequired.reason);
+  const copy = getCodeReviewActionRequiredCopy(actionRequired.reason, actionRequired.projectPath);
   const recoveryHref = getCodeReviewActionRequiredRecoveryHref(
     actionRequired.reason,
     organizationId,
-    platform
+    platform,
+    actionRequired.projectUrl
   );
+  const externalRecoveryUrl = toSafeHttpUrl(recoveryHref);
   const isMailto = recoveryHref.startsWith('mailto:');
 
   const cta = (
@@ -36,7 +40,12 @@ export function CodeReviewActionRequiredAlert({
       asChild
       className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
     >
-      {isMailto ? (
+      {externalRecoveryUrl ? (
+        <a href={externalRecoveryUrl} target="_blank" rel="noopener noreferrer">
+          {copy.recoveryLabel}
+          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+        </a>
+      ) : isMailto ? (
         <a href={recoveryHref}>
           {copy.recoveryLabel}
           <ExternalLink className="h-3 w-3" aria-hidden="true" />

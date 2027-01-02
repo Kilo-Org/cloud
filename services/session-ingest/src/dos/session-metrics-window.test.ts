@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   SESSION_METRICS_WINDOW_MAX_ROW_BYTES,
+  SESSION_METRICS_WINDOW_MAX_ROWS,
   readSessionMetricsWindow,
 } from './session-metrics-window';
 
@@ -98,6 +99,10 @@ function drizzleDb(sqlite: DatabaseSync, statements: ExecutedStatement[]): Drizz
   } as unknown as DrizzleSqliteDODatabase;
 }
 
+function anchorLookupStatements(statements: ExecutedStatement[]): ExecutedStatement[] {
+  return statements.filter(entry => entry.params.includes('kilo_meta'));
+}
+
 function insertRow(
   sqlite: DatabaseSync,
   row: {
@@ -139,6 +144,58 @@ describe('readSessionMetricsWindow', () => {
       expect(window.rows.map(row => row.item_data)).toEqual(
         Array.from({ length: 20 }, (_, index) => `{"index":${index}}`)
       );
+      expect(anchorLookupStatements(statements)).toHaveLength(0);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('skips the anchor lookup when the scan covers every eligible row', () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      insertRow(sqlite, { itemId: 'session', itemType: 'session', itemData: '{"t":1}' });
+      insertRow(sqlite, { itemId: 'kilo_meta', itemType: 'kilo_meta', itemData: '{"org":1}' });
+      insertRow(sqlite, { itemId: 'message/1', itemData: '{"index":1}' });
+      const statements: ExecutedStatement[] = [];
+      const window = readSessionMetricsWindow(drizzleDb(sqlite, statements));
+
+      expect(anchorLookupStatements(statements)).toHaveLength(0);
+      expect(window).toEqual({
+        rows: [
+          { item_type: 'session', item_data: '{"t":1}' },
+          { item_type: 'kilo_meta', item_data: '{"org":1}' },
+          { item_type: 'message', item_data: '{"index":1}' },
+        ],
+        rowCount: 3,
+        bounded: false,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('still looks up anchors when the row ceiling stops the scan', () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      insertRow(sqlite, { itemId: 'session', itemType: 'session', itemData: '{"t":1}' });
+      insertRow(sqlite, { itemId: 'kilo_meta', itemType: 'kilo_meta', itemData: '{"org":1}' });
+      for (let index = 0; index < SESSION_METRICS_WINDOW_MAX_ROWS; index += 1) {
+        insertRow(sqlite, {
+          itemId: `message/${String(index)}`,
+          itemData: `{"index":${index}}`,
+        });
+      }
+      const statements: ExecutedStatement[] = [];
+      const window = readSessionMetricsWindow(drizzleDb(sqlite, statements));
+
+      expect(anchorLookupStatements(statements)).toHaveLength(1);
+      expect(window.rowCount).toBe(SESSION_METRICS_WINDOW_MAX_ROWS);
+      expect(window.bounded).toBe(false);
+      expect(window.rows.map(row => row.item_type)).toEqual([
+        'session',
+        'kilo_meta',
+        ...Array.from({ length: SESSION_METRICS_WINDOW_MAX_ROWS }, () => 'message'),
+      ]);
     } finally {
       sqlite.close();
     }
@@ -181,6 +238,7 @@ describe('readSessionMetricsWindow', () => {
         expect(window.rows).toHaveLength(9);
         expect(window.rows.slice(0, 8).every(row => row.item_data.length === fillBytes)).toBe(true);
         expect(window.rows[8]).toEqual({ item_type: 'message', item_data: '界' });
+        expect(anchorLookupStatements(statements)).toHaveLength(1);
       } finally {
         encode.mockRestore();
       }

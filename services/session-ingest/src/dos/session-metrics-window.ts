@@ -161,8 +161,12 @@ export function readSessionMetricsWindow(db: DrizzleSqliteDODatabase): SessionMe
   const bounded = stoppedForBudget || droppedBody || rowsBeyondCeiling;
   // The anchors sit at their original row ids, so a long session pushes them below the read's
   // window; reading them by item id keeps the session duration, platform and organization in
-  // the record whatever the read covered. Rows the read counted are deduplicated by item id.
-  for (const row of readAnchorRows(db, seenItemIds)) rows.push(row);
+  // the record whatever the read covered. When the scan exhausted every eligible row, all
+  // anchors are already in `seenItemIds`, so the lookup cannot add anything.
+  const scanCoveredAllRows = !stoppedForBudget && rowsRead < SESSION_METRICS_WINDOW_MAX_ROWS;
+  if (!scanCoveredAllRows) {
+    for (const row of readAnchorRows(db, seenItemIds)) rows.push(row);
+  }
 
   rows.sort((left, right) => left.id - right.id);
   return {

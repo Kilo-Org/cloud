@@ -1174,17 +1174,17 @@ async function isPortlessServiceUp(
 
 function resolvedDefaultPorts(offset: number): Record<string, number> {
   const originalOffset = portOffset;
-  if (offset !== originalOffset) {
-    applyPortOffset(offset);
-  }
   try {
+    if (offset !== originalOffset) {
+      applyPortOffset(offset);
+    }
     const ports: Record<string, number> = {};
     for (const [name, port] of getPortMap()) {
       if (port > 0) ports[name] = port;
     }
     return ports;
   } finally {
-    if (offset !== originalOffset) {
+    if (portOffset !== originalOffset) {
       applyPortOffset(originalOffset);
     }
   }
@@ -1667,4 +1667,5 @@ export {
   findPortConflicts,
   missingRunningServices,
   releasePortOffsetClaims,
+  resolvedDefaultPorts,
 };

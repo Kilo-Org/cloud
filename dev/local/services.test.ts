@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
+import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../apps/web/ai-gateway-rewrites.mjs';
 import { authDir, localAuthOrigins, readLocalPortOffset } from './auth/paths';
 import { rewriteLocalBasePorts } from './local-ports';
 import {
@@ -28,6 +29,7 @@ import {
   writePersistedPortOffset,
 } from './services';
 
+import { resolvedDefaultPorts } from './cli';
 import { buildStartCommand } from './runner';
 import { restartSelection } from './manifest';
 
@@ -264,10 +266,10 @@ test('runs the AI gateway app with the core services', () => {
   assert.equal(service.group, 'core');
   assert.equal(service.type, 'nextjs');
   assert.equal(service.dir, 'apps/ai-gateway');
-  assert.equal(service.port, 3010 + portOffset);
+  assert.equal(service.port, LOCAL_AI_GATEWAY_BASE_PORT + portOffset);
   assert.deepEqual(service.command, [
     'env',
-    `AI_GATEWAY_PORT=${3010 + portOffset}`,
+    `AI_GATEWAY_PORT=${LOCAL_AI_GATEWAY_BASE_PORT + portOffset}`,
     `AI_GATEWAY_WEB_PORT=${getService('nextjs').port}`,
     `STS_URL=http://localhost:${getService('sts').port}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
@@ -279,6 +281,42 @@ test('runs the AI gateway app with the core services', () => {
   ]);
   assert.deepEqual(service.dependsOn, ['postgres', 'redis', 'redis-http', 'uts-feed']);
   assert.ok(resolveGroups(getAlwaysOnGroupIds()).includes('ai-gateway'));
+});
+
+test('publishes the e2e default ports at the requested offset without moving the active stack', () => {
+  const originalOffset = portOffset;
+  const originalNextjsPort = getService('nextjs').port;
+  try {
+    const ports = resolvedDefaultPorts(100);
+    assert.equal(ports.nextjs, 3100);
+    assert.equal(ports['ai-gateway'], LOCAL_AI_GATEWAY_BASE_PORT + 100);
+    assert.equal(ports.uts, 8900);
+    assert.equal(ports['cloud-agent-next'], 8894);
+    assert.equal(ports['cloudflare-session-ingest'], 8921);
+    assert.equal(portOffset, originalOffset);
+    assert.equal(getService('nextjs').port, originalNextjsPort);
+  } finally {
+    applyPortOffset(originalOffset);
+  }
+});
+
+test('restores the active offset and service ports when applying the requested offset throws', () => {
+  const originalOffset = portOffset;
+  const originalNextjsPort = getService('nextjs').port;
+  const originalPort = process.env.PORT;
+  try {
+    process.env.PORT = 'not-a-port';
+    assert.throws(() => resolvedDefaultPorts(originalOffset + 100), /Invalid PORT/);
+    assert.equal(portOffset, originalOffset);
+    assert.equal(getService('nextjs').port, originalNextjsPort);
+  } finally {
+    if (originalPort === undefined) {
+      delete process.env.PORT;
+    } else {
+      process.env.PORT = originalPort;
+    }
+    applyPortOffset(originalOffset);
+  }
 });
 
 test('a restart derives its selection from the manifest the stack wrote', () => {

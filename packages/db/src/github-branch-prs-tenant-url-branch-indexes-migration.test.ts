@@ -129,9 +129,7 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
   });
 
   it('generates tenant-specialized session PR queries for the Worker', () => {
-    const orgQuery = compiledLateralQuery(
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'organization' })
-    );
+    const orgQuery = compiledLateralQuery(createSessionAssociatedPr({ tenant: 'organization' }));
     // The only bound parameter is the lateral query's LIMIT; tenant ids stay column references.
     expect(orgQuery.params).toEqual([1]);
     expect(orgQuery.sql).toContain(
@@ -145,9 +143,7 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
     expect(orgQuery.sql).toContain('"cloud_agent_worktrees"."git_branch"');
     expect(orgQuery.sql).not.toMatch(/from\s+"?cloud_agent_worktrees"?/i);
 
-    const userQuery = compiledLateralQuery(
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'user' })
-    );
+    const userQuery = compiledLateralQuery(createSessionAssociatedPr({ tenant: 'user' }));
     expect(userQuery.params).toEqual([1]);
     expect(userQuery.sql).toContain(
       '"github_branch_pull_requests"."owned_by_user_id" = "cli_sessions_v2"."kilo_user_id"'
@@ -159,20 +155,14 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
   });
 
   it('projects compact PR observations without extra bound parameters and keeps raw observations for refresh', () => {
-    const query = compiledLateralQuery(
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'mixed' })
-    );
+    const query = compiledLateralQuery(createSessionAssociatedPr({ tenant: 'mixed' }));
     expect(query.params).toEqual([1]);
     expect(query.sql).toContain(
       `CASE WHEN "pr_observations" ? 'summary' THEN "pr_observations" - ARRAY['checks', 'threads'] ELSE "pr_observations" END`
     );
 
     const refreshQuery = compiledLateralQuery(
-      createSessionAssociatedPr({
-        workspaceMatch: 'joined',
-        tenant: 'mixed',
-        rawObservations: true,
-      })
+      createSessionAssociatedPr({ tenant: 'mixed', rawObservations: true })
     );
     expect(refreshQuery.params).toEqual([1]);
     expect(refreshQuery.sql).toContain('"pr_observations"');
@@ -180,9 +170,7 @@ describe('github_branch_pull_requests tenant-scoped branch indexes', () => {
   });
 
   it('generates the mixed-tenant joined session PR query for unfiltered web reads', () => {
-    const mixedQuery = compiledLateralQuery(
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'mixed' })
-    );
+    const mixedQuery = compiledLateralQuery(createSessionAssociatedPr({ tenant: 'mixed' }));
     expect(mixedQuery.params).toEqual([1]);
     expect(mixedQuery.sql).toContain(
       '"github_branch_pull_requests"."owned_by_organization_id" = "cli_sessions_v2"."organization_id"'

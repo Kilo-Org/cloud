@@ -2051,14 +2051,20 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     messages: SessionSnapshot['messages'],
     updateCursor?: number
   ): string[] {
-    const sessionIds = new Set<string>();
-    if (activeSessionId) sessionIds.add(activeSessionId);
-    const rootSessionId = store.get(rootSessionIdAtom);
-    if (rootSessionId) sessionIds.add(rootSessionId);
     const chatProcessor = createChatProcessor(storage, {
       onToolAttachment: config.onToolAttachment,
       onFilePart: config.onFilePart,
-      isSameSessionId: (a, b) => a === b || (sessionIds.has(a) && sessionIds.has(b)),
+      isSameSessionId: (a, b) => {
+        if (a === b) return true;
+        const rootSessionId = store.get(rootSessionIdAtom);
+        const aIsRoot = a === activeSessionId || a === rootSessionId;
+        const bIsRoot = b === activeSessionId || b === rootSessionId;
+        return aIsRoot && bIsRoot;
+      },
+      getCanonicalSessionId: () => {
+        const rootSessionId = store.get(rootSessionIdAtom);
+        return rootSessionId ?? activeSessionId ?? undefined;
+      },
     });
     const version: ChatEventVersion | undefined =
       activeCloudSessionId && updateCursor !== undefined
@@ -2067,8 +2073,9 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     // Same boundary as the live sink in `session.ts`: a stored page reaches the
     // processor unvalidated, so one row it cannot apply must not take the rows
     // after it. Report the row and keep replaying the rest of the page.
-    return runStorageBatch(storage, () =>
-      replayStoredMessages(
+    return runStorageBatch(storage, () => {
+      chatProcessor.reconcileCanonicalSession();
+      return replayStoredMessages(
         messages,
         event => {
           try {
@@ -2078,8 +2085,8 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
           }
         },
         version
-      )
-    );
+      );
+    });
   }
 
   /**
@@ -4004,7 +4011,13 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
             settlePendingSendConfirmation(open.kiloSessionId, event.messageId);
           });
         }
-        if (event.type === 'session.status' && event.sessionId !== store.get(rootSessionIdAtom)) {
+        const rootSessionIdForStatus = store.get(rootSessionIdAtom);
+        if (
+          event.type === 'session.status' &&
+          rootSessionIdForStatus !== null &&
+          event.sessionId !== rootSessionIdForStatus &&
+          event.sessionId !== activeSessionId
+        ) {
           const statuses = new Map(store.get(childSessionStatusesAtom));
           statuses.set(event.sessionId, event.status);
           store.set(childSessionStatusesAtom, statuses);
@@ -4075,7 +4088,12 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
         }
         if (event.type === 'message.updated') {
           const rootSessionId = store.get(rootSessionIdAtom);
-          if (rootSessionId !== null && event.info.sessionID !== rootSessionId) return;
+          if (
+            rootSessionId !== null &&
+            event.info.sessionID !== rootSessionId &&
+            event.info.sessionID !== activeSessionId
+          )
+            return;
 
           // A live message always wins: it's the freshest, most specific proof
           // of what model actually ran for this turn, more reliable than

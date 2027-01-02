@@ -81,15 +81,46 @@ async function resolveWorkspaceArtifactSandbox(
   cloudAgentSessionId: string,
   expectedOrganizationId?: string | null,
   budget?: DOReplayBudget,
-  validatedSessionAccess?: ValidatedSessionAccess
+  validatedSessionAccess?: ValidatedSessionAccess,
+  overlapMetadataRead = false
 ): Promise<WorkspaceArtifactSandbox> {
-  const access = await requireCurrentSessionAccess({
+  const readMetadata = async (): Promise<SessionMetadata | null> =>
+    budget
+      ? readSessionDO(
+          env,
+          userId,
+          cloudAgentSessionId,
+          'getMetadata',
+          async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
+          budget
+        )
+      : getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
+
+  const reusableMetadataCandidate =
+    validatedSessionAccess?.kiloUserId === userId &&
+    validatedSessionAccess.cloudAgentSessionId === cloudAgentSessionId &&
+    validatedSessionAccess.sessionMetadata !== undefined &&
+    validatedSessionAccess.sessionMetadata !== null
+      ? validatedSessionAccess.sessionMetadata
+      : undefined;
+  const accessPromise = requireCurrentSessionAccess({
     env,
     kiloUserId: userId,
     cloudAgentSessionId,
     expectedOrganizationId,
     validatedSessionAccess,
   });
+  // The metadata read is read-only and independent of the Postgres/SSO access
+  // check, so reads start it alongside access. Its rejection is captured so an
+  // access refusal always wins and no unhandled rejection leaks.
+  const speculativeMetadata =
+    overlapMetadataRead && reusableMetadataCandidate === undefined
+      ? readMetadata().then(
+          metadata => ({ ok: true as const, metadata }),
+          (error: unknown) => ({ ok: false as const, error })
+        )
+      : undefined;
+  const access = await accessPromise;
 
   const reusableMetadata =
     validatedSessionAccess?.kiloUserId === userId &&
@@ -97,19 +128,16 @@ async function resolveWorkspaceArtifactSandbox(
     validatedSessionAccess.organizationId === access.organizationId
       ? validatedSessionAccess.sessionMetadata
       : undefined;
-  const metadata =
-    reusableMetadata !== undefined && reusableMetadata !== null
-      ? reusableMetadata
-      : budget
-        ? await readSessionDO(
-            env,
-            userId,
-            cloudAgentSessionId,
-            'getMetadata',
-            async (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-            budget
-          )
-        : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
+  let metadata: SessionMetadata | null;
+  if (reusableMetadata !== undefined && reusableMetadata !== null) {
+    metadata = reusableMetadata;
+  } else if (speculativeMetadata !== undefined) {
+    const result = await speculativeMetadata;
+    if (!result.ok) throw result.error;
+    metadata = result.metadata;
+  } else {
+    metadata = await readMetadata();
+  }
   if (!metadata) {
     // Access came from the database, so this session exists. Its Durable
     // Object has no metadata until preparation registers it, which a later
@@ -281,7 +309,8 @@ export function createSessionWorkspaceArtifactsHandlers() {
             input.cloudAgentSessionId,
             expectedSessionOrganizationId(ctx),
             createDOReplayBudget(signal),
-            ctx.validatedSessionAccess
+            ctx.validatedSessionAccess,
+            true
           );
           if (sandbox.kind === 'unregistered') {
             // The database granted access, so preparation is still registering
@@ -322,7 +351,8 @@ export function createSessionWorkspaceArtifactsHandlers() {
             input.cloudAgentSessionId,
             expectedSessionOrganizationId(ctx),
             undefined,
-            ctx.validatedSessionAccess
+            ctx.validatedSessionAccess,
+            true
           );
           if (sandbox.kind === 'unregistered') {
             // A download follows a successful list, but the session may still be

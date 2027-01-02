@@ -11610,7 +11610,7 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
     const native = kiloId('ses-native');
     const child = kiloId('ses-child');
     const rootInitial = makePageMessage('msg-1', route, 'initial');
-    const rootOlder = makePageMessage('msg-1', native, 'updated');
+    const rootOlder = makePageMessage('msg-1', route, 'updated');
     const childConflict = makePageMessage('msg-1', child, 'child');
     const fetchSnapshotPage = createPageFetchMock(async (sessionId, options) => {
       if (sessionId === child) {

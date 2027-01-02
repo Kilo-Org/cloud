@@ -8,6 +8,9 @@ const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
 const LOCAL_CACHE_TTL_MS = 60_000;
 const LOCAL_CACHE_MAX_ENTRIES = 512;
 
+/** The invocation's keep-alive: background token cache writes run under it. */
+export type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
+
 type LocalCacheEntry = {
   token: string;
   expiresAt: number;
@@ -262,7 +265,8 @@ async function mintToken(env: Env, triggerConfig: TriggerConfig) {
 
 export async function mintAndCacheToken(
   env: Env,
-  triggerConfig: TriggerConfig
+  triggerConfig: TriggerConfig,
+  ctx?: WaitUntilContext
 ): Promise<{ token: string; cached: false }> {
   const cacheKey = tokenCacheKey(triggerConfig);
   if (cacheKey === null) {
@@ -299,14 +303,57 @@ export async function mintAndCacheToken(
       }
 
       if (isCurrentGeneration(state, cacheKey, generation)) {
-        await env.WEBHOOK_TOKEN_CACHE.put(kvTokenKey(cacheKey), result.token, {
-          expirationTtl: TOKEN_CACHE_TTL_SECONDS,
-        });
         storeLocalToken(state, cacheKey, result.token, startedAt, generation);
         logger.debug('Token cached', {
           triggerId: triggerConfig.triggerId,
           ttl: TOKEN_CACHE_TTL_SECONDS,
         });
+
+        // Keep the background write tracked by pendingOps so an eviction during the write
+        // increments the generation instead of racing with it.
+        beginOp(state, cacheKey);
+        const kvWrite = (async () => {
+          try {
+            try {
+              await env.WEBHOOK_TOKEN_CACHE.put(kvTokenKey(cacheKey), result.token, {
+                expirationTtl: TOKEN_CACHE_TTL_SECONDS,
+              });
+            } catch (error) {
+              logger.warn('Failed to cache token in KV', {
+                triggerId: triggerConfig.triggerId,
+                errorType: error instanceof Error ? error.name : typeof error,
+              });
+              return;
+            }
+
+            if (!isCurrentGeneration(state, cacheKey, generation)) {
+              try {
+                await env.WEBHOOK_TOKEN_CACHE.delete(kvTokenKey(cacheKey));
+              } catch (error) {
+                logger.warn('Failed to remove stale token from KV', {
+                  triggerId: triggerConfig.triggerId,
+                  errorType: error instanceof Error ? error.name : typeof error,
+                });
+              }
+            }
+          } finally {
+            endOp(state, cacheKey);
+          }
+        })();
+
+        // Without waitUntil, await the write so it cannot be canceled when the caller returns.
+        if (ctx) {
+          try {
+            ctx.waitUntil(kvWrite);
+          } catch (error) {
+            logger.warn('Failed to register token cache write for background completion', {
+              triggerId: triggerConfig.triggerId,
+              errorType: error instanceof Error ? error.name : typeof error,
+            });
+          }
+        } else {
+          await kvWrite;
+        }
       }
 
       return { token: result.token, cached: false as const };
@@ -318,7 +365,8 @@ export async function mintAndCacheToken(
 
 export async function getOrMintToken(
   env: Env,
-  triggerConfig: TriggerConfig
+  triggerConfig: TriggerConfig,
+  ctx?: WaitUntilContext
 ): Promise<{ token: string; cached: boolean }> {
   const cacheKey = tokenCacheKey(triggerConfig);
   if (cacheKey !== null) {
@@ -338,5 +386,5 @@ export async function getOrMintToken(
     if (localToken !== null) return { token: localToken, cached: true };
   }
 
-  return mintAndCacheToken(env, triggerConfig);
+  return mintAndCacheToken(env, triggerConfig, ctx);
 }

@@ -10,12 +10,9 @@ import {
   updateBenchmarkConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client';
 import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
-import {
-  addAdminAuditMetadata,
-  auditedAdminRoute,
-  setAdminAuditActor,
-} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { createAutoRoutingAdminMutationRoute } from '../mutation-route';
 
 export async function GET(request?: NextRequest) {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
@@ -29,27 +26,13 @@ export async function GET(request?: NextRequest) {
   return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
-export const PUT = auditedAdminRoute(
-  { kind: 'declarative', action: 'auto_routing.benchmark_config.update' },
-  async (request: NextRequest) => {
-    const { authFailedResponse, user } = await getUserFromAuth({ adminOnly: true });
-    if (authFailedResponse) return authFailedResponse;
-    setAdminAuditActor(user);
+export const PUT = createAutoRoutingAdminMutationRoute({
+  action: 'auto_routing.benchmark_config.update',
+  schema: BenchmarkConfigSchema,
+  invalidBodyError: 'Invalid benchmark config',
+  async run(parsed, { user }) {
+    addAdminAuditMetadata({ router: parsed.router });
 
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    const parsed = BenchmarkConfigSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid benchmark config' }, { status: 400 });
-    }
-    addAdminAuditMetadata({ router: parsed.data.router });
-
-    const result = await updateBenchmarkConfig(parsed.data, user.google_user_email);
-    return NextResponse.json(result.body, workerAdminResponseInit(result));
-  }
-);
+    return updateBenchmarkConfig(parsed, user.google_user_email);
+  },
+});

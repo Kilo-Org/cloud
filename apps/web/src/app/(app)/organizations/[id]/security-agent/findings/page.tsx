@@ -13,6 +13,7 @@ import { getServerComponentAuth } from '@/lib/auth/server-component-auth';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { rootRouter } from '@/routers/root-router';
 import { reportServerPrefetchError, runBoundedServerPrefetch } from '@/lib/trpc/server-prefetch';
+import { toURLSearchParams } from '@/lib/utils';
 import { getRequestSecurityAgentConfigPromise } from '@/lib/security-agent/server-prefetch-cache';
 import { GetFindingInputSchema } from '@/lib/security-agent/core/schemas';
 import { SecurityFindingsPage } from '@/components/security-agent/SecurityFindingsPage';
@@ -54,18 +55,6 @@ function settleQuery<T>(
       return { status: 'rejected', reason };
     }
   );
-}
-
-function toURLSearchParams(params: Record<string, string | string[] | undefined>): URLSearchParams {
-  const searchParams = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (Array.isArray(value)) {
-      for (const entry of value) searchParams.append(key, entry);
-    } else if (value !== undefined) {
-      searchParams.set(key, value);
-    }
-  }
-  return searchParams;
 }
 
 async function prefetchOrgFindings({

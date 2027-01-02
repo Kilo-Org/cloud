@@ -13,7 +13,7 @@ import {
   selectBindingsWithProfiles,
 } from './repo-binding-db';
 
-type RepoBinding = {
+export type RepoBinding = {
   repoFullName: string;
   platform: string;
   profileId: string;
@@ -81,21 +81,6 @@ export async function removeRepoBinding(
   platform: RepositoryPlatform
 ): Promise<void> {
   await deleteBindingForRepo(db, owner, canonicalRepoFullName(repoFullName), platform);
-}
-
-/**
- * Look up which profile is bound to a repo for the given owner.
- * Returns the profile_id if found, null otherwise.
- */
-export async function getBindingForRepo(
-  db: ProfileDatabase,
-  owner: ProfileOwner,
-  repoFullName: string,
-  platform: RepositoryPlatform
-): Promise<string | null> {
-  const repoLower = canonicalRepoFullName(repoFullName);
-  const binding = await findBinding(db, owner, repoLower, platform);
-  return binding?.profileId ?? null;
 }
 
 export async function listBindings(

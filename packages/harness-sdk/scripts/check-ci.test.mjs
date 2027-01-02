@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import {
-  PHASES,
+  CHECK_CI_TASKS,
   createRunState,
   defaultParallelism,
   exitCodeForSignal,
@@ -48,58 +49,152 @@ const writeCapture = () => {
   return { write: chunk => (text += chunk), read: () => text };
 };
 
-test('defaultParallelism is bounded to 2..4', () => {
-  assert.equal(defaultParallelism(), Math.min(4, Math.max(2, availableParallelism())));
-  assert.ok(defaultParallelism() >= 2 && defaultParallelism() <= 4);
+const processIsAlive = pid => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform !== 'linux') {
+    return true;
+  }
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, 'utf8');
+    const state = stat.charAt(stat.lastIndexOf(')') + 2);
+    return state !== 'Z';
+  } catch {
+    return false;
+  }
+};
+
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+const drain = async manual => {
+  for (let guard = 0; guard < 100; guard += 1) {
+    if (manual.children.size === 0) {
+      await tick();
+      if (manual.children.size === 0) return;
+    }
+    for (const name of [...manual.children.keys()]) manual.finish(name);
+    await tick();
+  }
+  throw new Error('spawned tasks did not drain');
+};
+
+const manualSpawn = () => {
+  const children = new Map();
+  const started = [];
+  const spawnProcess = (command, args) => {
+    const script = args[0];
+    const child = new EventEmitter();
+    child.pid = undefined;
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.kill = signal => {
+      child.closed = true;
+      setImmediate(() => child.emit('close', null, signal ?? 'SIGTERM'));
+      return true;
+    };
+    child.on('close', () => {
+      child.stdout.end();
+      child.stderr.end();
+    });
+    children.set(script, child);
+    started.push(script);
+    return child;
+  };
+  const finish = (script, code = 0) => {
+    const child = children.get(script);
+    assert.ok(child, `${script} is running`);
+    children.delete(script);
+    child.emit('close', code, null);
+  };
+  return { children, finish, spawnProcess, started };
+};
+
+test('defaultParallelism is bounded to 2..6', () => {
+  const previous = process.env.CHECK_CI_CONCURRENCY;
+  delete process.env.CHECK_CI_CONCURRENCY;
+  try {
+    assert.equal(defaultParallelism(), Math.min(6, Math.max(2, availableParallelism())));
+    assert.ok(defaultParallelism() >= 2 && defaultParallelism() <= 6);
+  } finally {
+    if (previous !== undefined) {
+      process.env.CHECK_CI_CONCURRENCY = previous;
+    }
+  }
 });
 
-test('phases keep migrations alone in the last phase', () => {
-  assert.ok(PHASES[0].includes('test:ci-runner'));
-  assert.deepEqual(PHASES[1], ['check:platform', 'check:package']);
-  assert.deepEqual(PHASES[2], ['check:migrations']);
+test('CHECK_CI_CONCURRENCY overrides defaultParallelism', () => {
+  const previous = process.env.CHECK_CI_CONCURRENCY;
+  process.env.CHECK_CI_CONCURRENCY = '3';
+  try {
+    assert.equal(defaultParallelism(), 3);
+    process.env.CHECK_CI_CONCURRENCY = 'not-a-number';
+    assert.equal(defaultParallelism(), Math.min(6, Math.max(2, availableParallelism())));
+  } finally {
+    if (previous === undefined) {
+      delete process.env.CHECK_CI_CONCURRENCY;
+    } else {
+      process.env.CHECK_CI_CONCURRENCY = previous;
+    }
+  }
 });
 
-test('phases run in order and concurrency is bounded per phase', async () => {
+test('check:migrations depends on every other task', () => {
+  const byName = new Map(CHECK_CI_TASKS.map(task => [task.name, task]));
+  assert.deepEqual(byName.get('check:platform').dependsOn, ['build']);
+  assert.deepEqual(byName.get('check:package').dependsOn, ['build']);
+  assert.deepEqual(byName.get('check:migrations').dependsOn, [
+    'build',
+    'test',
+    'typecheck',
+    'typecheck:e2e',
+    'lint',
+    'check:boundaries',
+    'test:ci-runner',
+    'check:platform',
+    'check:package',
+  ]);
+});
+
+test('DAG runs tasks concurrently and starts work only after its dependencies', async () => {
   const events = [];
+  const activeScripts = new Set();
   let active = 0;
   let maxActive = 0;
   const { spawnProcess } = fakeSpawn((script, child) => {
     active += 1;
+    activeScripts.add(script);
     maxActive = Math.max(maxActive, active);
     events.push(`start:${script}`);
-    const delay = script === 'build' ? 20 : 5;
+    const delay = script === 'build' ? 20 : script === 'test' ? 40 : 5;
     setTimeout(() => {
       active -= 1;
+      activeScripts.delete(script);
       events.push(`end:${script}`);
       child.emit('close', 0, null);
     }, delay);
   });
   const out = writeCapture();
   const result = await runCheckCi({
-    phases: PHASES,
-    parallelism: 2,
+    tasks: CHECK_CI_TASKS,
+    parallelism: 3,
     spawnProcess,
     signalSource: signalSourceWith(),
     write: out.write,
   });
   assert.equal(result.ok, true);
-  assert.ok(maxActive <= 2, `expected <= 2 concurrent, saw ${String(maxActive)}`);
-  assert.equal(maxActive, 2, 'expected the pool to reach its bound');
-  for (let index = 0; index < PHASES.length - 1; index += 1) {
-    const ends = events
-      .map((event, at) =>
-        event.startsWith('end:') && PHASES[index].includes(event.slice(4)) ? at : -1
-      )
-      .filter(at => at >= 0);
-    const starts = events
-      .map((event, at) =>
-        event.startsWith('start:') && PHASES[index + 1].includes(event.slice(6)) ? at : -1
-      )
-      .filter(at => at >= 0);
-    assert.ok(Math.max(...ends) < Math.min(...starts));
-  }
-  for (const script of PHASES.flat()) {
-    assert.equal(events.filter(event => event === `start:${script}`).length, 1);
+  assert.ok(maxActive <= 3, `expected <= 3 concurrent, saw ${String(maxActive)}`);
+  assert.equal(maxActive, 3, 'expected the pool to reach its bound');
+  for (const task of CHECK_CI_TASKS) {
+    assert.equal(events.filter(event => event === `start:${task.name}`).length, 1);
+    for (const dependency of task.dependsOn) {
+      assert.ok(
+        events.indexOf(`end:${dependency}`) < events.indexOf(`start:${task.name}`),
+        `${task.name} starts after ${dependency} ends`
+      );
+    }
   }
 });
 
@@ -117,7 +212,10 @@ test('buffered output prints each task contiguously under its label', async () =
   });
   const out = writeCapture();
   const result = await runCheckCi({
-    phases: [['typecheck', 'typecheck:e2e']],
+    tasks: [
+      { name: 'typecheck', dependsOn: [] },
+      { name: 'typecheck:e2e', dependsOn: [] },
+    ],
     parallelism: 2,
     spawnProcess,
     signalSource: signalSourceWith(),
@@ -140,7 +238,7 @@ test('multi-byte UTF-8 split across pipe reads is decoded intact', async () => {
   });
   const out = writeCapture();
   const result = await runCheckCi({
-    phases: [['utf8']],
+    tasks: [{ name: 'utf8', dependsOn: [] }],
     parallelism: 1,
     spawnProcess,
     signalSource: signalSourceWith(),
@@ -161,7 +259,7 @@ test('spawn errors report the error message instead of a null signal', async () 
   };
   const out = writeCapture();
   const result = await runCheckCi({
-    phases: [['broken']],
+    tasks: [{ name: 'broken', dependsOn: [] }],
     parallelism: 1,
     spawnProcess,
     signalSource: signalSourceWith(),
@@ -171,6 +269,85 @@ test('spawn errors report the error message instead of a null signal', async () 
   assert.equal(result.failed.script, 'broken');
   assert.equal(result.failed.error, 'spawn pnpm ENOENT');
   assert.match(out.read(), /--- broken: failed \(spawn pnpm ENOENT\) ---\nspawn pnpm ENOENT\n/);
+});
+
+test('synchronous spawn throws settle as a failed task', async () => {
+  const spawnProcess = () => {
+    throw new Error('spawn failed synchronously');
+  };
+  const out = writeCapture();
+  const result = await runCheckCi({
+    tasks: [{ name: 'broken', dependsOn: [] }],
+    parallelism: 1,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: out.write,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'broken');
+  assert.equal(result.failed.error, 'spawn failed synchronously');
+  assert.match(
+    out.read(),
+    /--- broken: failed \(spawn failed synchronously\) ---\nspawn failed synchronously\n/
+  );
+});
+
+test('non-positive and non-finite parallelism is rejected before any task starts', async () => {
+  for (const parallelism of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    let spawned = 0;
+    const spawnProcess = () => {
+      spawned += 1;
+      throw new Error('must not spawn');
+    };
+    await assert.rejects(
+      runCheckCi({
+        tasks: [{ name: 'task', dependsOn: [] }],
+        parallelism,
+        spawnProcess,
+        signalSource: signalSourceWith(),
+        write: () => {},
+      }),
+      RangeError
+    );
+    assert.equal(spawned, 0);
+  }
+});
+
+test('check plan rejects duplicate dependencies, self-dependencies, and cycles', async () => {
+  const cases = [
+    {
+      tasks: [
+        { name: 'a', dependsOn: ['b', 'b'] },
+        { name: 'b', dependsOn: [] },
+      ],
+      message: /duplicate dependency b for check task a/,
+    },
+    {
+      tasks: [{ name: 'a', dependsOn: ['a'] }],
+      message: /check task a cannot depend on itself/,
+    },
+    {
+      tasks: [
+        { name: 'a', dependsOn: ['b'] },
+        { name: 'b', dependsOn: ['a'] },
+      ],
+      message: /dependency cycle: a, b/,
+    },
+  ];
+  for (const { tasks, message } of cases) {
+    await assert.rejects(
+      runCheckCi({
+        tasks,
+        parallelism: 1,
+        spawnProcess: () => {
+          throw new Error('must not spawn');
+        },
+        signalSource: signalSourceWith(),
+        write: () => {},
+      }),
+      message
+    );
+  }
 });
 
 test(
@@ -208,17 +385,14 @@ setInterval(() => {}, 1000);`,
       state.abort({ kind: 'signal', signal: 'SIGTERM' });
       const exit = await closed;
       assert.equal(exit.signal, 'SIGTERM');
-      let alive = true;
-      for (let attempt = 0; attempt < 100 && alive; attempt += 1) {
-        try {
-          process.kill(grandchild, 0);
-        } catch {
-          alive = false;
-          break;
-        }
+      for (let attempt = 0; attempt < 100 && processIsAlive(grandchild); attempt += 1) {
         await new Promise(resolve => setTimeout(resolve, 10));
       }
-      assert.equal(alive, false, 'grandchild in the process group should be dead');
+      assert.equal(
+        processIsAlive(grandchild),
+        false,
+        'grandchild in the process group should be dead'
+      );
     } finally {
       state.unregister(parent);
       try {
@@ -361,7 +535,7 @@ test('win32 runs pnpm through cmd.exe and linux spawns pnpm', async () => {
       return child;
     };
     const result = await runCheckCi({
-      phases: [['typecheck']],
+      tasks: [{ name: 'typecheck', dependsOn: [] }],
       parallelism: 1,
       spawnProcess,
       platform,
@@ -373,7 +547,7 @@ test('win32 runs pnpm through cmd.exe and linux spawns pnpm', async () => {
   }
 });
 
-test('fail-fast stops queued work and skips the next phase', async () => {
+test('fail-fast stops queued work and skips dependents', async () => {
   const spawned = [];
   const { spawnProcess } = fakeSpawn((script, child) => {
     spawned.push(script);
@@ -381,7 +555,12 @@ test('fail-fast stops queued work and skips the next phase', async () => {
   });
   const out = writeCapture();
   const result = await runCheckCi({
-    phases: [['first', 'second', 'third'], ['after']],
+    tasks: [
+      { name: 'first', dependsOn: [] },
+      { name: 'second', dependsOn: [] },
+      { name: 'third', dependsOn: [] },
+      { name: 'after', dependsOn: ['second'] },
+    ],
     parallelism: 1,
     spawnProcess,
     signalSource: signalSourceWith(),
@@ -393,7 +572,7 @@ test('fail-fast stops queued work and skips the next phase', async () => {
   assert.match(out.read(), /--- first: failed \(exit 1\) ---/);
 });
 
-test('fail-fast kills running siblings and never starts the next phase', async () => {
+test('fail-fast kills running siblings and never starts dependents', async () => {
   const spawned = [];
   const killed = [];
   const { spawnProcess } = fakeSpawn((script, child) => {
@@ -411,7 +590,12 @@ test('fail-fast kills running siblings and never starts the next phase', async (
   });
   const out = writeCapture();
   const result = await runCheckCi({
-    phases: [['good-1', 'bad', 'good-2'], ['after']],
+    tasks: [
+      { name: 'good-1', dependsOn: [] },
+      { name: 'bad', dependsOn: [] },
+      { name: 'good-2', dependsOn: [] },
+      { name: 'after', dependsOn: ['bad'] },
+    ],
     parallelism: 3,
     spawnProcess,
     signalSource: signalSourceWith(),
@@ -452,7 +636,11 @@ test('SIGTERM terminates detached child groups, stops queued work, and removes l
   };
   const source = signalSourceWith();
   const running = runCheckCi({
-    phases: [['first', 'second'], ['after']],
+    tasks: [
+      { name: 'first', dependsOn: [] },
+      { name: 'second', dependsOn: [] },
+      { name: 'after', dependsOn: ['first'] },
+    ],
     parallelism: 1,
     spawnProcess,
     signalSource: source,
@@ -476,6 +664,157 @@ test('SIGTERM terminates detached child groups, stops queued work, and removes l
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
     assert.equal(source.listenerCount(signal), 0);
   }
+});
+
+test('build unblocks check:platform and check:package while test is still running', async () => {
+  const manual = manualSpawn();
+  const running = runCheckCi({
+    tasks: CHECK_CI_TASKS,
+    parallelism: 6,
+    spawnProcess: manual.spawnProcess,
+    signalSource: signalSourceWith(),
+    write: () => {},
+  });
+  await tick();
+  assert.deepEqual(manual.started, [
+    'build',
+    'test',
+    'typecheck',
+    'typecheck:e2e',
+    'lint',
+    'check:boundaries',
+  ]);
+  manual.finish('build');
+  await tick();
+  assert.deepEqual(manual.started.slice(6), ['check:platform']);
+  assert.ok(!manual.started.includes('check:package'));
+  assert.ok(!manual.started.includes('check:migrations'));
+
+  manual.finish('lint');
+  await tick();
+  assert.ok(manual.started.includes('check:package'));
+  assert.ok(!manual.started.includes('check:migrations'));
+
+  manual.finish('check:platform');
+  await tick();
+  assert.ok(manual.started.includes('test:ci-runner'), 'a free slot launches the other root tasks');
+  assert.ok(!manual.started.includes('check:migrations'), 'migrations waits for check:package');
+
+  manual.finish('check:package');
+  await tick();
+  assert.ok(!manual.started.includes('check:migrations'), 'migrations waits for every sibling');
+  assert.ok(manual.children.has('test'), 'test is still running');
+
+  for (const name of ['typecheck', 'typecheck:e2e', 'check:boundaries', 'test:ci-runner']) {
+    manual.finish(name);
+    await tick();
+    assert.ok(
+      !manual.started.includes('check:migrations'),
+      `migrations waits for ${name} and test`
+    );
+    assert.ok(manual.children.has('test'), 'test is still running');
+  }
+  assert.ok(!manual.started.includes('check:migrations'), 'migrations waits for test');
+
+  manual.finish('test');
+  await tick();
+  assert.ok(
+    manual.started.includes('check:migrations'),
+    'migrations starts only after all nine siblings finish'
+  );
+
+  await drain(manual);
+  assert.deepEqual(await running, { ok: true });
+});
+
+test('unlocked dependents jump ahead of queued root tasks', async () => {
+  const manual = manualSpawn();
+  const running = runCheckCi({
+    tasks: CHECK_CI_TASKS,
+    parallelism: 4,
+    spawnProcess: manual.spawnProcess,
+    signalSource: signalSourceWith(),
+    write: () => {},
+  });
+  await tick();
+  assert.deepEqual(manual.started, ['build', 'test', 'typecheck', 'typecheck:e2e']);
+  manual.finish('build');
+  await tick();
+  assert.deepEqual(manual.started.slice(4), ['check:platform']);
+  assert.ok(!manual.started.includes('lint'));
+  await drain(manual);
+  assert.deepEqual(await running, { ok: true });
+});
+
+test('build failure cancels running siblings and skips every dependent', async () => {
+  const spawned = [];
+  const killed = [];
+  const { spawnProcess } = fakeSpawn((script, child) => {
+    spawned.push(script);
+    if (script === 'build') {
+      setTimeout(() => child.emit('close', 1, null), 5);
+    } else {
+      child.on('close', (code, signal) => {
+        if (signal !== null) {
+          killed.push(script);
+        }
+      });
+    }
+  });
+  const result = await runCheckCi({
+    tasks: CHECK_CI_TASKS,
+    parallelism: 6,
+    spawnProcess,
+    signalSource: signalSourceWith(),
+    write: () => {},
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'build');
+  assert.deepEqual(spawned.sort(), [
+    'build',
+    'check:boundaries',
+    'lint',
+    'test',
+    'typecheck',
+    'typecheck:e2e',
+  ]);
+  assert.deepEqual(killed.sort(), [
+    'check:boundaries',
+    'lint',
+    'test',
+    'typecheck',
+    'typecheck:e2e',
+  ]);
+  assert.ok(!spawned.includes('check:platform'));
+  assert.ok(!spawned.includes('check:package'));
+  assert.ok(!spawned.includes('check:migrations'));
+  assert.ok(!spawned.includes('test:ci-runner'));
+});
+
+test('check:package failure skips check:migrations', async () => {
+  const manual = manualSpawn();
+  const running = runCheckCi({
+    tasks: CHECK_CI_TASKS,
+    parallelism: 6,
+    spawnProcess: manual.spawnProcess,
+    signalSource: signalSourceWith(),
+    write: () => {},
+  });
+  await tick();
+  manual.finish('build');
+  await tick();
+  manual.finish('lint');
+  await tick();
+  assert.ok(manual.started.includes('check:platform'));
+  assert.ok(manual.started.includes('check:package'));
+  manual.finish('check:platform');
+  await tick();
+  manual.finish('check:package', 1);
+  await tick();
+  assert.ok(!manual.started.includes('check:migrations'));
+  const result = await running;
+  assert.equal(result.ok, false);
+  assert.equal(result.failed.script, 'check:package');
 });
 
 test('signal escalation sends SIGKILL after the grace period and awaits exit', async () => {
@@ -503,7 +842,7 @@ test('signal escalation sends SIGKILL after the grace period and awaits exit', a
   };
   const source = signalSourceWith();
   const running = runCheckCi({
-    phases: [['slow']],
+    tasks: [{ name: 'slow', dependsOn: [] }],
     parallelism: 1,
     spawnProcess,
     signalSource: source,

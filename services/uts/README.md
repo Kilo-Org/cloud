@@ -3330,15 +3330,19 @@ do not remove ledger rows or run unreviewed down SQL.
 The workflow `UTS production migrations` (`.github/workflows/uts-production-migrations.yml`)
 applies pending migrations on pushes to `main` except under `hold`. Under `enforce`, migrations
 start only after a complete green verdict from the same CI attempt. A failed apply fails CI.
-During a hold, automatic migrations do not run. CI can be green without a successful
-`uts-migrations / migrate` job, and UTS Workers refuse that commit without this receipt.
+During a hold, automatic migrations do not run. When this workflow runs for a `main` push (i.e.
+outside `hold`, and after a complete green verdict under `enforce`), a passing run produces either
+a successful `uts-migrations / migrate` job (the serialized write path) or, when the detector
+proves no migration inputs changed since a verified migrated base, a successful
+`uts-migrations / noop` receipt job. UTS Workers refuse a commit without one of these exact-SHA
+receipts.
 
 To leave a hold, pause scheduled production deploys (`DEPLOY_RECONCILER_PAUSED=true`)
 before changing `CI_DEPLOY_GATE`. Also set `DEPLOY_RECONCILER_PAUSED` and `CI_DEPLOY_GATE` in
 `config/env/github.yaml` so the next variable sync cannot undo the pause or restore the old mode.
 Select **Re-run all jobs** on the tip of `main` or land a new push. Check that CI is green and
-`uts-migrations / migrate` succeeded for that commit before clearing the pause in both the
-repository settings and the manifest.
+the commit has a successful `uts-migrations / migrate` or `uts-migrations / noop` receipt before
+clearing the pause in both the repository settings and the manifest.
 
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.
@@ -3361,9 +3365,12 @@ is active and cannot repair its own failed verdict. A manual single-Worker deplo
 (`Deploy Cloudflare Workers` dispatch) also needs the migration receipt for the selected commit.
 
 The `migrate` job runs in the GitHub environment `uts-production-migrations`, which admits
-deployments from `main` only and has no required reviewers. The `build` job installs the
-launcher's packages without lifecycle scripts and without `id-token`; the `migrate` job installs
-nothing. It installs the committed target (`production-migration-target.json`,
+deployments from `main` only and has no required reviewers. It alone holds the
+`uts-production-migrations` concurrency group, queueing pending writes instead of replacing
+them; the `build` detection job and the `noop` receipt job run without that lock so unrelated
+main pushes never wait behind a migration. The `build` job installs the launcher's packages
+without lifecycle scripts and without `id-token`; the `migrate` job installs nothing. It
+installs the committed target (`production-migration-target.json`,
 pinning the project reference and the SHA-256 of the Supabase Root 2021 CA
 file `services/uts/scripts/ca-bundle.pem`) as the runner's operator policy and copies
 the pinned Node release to `/usr/local/libexec/kilo/uts-migration-node`.

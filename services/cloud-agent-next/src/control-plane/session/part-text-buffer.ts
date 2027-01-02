@@ -1,10 +1,17 @@
 import type { z } from 'zod';
 import type { kilo2ConversationMessageSchema } from '@kilocode/session-ingest-contracts';
+import { utf8ByteLength } from '@kilocode/app-shared/cloud-agent';
 import { isWithinIngestEventLimit, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import type { SessionEventQueries } from './event-queries.js';
 
 /** The longest time streamed text stays newer than its stored row. */
 export const PART_TEXT_FLUSH_MS = 1000;
+
+/** Stored payload size at which timer flushes start backing off. */
+export const PART_TEXT_ADAPTIVE_THRESHOLD_BYTES = 4096;
+
+/** Upper bound on the backed-off timer delay for large growing rows. */
+export const PART_TEXT_MAX_FLUSH_MS = 15_000;
 
 /** Bound on flushed rows kept warm for the next streamed delta. */
 export const PART_TEXT_CACHE_MAX_ROWS = 64;
@@ -21,6 +28,8 @@ export type BufferedPartText = BufferedRow & {
   text: string;
   /** UTF-8 byte length of the matching slimmed `message.part.updated` payload. */
   serializedBytes?: number;
+  /** Stored payload bytes from the last successful flush. */
+  lastFlushedBytes?: number;
 };
 
 /** A kilo2 message row (`message/...`) whose content grows by deltas. */
@@ -29,6 +38,8 @@ export type BufferedMessageText = BufferedRow & {
   properties: z.infer<typeof kilo2ConversationMessageSchema>;
   /** UTF-8 byte length of the matching `conversation.message.updated` payload. */
   serializedBytes?: number;
+  /** Stored payload bytes from the last successful flush. */
+  lastFlushedBytes?: number;
 };
 
 type Buffered = BufferedPartText | BufferedMessageText;
@@ -111,6 +122,12 @@ class OrderedMap<V> {
     }
     return entries;
   }
+
+  forEach(callback: (value: V) => void): void {
+    for (let node = this.head; node !== undefined; node = node.next) {
+      callback(node.value);
+    }
+  }
 }
 
 type JournalEntry =
@@ -134,6 +151,29 @@ type JournalFrame = {
   entries: JournalEntry[];
   beforeDeadline: number | undefined;
 };
+
+function bufferedSizeBytes(buffered: Buffered): number {
+  if (buffered.serializedBytes !== undefined) return buffered.serializedBytes;
+  if (buffered.kind === 'part') return utf8ByteLength(buffered.text);
+  let bytes = 0;
+  for (const part of buffered.properties.message.content ?? []) {
+    if (typeof part.text === 'string') bytes += utf8ByteLength(part.text);
+  }
+  return bytes;
+}
+
+function rowFlushDelayMs(buffered: Buffered): number {
+  const lastFlushedBytes = buffered.lastFlushedBytes;
+  if (lastFlushedBytes === undefined || lastFlushedBytes < PART_TEXT_ADAPTIVE_THRESHOLD_BYTES) {
+    return PART_TEXT_FLUSH_MS;
+  }
+  const currentBytes = bufferedSizeBytes(buffered);
+  if (currentBytes < PART_TEXT_ADAPTIVE_THRESHOLD_BYTES || currentBytes >= lastFlushedBytes * 2) {
+    return PART_TEXT_FLUSH_MS;
+  }
+  const scaled = (PART_TEXT_FLUSH_MS * lastFlushedBytes) / PART_TEXT_ADAPTIVE_THRESHOLD_BYTES;
+  return Math.min(PART_TEXT_MAX_FLUSH_MS, Math.max(PART_TEXT_FLUSH_MS, Math.round(scaled)));
+}
 
 function storedEvent(buffered: Buffered) {
   if (buffered.kind === 'part') {
@@ -277,9 +317,15 @@ export function createPartTextBuffer(input: {
   }
 
   function arm(): void {
-    if (timer !== undefined) return;
-    timerDeadline = Date.now() + PART_TEXT_FLUSH_MS;
-    timer = setTimeout(flush, PART_TEXT_FLUSH_MS);
+    let delay = PART_TEXT_MAX_FLUSH_MS;
+    rows.forEach(buffered => {
+      delay = Math.min(delay, rowFlushDelayMs(buffered));
+    });
+    const deadline = Date.now() + delay;
+    if (timer !== undefined && timerDeadline !== undefined && timerDeadline <= deadline) return;
+    if (timer !== undefined) clearTimeout(timer);
+    timerDeadline = deadline;
+    timer = setTimeout(flush, delay);
   }
 
   function stopTimer(): void {
@@ -327,6 +373,7 @@ export function createPartTextBuffer(input: {
     const updates: {
       entityId: string;
       buffered: Buffered;
+      flushedBytes: number;
       update: { id: number; payload: string; timestamp: number };
     }[] = [];
     for (const [entityId, buffered] of entries) {
@@ -337,6 +384,7 @@ export function createPartTextBuffer(input: {
         updates.push({
           entityId,
           buffered,
+          flushedBytes: utf8ByteLength(payload),
           update: {
             id: buffered.rowId,
             payload,
@@ -369,8 +417,9 @@ export function createPartTextBuffer(input: {
       }
     }
     for (const entry of updates) {
-      if (persisted.has(entry.entityId)) cacheSet(entry.entityId, entry.buffered);
-      else deleteCache(entry.entityId);
+      if (persisted.has(entry.entityId)) {
+        cacheSet(entry.entityId, { ...entry.buffered, lastFlushedBytes: entry.flushedBytes });
+      } else deleteCache(entry.entityId);
     }
   }
 

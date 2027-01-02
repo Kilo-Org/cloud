@@ -88,6 +88,17 @@ const prunablePredicate = new SQLiteSyncDialect().sqlToQuery(prunableEventPredic
 const PRUNABLE_EVENT_PREDICATE_SQL = prunablePredicate.sql;
 const PRUNABLE_EVENT_PREDICATE_PARAMS = prunablePredicate.params as SqlStorageValue[];
 
+/** Stay under SQLite's 100 bound-parameter cap for batched existence checks. */
+const UPSERT_MANY_EXISTS_CHUNK = 90;
+
+/**
+ * Internal per-step output rows are merged into their step snapshot by
+ * `getPreparationSnapshots`; generic event queries must not expose their
+ * `step_output_snapshot` payload as a raw client-visible preparing event.
+ */
+const PREPARATION_OUTPUT_PREFIX = 'preparation/output/';
+const PREPARATION_OUTPUT_UPPER = 'preparation/output0';
+
 /** Whether a row written under this entity id may ever be pruned. */
 export function isPrunableEntityId(entityId?: string | null): boolean {
   return (
@@ -96,6 +107,27 @@ export function isPrunableEntityId(entityId?: string | null): boolean {
     PRUNABLE_ENTITY_PREFIXES.some(prefix => entityId.startsWith(prefix))
   );
 }
+
+/**
+ * Materialized entity upserts whose stable row id can stay below a client's
+ * cursor while their content changes. The native snapshot replays them whole.
+ */
+export const MATERIALIZED_UPDATE_EVENT_TYPES = [
+  'session.created',
+  'session.updated',
+  'session.status',
+  'conversation.source',
+  'conversation.message.updated',
+  'message.updated',
+  'message.part.updated',
+  'autocommit_completed',
+] as const;
+
+/** Materialized entity removals that can disappear from under a cursor. */
+export const MATERIALIZED_REMOVAL_EVENT_TYPES = [
+  'message.removed',
+  'message.part.removed',
+] as const;
 
 /** The /stream parser bounds these lists; SQLite has a bound-parameter limit too. */
 function assertFilterBounds(label: string, values: readonly string[]): void {
@@ -119,6 +151,9 @@ function conditions(filters: EventQueryFilters): SQL[] {
     assertFilterBounds('eventTypes', filters.eventTypes);
     result.push(inArray(events.stream_event_type, filters.eventTypes));
   }
+  result.push(
+    sql`(${events.entity_id} IS NULL OR ${events.entity_id} < ${PREPARATION_OUTPUT_PREFIX} OR ${events.entity_id} >= ${PREPARATION_OUTPUT_UPPER})`
+  );
   if (filters.startTime !== undefined) result.push(gte(events.timestamp, filters.startTime));
   if (filters.endTime !== undefined) result.push(lte(events.timestamp, filters.endTime));
   if (filters.materialized) {
@@ -127,13 +162,8 @@ function conditions(filters: EventQueryFilters): SQL[] {
       inArray(
         sql<string>`json_extract(${events.payload}, '$.event')`,
         filters.materialized === 'updates'
-          ? [
-              'message.updated',
-              'message.part.updated',
-              'conversation.message.updated',
-              'autocommit_completed',
-            ]
-          : ['message.removed', 'message.part.removed']
+          ? MATERIALIZED_UPDATE_EVENT_TYPES
+          : MATERIALIZED_REMOVAL_EVENT_TYPES
       )
     );
   }
@@ -285,6 +315,55 @@ export function createSessionEventQueries(
     return cursor;
   };
 
+  const writeRow = (
+    params: InsertEventParams & { entityId?: string },
+    cursor: number,
+    failureMessage: string
+  ): number => {
+    const costEntityId =
+      params.entityId !== undefined && params.entityId.startsWith(MESSAGE_ITEM_ID_PREFIX)
+        ? params.entityId
+        : null;
+    const before = costEntityId === null ? null : costTotals.readRow(costEntityId);
+    const inserted = db
+      .insert(events)
+      .values({
+        execution_id: params.executionId,
+        session_id: params.sessionId,
+        stream_event_type: params.streamEventType,
+        payload: params.payload,
+        timestamp: params.timestamp,
+        entity_id: params.entityId,
+        mutation_cursor: cursor,
+      })
+      .onConflictDoUpdate({
+        target: events.entity_id,
+        set: { payload: params.payload, timestamp: params.timestamp, mutation_cursor: cursor },
+      })
+      .returning({ id: events.id })
+      .get();
+    if (inserted === undefined) throw new Error(failureMessage);
+    const insertedId = inserted.id;
+    if (costEntityId !== null) {
+      const after =
+        before === null
+          ? {
+              session_id: params.sessionId,
+              stream_event_type: params.streamEventType,
+              entity_id: params.entityId ?? null,
+              payload: params.payload,
+            }
+          : {
+              session_id: before.session_id,
+              stream_event_type: before.stream_event_type,
+              entity_id: before.entity_id,
+              payload: params.payload,
+            };
+      costTotals.recordWrite(insertedId, before, after);
+    }
+    return insertedId;
+  };
+
   const write = (
     params: InsertEventParams & { entityId?: string },
     unique: boolean,
@@ -301,45 +380,7 @@ export function createSessionEventQueries(
         if (existing !== undefined) return null;
       }
       const cursor = advanceCursor();
-      const costEntityId =
-        params.entityId !== undefined && params.entityId.startsWith(MESSAGE_ITEM_ID_PREFIX)
-          ? params.entityId
-          : null;
-      const before = costEntityId === null ? null : costTotals.readRow(costEntityId);
-      const insertedId = db
-        .insert(events)
-        .values({
-          execution_id: params.executionId,
-          session_id: params.sessionId,
-          stream_event_type: params.streamEventType,
-          payload: params.payload,
-          timestamp: params.timestamp,
-          entity_id: params.entityId,
-          mutation_cursor: cursor,
-        })
-        .onConflictDoUpdate({
-          target: events.entity_id,
-          set: { payload: params.payload, timestamp: params.timestamp, mutation_cursor: cursor },
-        })
-        .returning({ id: events.id })
-        .get().id;
-      if (costEntityId !== null) {
-        const after =
-          before === null
-            ? {
-                session_id: params.sessionId,
-                stream_event_type: params.streamEventType,
-                entity_id: params.entityId ?? null,
-                payload: params.payload,
-              }
-            : {
-                session_id: before.session_id,
-                stream_event_type: before.stream_event_type,
-                entity_id: before.entity_id,
-                payload: params.payload,
-              };
-        costTotals.recordWrite(insertedId, before, after);
-      }
+      const insertedId = writeRow(params, cursor, 'Event write failed');
       if (trackInsertion) overflow = noteInsertedRow(insertedId, params.entityId);
       return { id: insertedId, cursor };
     });
@@ -376,6 +417,54 @@ export function createSessionEventQueries(
     return requireWritten(write(params, false, !existed), 'Event upsert failed');
   };
 
+  /**
+   * Upsert a batch of entity-keyed rows in one DO SQLite transaction with one
+   * cursor bump and strictly increasing mutation cursors. Existence is checked
+   * with chunked `IN` queries only when tracking is active or an entity is
+   * prunable; duplicates inside the batch are counted as inserted once.
+   */
+  const upsertManyWithCursor = (
+    paramsList: readonly UpsertEventParams[]
+  ): { id: number; cursor: number }[] => {
+    if (paramsList.length === 0) return [];
+    let overflow = false;
+    const written = storage.transactionSync(() => {
+      const tracked = readPrunableCountState() !== null;
+      const toCheck = new Set<string>();
+      for (const params of paramsList) {
+        if (tracked || isPrunableEntityId(params.entityId)) toCheck.add(params.entityId);
+      }
+      const existing = new Set<string>();
+      const values = [...toCheck];
+      for (let offset = 0; offset < values.length; offset += UPSERT_MANY_EXISTS_CHUNK) {
+        const chunk = values.slice(offset, offset + UPSERT_MANY_EXISTS_CHUNK);
+        for (const row of db
+          .select({ entityId: events.entity_id })
+          .from(events)
+          .where(inArray(events.entity_id, chunk))
+          .all()) {
+          if (row.entityId !== null) existing.add(row.entityId);
+        }
+      }
+      const lastCursor = advanceCursor(paramsList.length);
+      const firstCursor = lastCursor - paramsList.length + 1;
+      const seenInBatch = new Set<string>();
+      return paramsList.map((params, index) => {
+        const existed = existing.has(params.entityId) || seenInBatch.has(params.entityId);
+        seenInBatch.add(params.entityId);
+        const cursor = firstCursor + index;
+        const id = writeRow(params, cursor, 'Event batch upsert failed');
+        if (!existed && noteInsertedRow(id, params.entityId)) overflow = true;
+        return { id, cursor };
+      });
+    });
+    if (overflow) queueMicrotask(() => options?.onPrunableOverflow?.());
+    return written;
+  };
+
+  const upsertMany = (paramsList: readonly UpsertEventParams[]): number[] =>
+    upsertManyWithCursor(paramsList).map(row => row.id);
+
   return {
     ...createEventQueries(db, storage.sql),
     /** A new revision with no row write, for a live change whose row is written later. */
@@ -385,6 +474,8 @@ export function createSessionEventQueries(
       return insertWithCursor(params).id;
     },
     upsertWithCursor,
+    upsertMany,
+    upsertManyWithCursor,
     upsert(params: UpsertEventParams): number {
       return upsertWithCursor(params).id;
     },
@@ -457,6 +548,29 @@ export function createSessionEventQueries(
         )
         .all()
         .map(row => row.payload);
+    },
+    /**
+     * Payload-only preparation snapshot summaries: the newest bounded attempt
+     * range from `idx_events_preparation_attempt_mutation_cursor`, stopping at
+     * `limit` without sorting the session's preparation history. Legacy inline
+     * step output is stripped in SQLite so callers never transfer or parse it.
+     */
+    findPreparationSnapshotSummaries(limit: number): Array<{ payload: string }> {
+      if (!Number.isSafeInteger(limit) || limit < 0) {
+        throw new RangeError('Preparation summary limit must be non-negative');
+      }
+      return [
+        ...storage.sql.exec<{ payload: string } & Record<string, SqlStorageValue>>(
+          `SELECT CASE WHEN json_valid("events"."payload") THEN json_remove("events"."payload", '$.stepSnapshot.outputTail', '$.stepSnapshot.outputTruncated') ELSE "events"."payload" END AS payload
+           FROM "events" INDEXED BY idx_events_preparation_attempt_mutation_cursor
+           WHERE "events"."stream_event_type" = 'preparing'
+             AND "events"."entity_id" >= 'preparation/attempt/'
+             AND "events"."entity_id" < 'preparation/attempt0'
+           ORDER BY "events"."mutation_cursor" DESC, "events"."id" DESC
+           LIMIT ?`,
+          limit
+        ),
+      ];
     },
     findByFilters(filters: EventQueryFilters): StoredEvent[] {
       const query = read(filters);

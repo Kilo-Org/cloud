@@ -17,10 +17,12 @@ export const LINKING_COOKIE_NAME = 'account-linking-session';
 const LINKING_COOKIE_MAX_AGE = 60 * 15; // 15 minutes
 const LINKING_TOKEN_PURPOSE = 'account-linking';
 
-// The linking cookie is signed with its own key derived from the NextAuth secret
-// (`purpose-jwt-secret.ts`); a cookie minted before that key separation is
-// signed with the shared secret itself, so the claims still carry their own
-// purpose and pass a strict shape check before a callback may act on them.
+// The linking cookie is signed and verified solely with its own HKDF-derived
+// purpose key (`kilo:account-linking-session:v1`) and the required `kid`
+// header (`hkdf-v1`) from `purpose-jwt-secret.ts`; tokens signed with the raw
+// NextAuth secret, missing `kid`, or carrying an unknown `kid` are rejected
+// before claims validation. The claims also carry their own purpose and pass
+// this strict shape check before a callback may act on them.
 //
 // The link belongs to the browser session that started it: the cookie carries
 // a hash of that session's id (the id itself never reaches the browser), and
@@ -137,33 +139,14 @@ export async function createAccountLinkingSession(params: {
   return { fingerprint, openAiIntentId, bindingCookie };
 }
 
-export async function getAccountLinkingSession(
-  expectedFingerprint?: string
-): Promise<AccountLinkingSession | null> {
-  const result = await readAccountLinkingSession(false, expectedFingerprint);
-  // A scoped connect is authorized only by its stored, single-use intent.
-  return result?.session.openAiIntentId === undefined ? (result?.session ?? null) : null;
-}
-
 export async function peekAccountLinkingSession() {
-  const result = await readAccountLinkingSession(true);
-  if (result?.fingerprint === undefined) return null;
-  return { session: result.session, fingerprint: result.fingerprint };
-}
-
-async function readAccountLinkingSession(peek: boolean, expectedFingerprint?: string) {
   const cookieStore = await cookies();
   const sessionCookie = cookieStore.get(LINKING_COOKIE_NAME);
 
   if (!sessionCookie?.value) {
     return null;
   }
-  const fingerprint =
-    peek || expectedFingerprint !== undefined
-      ? createHash('sha256').update(sessionCookie.value).digest('hex')
-      : undefined;
-  if (expectedFingerprint !== undefined && fingerprint !== expectedFingerprint) return null;
-  if (!peek) await clearAccountLinkingSession();
+  const fingerprint = createHash('sha256').update(sessionCookie.value).digest('hex');
 
   let payload: unknown;
   try {

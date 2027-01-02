@@ -104,6 +104,76 @@ export function findReadyExport(
 /** Poll only while at least one visible export is still active. */
 export const USER_EXPORTS_POLL_INTERVAL_MS = 5000;
 
+/** Upper bound on export ids a single targeted status poll may request. */
+export const USER_EXPORTS_STATUS_POLL_MAX_IDS = 100;
+
+const MAX_TIMEOUT_DELAY_MS = 2_147_483_647;
+
+/**
+ * IDs of active exports across all loaded pages, bounded and deduplicated.
+ * Accepts either flat export records or infinite-query pages.
+ */
+export function collectActiveExportIds(
+  input: readonly UserExport[] | readonly UserExportsList[] | null | undefined
+): string[] {
+  if (!input) return [];
+  const records = input.flatMap(item =>
+    'exports' in item ? (item as UserExportsList).exports : [item as UserExport]
+  );
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const record of records) {
+    if (!isActiveUserExportStatus(record.status) || seen.has(record.id)) continue;
+    seen.add(record.id);
+    ids.push(record.id);
+    if (ids.length >= USER_EXPORTS_STATUS_POLL_MAX_IDS) break;
+  }
+  return ids;
+}
+
+/**
+ * Patch targeted status results into the cached infinite-query pages in place.
+ * IDs that were polled but omitted by the server are removed from the cache so
+ * revoked or deleted exports stop being polled.
+ */
+export function mergeExportStatuses(
+  pages: readonly UserExportsList[],
+  statuses: readonly UserExport[],
+  polledIds: readonly string[] = collectActiveExportIds(pages)
+): UserExportsList[] {
+  const byId = new Map(statuses.map(status => [status.id, status]));
+  const dropped = new Set(polledIds.filter(id => !byId.has(id)));
+  return pages.map(page => ({
+    ...page,
+    exports: page.exports.flatMap(record => {
+      const updated = byId.get(record.id);
+      if (updated) return [updated];
+      if (dropped.has(record.id)) return [];
+      return [record];
+    }),
+  }));
+}
+
+/**
+ * Delay until the next ready export crosses its expiry, clamped to the 32-bit
+ * timer limit. Null when no ready export has a future expiry.
+ */
+export function getNextExportExpiryDelayMs(
+  records: readonly UserExport[] | null | undefined,
+  now = Date.now()
+): number | null {
+  if (!records) return null;
+  let nextExpiry: number | null = null;
+  for (const record of records) {
+    if (record.status !== 'ready' || record.expiresAt === null) continue;
+    const expiresAt = Date.parse(record.expiresAt);
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) continue;
+    if (nextExpiry === null || expiresAt < nextExpiry) nextExpiry = expiresAt;
+  }
+  if (nextExpiry === null) return null;
+  return Math.min(MAX_TIMEOUT_DELAY_MS, Math.max(1_000, nextExpiry - now));
+}
+
 /**
  * Statuses the UI renders. `finalizing` is an internal lifecycle step between
  * processing and ready; the UI presents it as "Processing".
@@ -118,6 +188,10 @@ export function hasActiveExports(records: readonly UserExport[] | null | undefin
   return Boolean(records?.some(record => isActiveUserExportStatus(record.status)));
 }
 
+/**
+ * @deprecated Prefer targeted status polling via `collectActiveExportIds`.
+ * Kept for callers that still derive a list-level poll interval.
+ */
 export function getRefetchInterval(data: UserExportsList | undefined): number | false {
   return hasActiveExports(data?.exports) ? USER_EXPORTS_POLL_INTERVAL_MS : false;
 }

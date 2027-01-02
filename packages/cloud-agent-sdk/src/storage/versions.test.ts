@@ -1,5 +1,6 @@
 import type { SessionStorage } from './types';
 import {
+  canonicalSessionId,
   createStorageVersions,
   evictOldestRemoval,
   forgetMessageVersions,
@@ -195,6 +196,60 @@ describe('storage version indexes', () => {
     expect(versions.messages.has(messageKey)).toBe(false);
     expect(versions.rowsByMessageKey.has(messageKey)).toBe(false);
     expect(versions.sessionsByMessageId.has('msg-1')).toBe(false);
+  });
+
+  it('re-keys existing state when an alias matcher later equates two ids', () => {
+    const versions = createStorageVersions();
+    let linked = false;
+    const matches = (a: string, b: string) =>
+      a === b || (linked && ['route', 'native'].includes(a) && ['route', 'native'].includes(b));
+
+    const routeKey = rowVersionKey(messageVersionKey('route', 'msg-a'), 'part-a');
+    const nativeKey = rowVersionKey(messageVersionKey('native', 'msg-b'), 'part-b');
+    setRowVersion(versions, routeKey, makeRow('route', 'msg-a', false, 10));
+    setRowVersion(versions, nativeKey, makeRow('native', 'msg-b', false, 20));
+    canonicalSessionId(versions, 'route', matches);
+    canonicalSessionId(versions, 'native', matches);
+    expect(versions.knownSessionIds.has('native')).toBe(true);
+
+    linked = true;
+    expect(canonicalSessionId(versions, 'route', matches)).toBe('route');
+    const migratedKey = rowVersionKey(messageVersionKey('route', 'msg-b'), 'part-b');
+    expect(versions.rows.has(nativeKey)).toBe(false);
+    expect(versions.rows.get(migratedKey)?.sessionId).toBe('route');
+    expect(versions.sessionsByMessageId.get('msg-b')).toEqual(new Set(['route']));
+    expect(versions.knownSessionIds.has('native')).toBe(false);
+    expect([...versions.knownSessionIds]).toEqual(['route']);
+  });
+
+  it('re-keys all aliases onto a preferred canonical root id', () => {
+    const versions = createStorageVersions();
+    const matches = (a: string, b: string) =>
+      a === b || ['route', 'native'].includes(a) === ['route', 'native'].includes(b);
+    const routeKey = rowVersionKey(messageVersionKey('route', 'msg-a'), undefined);
+    setRowVersion(versions, routeKey, makeRow('route', 'msg-a', false, 10));
+    canonicalSessionId(versions, 'route', matches);
+
+    expect(canonicalSessionId(versions, 'route', matches, 'native')).toBe('native');
+    const migratedKey = rowVersionKey(messageVersionKey('native', 'msg-a'), undefined);
+    expect(versions.rows.get(migratedKey)?.sessionId).toBe('native');
+    expect(versions.rows.has(routeKey)).toBe(false);
+    expect(versions.sessionsByMessageId.get('msg-a')).toEqual(new Set(['native']));
+    expect(versions.knownSessionIds.has('route')).toBe(false);
+  });
+
+  it('prunes known session ids when their last row is forgotten', () => {
+    const versions = createStorageVersions();
+    const storage = makeStorageStub([]);
+    storageVersions.set(storage, versions);
+    const matches = (a: string, b: string) => a === b;
+    addRow(versions, 'ses-1', 'msg-1');
+    expect(canonicalSessionId(versions, 'ses-1', matches)).toBe('ses-1');
+    expect(versions.knownSessionIds.has('ses-1')).toBe(true);
+
+    forgetMessageVersions(storage, 'msg-1');
+
+    expect(versions.knownSessionIds.has('ses-1')).toBe(false);
   });
 
   it('keeps indexes consistent when overwriting an existing row key', () => {

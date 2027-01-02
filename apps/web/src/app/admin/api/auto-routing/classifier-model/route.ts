@@ -1,17 +1,13 @@
 import { UpdateClassifierModelRequestSchema } from '@kilocode/auto-routing-contracts';
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import {
   getAutoRoutingClassifierModel,
   updateAutoRoutingClassifierModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
-import {
-  addAdminAuditMetadata,
-  auditedAdminRoute,
-  setAdminAuditActor,
-} from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { addAdminAuditMetadata } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { createAutoRoutingAdminMutationRoute } from '../mutation-route';
 
 export async function GET() {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
@@ -21,27 +17,13 @@ export async function GET() {
   return NextResponse.json(result.body, workerAdminResponseInit(result));
 }
 
-export const PUT = auditedAdminRoute(
-  { kind: 'declarative', action: 'auto_routing.classifier_model.set' },
-  async (request: NextRequest) => {
-    const { authFailedResponse, user } = await getUserFromAuth({ adminOnly: true });
-    if (authFailedResponse) return authFailedResponse;
-    setAdminAuditActor(user);
+export const PUT = createAutoRoutingAdminMutationRoute({
+  action: 'auto_routing.classifier_model.set',
+  schema: UpdateClassifierModelRequestSchema,
+  invalidBodyError: 'Invalid classifier model',
+  async run(parsed) {
+    addAdminAuditMetadata(parsed);
 
-    let rawBody: unknown;
-    try {
-      rawBody = await request.json();
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
-    }
-
-    const parsed = UpdateClassifierModelRequestSchema.safeParse(rawBody);
-    if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid classifier model' }, { status: 400 });
-    }
-    addAdminAuditMetadata(parsed.data);
-
-    const result = await updateAutoRoutingClassifierModel(parsed.data);
-    return NextResponse.json(result.body, workerAdminResponseInit(result));
-  }
-);
+    return updateAutoRoutingClassifierModel(parsed);
+  },
+});

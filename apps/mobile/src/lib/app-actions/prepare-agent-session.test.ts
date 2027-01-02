@@ -24,30 +24,10 @@ vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({}),
 }));
 
-// Mirror of the real retryability predicate (covered by its own suite); the
-// module itself reaches React Native, which this project cannot load. Only the
-// terminal `BAD_REQUEST` shape below is used by these tests.
-vi.mock('@/components/agents/mobile-session-manager', () => {
-  const TRANSIENT_CODES: Record<string, true> = {
-    INTERNAL_SERVER_ERROR: true,
-    BAD_GATEWAY: true,
-    SERVICE_UNAVAILABLE: true,
-    GATEWAY_TIMEOUT: true,
-    TIMEOUT: true,
-    TOO_MANY_REQUESTS: true,
-  };
-  return {
-    isCloudPrepareRetryableError: (error: unknown): boolean => {
-      if (typeof error !== 'object' || error === null || !('data' in error)) {
-        return true;
-      }
-      const { data } = error;
-      if (typeof data !== 'object' || data === null || !('code' in data)) {
-        return true;
-      }
-      return typeof data.code === 'string' && TRANSIENT_CODES[data.code] === true;
-    },
-  };
+vi.mock('@/components/agents/mobile-session-manager', async () => {
+  const { isCloudPrepareRetryableError } =
+    await import('@/components/agents/cloud-prepare-retryable');
+  return { isCloudPrepareRetryableError };
 });
 
 const INTENT: PrepareAgentSessionInput = {

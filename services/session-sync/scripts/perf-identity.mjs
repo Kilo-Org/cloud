@@ -243,7 +243,10 @@ export function operatorAPI(credentials, options = {}) {
     } catch (cause) {
       throw Object.assign(Error('Operator transport failed'), { transient: true, cause });
     }
-    if (response.status === 404) return { absent: true };
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return { absent: true };
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new OperatorHTTPError(response.status);

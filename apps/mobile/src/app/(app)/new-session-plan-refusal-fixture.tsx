@@ -5,7 +5,8 @@ import { NewSessionPlanRefusalFixture } from '@/components/agents/new-session-pl
 /**
  * Development-only route for the design gate. It opens the real new-session
  * body in the state the spawn admission sets for a lapsed organization plan:
- * the failure spot above Start carries the plan explanation and no Retry.
+ * the scroll content under the composer carries the plan explanation and no
+ * Retry, while the pinned footer keeps Start in its disabled style.
  *
  * `?billing=1` paints the reader who may change the plan — the sentence that
  * offers the step plus the billing step itself — so the gate can capture both

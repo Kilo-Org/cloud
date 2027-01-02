@@ -16,6 +16,7 @@ export type StorageVersions = {
   rowsByMessageKey: Map<string, Set<string>>;
   sessionsByMessageId: Map<string, Set<string>>;
   knownSessionIds: Set<string>;
+  rowCounts: Map<string, number>;
 };
 
 const MAX_REMOVAL_VERSIONS = 512;
@@ -30,21 +31,123 @@ export function rowVersionKey(messageKey: string, partId: string | undefined): s
   return partId === undefined ? messageKey : `${messageKey}\u0000${partId}`;
 }
 
+function hasTrackedState(versions: StorageVersions, sessionId: string): boolean {
+  return (versions.rowCounts.get(sessionId) ?? 0) > 0 || versions.removalFloors.has(sessionId);
+}
+
+/** Drop known session ids that no longer own any row or eviction floor. */
+export function pruneKnownSessionIds(versions: StorageVersions): void {
+  for (const known of versions.knownSessionIds) {
+    if (!hasTrackedState(versions, known)) versions.knownSessionIds.delete(known);
+  }
+}
+
+function rowWins(candidate: RowVersion, existing: RowVersion): boolean {
+  if (candidate.version.sourceId === existing.version.sourceId) {
+    if (candidate.version.cursor !== existing.version.cursor) {
+      return candidate.version.cursor > existing.version.cursor;
+    }
+    if (candidate.removed !== existing.removed) return candidate.removed;
+    return false;
+  }
+  // Sources have independent cursors; prefer a tombstone so a stale live row
+  // cannot resurrect a fenced message, otherwise keep the canonical row.
+  return candidate.removed && !existing.removed;
+}
+
+function mergeAliasState(versions: StorageVersions, source: string, target: string): void {
+  const sourcePrefix = `${source}\u0000`;
+  const sourceMessageEntries: Array<[string, ChatEventVersion]> = [];
+  for (const [key, version] of [...versions.messages]) {
+    if (key.startsWith(sourcePrefix)) {
+      sourceMessageEntries.push([key, version]);
+      versions.messages.delete(key);
+    }
+  }
+  const sourceFloors = versions.removalFloors.get(source);
+  if (sourceFloors) {
+    let targetFloors = versions.removalFloors.get(target);
+    if (!targetFloors) {
+      targetFloors = new Map();
+      versions.removalFloors.set(target, targetFloors);
+    }
+    for (const [sourceId, cursor] of sourceFloors) {
+      targetFloors.set(sourceId, Math.max(targetFloors.get(sourceId) ?? -1, cursor));
+    }
+    versions.removalFloors.delete(source);
+  }
+  const sourceRows: Array<{ key: string; partId: string | undefined; row: RowVersion }> = [];
+  for (const [key, row] of [...versions.rows]) {
+    if (row.sessionId !== source) continue;
+    const sourceMessageKey = messageVersionKey(source, row.messageId);
+    const partId = key === sourceMessageKey ? undefined : key.slice(sourceMessageKey.length + 1);
+    sourceRows.push({ key, partId, row });
+  }
+  for (const { key, partId, row } of sourceRows) {
+    versions.removals.delete(key);
+    removeRow(versions, key);
+    const targetKey = rowVersionKey(messageVersionKey(target, row.messageId), partId);
+    const migrated = { ...row, sessionId: target };
+    const existing = versions.rows.get(targetKey);
+    if (!existing || rowWins(migrated, existing)) {
+      setRowVersion(versions, targetKey, migrated);
+    }
+  }
+  for (const [oldKey, version] of sourceMessageEntries) {
+    const messageId = oldKey.slice(sourcePrefix.length);
+    const targetKey = messageVersionKey(target, messageId);
+    const existing = versions.messages.get(targetKey);
+    if (!existing || (existing.sourceId === version.sourceId && version.cursor > existing.cursor)) {
+      versions.messages.set(targetKey, version);
+    }
+  }
+}
+
 /**
  * Resolve a session id to the canonical id already tracked for its logical
  * session. Aliases then share row versions, tombstones, and eviction floors
- * instead of maintaining independent histories under different keys.
+ * instead of maintaining independent histories under different keys. When an
+ * alias matcher later equates ids that both accumulated state, or when the
+ * caller supplies a preferred root id, existing state is re-keyed onto the
+ * chosen canonical id.
  */
 export function canonicalSessionId(
   versions: StorageVersions,
   sessionId: string,
-  matchesSessionId: (a: string, b: string) => boolean
+  matchesSessionId: (a: string, b: string) => boolean,
+  preferredSessionId?: string
 ): string {
+  pruneKnownSessionIds(versions);
+  const preferred =
+    preferredSessionId !== undefined &&
+    (preferredSessionId === sessionId || matchesSessionId(preferredSessionId, sessionId))
+      ? preferredSessionId
+      : undefined;
+  const related = new Set<string>();
   for (const known of versions.knownSessionIds) {
-    if (known === sessionId || matchesSessionId(known, sessionId)) return known;
+    if (
+      known === sessionId ||
+      matchesSessionId(known, sessionId) ||
+      (preferred !== undefined && (known === preferred || matchesSessionId(known, preferred)))
+    ) {
+      related.add(known);
+    }
   }
-  versions.knownSessionIds.add(sessionId);
-  return sessionId;
+  if (preferred !== undefined) related.add(preferred);
+  if (related.size === 0) {
+    versions.knownSessionIds.add(sessionId);
+    return sessionId;
+  }
+  const firstRelated = related.values().next();
+  const target =
+    preferred ?? (related.has(sessionId) || firstRelated.done ? sessionId : firstRelated.value);
+  versions.knownSessionIds.add(target);
+  for (const source of [...related]) {
+    if (source === target) continue;
+    mergeAliasState(versions, source, target);
+    versions.knownSessionIds.delete(source);
+  }
+  return target;
 }
 
 export function createStorageVersions(): StorageVersions {
@@ -56,10 +159,12 @@ export function createStorageVersions(): StorageVersions {
     rowsByMessageKey: new Map(),
     sessionsByMessageId: new Map(),
     knownSessionIds: new Set(),
+    rowCounts: new Map(),
   };
 }
 
 function addRowToIndexes(versions: StorageVersions, key: string, row: RowVersion): void {
+  versions.rowCounts.set(row.sessionId, (versions.rowCounts.get(row.sessionId) ?? 0) + 1);
   const messageKey = messageVersionKey(row.sessionId, row.messageId);
   let rowKeys = versions.rowsByMessageKey.get(messageKey);
   if (!rowKeys) {
@@ -76,6 +181,9 @@ function addRowToIndexes(versions: StorageVersions, key: string, row: RowVersion
 }
 
 function removeRowFromIndexes(versions: StorageVersions, key: string, row: RowVersion): void {
+  const remaining = (versions.rowCounts.get(row.sessionId) ?? 0) - 1;
+  if (remaining > 0) versions.rowCounts.set(row.sessionId, remaining);
+  else versions.rowCounts.delete(row.sessionId);
   const messageKey = messageVersionKey(row.sessionId, row.messageId);
   const rowKeys = versions.rowsByMessageKey.get(messageKey);
   if (!rowKeys) return;
@@ -136,6 +244,7 @@ function forgetMessageVersions(sessionStorage: SessionStorage, messageId: string
     }
     releaseMessageVersionIfUnreferenced(versions, messageKey);
   }
+  pruneKnownSessionIds(versions);
 }
 
 function forgetPartVersion(
@@ -162,6 +271,7 @@ function forgetPartVersion(
       releaseMessageVersionIfUnreferenced(versions, messageKey);
     }
   }
+  pruneKnownSessionIds(versions);
 }
 
 /**
@@ -187,6 +297,7 @@ export function evictOldestRemoval(versions: StorageVersions): void {
     oldRow.version.sourceId,
     Math.max(sourceFloors.get(oldRow.version.sourceId) ?? 0, oldRow.version.cursor)
   );
+  pruneKnownSessionIds(versions);
 }
 
 export { MAX_REMOVAL_VERSIONS, storageVersions, forgetMessageVersions, forgetPartVersion };

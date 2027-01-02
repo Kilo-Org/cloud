@@ -52,16 +52,18 @@ export function useKilospeedShortcut(onActivate: () => void) {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       // Ignore if focus is in an input element
-      const target = event.target as HTMLElement;
-      const tagName = target.tagName.toLowerCase();
-      const isEditable =
-        tagName === 'input' ||
-        tagName === 'textarea' ||
-        target.isContentEditable ||
-        target.getAttribute('contenteditable') === 'true';
+      const target = event.target;
+      if (target instanceof HTMLElement) {
+        const tagName = target.tagName.toLowerCase();
+        const isEditable =
+          tagName === 'input' ||
+          tagName === 'textarea' ||
+          target.isContentEditable ||
+          target.getAttribute('contenteditable') === 'true';
 
-      if (isEditable) {
-        return;
+        if (isEditable) {
+          return;
+        }
       }
 
       // Ignore modifier keys and special keys

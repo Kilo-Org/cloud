@@ -12,8 +12,10 @@ export type PrefetchedAccountPats = {
 };
 
 /**
- * Load the personal access token list during server rendering. A slow or failed prefetch never
- * blocks the page and never seeds an error state: the card loads on the client instead.
+ * Load the personal access token list during server rendering, waiting up to `timeoutMs` (default
+ * `ACCOUNT_PATS_PREFETCH_TIMEOUT_MS`, 1.5 s). On timeout the in-flight read is aborted and `null`
+ * is returned. On failure or a missing `sessionRef`, `null` is returned without seeding an error
+ * state so the card loads on the client instead.
  */
 export async function prefetchAccountPats({
   userId,

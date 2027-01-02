@@ -107,14 +107,23 @@ export function NamedPolicyEditorPanel({
     return (
       <NamedPolicyEditorForm
         policy={existing}
+        basePolicyRevision={response.policyRevision}
         showSupportNotice={response.managed === true}
         storedOrganizationLock={existing.restrict_to_organization === true}
         organizationLocksEnabled={response.organizationLocksEnabled === true}
         readOnly={!response.writesEnabled}
         busy={create.isPending || update.isPending}
         submitLabel="Save changes"
-        onSubmit={async ({ kind: _kind, schema_version: _schemaVersion, ...policy }) => {
-          await update.mutateAsync({ organizationId, policyId: existing.id, ...policy });
+        onSubmit={async (
+          { kind: _kind, schema_version: _schemaVersion, ...policy },
+          expectedPolicyRevision
+        ) => {
+          await update.mutateAsync({
+            organizationId,
+            policyId: existing.id,
+            ...policy,
+            expectedPolicyRevision,
+          });
           toast.success('Policy saved.');
           onClose();
         }}
@@ -167,8 +176,8 @@ export function NamedPolicyDraftEditorPanel({
 }: {
   organizationId: string;
   policyId: string;
-  policy?: NamedPolicyEditorValue & { id: string };
-  onApply: (policy: NamedPolicyEditorValue) => void;
+  policy?: NamedPolicyEditorValue & { id: string; expectedPolicyRevision?: number };
+  onApply: (policy: NamedPolicyEditorValue, expectedPolicyRevision?: number) => void;
   onClose: () => void;
 }) {
   const api = useTRPC().organizations.groups.adminPermissionPolicy;
@@ -204,13 +213,14 @@ export function NamedPolicyDraftEditorPanel({
     return (
       <NamedPolicyEditorForm
         policy={policy}
+        basePolicyRevision={policy.expectedPolicyRevision}
         showSupportNotice={response.managed === true}
         storedOrganizationLock={storedOrganizationLock}
         organizationLocksEnabled={response.organizationLocksEnabled === true}
         readOnly={!response.writesEnabled}
         submitLabel="Apply"
-        onSubmit={edited => {
-          onApply(edited);
+        onSubmit={(edited, expectedPolicyRevision) => {
+          onApply(edited, expectedPolicyRevision);
           onClose();
         }}
         onClose={onClose}
@@ -245,13 +255,14 @@ export function NamedPolicyDraftEditorPanel({
   return (
     <NamedPolicyEditorForm
       policy={fetchedPolicy}
+      basePolicyRevision={fetched.data.policyRevision}
       showSupportNotice={fetched.data.managed === true}
       storedOrganizationLock={fetchedPolicy.restrict_to_organization === true}
       organizationLocksEnabled={fetched.data.organizationLocksEnabled === true}
       readOnly={!fetched.data.writesEnabled}
       submitLabel="Apply"
-      onSubmit={edited => {
-        onApply(edited);
+      onSubmit={(edited, expectedPolicyRevision) => {
+        onApply(edited, expectedPolicyRevision);
         onClose();
       }}
       onClose={onClose}
@@ -261,6 +272,7 @@ export function NamedPolicyDraftEditorPanel({
 
 function NamedPolicyEditorForm({
   policy,
+  basePolicyRevision,
   showSupportNotice,
   storedOrganizationLock,
   organizationLocksEnabled,
@@ -272,6 +284,7 @@ function NamedPolicyEditorForm({
   onClose,
 }: {
   policy: NamedPolicyEditorValue;
+  basePolicyRevision?: number;
   showSupportNotice: boolean;
   storedOrganizationLock: boolean;
   organizationLocksEnabled: boolean;
@@ -279,12 +292,16 @@ function NamedPolicyEditorForm({
   selectNameOnOpen?: boolean;
   busy?: boolean;
   submitLabel: string;
-  onSubmit: (policy: NamedPolicyEditorValue) => void | Promise<void>;
+  onSubmit: (
+    policy: NamedPolicyEditorValue,
+    expectedPolicyRevision?: number
+  ) => void | Promise<void>;
   onClose: () => void;
 }) {
   const kind = policy.kind;
   const disabled = readOnly || busy;
   const lockFieldId = useId();
+  const [expectedPolicyRevision] = useState(basePolicyRevision);
   const [name, setName] = useState(policy.name);
   const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => {
     return {
@@ -325,7 +342,10 @@ function NamedPolicyEditorForm({
           setError(parsed.error);
           return;
         }
-        await onSubmit({ kind, name: trimmedName, schema_version: 2, document: parsed.value });
+        await onSubmit(
+          { kind, name: trimmedName, schema_version: 2, document: parsed.value },
+          expectedPolicyRevision
+        );
       } else {
         const document = Object.fromEntries(
           clientConfigurationFields
@@ -338,7 +358,7 @@ function NamedPolicyEditorForm({
           document,
           ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
         };
-        await onSubmit({ ...next, schema_version: 2 });
+        await onSubmit({ ...next, schema_version: 2 }, expectedPolicyRevision);
       }
     } catch (mutationError) {
       setError(

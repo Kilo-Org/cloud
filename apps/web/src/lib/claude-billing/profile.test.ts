@@ -21,6 +21,9 @@ jest.mock('@/lib/after-response', () => ({
     await work();
   }),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-invalidation', () => ({
+  scheduleClaudeBillingPayerStateInvalidation: jest.fn(),
+}));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -36,6 +39,14 @@ import {
   deleteUnlinkedClaudeUserProfile,
 } from '@/lib/claude-billing/delete';
 import { runAfterResponse } from '@/lib/after-response';
+import { scheduleClaudeBillingPayerStateInvalidation } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-invalidation';
+import {
+  claudeBillingPayerStateCacheGeneration,
+  claudeBillingPayerStateOwnerKey,
+  readClaudeBillingPayerStateCache,
+  resetClaudeBillingPayerStateCacheForTest,
+  writeClaudeBillingPayerStateCache,
+} from '@kilocode/web-shared/lib/ai-gateway/claude-billing/payer-state-cache';
 import { claudeBillingConnectionState, ensureClaudeBillingProfile } from './profile';
 
 const OWNER = { kind: 'personal', kiloUserId: 'user-1' } as const;
@@ -50,6 +61,7 @@ async function runTransaction<T>(callback: (transaction: typeof tx) => Promise<T
 
 beforeEach(() => {
   jest.clearAllMocks();
+  resetClaudeBillingPayerStateCacheForTest();
   tx.execute.mockImplementation(async () => undefined);
   jest.mocked(db.transaction).mockImplementation(runTransaction as never);
   jest.mocked(createClaudeUserProfile).mockResolvedValue('uprof_new');
@@ -129,6 +141,37 @@ describe('ensureClaudeBillingProfile', () => {
     expect(createClaudeUserProfile).toHaveBeenCalledTimes(1);
     expect(tx.execute).toHaveBeenCalledTimes(1);
     expect(lockAcquired).toBe(true);
+  });
+
+  it('invalidates cached payer state after the profile transaction commits', async () => {
+    jest.mocked(getGrantedClaudeBillingConnection).mockResolvedValue(null);
+    const ownerKey = claudeBillingPayerStateOwnerKey(OWNER);
+    let recachedBeforeCommit = false;
+    jest.mocked(db.transaction).mockImplementation((async (callback: never) => {
+      const result = await (callback as (transaction: typeof tx) => Promise<unknown>)(tx);
+      // Simulate another read re-caching the pre-commit state before commit.
+      writeClaudeBillingPayerStateCache(
+        ownerKey,
+        {
+          status: 'removed',
+          user_profile_id: 'uprof_old',
+          connected_at: null,
+          kilo_user_id: USER_ID,
+          organization_id: null,
+          created_by: USER_ID,
+          has_refusal: false,
+        },
+        claudeBillingPayerStateCacheGeneration()
+      );
+      recachedBeforeCommit = true;
+      return result;
+    }) as never);
+
+    await ensureClaudeBillingProfile(OWNER, USER_ID);
+
+    expect(recachedBeforeCommit).toBe(true);
+    expect(readClaudeBillingPayerStateCache(ownerKey)).toEqual({ hit: false });
+    expect(scheduleClaudeBillingPayerStateInvalidation).toHaveBeenCalledWith([ownerKey]);
   });
 
   it('cleans up the new profile when a concurrent attempt wins the race', async () => {

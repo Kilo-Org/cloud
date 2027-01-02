@@ -3,7 +3,13 @@ import path from 'node:path';
 import type * as BunFFI from 'bun:ffi';
 import {
   SANDBOX_FILE_CHUNK_BYTES,
+  SANDBOX_FILE_LIST_LIMIT_DEFAULT,
+  SANDBOX_FILE_LIST_LIMIT_MAX,
   SANDBOX_FILE_MAX_BYTES,
+  SANDBOX_FILE_PATH_MAX_DEPTH,
+  WORKSPACE_ROOT_ALIAS,
+  isForbiddenWorkspacePathComponent,
+  parseWorkspacePath,
   type ControlPlaneRequestError,
   type ControlPlaneSandboxFileDataFrame,
   type ControlPlaneSandboxFileOperationFrame,
@@ -11,18 +17,10 @@ import {
   type ControlPlaneSandboxFileWriteChunkFrame,
   type ControlPlaneSandboxFileWriteEndFrame,
   type ControlPlaneSandboxResultFrame,
+  type SandboxFileEntry,
 } from '../../../src/shared/control-plane-protocol.js';
 
-/** The canonical alias a workspace path may use for its root. */
-export const WORKSPACE_ROOT_ALIAS = '/workspace';
-
-export type SandboxFileEntry = {
-  name: string;
-  path: string;
-  type: 'file' | 'directory' | 'symlink' | 'other';
-  size: number | null;
-  mtimeMs: number | null;
-};
+export { WORKSPACE_ROOT_ALIAS, type SandboxFileEntry };
 
 type PlatformFlags = {
   O_DIRECTORY: number;
@@ -107,12 +105,17 @@ type BunFfiRead = { i32(ptr: number): number };
 const ERRNO_CODES_COMMON: Record<number, string> = {
   1: 'EPERM',
   2: 'ENOENT',
+  5: 'EIO',
+  9: 'EBADF',
+  12: 'ENOMEM',
   13: 'EACCES',
   17: 'EEXIST',
   18: 'EXDEV',
   20: 'ENOTDIR',
   21: 'EISDIR',
   22: 'EINVAL',
+  23: 'ENFILE',
+  24: 'EMFILE',
   28: 'ENOSPC',
   30: 'EROFS',
 };
@@ -221,9 +224,7 @@ function cstring(value: string): Buffer {
 }
 
 function isValidPinnedChildName(name: string): boolean {
-  return (
-    name.length > 0 && name !== '.' && name !== '..' && !name.includes('/') && !name.includes('\0')
-  );
+  return !isForbiddenWorkspacePathComponent(name);
 }
 
 /** A refusal with one stable reason code; the wire error is derived from it. */
@@ -301,24 +302,20 @@ export type ResolvedWorkspacePath = { segments: string[]; relative: string };
  * Normalizes a caller path to segments beneath the workspace root. It is shared
  * by file operations and by the process cwd pin so both refuse the same inputs.
  */
-export function resolveWorkspacePath(input: string, maxDepth = 64): ResolvedWorkspacePath {
-  if (input.length > 1024) throw new SandboxFileError('EINVAL', 'Invalid workspace path');
-  if (input.includes('\0') || input.includes('\\'))
-    throw new SandboxFileError('EINVAL', 'Invalid workspace path');
-  let value = input;
-  if (value.startsWith('/')) {
-    if (value === WORKSPACE_ROOT_ALIAS || value === '/') value = '';
-    else if (value.startsWith(`${WORKSPACE_ROOT_ALIAS}/`))
-      value = value.slice(WORKSPACE_ROOT_ALIAS.length + 1);
-    else throw new SandboxFileError('EACCES', 'The path is outside the workspace');
-  }
-  const segments = value.split('/').filter(segment => segment !== '');
-  for (const segment of segments) {
-    if (segment === '.' || segment === '..')
+export function resolveWorkspacePath(
+  input: string,
+  maxDepth = SANDBOX_FILE_PATH_MAX_DEPTH
+): ResolvedWorkspacePath {
+  const parsed = parseWorkspacePath(input, maxDepth);
+  if (parsed.ok) return parsed.value;
+  switch (parsed.code) {
+    case 'invalid_path':
+      throw new SandboxFileError('EINVAL', 'Invalid workspace path');
+    case 'too_deep':
+      throw new SandboxFileError('EACCES', 'The path is too deep');
+    case 'outside_workspace':
       throw new SandboxFileError('EACCES', 'The path is outside the workspace');
   }
-  if (segments.length > maxDepth) throw new SandboxFileError('EACCES', 'The path is too deep');
-  return { segments, relative: segments.join('/') };
 }
 
 export type WorkspaceDirectoryPin = { cwd: string; close: () => void };
@@ -333,7 +330,7 @@ export type WorkspaceDirectoryPin = { cwd: string; close: () => void };
 export function pinWorkspaceDirectory(
   root: string,
   input: string | undefined,
-  maxDepth = 64
+  maxDepth = SANDBOX_FILE_PATH_MAX_DEPTH
 ): WorkspaceDirectoryPin | null {
   const openFlags = flagsForArch();
   let resolved: ResolvedWorkspacePath;
@@ -442,7 +439,11 @@ export function pinnedDescriptorPath(fd: number): string {
  * Pins a workspace directory with `openat(O_DIRECTORY|O_NOFOLLOW)` and returns
  * the descriptor. The caller closes it with `closePinnedDescriptor`.
  */
-export function openPinnedDirectory(root: string, input: string, maxDepth = 64): number | null {
+export function openPinnedDirectory(
+  root: string,
+  input: string,
+  maxDepth = SANDBOX_FILE_PATH_MAX_DEPTH
+): number | null {
   let resolved: ResolvedWorkspacePath;
   try {
     resolved = resolveWorkspacePath(input, maxDepth);
@@ -668,7 +669,6 @@ export function lstatPinnedChildAt(parentFd: number, name: string): PinnedStatRe
     }
     return { ok: true, stat: decodedStats(buffer) };
   }
-  if (process.platform === 'darwin') return lstatDarwinChildAt(libc, parentFd, name, flags);
   const probe = libc.openat(parentFd, cstring(name), probeOpenFlags(flags), 0);
   if (probe >= 0) {
     try {
@@ -784,14 +784,7 @@ function assertTrustedDirectoryStat(
 }
 
 function assertSafeComponent(name: string): void {
-  if (
-    name.length === 0 ||
-    name === '.' ||
-    name === '..' ||
-    name.includes('/') ||
-    name.includes('\\') ||
-    name.includes('\0')
-  ) {
+  if (isForbiddenWorkspacePathComponent(name) || name.includes('\\')) {
     throw trustedPathError('EACCES', 'Refusing unsafe path component');
   }
 }
@@ -807,7 +800,7 @@ function trustedChildTargetPath(
 
 function errnoCode(value: number): string {
   const table = process.platform === 'darwin' ? ERRNO_CODES_DARWIN : ERRNO_CODES_LINUX;
-  return table[value] ?? 'EACCES';
+  return table[value] ?? `EUNKNOWN_${value}`;
 }
 
 function libcCallError(libc: Libc, message: string): NodeJS.ErrnoException {
@@ -919,20 +912,6 @@ function linuxStats(buffer: Buffer): Stats {
 
 function decodedStats(buffer: Buffer): Stats {
   return process.platform === 'darwin' ? darwinStats(buffer) : linuxStats(buffer);
-}
-
-function lstatDarwinChildAt(
-  libc: Libc,
-  parentFd: number,
-  name: string,
-  flags: PlatformFlags
-): PinnedStatResult {
-  if (typeof libc.fstatat !== 'function') return { ok: false, code: null };
-  const buffer = Buffer.alloc(STAT_BUFFER_BYTES);
-  if (libc.fstatat(parentFd, cstring(name), buffer, flags.AT_SYMLINK_NOFOLLOW) < 0) {
-    return { ok: false, code: errnoCode(libc.errno()) };
-  }
-  return { ok: true, stat: darwinStats(buffer) };
 }
 
 /**
@@ -1387,13 +1366,7 @@ function requireLibc(message = 'Pinned directory traversal is unavailable'): Lib
 }
 
 function assertRemovableComponent(name: string): void {
-  if (
-    name.length === 0 ||
-    name === '.' ||
-    name === '..' ||
-    name.includes('/') ||
-    name.includes('\0')
-  ) {
+  if (isForbiddenWorkspacePathComponent(name)) {
     throw trustedPathError('EACCES', 'Refusing unsafe path component');
   }
 }
@@ -1426,7 +1399,7 @@ export function chownTrustedEntryAt(parentFd: number, name: string, owner: Trust
   }
 }
 
-const MAX_TRUSTED_CHOWN_DEPTH = 64;
+const MAX_TRUSTED_CHOWN_DEPTH = SANDBOX_FILE_PATH_MAX_DEPTH;
 
 function chownTrustedDirectoryContents(
   libc: Libc,
@@ -1537,67 +1510,138 @@ export function ensureTrustedSymlinkAt(
   }
 }
 
-function removeChildDirectory(
-  libc: Libc,
-  flags: PlatformFlags,
-  parentFd: number,
-  name: string,
-  depth: number
-): void {
-  const childFd = libc.openat(
-    parentFd,
-    cstring(name),
-    O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
-    0
-  );
-  if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
+function readTrustedDirectoryNames(
+  dirFd: number,
+  budget: { remaining: number },
+  label: string
+): string[] {
+  const names: string[] = [];
+  const dir = fs.opendirSync(pinnedDescriptorPath(dirFd));
   try {
-    removeDirectoryContents(libc, flags, childFd, depth + 1, name);
+    for (;;) {
+      const entry = dir.readSync();
+      if (entry === null) break;
+      if (budget.remaining <= 0) {
+        throw trustedPathError('EACCES', `Refusing directory with too many entries ${label}`);
+      }
+      budget.remaining -= 1;
+      names.push(entry.name);
+    }
   } finally {
-    closePinnedDescriptor(childFd);
+    dir.closeSync();
   }
-  if (libc.unlinkat(parentFd, cstring(name), flags.AT_REMOVEDIR) !== 0) {
-    throw libcCallError(libc, `Refusing to remove directory ${name}`);
-  }
+  return names;
 }
 
-function removeDirectoryContents(
+async function removeDirectoryContents(
   libc: Libc,
   flags: PlatformFlags,
   dirFd: number,
   depth: number,
   label: string
-): void {
-  if (depth > 64) throw trustedPathError('EACCES', `Refusing deep directory ${label}`);
-  const children = fs.readdirSync(pinnedDescriptorPath(dirFd), { withFileTypes: true });
-  if (children.length > MAX_TREE_ENTRIES) {
-    throw trustedPathError('EACCES', `Refusing directory with too many entries ${label}`);
-  }
-  for (const child of children) {
-    const name = child.name;
-    if (child.isDirectory()) {
-      removeChildDirectory(libc, flags, dirFd, name, depth);
-      continue;
+): Promise<void> {
+  if (depth > SANDBOX_FILE_PATH_MAX_DEPTH)
+    throw trustedPathError('EACCES', `Refusing deep directory ${label}`);
+  type Frame = {
+    parentFd: number;
+    name: string;
+    depth: number;
+    dirFd: number;
+    children: string[];
+    index: number;
+    isRoot: boolean;
+  };
+  const budget = { remaining: MAX_TREE_ENTRIES };
+  const stack: Frame[] = [
+    {
+      parentFd: dirFd,
+      name: label,
+      depth,
+      dirFd,
+      children: readTrustedDirectoryNames(dirFd, budget, label),
+      index: 0,
+      isRoot: true,
+    },
+  ];
+  let work = 0;
+  const step = async (): Promise<void> => {
+    work += 1;
+    if (work >= REMOVE_YIELD_INTERVAL) {
+      work = 0;
+      await yieldToEventLoop();
     }
-    if (libc.unlinkat(dirFd, cstring(name), 0) === 0) continue;
-    const unlinkCode = errnoCode(libc.errno());
-    const message = `Refusing to remove ${name}`;
-    const info = inspectTrustedChild(dirFd, name, message);
-    if (info === null) continue;
-    if (info.kind === 'directory') {
-      removeChildDirectory(libc, flags, dirFd, name, depth);
-      continue;
+  };
+  try {
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      if (frame === undefined) break;
+      if (frame.index < frame.children.length) {
+        const name = frame.children[frame.index];
+        frame.index += 1;
+        if (name === undefined) continue;
+        if (libc.unlinkat(frame.dirFd, cstring(name), 0) === 0) {
+          await step();
+          continue;
+        }
+        const unlinkCode = errnoCode(libc.errno());
+        const message = `Refusing to remove ${name}`;
+        const info = inspectTrustedChild(frame.dirFd, name, message);
+        if (info === null) {
+          await step();
+          continue;
+        }
+        if (info.kind !== 'directory') {
+          throw trustedPathError(unlinkCode, message);
+        }
+        const childFd = libc.openat(
+          frame.dirFd,
+          cstring(name),
+          O_RDONLY | flags.O_DIRECTORY | flags.O_NOFOLLOW | flags.O_CLOEXEC,
+          0
+        );
+        if (childFd < 0) throw libcCallError(libc, `Refusing to remove directory ${name}`);
+        try {
+          if (frame.depth + 1 > SANDBOX_FILE_PATH_MAX_DEPTH) {
+            throw trustedPathError('EACCES', `Refusing deep directory ${name}`);
+          }
+          stack.push({
+            parentFd: frame.dirFd,
+            name,
+            depth: frame.depth + 1,
+            dirFd: childFd,
+            children: readTrustedDirectoryNames(childFd, budget, name),
+            index: 0,
+            isRoot: false,
+          });
+        } catch (error) {
+          closePinnedDescriptor(childFd);
+          throw error;
+        }
+        await step();
+        continue;
+      }
+      stack.pop();
+      if (!frame.isRoot) {
+        closePinnedDescriptor(frame.dirFd);
+        if (libc.unlinkat(frame.parentFd, cstring(frame.name), flags.AT_REMOVEDIR) !== 0) {
+          throw libcCallError(libc, `Refusing to remove directory ${frame.name}`);
+        }
+      }
+      await step();
     }
-    throw trustedPathError(unlinkCode, message);
+  } finally {
+    for (const frame of stack) {
+      if (!frame.isRoot) closePinnedDescriptor(frame.dirFd);
+    }
   }
 }
 
-function removeTrustedEntryUnchecked(
+async function removeTrustedEntryUnchecked(
   libc: Libc,
   flags: PlatformFlags,
   parentFd: number,
   name: string
-): 'removed' | 'missing' {
+): Promise<'removed' | 'missing'> {
   const dirFd = libc.openat(
     parentFd,
     cstring(name),
@@ -1606,7 +1650,7 @@ function removeTrustedEntryUnchecked(
   );
   if (dirFd >= 0) {
     try {
-      removeDirectoryContents(libc, flags, dirFd, 0, name);
+      await removeDirectoryContents(libc, flags, dirFd, 0, name);
     } finally {
       closePinnedDescriptor(dirFd);
     }
@@ -1629,14 +1673,20 @@ function removeTrustedEntryUnchecked(
 }
 
 /** Removes a file, symlink or directory tree relative to a pinned parent. */
-export function removeTrustedEntryAt(parentFd: number, name: string): 'removed' | 'missing' {
+export async function removeTrustedEntryAt(
+  parentFd: number,
+  name: string
+): Promise<'removed' | 'missing'> {
   assertRemovableComponent(name);
   const libc = requireLibc();
   return removeTrustedEntryUnchecked(libc, flagsForArch(), parentFd, name);
 }
 
 /** Removes one path beneath a pinned root, refusing traversal or links. */
-export function removeTrustedPathAt(rootFd: number, relativePath: string): 'removed' | 'missing' {
+export async function removeTrustedPathAt(
+  rootFd: number,
+  relativePath: string
+): Promise<'removed' | 'missing'> {
   if (relativePath.length === 0 || relativePath.includes('\0') || path.isAbsolute(relativePath)) {
     throw trustedPathError('EACCES', 'Refusing unsafe removal path');
   }
@@ -1667,7 +1717,7 @@ export function removeTrustedPathAt(rootFd: number, relativePath: string): 'remo
       current = next;
       owns = true;
     }
-    return removeTrustedEntryUnchecked(libc, flags, current, targetName);
+    return await removeTrustedEntryUnchecked(libc, flags, current, targetName);
   } finally {
     if (owns) closePinnedDescriptor(current);
   }
@@ -1763,7 +1813,8 @@ function copyDirectoryContents(
   depth: number,
   state: CopyState
 ): void {
-  if (depth > 64) throw trustedPathError('EACCES', 'Refusing deep directory copy');
+  if (depth > SANDBOX_FILE_PATH_MAX_DEPTH)
+    throw trustedPathError('EACCES', 'Refusing deep directory copy');
   const children = fs.readdirSync(pinnedDescriptorPath(sourceDirFd), { withFileTypes: true });
   if (children.length > MAX_TREE_ENTRIES) {
     throw trustedPathError('EACCES', 'Refusing directory with too many entries');
@@ -1871,7 +1922,6 @@ type WriteState = Pinned & {
 const UPLOAD_IDLE_MS = 60_000;
 /** A staging file is private until the publish sets its final mode. */
 const STAGING_MODE = 0o600;
-const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
 const COPY_BUFFER_BYTES = 64 * 1024;
 /** Linux and macOS refuse a longer path segment with ENAMETOOLONG. */
@@ -2466,7 +2516,10 @@ export class SandboxFiles {
       const listed = this.loadDirectoryEntries(listFd);
       const parsed = frame.cursor === undefined ? 0 : Number.parseInt(frame.cursor, 10);
       const offset = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
-      const limit = Math.min(Math.max(frame.limit ?? 200, 1), MAX_LIST_LIMIT);
+      const limit = Math.min(
+        Math.max(frame.limit ?? SANDBOX_FILE_LIST_LIMIT_DEFAULT, 1),
+        SANDBOX_FILE_LIST_LIMIT_MAX
+      );
       const entries: SandboxFileEntry[] = [];
       const page = listed.slice(offset, offset + limit);
       const pageNames = new Set(page.map(entry => entry.name));
@@ -2598,7 +2651,7 @@ export class SandboxFiles {
       );
       if (dirFd >= 0) {
         try {
-          if (entryDepth > (this.options.maxDepth ?? 64))
+          if (entryDepth > (this.options.maxDepth ?? SANDBOX_FILE_PATH_MAX_DEPTH))
             throw new SandboxFileError('EACCES', 'The directory tree is too deep');
           const children = fs.readdirSync(this.dirFdPath(dirFd));
           if (children.length > budget.remaining)

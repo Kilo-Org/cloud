@@ -9,7 +9,8 @@ import { SANDBOX_V1_SCOPES, type SandboxV1Scope } from '@kilocode/uts-contracts'
  *
  * Least privilege is fixed here, not in the handlers:
  * - `read` observes metadata, status, changes, audit, chats, turns and interactions. It never
- *   reads workspace file contents (`/files*`, `/changes/file`), never executes, and never writes.
+ *   reads workspace file contents (`/files*`, `/changes/file`), never reads full stored tool
+ *   output (`/tools/*`), never executes, and never writes.
  * - `use` runs the headless workflow (create, files, processes, exec, previews, chats, lifecycle).
  * - `config` manages environments and profiles and reads `/v1/me`; it reaches no sandbox route.
  */
@@ -227,7 +228,8 @@ export const SANDBOX_V1_ROUTE_SCOPES: Readonly<Record<V1RouteId, readonly Sandbo
   'GET /v1/chats/:id/turns/:messageId': [use, read],
   'GET /v1/chats/:id/turns/:messageId/digest': [use, read],
   'GET /v1/chats/:id/events': [use, read],
-  'GET /v1/chats/:id/tools/:ref': [use, read],
+  // Full stored tool outputs can contain workspace file contents and command output.
+  'GET /v1/chats/:id/tools/:ref': [use],
   'GET /v1/chats/:id/interactions': [use, read],
   'POST /v1/chats/:id/interactions/:iid/reply': [use],
   'POST /v1/chats/:id/interactions/:iid/reject': [use],

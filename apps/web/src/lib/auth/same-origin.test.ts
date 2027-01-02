@@ -1,4 +1,5 @@
 import {
+  isBrowserSessionAuth,
   isDeclaredCrossOriginSubmission,
   isForgeableCookieSubmission,
   isSameOriginSubmission,
@@ -159,6 +160,38 @@ describe('submission checks for routes that also serve native clients', () => {
     (headers, forgeable, declaredCrossOrigin) => {
       expect(isForgeableCookieSubmission(submission(headers))).toBe(forgeable);
       expect(isDeclaredCrossOriginSubmission(submission(headers))).toBe(declaredCrossOrigin);
+    }
+  );
+});
+
+describe('isBrowserSessionAuth', () => {
+  const request = (headers: Record<string, string> = {}) =>
+    new Request('https://kilo.test/api/code-indexing/delete', { method: 'POST', headers });
+
+  it.each(['session', 'uts_session'] as const)(
+    'accepts a %s credential regardless of headers',
+    credential => {
+      expect(isBrowserSessionAuth({ credential }, request())).toBe(true);
+      expect(
+        isBrowserSessionAuth({ credential }, request({ authorization: 'Bearer synthetic-token' }))
+      ).toBe(true);
+    }
+  );
+
+  it('accepts an undefined credential without an Authorization header', () => {
+    expect(isBrowserSessionAuth({}, request())).toBe(true);
+  });
+
+  it('refuses an undefined credential with an Authorization header', () => {
+    expect(isBrowserSessionAuth({}, request({ authorization: 'Bearer synthetic-token' }))).toBe(
+      false
+    );
+  });
+
+  it.each(['human_bearer', 'delegated_workload', 'service_assertion'] as const)(
+    'refuses a %s credential',
+    credential => {
+      expect(isBrowserSessionAuth({ credential }, request())).toBe(false);
     }
   );
 });

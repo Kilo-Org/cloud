@@ -8,6 +8,7 @@ import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/or
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getPlatformIntegrationById, isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import {
+  COMPARE_AND_DELETE_SCRIPT,
   hashLinearBotLinkPepper,
   isStoredLinearBotLinkExpired,
   parseStoredLinearBotLink,
@@ -21,15 +22,6 @@ const LINEAR_LINK_SCAN_PREFIX = 'chat-sdk:cache:identity:linear:';
 const LINEAR_LINK_SCAN_BATCH_SIZE = 100;
 const LINEAR_LINK_SCAN_BUDGET_MS = 2000;
 const LINEAR_LINK_SCAN_MAX_KEYS = 1000;
-const LINEAR_LINK_COMPARE_AND_DELETE_SCRIPT = `
-local deleted = 0
-for i = 1, #KEYS do
-  if redis.call('GET', KEYS[i]) == ARGV[i] then
-    deleted = deleted + redis.call('DEL', KEYS[i])
-  end
-end
-return deleted
-`;
 
 /**
  * Thrown when a Linear link is missing, legacy, expired, revoked, bound to a
@@ -61,11 +53,8 @@ function isTrpcErrorCode(error: unknown, code: string): boolean {
 
 type LinearBotLinkAuthorizationInput = {
   state?: StateAdapter;
-  stateAdapter?: StateAdapter;
   identity?: PlatformIdentity;
   platformIntegration?: PlatformIntegration;
-  integration?: PlatformIntegration;
-  providerAccountId?: string;
   linearUserId?: string;
   kiloUserId?: string;
   organizationId?: string;
@@ -73,27 +62,6 @@ type LinearBotLinkAuthorizationInput = {
   signal?: AbortSignal;
   deadlineMs?: number;
 };
-
-function isStateAdapter(value: unknown): value is StateAdapter {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Record<string, unknown>;
-  return typeof candidate.get === 'function' && typeof candidate.set === 'function';
-}
-
-function normalizeAuthorizationInput(
-  first: LinearBotLinkAuthorizationInput | StateAdapter,
-  identityArg?: PlatformIdentity,
-  integrationArg?: PlatformIntegration
-): LinearBotLinkAuthorizationInput {
-  if (isStateAdapter(first)) {
-    return {
-      state: first,
-      identity: identityArg,
-      platformIntegration: integrationArg,
-    };
-  }
-  return first;
-}
 
 function pepperHashMatches(
   storedHash: string,
@@ -124,14 +92,14 @@ function pepperHashMatches(
 
 function linearIdentityForInput(input: {
   identity?: PlatformIdentity;
-  integration?: PlatformIntegration;
-  providerAccountId?: string;
+  platformIntegration?: PlatformIntegration;
   linearUserId?: string;
   organizationId?: string;
 }): PlatformIdentity | null {
   if (input.identity) return input.identity;
-  const userId = input.providerAccountId ?? input.linearUserId;
-  const teamId = input.organizationId ?? input.integration?.platform_installation_id ?? undefined;
+  const userId = input.linearUserId;
+  const teamId =
+    input.organizationId ?? input.platformIntegration?.platform_installation_id ?? undefined;
   if (!userId || !teamId) return null;
   return { platform: PLATFORM.LINEAR, teamId, userId };
 }
@@ -208,7 +176,7 @@ async function deleteLinearLinkIfUnchanged(
   if (observed.rawSnapshot !== null) {
     const client = await getLinearLinkClient(state);
     if (client && typeof client.eval === 'function') {
-      await client.eval(LINEAR_LINK_COMPARE_AND_DELETE_SCRIPT, {
+      await client.eval(COMPARE_AND_DELETE_SCRIPT, {
         keys: [`chat-sdk:cache:${key}`],
         arguments: [observed.rawSnapshot],
       });
@@ -322,16 +290,12 @@ async function rejectLinearLink(
  * closed without unlinking or authorizing.
  */
 export async function assertLinearBotLinkAuthorized(
-  first: LinearBotLinkAuthorizationInput | StateAdapter,
-  identityArg?: PlatformIdentity,
-  integrationArg?: PlatformIntegration
+  input: LinearBotLinkAuthorizationInput
 ): Promise<void> {
-  const input = normalizeAuthorizationInput(first, identityArg, integrationArg);
-  const state = input.state ?? input.stateAdapter;
+  const state = input.state;
   if (!state) throw new Error('Linear link authorization requires bot state');
   const integration =
     input.platformIntegration ??
-    input.integration ??
     (input.integrationId ? await getPlatformIntegrationById(input.integrationId) : undefined);
   if (!integration) throw new Error('Linear link authorization requires an integration');
   const integrationPlatform = (integration as { platform?: string }).platform;
@@ -341,8 +305,7 @@ export async function assertLinearBotLinkAuthorized(
 
   let identity = linearIdentityForInput({
     identity: input.identity,
-    integration,
-    providerAccountId: input.providerAccountId,
+    platformIntegration: integration,
     linearUserId: input.linearUserId,
     organizationId: input.organizationId,
   });

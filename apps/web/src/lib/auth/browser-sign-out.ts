@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useRef } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { LOCAL_SIGN_OUT_SCOPE, SIGN_OUT_SCOPE_PARAM } from '@/lib/auth/sign-out-scope';
+import { clearStoredLocalSessions } from '@/components/cloud-agent-next/local-sessions/local-session-storage';
 import * as utsEndContract from '@/lib/auth/uts-end-contract';
 
 /** The browser session family (UTS is the sole browser session family). */
@@ -195,6 +196,7 @@ function resetBrowserAnalyticsIdentity(): void {
  */
 export function finishConfirmedSignOut(callbackUrl: string): void {
   resetBrowserAnalyticsIdentity();
+  clearStoredLocalSessions();
   notifyPeerTabsOfSignOut();
   window.location.assign(callbackUrl);
 }

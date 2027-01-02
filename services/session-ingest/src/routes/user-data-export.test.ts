@@ -30,6 +30,7 @@ vi.mock('../services/session-creation-fence', () => ({
 }));
 vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: mocks.resolveAccessibleKiloSession,
+  verifyVerifiedKiloSessionAccess: vi.fn(),
 }));
 
 const fixture = {

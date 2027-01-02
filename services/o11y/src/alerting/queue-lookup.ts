@@ -1,26 +1,19 @@
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
+import { CF_API_BASE, fetchQueueApi, type FetchFn } from './queue-api';
 
 type QueryEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
 };
 
-type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
-
 const MAX_LOOKUP_PAGES = 20;
 
-const QueueListResponseSchema = z.discriminatedUnion('success', [
-  z.object({
-    success: z.literal(true),
-    result: z.array(z.object({ queue_name: z.string(), queue_id: z.string() })),
-    result_info: z.object({ total_pages: z.number() }),
-  }),
-  z.object({
-    success: z.literal(false),
-    errors: z.array(z.object({ message: z.string() })).optional(),
-  }),
-]);
+const QueueListSuccessSchema = z.object({
+  success: z.literal(true),
+  result: z.array(z.object({ queue_name: z.string(), queue_id: z.string() })),
+  result_info: z.object({ total_pages: z.number() }),
+});
 
 type QueueEntry = { queue_name: string; queue_id: string };
 
@@ -37,17 +30,8 @@ async function fetchQueuePages(
 ): Promise<QueueEntry[]> {
   const queues: QueueEntry[] = [];
   for (let page = 1; page <= MAX_LOOKUP_PAGES; page++) {
-    const url = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/queues?${query}&page=${page}`;
-    const response = await fetchFn(url, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(5_000),
-    });
-    if (!response.ok) throw new Error(`Queue lookup request failed (${response.status})`);
-    const parsed = QueueListResponseSchema.parse(await response.json());
-    if (!parsed.success) {
-      const details = parsed.errors?.map(error => error.message).join('; ') || 'unknown error';
-      throw new Error(`Queue lookup request failed: ${details}`);
-    }
+    const url = `${CF_API_BASE}/accounts/${env.O11Y_CF_ACCOUNT_ID}/queues?${query}&page=${page}`;
+    const parsed = await fetchQueueApi(fetchFn, token, url, 'Queue lookup', QueueListSuccessSchema);
     queues.push(...parsed.result);
     const totalPages = parsed.result_info.total_pages;
     if (!Number.isInteger(totalPages) || totalPages > MAX_LOOKUP_PAGES)

@@ -59,18 +59,16 @@ describe('native Durable Object retries', () => {
       Promise.all([
         stub.getConfig(),
         stub.getConfigForResponse(),
-        stub.getAuthConfig(),
         stub.listRequests(),
         stub.getRequest(requestId),
+        stub.getDeliveryContext(requestId),
       ]);
 
     const before = await readAll();
-    expect(await stub.isActive()).toBe(true);
     expect(await stub.exists()).toBe(true);
     expect(await stub.authorizeAutomationDispatch(admission)).toBe(true);
     expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(true);
 
-    expect(await stub.isActive()).toBe(true);
     expect(await stub.exists()).toBe(true);
     expect(await stub.authorizeAutomationDispatch(admission)).toBe(true);
     expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(true);
@@ -79,8 +77,28 @@ describe('native Durable Object retries', () => {
     expect(await readAll()).toEqual(before);
     expect((await stub.listRequests()).requests).toHaveLength(1);
     expect((await stub.getRequest(requestId))?.processStatus).toBe('inprogress');
+    expect(await stub.getDeliveryContext(requestId)).toMatchObject({
+      request: { id: requestId, processStatus: 'inprogress' },
+      config: { triggerId },
+    });
     await runInDurableObject(stub, async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBeNull();
+    });
+  });
+
+  it('returns null from getDeliveryContext without recreating schema after delete', async () => {
+    const stub = await configuredTrigger('native-retry-deleted-context');
+    await stub.deleteTrigger();
+
+    expect(await stub.getDeliveryContext('missing')).toBeNull();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const tables = state.storage.sql
+        .exec<{ name: string }>(
+          `SELECT name FROM sqlite_schema WHERE type = 'table'
+           AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`
+        )
+        .toArray();
+      expect(tables).toEqual([]);
     });
   });
 

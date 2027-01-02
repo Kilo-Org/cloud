@@ -17,6 +17,7 @@ import {
   utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
+  utsSocketRecheckDue,
   utsSocketUncheckedGap,
   type UtsSocketLivenessState,
   type UtsSocketRecord,
@@ -187,7 +188,12 @@ export class UserSessionDO extends DurableObject<Env> {
     return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, async () => {
       configureDevLogging(this.env);
       const initial = this.getState(ws);
-      if (initial.utsSid !== undefined && !(await this.revalidateUtsSocket(ws, initial))) return;
+      let state = initial;
+      if (initial.utsSid !== undefined) {
+        const revalidation = await this.revalidateUtsSocket(ws, initial);
+        if (!revalidation.live) return;
+        state = this.getState(ws);
+      }
       if (typeof rawMessage !== 'string') return;
 
       let parsed: unknown;
@@ -203,16 +209,18 @@ export class UserSessionDO extends DurableObject<Env> {
 
       switch (msg.type) {
         case 'context.subscribe': {
-          const state = this.getState(ws);
           let overflowed = false;
+          let changed = false;
           for (const ctx of msg.contexts) {
-            if (state.contexts.size >= MAX_CONTEXTS && !state.contexts.has(ctx)) {
+            if (state.contexts.has(ctx)) continue;
+            if (state.contexts.size >= MAX_CONTEXTS) {
               overflowed = true;
               continue;
             }
             state.contexts.add(ctx);
+            changed = true;
           }
-          this.saveState(ws, state);
+          if (changed) this.saveState(ws, state);
           logger.debug('subscribed', { contexts: msg.contexts, overflowed });
           if (overflowed) {
             const errorMsg = {
@@ -229,19 +237,22 @@ export class UserSessionDO extends DurableObject<Env> {
           break;
         }
         case 'context.unsubscribe': {
-          const state = this.getState(ws);
-          for (const ctx of msg.contexts) state.contexts.delete(ctx);
-          this.saveState(ws, state);
+          let changed = false;
+          for (const ctx of msg.contexts) {
+            if (state.contexts.delete(ctx)) changed = true;
+          }
+          if (changed) this.saveState(ws, state);
           logger.debug('unsubscribed', { contexts: msg.contexts });
           break;
         }
         case 'ack': {
-          const state = this.getState(ws);
+          const previousAcked = state.acked;
+          const ackReceivedChanged = !state.ackReceived;
           // An ack can only cover events already written to this socket, so
           // the stored watermark stays within the socket's own sequence.
           state.acked = Math.min(state.seq, Math.max(state.acked, msg.seq));
           state.ackReceived = true;
-          this.saveState(ws, state);
+          if (ackReceivedChanged || state.acked !== previousAcked) this.saveState(ws, state);
           logger.debug('acked', { seq: msg.seq, acked: state.acked });
           this.checkZombieClose(ws, state);
           break;
@@ -278,8 +289,9 @@ export class UserSessionDO extends DurableObject<Env> {
         if (!state.contexts.has(context)) continue;
         let deliveredState = state;
         if (state.utsSid !== undefined) {
-          if (!(await this.revalidateUtsSocket(ws, state))) continue;
-          deliveredState = this.getState(ws);
+          const revalidation = await this.revalidateUtsSocket(ws, state);
+          if (!revalidation.live) continue;
+          deliveredState = revalidation.state;
           if (!deliveredState.contexts.has(context)) continue;
         }
         deliveredState.seq += 1;
@@ -388,9 +400,12 @@ export class UserSessionDO extends DurableObject<Env> {
     ws: WebSocket,
     state: SocketState = this.getState(ws),
     options: { force?: boolean; scheduleAlarm?: boolean } = {}
-  ): Promise<boolean> {
-    if (state.utsSid === undefined) return true;
+  ): Promise<{ live: boolean; state: SocketState }> {
+    if (state.utsSid === undefined) return { live: true, state };
+    let revalidatedState: SocketState = state;
     let changed = false;
+    let persisted = false;
+    const recheckDue = options.force === true || utsSocketRecheckDue(state, Date.now());
     const live = await revalidateUtsSocketBinding(
       ws,
       state,
@@ -403,13 +418,22 @@ export class UserSessionDO extends DurableObject<Env> {
         ...(options.force !== undefined ? { force: options.force } : {}),
         persist: patch => {
           const current = this.getState(ws);
-          this.saveState(ws, { ...current, ...patch });
+          const next = { ...current, ...patch };
+          this.saveState(ws, next);
+          revalidatedState = next;
+          persisted = true;
           changed = true;
         },
       }
     );
-    if (changed && options.scheduleAlarm !== false) await this.armUtsAlarm();
-    return live;
+    if (changed && options.scheduleAlarm !== false) {
+      await this.armUtsAlarm();
+      if (live && persisted) revalidatedState = this.getState(ws);
+    }
+    if (live && recheckDue && !persisted) {
+      revalidatedState = this.getState(ws);
+    }
+    return { live, state: revalidatedState };
   }
 
   private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {

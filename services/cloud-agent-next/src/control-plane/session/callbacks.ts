@@ -5,6 +5,7 @@ import {
   type CallbackJobQueueFitResult,
 } from '../../callbacks/queue-payload.js';
 import { isWorkspaceCallbackTargetUrl } from '@kilocode/worker-utils/cloud-agent-authority';
+import { withTimeout } from '@kilocode/worker-utils';
 import { createMessageId } from '../../session/message-id.js';
 import {
   CallbackJobSchema,
@@ -32,12 +33,14 @@ import { projectTerminalClientError } from '../../session/terminal-error-project
 import type { TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import { messageFailureText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
-import { projectSettledMessageFailure, type ControlPlaneReportFacts } from './reports.js';
+import type { ControlPlaneReportFacts } from './message-settlement.js';
+import { projectSettledMessageFailure } from './reports.js';
 import { selectWebhookCallbackAuth } from '../../callbacks/callback-auth.js';
 
 export const CALLBACK_OUTBOX_PREFIX = 'callback_outbox:';
 export const CALLBACK_ENQUEUE_MAX_ATTEMPTS = 5;
 export const CALLBACK_ENQUEUE_RETRY_MS = 30_000;
+export const CALLBACK_QUEUE_SEND_TIMEOUT_MS = 10_000;
 export const QUESTION_CALLBACK_MAX_PENDING = 4;
 export const QUESTION_CALLBACK_MAX_PER_WINDOW = 4;
 export const QUESTION_CALLBACK_WINDOW_MS = 60_000;
@@ -594,6 +597,35 @@ export function createMessageCallbacks(
       }
     }
 
+    function deferUnsent(entry: ReadyEntry): void {
+      const deferred: PendingCallbackJob = {
+        ...entry.parsed,
+        dueAt: now + CALLBACK_ENQUEUE_RETRY_MS,
+      };
+      storage.kv.put(entry.key, deferred);
+      cachePut(entry.key, deferred, generation);
+    }
+
+    async function sendWithDeadline(
+      send: () => Promise<unknown>
+    ): Promise<'sent' | 'rejected' | 'timedOut'> {
+      let timedOut = false;
+      try {
+        const operation = send();
+        await withTimeout(
+          operation,
+          CALLBACK_QUEUE_SEND_TIMEOUT_MS,
+          'Callback queue send timed out',
+          () => {
+            timedOut = true;
+          }
+        );
+        return 'sent';
+      } catch {
+        return timedOut ? 'timedOut' : 'rejected';
+      }
+    }
+
     for (const [key, parsed] of entries) {
       if (!parsed) {
         logger
@@ -644,13 +676,20 @@ export function createMessageCallbacks(
 
     const sendBatch = queue.sendBatch;
     if (typeof sendBatch !== 'function') {
-      for (const entry of ready) {
-        try {
-          await queue.send(entry.message);
+      for (let index = 0; index < ready.length; index += 1) {
+        const entry = ready[index];
+        const outcome = await sendWithDeadline(() => queue.send(entry.message));
+        if (outcome === 'sent') {
           storage.kv.delete(entry.key);
           cacheDelete(entry.key, generation);
-        } catch {
+        } else if (outcome === 'rejected') {
           failEnqueue(entry.key, entry.parsed, entry.attempts);
+        } else {
+          failEnqueue(entry.key, entry.parsed, entry.attempts);
+          for (const unsent of ready.slice(index + 1)) {
+            deferUnsent(unsent);
+          }
+          return;
         }
       }
       return;
@@ -663,18 +702,21 @@ export function createMessageCallbacks(
       return entries.map(entry => ({ body: entry.message, contentType: 'json' }));
     }
 
-    async function flush(entries: ReadyEntry[]): Promise<void> {
-      try {
-        await batchSender.call(queue, buildBatchMessages(entries));
+    async function flush(entries: ReadyEntry[]): Promise<'continued' | 'timedOut'> {
+      const outcome = await sendWithDeadline(() =>
+        batchSender.call(queue, buildBatchMessages(entries))
+      );
+      if (outcome === 'sent') {
         for (const entry of entries) {
           storage.kv.delete(entry.key);
           cacheDelete(entry.key, generation);
         }
-      } catch {
-        for (const entry of entries) {
-          failEnqueue(entry.key, entry.parsed, entry.attempts);
-        }
+        return 'continued';
       }
+      for (const entry of entries) {
+        failEnqueue(entry.key, entry.parsed, entry.attempts);
+      }
+      return outcome === 'timedOut' ? 'timedOut' : 'continued';
     }
 
     const prepared = ready.map(entry => ({
@@ -682,6 +724,7 @@ export function createMessageCallbacks(
       serializedBytes: utf8Encoder.encode(JSON.stringify(entry.message)).byteLength,
     }));
 
+    const batches: ReadyEntry[][] = [];
     let batch: ReadyEntry[] = [];
     let batchBytes = CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES;
     for (const { entry, serializedBytes } of prepared) {
@@ -694,7 +737,7 @@ export function createMessageCallbacks(
             serializedBytes >
             CALLBACK_QUEUE_SEND_BATCH_MAX_SERIALIZED_BYTES)
       ) {
-        await flush(batch);
+        batches.push(batch);
         batch = [];
         batchBytes = CALLBACK_QUEUE_SEND_BATCH_ARRAY_BRACKETS_BYTES;
       }
@@ -705,7 +748,17 @@ export function createMessageCallbacks(
       batchBytes += CALLBACK_QUEUE_SEND_BATCH_ENTRY_OVERHEAD_BYTES + serializedBytes;
     }
     if (batch.length > 0) {
-      await flush(batch);
+      batches.push(batch);
+    }
+
+    for (let index = 0; index < batches.length; index += 1) {
+      const outcome = await flush(batches[index]);
+      if (outcome === 'timedOut') {
+        for (const unsent of batches.slice(index + 1).flat()) {
+          deferUnsent(unsent);
+        }
+        return;
+      }
     }
   }
 

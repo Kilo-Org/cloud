@@ -14,60 +14,12 @@ import {
 } from './broker-auth';
 import type { BROKER_PROOF_CONFIG_ERROR_CODES, BrokerMethod } from './broker-auth';
 import { SecretCrudChallengeLookupRequestSchema } from './secret-crud';
+import { base64url as toBase64url, mintUnboundedBrokerCallerProof } from './testing';
 import { MintRequestSchema } from './token';
 
 const KEY = 'broker-test-key-that-is-long-enough-0123456789';
 const PREVIOUS_KEY = 'broker-previous-key-that-is-long-enough-98765';
 const NOW = BROKER_CALLER_BUCKET_MS * 1000;
-
-function toBase64url(bytes: Uint8Array): string {
-  const binString = Array.from(bytes, byte => String.fromCodePoint(byte)).join('');
-  return btoa(binString).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function unboundedCanonicalArgument(value: unknown): string {
-  if (value === undefined) return 'undefined';
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
-    return JSON.stringify(value);
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) return JSON.stringify(value);
-  if (Array.isArray(value)) {
-    return `[${Array.from(value, unboundedCanonicalArgument).join(',')}]`;
-  }
-  if (typeof value === 'object') {
-    const prototype: unknown = Object.getPrototypeOf(value);
-    if (prototype === Object.prototype || prototype === null) {
-      const members = Object.entries(value)
-        .filter(([, member]) => member !== undefined)
-        .sort(([left], [right]) => (left < right ? -1 : 1))
-        .map(([key, member]) => `${JSON.stringify(key)}:${unboundedCanonicalArgument(member)}`);
-      return `{${members.join(',')}}`;
-    }
-  }
-  throw new TypeError('a broker RPC argument is not plain data');
-}
-
-async function mintUnboundedProof(
-  method: BrokerMethod,
-  caller: string,
-  args: readonly unknown[]
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const digest = new Uint8Array(
-    await crypto.subtle.digest('SHA-256', encoder.encode(unboundedCanonicalArgument(args)))
-  );
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(KEY),
-    { name: 'HMAC', hash: 'SHA-384' },
-    false,
-    ['sign']
-  );
-  const bucket = Math.floor(NOW / BROKER_CALLER_BUCKET_MS);
-  const message = `v3\nSecretsBroker\n${method}\nproduction\n${caller}\n${bucket}\n${toBase64url(digest)}`;
-  const tag = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(message)));
-  return `v3.${toBase64url(tag)}`;
-}
 
 function nestedValue(containers: number): unknown {
   let value: unknown = 'leaf';
@@ -248,7 +200,9 @@ describe('broker caller proof', () => {
       await expect(mintBrokerCallerProof(KEY, ...call, NOW, args)).rejects.toBeInstanceOf(
         RangeError
       );
-      const proof = await mintUnboundedProof(call[0], call[2], args);
+      const proof = await mintUnboundedBrokerCallerProof(KEY, call[0], call[2], args, {
+        now: NOW,
+      });
       await expect(verifyBrokerCallerProof(KEY, ...call, proof, NOW, args)).resolves.toBe(false);
     }
     for (const cyclic of [cyclicObject, cyclicArray]) {
@@ -298,7 +252,9 @@ describe('broker caller proof', () => {
       await expect(mintBrokerCallerProof(KEY, ...call, NOW, rejected)).rejects.toBeInstanceOf(
         RangeError
       );
-      const unboundedProof = await mintUnboundedProof(call[0], call[2], rejected);
+      const unboundedProof = await mintUnboundedBrokerCallerProof(KEY, call[0], call[2], rejected, {
+        now: NOW,
+      });
       await expect(
         verifyBrokerCallerProof(KEY, ...call, unboundedProof, NOW, rejected)
       ).resolves.toBe(false);

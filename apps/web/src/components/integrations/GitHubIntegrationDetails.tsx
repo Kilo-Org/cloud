@@ -20,7 +20,6 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { DevAddGitHubInstallationCard } from './DevAddGitHubInstallationCard';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
-import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
 import { buildGitHubInstallState } from './github-install-state';
@@ -337,11 +336,6 @@ function GitHubIntegrationDetailsContent({
       }`
     : null;
 
-  // Fetch organization data to check GitHub app type
-  const { data: organizationData } = useOrganizationWithMembers(organizationId ?? '', {
-    enabled: !!organizationId && !appReturnPath,
-  });
-
   // Fetch GitHub App installation status
   const {
     data: installationData,
@@ -423,13 +417,11 @@ function GitHubIntegrationDetailsContent({
     enabled: Boolean(appReturnPath),
   });
 
-  // Determine which GitHub App to use based on organization settings
+  // App-return flows select the GitHub App from the organization's app type query.
   const githubAppName = useMemo(() => {
-    const isLiteApp = appReturnPath
-      ? onboardingAppType === 'lite'
-      : organizationData?.settings?.github_app_type === 'lite';
+    const isLiteApp = Boolean(appReturnPath) && onboardingAppType === 'lite';
     return getGitHubAppName(isLiteApp ? 'lite' : 'standard');
-  }, [appReturnPath, onboardingAppType, organizationData?.settings?.github_app_type]);
+  }, [appReturnPath, onboardingAppType]);
 
   // Check if user has pending installation in another org.
   const { data: pendingCheck } = useQuery({
@@ -1019,7 +1011,8 @@ function GitHubIntegrationDetailsContent({
                   onClick={() => {
                     window.open(
                       `https://github.com/apps/${githubAppName}/installations/${installation.installationId}`,
-                      '_blank'
+                      '_blank',
+                      'noopener,noreferrer'
                     );
                   }}
                 >

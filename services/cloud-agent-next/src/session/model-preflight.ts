@@ -27,42 +27,45 @@ type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
   requestedModel?: string;
 };
 
-function assertPrefetchedMetadataIdentity(
-  metadata: CloudAgentSessionState,
+export function assertPrefetchedMetadataIdentity(
+  metadata: CloudAgentSessionState | null | undefined,
   userId: string,
   sessionId: string
 ): void {
+  if (metadata == null) return;
   if (metadata.identity.userId !== userId || metadata.identity.sessionId !== sessionId) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
   }
 }
 
-async function requireSessionMetadata(
-  input: StoredSessionPreflightInput
-): Promise<CloudAgentSessionState> {
-  const prefetched = input.metadata;
-  if (prefetched === null) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
-  }
-  if (prefetched !== undefined) {
-    assertPrefetchedMetadataIdentity(prefetched, input.userId, input.cloudAgentSessionId);
-  }
-  const metadata =
-    prefetched ??
-    (await fetchSessionMetadata(
-      input.env,
-      input.userId,
-      input.cloudAgentSessionId,
-      input.replayBudget
-    ));
+export function validateSessionMetadata(
+  metadata: CloudAgentSessionState | null,
+  input: { userId: string; cloudAgentSessionId: string }
+): CloudAgentSessionState {
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }
+  assertPrefetchedMetadataIdentity(metadata, input.userId, input.cloudAgentSessionId);
   const retiredReason = retiredRuntimeMessage(metadata);
   if (retiredReason !== null) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: retiredReason });
   }
   return metadata;
+}
+
+async function requireSessionMetadata(
+  input: StoredSessionPreflightInput
+): Promise<CloudAgentSessionState> {
+  const raw =
+    input.metadata !== undefined
+      ? input.metadata
+      : await fetchSessionMetadata(
+          input.env,
+          input.userId,
+          input.cloudAgentSessionId,
+          input.replayBudget
+        );
+  return validateSessionMetadata(raw, input);
 }
 
 export async function preflightSessionRuntime(

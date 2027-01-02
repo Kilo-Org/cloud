@@ -69,18 +69,23 @@ import {
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   admitPaidModelRequestStatements,
+  outstandingPermitPredicateSql,
   CASE_INFERENCE_MAX_REQUESTS,
+  paidCaseBudgetBookedExhausted,
   paidCaseBudgetExhausted,
   paidCaseBudgetFromRow,
   paidCaseBudgetStatement,
+  paidCasePermitAndBudgetStatement,
+  paidCaseSelectedPermitAndBudgetStatement,
   readPaidCaseBudget,
-  readPaidCaseRunWithBudget,
+  readPaidCaseRunWithBudgetAndPayerSnapshot,
   paidModelRequestAdmission,
   refusePaidModelRequestStatements,
   selectPaidModelRequestPayerStatements,
   terminalizeCaseGenerationStatements,
   type PaidCaseBudget,
   type PaidCaseKey,
+  type PaidCasePayerSnapshot,
   type PaidCaseRunRow,
   type PaidModelRequestRow,
 } from './paid-case-store';
@@ -176,6 +181,8 @@ export type CaseInferenceFailure = {
 };
 
 export type CaseInferencePayer = {
+  /** Request-local permit and budget snapshot read with the selection batch. */
+  permitCheck?: { blocked: boolean; budget: PaidCaseBudget };
   ownerType: 'user' | 'organization';
   ownerId: string;
   modelRequestId: string;
@@ -241,6 +248,12 @@ export type CaseInferencePayerResolver = (input: {
   /** Minted once per model request; a rotation reuses it with a new assignment. */
   modelRequestId: string;
   liveRun?: PaidCaseRunRow;
+  /**
+   * Request-local identity/veto snapshot read with the initial live-run batch. When omitted
+   * the standalone resolver reads its own identity; when present it is validated against the
+   * signed invocation and reused across payer rotations.
+   */
+  payerSnapshot?: PaidCasePayerSnapshot | null;
 }) => Promise<CaseInferencePayer | CaseInferencePayerRefusal | null>;
 
 type PayerSelectionIdentityRow = {
@@ -660,9 +673,14 @@ export async function handleCaseInference(
 
   const caseKey = caseKeyFromInvocation(invocation);
   const requestedModelRequestId = input.request.headers.get(BENCHMARK_MODEL_REQUEST_ID_HEADER);
-  const { run: caseRunRow, budget: initialBudget } = await readPaidCaseRunWithBudget(input.db, {
+  const {
+    run: caseRunRow,
+    budget: initialBudget,
+    payerSnapshot: initialPayerSnapshot,
+  } = await readPaidCaseRunWithBudgetAndPayerSnapshot(input.db, {
     key: caseKey,
     generation: invocation.generation,
+    runId: invocation.runId,
     excludeModelRequestId: requestedModelRequestId ?? '',
   });
   const live = liveCaseRunRow(caseRunRow, invocation);
@@ -742,22 +760,27 @@ export async function handleCaseInference(
   if (input.request.signal.aborted) return cancelled();
 
   const budgetCap = (
-    budget: PaidCaseBudget
+    budget: PaidCaseBudget,
+    exhausted = paidCaseBudgetExhausted(budget)
   ): { code: CaseInferenceCapCode; message: string } | null => {
     if (budget.executedRequests >= CASE_INFERENCE_MAX_REQUESTS)
       return {
         code: 'case_request_limit_exceeded',
         message: 'This case generation exhausted its model request budget.',
       };
-    if (paidCaseBudgetExhausted(budget))
+    if (exhausted)
       return {
         code: 'case_spend_limit_exceeded',
         message: 'This case generation exhausted its spend budget.',
       };
     return null;
   };
-  const preSelectionCap = budgetCap(initialBudget);
-  if (preSelectionCap) return limitResponse(preSelectionCap.code, preSelectionCap.message);
+  const hardPreSelectionCap = budgetCap(
+    initialBudget,
+    paidCaseBudgetBookedExhausted(initialBudget)
+  );
+  if (hardPreSelectionCap)
+    return limitResponse(hardPreSelectionCap.code, hardPreSelectionCap.message);
 
   if (!deps.resolvePayer)
     // No payer boundary means an unauthenticated inference call would bill nobody. Nothing
@@ -790,6 +813,7 @@ export async function handleCaseInference(
       invocation,
       api: input.api,
       modelRequestId,
+      payerSnapshot: initialPayerSnapshot,
       ...(initialLiveRun ? { liveRun: initialLiveRun } : {}),
     });
     initialLiveRun = undefined;
@@ -1132,6 +1156,7 @@ export async function createCaseInferenceDeps(
     api,
     modelRequestId,
     liveRun,
+    payerSnapshot,
   }) => {
     const key = caseKeyFromInvocation(invocation);
     if (liveRun) {
@@ -1147,53 +1172,78 @@ export async function createCaseInferenceDeps(
       )
         return null;
     }
-    const identity = liveRun?.executor_run_id
-      ? await env.BENCH_DB.prepare(
-          `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
-              profile.status AS veto_status
-           FROM benchmark_runs AS run
-           LEFT JOIN benchmark_profiles AS profile
-             ON ${permanentProfileFailureMatchSql('profile', {
-               router: 'run.router',
-               model: '?',
-               variant: '?',
-               engineIdentity: '?',
-             })}
-           WHERE run.id = ?
-           LIMIT 1`
-        )
-          .bind(key.model, key.variant, key.engineIdentity, liveRun.executor_run_id)
-          .first<PayerSelectionIdentityRow>()
-      : await env.BENCH_DB.prepare(
-          `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
-              profile.status AS veto_status
-           FROM benchmark_case_runs AS case_run
-           LEFT JOIN benchmark_runs AS run ON run.id = case_run.executor_run_id
-           LEFT JOIN benchmark_profiles AS profile
-             ON ${permanentProfileFailureMatchSql('profile', {
-               router: 'run.router',
-               model: '?',
-               variant: '?',
-               engineIdentity: '?',
-             })}
-           WHERE case_run.engine_identity = ? AND case_run.model = ? AND case_run.variant = ?
-             AND case_run.rep = ? AND case_run.case_id = ?
-             AND case_run.status = 'running' AND case_run.generation = ?
-             AND case_run.executor_run_id IS NOT NULL
-           LIMIT 1`
-        )
-          .bind(
-            key.model,
-            key.variant,
-            key.engineIdentity,
-            key.engineIdentity,
-            key.model,
-            key.variant,
-            key.rep,
-            key.caseId,
-            invocation.generation
+    let identity: PayerSelectionIdentityRow | null;
+    if (payerSnapshot !== undefined) {
+      // A supplied snapshot must belong to the exact signed invocation; a mismatched or
+      // absent row is never a reason to fall back to another identity.
+      if (
+        !payerSnapshot ||
+        payerSnapshot.runId !== invocation.runId ||
+        payerSnapshot.generation !== invocation.generation ||
+        payerSnapshot.engineIdentity !== key.engineIdentity ||
+        payerSnapshot.model !== key.model ||
+        payerSnapshot.variant !== key.variant ||
+        payerSnapshot.rep !== key.rep ||
+        payerSnapshot.caseId !== key.caseId ||
+        (liveRun !== undefined && liveRun.executor_run_id !== invocation.runId)
+      )
+        return null;
+      identity = {
+        benchmark_user_id: payerSnapshot.benchmarkUserId,
+        benchmark_org_id: payerSnapshot.benchmarkOrgId,
+        router: payerSnapshot.router,
+        repetitions: payerSnapshot.repetitions,
+        veto_status: payerSnapshot.vetoStatus,
+      };
+    } else {
+      identity = liveRun?.executor_run_id
+        ? await env.BENCH_DB.prepare(
+            `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
+                profile.status AS veto_status
+             FROM benchmark_runs AS run
+             LEFT JOIN benchmark_profiles AS profile
+               ON ${permanentProfileFailureMatchSql('profile', {
+                 router: 'run.router',
+                 model: '?',
+                 variant: '?',
+                 engineIdentity: '?',
+               })}
+             WHERE run.id = ?
+             LIMIT 1`
           )
-          .first<PayerSelectionIdentityRow>();
+            .bind(key.model, key.variant, key.engineIdentity, liveRun.executor_run_id)
+            .first<PayerSelectionIdentityRow>()
+        : await env.BENCH_DB.prepare(
+            `SELECT run.benchmark_user_id, run.benchmark_org_id, run.router, run.repetitions,
+                profile.status AS veto_status
+             FROM benchmark_case_runs AS case_run
+             LEFT JOIN benchmark_runs AS run ON run.id = case_run.executor_run_id
+             LEFT JOIN benchmark_profiles AS profile
+               ON ${permanentProfileFailureMatchSql('profile', {
+                 router: 'run.router',
+                 model: '?',
+                 variant: '?',
+                 engineIdentity: '?',
+               })}
+             WHERE case_run.engine_identity = ? AND case_run.model = ? AND case_run.variant = ?
+               AND case_run.rep = ? AND case_run.case_id = ?
+               AND case_run.status = 'running' AND case_run.generation = ?
+               AND case_run.executor_run_id IS NOT NULL
+             LIMIT 1`
+          )
+            .bind(
+              key.model,
+              key.variant,
+              key.engineIdentity,
+              key.engineIdentity,
+              key.model,
+              key.variant,
+              key.rep,
+              key.caseId,
+              invocation.generation
+            )
+            .first<PayerSelectionIdentityRow>();
+    }
     if (
       !identity ||
       !identity.benchmark_user_id ||
@@ -1222,6 +1272,11 @@ export async function createCaseInferenceDeps(
       executorUserId: benchmarkUserId,
       usageId,
       platformOrganizationId: benchmarkOrgId,
+      // Reservations left by unbooked admitted requests are booked before a spend stop.
+      ignoreAdmittedReservations: true,
+      // The initial snapshot already carried the fresh veto; a rotation reuses request-local
+      // identity and must still fence a terminal verdict that landed between payers.
+      enforcePermanentFailure: payerSnapshot !== undefined && liveRun === undefined,
     });
     const selected = await env.BENCH_DB.batch([
       ...selectionStatements,
@@ -1232,6 +1287,11 @@ export async function createCaseInferenceDeps(
          LEFT JOIN paid_benchmark_quotes AS quote ON quote.id = pool.quote_id
          WHERE model.id = ? LIMIT 1`
       ).bind(modelRequestId),
+      paidCaseSelectedPermitAndBudgetStatement(env.BENCH_DB, {
+        modelRequestId,
+        key,
+        generation: invocation.generation,
+      }),
     ]);
     const row = batchRow<PaidModelRequestRow>(selected, selectionStatements.length - 1);
     if (!row) return null;
@@ -1241,6 +1301,7 @@ export async function createCaseInferenceDeps(
         row.reason === 'case_spend_limit_exceeded'
       )
         return refused(row.reason);
+      if (row.reason === 'permanently_failed') return refused('permanently_failed');
       return null;
     }
     if (row.state !== 'selecting') return null;
@@ -1249,6 +1310,13 @@ export async function createCaseInferenceDeps(
     // The executor is the run's benchmark identity and the actor is the paying member; they
     // are different accounts for an owner pool, so never compare one to the other.
     if (row.executor_user_id !== null && row.executor_user_id !== benchmarkUserId) return null;
+
+    const permitRow = batchRow<Record<string, unknown>>(selected, selectionStatements.length + 1);
+    const permitBudget = paidCaseBudgetFromRow(permitRow);
+    const permitCheck = {
+      blocked: Number(permitRow?.blocked ?? 0) > 0 || permitBudget.reservedMicrodollars > 0,
+      budget: permitBudget,
+    };
 
     if (row.platform_covered === 1) {
       const platformOrgId = row.platform_organization_id ?? benchmarkOrgId;
@@ -1274,6 +1342,7 @@ export async function createCaseInferenceDeps(
         // A platform-covered call has no pool owner: Kilo pays. The two owner fields exist
         // only because this summary type is shared with pool payers, and the refusal path
         // that reads them is never reached for a platform selection.
+        permitCheck,
         ownerType: 'user',
         ownerId: '',
         modelRequestId,
@@ -1324,6 +1393,7 @@ export async function createCaseInferenceDeps(
       projectId: poolProject,
     };
     return {
+      permitCheck,
       ownerType: row.owner_type,
       ownerId: row.owner_id,
       modelRequestId,
@@ -1479,21 +1549,17 @@ async function poolPermitAndCaseBudget(
   modelRequestId: string,
   budgetInput: { key: PaidCaseKey; generation: number; excludeModelRequestId: string }
 ): Promise<{ blocked: boolean; budget: PaidCaseBudget }> {
-  const results = await db.batch([
-    db
-      .prepare(
-        `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
-        WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
-          AND outstanding.owner_type = ? AND outstanding.owner_id = ?
-          AND outstanding.id <> ?
-        LIMIT 1`
-      )
-      .bind(payer.ownerType, payer.ownerId, modelRequestId),
-    paidCaseBudgetStatement(db, budgetInput),
-  ]);
-  const budget = paidCaseBudgetFromRow(results[1]?.results?.[0]);
+  const row = await paidCasePermitAndBudgetStatement(db, {
+    ownerType: payer.ownerType,
+    ownerId: payer.ownerId,
+    modelRequestId,
+    key: budgetInput.key,
+    generation: budgetInput.generation,
+    excludeModelRequestId: budgetInput.excludeModelRequestId,
+  }).first<Record<string, unknown>>();
+  const budget = paidCaseBudgetFromRow(row);
   return {
-    blocked: (results[0]?.results?.length ?? 0) > 0 || budget.reservedMicrodollars > 0,
+    blocked: Number(row?.blocked ?? 0) > 0 || budget.reservedMicrodollars > 0,
     budget,
   };
 }
@@ -1542,7 +1608,7 @@ async function awaitPriorReceiptBooking(
   // pool-account guard skips entirely. It still checks the generation's own budget in one round
   // trip so an unbooked platform receipt is accounted for before forwarding.
   if (payer.platformOrganizationId !== null) {
-    const initial = await check();
+    const initial = payer.permitCheck ?? (await check());
     if (!initial.blocked) return { status: 'clear', budget: initial.budget };
     const platformBudgetMs = Math.min(PRIOR_RECEIPT_WAIT_MS, requestDeadline - now());
     if (platformBudgetMs <= 0) return { status: 'pending', budget: initial.budget };
@@ -1558,11 +1624,15 @@ async function awaitPriorReceiptBooking(
     const outcome = await check();
     return { status: outcome.blocked ? 'pending' : 'clear', budget: outcome.budget };
   }
+  // The common path has no outstanding permit and no unbooked reservation; its budget read
+  // already proves dispatch is unblocked, so skip the receipt reconcile entirely. A blocked
+  // permit or reservation still gets the bounded reconcile and a post-reconcile check, which
+  // is also what gives a reservation-based cap its chance to book before being treated as
+  // final.
+  const initial = payer.permitCheck ?? (await check());
+  if (!initial.blocked) return { status: 'clear', budget: initial.budget };
   const budgetMs = Math.min(PRIOR_RECEIPT_WAIT_MS, requestDeadline - now());
-  if (budgetMs <= 0) {
-    const outcome = await check();
-    return { status: outcome.blocked ? 'pending' : 'clear', budget: outcome.budget };
-  }
+  if (budgetMs <= 0) return { status: 'pending', budget: initial.budget };
   // Exactly one reconcile per request: the helper polls internally, so calling it in a loop
   // here would poll twice. Its awaits are bounded by the same deadline and abort.
   await deps.reconcilePayer?.(payer, {
@@ -1779,9 +1849,7 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
     ),
     env.BENCH_DB.prepare(
       `SELECT 1 AS blocked FROM paid_model_requests AS outstanding
-       WHERE outstanding.state = 'admitted' AND outstanding.platform_covered = 0
-         AND outstanding.owner_type = ? AND outstanding.owner_id = ?
-         AND outstanding.id <> ?
+       WHERE ${outstandingPermitPredicateSql('outstanding', '?', '?', '?')}
        LIMIT 1`
     ).bind(stored.owner_type, stored.owner_id, assignment.modelRequestId),
     paidCaseBudgetStatement(env.BENCH_DB, {

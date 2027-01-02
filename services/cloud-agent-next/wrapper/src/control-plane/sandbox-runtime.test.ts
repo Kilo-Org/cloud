@@ -246,9 +246,19 @@ describe('sandbox runtime process inventory', () => {
       runtime.disconnected();
       expect(runtime.inventory()).toEqual([]);
 
-      const exits = frames.filter(frame => frame.type === 'sandbox.process.exit').length;
+      const exitFrames = frames.filter(frame => frame.type === 'sandbox.process.exit');
+      const liveExit = exitFrames[0];
+      expect(liveExit).toMatchObject({
+        type: 'sandbox.process.exit',
+        processId: 'p-runtime',
+        exitCode: 0,
+      });
+      expect(liveExit).not.toHaveProperty('timedOut');
+      expect(liveExit).not.toHaveProperty('signal');
       runtime.resume();
-      expect(frames.filter(frame => frame.type === 'sandbox.process.exit')).toHaveLength(exits + 1);
+      const replayedExits = frames.filter(frame => frame.type === 'sandbox.process.exit');
+      expect(replayedExits).toHaveLength(exitFrames.length + 1);
+      expect(replayedExits.at(-1)).toEqual(liveExit);
       expect(runtime.inventory()).toEqual([]);
     } finally {
       await runtime.shutdown();
@@ -2182,6 +2192,7 @@ describe('sandbox Linux preparation isolation', () => {
           homeRoots,
           sandboxWorkload: workload,
           spawnSetup: createSetupSpawn({ enabled: false }),
+          allowFileProtocolForTest: true,
           inheritedEnv: { PATH: process.env.PATH, WRAPPER_PRIVATE_ENV: 'private fixture' },
           timers: CONTROL_PLANE_TIMERS,
           emit: () => undefined,

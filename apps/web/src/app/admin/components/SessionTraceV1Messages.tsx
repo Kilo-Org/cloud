@@ -9,7 +9,6 @@ import { useTraceMessageVirtualization } from './useTraceMessageVirtualization';
 import type { RegisterRow } from './useTraceMessageVirtualization';
 
 export {
-  computeV1TraceMessageWindow,
   V1_TRACE_OVERSCAN,
   V1_TRACE_ROW_STRIDE,
   V1_TRACE_VIEWPORT_HEIGHT,

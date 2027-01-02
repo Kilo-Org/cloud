@@ -69,9 +69,9 @@ describe('workspace pull request selection SQL', () => {
 
   it('joined tenant-specialized session PR queries avoid a worktree subquery and bind one parameter', () => {
     const queries = [
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'user' }),
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'organization' }),
-      createSessionAssociatedPr({ workspaceMatch: 'joined', tenant: 'mixed' }),
+      createSessionAssociatedPr({ tenant: 'user' }),
+      createSessionAssociatedPr({ tenant: 'organization' }),
+      createSessionAssociatedPr({ tenant: 'mixed' }),
     ];
     for (const query of queries) {
       const compiled = dialect.sqlToQuery((query as unknown as { _: { sql: SQL } })._.sql);
@@ -87,7 +87,6 @@ describe('workspace pull request selection SQL', () => {
     const refresh = dialect.sqlToQuery(
       (
         createSessionAssociatedPr({
-          workspaceMatch: 'joined',
           tenant: 'mixed',
           rawObservations: true,
         }) as unknown as { _: { sql: SQL } }

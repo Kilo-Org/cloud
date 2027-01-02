@@ -3,9 +3,7 @@ import {
   assertNetworkSecretDestinations,
   networkSecretsSchema,
   networkSecretKeyNameSchema,
-  networkSecretStoredPolicySchema,
-  boundNetworkSecretEnvelopeSchema,
-  awsNetworkSecretRefSchema,
+  storedNetworkSecretSchema,
   NETWORK_SECRET_LIMITS,
 } from '@kilocode/worker-utils/network-secrets';
 import {
@@ -17,7 +15,7 @@ import type { ControlPlaneCredentialSource } from '../shared/control-plane-proto
 import { CLOUD_AGENT_SESSION_SYNC_ORIGIN } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { NetworkSecretConfigurationError } from './errors.js';
 
-const grantFields = networkSecretStoredPolicySchema.extend({
+const grantIdentitySchema = z.object({
   key: networkSecretKeyNameSchema,
   alias: z
     .string()
@@ -29,12 +27,7 @@ const grantFields = networkSecretStoredPolicySchema.extend({
  * names its stack's SSM parameter version.
  */
 export const networkSecretGrantsSchema = z
-  .array(
-    z.union([
-      grantFields.extend({ envelope: boundNetworkSecretEnvelopeSchema }),
-      grantFields.extend({ aws: awsNetworkSecretRefSchema }),
-    ])
-  )
+  .array(z.intersection(storedNetworkSecretSchema, grantIdentitySchema))
   .max(NETWORK_SECRET_LIMITS.MAX_SECRETS);
 export type NetworkSecretGrant = z.infer<typeof networkSecretGrantsSchema>[number];
 
@@ -79,12 +72,20 @@ export function networkSecretInfrastructureUrls(
   kiloToken = ''
 ): string[] {
   try {
-    const targets = deriveKiloSandboxTargets(env, kiloToken);
+    const targets = deriveKiloSandboxTargets(env, '');
     if (!targets.success) throw new Error('Network secret destinations unavailable');
+    const urls = [...Object.values(targets.targets)];
+    if (kiloToken) {
+      const tokenTargets = deriveKiloSandboxTargets(env, kiloToken);
+      if (!tokenTargets.success) throw new Error('Network secret destinations unavailable');
+      urls.push(tokenTargets.targets.providerBaseUrl);
+    }
     return [
-      ...Object.values(targets.targets),
-      CLOUD_AGENT_SESSION_SYNC_ORIGIN,
-      ...(env.WORKER_URL ? [env.WORKER_URL] : []),
+      ...new Set([
+        ...urls,
+        CLOUD_AGENT_SESSION_SYNC_ORIGIN,
+        ...(env.WORKER_URL ? [env.WORKER_URL] : []),
+      ]),
     ];
   } catch {
     throw new NetworkSecretConfigurationError();

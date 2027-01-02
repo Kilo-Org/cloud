@@ -13,6 +13,7 @@ import {
   checkDomainSignInEligibility,
   isSendBudgetRefused,
 } from '@/lib/auth/email-signin-eligibility';
+import { domainSignInEligibilityResponse } from '@/lib/auth/email-signin-eligibility-response';
 import {
   persistVerifiedNativeAdmission,
   verifyNativeAdmissionOrRefuse,
@@ -69,15 +70,7 @@ export const POST = withRestTiming(EMAIL_CODE_PATH, async (request: Request) => 
 
   const eligibility = await checkDomainSignInEligibility(user.google_user_email);
   if (!eligibility.ok) {
-    return NextResponse.json(
-      {
-        error: eligibility.errorCode,
-        ...(eligibility.ssoOrganizationId
-          ? { ssoOrganizationId: eligibility.ssoOrganizationId }
-          : {}),
-      },
-      { status: eligibility.status }
-    );
+    return domainSignInEligibilityResponse(eligibility);
   }
 
   const codeEmail = getDeliveredEmailAddress(user.google_user_email);

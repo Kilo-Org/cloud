@@ -66,6 +66,42 @@ const COMMENT_WRITE_COMMANDS: { label: string; command: string }[] = [
     command: 'gh api repos/acme/widgets/issues/42/comments -sf body=reviewed',
   },
   {
+    label: 'comment create with a verbose-prefixed bundled method and field flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -vXPOST -vFbody=@payload.txt',
+  },
+  {
+    label: 'comment create with a verbose-prefixed bundled field flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -vf body=reviewed',
+  },
+  {
+    label: 'comment create with repeated verbose flags before the method flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -vvXPOST',
+  },
+  {
+    label: 'comment create with verbose bundled after i or s',
+    command: 'gh api repos/acme/widgets/issues/comments/9 -viXPOST -svFbody=@payload.txt',
+  },
+  {
+    label: 'comment create with verbose bundled before i or s',
+    command: 'gh api repos/acme/widgets/issues/comments/9 -ivXPOST -vsFbody=@payload.txt',
+  },
+  {
+    label: 'comment create with a verbose-prefixed bundled flag before the endpoint',
+    command: 'gh api -vXPOST repos/acme/widgets/issues/comments/9 -vFbody=@payload.txt',
+  },
+  {
+    label: 'comment create with a quoted verbose-prefixed flag',
+    command: "gh api repos/acme/widgets/issues/42/comments -v'X' POST",
+  },
+  {
+    label: 'comment create with an escaped verbose-prefixed flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments -v\\X POST',
+  },
+  {
+    label: 'comment create with a brace-expanded verbose-prefixed flag',
+    command: 'gh api repos/acme/widgets/issues/comments/9 -v{X,x} POST',
+  },
+  {
     label: 'comment create with a bundled short flag before the endpoint',
     command: 'env REVIEW_MODE=1 gh api -sF body=reviewed repos/acme/widgets/issues/comments/9',
   },
@@ -220,6 +256,16 @@ const ALLOWED_COMMANDS: { label: string; command: string }[] = [
     command: 'gh api repos/apollographql/apollo-server/pulls/42/reviews --input -',
   },
   {
+    label: 'inline review write on a repository named after issues whose body mentions comments',
+    command:
+      'gh api repos/acme/issues/pulls/42/reviews --input - << \'EOF\'\n{"body":"addressed comments"}\nEOF',
+  },
+  {
+    label: 'inline review write whose body mentions issues and comments as prose',
+    command:
+      'gh api repos/acme/issues/pulls/42/reviews --input - << \'EOF\'\n{"body":"see /issues and comments"}\nEOF',
+  },
+  {
     label: 'paginated conversation read',
     command:
       "gh api repos/acme/widgets/issues/42/comments --paginate --jq '.[] | {id,created_at,body}'",
@@ -263,6 +309,14 @@ const ALLOWED_COMMANDS: { label: string; command: string }[] = [
     label: 'paginated conversation read whose filter text carries the input flag token',
     command:
       'gh api repos/acme/widgets/issues/42/comments --paginate --jq \'.[] | select(.body | contains("--input"))\'',
+  },
+  {
+    label: 'paginated conversation read with a bare verbose flag',
+    command: 'gh api repos/acme/widgets/issues/42/comments --paginate -v',
+  },
+  {
+    label: 'paginated conversation read with bare include and silent flags',
+    command: 'gh api repos/acme/widgets/issues/42/comments --paginate -i -s',
   },
   {
     label: 'conversation read with a spaced jq object',

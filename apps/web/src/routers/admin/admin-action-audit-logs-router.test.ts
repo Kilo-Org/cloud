@@ -7,6 +7,7 @@ import {
   createSessionCallerForRouter,
   type SessionCallerForRouterOptions,
 } from '@/routers/router-test-caller';
+import { collectPlanNodes, type CapturedQuery } from '@/tests/helpers/pg-explain.helper';
 import { adminActionAuditLogsRouter } from './admin-action-audit-logs-router';
 
 const testRouter = createTRPCRouter({
@@ -217,7 +218,6 @@ describe('admin.actionAuditLogs.list', () => {
   test('uses indexed lower(actor_email) and target_id equality predicates', async () => {
     const admin = await seed();
     const caller = await createSessionCallerForUser(admin.id);
-    type CapturedQuery = { text: string; params: unknown[] };
     type ListInput = Parameters<typeof caller.admin.actionAuditLogs.list>[0];
 
     async function captureListQuery(input: ListInput): Promise<CapturedQuery> {
@@ -252,24 +252,6 @@ describe('admin.actionAuditLogs.list', () => {
       return query;
     }
 
-    type PlanNode = {
-      'Node Type'?: string;
-      'Index Name'?: string;
-      Plans?: unknown;
-    };
-    const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-      if (Array.isArray(value)) {
-        for (const item of value) collectPlanNodes(item, nodes);
-        return nodes;
-      }
-      if (value === null || typeof value !== 'object') return nodes;
-      const record = value as Record<string, unknown>;
-      if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-      for (const [key, child] of Object.entries(record)) {
-        if (key !== 'Node Type') collectPlanNodes(child, nodes);
-      }
-      return nodes;
-    };
     async function explainIndexNames(query: CapturedQuery): Promise<string[]> {
       const client = await pool.connect();
       try {

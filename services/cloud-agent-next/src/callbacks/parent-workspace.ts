@@ -6,13 +6,17 @@ import {
   formatChildSessionCallbackMetadataPrompt,
 } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import { sha256Hex } from '@kilocode/worker-utils';
-import { isCanonicalMessageId } from '../session/message-id.js';
 import * as conflicts from '../session/session-conflict.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { createWorkspaceCallbackSession } from '../router/handlers/session-worktree.js';
+import { sameOrganizationId } from '../shared/organization-id.js';
 import type { Env } from '../types.js';
 import { classifyCallbackError, type DeliveryResult } from './delivery.js';
-import { callbackResultInfo, resolveCallbackChildLineage } from './parent-session.js';
+import {
+  callbackResultInfo,
+  hasValidWorkspaceCallbackJob,
+  resolveCallbackChildLineage,
+} from './parent-session.js';
 import type { CallbackQueueJob, ExecutionCallbackPayload } from './types.js';
 
 function uuidFromHex(hex: string): string {
@@ -54,17 +58,11 @@ export async function deliverParentWorkspaceCallback(
   job: CallbackQueueJob,
   attempts: number
 ): Promise<DeliveryResult> {
-  const source = job.parentSession;
-  const interaction = 'type' in job;
-  if (
-    job.target.url !== PARENT_WORKSPACE_CALLBACK_URL ||
-    !source?.userId ||
-    !isCanonicalMessageId(source.messageId) ||
-    !contracts.isControlPlaneSessionId(job.payload.cloudAgentSessionId) ||
-    (!interaction && job.payload.sessionId !== job.payload.cloudAgentSessionId)
-  ) {
+  if (job.target.url !== PARENT_WORKSPACE_CALLBACK_URL || !hasValidWorkspaceCallbackJob(job)) {
     return { type: 'failed', error: 'Invalid parent workspace callback' };
   }
+  const source = job.parentSession;
+  const interaction = 'type' in job;
 
   try {
     const lineage = await resolveCallbackChildLineage(
@@ -97,6 +95,11 @@ export async function deliverParentWorkspaceCallback(
       tokens: delegated.tokens,
       seal: delegated.seal,
     };
+    const verifiedOrganizationId =
+      delegated.organizationId !== null &&
+      sameOrganizationId(delegated.organizationId, lineage.organizationId)
+        ? delegated.organizationId
+        : undefined;
     const created = await createWorkspaceCallbackSession({
       env,
       userId: source.userId,
@@ -111,6 +114,7 @@ export async function deliverParentWorkspaceCallback(
         : parentWorkspaceCallbackPrompt(job.payload, siblingSessionId),
       title: `${interaction ? 'Child question' : 'Child result'} ${job.payload.cloudAgentSessionId.slice(-8)}`,
       runtimeAuthorization,
+      ...(verifiedOrganizationId === undefined ? {} : { verifiedOrganizationId }),
     });
     if (created.cloudAgentSessionId !== siblingSessionId) {
       throw conflicts.sessionConflict(conflicts.CALLBACK_WORKSPACE_SESSION_MISMATCH_MESSAGE);

@@ -21,7 +21,6 @@ import {
   type WorkspaceDestination,
   type WorkspaceOrderRow,
 } from './workspace-activity';
-import { normalizeGitUrl } from '@/lib/integrations/platforms/github/normalize-git-url';
 import type { WorkspaceRegistryRow } from './worktree-session-manifest';
 import { DEFAULT_WORKSPACE_ORDER, type WorkspaceOrder } from './workspace-folders';
 import {
@@ -32,6 +31,7 @@ import {
   readRegistryStackRows,
   readWorkspaceDirectory,
   readWorkspaceRegistry,
+  registryGitUrlMatches,
   readWorkspaceStackDirectory,
   readWorkspaceChatPage,
   type WorkspaceDirectoryRow,
@@ -227,15 +227,6 @@ export type WorkspaceSummary = Awaited<ReturnType<typeof hydrateWorkspaces>>[num
 function normalizeWorkspaceSearch(search?: string) {
   const value = search?.trim().toLowerCase() ?? '';
   return value.startsWith('#') ? value.slice(1) : value;
-}
-
-function registryGitUrlMatches(
-  row: Pick<WorkspaceRegistryRow, 'gitUrl'>,
-  gitUrl: string | string[] | undefined
-): boolean {
-  if (gitUrl === undefined) return true;
-  const urls = (Array.isArray(gitUrl) ? gitUrl : [gitUrl]).map(normalizeGitUrl);
-  return row.gitUrl !== null && urls.includes(normalizeGitUrl(row.gitUrl));
 }
 
 function manualFolderIds(folders: Awaited<ReturnType<typeof readWorkspaceFolders>>): Set<string> {

@@ -345,7 +345,10 @@ export function createFlexibleAIAttributionTracker(params: AdminAttributionsQuer
 
     /**
      * Get the final stats using the Attribution Bitmap approach.
-     * Returns null values if no attribution events were found.
+     * Returns all null values when the attribution-events fetch fails or no lines were
+     * processed. When the fetch succeeds with an empty event list, `totalLines` is the
+     * processed line count (null if zero lines) while `totalAiLines` and `retentionScore`
+     * are null.
      *
      * Instead of counting matches per event and summing, we:
      * 1. Create a Set (bitmap) of file indices

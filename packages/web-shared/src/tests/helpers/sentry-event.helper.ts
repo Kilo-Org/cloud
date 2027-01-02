@@ -1,5 +1,82 @@
-import { expect } from '@jest/globals';
-import type { ErrorEvent, Event } from '@sentry/nextjs';
+import { expect, jest } from '@jest/globals';
+import type * as SentryNextjs from '@sentry/nextjs';
+import type { ErrorEvent, Event, NodeOptions } from '@sentry/nextjs';
+
+export type SentryTransport = ReturnType<NonNullable<NodeOptions['transport']>>;
+export type SentryEnvelope = Parameters<SentryTransport['send']>[0];
+export type SentrySentItem = { type: string; payload: unknown };
+
+export const FAKE_SENTRY_DSN = 'https://fakepublickey@o0.ingest.example.invalid/0';
+
+export const capturedSentryEnvelopes: SentryEnvelope[] = [];
+
+export function memorySentryTransport(): SentryTransport {
+  return {
+    send: async envelope => {
+      capturedSentryEnvelopes.push(envelope);
+      return {};
+    },
+    flush: async () => true,
+  };
+}
+
+// The real SDK keeps its middleware, capture path and beforeSend; only the
+// network transport is replaced, so tests read exactly what would be sent.
+export function mockSentryNextjsWithMemoryTransport(actual: typeof SentryNextjs) {
+  return {
+    ...actual,
+    init: (options: NodeOptions) => actual.init({ ...options, transport: memorySentryTransport }),
+  };
+}
+
+export function clearCapturedSentryEnvelopes(): void {
+  capturedSentryEnvelopes.length = 0;
+}
+
+export async function getCapturedSentryItems(
+  flush: (timeout: number) => PromiseLike<boolean> | Promise<boolean>
+): Promise<SentrySentItem[]> {
+  await flush(2000);
+  return capturedSentryEnvelopes.flatMap(([, items]) =>
+    items.map(([header, payload]) => ({ type: String(header.type), payload }))
+  );
+}
+
+export async function getCapturedSentryEvents(
+  flush: (timeout: number) => PromiseLike<boolean> | Promise<boolean>
+): Promise<Event[]> {
+  return (await getCapturedSentryItems(flush))
+    .filter(item => item.type === 'event')
+    .map(item => item.payload as Event);
+}
+
+export function setupSentryCaptureHarness(
+  close: (timeout: number) => PromiseLike<boolean> | Promise<boolean>
+): { teardown: () => Promise<void> } {
+  const previousDsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
+  process.env.NEXT_PUBLIC_SENTRY_DSN = FAKE_SENTRY_DSN;
+
+  // Silence the console before init, so the SDK console instrumentation wraps
+  // the silent stubs and still sees every call.
+  const silencedConsole = (['log', 'warn', 'error'] as const).map(level =>
+    jest.spyOn(console, level).mockImplementation(() => undefined)
+  );
+
+  return {
+    async teardown() {
+      try {
+        await close(2000);
+      } finally {
+        for (const spy of silencedConsole) spy.mockRestore();
+        if (previousDsn === undefined) {
+          delete process.env.NEXT_PUBLIC_SENTRY_DSN;
+        } else {
+          process.env.NEXT_PUBLIC_SENTRY_DSN = previousDsn;
+        }
+      }
+    },
+  };
+}
 
 const FAKE_KILO_JWT =
   'eyJhbGciOiJIUzI1NiJ9.eyJraWxvVXNlcklkIjoiZmFrZSJ9.ZmFrZS1raWxvLXNpZ25hdHVyZQ';

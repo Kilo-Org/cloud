@@ -25,7 +25,7 @@ import {
   formatKiloPassCadenceLabel,
   formatKiloPassPrice,
 } from '@/components/subscriptions/helpers';
-import { getPlanChangeBlockedReason } from './kiloPassPlanChange.logic';
+import { getKiloPassPlanChangeBlockedReason } from '@/lib/kilo-pass/plan-change-eligibility';
 import { invalidateKiloPassSubscriptionCache } from './kiloPassSubscriptionCache';
 import { useKiloPassSubscriptionInfo } from './useKiloPassSubscriptionInfo';
 import { useKiloPassChurnkeyCancelFlow } from './useKiloPassChurnkeyCancelFlow';
@@ -110,7 +110,7 @@ export function KiloPassSubscriptionSettingsModal(props: SettingsModalProps) {
   const isSameSelection =
     targetTier === subscription.tier && targetCadence === subscription.cadence;
 
-  const planChangeBlockedReason = getPlanChangeBlockedReason(subscription);
+  const planChangeBlockedReason = getKiloPassPlanChangeBlockedReason(subscription);
 
   const computedEffectiveAt = useMemo(() => {
     const isCadenceChange = targetCadence !== subscription.cadence;

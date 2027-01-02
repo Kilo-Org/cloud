@@ -9,14 +9,14 @@ import { registerTempFile } from '@/lib/temp-file-registry';
 
 import { type UsageDimension } from './usage-filters';
 
-const FORMULA_INJECTION_PREFIX = /^\s*[=+\-@\t\r]/;
-const CSV_QUOTE_PATTERN = /[",\r\n]/;
+const FORMULA_INJECTION_BOUNDARY = /(^|;)(\s*[=+\-@\t\r])/g;
+const CSV_QUOTE_PATTERN = /[",;\r\n]/;
 const CSV_EXPORT_BATCH_SIZE = 250;
 const CSV_ENCODER = new TextEncoder();
 
 /** One field that a spreadsheet cannot interpret as a formula or a new column. */
 export function escapeCsvField(value: string): string {
-  const safe = FORMULA_INJECTION_PREFIX.test(value) ? `'${value}` : value;
+  const safe = value.replace(FORMULA_INJECTION_BOUNDARY, "$1'$2");
   if (!CSV_QUOTE_PATTERN.test(safe)) {
     return safe;
   }

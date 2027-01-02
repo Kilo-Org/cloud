@@ -80,12 +80,13 @@ describe('followLiveRunOn', () => {
     expect(followLiveRunOn(null, [live])).toBeNull();
   });
 
-  it('follows the live row when the host reconnected under a new connection id', () => {
-    expect(followLiveRunOn(selected, [other, live])).toBe(live);
+  it('keeps the selection snapshot when a same-named row has a new connection id', () => {
+    expect(followLiveRunOn(selected, [other, live])).toBe(selected);
   });
 
-  it('keeps the selection unchanged while the live list still holds it', () => {
-    expect(followLiveRunOn(live, [other, live])).toBe(live);
+  it('follows the fresh row while the live list still holds its connection id', () => {
+    const fresh: InstancePickerInstance = { ...live, gitBranch: 'feature' };
+    expect(followLiveRunOn(live, [other, fresh])).toBe(fresh);
   });
 
   it('keeps the selection when no live row represents it', () => {

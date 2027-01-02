@@ -390,12 +390,12 @@ class BoundedLineNormalizer {
       return;
     }
     let start = 0;
+    let cr = text.indexOf('\r');
+    let nl = text.indexOf('\n');
     while (start < text.length) {
       if (this.isDone()) {
         return;
       }
-      const cr = text.indexOf('\r', start);
-      const nl = text.indexOf('\n', start);
       if (cr === -1 && nl === -1) {
         appendSinkText(this.current, text.slice(start));
         return;
@@ -404,12 +404,17 @@ class BoundedLineNormalizer {
       if (next > start) {
         appendSinkText(this.current, text.slice(start, next));
       }
+      start = next + 1;
       if (next === cr) {
         this.finishSegment();
+        cr = text.indexOf('\r', start);
       } else {
         this.finishLine();
+        if (this.isDone()) {
+          return;
+        }
+        nl = text.indexOf('\n', start);
       }
-      start = next + 1;
     }
   }
 

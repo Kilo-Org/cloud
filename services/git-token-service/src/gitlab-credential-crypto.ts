@@ -1,4 +1,4 @@
-import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
   classifyEnvelope,
   decryptKeyedEnvelope,
@@ -16,12 +16,12 @@ import {
   gitTokenKmsDekCacheStoreFor,
   prepareGitTokenKmsSeals,
 } from './kms-envelope.js';
-import { readDevRsaPrivateKey, type DevRsaPrivateKeyEnv } from './secrets';
+import {
+  loadActiveBitbucketRsaCredentialKeyPair,
+  type BitbucketRsaCredentialKeyPairEnv,
+} from './secrets';
 
-export type GitLabCredentialCryptoEnv = DevRsaPrivateKeyEnv & {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
-};
+export type GitLabCredentialCryptoEnv = BitbucketRsaCredentialKeyPairEnv;
 
 export type GitLabCredentialEnvelopeScheme =
   | typeof GITLAB_OAUTH_CREDENTIAL_ENVELOPE_SCHEME
@@ -198,49 +198,12 @@ export class GitLabCredentialCrypto {
       }
     | { status: 'temporarily_unavailable' }
   > {
-    const keyId = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
-    const encodedPublicKey = this.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
-    let encodedPrivateKey: string;
-    try {
-      encodedPrivateKey = await readDevRsaPrivateKey(
-        this.env,
-        'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
-      );
-    } catch {
-      return { status: 'temporarily_unavailable' };
-    }
-    if (!keyId || !encodedPublicKey || !encodedPrivateKey) {
-      return { status: 'temporarily_unavailable' };
-    }
-
-    let publicKeyPem: string;
-    let privateKeyPem: string;
-    let configuredPublicKey: Buffer;
-    try {
-      publicKeyPem = Buffer.from(encodedPublicKey, 'base64').toString('utf8');
-      privateKeyPem = Buffer.from(encodedPrivateKey, 'base64').toString('utf8');
-      if (publicKeyPem.includes('PRIVATE KEY')) return { status: 'temporarily_unavailable' };
-
-      const publicKey = createPublicKey(publicKeyPem);
-      const privateKey = createPrivateKey(privateKeyPem);
-      if (publicKey.asymmetricKeyType !== 'rsa' || privateKey.asymmetricKeyType !== 'rsa') {
-        return { status: 'temporarily_unavailable' };
-      }
-      configuredPublicKey = publicKey.export({ type: 'spki', format: 'der' });
-      const derivedPublicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
-      if (!configuredPublicKey.equals(derivedPublicKey)) {
-        return { status: 'temporarily_unavailable' };
-      }
-    } catch {
-      return { status: 'temporarily_unavailable' };
-    }
-
+    const keyPair = await loadActiveBitbucketRsaCredentialKeyPair(this.env);
+    if (keyPair.status === 'unavailable') return { status: 'temporarily_unavailable' };
+    const { publicKeyDer, ...credentials } = keyPair;
     return {
-      status: 'available',
-      keyId,
-      publicKeyPem,
-      privateKeyPem,
-      publicKeySha256: createHash('sha256').update(configuredPublicKey).digest('hex'),
+      ...credentials,
+      publicKeySha256: createHash('sha256').update(publicKeyDer).digest('hex'),
     };
   }
 }

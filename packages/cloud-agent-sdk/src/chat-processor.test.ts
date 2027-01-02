@@ -1662,6 +1662,165 @@ describe('createChatProcessor', () => {
       ).toBe(true);
     });
 
+    it('normalizes aliased rows to the canonical root and migrates stored rows when it changes', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      let canonical = 'route-1';
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+        getCanonicalSessionId: () => canonical,
+      });
+      const sourceId = 'workspace_root';
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'route-1'),
+          version: { sourceId, eventId: 1, cursor: 10 },
+        })
+      ).toBe(true);
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeTextPart('part-1', 'msg-1', 'first', 'route-1'),
+          version: { sourceId, eventId: 2, cursor: 20 },
+        })
+      ).toBe(true);
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe('route-1');
+
+      canonical = 'native-1';
+      processor.reconcileCanonicalSession();
+
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe('native-1');
+      expect((storage.getPart('msg-1', 'part-1') as Part & TextPart).sessionID).toBe('native-1');
+      expect(storageVersions.get(storage)?.sessionsByMessageId.get('msg-1')).toEqual(
+        new Set(['native-1'])
+      );
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'route-1'),
+          version: { sourceId, eventId: 3, cursor: 30 },
+        })
+      ).toBe(true);
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe('native-1');
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'native-1'),
+          version: { sourceId, eventId: 4, cursor: 15 },
+        })
+      ).toBe(false);
+    });
+
+    it('merges state when aliases are discovered after both ids accumulated rows', () => {
+      const storage = createMemoryStorage();
+      let linked = false;
+      const matches = (a: string, b: string) =>
+        a === b ||
+        (linked && ['route-1', 'native-1'].includes(a) && ['route-1', 'native-1'].includes(b));
+      const processor = createChatProcessor(storage, { isSameSessionId: matches });
+      const sourceId = 'workspace_root';
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-a', 'route-1'),
+          version: { sourceId, eventId: 1, cursor: 10 },
+        })
+      ).toBe(true);
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-b', 'native-1'),
+          version: { sourceId, eventId: 2, cursor: 20 },
+        })
+      ).toBe(true);
+
+      linked = true;
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-b', 'route-1'),
+          version: { sourceId, eventId: 3, cursor: 5 },
+        })
+      ).toBe(false);
+      expect(storage.getMessageInfo('msg-b')?.sessionID).toBe('native-1');
+      expect(storageVersions.get(storage)?.knownSessionIds.size).toBe(1);
+    });
+
+    it('accepts a message update when only stored orphan parts are owned by an alias', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      const orphan = makeTextPart('part-1', 'msg-orphan', 'cached', 'route-1');
+      storage.upsertPart('msg-orphan', orphan);
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-orphan', 'native-1'),
+        })
+      ).toBe(true);
+      expect(storage.getMessageInfo('msg-orphan')?.sessionID).toBe('native-1');
+    });
+
+    it('synthesizes a queued message when only stored orphan parts are owned by an alias', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      const orphan = makeTextPart('part-1', 'msg-queued', 'cached', 'route-1');
+      storage.upsertPart('msg-queued', orphan);
+
+      processor.synthesizeQueuedUserMessage({
+        messageId: 'msg-queued',
+        sessionId: 'native-1',
+        content: 'queued',
+      });
+
+      expect(storage.getMessageInfo('msg-queued')).toMatchObject({
+        sessionID: 'native-1',
+        synthetic: true,
+      });
+    });
+
+    it('synthesizes a queued message when version entries are owned by an alias', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+      });
+      const sourceId = 'workspace_root';
+      processor.process({
+        type: 'message.part.updated',
+        part: makeTextPart('part-1', 'msg-queued', 'cached', 'route-1'),
+        version: { sourceId, eventId: 1, cursor: 1 },
+      });
+      processor.process({
+        type: 'message.part.removed',
+        sessionId: 'route-1',
+        messageId: 'msg-queued',
+        partId: 'part-1',
+        version: { sourceId, eventId: 2, cursor: 2 },
+      });
+
+      processor.synthesizeQueuedUserMessage({
+        messageId: 'msg-queued',
+        sessionId: 'native-1',
+        content: 'queued',
+      });
+
+      expect(storage.getMessageInfo('msg-queued')).toMatchObject({
+        sessionID: 'native-1',
+        synthetic: true,
+      });
+    });
+
     it('reconciles queued synthesis and optimistic rows across session aliases', () => {
       const storage = createMemoryStorage();
       const aliases = new Set(['route-1', 'native-1']);

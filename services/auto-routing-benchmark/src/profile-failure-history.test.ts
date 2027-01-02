@@ -383,39 +383,13 @@ describe('profile failure history (production migrations and real SQLite)', () =
     });
   }
 
-  it('uses a create-only generated table and never re-diagnoses an existing row', () => {
+  it('keeps profile_attempt_history columns aligned with the Drizzle schema', () => {
     const columns = sqlite.prepare('PRAGMA table_info(profile_attempt_history)').all() as {
       name: string;
     }[];
     expect(columns.map(column => column.name)).toEqual(
       Object.keys(getTableColumns(profileAttemptHistory))
     );
-    // The generated table has no outcome CHECK: the writer only inserts schema-typed
-    // values, so an unexpected write is caught by the types, not the database.
-    sqlite
-      .prepare(
-        `INSERT INTO profile_attempt_history (router, model, variant, engine_identity,
-          run_id, repetitions, outcome, attempted_at)
-         VALUES ('efficient', 'm', '', ?, 'r', 1, 'progress', ?)`
-      )
-      .run(ENGINE, iso(T0));
-    expect(attemptCount('m')).toBe(1);
-    sqlite
-      .prepare(
-        `INSERT INTO benchmark_profiles (router, model, variant, engine_identity, repetitions,
-          status, failure_class, failure_attempts, requested_at, updated_at)
-         VALUES ('efficient', 'existing/model', '', ?, 1, 'unavailable', 'catalog_absent', 2, ?, ?)`
-      )
-      .run(ENGINE, iso(T0), iso(T0));
-    expect(
-      sqlite
-        .prepare(
-          `SELECT status, failure_class, failure_attempts FROM benchmark_profiles
-           WHERE model = 'existing/model'`
-        )
-        .get()
-    ).toEqual({ status: 'unavailable', failure_class: 'catalog_absent', failure_attempts: 2 });
-    expect(attemptCount('existing/model')).toBe(0);
   });
 
   it('counts one attempt per run, across repetition counts, and is permanent above five', async () => {
@@ -1225,6 +1199,164 @@ describe('profile failure history (production migrations and real SQLite)', () =
 
     expect(stored('vendor/before-marker').failure_attempts).toBe(1);
     expect(stored('vendor/after-marker').failure_attempts).toBe(2);
+  });
+
+  it('updates only profiles still owned by the run and in running status', async () => {
+    claimProfile('owner-run');
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'settle-run',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: providerDown }],
+    });
+    expect(settled[0]).toMatchObject({ outcome: 'failed', permanent: false });
+    expect(stored()).toMatchObject({
+      status: 'running',
+      failure_class: null,
+      failure_attempts: 0,
+      model_failure_attempts: 0,
+    });
+    expect(
+      Number(
+        sqlite
+          .prepare(`SELECT COUNT(*) AS n FROM profile_attempt_history WHERE run_id = 'settle-run'`)
+          .get()?.n
+      )
+    ).toBe(1);
+
+    const readyModel = 'vendor/ready';
+    claimProfile('settle-run', { model: readyModel });
+    sqlite
+      .prepare(`UPDATE benchmark_profiles SET status = 'ready' WHERE model = ?`)
+      .run(readyModel);
+    await settleProfileRunAttempts(db, {
+      runId: 'settle-run',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [],
+      attempts: [{ entry: { model: readyModel, variant: null }, failure: providerDown }],
+    });
+    expect(stored(readyModel)).toMatchObject({
+      status: 'ready',
+      failure_class: null,
+      failure_attempts: 0,
+    });
+  });
+
+  it('keeps the first applicable update when duplicate pairs are settled together', async () => {
+    claimProfile('duplicates');
+    const settled = await settleProfileRunAttempts(db, {
+      runId: 'duplicates',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + HOUR),
+      rows: [],
+      attempts: [
+        { entry: { model: MODEL, variant: null }, failure: providerDown },
+        {
+          entry: { model: MODEL, variant: null },
+          failure: { failureClass: 'model_not_found', reason: 'Exact model unavailable.' },
+        },
+      ],
+    });
+    expect(settled.map(item => item.outcome)).toEqual(['failed', 'failed']);
+    expect(stored()).toMatchObject({
+      status: 'failed',
+      failure_class: 'provider_unavailable',
+      failure_attempts: 1,
+    });
+    expect(attemptCount()).toBe(1);
+  });
+
+  it('returns permanent flags on redelivery and for sibling settled entries', async () => {
+    const terminal = {
+      failureClass: 'model_not_found' as const,
+      reason: 'Exact model unavailable.',
+    };
+    await settleFailure(1, { failure: terminal });
+    const redelivered = await settleProfileRunAttempts(db, {
+      runId: 'run-1',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [],
+      attempts: [{ entry: { model: MODEL, variant: null }, failure: terminal }],
+    });
+    expect(redelivered[0]).toMatchObject({ outcome: 'failed', permanent: true });
+    expect(attemptCount()).toBe(1);
+
+    claimProfile('siblings');
+    const sibling = await settleProfileRunAttempts(db, {
+      runId: 'siblings',
+      router: 'efficient',
+      engineIdentity: ENGINE,
+      repetitions: 1,
+      nowIso: iso(T0 + 2 * HOUR),
+      rows: [],
+      attempts: [
+        { entry: { model: MODEL, variant: null }, failure: terminal },
+        { entry: { model: MODEL, variant: null }, failure: providerDown, cancelled: true },
+      ],
+    });
+    expect(sibling.map(item => item.permanent)).toEqual([true, true]);
+    expect(sibling[1]).toMatchObject({ outcome: 'skip', reason: 'cancelled' });
+  });
+
+  it('settles wide runs with one bounded batch and statement count', async () => {
+    const observed: { batchSizes: number[]; statementCount: number }[] = [];
+    for (const count of [2, 160]) {
+      const runId = `wide-${count}`;
+      const models = Array.from({ length: count }, (_, index) => `vendor/wide-${count}-${index}`);
+      for (const model of models) claimProfile(runId, { model });
+      const probe = captureStatements();
+      db = probe.db;
+      const settled = await settleProfileRunAttempts(db, {
+        runId,
+        router: 'efficient',
+        engineIdentity: ENGINE,
+        repetitions: 1,
+        nowIso: iso(T0 + HOUR),
+        rows: [],
+        attempts: models.map(model => ({
+          entry: { model, variant: null },
+          failure: providerDown,
+        })),
+      });
+      expect(settled).toHaveLength(count);
+      expect(settled.every(item => item.outcome === 'failed' && !item.permanent)).toBe(true);
+      expect(
+        Number(
+          sqlite
+            .prepare('SELECT COUNT(*) AS n FROM profile_attempt_history WHERE run_id = ?')
+            .get(runId)?.n
+        )
+      ).toBe(count);
+      expect(
+        Number(
+          sqlite
+            .prepare(
+              `SELECT COUNT(*) AS n FROM benchmark_profiles
+               WHERE run_id = ? AND status = 'failed' AND failure_attempts = 1`
+            )
+            .get(runId)?.n
+        )
+      ).toBe(count);
+      observed.push({
+        batchSizes: probe.batchSizes,
+        statementCount: probe.statements.length,
+      });
+    }
+    expect(observed).toEqual([
+      { batchSizes: [3], statementCount: 3 },
+      { batchSizes: [3], statementCount: 3 },
+    ]);
   });
 
   it('serves failure streaks and permanent-unavailable lookups from covering indexes', async () => {

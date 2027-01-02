@@ -26,10 +26,13 @@ import { setPendingAppAction } from './pending-app-action';
  * opens, and the current screen keeps its state): the path still must not be
  * mapped as a web route.
  *
- * The stash is the identical call `deep-link-handler.ts:71,76` makes, cold-start
- * guard included: the synchronous launch capture may already have stashed this
- * launch URL, and a second stash would surface as a duplicate navigation. No
- * `DeepLinkSource` is added, so the persisted record schema is untouched.
+ * The stash mirrors the universal-link path in `deep-link-handler.ts`, with the
+ * same cold-start guard: the synchronous launch capture may already have stashed
+ * this launch URL, and a second stash would surface as a duplicate navigation.
+ * It always passes `{ sessionBound: true }` because an action URL names a
+ * destination inside the signed-in shell, whereas `deep-link-handler.ts` passes
+ * that flag only for system-search family links. No `DeepLinkSource` is added,
+ * so the persisted record schema is untouched.
  */
 export function handleAppActionPath({
   path,
@@ -68,7 +71,7 @@ export function handleAppActionPath({
     return true;
   }
   if (shouldStashPendingDeepLink(resolved, initial)) {
-    setPendingDeepLink(resolved, 'universal-link');
+    setPendingDeepLink(resolved, 'universal-link', { sessionBound: true });
   }
   return true;
 }

@@ -591,8 +591,18 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
     ): void {
       if (sessionId !== config.kiloSessionId && parentSessionId !== config.kiloSessionId) return;
 
-      const normalized = normalizeCliEvent(event, data);
+      let normalized = normalizeCliEvent(event, data);
       if (!normalized) return;
+      if (
+        normalized.type === 'session.created' &&
+        normalized.info.parentID === undefined &&
+        parentSessionId !== undefined
+      ) {
+        normalized = {
+          ...normalized,
+          info: { ...normalized.info, parentID: parentSessionId },
+        };
+      }
 
       if (isChatEvent(normalized)) {
         sink.onChatEvent(normalized);

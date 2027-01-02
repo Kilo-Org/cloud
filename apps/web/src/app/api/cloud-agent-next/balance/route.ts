@@ -7,11 +7,12 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { waitUntil } from '@vercel/functions';
-import { createVerifier, type Verifier } from '@kilocode/verify';
+import { bearerChallengeHeader, createVerifier, type Verifier } from '@kilocode/verify';
 import {
   isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   resourceOriginOf,
+  UTS_PROTECTED_RESOURCE_METADATA_PATH,
 } from '@kilocode/uts-contracts';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -42,7 +43,7 @@ function balanceVerifier() {
   verifier = createVerifier({
     audience: CLOUD_AGENT_NEXT_AUDIENCE,
     environment: transport.environment,
-    resourceMetadataUrl: `${origin}/.well-known/oauth-protected-resource`,
+    resourceMetadataUrl: `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}`,
     uts: transport,
   });
   return verifier;
@@ -60,17 +61,11 @@ function unauthorized(error?: 'invalid_token') {
     config.status === 'configured'
       ? resourceOriginOf(config.transport.environment, CLOUD_AGENT_NEXT_AUDIENCE)
       : null;
-  const metadata =
-    origin === null ? '' : `resource_metadata="${origin}/.well-known/oauth-protected-resource"`;
-  const challenge =
-    error === undefined
-      ? metadata === ''
-        ? 'Bearer'
-        : `Bearer ${metadata}`
-      : metadata === ''
-        ? `Bearer error="${error}"`
-        : `Bearer error="${error}", ${metadata}`;
-  return status(401, { 'www-authenticate': challenge });
+  const resourceMetadataUrl =
+    origin === null ? undefined : `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}`;
+  return status(401, {
+    'www-authenticate': bearerChallengeHeader({ error, resourceMetadataUrl }),
+  });
 }
 
 export async function POST(request: Request): Promise<Response> {

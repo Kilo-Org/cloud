@@ -1,6 +1,6 @@
 import { describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
+import { installDom } from '../profile-test-helpers';
 import type { Root } from 'react-dom/client';
 import type { KiloPassSubscription } from './kiloPassSubscription';
 
@@ -88,49 +88,6 @@ jest.mock('./kiloPassSubscriptionCache', () => ({
 jest.mock('./kiloPassSubscriptionInfoView', () => ({
   deriveKiloPassSubscriptionInfoView: () => ({}),
 }));
-
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: typeof globalThis; document: Document };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as unknown as Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  for (const name of [
-    'window',
-    'document',
-    'HTMLElement',
-    'Element',
-    'Node',
-    'IS_REACT_ACT_ENVIRONMENT',
-  ]) {
-    previous.set(name, globals[name]);
-  }
-  Object.assign(globals, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = document.getElementById('root');
-  if (!container) throw new Error('Missing test root');
-  return {
-    container,
-    cleanup: () => {
-      for (const [name, value] of previous) {
-        if (value === undefined) Reflect.deleteProperty(globals, name);
-        else globals[name] = value;
-      }
-    },
-  };
-}
 
 async function flushMicrotasks(turns = 6): Promise<void> {
   for (let i = 0; i < turns; i++) {

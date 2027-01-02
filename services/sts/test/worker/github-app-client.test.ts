@@ -906,6 +906,80 @@ describe('organization-only installation token replies', () => {
   });
 });
 
+describe('revoking tokens named by invalid installation token replies', () => {
+  const now = Date.now();
+
+  function invalidTokens(deleteAnswer: () => Response) {
+    const { tokens, seen } = client((_url, init) => {
+      if (init?.method === 'DELETE') return deleteAnswer();
+      return Response.json(
+        {
+          token: 'opaque-unverified-value',
+          expires_at: new Date(now + 3600_000).toISOString(),
+          permissions: { members: 'read', metadata: 'read' },
+          repository_selection: 'selected',
+        },
+        { status: 201 }
+      );
+    });
+    return { tokens, seen };
+  }
+
+  function mint(tokens: GithubAppTokens): Promise<unknown> {
+    return tokens.createInstallationToken(
+      'app-jwt',
+      109297838,
+      ['Kilo-Org/kilocode'],
+      { members: 'read' },
+      now
+    );
+  }
+
+  it('returns the unavailable revocation and unverified token when DELETE is rate limited', async () => {
+    const { tokens, seen } = invalidTokens(
+      () => new Response(null, { status: 429, headers: { 'retry-after': '30' } })
+    );
+    expect(await mint(tokens)).toEqual({
+      status: 'invalid_response',
+      problem: 'the token carries a permission that was not asked for',
+      revoked: false,
+      revocation: {
+        status: 'unavailable',
+        retryAfterMs: 30_000,
+        httpStatus: 429,
+        cause: 'rate_limit',
+      },
+      unverifiedToken: 'opaque-unverified-value',
+    });
+    expect(seen.map(call => call.method)).toEqual(['POST', 'DELETE']);
+  });
+
+  it('returns the unavailable revocation and unverified token when DELETE answers 500', async () => {
+    const { tokens } = invalidTokens(() => new Response(null, { status: 500 }));
+    expect(await mint(tokens)).toEqual({
+      status: 'invalid_response',
+      problem: 'the token carries a permission that was not asked for',
+      revoked: false,
+      revocation: {
+        status: 'unavailable',
+        retryAfterMs: null,
+        httpStatus: 500,
+        cause: 'other',
+      },
+      unverifiedToken: 'opaque-unverified-value',
+    });
+  });
+
+  it('treats a non-relay 401 on DELETE as confirmed revocation', async () => {
+    const { tokens } = invalidTokens(() => new Response(null, { status: 401 }));
+    expect(await mint(tokens)).toEqual({
+      status: 'invalid_response',
+      problem: 'the token carries a permission that was not asked for',
+      revoked: true,
+    });
+  });
+});
+
 describe('Retry-After parsing on 5xx and invalid headers', () => {
   const invalidRetryAfterValues = [
     '0',

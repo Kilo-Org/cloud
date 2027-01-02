@@ -176,7 +176,12 @@ export function connectWebSocket(options: {
     let handshakeDone = false;
     let buffer: Buffer = Buffer.alloc(0);
     const pending: WebSocketFrame[] = [];
-    const waiters: ((frame: WebSocketFrame) => void)[] = [];
+    const waiters: {
+      resolve: (frame: WebSocketFrame) => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }[] = [];
+    let closedError: Error | null = null;
 
     const timer = setTimeout(() => {
       if (settled) return;
@@ -193,10 +198,18 @@ export function connectWebSocket(options: {
       reject(error);
     };
 
+    const rejectWaiters = (error: Error): void => {
+      closedError ??= error;
+      for (const waiter of waiters.splice(0)) {
+        clearTimeout(waiter.timer);
+        waiter.reject(error);
+      }
+    };
+
     const deliver = (frames: WebSocketFrame[]): void => {
       for (const frame of frames) {
         const waiter = waiters.shift();
-        if (waiter) waiter(frame);
+        if (waiter) waiter.resolve(frame);
         else pending.push(frame);
       }
     };
@@ -205,15 +218,21 @@ export function connectWebSocket(options: {
       nextFrame: (frameTimeoutMs: number) => {
         const buffered = pending.shift();
         if (buffered !== undefined) return Promise.resolve(buffered);
+        if (closedError !== null) return Promise.reject(closedError);
         return new Promise<WebSocketFrame>((res, rej) => {
-          const frameTimer = setTimeout(
-            () => rej(new Error('websocket frame timed out')),
-            frameTimeoutMs
-          );
-          waiters.push(frame => {
-            clearTimeout(frameTimer);
-            res(frame);
-          });
+          const waiter = {
+            resolve: (frame: WebSocketFrame) => {
+              clearTimeout(waiter.timer);
+              res(frame);
+            },
+            reject: (error: Error) => rej(error),
+            timer: setTimeout(() => {
+              const index = waiters.indexOf(waiter);
+              if (index >= 0) waiters.splice(index, 1);
+              rej(new Error('websocket frame timed out'));
+            }, frameTimeoutMs),
+          };
+          waiters.push(waiter);
         });
       },
       sendText: text => socket.write(encodeTextFrame(text)),
@@ -257,10 +276,19 @@ export function connectWebSocket(options: {
       deliver(parsed.frames);
     });
 
-    socket.on('error', error => fail(error instanceof Error ? error : new Error(String(error))));
+    socket.on('error', error => {
+      if (!handshakeDone && !settled) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      } else if (handshakeDone) {
+        rejectWaiters(new Error('websocket connection closed'));
+      }
+    });
     socket.on('close', () => {
-      if (!handshakeDone && !settled)
+      if (!handshakeDone && !settled) {
         fail(new Error('websocket connection closed before handshake'));
+      } else if (handshakeDone) {
+        rejectWaiters(new Error('websocket connection closed'));
+      }
     });
   });
 }

@@ -28,6 +28,7 @@ import {
   createOrganizationGroup,
   deleteOrganizationGroup,
   getOrganizationGroupForManager,
+  getOrganizationGroupForManagerWithPolicyRevision,
   listOrganizationGroupsForManager,
   normalizeOrganizationGroupPolicy,
   removeOrganizationGroupPolicy,
@@ -692,6 +693,117 @@ describe('organization group policy revision', () => {
       .orderBy(organization_audit_logs.id);
     return rows.filter(row => row.action === action).map(row => row.message);
   }
+
+  it('reads the group members and policy revision from one snapshot', async () => {
+    const organization = await createOrganization(3);
+    const group = await createGroup(organization.id, 'Snapshot');
+    const member = await createMember(organization.id);
+    await db.insert(organization_group_memberships).values({
+      organization_id: organization.id,
+      group_id: group.id,
+      kilo_user_id: member.id,
+    });
+
+    const result = await getOrganizationGroupForManagerWithPolicyRevision(
+      organization.id,
+      group.id
+    );
+    expect(result.group?.memberIds).toEqual([member.id]);
+    expect(result.policyRevision).toBe(3);
+
+    const organizationWithoutSettings = await createOrganization();
+    const groupWithoutSettings = await createGroup(organizationWithoutSettings.id, 'No Settings');
+    const defaulted = await getOrganizationGroupForManagerWithPolicyRevision(
+      organizationWithoutSettings.id,
+      groupWithoutSettings.id
+    );
+    expect(defaulted.policyRevision).toBe(0);
+  });
+
+  it('refuses a details save with a stale expected policy revision and changes nothing', async () => {
+    const organization = await createOrganization(1);
+    const group = await createGroup(organization.id, 'Kilo');
+    const currentMember = await createMember(organization.id);
+    const nextMember = await createMember(organization.id);
+    await db.insert(organization_group_memberships).values({
+      organization_id: organization.id,
+      group_id: group.id,
+      kilo_user_id: currentMember.id,
+    });
+
+    await expect(
+      updateOrganizationGroupDetails({
+        organizationId: organization.id,
+        groupId: group.id,
+        actor,
+        name: 'Kilo Stale',
+        userIds: [nextMember.id],
+        expectedPolicyRevision: 0,
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This group was updated since you opened it. Reload and try again.',
+    });
+
+    expect(await readGroupName(group.id)).toBe('Kilo');
+    expect((await readGroupMemberships(group.id)).map(row => row.kilo_user_id)).toEqual([
+      currentMember.id,
+    ]);
+    expect(await readPolicyRevision(organization.id)).toBe(1);
+    expect(await policyAuditMessages(organization.id, 'organization.group.update')).toEqual([]);
+  });
+
+  it('rolls back a newly created settings row when the expected revision does not match', async () => {
+    const organization = await createOrganization();
+    const group = await createGroup(organization.id, 'Lima');
+    const currentMember = await createMember(organization.id);
+    const nextMember = await createMember(organization.id);
+    await db.insert(organization_group_memberships).values({
+      organization_id: organization.id,
+      group_id: group.id,
+      kilo_user_id: currentMember.id,
+    });
+
+    await expect(
+      updateOrganizationGroupDetails({
+        organizationId: organization.id,
+        groupId: group.id,
+        actor,
+        name: 'Lima Stale',
+        userIds: [nextMember.id],
+        expectedPolicyRevision: 1,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    expect(await readSettingsRow(organization.id)).toBeUndefined();
+    expect(await readGroupName(group.id)).toBe('Lima');
+    expect((await readGroupMemberships(group.id)).map(row => row.kilo_user_id)).toEqual([
+      currentMember.id,
+    ]);
+    expect(await policyAuditMessages(organization.id, 'organization.group.update')).toEqual([]);
+  });
+
+  it('accepts a details save whose expected policy revision matches the stored revision', async () => {
+    const organization = await createOrganization(2);
+    const group = await createGroup(organization.id, 'Mike');
+    const member = await createMember(organization.id);
+
+    const result = await updateOrganizationGroupDetails({
+      organizationId: organization.id,
+      groupId: group.id,
+      actor,
+      name: 'Mike Updated',
+      userIds: [member.id],
+      expectedPolicyRevision: 2,
+    });
+
+    expect(result.policyRevision).toBe(3);
+    expect(await readPolicyRevision(organization.id)).toBe(3);
+    expect(await readGroupName(group.id)).toBe('Mike Updated');
+    expect((await readGroupMemberships(group.id)).map(row => row.kilo_user_id)).toEqual([
+      member.id,
+    ]);
+  });
 
   it('leaves the policy revision alone when a metadata rename changes no policy state', async () => {
     const organization = await createOrganization(4);

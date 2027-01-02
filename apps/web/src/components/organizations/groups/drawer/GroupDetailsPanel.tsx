@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Textarea } from '@/components/ui/textarea';
+import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { OrganizationGroupsDrawerRef } from './types';
 
@@ -60,7 +61,11 @@ export function toggleVisibleMemberSelection(
 
 type GroupModelAccessMode = 'default' | OrganizationGroupModelAccessPolicy['data']['mode'];
 type NamedPolicySelections = Partial<Record<NamedPolicyKind, string | null>>;
-type PolicyDraft = NamedPolicyEditorValue & { id: string; isNew: boolean };
+type PolicyDraft = NamedPolicyEditorValue & {
+  id: string;
+  isNew: boolean;
+  expectedPolicyRevision?: number;
+};
 
 function isIncompatiblePolicy(policy: object): policy is { compatible: false } {
   return 'compatible' in policy && policy.compatible === false;
@@ -150,6 +155,7 @@ export function GroupDetailsPanel({
     ? `${modelCountLabel}, ${providerCount} ${providerCount === 1 ? 'provider' : 'providers'} enabled`
     : `${modelCountLabel} enabled`;
   const initializedGroupIdRef = useRef<string | null>(null);
+  const expectedPolicyRevisionRef = useRef<number | undefined>(undefined);
   const nameInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -166,6 +172,7 @@ export function GroupDetailsPanel({
     )
       return;
     initializedGroupIdRef.current = groupQuery.data.group.id;
+    expectedPolicyRevisionRef.current = groupQuery.data.policyRevision;
     setName(groupQuery.data.group.name);
     setDescription(groupQuery.data.group.description ?? '');
     setMemberIds(groupQuery.data.group.memberIds);
@@ -241,7 +248,9 @@ export function GroupDetailsPanel({
 
   function openNamedPolicyEditor(policyId: string) {
     const localDraft = policyDrafts.find(draft => draft.id === policyId);
-    let draftPolicy: (NamedPolicyEditorValue & { id: string }) | undefined;
+    let draftPolicy:
+      | (NamedPolicyEditorValue & { id: string; expectedPolicyRevision?: number })
+      | undefined;
     if (localDraft) {
       const { isNew: _isNew, ...rest } = localDraft;
       draftPolicy = rest;
@@ -250,10 +259,15 @@ export function GroupDetailsPanel({
       type: 'named-policy-draft',
       policyId,
       ...(draftPolicy ? { policy: draftPolicy } : {}),
-      onApply: edited =>
+      onApply: (edited, expectedPolicyRevision) =>
         setPolicyDrafts(current => {
           const previous = current.find(draft => draft.id === policyId);
-          const draft = { ...edited, id: policyId, isNew: previous?.isNew ?? false };
+          const draft = {
+            ...edited,
+            id: policyId,
+            isNew: previous?.isNew ?? false,
+            expectedPolicyRevision,
+          };
           return previous
             ? current.map(item => (item.id === draft.id ? draft : item))
             : [...current, draft];
@@ -278,6 +292,7 @@ export function GroupDetailsPanel({
         name,
         document,
         restrictToOrganization,
+        expectedPolicyRevision,
         schema_version: _schemaVersion,
       }): NamedPolicyDraft => {
         const changes = {
@@ -286,7 +301,13 @@ export function GroupDetailsPanel({
           document,
           ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
         };
-        return isNew ? { type: 'create', kind, ...changes } : { type: 'update', ...changes };
+        return isNew
+          ? { type: 'create', kind, ...changes }
+          : {
+              type: 'update',
+              ...changes,
+              ...(expectedPolicyRevision === undefined ? {} : { expectedPolicyRevision }),
+            };
       }
     );
     const details = {
@@ -317,11 +338,17 @@ export function GroupDetailsPanel({
           ...details,
           groupId: entry.groupId,
           modelPolicy: modelPolicyChanged ? modelPolicy : undefined,
+          ...(expectedPolicyRevisionRef.current === undefined
+            ? {}
+            : { expectedPolicyRevision: expectedPolicyRevisionRef.current }),
         });
         toast.success('Group updated');
       }
       helpers.pop();
     } catch (error) {
+      if (getQueryErrorCode(error) === 'CONFLICT') {
+        void queryClient.invalidateQueries({ queryKey: trpc.organizations.groups.pathKey() });
+      }
       toast.error(
         error instanceof Error
           ? error.message

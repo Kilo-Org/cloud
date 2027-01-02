@@ -291,14 +291,6 @@ export function evaluateMcpConnect(params: {
   if (!config.version_spec) {
     return { decision: 'allowed' };
   }
-  if (!isValidVersionSpec(config.version_spec)) {
-    return {
-      decision: 'denied',
-      reason: 'below_min_version',
-      versionReason: 'invalid_policy',
-      versionCheck: 'server',
-    };
-  }
   const version = params.version?.trim() ?? '';
   if (version === '') {
     return params.mcpEnforcement === 'enforce'

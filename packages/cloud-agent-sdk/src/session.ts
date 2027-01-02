@@ -266,6 +266,7 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
     onToolAttachment: config.onToolAttachment,
     onFilePart: config.onFilePart,
     isSameSessionId,
+    getCanonicalSessionId: () => serviceState.getSessionInfo()?.id ?? config.kiloSessionId,
   });
 
   const serviceState = createServiceState({
@@ -280,7 +281,10 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
     onSuggestionResolved: config.onSuggestionResolved,
     onBranchChanged: config.onBranchChanged,
     onSessionCreated: info => {
-      if (info.parentID == null) sessionIds.add(info.id);
+      if (info.parentID == null) {
+        sessionIds.add(info.id);
+        chatProcessor.reconcileCanonicalSession();
+      }
       config.onSessionCreated?.(info);
     },
     onSessionUpdated: config.onSessionUpdated,

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { syncEasSecrets } from './sync-eas-secrets.mjs';
 
-const appId = '2cf05e39-90b5-48a5-a8a5-e0b3423cf3f4';
+const appId = JSON.parse(
+  readFileSync(new URL('../apps/mobile/eas-project.json', import.meta.url), 'utf8')
+).projectId.join('-');
 const env = { EXPO_TOKEN: 'test-expo-token', SENTRY_AUTH_TOKEN: 'test-sentry-token' };
 const sentry = {
   id: 'existing-sentry',

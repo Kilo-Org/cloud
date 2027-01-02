@@ -211,6 +211,7 @@ export function RedeemPromoCode() {
                     <a
                       href={`https://countdown.val.run/?time=${result.expiryDate}`}
                       target="_blank"
+                      rel="noopener noreferrer"
                       className="flex items-center gap-1"
                     >
                       <Clock className="h-3 w-3" />

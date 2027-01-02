@@ -35,6 +35,12 @@ type ChatProcessor = {
     content: string | undefined;
     createdAt?: number | undefined;
   }): void;
+  /**
+   * Re-key stored rows and version state onto the current canonical session
+   * id after a caller reports one (for example a native root id discovered
+   * after earlier events used the route alias).
+   */
+  reconcileCanonicalSession(): void;
 };
 
 type SessionIdMatcher = (a: string, b: string) => boolean;
@@ -112,7 +118,8 @@ function conflictsWithSessionOwner(
 function acceptVersion(
   sessionStorage: SessionStorage,
   event: ChatEvent,
-  matchesSessionId: SessionIdMatcher
+  matchesSessionId: SessionIdMatcher,
+  preferredSessionId: string | undefined
 ): boolean {
   const info = event.type === 'message.updated' ? event.info : undefined;
   const part = event.type === 'message.part.updated' ? event.part : undefined;
@@ -127,7 +134,12 @@ function acceptVersion(
     versions = createStorageVersions();
     storageVersions.set(sessionStorage, versions);
   }
-  const versionSessionId = canonicalSessionId(versions, sessionId, matchesSessionId);
+  const preferred =
+    preferredSessionId !== undefined &&
+    (preferredSessionId === sessionId || matchesSessionId(preferredSessionId, sessionId))
+      ? preferredSessionId
+      : undefined;
+  const versionSessionId = canonicalSessionId(versions, sessionId, matchesSessionId, preferred);
   const messageKey = messageVersionKey(versionSessionId, messageId);
   const key = rowVersionKey(messageKey, partId);
   const previous = versions.rows.get(key);
@@ -220,6 +232,12 @@ type ChatProcessorOptions = {
    * Defaults to exact string equality.
    */
   isSameSessionId?: SessionIdMatcher | undefined;
+  /**
+   * Returns the id that stored rows should carry for the active root session.
+   * Rows accepted under an alias of this id are normalized to it, and existing
+   * rows and version state move when this id changes.
+   */
+  getCanonicalSessionId?: (() => string | undefined) | undefined;
 };
 
 function hasTextField(part: unknown): part is { text: string } {
@@ -317,18 +335,83 @@ function emitFilePartBeforeStrip(
   }
 }
 
+function rewriteStoredParts(
+  sessionStorage: SessionStorage,
+  messageId: string,
+  targetSessionId: string,
+  matchesSessionId: SessionIdMatcher
+): void {
+  for (const partId of sessionStorage.getPartIds(messageId)) {
+    const part = sessionStorage.getPart(messageId, partId);
+    if (
+      part?.sessionID !== undefined &&
+      part.sessionID !== targetSessionId &&
+      matchesSessionId(part.sessionID, targetSessionId)
+    ) {
+      sessionStorage.upsertPart(messageId, { ...part, sessionID: targetSessionId });
+    }
+  }
+}
+
+function rewriteStoredSessionAliases(
+  sessionStorage: SessionStorage,
+  targetSessionId: string,
+  matchesSessionId: SessionIdMatcher
+): void {
+  for (const messageId of sessionStorage.getMessageIds()) {
+    const info = sessionStorage.getMessageInfo(messageId);
+    if (
+      info &&
+      info.sessionID !== targetSessionId &&
+      matchesSessionId(info.sessionID, targetSessionId)
+    ) {
+      sessionStorage.upsertMessage({ ...info, sessionID: targetSessionId });
+    }
+    rewriteStoredParts(sessionStorage, messageId, targetSessionId, matchesSessionId);
+  }
+}
+
 function createChatProcessor(
   sessionStorage: SessionStorage,
   options?: ChatProcessorOptions
 ): ChatProcessor {
   const matchesSessionId = options?.isSameSessionId ?? EXACT_SESSION_ID;
+  const getCanonicalSessionId = options?.getCanonicalSessionId;
+  let reconciledCanonicalId: string | undefined;
+
+  const reconcileCanonicalSessionId = (): string | undefined => {
+    const canonical = getCanonicalSessionId?.();
+    if (canonical === undefined || canonical === reconciledCanonicalId) return canonical;
+    const versions = storageVersions.get(sessionStorage);
+    if (versions) canonicalSessionId(versions, canonical, matchesSessionId, canonical);
+    rewriteStoredSessionAliases(sessionStorage, canonical, matchesSessionId);
+    reconciledCanonicalId = canonical;
+    return canonical;
+  };
+
+  const normalizeRootAlias = (sessionId: string, canonical: string | undefined): string =>
+    canonical !== undefined && sessionId !== canonical && matchesSessionId(sessionId, canonical)
+      ? canonical
+      : sessionId;
+
   return {
+    reconcileCanonicalSession() {
+      reconcileCanonicalSessionId();
+    },
     process(event) {
-      if (!acceptVersion(sessionStorage, event, matchesSessionId)) return false;
+      const canonicalSessionId = reconcileCanonicalSessionId();
+      if (!acceptVersion(sessionStorage, event, matchesSessionId, canonicalSessionId)) return false;
       switch (event.type) {
-        case 'message.updated':
-          sessionStorage.upsertMessage(event.info);
+        case 'message.updated': {
+          const sessionID = normalizeRootAlias(event.info.sessionID, canonicalSessionId);
+          sessionStorage.upsertMessage(
+            sessionID === event.info.sessionID ? event.info : { ...event.info, sessionID }
+          );
+          if (sessionID !== event.info.sessionID && canonicalSessionId !== undefined) {
+            rewriteStoredParts(sessionStorage, event.info.id, canonicalSessionId, matchesSessionId);
+          }
           break;
+        }
         case 'message.part.updated': {
           // Normalize BEFORE the strip/guard logic: the wire can omit `text` on
           // text/reasoning parts (KILO-APP-99) and `files` on patch parts
@@ -353,6 +436,10 @@ function createChatProcessor(
             emitFilePartBeforeStrip(normalized, options.onFilePart);
           }
           let stripped = stripPartContentIfFile(normalized);
+          const partSessionId = normalizeRootAlias(stripped.sessionID, canonicalSessionId);
+          if (partSessionId !== stripped.sessionID) {
+            stripped = { ...stripped, sessionID: partSessionId };
+          }
           if (
             (!event.version || textOmitted) &&
             hasTextField(stripped) &&
@@ -391,12 +478,14 @@ function createChatProcessor(
     },
 
     synthesizeQueuedUserMessage({ messageId, sessionId, content, createdAt }) {
+      const canonicalSessionId = reconcileCanonicalSessionId();
+      const normalizedSessionId = normalizeRootAlias(sessionId, canonicalSessionId);
       const existing = sessionStorage.getMessageInfo(messageId);
       if (existing) {
         if (
           createdAt !== undefined &&
           existing.role === 'user' &&
-          matchesSessionId(existing.sessionID, sessionId) &&
+          matchesSessionId(existing.sessionID, normalizedSessionId) &&
           existing.synthetic === true &&
           existing.queuedAt === undefined
         ) {
@@ -411,10 +500,13 @@ function createChatProcessor(
       const owners = versions?.sessionsByMessageId.get(messageId);
       if (owners) {
         for (const owner of owners) {
-          if (conflictsWithOwner(owner, sessionId, matchesSessionId)) return;
+          if (conflictsWithOwner(owner, normalizedSessionId, matchesSessionId)) return;
         }
       }
-      if (hasConflictingStoredPart(sessionStorage, messageId, sessionId, matchesSessionId)) return;
+      if (
+        hasConflictingStoredPart(sessionStorage, messageId, normalizedSessionId, matchesSessionId)
+      )
+        return;
 
       // Same unconfirmed marker as the optimistic send-time row: the
       // authoritative `message.updated` for this id replaces the info (role and
@@ -423,7 +515,7 @@ function createChatProcessor(
       // the role and the parts.
       const { message: syntheticMessage, part: syntheticPart } = createSyntheticUserMessage({
         messageId,
-        sessionId,
+        sessionId: normalizedSessionId,
         text: content,
         createdAt,
         queuedAt: createdAt,

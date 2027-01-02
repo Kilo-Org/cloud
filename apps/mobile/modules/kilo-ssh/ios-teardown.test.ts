@@ -1,13 +1,10 @@
 /* eslint-disable import/no-nodejs-modules -- the compile check shells out to the Swift toolchain, which only a Node test can do */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const moduleSource = readFileSync(
   new URL('ios/ReactNativeSshModule.swift', import.meta.url),
@@ -133,32 +130,20 @@ it('TerminalSourceRegistry resolves shells through the installed owner lookup', 
   expect(findBody).not.toContain('sources[sourceId] =');
 });
 
-function runSwiftReleasedSessionChecks([command, ...compilerArgs]: SwiftToolchain): void {
-  const directory = mkdtempSync(join(tmpdir(), 'released-session-'));
-  const binary = join(directory, 'released-session-tests');
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      fileURLToPath(new URL('ios/Terminal/TerminalByteSource.swift', import.meta.url)),
-      fileURLToPath(new URL('ios/Terminal/TerminalSourceRegistry.swift', import.meta.url)),
-      fileURLToPath(new URL('ios/SshModuleState.swift', import.meta.url)),
-      fileURLToPath(new URL('tests/ReleasedSessionTests.swift', import.meta.url)),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain(
-      'ReleasedSession: all checks passed'
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 // Register the compiler-backed teardown checks only when a usable Swift
 // toolchain is present; the source checks above run on every host.
 if (toolchain !== undefined) {
   it('executes the native ReleasedSession teardown checks', () => {
-    runSwiftReleasedSessionChecks(toolchain);
+    runSwiftChecks(toolchain, {
+      prefix: 'released-session-',
+      binaryName: 'released-session-tests',
+      sources: [
+        new URL('ios/Terminal/TerminalByteSource.swift', import.meta.url),
+        new URL('ios/Terminal/TerminalSourceRegistry.swift', import.meta.url),
+        new URL('ios/SshModuleState.swift', import.meta.url),
+        new URL('tests/ReleasedSessionTests.swift', import.meta.url),
+      ],
+      expectedOutput: 'ReleasedSession: all checks passed',
+    });
   });
 }

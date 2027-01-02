@@ -64,22 +64,13 @@ export async function authorizeGitHubTaskCredential(
   if (foreignNonGraphqlRead) {
     return null;
   }
-  if (auth.source === 'user') {
-    let permissions = narrowedPermissions;
-    if (permissions === null) {
-      if (pendingPermissions === undefined) {
-        permissions = await tokens.resolveSessionRepositoryPermissions(
-          auth.installationId,
-          auth.appType,
-          rawPermissions
-        );
-      } else {
-        const outcome = await pendingPermissions;
-        if (outcome.kind === 'rejected') throw outcome.error;
-        permissions = outcome.permissions;
-      }
-    }
-    return resources.scopeUserToken({ ...scope, permissions });
+  if (pendingPermissions !== undefined) {
+    const outcome = await pendingPermissions;
+    if (outcome.kind === 'rejected') throw outcome.error;
+    return resources.scopeUserToken({ ...scope, permissions: outcome.permissions });
+  }
+  if (auth.source === 'user' && narrowedPermissions !== null) {
+    return resources.scopeUserToken({ ...scope, permissions: narrowedPermissions });
   }
   if (scope.repositoryIds.length === 1) return auth.githubToken;
   return tokens.getRepositoryOnlyTokenForRepositoryIds(

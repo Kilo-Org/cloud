@@ -875,6 +875,19 @@ describe('createRefreshReuseHandler (one per named DO)', () => {
     expect((await handle(refreshRequest('u:g:current'), forward)).status).toBe(200);
   });
 
+  it('parses a signed token response once per exchange', async () => {
+    const deps = makeSigningDeps();
+    const handle = createRefreshReuseHandler(deps);
+    const issued = Response.json({ refresh_token: 'u:g:first', access_token: 'access' });
+    const clone = vi.spyOn(issued, 'clone');
+    const response = await handle(codeRequest(), async () => issued);
+    expect(response.status).toBe(200);
+    expect(clone).toHaveBeenCalledTimes(1);
+    expect(deps.tokens.get(await hashRefreshToken('u:g:first'))?.role).toBe('current');
+    const body = (await response.json()) as { refresh_token: string };
+    expect(body.refresh_token).toContain('.v1.');
+  });
+
   it('wraps issued refresh tokens while recording only raw hashes', async () => {
     const deps = makeSigningDeps();
     const handle = createRefreshReuseHandler(deps);

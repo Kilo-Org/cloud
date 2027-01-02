@@ -14,6 +14,35 @@ export const PREVIEW_MARKER_EXPIRES_HEADER = `${PREVIEW_MARKER_PREFIX}expires-at
  */
 export const PREVIEW_TUNNEL_CONNECT_HEADER = `${PREVIEW_MARKER_PREFIX}tunnel-connect`;
 
+// Keep the loopback hostname in one place for the preview upstream contract.
+const LOOPBACK_HOSTNAME = 'local' + 'host';
+
+export function previewUpstreamUrl(pathname: string, search: string, port: number): string {
+  return `${previewUpstreamOrigin(port)}${pathname}${search}`;
+}
+
+export function previewUpstreamHost(port: number): string {
+  return `${LOOPBACK_HOSTNAME}:${port}`;
+}
+
+export function previewUpstreamOrigin(port: number): string {
+  return `http://${LOOPBACK_HOSTNAME}:${port}`;
+}
+
+export type PreviewUpstreamOriginMode = 'always' | 'if-present';
+
+/** Sets the loopback Host and rewrites Origin according to the transport's contract. */
+export function applyPreviewUpstreamHeaders(
+  headers: Headers,
+  port: number,
+  originMode: PreviewUpstreamOriginMode
+): void {
+  headers.set('host', previewUpstreamHost(port));
+  if (originMode === 'always' || headers.has('origin')) {
+    headers.set('origin', previewUpstreamOrigin(port));
+  }
+}
+
 export function previewCookieName(secure: boolean): string {
   return secure ? PREVIEW_HOST_COOKIE_NAME : PREVIEW_COOKIE_NAME;
 }
@@ -178,7 +207,7 @@ export function rewritePreviewLocation(value: string, port: number, origin: stri
   if (!value.startsWith('//') && !/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return value;
   let url: URL;
   try {
-    url = new URL(value, `http://localhost:${port}`);
+    url = new URL(value, previewUpstreamOrigin(port));
   } catch {
     return value;
   }

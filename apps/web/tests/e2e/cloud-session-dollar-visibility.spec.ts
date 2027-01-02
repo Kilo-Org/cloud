@@ -5,6 +5,12 @@ import { fixtureAssistant } from '@/components/cloud-agent-next/assistant-ui/__f
 import type { StoredMessage } from '@/components/cloud-agent-next/types';
 import { permissionPolicyTest as test } from './organization-permission-policy-fixture';
 import { signInAs } from '../uts/session';
+import {
+  mockTrpcRoute,
+  rpcFailure,
+  rpcSuccess as success,
+  type RpcResult,
+} from './trpc-route-fixture';
 
 const baseTime = Date.parse('2026-08-28T12:00:00Z');
 const baseTimestamp = new Date(baseTime).toISOString();
@@ -17,18 +23,8 @@ type SessionFixture = {
   cloudId: string | null;
 };
 
-type RpcResult =
-  | { result: { data: unknown } }
-  | { error: { message: string; code: number; data: { code: string; httpStatus: number } } };
-
-const success = (data: unknown): RpcResult => ({ result: { data } });
-const failure = (code: string): RpcResult => ({
-  error: {
-    message: 'Fixture error',
-    code: -32603,
-    data: { code, httpStatus: code === 'NOT_FOUND' ? 404 : 500 },
-  },
-});
+const failure = (code: string): RpcResult =>
+  rpcFailure('Fixture error', { code, httpStatus: code === 'NOT_FOUND' ? 404 : 500 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -221,167 +217,137 @@ async function mountSessionPage(
       json: { ticket: 'controlled-browser-ticket', expiresAt: baseTime / 1000 + 3600 },
     })
   );
-  await page.route('**/api/trpc/**', async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const paths = url.pathname.split('/api/trpc/')[1].split(',');
-    const batch = url.searchParams.get('batch') === '1';
-    const input =
-      request.method() === 'GET'
-        ? JSON.parse(url.searchParams.get('input') ?? '{}')
-        : request.postDataJSON();
-    const results = await Promise.all(
-      paths.map(async (procedure, index): Promise<RpcResult> => {
-        const args = (batch ? input?.[index] : input) ?? {};
-        if (procedure === 'organizations.effectivePolicies.getPermissionPolicy') {
-          policyRequestCount += 1;
-          const maxAgeForRequest = policyMaxAgeSeconds;
-          const failForRequest = policyFails;
-          const delayForRequest = policyDelay;
-          if (delayForRequest) await delayForRequest;
-          if (failForRequest) return failure('INTERNAL_SERVER_ERROR');
-          const upstreamUrl = new URL(`/api/trpc/${procedure}`, url.origin);
-          if (request.method() === 'GET') {
-            upstreamUrl.searchParams.set('input', JSON.stringify(args));
-          }
-          const response = await route.fetch({
-            url: upstreamUrl.toString(),
-            ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
-          });
-          const payload: unknown = await response.json();
-          return (
-            maxAgeForRequest !== undefined
-              ? withPermissionPolicyMaxAge(payload, maxAgeForRequest)
-              : payload
-          ) as RpcResult;
-        }
-        if (procedure === 'cliSessionsV2.list' || procedure === 'cliSessionsV2.search') {
-          return success({
-            cliSessions: sessions.filter(s => s.kind !== 'legacy').map(sessionRow),
-            total: sessions.filter(s => s.kind !== 'legacy').length,
-          });
-        }
-        if (procedure === 'cliSessionsV2.recentRepositories') return success({ repositories: [] });
-        if (procedure === 'kiloPass.getSidebarPromoEligibility')
-          return success({ showPromoBanner: false });
-        if (procedure === 'activeSessions.list')
-          return success({
-            sessions: sessions
-              .filter(s => s.kind === 'remote')
-              .map(s => ({
-                id: s.id,
-                status: 'idle',
-                title: s.title,
-                connectionId: 'controlled-remote',
-              })),
-          });
-        if (procedure === 'activeSessions.createWebTicket')
-          return success({ token: 'controlled-web-ticket' });
-        if (
-          procedure === 'cliSessionsV2.getWithRuntimeState' ||
-          procedure === 'cliSessionsV2.get'
-        ) {
-          const session = sessions.find(s => s.id === args.session_id && s.kind !== 'legacy');
-          return session ? success(sessionRow(session)) : failure('NOT_FOUND');
-        }
-        if (procedure === 'cliSessionsV2.getSessionMessagesPage') {
-          const session = sessions.find(s => s.id === args.session_id && s.kind !== 'legacy');
-          if (!session) return failure('NOT_FOUND');
-          return success({
-            kiloSessionId: session.id,
-            history: {
-              messages: transcriptMessages(session.id),
-              nextCursor: null,
-              omittedItemCount: 0,
-            },
-          });
-        }
-        if (procedure === 'cliSessionsV2.getSessionMessages') {
-          const session = sessions.find(s => s.id === args.session_id && s.kind !== 'legacy');
-          if (!session) return failure('NOT_FOUND');
-          return success({
-            info: { id: session.id, title: session.title },
-            messages: transcriptMessages(session.id),
-          });
-        }
-        if (procedure.endsWith('cloudAgentNext.getSandboxStatus')) {
-          const session = sessions.find(
-            s => s.kind === 'hosted' && s.cloudId === args.cloudAgentSessionId
-          );
-          return session ? success(sandboxSnapshot(Date.now())) : failure('NOT_FOUND');
-        }
-        if (procedure.endsWith('cloudAgentNext.getSession')) {
-          const session = sessions.find(
-            s => s.kind === 'hosted' && s.cloudId === args.cloudAgentSessionId
-          );
-          if (!session) return failure('NOT_FOUND');
-          const row = sessionRow(session);
-          return success({
-            ...(row.runtimeState ?? {}),
-            kiloSessionId: session.id,
-            userId: 'controlled-browser-user',
-            orgId: session.organizationId ?? undefined,
-            title: session.title,
-            gitUrl: row.git_url,
-            upstreamBranch: row.git_branch,
-            createdOnPlatform: row.created_on_platform,
-          });
-        }
-        if (procedure.endsWith('cloudAgentNext.getSessionMessagesPage')) {
-          const session = sessions.find(s => s.kind === 'hosted' && s.cloudId === args.sessionId);
-          if (!session) return failure('NOT_FOUND');
-          return success({
-            kind: 'success',
-            info: { id: session.id, title: session.title },
+  await mockTrpcRoute<{
+    session_id?: string;
+    sessionId?: string;
+    cloudAgentSessionId?: string;
+  }>(page, {
+    defaults: [
+      'cliSessionsV2.recentRepositories',
+      'kiloPass.getSidebarPromoEligibility',
+      'activeSessions.createWebTicket',
+      '*.cloudAgentNext.listWorkspaceArtifacts',
+      'cloudAgentNext.getPreviewOptions',
+      'cloudAgentNext.listPreviewServices',
+      'cloudAgentNextFeedback.list',
+    ],
+    async handler({ procedure, args, fetchUpstream }): Promise<RpcResult | undefined> {
+      if (procedure === 'organizations.effectivePolicies.getPermissionPolicy') {
+        policyRequestCount += 1;
+        const maxAgeForRequest = policyMaxAgeSeconds;
+        const failForRequest = policyFails;
+        const delayForRequest = policyDelay;
+        if (delayForRequest) await delayForRequest;
+        if (failForRequest) return failure('INTERNAL_SERVER_ERROR');
+        const payload = await fetchUpstream();
+        return (
+          maxAgeForRequest !== undefined
+            ? withPermissionPolicyMaxAge(payload, maxAgeForRequest)
+            : payload
+        ) as RpcResult;
+      }
+      if (procedure === 'cliSessionsV2.list' || procedure === 'cliSessionsV2.search') {
+        return success({
+          cliSessions: sessions.filter(s => s.kind !== 'legacy').map(sessionRow),
+          total: sessions.filter(s => s.kind !== 'legacy').length,
+        });
+      }
+      if (procedure === 'activeSessions.list')
+        return success({
+          sessions: sessions
+            .filter(s => s.kind === 'remote')
+            .map(s => ({
+              id: s.id,
+              status: 'idle',
+              title: s.title,
+              connectionId: 'controlled-remote',
+            })),
+        });
+      if (procedure === 'cliSessionsV2.getWithRuntimeState' || procedure === 'cliSessionsV2.get') {
+        const session = sessions.find(s => s.id === args.session_id && s.kind !== 'legacy');
+        return session ? success(sessionRow(session)) : failure('NOT_FOUND');
+      }
+      if (procedure === 'cliSessionsV2.getSessionMessagesPage') {
+        const session = sessions.find(s => s.id === args.session_id && s.kind !== 'legacy');
+        if (!session) return failure('NOT_FOUND');
+        return success({
+          kiloSessionId: session.id,
+          history: {
             messages: transcriptMessages(session.id),
             nextCursor: null,
             omittedItemCount: 0,
-            updateCursor: 0,
-            totalCostMicrodollars: 1_250_000,
-          });
-        }
-        if (procedure.endsWith('cloudAgentNext.listWorkspaceArtifacts'))
-          return success({ revision: 0, entries: [] });
-        if (procedure === 'cloudAgentNext.getPreviewOptions') return success({ enabled: false });
-        if (procedure === 'cloudAgentNext.listPreviewServices')
-          return success({ status: 'running', services: [] });
-        if (procedure === 'cloudAgentNextFeedback.list') return success([]);
-        if (procedure === 'computeBilling.rates')
-          return success([{ instance: 'standard-3', hourlyUsd: 0.18, available: true }]);
-        if (procedure === 'computeBilling.containerPolicy')
-          return success({ policy: 'charged', admitted: true, billingMode: 'paid' });
-        if (procedure === 'computeBilling.sessionCharges') return success(sessionCharges);
-        if (procedure === 'cliSessions.get') {
-          const session = sessions.find(s => s.id === args.session_id && s.kind === 'legacy');
-          if (!session) return failure('NOT_FOUND');
-          return success({
-            session_id: session.id,
-            organization_id: session.organizationId,
-            title: session.title,
-            created_at: baseTimestamp,
-            git_url: null,
-            last_model: 'trial/model',
-            cloud_agent_session_id: null,
-          });
-        }
-        if (procedure === 'cliSessions.getSessionMessages') {
-          const session = sessions.find(s => s.id === args.session_id && s.kind === 'legacy');
-          return session ? success({ messages: legacyMessages }) : failure('NOT_FOUND');
-        }
-        const upstreamUrl = new URL(`/api/trpc/${procedure}`, url.origin);
-        if (request.method() === 'GET') upstreamUrl.searchParams.set('input', JSON.stringify(args));
-        try {
-          const response = await route.fetch({
-            url: upstreamUrl.toString(),
-            ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
-          });
-          return (await response.json()) as RpcResult;
-        } catch {
-          return failure('INTERNAL_SERVER_ERROR');
-        }
-      })
-    );
-    await route.fulfill({ json: batch ? results : results[0] });
+          },
+        });
+      }
+      if (procedure === 'cliSessionsV2.getSessionMessages') {
+        const session = sessions.find(s => s.id === args.session_id && s.kind !== 'legacy');
+        if (!session) return failure('NOT_FOUND');
+        return success({
+          info: { id: session.id, title: session.title },
+          messages: transcriptMessages(session.id),
+        });
+      }
+      if (procedure.endsWith('cloudAgentNext.getSandboxStatus')) {
+        const session = sessions.find(
+          s => s.kind === 'hosted' && s.cloudId === args.cloudAgentSessionId
+        );
+        return session ? success(sandboxSnapshot(Date.now())) : failure('NOT_FOUND');
+      }
+      if (procedure.endsWith('cloudAgentNext.getSession')) {
+        const session = sessions.find(
+          s => s.kind === 'hosted' && s.cloudId === args.cloudAgentSessionId
+        );
+        if (!session) return failure('NOT_FOUND');
+        const row = sessionRow(session);
+        return success({
+          ...(row.runtimeState ?? {}),
+          kiloSessionId: session.id,
+          userId: 'controlled-browser-user',
+          orgId: session.organizationId ?? undefined,
+          title: session.title,
+          gitUrl: row.git_url,
+          upstreamBranch: row.git_branch,
+          createdOnPlatform: row.created_on_platform,
+        });
+      }
+      if (procedure.endsWith('cloudAgentNext.getSessionMessagesPage')) {
+        const session = sessions.find(s => s.kind === 'hosted' && s.cloudId === args.sessionId);
+        if (!session) return failure('NOT_FOUND');
+        return success({
+          kind: 'success',
+          info: { id: session.id, title: session.title },
+          messages: transcriptMessages(session.id),
+          nextCursor: null,
+          omittedItemCount: 0,
+          updateCursor: 0,
+          totalCostMicrodollars: 1_250_000,
+        });
+      }
+      if (procedure === 'computeBilling.rates')
+        return success([{ instance: 'standard-3', hourlyUsd: 0.18, available: true }]);
+      if (procedure === 'computeBilling.containerPolicy')
+        return success({ policy: 'charged', admitted: true, billingMode: 'paid' });
+      if (procedure === 'computeBilling.sessionCharges') return success(sessionCharges);
+      if (procedure === 'cliSessions.get') {
+        const session = sessions.find(s => s.id === args.session_id && s.kind === 'legacy');
+        if (!session) return failure('NOT_FOUND');
+        return success({
+          session_id: session.id,
+          organization_id: session.organizationId,
+          title: session.title,
+          created_at: baseTimestamp,
+          git_url: null,
+          last_model: 'trial/model',
+          cloud_agent_session_id: null,
+        });
+      }
+      if (procedure === 'cliSessions.getSessionMessages') {
+        const session = sessions.find(s => s.id === args.session_id && s.kind === 'legacy');
+        return session ? success({ messages: legacyMessages }) : failure('NOT_FOUND');
+      }
+      return undefined;
+    },
+    onUpstreamError: () => failure('INTERNAL_SERVER_ERROR'),
   });
   return {
     policyRequestCount: () => policyRequestCount,

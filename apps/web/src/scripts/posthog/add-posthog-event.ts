@@ -150,10 +150,7 @@ async function run(): Promise<void> {
   }
 }
 
-run().then(
-  () => process.exit(0),
-  err => {
-    console.error('Fatal error:', err);
-    process.exit(1);
-  }
-);
+run().catch(err => {
+  console.error('Fatal error:', err);
+  process.exitCode = 1;
+});

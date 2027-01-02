@@ -47,7 +47,7 @@ function isR2ChecksumMismatch(error: unknown): boolean {
 const UPLOAD_TIMEOUT_MESSAGE = 'The upload did not finish in time';
 
 /**
- * Streams a request body into R2 without buffering it. The stream counts each
+ * Streams a request body into R2 without buffering it. The pump counts each
  * chunk; a wrong length errors the stream before it ends, so R2 never stores
  * the object. The upload deadline stays active through the object-store commit:
  * a stalled PUT is aborted and reported immediately, while any late commit is
@@ -71,33 +71,14 @@ export async function uploadBlob(
   let failure: SyncError | undefined;
   let timedOut = false;
 
-  const verify = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      received += chunk.byteLength;
-      if (received > bytes) {
-        failure = { code: 'invalid_request', message: 'The body is longer than Content-Length' };
-        throw new Error(failure.message);
-      }
-      controller.enqueue(chunk);
-    },
-    flush() {
-      if (received !== bytes) {
-        failure = { code: 'invalid_request', message: 'The body is shorter than Content-Length' };
-        throw new Error(failure.message);
-      }
-    },
-  });
-
-  const abort = new AbortController();
   const timeout = Promise.withResolvers<void>();
   const reader = body.getReader();
   const fixed = new FixedLengthStream(bytes);
-  const stream = verify.readable.pipeThrough(fixed, { signal: abort.signal });
-  const verifyWriter = verify.writable.getWriter();
+  const stream = fixed.readable;
+  const writer = fixed.writable.getWriter();
   const stop = (reason: unknown) => {
-    abort.abort(reason);
     void reader.cancel(reason).catch(() => {});
-    void verifyWriter.abort(reason).catch(() => {});
+    void writer.abort(reason).catch(() => {});
   };
 
   const timer = setTimeout(() => {
@@ -113,10 +94,26 @@ export async function uploadBlob(
         const { done, value } = await reader.read();
         if (timedOut) return;
         if (done) {
-          await verifyWriter.close();
+          if (received !== bytes) {
+            failure = {
+              code: 'invalid_request',
+              message: 'The body is shorter than Content-Length',
+            };
+            await writer.abort(new Error(failure.message)).catch(() => {});
+            return;
+          }
+          await writer.close();
           return;
         }
-        await verifyWriter.write(value);
+        received += value.byteLength;
+        if (received > bytes) {
+          failure = { code: 'invalid_request', message: 'The body is longer than Content-Length' };
+          const error = new Error(failure.message);
+          void reader.cancel(error).catch(() => {});
+          await writer.abort(error).catch(() => {});
+          return;
+        }
+        await writer.write(value);
       }
     } catch (error) {
       if (timedOut || failure !== undefined) {
@@ -124,7 +121,7 @@ export async function uploadBlob(
         return;
       }
       void reader.cancel(error).catch(() => {});
-      await verifyWriter.abort(error).catch(() => {});
+      await writer.abort(error).catch(() => {});
     }
   })();
   void pump.catch(() => {});

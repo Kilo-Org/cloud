@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- the ended-page cases share the screen's one mock harness with the active-state cases. */
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
+import { collectText } from '@/test/mounted-tree.test-helpers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { KiloPassTier } from '@kilocode/app-shared/commerce';
@@ -158,23 +159,6 @@ async function renderScreen(): Promise<TestRenderer.ReactTestRenderer> {
   return renderer;
 }
 
-function allText(renderer: TestRenderer.ReactTestRenderer): string {
-  const texts: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        texts.push(child);
-      } else if (typeof child === 'number') {
-        texts.push(String(child));
-      } else {
-        walk(child);
-      }
-    }
-  };
-  walk(renderer.root);
-  return texts.join(' ');
-}
-
 function nodesOfType(
   renderer: TestRenderer.ReactTestRenderer,
   type: string
@@ -230,7 +214,7 @@ describe('KiloPassSubscriptionScreen', () => {
     };
     const renderer = await renderScreen();
 
-    const text = allText(renderer);
+    const text = collectText(renderer.root);
     expect(text).toContain('Pro · Monthly');
     expect(text).toContain('Ended Nov 8, 2026');
 
@@ -274,7 +258,7 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
 
-    expect(allText(renderer)).toContain('Ended Nov 8, 2026');
+    expect(collectText(renderer.root)).toContain('Ended Nov 8, 2026');
     expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
     const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
     const billingSections = nodesOfType(renderer, 'KiloPassBillingHistorySection');
@@ -309,8 +293,8 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.state.data = { subscription: subscription(), isEligibleForFirstMonthPromo: false };
     const renderer = await renderScreen();
 
-    expect(allText(renderer)).toContain('Pro · Monthly');
-    expect(allText(renderer)).toContain('Active');
+    expect(collectText(renderer.root)).toContain('Pro · Monthly');
+    expect(collectText(renderer.root)).toContain('Active');
 
     const rows = nodesOfType(renderer, 'KvRow');
     expect(rows.map(row => [row.props.label, row.props.value])).toEqual([
@@ -331,7 +315,7 @@ describe('KiloPassSubscriptionScreen', () => {
       isEligibleForFirstMonthPromo: false,
     };
     const renderer = await renderScreen();
-    expect(allText(renderer)).toContain('Cancels on Dec 5, 2026');
+    expect(collectText(renderer.root)).toContain('Cancels on Dec 5, 2026');
     const rows = nodesOfType(renderer, 'KvRow');
     expect(rows[0]?.props.label).toBe('Active until');
     renderer.unmount();
@@ -346,8 +330,8 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
 
-    expect(allText(renderer)).toContain('Pro · Monthly');
-    expect(allText(renderer)).toContain('Active');
+    expect(collectText(renderer.root)).toContain('Pro · Monthly');
+    expect(collectText(renderer.root)).toContain('Active');
     expect(nodesOfType(renderer, 'KvRow').length).toBeGreaterThan(0);
     expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
     const creditSections = nodesOfType(renderer, 'KiloPassCreditHistorySection');
@@ -426,7 +410,7 @@ describe('KiloPassSubscriptionScreen', () => {
     mocks.ledgers.billing.query.isPending = true;
     const renderer = await renderScreen();
 
-    expect(allText(renderer)).toContain('Pro · Monthly');
+    expect(collectText(renderer.root)).toContain('Pro · Monthly');
     expect(nodesOfType(renderer, 'Skeleton')).toHaveLength(0);
     expect(nodesOfType(renderer, 'KiloPassCreditHistorySection')).toHaveLength(1);
     expect(nodesOfType(renderer, 'KiloPassBillingHistorySection')).toHaveLength(0);
@@ -457,8 +441,8 @@ describe('KiloPassSubscriptionScreen', () => {
   it('keeps a failed pass query retryable', async () => {
     mocks.state.isError = true;
     const renderer = await renderScreen();
-    expect(allText(renderer)).toContain("Couldn't load Kilo Pass.");
-    expect(allText(renderer)).toContain('Kilo Pass could not be loaded. Try again.');
+    expect(collectText(renderer.root)).toContain("Couldn't load Kilo Pass.");
+    expect(collectText(renderer.root)).toContain('Kilo Pass could not be loaded. Try again.');
     const retry = renderer.root.findByProps({ accessibilityLabel: 'Retry loading Kilo Pass' });
     act(() => {
       (retry.props.onPress as () => void)();

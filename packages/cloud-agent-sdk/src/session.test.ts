@@ -762,6 +762,7 @@ describe('remote session transport state', () => {
       const route = kiloId('ses-route');
       const native = kiloId('ses-native');
       const child = kiloId('ses-child');
+      const childMissingParent = kiloId('ses-child-no-parent');
       const cliListeners: Array<(event: UserWebCliEvent) => void> = [];
       const userWebConnection = {
         retain: jest.fn(() => jest.fn()),
@@ -845,10 +846,31 @@ describe('remote session transport state', () => {
       expect(storage.getMessageInfo('msg-1')?.sessionID).toBe(native);
 
       emitCli({
+        sessionId: route,
+        event: 'message.updated',
+        data: { info: userMsg('msg-1', route) },
+      });
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe(native);
+
+      emitCli({
         sessionId: child,
         parentSessionId: route,
         event: 'message.updated',
         data: { info: userMsg('msg-1', child) },
+      });
+      expect(storage.getMessageInfo('msg-1')?.sessionID).toBe(native);
+
+      emitCli({
+        sessionId: childMissingParent,
+        parentSessionId: route,
+        event: 'session.created',
+        data: { info: sessionInfo(childMissingParent) },
+      });
+      emitCli({
+        sessionId: childMissingParent,
+        parentSessionId: route,
+        event: 'message.updated',
+        data: { info: userMsg('msg-1', childMissingParent) },
       });
       expect(storage.getMessageInfo('msg-1')?.sessionID).toBe(native);
       session.destroy();

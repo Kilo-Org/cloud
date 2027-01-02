@@ -417,18 +417,29 @@ test('setup-only failure is inconclusive while execution failure is red', () => 
 test('a workspace row proves by its suite-specific command step', () => {
   nextJobId = 800;
   const inventory = miniInventory({
-    workspaces: ['cloudflare-sts#mint', '@kilocode/worker-utils'],
+    workspaces: ['cloudflare-sts#mint-core', '@kilocode/worker-utils'],
   });
   const verdict = observe({
     inventory,
     jobs: [
-      job('test (cloudflare-sts mint)', 'success', [['Run STS mint tests']]),
+      job('test (cloudflare-sts mint-core)', 'success', [['Run STS mint tests']]),
       job('test (@kilocode/worker-utils)', 'success', [['Run tests']]),
     ],
   });
   assert.equal(verdict.verdict, 'complete-green');
   assert.equal(verdict.totals.proven, 2);
   assert.ok(verdict.results.every(r => r.reason === 'command-step'));
+  const notifications = observe({
+    inventory: miniInventory({
+      workspaces: ['notifications#workers-1', 'notifications#node'],
+    }),
+    jobs: [
+      job('test (notifications workers-1)', 'success', [['Run notifications Worker test shards']]),
+      job('test (notifications node)', 'success', [['Run notifications Node tests']]),
+    ],
+  });
+  assert.equal(notifications.verdict, 'complete-green');
+  assert.equal(notifications.totals.proven, 2);
   const egress = observe({
     inventory: miniInventory({ workspaces: ['@kilocode/github-egress'] }),
     jobs: [job('test (@kilocode/github-egress)', 'success', [['Run tests']])],
@@ -442,6 +453,33 @@ test('a workspace row proves by its suite-specific command step', () => {
     ],
   });
   assert.equal(mcp.verdict, 'complete-green');
+});
+
+test('all eight UTS repo-script shards prove by the repo, script, and unit step', () => {
+  nextJobId = 850;
+  const workspaces = Array.from(
+    { length: 8 },
+    (_, index) => `cloudflare-uts#repo-script-${index + 1}`
+  );
+  const verdict = observe({
+    inventory: miniInventory({ workspaces }),
+    jobs: workspaces.map((_, index) =>
+      job(`test (cloudflare-uts repo-script-${index + 1})`, 'success', [
+        ['Run UTS repo, script, and unit tests'],
+      ])
+    ),
+  });
+  assert.equal(verdict.verdict, 'complete-green');
+  assert.equal(verdict.totals.proven, 8);
+  const db = observe({
+    inventory: miniInventory({ workspaces: ['@kilocode/db#shard-1', '@kilocode/db#shard-2'] }),
+    jobs: [
+      job('test (@kilocode/db shard-1)', 'success', [['Run @kilocode/db test shards']]),
+      job('test (@kilocode/db shard-2)', 'success', [['Run @kilocode/db test shards']]),
+    ],
+  });
+  assert.equal(db.verdict, 'complete-green');
+  assert.equal(db.totals.proven, 2);
 });
 
 test('workspace cache-skip of the command step is reported distinctly', () => {

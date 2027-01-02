@@ -174,6 +174,8 @@ import {
   CodingPlanTermKind,
   AUTO_ANALYSIS_FAILURE_CODES,
   SECURITY_ANALYSIS_QUEUE_STATUSES,
+  CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  CLOUD_AGENT_SESSION_RUN_STATUSES,
   CODE_REVIEW_ANALYTICS_SCHEMA_VERSION,
   CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION,
   CodeReviewAnalyticsCaptureStatus,
@@ -187,6 +189,7 @@ import {
   CodeReviewFindingSecurityClass,
   EnkryptBenchmarkSchema,
   BYOC_SETUP_STATUSES,
+  SKILL_SOURCE_TYPES,
 } from './schema-types';
 import type {
   AnthropicUserProfileDeletionReason,
@@ -231,6 +234,15 @@ import type {
   ContainerUsageCloseReason,
   ContainerUsageSubjectType,
   ContainerUsageIntervalStatus,
+  CloudAgentSessionRunStatus,
+} from './schema-types';
+export {
+  CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  CLOUD_AGENT_TERMINAL_RUN_STATUSES,
+  CLOUD_AGENT_SESSION_RUN_STATUSES,
+  isCloudAgentTerminalRunStatus,
+  type CloudAgentSessionRunStatus,
+  type CloudAgentTerminalRunStatus,
 } from './schema-types';
 export type {
   ContainerUsageCloseReason,
@@ -882,6 +894,10 @@ export const kilocode_users = pgTable(
       .concurrently(),
     index('IDX_kilocode_users_lower_google_user_email_c')
       .on(sql`lower(${table.google_user_email}) COLLATE "C"`)
+      .concurrently(),
+    index('IDX_kilocode_users_legacy_normalized_email')
+      .on(normalizedEmailSql(table.google_user_email))
+      .where(sql`${table.normalized_email} IS NULL`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
     index('IDX_kilocode_users_active_non_admin_email_domain_email')
@@ -9010,6 +9026,18 @@ export function cloudAgentLiveRecencyAt(t: {
   return sql`greatest(${t.last_activity_at}, CASE WHEN ${t.status} = 'idle' THEN ${t.status_updated_at} END)`;
 }
 
+/**
+ * Millisecond-precision UTC update timestamp (`timestamp without time zone`),
+ * expressed via `AT TIME ZONE 'UTC'` + 2-arg `date_trunc` so the expression is
+ * `IMMUTABLE` on PostgreSQL 15 as well as 16+ (3-arg `date_trunc(unit,
+ * timestamptz, zone)` is only `STABLE` on PG 15). Cloud Agent root-session
+ * cursors carry milliseconds while `updated_at` stores microseconds, so the
+ * query compares and orders on this expression.
+ */
+export function cliSessionUpdatedAtMillisecond(t: { updated_at: AnyPgColumn }) {
+  return sql`date_trunc('milliseconds', ${t.updated_at} AT TIME ZONE 'UTC')`;
+}
+
 export const cli_sessions_v2 = pgTable(
   'cli_sessions_v2',
   {
@@ -9333,6 +9361,22 @@ export const cli_sessions_v2 = pgTable(
       )
       .where(
         sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_worktree_id} IS NOT NULL`
+      )
+      .concurrently(),
+    // Supports the Cloud Agent root-session list, which filters top-level
+    // Cloud Agent rows for one user and orders by the cursor's millisecond
+    // update time and then session id descending. The expression matches
+    // `cliSessionUpdatedAtMillisecond`, so both the cursor predicate and order
+    // seek the index instead of sorting the user's history. Built concurrently
+    // — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_user_root_updated_ms_session')
+      .on(
+        table.kilo_user_id,
+        sql`${cliSessionUpdatedAtMillisecond(table)} DESC`,
+        table.session_id.desc().nullsFirst()
+      )
+      .where(
+        sql`${table.parent_session_id} IS NULL AND ${table.cloud_agent_session_id} IS NOT NULL`
       )
       .concurrently(),
   ]
@@ -9837,12 +9881,6 @@ export const cloud_agent_pending_uploads = pgTable(
 export type CloudAgentPendingUpload = typeof cloud_agent_pending_uploads.$inferSelect;
 export type NewCloudAgentPendingUpload = typeof cloud_agent_pending_uploads.$inferInsert;
 
-export type CloudAgentSessionRunStatus =
-  | 'queued'
-  | 'accepted'
-  | 'completed'
-  | 'failed'
-  | 'interrupted';
 export type CloudAgentSessionRunFailureStage =
   | 'pre_dispatch'
   | 'post_dispatch_no_activity'
@@ -9942,7 +9980,12 @@ export const cloud_agent_session_runs = pgTable(
         sql`${table.queued_at} DESC NULLS LAST`,
         table.message_id.desc()
       )
-      .where(sql`${table.status} IN ('queued', 'accepted')`)
+      .where(
+        sql`${table.status} IN (${sql.join(
+          CLOUD_AGENT_ACTIVE_RUN_STATUSES.map(status => sql.raw(`'${status}'`)),
+          sql.raw(', ')
+        )})`
+      )
       .concurrently(),
     index('IDX_cloud_agent_session_runs_session_active')
       .on(table.cloud_agent_session_id)
@@ -9965,7 +10008,10 @@ export const cloud_agent_session_runs = pgTable(
       .where(isNotNull(table.error_expires_at)),
     check(
       'cloud_agent_session_runs_status_check',
-      sql`${table.status} IN ('queued', 'accepted', 'completed', 'failed', 'interrupted')`
+      sql`${table.status} IN (${sql.join(
+        CLOUD_AGENT_SESSION_RUN_STATUSES.map(status => sql.raw(`'${status}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'cloud_agent_session_runs_error_message_bounded_check',
@@ -10881,6 +10927,10 @@ export const security_finding_notifications = pgTable(
     index('idx_security_finding_notifications_pending')
       .on(table.next_attempt_at, table.created_at, table.id)
       .where(sql`${table.status} = 'pending'`),
+    index('idx_security_finding_notifications_pending_created_at')
+      .on(table.created_at, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
     index('idx_security_finding_notifications_staged')
       .on(table.created_at, table.id)
       .where(sql`${table.status} = 'staged'`),
@@ -12373,7 +12423,7 @@ export const agent_environment_profile_skills = pgTable(
     // Skill slug — must match the frontmatter `name` and is used as the directory name
     name: text().notNull(),
     description: text(),
-    source_type: text({ enum: ['marketplace', 'custom', 'skills-sh'] }).notNull(),
+    source_type: text({ enum: SKILL_SOURCE_TYPES }).notNull(),
     // URL the skill was imported from (marketplace entry or skills.sh reference URL, or null for 'custom')
     source_url: text(),
     raw_markdown: text().notNull(),
@@ -15355,6 +15405,7 @@ export type WebhookTriggerErasureOutboxPayload = {
 
 export type KFactoryOrganizationErasureOutboxPayload = {
   organizationId: string;
+  cursor?: string;
 };
 
 export type ExternalSideEffectOutboxPayload =

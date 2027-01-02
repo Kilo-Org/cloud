@@ -37,27 +37,18 @@ export function resolveFreshLiveInstance(
 }
 
 /**
- * Resolve the live instance row for a press-time selection against a freshly
- * refetched instance list.
+ * Resolve the live instance row for a selection against a freshly refetched
+ * instance list.
  *
- * A host reboot reconnects its CLI with the same instance `name` and
- * `projectName` but a new `connectionId`. The selector keeps the old
- * `connectionId`; the refetched list carries the live one. This helper maps
- * the selection onto the live row.
+ * `connectionId` is the only server-assigned connection identifier; `name`
+ * and `projectName` are peer-controlled display metadata and do not identify a
+ * host. A selection whose `connectionId` is absent (including a host that
+ * reconnected with a new `connectionId`) fails closed rather than matching
+ * another peer's display metadata.
  */
 export function resolveLiveInstance(
   selected: InstancePickerInstance,
   instances: InstancePickerInstance[]
 ): InstancePickerInstance | null {
-  const sameConnectionId = instances.find(
-    instance => instance.connectionId === selected.connectionId
-  );
-  if (sameConnectionId) {
-    return sameConnectionId;
-  }
-
-  const sameHost = instances.find(
-    instance => instance.name === selected.name && instance.projectName === selected.projectName
-  );
-  return sameHost ?? null;
+  return instances.find(instance => instance.connectionId === selected.connectionId) ?? null;
 }

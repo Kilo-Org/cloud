@@ -1,4 +1,4 @@
-import { and, asc, count, eq, inArray, lte, ne } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, lte, ne, sql } from 'drizzle-orm';
 
 import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { blobs } from '../../db/sqlite-schema';
@@ -290,17 +290,25 @@ export function locate(db: Db, principal: Principal, sessionID: string, hash: st
 
 /** Claims expired attempts before yielding to R2; a claim prevents any later commit. */
 export function claim(db: Db, meta: Meta, now: number): Cleanup[] {
+  const cutoff = now - SWEEP_MARGIN_MS;
   const rows = db
     .select({ hash: blobs.hash, attempt: blobs.attempt })
     .from(blobs)
-    .where(and(ne(blobs.state, 'ready'), lte(blobs.deadline, now - SWEEP_MARGIN_MS)))
+    .where(and(ne(blobs.state, 'ready'), lte(blobs.deadline, cutoff)))
     .orderBy(asc(blobs.deadline), asc(blobs.hash))
     .limit(CLEANUP_ITEMS)
     .all();
-  for (const row of rows) {
+  if (rows.length > 0) {
+    const pairs = JSON.stringify(rows.map(row => [row.hash, row.attempt]));
     db.update(blobs)
       .set({ state: 'cleaning' })
-      .where(and(eq(blobs.hash, row.hash), eq(blobs.attempt, row.attempt)))
+      .where(
+        and(
+          sql`(${blobs.hash}, ${blobs.attempt}) in (select json_extract(value, '$[0]'), json_extract(value, '$[1]') from json_each(${pairs}))`,
+          ne(blobs.state, 'ready'),
+          lte(blobs.deadline, cutoff)
+        )
+      )
       .run();
   }
   return rows.map(row => ({ ...row, key: key(meta, row.hash, row.attempt) }));
@@ -308,24 +316,25 @@ export function claim(db: Db, meta: Meta, now: number): Cleanup[] {
 
 /** Releases only completed claims; no stale cleanup can remove a replacement attempt. */
 export function finish(db: Db, claimed: Cleanup[], now: number, blobCount?: BlobCountCache): void {
-  let released = 0;
-  let removed = 0;
-  for (const item of claimed) {
-    const rows = db
-      .delete(blobs)
-      .where(
-        and(eq(blobs.hash, item.hash), eq(blobs.attempt, item.attempt), eq(blobs.state, 'cleaning'))
+  if (claimed.length === 0) return;
+  const pairs = JSON.stringify(claimed.map(item => [item.hash, item.attempt]));
+  const rows = db
+    .delete(blobs)
+    .where(
+      and(
+        eq(blobs.state, 'cleaning'),
+        sql`(${blobs.hash}, ${blobs.attempt}) in (select json_extract(value, '$[0]'), json_extract(value, '$[1]') from json_each(${pairs}))`
       )
-      .returning({ bytes: blobs.bytes })
-      .all();
-    removed += rows.length;
-    for (const row of rows) released += row.bytes;
-  }
+    )
+    .returning({ bytes: blobs.bytes })
+    .all();
+  let released = 0;
+  for (const row of rows) released += row.bytes;
   const meta = load(db);
   if (meta && meta.deleted_at === null && released > 0) {
     update(db, { blob_bytes: meta.blob_bytes - released, updated_at: now });
   }
-  if (removed > 0) blobCount?.onDelete(removed);
+  if (rows.length > 0) blobCount?.onDelete(rows.length);
 }
 
 /** Earliest non-ready attempt's cleanup time, or null when every blob is ready. */

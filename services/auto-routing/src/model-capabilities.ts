@@ -62,6 +62,7 @@ const MODEL_CAPABILITIES_IN_MEMORY_TTL_MS = 60_000;
 const MODEL_CAPABILITIES_KV_TTL_SECONDS = 3_600;
 const MODEL_CAPABILITIES_SLOT_COUNT = 2_048;
 const MODEL_CAPABILITIES_SLOT_KEY_PREFIX = 'model_capabilities_v3_slot_';
+const MODEL_CAPABILITIES_INVALIDATED_KEY_PREFIX = 'model_capabilities_v3_invalidated_';
 
 // KV accepts at most 100 keys per bulk read. Writes and deletes are also
 // bounded so a large routing table cannot fan out an unbounded number of
@@ -72,6 +73,7 @@ const KV_OPERATION_CONCURRENCY = 8;
 // Ceiling on isolate-local rows. Slots are fixed-size in KV; this bounds the
 // in-memory mirror even when many custom pools are seen in one warm isolate.
 const MODEL_CAPABILITIES_LOCAL_MAX_ENTRIES = 5_000;
+const MODEL_CAPABILITIES_FETCH_TRACKING_MAX_ENTRIES = 10_000;
 
 // Hard ceiling for the whole lookup (in-memory check + KV read + DB query).
 // 500ms leaves headroom inside the gateway's 5s /decide budget when other
@@ -92,6 +94,9 @@ const MODEL_CAPABILITIES_INVALIDATION_WRITE_TIMEOUT_MS = 1_000;
 // Remember invalidated ids long enough to cover the maximum lifetime of any
 // slot a stale writer could recreate (twice the KV TTL for clock skew).
 const MODEL_CAPABILITIES_INVALIDATION_RETENTION_MS = MODEL_CAPABILITIES_KV_TTL_SECONDS * 1_000 * 2;
+const MODEL_CAPABILITIES_INVALIDATION_TTL_SECONDS = Math.ceil(
+  MODEL_CAPABILITIES_INVALIDATION_RETENTION_MS / 1_000
+);
 const MODEL_CAPABILITIES_INVALIDATED_IDS_MAX = 10_000;
 
 type ModelCapabilitiesEnv = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'HYPERDRIVE' | 'BENCHMARK_SERVICE'>;
@@ -113,6 +118,11 @@ type LocalRowEntry = {
   materialized: ModelCapabilities | null;
   expiresAt: number;
   fetchSequence: number;
+};
+
+type InvalidationPayload = {
+  modelId: string;
+  invalidatedAt: number;
 };
 
 type LegacyCacheEntry = {
@@ -153,6 +163,10 @@ function slotKeyForModelId(modelId: string): string {
   return slotKeyForSlot(modelCapabilitySlot(modelId));
 }
 
+function invalidationKeyForModelId(modelId: string): string {
+  return `${MODEL_CAPABILITIES_INVALIDATED_KEY_PREFIX}${modelId}`;
+}
+
 // Isolate-local cache. Rows are cached individually so a fill only adds the
 // rows it resolved. Previously returned maps are never mutated: any change to
 // the non-tombstone set builds a fresh Map and leaves older maps untouched.
@@ -163,12 +177,18 @@ let localLastStoreTime = 0;
 let lastInvalidatedAt = 0;
 let localRows = new Map<string, LocalRowEntry>();
 let localMapCache: { revision: number; map: Map<string, ModelCapabilities> } | null = null;
+// Highest fetch sequence started in this isolate for each model id. Publishing
+// checks this (alongside local rows) before writing a slot so a stale fill from
+// an older request cannot overwrite newer data already resolved in this
+// isolate. Cross-isolate last-writer-wins ordering is handled by the persisted
+// invalidation timestamps and `writtenAt` ordering instead.
+let latestModelFetchSequence = new Map<string, number>();
 // Ids explicitly invalidated in this isolate, mapped to the invalidation
-// timestamp. Deleting the legacy key is the cross-isolate guard; this also
+// timestamp. A matching timestamp is also persisted in KV so every isolate can
+// reject slot rows written before the invalidation. Local tracking also
 // prevents an in-isolate fallback from reading a legacy value that another
-// writer recreated and lets slot reads ignore rows written before the
-// invalidation. Entries are time-pruned and bounded so repeated invalidations
-// do not grow the map without limit.
+// writer recreated. Entries are time-pruned and bounded so repeated
+// invalidations do not grow the map without limit.
 let invalidatedModelIds = new Map<string, number>();
 let legacyCache: LegacyCacheEntry | null = null;
 const pendingKvWrites = new Set<Promise<unknown>>();
@@ -204,6 +224,25 @@ function hasFreshLocalRow(id: string, now: number): boolean {
   return false;
 }
 
+function trackModelFetchSequence(id: string, fetchSequence: number): void {
+  const existing = latestModelFetchSequence.get(id);
+  if (existing !== undefined && existing >= fetchSequence) return;
+  latestModelFetchSequence.delete(id);
+  while (latestModelFetchSequence.size >= MODEL_CAPABILITIES_FETCH_TRACKING_MAX_ENTRIES) {
+    const oldest = latestModelFetchSequence.keys().next().value;
+    if (oldest === undefined) break;
+    latestModelFetchSequence.delete(oldest);
+  }
+  latestModelFetchSequence.set(id, fetchSequence);
+}
+
+function hasNewerTrackedFetch(id: string, fetchSequence: number): boolean {
+  const tracked = latestModelFetchSequence.get(id);
+  if (tracked !== undefined && tracked > fetchSequence) return true;
+  const existing = localRows.get(id);
+  return existing !== undefined && existing.fetchSequence > fetchSequence;
+}
+
 function storeLocalRow(
   id: string,
   row: ModelCapabilitiesCacheRow,
@@ -211,8 +250,8 @@ function storeLocalRow(
   now: number,
   fetchSequence: number
 ): void {
+  if (hasNewerTrackedFetch(id, fetchSequence)) return;
   const existing = localRows.get(id);
-  if (existing && existing.fetchSequence > fetchSequence) return;
   if (existing) localRows.delete(id);
   const storeTime = Math.max(now, localLastStoreTime);
   localLastStoreTime = storeTime;
@@ -256,6 +295,7 @@ function clearLocalState(options: { preserveInvalidations?: boolean } = {}): voi
   localLastStoreTime = 0;
   localRows = new Map();
   localMapCache = null;
+  latestModelFetchSequence = new Map();
   legacyCache = null;
   routingTableModelIdsCache.clear();
   if (!options.preserveInvalidations) {
@@ -285,6 +325,18 @@ function getInvalidatedModelIdTimestamp(id: string, at: number): number | undefi
     return undefined;
   }
   return timestamp;
+}
+
+function getEffectiveInvalidatedAt(
+  id: string,
+  at: number,
+  remoteInvalidatedAt: number | undefined
+): number | undefined {
+  const local = getInvalidatedModelIdTimestamp(id, at);
+  if (remoteInvalidatedAt === undefined) return local;
+  if (remoteInvalidatedAt < at - MODEL_CAPABILITIES_INVALIDATION_RETENTION_MS) return local;
+  if (local === undefined) return remoteInvalidatedAt;
+  return Math.max(local, remoteInvalidatedAt);
 }
 
 // Invalidation timestamps only advance on invalidation, so they stay close to
@@ -328,6 +380,17 @@ export async function invalidateModelCapabilitiesCache(
     });
     if (timer !== undefined) clearTimeout(timer);
   }
+
+  // Persist the invalidation timestamp before deleting slots so every isolate
+  // can reject rows written before this invalidation, including a slow fill
+  // from another isolate that recreates a slot after the delete.
+  await runWithConcurrency(modelIds, KV_OPERATION_CONCURRENCY, async id => {
+    await env.AUTO_ROUTING_CONFIG.put(
+      invalidationKeyForModelId(id),
+      JSON.stringify({ modelId: id, invalidatedAt } satisfies InvalidationPayload),
+      { expirationTtl: MODEL_CAPABILITIES_INVALIDATION_TTL_SECONDS }
+    );
+  });
 
   const keys = new Set<string>();
   for (const id of modelIds) keys.add(slotKeyForModelId(id));
@@ -547,6 +610,36 @@ function slotWrittenAtFromMetadata(metadata: unknown): number | null {
   return null;
 }
 
+function parseInvalidationValue(raw: string, modelId: string): number | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !isRecord(parsed) ||
+      parsed.modelId !== modelId ||
+      typeof parsed.invalidatedAt !== 'number' ||
+      !Number.isFinite(parsed.invalidatedAt)
+    ) {
+      console.warn(
+        JSON.stringify({
+          event: 'kv_model_capabilities_corrupt',
+          key: invalidationKeyForModelId(modelId),
+        })
+      );
+      return null;
+    }
+    return parsed.invalidatedAt;
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: 'kv_model_capabilities_corrupt',
+        key: invalidationKeyForModelId(modelId),
+        ...formatError(error),
+      })
+    );
+    return null;
+  }
+}
+
 async function loadLegacyCacheEntry(
   env: ModelCapabilitiesEnv,
   now: number
@@ -620,6 +713,7 @@ async function publishSlotWrites(
   if (writes.length === 0 || epoch !== localCacheEpoch) return;
   await runWithConcurrency(writes, KV_OPERATION_CONCURRENCY, async write => {
     if (epoch !== localCacheEpoch) return;
+    if (hasNewerTrackedFetch(write.modelId, fetchSequence)) return;
     try {
       await env.AUTO_ROUTING_CONFIG.put(
         slotKeyForModelId(write.modelId),
@@ -690,6 +784,7 @@ export async function getModelCapabilities(
     }
 
     const requestEpoch = localCacheEpoch;
+    const fetchStartedAt = Date.now();
     localFetchSequence += 1;
     const fetchSequence = localFetchSequence;
     const requestedIds = new Set<string>();
@@ -703,15 +798,37 @@ export async function getModelCapabilities(
       { row: ModelCapabilitiesCacheRow; materialized: ModelCapabilities | null }
     >();
     let pendingIds = Array.from(requestedIds).filter(id => !hasFreshLocalRow(id, Date.now()));
+    for (const id of pendingIds) {
+      trackModelFetchSequence(id, fetchSequence);
+    }
 
-    // 1. Read only the slots needed by the requested ids.
+    const remoteInvalidations = new Map<string, number>();
+
+    // 1. Read only the slots needed by the requested ids, plus their persisted
+    // invalidation timestamps so an invalidation from another isolate is
+    // honored without a separate KV round trip.
     if (pendingIds.length > 0) {
       const slots = new Map<number, string>();
       for (const id of pendingIds) {
         const slot = modelCapabilitySlot(id);
         if (!slots.has(slot)) slots.set(slot, slotKeyForSlot(slot));
       }
-      const values = await readKvValues(env, Array.from(slots.values()));
+      const readKeys = new Set<string>(slots.values());
+      for (const id of pendingIds) readKeys.add(invalidationKeyForModelId(id));
+      const values = await readKvValues(env, Array.from(readKeys));
+      const now = Date.now();
+      for (const id of pendingIds) {
+        const kvValue = values.get(invalidationKeyForModelId(id));
+        const raw = kvValue?.value ?? null;
+        if (raw === null) continue;
+        const invalidatedAt = parseInvalidationValue(raw, id);
+        if (
+          invalidatedAt !== null &&
+          invalidatedAt >= now - MODEL_CAPABILITIES_INVALIDATION_RETENTION_MS
+        ) {
+          remoteInvalidations.set(id, invalidatedAt);
+        }
+      }
       const parsedSlots = new Map<
         number,
         { payload: SlotPayload | null; writtenAt: number | null }
@@ -724,12 +841,11 @@ export async function getModelCapabilities(
           writtenAt: slotWrittenAtFromMetadata(kvValue?.metadata),
         });
       }
-      const now = Date.now();
       for (const id of pendingIds) {
         const slotEntry = parsedSlots.get(modelCapabilitySlot(id));
         const payload = slotEntry?.payload;
         if (!slotEntry || !payload || payload.modelId !== id) continue;
-        const invalidatedAt = getInvalidatedModelIdTimestamp(id, now);
+        const invalidatedAt = getEffectiveInvalidatedAt(id, now, remoteInvalidations.get(id));
         if (
           invalidatedAt !== undefined &&
           (slotEntry.writtenAt === null || slotEntry.writtenAt <= invalidatedAt)
@@ -751,7 +867,7 @@ export async function getModelCapabilities(
     if (pendingIds.length > 0) {
       const legacyNow = Date.now();
       const legacyTargets = pendingIds.filter(
-        id => getInvalidatedModelIdTimestamp(id, legacyNow) === undefined
+        id => getEffectiveInvalidatedAt(id, legacyNow, remoteInvalidations.get(id)) === undefined
       );
       if (legacyTargets.length > 0) {
         const legacy = await readLegacyCapabilities(env, legacyTargets, requestEpoch);
@@ -804,15 +920,21 @@ export async function getModelCapabilities(
         const entry = materializeRows(row);
         resolved.set(id, entry);
         if (routingTable) {
-          const invalidatedAt = getInvalidatedModelIdTimestamp(id, now);
+          const invalidatedAt = getEffectiveInvalidatedAt(id, now, remoteInvalidations.get(id));
+          // Base `writtenAt` on when the fetch started, not when Postgres
+          // answered: a fill that began before an invalidation must stay
+          // ordered before it so every isolate rejects the stale row. A fill
+          // that began after (or in the same millisecond as) the invalidation
+          // sorts strictly after it so its fresh row is accepted.
           writeSpecs.push({
             modelId: id,
             row: entry.row,
             materialized: entry.materialized,
             ttlSeconds: MODEL_CAPABILITIES_KV_TTL_SECONDS,
-            // A write resolved after an invalidation in the same millisecond
-            // must sort strictly after it so slot reads accept it.
-            writtenAt: invalidatedAt === undefined ? now : Math.max(now, invalidatedAt + 1),
+            writtenAt:
+              invalidatedAt !== undefined && fetchStartedAt >= invalidatedAt
+                ? Math.max(fetchStartedAt, invalidatedAt + 1)
+                : fetchStartedAt,
             cacheLocally: true,
           });
         }

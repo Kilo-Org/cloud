@@ -292,15 +292,17 @@ export async function claimRowsForOwner(
             (
               NOT ${blocked}
               AND coalesce(config_row.is_enabled, false)
+              -- JSON-encoded string configs are admitted optimistically here and
+              -- validated against the parsed config below, which rolls back the
+              -- claim when the decoded config is disabled or malformed. Parsing
+              -- the inner string in SQL is avoided because the JSON-input
+              -- validation helper requires PostgreSQL 16, while production runs
+              -- PostgreSQL 15.
               AND coalesce(
-                CASE
-                  WHEN jsonb_typeof(config_row.config) = 'string'
-                    AND pg_input_is_valid(config_row.config #>> '{}', 'jsonb')
-                  THEN (config_row.config #>> '{}')::jsonb
-                  ELSE config_row.config
-                END ->> 'auto_analysis_enabled',
-                ''
-              ) = 'true'
+                config_row.config ->> 'auto_analysis_enabled' = 'true'
+                OR jsonb_typeof(config_row.config) = 'string',
+                false
+              )
               AND ${params.maxPerOwner} > 0
             ) AS eligible
           FROM (SELECT 1) AS anchor

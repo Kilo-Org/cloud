@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   AGENT_TAB_OUTSIDE_GROUP_ERROR,
   SENSITIVE_REASON,
-  UNSERVED_BROWSER_TOOL_NAMES,
+  UNSERVED_BROWSER_TOOL_REFUSALS,
   createStepTokenStore,
   dropTargetSchema,
   hashStepTokenArguments,
@@ -1188,7 +1188,7 @@ describe('local agent browser bridge', () => {
     // A caller that still sends the name is answered `unsupported_in_browser` (its own test).
     expect(names).not.toContain('browser_run_code_unsafe');
     expect(names).toHaveLength(BROWSER_TOOL_CONTRACT.length - 1);
-    for (const name of UNSERVED_BROWSER_TOOL_NAMES) {
+    for (const name of UNSERVED_BROWSER_TOOL_REFUSALS.keys()) {
       expect(names).not.toContain(name);
     }
   });

@@ -8071,7 +8071,7 @@
               "nulls": "last"
             },
             {
-              "expression": "date_trunc('milliseconds', \"updated_at\", 'UTC') DESC",
+              "expression": "date_trunc('milliseconds', \"updated_at\" AT TIME ZONE 'UTC') DESC",
               "asc": true,
               "isExpression": true,
               "nulls": "last"

@@ -221,7 +221,7 @@ import {
   classifyPlatformPublishHold,
   PLATFORM_SUBSCRIPTION_OWNER,
   readPlatformSubscriptionPublishHold,
-  servingSubscriptionSnapshot,
+  servingSubscriptionSnapshotWithReadyProfiles,
   snapshotPairs,
   syncSubscriptionSnapshot,
   type PlatformPublishHoldClassification,
@@ -778,9 +778,9 @@ export async function publishPlatformRoutingTable(
   const current = currentProfileContextFromConfig(config);
   // The catalog HTTP read and the serving subscription D1 read are independent once the
   // configuration exists; run them together so publish latency is the slower one, not their sum.
-  const [catalog, snapshot] = await Promise.all([
+  const [catalog, { snapshot, readyRows: candidateReadyRows }] = await Promise.all([
     fetchBenchmarkModelCatalog(env, fetchImpl),
-    servingSubscriptionSnapshot(env.BENCH_DB, config, PLATFORM_SUBSCRIPTION_OWNER),
+    servingSubscriptionSnapshotWithReadyProfiles(env.BENCH_DB, config, PLATFORM_SUBSCRIPTION_OWNER),
   ]);
   // A serving pair the current target set no longer contains means the alias moved and
   // its replacement is not ready yet (or resolution failed). The table keeps the pair
@@ -806,7 +806,26 @@ export async function publishPlatformRoutingTable(
   );
   const prices = catalogCandidatePrices(catalog);
 
-  const readyRows = await listReadyCurrentProfilesForEntries(env.BENCH_DB, current, desired);
+  const desiredKeys = new Set(desired.map(pair => exactPairKey(pair.model, pair.variant)));
+  const readyRows = candidateReadyRows.filter(row => {
+    const key = exactPairKey(row.model, variantFromStorage(row.variant));
+    return desiredKeys.has(key) && targets.has(key);
+  });
+  const missingDesired = desired.filter(
+    pair => !targets.has(exactPairKey(pair.model, pair.variant))
+  );
+  if (missingDesired.length > 0) {
+    const extraReadyRows = await listReadyCurrentProfilesForEntries(
+      env.BENCH_DB,
+      current,
+      missingDesired
+    );
+    readyRows.push(
+      ...extraReadyRows.filter(row =>
+        desiredKeys.has(exactPairKey(row.model, variantFromStorage(row.variant)))
+      )
+    );
+  }
   const readyEntries = readyRows
     .filter((row): row is typeof row & { run_id: string } => Boolean(row.run_id))
     .map(row => ({
@@ -851,7 +870,6 @@ export async function publishPlatformRoutingTable(
       });
     }
   }
-  const desiredKeys = new Set(desired.map(pair => exactPairKey(pair.model, pair.variant)));
   if (cutoverAt === null) {
     console.log(JSON.stringify({ event: 'routing_table_publish_skipped_no_cutover', router }));
     return null;

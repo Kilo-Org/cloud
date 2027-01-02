@@ -25,6 +25,39 @@ function defaultCatalogResponse() {
   });
 }
 
+type TrackedStatement = D1PreparedStatement & { __sql?: string };
+
+function trackReadyProfileBatchLookups(db: D1Database) {
+  let count = 0;
+  const instrument = (sql: string, statement: D1PreparedStatement): D1PreparedStatement => {
+    const tracked = statement as TrackedStatement;
+    Object.defineProperty(tracked, '__sql', { value: sql, configurable: true });
+    const bind = statement.bind.bind(statement);
+    tracked.bind = ((...values: Parameters<D1PreparedStatement['bind']>) =>
+      instrument(sql, bind(...values))) as D1PreparedStatement['bind'];
+    return tracked;
+  };
+  const wrapped = {
+    prepare(sql: string) {
+      return instrument(sql, db.prepare(sql));
+    },
+    async batch(statements: D1PreparedStatement[]) {
+      if (
+        statements.some(statement => {
+          const sql = (statement as TrackedStatement).__sql ?? '';
+          return sql.includes('benchmark_profiles') && sql.includes('run_id');
+        })
+      )
+        count++;
+      return db.batch(statements);
+    },
+    exec(sql: string) {
+      return db.exec(sql);
+    },
+  } as D1Database;
+  return { db: wrapped, count: () => count };
+}
+
 describe('publishPlatformRoutingTable — an alias move holds the live table, then switches', () => {
   let sqlite: DatabaseSync;
   let env: Env;
@@ -657,5 +690,79 @@ describe('publishPlatformRoutingTable — an alias move holds the live table, th
       JSON.stringify({ event: 'routing_table_publish_skipped_no_ready_entries' })
     );
     warn.mockRestore();
+  });
+
+  it('performs only one ready-profile batch lookup when desired pairs are covered by targets', async () => {
+    await bootstrapLiveTable();
+    await moveAlias();
+    sqlite
+      .prepare(
+        "UPDATE benchmark_profiles SET status = 'ready', run_id = ?, completed_at = '2026-11-20' WHERE router = ? AND model = ?"
+      )
+      .run('run-astra-new', router, NEXT);
+    seedSummaries(NEXT, 'run-astra-new', 0.95);
+
+    const tracker = trackReadyProfileBatchLookups(env.BENCH_DB);
+    env.BENCH_DB = tracker.db;
+
+    expect(await publishPlatformRoutingTable(env, catalogFetch, router)).not.toBeNull();
+    expect(tracker.count()).toBe(1);
+  });
+
+  it('fetches serving pairs absent from targets for a held non-alias entry', async () => {
+    const PLAIN = 'vendor/astra-plain';
+    const LEGACY = 'vendor/astra-legacy';
+    await replaceConfig(
+      env.BENCH_DB,
+      {
+        min_accuracy: 0.7,
+        benchmark_user_id: null,
+        benchmark_org_id: null,
+        updated_at: '2026-11-20',
+        updated_by: null,
+      },
+      ['classifier/a'],
+      [{ model: PLAIN, variant: null, reasoning_effort: null }],
+      router
+    );
+    catalogFetch.mockImplementation(async () =>
+      Response.json({
+        data: [PLAIN, LEGACY].map(id => ({
+          id,
+          pricing: { prompt: '0.000001', completion: '0.000002' },
+        })),
+      })
+    );
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_subscriptions (router, owner_type, owner_id, revision, snapshot, updated_at)
+         VALUES (?, 'platform', '', 'rev-1', ?, '2026-11-20T00:00:00.000Z')`
+      )
+      .run(
+        router,
+        JSON.stringify({
+          entries: [
+            {
+              model: PLAIN,
+              pairs: [{ model: NEXT, variant: null }],
+              servingPairs: [{ model: LEGACY, variant: null }],
+              resolutionError: null,
+            },
+          ],
+          previousEntries: [],
+        })
+      );
+    seedPending(NEXT);
+    seedReady(LEGACY, 'run-astra-legacy', 0.9);
+
+    const tracker = trackReadyProfileBatchLookups(env.BENCH_DB);
+    env.BENCH_DB = tracker.db;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await publishPlatformRoutingTable(env, catalogFetch, router)).not.toBeNull();
+    warn.mockRestore();
+
+    expect(tracker.count()).toBe(2);
+    const live = await getLatestRoutingTable(env.BENCH_DB, router);
+    expect((live?.table.routes[ROUTE] ?? []).map(candidate => candidate.model)).toEqual([LEGACY]);
   });
 });

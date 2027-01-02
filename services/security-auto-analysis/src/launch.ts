@@ -346,6 +346,7 @@ export async function startSecurityAnalysis(
       const resolved = await resolveGatewayModelWithCatalog(params.triageModel, {
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         authToken: await getTriageToken(),
+        payerUserId: params.actorUser.id,
         headers: {
           'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
           'User-Agent': TRIAGE_SERVICE_USER_AGENT,
@@ -391,6 +392,7 @@ export async function startSecurityAnalysis(
         model: params.triageModel,
         backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
         organizationId: finding.owned_by_organization_id ?? undefined,
+        payerUserId: params.actorUser.id,
         trace: params.trace,
         prefetchedCatalog: triageCatalog,
         onModelResolved: (resolved, catalog) => {
@@ -456,6 +458,7 @@ export async function startSecurityAnalysis(
         {
           backendBaseUrl: params.env.KILOCODE_BACKEND_BASE_URL,
           authToken: await getTriageToken(),
+          payerUserId: params.actorUser.id,
           headers: {
             'X-KiloCode-Version': TRIAGE_SERVICE_VERSION,
             'User-Agent': TRIAGE_SERVICE_USER_AGENT,

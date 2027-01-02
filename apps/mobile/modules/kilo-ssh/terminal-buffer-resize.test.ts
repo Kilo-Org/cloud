@@ -549,4 +549,59 @@ describe('TerminalBuffer column-changing resize', () => {
     expect(effectLine).not.toBeNull();
     expect((effectLine as TransactionRow).getStyle(0)).toBe(1);
   });
+
+  it('clamps setOrClearEffect coordinates and skips empty spans without allocating rows', () => {
+    const harness = createHarness();
+    const buffer = harness.create(5, 20, 4);
+    buffer.mLines.fill(null);
+    harness.resetAllocations();
+
+    buffer.setOrClearEffect(1, true, false, true, -3, 99, -2, -4, 99, 99);
+    expect(harness.allocations).toBe(4);
+    for (let row = 0; row < 4; row++) {
+      const line = buffer.mLines[buffer.externalToInternalRow(row)] as
+        | (TransactionRow & {
+            mStyle: number[];
+          })
+        | null;
+      expect(line).not.toBeNull();
+      expect((line as TransactionRow & { mStyle: number[] }).mStyle.length).toBe(5);
+      for (let column = 0; column < 5; column++) expect(line?.getStyle(column)).toBe(1);
+    }
+    expect(buffer.mLines[4]).toBeNull();
+
+    const emptyHarness = createHarness();
+    const emptyBuffer = emptyHarness.create(5, 20, 4);
+    emptyBuffer.mLines.fill(null);
+    emptyHarness.resetAllocations();
+
+    emptyBuffer.setOrClearEffect(1, true, false, true, 0, 5, 0, 4, 2, 2);
+    emptyBuffer.setOrClearEffect(1, true, false, true, 0, 5, 5, 0, 10, 5);
+    emptyBuffer.setOrClearEffect(1, true, false, true, 0, 5, -3, 0, -1, 5);
+    expect(emptyHarness.allocations).toBe(0);
+  });
+
+  it('uses clamped continuation margins for stream-mode rows affected by clamping', () => {
+    const harness = createHarness();
+    const buffer = harness.create(5, 20, 4);
+    buffer.mLines.fill(null);
+    harness.resetAllocations();
+
+    buffer.setOrClearEffect(1, true, false, false, -4, 3, -1, -2, 3, 99);
+
+    expect(harness.allocations).toBe(3);
+    const first = buffer.mLines[buffer.externalToInternalRow(0)] as TransactionRow | null;
+    const second = buffer.mLines[buffer.externalToInternalRow(1)] as TransactionRow | null;
+    const last = buffer.mLines[buffer.externalToInternalRow(2)] as TransactionRow | null;
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(last).not.toBeNull();
+    for (const row of [first, second]) {
+      for (let column = 0; column < 5; column++) {
+        expect(row?.getStyle(column)).toBe(column < 3 ? 1 : 0);
+      }
+    }
+    for (let column = 0; column < 5; column++) expect(last?.getStyle(column)).toBe(1);
+    expect(buffer.mLines[buffer.externalToInternalRow(3)]).toBeNull();
+  });
 });

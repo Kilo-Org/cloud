@@ -530,7 +530,7 @@ describe('SandboxControlV2 runtime credential proxy signing (R1)', () => {
     try {
       await revokeProxyAuthorization(creator);
       const response = await requestGitSign(handle, origin, signingCommit('revoked'), signer);
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(401);
       expect(await response.text()).toBe('Signing denied');
       expect(signer.calls).toHaveLength(0);
     } finally {

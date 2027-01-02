@@ -1025,7 +1025,7 @@
       // AbortSignal.timeout timers cannot be cancelled in workerd, so they stay
       // pinned open after the bounded work settles. Use fetchWithTimeout or
       // withTimeoutSignal from worker-utils instead.
-      "files": ["packages/worker-utils/src/**/*.ts"],
+      "files": ["packages/worker-utils/src/**/*.ts", "services/usage-ingest/src/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

@@ -17,6 +17,7 @@ import {
   utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
+  utsSocketRecheckDue,
   utsSocketUncheckedGap,
   type UtsSocketLivenessState,
   type UtsSocketRecord,
@@ -187,7 +188,10 @@ export class UserSessionDO extends DurableObject<Env> {
     return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, async () => {
       configureDevLogging(this.env);
       const initial = this.getState(ws);
-      if (initial.utsSid !== undefined && !(await this.revalidateUtsSocket(ws, initial))) return;
+      if (initial.utsSid !== undefined) {
+        const revalidation = await this.revalidateUtsSocket(ws, initial);
+        if (!revalidation.live) return;
+      }
       if (typeof rawMessage !== 'string') return;
 
       let parsed: unknown;
@@ -278,8 +282,9 @@ export class UserSessionDO extends DurableObject<Env> {
         if (!state.contexts.has(context)) continue;
         let deliveredState = state;
         if (state.utsSid !== undefined) {
-          if (!(await this.revalidateUtsSocket(ws, state))) continue;
-          deliveredState = this.getState(ws);
+          const revalidation = await this.revalidateUtsSocket(ws, state);
+          if (!revalidation.live) continue;
+          deliveredState = revalidation.state;
           if (!deliveredState.contexts.has(context)) continue;
         }
         deliveredState.seq += 1;
@@ -388,9 +393,12 @@ export class UserSessionDO extends DurableObject<Env> {
     ws: WebSocket,
     state: SocketState = this.getState(ws),
     options: { force?: boolean; scheduleAlarm?: boolean } = {}
-  ): Promise<boolean> {
-    if (state.utsSid === undefined) return true;
+  ): Promise<{ live: boolean; state: SocketState }> {
+    if (state.utsSid === undefined) return { live: true, state };
+    let revalidatedState: SocketState = state;
     let changed = false;
+    let persisted = false;
+    const recheckDue = options.force === true || utsSocketRecheckDue(state, Date.now());
     const live = await revalidateUtsSocketBinding(
       ws,
       state,
@@ -403,13 +411,22 @@ export class UserSessionDO extends DurableObject<Env> {
         ...(options.force !== undefined ? { force: options.force } : {}),
         persist: patch => {
           const current = this.getState(ws);
-          this.saveState(ws, { ...current, ...patch });
+          const next = { ...current, ...patch };
+          this.saveState(ws, next);
+          revalidatedState = next;
+          persisted = true;
           changed = true;
         },
       }
     );
-    if (changed && options.scheduleAlarm !== false) await this.armUtsAlarm();
-    return live;
+    if (changed && options.scheduleAlarm !== false) {
+      await this.armUtsAlarm();
+      if (live && persisted) revalidatedState = this.getState(ws);
+    }
+    if (live && recheckDue && !persisted) {
+      revalidatedState = this.getState(ws);
+    }
+    return { live, state: revalidatedState };
   }
 
   private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {

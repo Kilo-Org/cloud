@@ -19,8 +19,8 @@ import {
 const NOW = Date.parse('2026-10-16T12:00:00.000Z');
 const CRON_PERIOD_MS = 60_000;
 const WORKER_WALL_MS = 15 * 60_000;
-// Each D1 call advances the simulated clock, so one 50-chunk batch (a status read and
-// a write) costs half a second and a 100k-chunk run cannot initialize in one Worker
+// Each D1 call advances the simulated clock, so one bounded chunk batch (a status read and
+// its writes) costs half a second and a 100k-chunk run cannot initialize in one Worker
 // invocation.
 const D1_CALL_MS = 250;
 
@@ -276,8 +276,9 @@ describe('scheduler initialization across dispatch ticks (production migrations 
   );
 
   it('schedules no entry of a run until every entry has reused its prior results', async () => {
+    // More than one reuse batch so the first batch commits before the second fails.
     const models = Array.from(
-      { length: 11 },
+      { length: 31 },
       (_, index) => `shared/model-${String(index).padStart(2, '0')}`
     );
     const reusedCaseIds = DECIDER_CASES.slice(0, 3).map(benchCase => benchCase.id);
@@ -307,17 +308,17 @@ describe('scheduler initialization across dispatch ticks (production migrations 
       Number(
         sqlite.prepare("SELECT COUNT(*) AS n FROM case_results WHERE run_id = 'fresh'").get()?.n
       );
-    // Reuse commits ten entries per batch; the second batch fails the way D1 overload did.
+    // Reuse commits thirty entries per batch; the second batch fails the way D1 overload did.
     sqlite.exec(`
       CREATE TEMP TRIGGER reuse_overload BEFORE INSERT ON case_results
-      WHEN NEW.run_id = 'fresh' AND NEW.model = 'shared/model-10'
+      WHEN NEW.run_id = 'fresh' AND NEW.model = 'shared/model-30'
       BEGIN SELECT RAISE(ABORT, 'D1 DB is overloaded'); END
     `);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     const failedPass = await tick();
 
-    expect(reusedCount()).toBe(10 * reusedCaseIds.length);
+    expect(reusedCount()).toBe(30 * reusedCaseIds.length);
     expect(chunkCount('fresh')).toBe(0);
     expect(failedPass.claims.filter(claim => claim.runId === 'fresh')).toEqual([]);
     expect(sqlite.prepare("SELECT status FROM benchmark_runs WHERE id = 'fresh'").get()).toEqual({
@@ -362,8 +363,8 @@ describe('scheduler initialization across dispatch ticks (production migrations 
     const entries = 58;
     const repetitions = 3;
     const total = entries * repetitions * DECIDER_CASES.length;
-    // A 20s budget at half a second per batch writes about 2,000 new chunks a tick,
-    // so ~50 ticks suffice; re-walking materialized lanes would shrink that every tick.
+    // A 20s budget at a quarter second per D1 call writes many bounded batches a tick, so
+    // the 100k-chunk run spans several ticks without exceeding the Worker wall limit.
     const maxTicks = 60;
     const minNewChunksPerTick = 1_500;
     await insertInitializedRun('steady');

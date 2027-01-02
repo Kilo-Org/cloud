@@ -1,6 +1,6 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import { cli_session_retirements } from '@kilocode/db/schema';
-import { and, eq, isNotNull, lte, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import type { Env } from '../env';
 import { clearSessionLocalState } from './session-local-state';
 
@@ -57,29 +57,63 @@ export async function drainSessionErases(
   const db = getWorkerDb(env.HYPERDRIVE.connectionString);
   const pending = cli_session_retirements;
 
-  const eraseRows = (rows: { kiloUserId: string; sessionId: string }[]): Promise<boolean[]> =>
-    Promise.all(
+  const eraseRows = async (
+    rows: { kiloUserId: string; sessionId: string }[]
+  ): Promise<boolean[]> => {
+    const attempts = await Promise.all(
       rows.map(async ({ kiloUserId, sessionId }) => {
-        let retryAfter: string | null = null;
         try {
           await clearSessionLocalState(env, kiloUserId, sessionId, { deadlineAt });
+          return { kiloUserId, sessionId, succeeded: true };
         } catch {
           logSessionErasePending(route, 'local_state_failed');
-          retryAfter = new Date(Date.now() + ERASE_RETRY_MS).toISOString();
+          return { kiloUserId, sessionId, succeeded: false };
         }
-        await db
-          .update(pending)
-          .set({ erase_after: retryAfter })
-          .where(
-            and(
-              eq(pending.kilo_user_id, kiloUserId),
-              eq(pending.session_id, sessionId),
-              isNotNull(pending.erase_after)
-            )
-          );
-        return retryAfter === null;
       })
     );
+
+    const updateOutcomes = async (
+      sessionIds: string[],
+      kiloUserId: string,
+      eraseAfter: string | null
+    ): Promise<void> => {
+      const [onlySessionId] = sessionIds;
+      if (onlySessionId === undefined) return;
+      const sessionCondition =
+        sessionIds.length === 1
+          ? eq(pending.session_id, onlySessionId)
+          : inArray(pending.session_id, sessionIds);
+      await db
+        .update(pending)
+        .set({ erase_after: eraseAfter })
+        .where(
+          and(
+            eq(pending.kilo_user_id, kiloUserId),
+            sessionCondition,
+            isNotNull(pending.erase_after)
+          )
+        );
+    };
+
+    const byUser = new Map<string, { succeeded: string[]; failed: string[] }>();
+    for (const { kiloUserId, sessionId, succeeded } of attempts) {
+      let group = byUser.get(kiloUserId);
+      if (!group) {
+        group = { succeeded: [], failed: [] };
+        byUser.set(kiloUserId, group);
+      }
+      (succeeded ? group.succeeded : group.failed).push(sessionId);
+    }
+
+    const retryAfter = new Date(Date.now() + ERASE_RETRY_MS).toISOString();
+    for (const [kiloUserId, { succeeded, failed }] of byUser) {
+      // Clear succeeded rows first: if the retry update throws, they stay cleared.
+      await updateOutcomes(succeeded, kiloUserId, null);
+      await updateOutcomes(failed, kiloUserId, retryAfter);
+    }
+
+    return attempts.map(({ succeeded }) => succeeded);
+  };
 
   if (tree) {
     const rows = await runPendingQuery(() =>

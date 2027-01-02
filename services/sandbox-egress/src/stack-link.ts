@@ -4,6 +4,8 @@ import { AWS_EGRESS_CONTROL_TIMEOUT_MS } from '@kilocode/worker-utils/aws-egress
 import {
   AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_HEARTBEAT_MS,
+  AWS_STACK_PROXY_LINK_PATH_PREFIX,
+  AWS_STACK_PROXY_LINK_PATH_SUFFIX,
   AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES,
   AWS_STACK_PROXY_PROTOCOL_VERSION,
@@ -429,7 +431,10 @@ export function createStackLink(input: {
 }) {
   const origin = workerOrigin(input.origin);
   const installationId = awsStackProxyInstallationIdSchema.parse(input.installationId);
-  const linkUrl = new URL(`/aws-stack-proxy/${installationId}/link`, origin);
+  const linkUrl = new URL(
+    `${AWS_STACK_PROXY_LINK_PATH_PREFIX}${installationId}${AWS_STACK_PROXY_LINK_PATH_SUFFIX}`,
+    origin
+  );
   linkUrl.protocol = 'wss:';
   const now = input.now ?? Date.now;
   const log = input.log ?? ((line: string) => console.warn(line));

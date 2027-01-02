@@ -1165,8 +1165,9 @@ describe('applyNeedsInputNotifications', () => {
   });
 
   it('posts the shared category, channel, payload and time-sensitive level', async () => {
+    const raiseId = '2026-09-18T21:00:00.000Z';
     await applyNeedsInputNotifications({
-      publish: [notifiedRow({ title: 'Fix the bug', previews: 'full' })],
+      publish: [notifiedRow({ title: 'Fix the bug', previews: 'full', raiseId })],
       dismiss: [],
       updates: [],
     });
@@ -1181,6 +1182,7 @@ describe('applyNeedsInputNotifications', () => {
           cliSessionId: 'ses_1',
           category: 'attention',
           attentionKind: 'question',
+          raiseId,
         },
         categoryIdentifier: 'kilo-needs-input:question',
         interruptionLevel: 'timeSensitive',
@@ -1210,6 +1212,7 @@ describe('applyNeedsInputNotifications', () => {
       publish: [
         notifiedRow({
           kind: 'permission',
+          raiseId: '2026-09-18T21:00:00.000Z',
           prUrl: 'https://github.com/org/repo/pull/7',
         }),
       ],
@@ -1254,6 +1257,117 @@ describe('applyNeedsInputNotifications', () => {
     expect(request.content.data.raiseId).toBe(raiseId);
   });
 
+  it('omits the raise and actionable category from an undated notification', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown>; categoryIdentifier?: string } },
+    ];
+    expect(request.content.data).not.toHaveProperty('raiseId');
+    expect(request.content).not.toHaveProperty('categoryIdentifier');
+  });
+
+  it('omits the raise and actionable category from a stored row with a blank raise id', async () => {
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ raiseId: '   ', prUrl: 'https://github.com/org/repo/pull/7' })],
+      dismiss: [],
+      updates: [],
+    });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown>; categoryIdentifier?: string } },
+    ];
+    expect(request.content.data).not.toHaveProperty('raiseId');
+    expect(request.content).not.toHaveProperty('categoryIdentifier');
+  });
+
+  it('normalizes a blank statusUpdatedAt to no raise', () => {
+    for (const statusUpdatedAt of ['', '   ']) {
+      const plan = planNeedsInputNotifications({
+        previous: [],
+        next: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            statusUpdatedAt,
+          }),
+        ],
+        pathname: AWAY,
+        appState: ACTIVE,
+        attentionEnabled: true,
+      });
+      expect(plan.publish).toEqual([notifiedRow()]);
+    }
+  });
+
+  it('adds the raise and actionable category quietly when the raise id arrives', async () => {
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow()],
+      dismiss: [],
+      updates: [],
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+    const raiseId = '2026-09-18T21:00:00.000Z';
+    const plan = planNeedsInputNotifications({
+      previous: getPostedNeedsInputRows(),
+      next: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          statusUpdatedAt: raiseId,
+        }),
+      ],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+    expect(plan.publish).toEqual([notifiedRow({ raiseId })]);
+    expect(plan.updates).toEqual(['ses_1']);
+
+    await applyNeedsInputNotifications(plan);
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identifier: 'needs-input:ses_1',
+        content: expect.objectContaining({
+          data: expect.objectContaining({ raiseId }),
+          categoryIdentifier: 'kilo-needs-input:question',
+          sound: false,
+        }),
+      })
+    );
+  });
+
+  it('removes the raise and actionable category when a raise becomes undated', async () => {
+    const raiseId = '2026-09-18T21:00:00.000Z';
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ raiseId })],
+      dismiss: [],
+      updates: [],
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+    const plan = planNeedsInputNotifications({
+      previous: getPostedNeedsInputRows(),
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+    expect(plan.publish).toEqual([notifiedRow()]);
+    expect(plan.updates).toEqual(['ses_1']);
+
+    await applyNeedsInputNotifications(plan);
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown>; categoryIdentifier?: string; sound?: boolean } },
+    ];
+    expect(request.content.data).not.toHaveProperty('raiseId');
+    expect(request.content).not.toHaveProperty('categoryIdentifier');
+    expect(request.content.sound).toBe(false);
+  });
+
   it('re-posts the standing notification when the row presents a new raise', () => {
     const plan = planNeedsInputNotifications({
       previous: [notifiedRow({ raiseId: '2026-09-18T21:00:00.000Z' })],
@@ -1275,11 +1389,22 @@ describe('applyNeedsInputNotifications', () => {
   });
 
   it('re-posts an already-posted raise quietly so a status change never alerts again', async () => {
-    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ raiseId: '2026-09-18T21:00:00.000Z' })],
+      dismiss: [],
+      updates: [],
+    });
     mocks.scheduleNotificationAsync.mockClear();
     const plan = planNeedsInputNotifications({
       previous: getPostedNeedsInputRows(),
-      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'permission' })],
+      next: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'permission',
+          statusUpdatedAt: '2026-09-18T21:05:00.000Z',
+        }),
+      ],
       pathname: AWAY,
       appState: ACTIVE,
       attentionEnabled: true,

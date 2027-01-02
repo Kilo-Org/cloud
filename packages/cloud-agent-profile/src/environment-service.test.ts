@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
 import {
+  cloud_agent_environment_setup_runs,
   cloud_agent_environments,
   cloud_agent_environment_vars,
   organizations,
@@ -25,6 +26,7 @@ import {
   lockActiveOrganization,
   readEnvironmentReference,
   updateEnvironment,
+  updateLockedEnvironment,
   type EnvironmentTransaction,
 } from './environment-service';
 import { networkSecretWrites, type AwsNetworkSecretStore } from './network-secret-storage';
@@ -41,6 +43,10 @@ import {
 } from '@kilocode/encryption';
 import type { CloudAgentSecretSealer } from './secret-sealing';
 import { inMemoryKms, inMemoryKmsSealer } from './kms-test-double';
+import {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  OPEN_SETUP_RUN_STATUSES,
+} from './environment-setup-contracts';
 import { createTestDatabase, type TestDbConfig, type TestDbStatement } from './environment-test-db';
 
 const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -50,6 +56,7 @@ const publicKeyBase64 = Buffer.from(publicKey.export({ type: 'spki', format: 'pe
 
 const ENV_ID = '11111111-1111-4111-8111-111111111111';
 const ORG_ID = '22222222-2222-4222-8222-222222222222';
+const RUN_ID = '33333333-3333-4333-8333-333333333333';
 const INSTALLATION = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
 const PARAMETER = `/kilo/${INSTALLATION}/secrets/00000000-0000-4000-8000-000000000001`;
 const USER_OWNER: EnvironmentOwner = { type: 'user', id: 'user-1' };
@@ -1831,5 +1838,206 @@ describe('environment secrets sealed with Cloud KMS', () => {
     expect(JSON.parse(network?.value ?? '')).toMatchObject({
       network: { algorithm: 'rsa-aes-256-gcm' },
     });
+  });
+});
+
+describe('owner secret updates revoke draft setup run ownership', () => {
+  function setupRunData(keys: string[]) {
+    return {
+      generated_secret_keys: keys,
+      secret_requests: [],
+      network_requests: [],
+    };
+  }
+
+  test('replaced and deleted owner secrets are removed from generated_secret_keys under canonical lock order', async () => {
+    const generated = ['REPLACED', 'DELETED', 'UNTOUCHED'];
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [{ id: ORG_ID, deletedAt: null }];
+        if (table === cloud_agent_environment_setup_runs) {
+          return [{ id: RUN_ID, data: setupRunData(generated) }];
+        }
+        if (table === cloud_agent_environments) {
+          return [
+            environmentRow({
+              owned_by_user_id: null,
+              owned_by_organization_id: ORG_ID,
+              is_draft: true,
+            }),
+          ];
+        }
+        return [];
+      },
+      delete: ({ table }) => (table === cloud_agent_environment_vars ? [{ id: 'var-1' }] : []),
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: ORG_OWNER,
+      environmentId: ENV_ID,
+      secrets: [
+        { key: 'REPLACED', value: 'owner-secret' },
+        { key: 'DELETED', delete: true },
+      ],
+    });
+
+    const locks = fake.state.statements.filter(
+      statement => statement.kind === 'select' && statement.forStrength !== undefined
+    ) as Array<Extract<TestDbStatement, { kind: 'select' }>>;
+    expect(locks.map(lock => [lock.table, lock.forStrength])).toEqual([
+      [organizations, 'share'],
+      [cloud_agent_environment_setup_runs, 'update'],
+      [cloud_agent_environments, 'update'],
+    ]);
+
+    const dialect = new PgDialect();
+    const setupRunLock = locks[1]!;
+    const renderedLock = dialect.sqlToQuery(setupRunLock.where as SQL);
+    expect(renderedLock.sql).toContain('draft_environment_id');
+    expect(renderedLock.sql).toContain('owned_by_organization_id');
+    expect(renderedLock.sql).toContain('"status" in');
+    const statusParams = renderedLock.params.filter(
+      value =>
+        typeof value === 'string' &&
+        (ENVIRONMENT_SETUP_RUN_STATUSES as readonly string[]).includes(value)
+    );
+    expect(statusParams).toEqual([...OPEN_SETUP_RUN_STATUSES]);
+
+    const setupRunUpdates = fake.state.statements.filter(
+      statement =>
+        statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+    ) as Array<Extract<TestDbStatement, { kind: 'update' }>>;
+    expect(setupRunUpdates).toHaveLength(1);
+    const renderedData = dialect.sqlToQuery(setupRunUpdates[0]!.values.data as SQL);
+    expect(renderedData.sql).toContain('||');
+    expect(renderedData.params).toContain(JSON.stringify({ generated_secret_keys: ['UNTOUCHED'] }));
+  });
+
+  test('a stale generated key is revoked on owner delete even when the variable row is absent', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [{ id: RUN_ID, data: setupRunData(['STALE', 'UNTOUCHED']) }];
+        }
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ is_draft: true })];
+        }
+        return [];
+      },
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'STALE', delete: true }],
+    });
+
+    expect(result).toEqual({ configurationRevision: 1 });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+      )
+    ).toEqual([]);
+    const setupRunUpdates = fake.state.statements.filter(
+      statement =>
+        statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+    ) as Array<Extract<TestDbStatement, { kind: 'update' }>>;
+    expect(setupRunUpdates).toHaveLength(1);
+    const renderedData = new PgDialect().sqlToQuery(setupRunUpdates[0]!.values.data as SQL);
+    expect(renderedData.params).toContain(JSON.stringify({ generated_secret_keys: ['UNTOUCHED'] }));
+  });
+
+  test.each([
+    { label: 'no changed key is generated', isDraft: true, generated: ['OTHER'] },
+    { label: 'the environment is not a draft', isDraft: false, generated: ['TOKEN'] },
+  ])('no setup run update is issued when $label', async ({ isDraft, generated }) => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [{ id: RUN_ID, data: setupRunData(generated) }];
+        }
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ is_draft: isDraft })];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOKEN', value: 'owner-secret' }],
+    });
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+  });
+
+  test('no setup run lock or update runs when there are no secret changes', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments ? [environmentRow({ is_draft: true })] : [],
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      name: 'Renamed',
+    });
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+  });
+
+  test('locked draft updates leave setup run ownership to the caller', async () => {
+    const lockedEnvironment = environmentRow({ is_draft: true });
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === cloud_agent_environments ? [lockedEnvironment] : []),
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateLockedEnvironment(
+      fake.db,
+      publicKeyBase64,
+      {
+        owner: USER_OWNER,
+        secrets: [{ key: 'TOKEN', value: 'agent-secret' }],
+      },
+      lockedEnvironment
+    );
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
   });
 });

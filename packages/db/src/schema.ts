@@ -9027,13 +9027,15 @@ export function cloudAgentLiveRecencyAt(t: {
 }
 
 /**
- * Millisecond-precision update timestamp, truncated in UTC so the expression is
- * immutable and can back an index. Cloud Agent root-session cursors carry
- * milliseconds while `updated_at` stores microseconds, so the query compares
- * and orders on this expression.
+ * Millisecond-precision UTC update timestamp (`timestamp without time zone`),
+ * expressed via `AT TIME ZONE 'UTC'` + 2-arg `date_trunc` so the expression is
+ * `IMMUTABLE` on PostgreSQL 15 as well as 16+ (3-arg `date_trunc(unit,
+ * timestamptz, zone)` is only `STABLE` on PG 15). Cloud Agent root-session
+ * cursors carry milliseconds while `updated_at` stores microseconds, so the
+ * query compares and orders on this expression.
  */
 export function cliSessionUpdatedAtMillisecond(t: { updated_at: AnyPgColumn }) {
-  return sql`date_trunc('milliseconds', ${t.updated_at}, 'UTC')`;
+  return sql`date_trunc('milliseconds', ${t.updated_at} AT TIME ZONE 'UTC')`;
 }
 
 export const cli_sessions_v2 = pgTable(

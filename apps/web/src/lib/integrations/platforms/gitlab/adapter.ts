@@ -33,6 +33,8 @@ const DEFAULT_GITLAB_URL = DEFAULT_GITLAB_INSTANCE_URL;
 const MAX_GITLAB_REDIRECTS = 5;
 export const MAX_GITLAB_RESPONSE_BYTES = 10 * 1024 * 1024;
 export const GITLAB_REQUEST_TIMEOUT_MS = 30_000;
+export const GITLAB_RESPONSE_TOO_LARGE_MESSAGE = 'GitLab response exceeded size limit';
+const GITLAB_RESPONSE_READ_FAILED_MESSAGE = 'GitLab response read failed';
 
 async function readGitLabJson(response: Response, operation: string): Promise<unknown> {
   try {
@@ -343,51 +345,106 @@ async function fetchBounded(
     signal,
     redirect: 'manual',
   });
+  return readBoundedGitLabResponse(response, { budget, signal });
+}
 
-  const rawHeaders = response.headers;
-  const contentLength =
-    rawHeaders && typeof rawHeaders.get === 'function' ? rawHeaders.get('content-length') : null;
-  if (contentLength && Number(contentLength) > MAX_GITLAB_RESPONSE_BYTES) {
-    const error = new Error('GitLab response exceeded size limit');
-    await response.body?.cancel();
-    throw error;
-  }
-
+/**
+ * Reads a response body up to `maxResponseBytes`, rejecting oversized bodies before
+ * buffering them and cancelling the stream on either declared or streamed overflow.
+ * Shared by the adapter's fetch fallback and the provider-review plain transport.
+ */
+export async function readBoundedGitLabResponse(
+  response: Response,
+  {
+    maxResponseBytes = MAX_GITLAB_RESPONSE_BYTES,
+    budget,
+    signal,
+    preserveReadError = false,
+  }: {
+    maxResponseBytes?: number;
+    budget?: GitLabListingBudget;
+    signal?: AbortSignal;
+    preserveReadError?: boolean;
+  } = {}
+): Promise<Response> {
   if (!response.body || typeof response.body.getReader !== 'function') {
     return response;
   }
 
+  const contentLength = response.headers.get('content-length');
+  const declaredLength = contentLength === null ? Number.NaN : Number(contentLength);
+  if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
+    await response.body.cancel().catch(() => undefined);
+    throw new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
+  }
+
+  const reader = response.body.getReader();
   const chunks: Buffer[] = [];
   let responseBytes = 0;
-  const reader = response.body.getReader();
-  for (;;) {
-    let result: ReadableStreamReadResult<Uint8Array>;
-    try {
-      result = await reader.read();
-    } catch {
-      signal.throwIfAborted();
-      throw new Error('GitLab response read failed');
+  try {
+    for (;;) {
+      let result: ReadableStreamReadResult<Uint8Array>;
+      try {
+        result = await reader.read();
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (preserveReadError) {
+          throw error;
+        }
+        throw new Error(GITLAB_RESPONSE_READ_FAILED_MESSAGE);
+      }
+      const { done, value } = result;
+      if (done) {
+        break;
+      }
+      const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      responseBytes += buffer.byteLength;
+      if (responseBytes > maxResponseBytes) {
+        const error = new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
+        await reader.cancel(error).catch(() => undefined);
+        throw error;
+      }
+      chunks.push(buffer);
     }
-    const { done, value } = result;
-    if (done) {
-      break;
-    }
-    const buffer = Buffer.isBuffer(value) ? value : Buffer.from(value);
-    responseBytes += buffer.byteLength;
-    if (responseBytes > MAX_GITLAB_RESPONSE_BYTES) {
-      const error = new Error('GitLab response exceeded size limit');
-      await reader.cancel(error);
-      throw error;
-    }
-    chunks.push(buffer);
+  } finally {
+    reader.releaseLock();
   }
 
   const body = responseStatusForbidsBody(response.status) ? null : Buffer.concat(chunks);
   budget?.retain(responseBytes);
   return new Response(body, {
     status: response.status,
+    statusText: response.statusText,
     headers: response.headers,
   });
+}
+
+/**
+ * Accumulates streamed chunks up to a byte ceiling for the address-bound transport.
+ * `append` reports false once the ceiling is crossed without retaining that chunk.
+ */
+class GitLabBoundedBody {
+  private readonly chunks: Buffer[] = [];
+  private responseBytes = 0;
+
+  constructor(private readonly maxResponseBytes: number) {}
+
+  append(buffer: Buffer): boolean {
+    this.responseBytes += buffer.byteLength;
+    if (this.responseBytes > this.maxResponseBytes) {
+      return false;
+    }
+    this.chunks.push(buffer);
+    return true;
+  }
+
+  get byteLength(): number {
+    return this.responseBytes;
+  }
+
+  toBuffer() {
+    return Buffer.concat(this.chunks);
+  }
 }
 
 function isGitLabRedirect(status: number): boolean {
@@ -479,27 +536,23 @@ export function fetchGitLabBoundToAddress(
       ...(url.protocol === 'https:' ? { servername: url.hostname } : {}),
     },
     response => {
-      const chunks: Buffer[] = [];
-      let responseBytes = 0;
+      const accumulated = new GitLabBoundedBody(maxResponseBytes);
       response.on('data', chunk => {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        responseBytes += buffer.byteLength;
-        if (responseBytes > maxResponseBytes) {
-          const error = new Error('GitLab response exceeded size limit');
+        if (!accumulated.append(buffer)) {
+          const error = new Error(GITLAB_RESPONSE_TOO_LARGE_MESSAGE);
           response.destroy(error);
           req.destroy(error);
           fail(error);
           return;
         }
-
-        chunks.push(buffer);
       });
-      response.on('error', () => fail(new Error('GitLab response read failed')));
+      response.on('error', () => fail(new Error(GITLAB_RESPONSE_READ_FAILED_MESSAGE)));
       response.on('end', () => {
         try {
           const status = response.statusCode ?? 500;
-          const body = responseStatusForbidsBody(status) ? null : Buffer.concat(chunks);
-          budget?.retain(responseBytes);
+          const body = responseStatusForbidsBody(status) ? null : accumulated.toBuffer();
+          budget?.retain(accumulated.byteLength);
           settle(
             new Response(body, {
               status,

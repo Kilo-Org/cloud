@@ -12,6 +12,7 @@ import {
   catalogCandidatePrices,
   catalogModelVariants,
   catalogUsageCostUsd,
+  createBenchmarkModelCatalogIndex,
   fetchBenchmarkModelCatalog,
   catalogSupportsBenchmarkPair,
   invalidateBenchmarkModelCatalogCache,
@@ -295,6 +296,65 @@ describe('platform catalog expansion', () => {
     });
     expect(catalogModelVariants(parsed, '~vendor/dangling')).toBeNull();
     expect(catalogModelVariants(parsed, '~vendor/chain')).toBeNull();
+  });
+
+  it('builds a reusable index with last-wins duplicate ids, aliases and variants', () => {
+    let passes = 0;
+    const parsed = BenchmarkModelCatalogSchema.parse({
+      data: [
+        {
+          id: 'vendor/model',
+          opencode: {
+            variants: {
+              low: { reasoning: { effort: 'low' } },
+              high: { reasoning: { effort: 'high' } },
+            },
+          },
+          pricing: { prompt: '0.001', completion: '0.002' },
+        },
+        {
+          id: 'vendor/model',
+          opencode: { variants: { max: { reasoning: { effort: 'max' } } } },
+          pricing: { prompt: '0.003', completion: '0.004' },
+        },
+        { id: '~vendor/latest', alias_target: 'vendor/model' },
+        { id: '~vendor/blank', alias_target: '   ' },
+        { id: '~vendor/chain', alias_target: '~vendor/latest' },
+        { id: 'vendor/plain' },
+      ],
+    });
+    const catalog = {
+      ...parsed,
+      data: new Proxy(parsed.data, {
+        get(target, property, receiver) {
+          if (property === Symbol.iterator || property === 'map') passes += 1;
+          return Reflect.get(target, property, receiver);
+        },
+      }),
+    };
+    const index = createBenchmarkModelCatalogIndex(catalog);
+    expect(passes).toBe(1);
+    expect(index.modelVariants('vendor/model')).toEqual({
+      model: 'vendor/model',
+      variants: ['max'],
+    });
+    expect(index.modelVariants('~vendor/latest')).toEqual({
+      model: 'vendor/model',
+      variants: ['max'],
+    });
+    expect(index.modelVariants('~vendor/blank')).toBeNull();
+    expect(index.modelVariants('~vendor/chain')).toBeNull();
+    expect(index.modelVariants('vendor/plain')).toEqual({
+      model: 'vendor/plain',
+      variants: [null],
+    });
+    expect(index.candidatePrices().get('vendor/model')).toEqual({
+      promptUsdPerToken: 0.003,
+      completionUsdPerToken: 0.004,
+      cacheReadUsdPerToken: null,
+    });
+    expect(index.candidatePrices().has('~vendor/latest')).toBe(false);
+    expect(passes).toBe(1);
   });
 
   it('expands manual and auto models into all and only explicit reasoning configurations', () => {

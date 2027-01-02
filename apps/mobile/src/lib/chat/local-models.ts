@@ -11,6 +11,10 @@ import { type LocalProvider, localTargetId } from './backend-target';
 import { ggufModelProvider } from './gguf-models';
 import {
   type NativeAvailability,
+  NO_AVAILABILITY_LIMITS,
+  sameNativeAvailability,
+} from './native-model-contract';
+import {
   type NativeModelBridge,
   nativeModelClient,
   type NativeModelEvent,
@@ -78,11 +82,10 @@ type SystemModelModule = InstanceType<
  * device cannot run the model.
  */
 const UNANSWERED: NativeAvailability = {
+  ...NO_AVAILABILITY_LIMITS,
   status: 'unavailable',
   reason: 'check_failed',
-  modelId: '',
-  contextWindow: 0,
-  maxOutputTokens: 0,
+  maxInputTokens: 0,
   systemInstructions: false,
 };
 
@@ -101,17 +104,6 @@ function systemFacts(availability: NativeAvailability | undefined): ModelFacts {
       ? {}
       : { maxOutputTokens: availability.maxOutputTokens }),
   };
-}
-
-function sameAvailability(a: NativeAvailability, b: NativeAvailability): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
-  for (const key of keys) {
-    const field = key as keyof NativeAvailability;
-    if (a[field] !== b[field]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function systemModelProvider(
@@ -140,7 +132,7 @@ function systemModelProvider(
           // An unanswered check reads as unavailable, so a send fails explicitly.
         }
         const previous = known.get(provider);
-        if (previous !== undefined && sameAvailability(previous, answer)) {
+        if (previous !== undefined && sameNativeAvailability(previous, answer)) {
           return previous;
         }
         known.set(provider, answer);

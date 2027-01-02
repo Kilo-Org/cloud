@@ -1128,6 +1128,56 @@ describe('scoped worktree capture', () => {
     });
   });
 
+  it('reuses cached record sizes and patch costs across budget updates', async () => {
+    const content = `${'x'.repeat(MAX_WORKTREE_CONTENT_BYTES)}\n`;
+    await writeFile(join(directory, 'same.txt'), content);
+    const originalStringify = JSON.stringify;
+    const stringifyCalls: unknown[] = [];
+    JSON.stringify = ((value: unknown, replacer?: unknown, space?: unknown) => {
+      stringifyCalls.push(value);
+      return originalStringify(
+        value,
+        replacer as Parameters<typeof JSON.stringify>[1],
+        space as Parameters<typeof JSON.stringify>[2]
+      );
+    }) as typeof JSON.stringify;
+    let snapshot: Awaited<ReturnType<typeof collectWorktreeSnapshot>>;
+    try {
+      snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    } finally {
+      JSON.stringify = originalStringify;
+    }
+    const patch = snapshot.files[0]?.diff;
+    if (!patch || patch.status !== 'available') throw new Error('Expected available display patch');
+    const patchStringCalls = stringifyCalls.filter(value => value === patch.patch).length;
+    const patchRecordCalls = stringifyCalls.filter(value => {
+      if (typeof value !== 'object' || value === null) return false;
+      const record = value as {
+        schemaVersion?: unknown;
+        path?: unknown;
+        diff?: { status?: unknown };
+        content?: { status?: unknown; reason?: unknown };
+      };
+      return (
+        record.schemaVersion === 1 &&
+        record.path === 'same.txt' &&
+        record.diff?.status === 'available' &&
+        record.content?.status === 'unavailable' &&
+        record.content.reason === 'budget_exhausted'
+      );
+    }).length;
+    expect(patchStringCalls).toBe(1);
+    expect(patchRecordCalls).toBe(0);
+    expect(snapshot.files[0]?.content).toEqual({ status: 'unavailable', reason: 'too_large' });
+    expect(snapshot.recovery?.files).toEqual([
+      {
+        path: 'same.txt',
+        status: 'modified',
+        patch: expect.stringContaining(`+${content}`),
+      },
+    ]);
+  });
+
   it('stops recovery patch collection once the remaining recovery budget cannot fit a patch', async () => {
     git('commit', '--allow-empty', '-qm', 'advance');
     const head = git('rev-parse', 'HEAD');

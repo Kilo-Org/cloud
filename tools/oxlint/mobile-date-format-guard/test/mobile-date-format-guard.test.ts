@@ -66,7 +66,7 @@ test('reports unguarded dates derived from parseTimestamp, raw strings, and stri
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 15);
+  assert.equal(expected.length, 22);
   assert.equal(exitCode, 1);
 });
 

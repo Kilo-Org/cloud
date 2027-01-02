@@ -19,6 +19,8 @@ export function safeConstructions() {
   formatDate(new Date(unknownValue), locale);
   const safe = new Date(0);
   formatClockTime(safe, locale);
+  formatDate(new Date(safe), locale);
+  formatDate(new Date(new Date(epochMs)), locale);
   dateTimeFormat(locale, {}).format(new Date());
   new Intl.DateTimeFormat(locale, {}).format(new Date(epochMs));
   unknownParameter(new Date());
@@ -64,6 +66,15 @@ export function invalidDateGuards() {
   const invalid = Number.isNaN(invalidAlias.getTime());
   if (invalid) throw new Error('invalid');
   new Intl.DateTimeFormat(locale, {}).formatToParts(invalidAlias);
+
+  const safeFormatter = dateTimeFormat(locale, {});
+  safeFormatter.format(new Date());
+  const safeTimeOnly = () => dateTimeFormat(locale, { timeStyle: 'short' });
+  safeTimeOnly().format(new Date());
+  function safeFormatterFactory() {
+    return dateTimeFormat(locale, {});
+  }
+  safeFormatterFactory().formatToParts(new Date(0));
 
   const finiteAlias = parseTimestamp(timestamp);
   const finite = Number.isFinite(finiteAlias.getTime());

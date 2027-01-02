@@ -171,6 +171,7 @@ function isStringValued(
         property === 'toUTCString' ||
         property === 'toDateString' ||
         property === 'toTimeString' ||
+        property === 'toLocaleString' ||
         property === 'toLocaleDateString' ||
         property === 'toLocaleTimeString' ||
         property === 'join' ||
@@ -234,18 +235,17 @@ function isUnsafeDateExpression(
       if (target.arguments.length !== 1) return false;
       const argument = target.arguments[0];
       if (argument === undefined || argument.type === 'SpreadElement') return false;
-      return isStringValued(sourceCode, argument as Expression);
+      return isUnsafeDateExpression(sourceCode, argument as Expression, visited);
     }
     case 'Identifier': {
       const variable = resolveVariable(sourceCode, target as ESTree.IdentifierReference);
       if (variable === null || visited.has(variable)) return false;
       const next = new Set(visited);
       next.add(variable);
+      if (variableTypeIsStringish(variable)) return true;
       const declarator = variableDeclarator(variable);
-      if (declarator?.init != null) {
-        return isUnsafeDateExpression(sourceCode, declarator.init, next);
-      }
-      return variableTypeIsStringish(variable);
+      if (declarator?.init == null) return false;
+      return isUnsafeDateExpression(sourceCode, declarator.init, next);
     }
     default:
       return false;
@@ -440,15 +440,69 @@ function isGuarded(sourceCode: SourceCode, node: Node, target: GuardTarget): boo
   return false;
 }
 
-function isDateTimeFormatterObject(sourceCode: SourceCode, expression: Expression): boolean {
+function functionNodeForVariable(variable: Variable): Node | null {
+  for (const definition of variable.defs) {
+    if (definition.type === 'FunctionName' && isFunctionNode(definition.node)) {
+      return definition.node;
+    }
+  }
+  const declarator = variableDeclarator(variable);
+  if (declarator?.init == null) return null;
+  const init = unwrap(declarator.init as Expression);
+  return isFunctionNode(init) ? init : null;
+}
+
+function blockReturnExpression(block: ESTree.BlockStatement): Expression | null {
+  if (block.body.length !== 1) return null;
+  const statement = block.body[0];
+  if (statement?.type !== 'ReturnStatement' || statement.argument == null) return null;
+  return statement.argument as Expression;
+}
+
+function functionReturnExpression(node: Node): Expression | null {
+  if (node.type === 'ArrowFunctionExpression') {
+    if (node.body.type !== 'BlockStatement') return node.body as Expression;
+    return blockReturnExpression(node.body);
+  }
+  if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression') {
+    return blockReturnExpression(node.body);
+  }
+  return null;
+}
+
+function isDateTimeFormatterObject(
+  sourceCode: SourceCode,
+  expression: Expression,
+  visited = new Set<Variable>()
+): boolean {
   const target = unwrap(expression);
   if (target.type === 'CallExpression') {
     const callee = unwrap(target.callee);
-    if (callee.type === 'Identifier' && callee.name === 'dateTimeFormat') return true;
+    if (callee.type === 'Identifier') {
+      if (callee.name === 'dateTimeFormat') return true;
+      const variable = resolveVariable(sourceCode, callee as ESTree.IdentifierReference);
+      if (variable === null || visited.has(variable)) return false;
+      const next = new Set(visited);
+      next.add(variable);
+      const functionNode = functionNodeForVariable(variable);
+      if (functionNode === null) return false;
+      const returned = functionReturnExpression(functionNode);
+      if (returned === null) return false;
+      return isDateTimeFormatterObject(sourceCode, returned, next);
+    }
     return isIntlDateTimeFormatCallee(callee);
   }
   if (target.type === 'NewExpression') {
     return isIntlDateTimeFormatCallee(target.callee as Expression);
+  }
+  if (target.type === 'Identifier') {
+    const variable = resolveVariable(sourceCode, target as ESTree.IdentifierReference);
+    if (variable === null || visited.has(variable)) return false;
+    const declarator = variableDeclarator(variable);
+    if (declarator?.init == null) return false;
+    const next = new Set(visited);
+    next.add(variable);
+    return isDateTimeFormatterObject(sourceCode, declarator.init, next);
   }
   return false;
 }

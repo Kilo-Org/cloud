@@ -19,6 +19,26 @@ export function unflaggedSources() {
   formatDate(rawString, locale); // reported
   const alias = fromParse;
   formatDate(alias, locale); // reported
+
+  const wrapped = parseTimestamp(timestamp);
+  formatDate(new Date(wrapped), locale); // reported
+  formatDate(new Date(parseTimestamp(timestamp)), locale); // reported
+
+  const typedIso: string = otherDate.toISOString();
+  formatDate(typedIso, locale); // reported
+
+  const formatter = dateTimeFormat(locale, {});
+  formatter.format(parseTimestamp(timestamp)); // reported
+
+  const timeOnly = () => dateTimeFormat(locale, { timeStyle: 'short' });
+  timeOnly().format(parseTimestamp(timestamp)); // reported
+
+  function formatterFactory() {
+    return dateTimeFormat(locale, {});
+  }
+  formatterFactory().formatToParts(timestamp); // reported
+
+  formatDate(new Date(otherDate.toLocaleString()), locale); // reported
 }
 
 export function guardsThatDoNotApply() {

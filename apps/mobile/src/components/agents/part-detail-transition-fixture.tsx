@@ -602,6 +602,7 @@ export function PartDetailTransitionFixture({
             sessionId={SESSION}
             items={shownMessages.map(message => ({ type: 'message' as const, message }))}
             keyExtractor={item => item.message.info.id}
+            getMessageId={item => item.message.info.id}
             hasOlderMessages={false}
             isLoadingOlderMessages={false}
             olderMessagesError={null}

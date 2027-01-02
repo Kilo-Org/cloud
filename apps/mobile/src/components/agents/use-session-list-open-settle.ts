@@ -1,10 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import {
-  getSessionTranscriptItemMessageId,
-  type SessionTranscriptItem,
-} from '@/components/agents/session-transcript';
-
 /**
  * A transcript does not paint in its final position on its first frame. The
  * list lays the rows out at their natural offsets, applies the bottom-start
@@ -51,20 +46,23 @@ type SessionMessageListOpenMode = Readonly<{
  * Shared by the host that owns the open-settle state and the list that consumes
  * it, so both initialize from the same decision.
  */
-export function resolveSessionMessageListOpenMode(
+export function resolveSessionMessageListOpenMode<T>(
   resumeAt: string | null | undefined,
-  items: readonly unknown[],
-  hasOlderMessages: boolean
+  items: readonly T[],
+  {
+    hasOlderMessages,
+    getMessageId,
+  }: Readonly<{
+    hasOlderMessages: boolean;
+    getMessageId: (item: T) => string | null;
+  }>
 ): SessionMessageListOpenMode {
   const resumeAnchor =
     resumeAt !== undefined && resumeAt !== null && resumeAt.trim().length > 0
       ? resumeAt.trim()
       : null;
   const anchorIsRow =
-    resumeAnchor !== null &&
-    items.some(
-      item => getSessionTranscriptItemMessageId(item as SessionTranscriptItem) === resumeAnchor
-    );
+    resumeAnchor !== null && items.some(item => getMessageId(item) === resumeAnchor);
   return {
     resumeAnchor,
     followTailAtMount: !(anchorIsRow || (resumeAnchor !== null && hasOlderMessages)),

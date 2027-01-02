@@ -44,7 +44,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn(),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q1' },
       activePermission: null,
@@ -79,7 +79,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn(),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q1' },
       activePermission: null,
@@ -114,7 +114,7 @@ describe('useInteractionHandlers attention ack', () => {
       const nextRaise = '2026-09-18T21:30:00.000Z';
       let observed = { status, statusUpdatedAt: firstRaise };
       const { render } = renderInteractionHandlers({
-        manager: manager as never,
+        manager,
         kiloSessionId: 'kilo-session-1',
         activeQuestion: { requestId: 'q1' },
         activePermission: { requestId: 'p1' },
@@ -148,7 +148,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn(),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q1' },
       activePermission: null,
@@ -172,7 +172,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn(),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q1' },
       activePermission: null,
@@ -196,7 +196,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn().mockResolvedValue(undefined),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'p1' },
@@ -220,7 +220,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn().mockResolvedValue(undefined),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'p1' },
@@ -237,7 +237,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn().mockRejectedValue(new Error('network')),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'p1' },
@@ -256,7 +256,7 @@ describe('useInteractionHandlers attention ack', () => {
         respondToPermission: vi.fn().mockRejectedValue(new Error('network')),
       };
       const { render } = renderInteractionHandlers({
-        manager: manager as never,
+        manager,
         kiloSessionId: 'kilo-session-1',
         activeQuestion: null,
         activePermission: { requestId: 'p1' },
@@ -281,7 +281,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn().mockRejectedValue({ data: { code: 'NOT_FOUND' } }),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'p1' },
@@ -300,7 +300,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn().mockRejectedValue(new PermissionNotPendingError()),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'p1' },
@@ -322,7 +322,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn(),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q1' },
       activePermission: null,
@@ -351,7 +351,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn(),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: { requestId: 'q1' },
       activePermission: null,
@@ -372,7 +372,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn().mockRejectedValue(new Error('network')),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'kilo-session-1',
       activeQuestion: null,
       activePermission: { requestId: 'p1' },
@@ -393,7 +393,7 @@ describe('useInteractionHandlers attention ack', () => {
       respondToPermission: vi.fn(),
     };
     const { render } = renderInteractionHandlers({
-      manager: manager as never,
+      manager,
       kiloSessionId: 'session-a',
       activeQuestion: { requestId: 'q1' },
       activePermission: null,

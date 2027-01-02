@@ -180,6 +180,7 @@ import {
   collectTranscriptItemKeysByPart,
   condenseTranscriptToolRuns,
   getSessionTranscriptItemKey,
+  getSessionTranscriptItemMessageId,
   getSessionTranscriptItemType,
   mergeSessionTranscript,
   type SessionTranscriptItem,
@@ -1547,7 +1548,11 @@ export function SessionDetailContent({
   // reading the same decision; the state itself is created below, once the
   // render gates that decide whether the list is mounted are known.
   const transcriptOpenMode = useMemo(
-    () => resolveSessionMessageListOpenMode(resumeAnchor, transcript, hasOlderMessages),
+    () =>
+      resolveSessionMessageListOpenMode(resumeAnchor, transcript, {
+        hasOlderMessages,
+        getMessageId: getSessionTranscriptItemMessageId,
+      }),
     [resumeAnchor, transcript, hasOlderMessages]
   );
 
@@ -3768,6 +3773,7 @@ export function SessionDetailContent({
         chromeGrowthDp={transcriptChromeGrowth}
         items={transcript}
         keyExtractor={getSessionTranscriptItemKey}
+        getMessageId={getSessionTranscriptItemMessageId}
         getItemType={getSessionTranscriptItemType}
         hasOlderMessages={hasOlderMessages}
         isLoadingOlderMessages={isLoadingOlderMessages}

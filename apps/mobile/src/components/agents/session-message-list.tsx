@@ -29,10 +29,6 @@ import {
 } from '@/components/agents/session-message-list-anchor';
 import { SessionTranscriptOpenGate } from '@/components/agents/session-transcript-open-gate';
 import { shouldTriggerOlderMessagesLoad } from '@/components/agents/session-message-list-state';
-import {
-  getSessionTranscriptItemMessageId,
-  type SessionTranscriptItem,
-} from '@/components/agents/session-transcript';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
 import { cn } from '@/lib/utils';
@@ -57,6 +53,7 @@ type SessionMessageListProps<T> = {
   sessionId: string;
   items: readonly T[];
   keyExtractor: (item: T) => string;
+  getMessageId: (item: T) => string | null;
   getItemType?: (item: T) => string;
   hasOlderMessages: boolean;
   isLoadingOlderMessages: boolean;
@@ -128,6 +125,7 @@ export function SessionMessageList<T>({
   sessionId,
   items,
   keyExtractor,
+  getMessageId,
   getItemType,
   hasOlderMessages,
   isLoadingOlderMessages,
@@ -150,19 +148,20 @@ export function SessionMessageList<T>({
   // and no older history to search keeps the list byte-identical to an
   // anchor-less open — at the bottom, following the tail.
   const { resumeAnchor, followTailAtMount } = useMemo(
-    () => resolveSessionMessageListOpenMode(resumeAt, items, hasOlderMessages),
-    [resumeAt, items, hasOlderMessages]
+    () =>
+      resolveSessionMessageListOpenMode(resumeAt, items, {
+        hasOlderMessages,
+        getMessageId,
+      }),
+    [resumeAt, items, hasOlderMessages, getMessageId]
   );
   // Rows are already present when the list mounts (the resume never mounts a
   // blank list), so the resume decision is derivable at render. Without an
   // active resume anchor the resume hook ignores the ids, so skip the O(N)
   // mapping on every streaming update and reuse one stable empty array.
   const anchorIds = useMemo(
-    () =>
-      resumeAnchor === null
-        ? EMPTY_ANCHOR_IDS
-        : items.map(item => getSessionTranscriptItemMessageId(item as SessionTranscriptItem)),
-    [resumeAnchor, items]
+    () => (resumeAnchor === null ? EMPTY_ANCHOR_IDS : items.map(item => getMessageId(item))),
+    [resumeAnchor, items, getMessageId]
   );
   // FlashList v2 renders the list in chronological order (oldest → newest).
   // `startRenderingFromBottom` keeps the viewport anchored at the newest
@@ -263,7 +262,12 @@ export function SessionMessageList<T>({
   // nothing is wired: no viewability callback, no config. The resume link is
   // part of the reset key so an incoming link cancels any pending pre-link
   // report before the resume scroll runs.
-  const anchorReport = useSessionListAnchorReport<T>({ sessionId, resumeAt, onAnchorChange });
+  const anchorReport = useSessionListAnchorReport<T>({
+    sessionId,
+    resumeAt,
+    onAnchorChange,
+    getMessageId,
+  });
 
   // The host's send path takes the position over through the counter. A list
   // that mounts following the tail adopts the mount value as already handled:

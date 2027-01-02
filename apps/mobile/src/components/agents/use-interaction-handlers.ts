@@ -21,7 +21,10 @@ import { type ObservedSessionRaise } from '@/lib/hooks/use-session-raise-reader'
 import { type useSessionManager } from './session-provider';
 
 type InteractionHandlersArgs = {
-  manager: ReturnType<typeof useSessionManager>;
+  manager: Pick<
+    ReturnType<typeof useSessionManager>,
+    'answerQuestion' | 'rejectQuestion' | 'respondToPermission'
+  >;
   /**
    * Kilo session id (route `session-id` / list `session.id`). Keys the
    * attention ack store. Must not be the cloud-agent session id.

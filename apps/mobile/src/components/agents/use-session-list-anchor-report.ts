@@ -2,11 +2,6 @@ import { useEffect, useRef } from 'react';
 import { type FlatListProps } from 'react-native';
 import { type ViewToken } from '@shopify/flash-list';
 
-import {
-  getSessionTranscriptItemMessageId,
-  type SessionTranscriptItem,
-} from '@/components/agents/session-transcript';
-
 // The reported position is a fact about the viewport, not about each scroll
 // frame: a report re-renders the host and writes a route param, so the report
 // is coalesced to at most one per second, and only when the topmost visible
@@ -23,16 +18,17 @@ const ANCHOR_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 50 } satisfies 
  * The topmost viewable row that names a message. A preparation row has no
  * message id of its own, so it is skipped instead of blanking the anchor.
  */
-function firstViewableAnchorMessageId<T>(viewableItems: readonly ViewToken<T>[]): string | null {
+function firstViewableAnchorMessageId<T>(
+  viewableItems: readonly ViewToken<T>[],
+  getMessageId: (item: T) => string | null
+): string | null {
   let bestIndex = Number.POSITIVE_INFINITY;
   let bestId: string | null = null;
   for (const token of viewableItems) {
     const index = token.index ?? Number.POSITIVE_INFINITY;
     // FlashList resolves delayed viewability indices against the current data.
     if (token.isViewable && token.item !== undefined && index < bestIndex) {
-      // Only the session screen passes `onAnchorChange`, always with transcript
-      // items; the assertion is confined to that path.
-      const id = getSessionTranscriptItemMessageId(token.item as SessionTranscriptItem);
+      const id = getMessageId(token.item);
       if (id !== null) {
         bestIndex = index;
         bestId = id;
@@ -57,13 +53,17 @@ export function useSessionListAnchorReport<T>({
   sessionId,
   resumeAt,
   onAnchorChange,
+  getMessageId,
 }: {
   readonly sessionId: string;
   readonly resumeAt?: string | null;
   readonly onAnchorChange?: (messageId: string) => void;
+  readonly getMessageId: (item: T) => string | null;
 }): SessionListAnchorReport<T> {
   const onAnchorChangeRef = useRef(onAnchorChange);
   onAnchorChangeRef.current = onAnchorChange;
+  const getMessageIdRef = useRef(getMessageId);
+  getMessageIdRef.current = getMessageId;
   const lastAnchorIdRef = useRef<string | null>(null);
   const lastAnchorReportAtRef = useRef(0);
   const pendingAnchorIdRef = useRef<string | null>(null);
@@ -79,7 +79,7 @@ export function useSessionListAnchorReport<T>({
     onAnchorChangeRef.current?.(nextId);
   }).current;
   const handleViewableItemsChanged = useRef((info: { viewableItems: ViewToken<T>[] }) => {
-    const nextId = firstViewableAnchorMessageId(info.viewableItems);
+    const nextId = firstViewableAnchorMessageId(info.viewableItems, getMessageIdRef.current);
     if (nextId === null) {
       return;
     }

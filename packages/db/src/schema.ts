@@ -174,6 +174,8 @@ import {
   CodingPlanTermKind,
   AUTO_ANALYSIS_FAILURE_CODES,
   SECURITY_ANALYSIS_QUEUE_STATUSES,
+  CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  CLOUD_AGENT_SESSION_RUN_STATUSES,
   CODE_REVIEW_ANALYTICS_SCHEMA_VERSION,
   CODE_REVIEW_ANALYTICS_TAXONOMY_VERSION,
   CodeReviewAnalyticsCaptureStatus,
@@ -232,6 +234,15 @@ import type {
   ContainerUsageCloseReason,
   ContainerUsageSubjectType,
   ContainerUsageIntervalStatus,
+  CloudAgentSessionRunStatus,
+} from './schema-types';
+export {
+  CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  CLOUD_AGENT_TERMINAL_RUN_STATUSES,
+  CLOUD_AGENT_SESSION_RUN_STATUSES,
+  isCloudAgentTerminalRunStatus,
+  type CloudAgentSessionRunStatus,
+  type CloudAgentTerminalRunStatus,
 } from './schema-types';
 export type {
   ContainerUsageCloseReason,
@@ -9868,12 +9879,6 @@ export const cloud_agent_pending_uploads = pgTable(
 export type CloudAgentPendingUpload = typeof cloud_agent_pending_uploads.$inferSelect;
 export type NewCloudAgentPendingUpload = typeof cloud_agent_pending_uploads.$inferInsert;
 
-export type CloudAgentSessionRunStatus =
-  | 'queued'
-  | 'accepted'
-  | 'completed'
-  | 'failed'
-  | 'interrupted';
 export type CloudAgentSessionRunFailureStage =
   | 'pre_dispatch'
   | 'post_dispatch_no_activity'
@@ -9973,7 +9978,12 @@ export const cloud_agent_session_runs = pgTable(
         sql`${table.queued_at} DESC NULLS LAST`,
         table.message_id.desc()
       )
-      .where(sql`${table.status} IN ('queued', 'accepted')`)
+      .where(
+        sql`${table.status} IN (${sql.join(
+          CLOUD_AGENT_ACTIVE_RUN_STATUSES.map(status => sql.raw(`'${status}'`)),
+          sql.raw(', ')
+        )})`
+      )
       .concurrently(),
     index('IDX_cloud_agent_session_runs_session_active')
       .on(table.cloud_agent_session_id)
@@ -9996,7 +10006,10 @@ export const cloud_agent_session_runs = pgTable(
       .where(isNotNull(table.error_expires_at)),
     check(
       'cloud_agent_session_runs_status_check',
-      sql`${table.status} IN ('queued', 'accepted', 'completed', 'failed', 'interrupted')`
+      sql`${table.status} IN (${sql.join(
+        CLOUD_AGENT_SESSION_RUN_STATUSES.map(status => sql.raw(`'${status}'`)),
+        sql.raw(', ')
+      )})`
     ),
     check(
       'cloud_agent_session_runs_error_message_bounded_check',

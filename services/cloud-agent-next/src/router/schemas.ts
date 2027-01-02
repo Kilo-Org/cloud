@@ -23,7 +23,6 @@ import {
 import { containerBillingModeSchema } from '@kilocode/worker-utils/cloud-agent-compute';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { cloudAgentPromptSchema } from '@kilocode/worker-utils/cloud-agent-authority';
-import { RETRYABLE_RESULT_CODES } from '../shared/retryable-result-codes.js';
 import {
   terminalPtyIdSchema,
   terminalSizeSchema,
@@ -1452,16 +1451,3 @@ export type LegacyExecutionResponse = z.infer<typeof LegacyExecutionResponse>;
  */
 export const QueueAckResponse = ExecutionResponse;
 export type QueueAckResponse = ExecutionResponse;
-
-/**
- * Error response for 503 Service Unavailable when transient failures occur.
- * These are retryable errors - client should retry with backoff.
- */
-export const TransientErrorResponse = z.object({
-  error: z
-    .enum(RETRYABLE_RESULT_CODES)
-    .describe('Error code indicating the type of transient failure'),
-  message: z.string().describe('Human-readable error message'),
-  retryable: z.literal(true).describe('Indicates this error is retryable'),
-});
-export type TransientErrorResponse = z.infer<typeof TransientErrorResponse>;

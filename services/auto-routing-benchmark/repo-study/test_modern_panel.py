@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib.util
+from contextlib import nullcontext
 import io
 import json
 from pathlib import Path
@@ -648,9 +649,11 @@ class RouterPanelReadiness(unittest.TestCase):
 
     def run_main(self, out, manifest, cfg, pool_class, *, workers=1):
         module = self.load_module()
-        driver = SimpleNamespace(census=SimpleNamespace(select_ready=census_panel.select_ready, implementation_hashes=lambda: self.hashes, study=study))
+        tasks = [{"instance_id": task_id} for family in manifest["families"] for task_id in family["instance_ids"]]
+        driver = SimpleNamespace(census=SimpleNamespace(select_ready=census_panel.select_ready, implementation_hashes=lambda: self.hashes, study=study, check_candidates=lambda out: (manifest, cfg, tasks)))
         panel = SimpleNamespace(load_driver=lambda driver_dir: driver, frozen_spec=lambda out: Path(out) / "spec.json",
-                                load_config=lambda driver, out, spec_path: cfg, check_candidates=lambda driver, out, spec_path: manifest)
+                                load_config=lambda driver, out, spec_path: cfg, adapter=lambda driver, cfg: nullcontext(),
+                                check_candidates=lambda driver, out, spec_path: manifest)
         context = SimpleNamespace(Pool=lambda workers, maxtasksperchild: pool_class())
         with mock.patch.object(module, "load_router_panel", lambda: panel), mock.patch.object(module.multiprocessing, "get_context", lambda method: context), mock.patch.object(sys, "argv", ["router-panel-readiness.py", "--driver-dir", str(HERE), "--out", str(out), "--github-cache", "cache", "--workers", str(workers)]), mock.patch("sys.stdout", new=io.StringIO()) as stdout:
             module.main()
@@ -672,7 +675,7 @@ class RouterPanelReadiness(unittest.TestCase):
                 pass
 
             def apply_async(self, function, arguments):
-                family = arguments[0][3]
+                family = [task["instance_id"] for task in arguments[0][5]]
                 launched.append(family)
                 if family == ["fixture__task-0"]:
                     return FakeReadinessResult(error=RuntimeError("readiness failed"))
@@ -708,7 +711,7 @@ class RouterPanelReadiness(unittest.TestCase):
                 pass
 
             def apply_async(self, function, arguments):
-                family = arguments[0][3]
+                family = [task["instance_id"] for task in arguments[0][5]]
                 launched.append(family)
                 test.write_record(out, manifest, family[0], True)
                 return FakeReadinessResult(value=[(family[0], True)])
@@ -740,7 +743,7 @@ class RouterPanelReadiness(unittest.TestCase):
                         pass
 
                     def apply_async(self, function, arguments):
-                        launched.append(arguments[0][3])
+                        launched.append([task["instance_id"] for task in arguments[0][5]])
                         raise AssertionError("invalid canonical records must fail before dispatch")
 
                 with self.assertRaisesRegex(RuntimeError, "^(Interrupted readiness record has mismatched provenance|Readiness record has no terminal decision): fixture__task-0$"):
@@ -766,7 +769,7 @@ class RouterPanelReadiness(unittest.TestCase):
                 pass
 
             def apply_async(self, function, arguments):
-                family = arguments[0][3]
+                family = [task["instance_id"] for task in arguments[0][5]]
                 launched.append(family)
                 if family == ["fixture__task-0"]:
                     test.write_record(out, manifest, "fixture__task-0", True)

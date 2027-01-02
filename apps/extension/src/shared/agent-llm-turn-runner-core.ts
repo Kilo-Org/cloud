@@ -1,4 +1,5 @@
 /* eslint-disable max-lines, promise/avoid-new, promise/no-multiple-resolved -- Turn loop with a transparent stream-retry tier; the cancellable delay needs a raw, guard-settled promise. */
+import { reasoningEffortForVariantKey } from '@kilocode/app-shared/model-variants';
 import {
   createAssistantMessage,
   createThinkingBlock,
@@ -74,8 +75,11 @@ const withReasoningDetails = <ToolCall extends ToolCallEvent>(
 const isAbortError = (error: unknown): boolean =>
   error instanceof Error && error.name === 'AbortError';
 
-const isHighEffort = (thinkingEffort: string | undefined): boolean =>
-  thinkingEffort === 'high' || thinkingEffort === 'xhigh' || thinkingEffort === 'max';
+const isHighEffort = (thinkingEffort: string | undefined): boolean => {
+  const effort =
+    thinkingEffort === undefined ? undefined : reasoningEffortForVariantKey(thinkingEffort);
+  return effort === 'high' || effort === 'xhigh' || effort === 'max';
+};
 
 const isSignalAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 

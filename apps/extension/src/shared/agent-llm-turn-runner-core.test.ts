@@ -1267,6 +1267,29 @@ describe('stream retry', () => {
     updateThinkingBlock: () => {},
   });
 
+  it.each([
+    ['thinking', 300_000],
+    ['low', 120_000],
+  ])('sets the completion timeout for %s thinking effort', async (thinkingEffort, expected) => {
+    const seenTimeouts: (number | undefined)[] = [];
+    kiloApiClientMocks.fetchKiloGatewayChatCompletionStream.mockImplementationOnce(
+      (options: { completionTimeoutMs?: number }) => {
+        seenTimeouts.push(options.completionTimeoutMs);
+        return { content: 'Done.', finishReason: 'stop', toolCalls: [] };
+      }
+    );
+
+    await runLlmTurn({
+      ...baseOptions(
+        () => Promise.resolve(new Response('')),
+        () => {}
+      ),
+      thinkingEffort,
+    });
+
+    expect(seenTimeouts).toStrictEqual([expected]);
+  });
+
   it('reports a credential failure as a turn error without a request', async () => {
     const fetch = vi.fn<FetchLike>();
     const appended: AgentConversationEvent[] = [];

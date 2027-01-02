@@ -1,5 +1,5 @@
 import {
-  decodePunycodeLabel,
+  domainSpellingVariants,
   normalizeSsoDomain,
 } from '@kilocode/app-shared/organizations/sso-domain';
 
@@ -71,27 +71,17 @@ export function normalizeEmail(email: string): string {
   return `${mailbox === '' ? local : mailbox}@gmail.com`;
 }
 
-function unicodeDomainVariants(domain: string): string[] {
-  const labels = domain.split('.');
-  if (!labels.some(label => label.startsWith('xn--'))) return [];
-  let decodedAny = false;
-  const decoded = labels.map(label => {
-    if (!label.startsWith('xn--')) return label;
-    const unicode = decodePunycodeLabel(label);
-    if (unicode === null) return label;
-    decodedAny = true;
-    return unicode;
-  });
-  if (!decodedAny) return [];
-  const unicode = decoded.join('.');
-  return [...new Set([unicode.normalize('NFC'), unicode.normalize('NFD')])];
+function alternativeDomainVariants(domain: string): string[] {
+  if (!domain.includes('.') && !domain.startsWith('xn--')) return [];
+  return domainSpellingVariants(domain).filter(variant => variant !== domain);
 }
 
 /**
  * Every equivalent stored form a normalized email address can take: the current canonical
- * A-label form, the raw lower-case form written by earlier releases, and the Unicode (NFC and
- * NFD) spellings of IDN domains. Lookups compare against all of them so rows written under the
- * earlier rule still match.
+ * A-label form, the raw lower-case form written by earlier releases, the Unicode (NFC and NFD)
+ * spellings of IDN domains (including mixed Punycode/Unicode labels), and compatibility
+ * spellings such as fullwidth ASCII domains. Lookups compare against all of them so rows written
+ * under the earlier rule still match.
  */
 export function normalizeEmailVariants(email: string): string[] {
   const canonical = normalizeEmail(email);
@@ -100,7 +90,7 @@ export function normalizeEmailVariants(email: string): string[] {
   if (at !== -1) {
     const local = canonical.slice(0, at);
     const domain = canonical.slice(at + 1);
-    for (const variant of unicodeDomainVariants(domain)) {
+    for (const variant of alternativeDomainVariants(domain)) {
       variants.add(`${local}@${variant}`);
     }
   }

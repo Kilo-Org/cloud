@@ -8,7 +8,7 @@ import {
 } from '@/lib/backfills/batch';
 
 type EmailColumnBackfillOptions = {
-  candidates: SQL | undefined;
+  candidates: SQL | readonly (SQL | undefined)[] | undefined;
   targetColumn: typeof kilocode_users.normalized_email | typeof kilocode_users.email_domain;
   deriveValue: (email: string) => string | null;
   // Rewrites a filled target value in place, e.g. to canonicalize stored domains.
@@ -28,13 +28,24 @@ export async function backfillEmailColumnBatch({
   deriveExistingValue,
   deadlineAt = Number.POSITIVE_INFINITY,
 }: EmailColumnBackfillOptions): Promise<BackfillBatchResult> {
+  // Each candidate set is queried separately so every set can use its own sparse index
+  // instead of OR-ing unrelated predicates into a table scan.
+  const candidateSets: (SQL | undefined)[] = Array.isArray(candidates)
+    ? [...candidates]
+    : [candidates];
   let totalProcessed = 0;
   let reachedEnd = false;
+  let candidateIndex = 0;
   let lastId: string | undefined;
 
-  for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST; i++) {
+  for (let i = 0; i < BACKFILL_BATCHES_PER_REQUEST;) {
     if (Date.now() >= deadlineAt) break;
+    if (candidateIndex >= candidateSets.length) {
+      reachedEnd = true;
+      break;
+    }
 
+    const candidates = candidateSets[candidateIndex];
     const rows = await db
       .select({
         id: kilocode_users.id,
@@ -45,10 +56,12 @@ export async function backfillEmailColumnBatch({
       .where(lastId === undefined ? candidates : and(candidates, gt(kilocode_users.id, lastId)))
       .orderBy(asc(kilocode_users.id))
       .limit(BACKFILL_BATCH_SIZE);
+    i += 1;
 
     if (rows.length === 0) {
-      reachedEnd = true;
-      break;
+      candidateIndex += 1;
+      lastId = undefined;
+      continue;
     }
 
     if (Date.now() >= deadlineAt) break;
@@ -83,10 +96,11 @@ export async function backfillEmailColumnBatch({
     }
 
     if (rows.length < BACKFILL_BATCH_SIZE) {
-      reachedEnd = true;
-      break;
+      candidateIndex += 1;
+      lastId = undefined;
     }
   }
 
+  if (candidateIndex >= candidateSets.length) reachedEnd = true;
   return { processed: totalProcessed, remaining: !reachedEnd };
 }

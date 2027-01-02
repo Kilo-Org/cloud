@@ -5,17 +5,24 @@ import {
   backfillEmailColumnBatch,
   countMissingEmailColumn,
 } from '@/lib/backfills/email-column-backfill';
-import { normalizedEmailBackfillCandidates } from './email-candidates';
+import {
+  legacyUnicodeNormalizedEmailCandidates,
+  missingNormalizedEmailCandidates,
+} from './email-candidates';
 
 export async function countMissingNormalizedEmails(): Promise<number> {
-  return countMissingEmailColumn(normalizedEmailBackfillCandidates);
+  const [missing, legacy] = await Promise.all([
+    countMissingEmailColumn(missingNormalizedEmailCandidates),
+    countMissingEmailColumn(legacyUnicodeNormalizedEmailCandidates),
+  ]);
+  return missing + legacy;
 }
 
 export async function backfillNormalizedEmailBatch(
   deadlineAt = Number.POSITIVE_INFINITY
 ): Promise<BackfillBatchResult> {
   return backfillEmailColumnBatch({
-    candidates: normalizedEmailBackfillCandidates,
+    candidates: [missingNormalizedEmailCandidates, legacyUnicodeNormalizedEmailCandidates],
     targetColumn: kilocode_users.normalized_email,
     deriveValue: normalizeEmail,
     deriveExistingValue: normalizeEmail,

@@ -560,6 +560,39 @@ describe('admin.blacklistDomains.set', () => {
     expect(mockedBackfill).not.toHaveBeenCalled();
   });
 
+  it('removes a legacy Unicode blacklist entry by its canonical IDN key', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains(['münchen.example.test']);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const page = await caller.admin.blacklistDomains.get();
+
+    const result = await caller.admin.blacklistDomains.set({
+      add: [],
+      remove: ['xn--mnchen-3ya.example.test'],
+      expected_version: page.version,
+    });
+
+    expect(result).toMatchObject({ addedCount: 0, removedCount: 1 });
+    expect(await tableDomains()).toEqual([]);
+  });
+
+  it('merges a re-added IDN entry stored under its legacy Unicode spelling', async () => {
+    await insertSettings();
+    await insertBlacklistedDomains(['münchen.example.test']);
+    const caller = await createSessionCallerForRouter(testRouter, admin.id);
+    const { version } = await caller.admin.blacklistDomains.get();
+
+    const result = await caller.admin.blacklistDomains.set({
+      add: ['xn--mnchen-3ya.example.test'],
+      remove: [],
+      expected_version: version,
+    });
+
+    expect(result).toMatchObject({ addedCount: 0, removedCount: 0 });
+    expect(await tableDomains()).toEqual(['xn--mnchen-3ya.example.test']);
+    expect(mockedBackfill).not.toHaveBeenCalled();
+  });
+
   it('rejects the entire batch if it includes a bare TLD or a URL', async () => {
     const caller = await createSessionCallerForRouter(testRouter, admin.id);
     const { version } = await caller.admin.blacklistDomains.get();

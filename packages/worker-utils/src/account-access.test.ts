@@ -559,8 +559,20 @@ describe('email domain blacklist lookups', () => {
     expect(await cache.isBlacklisted(db, 'dev@Mail.Example.com')).toBe(true);
     expect(lookups).toEqual([
       {
-        sql: '"blacklisted_domains"."domain" in ($1, $2, $3)',
-        domains: ['mail.example.com', 'example.com', 'com'],
+        sql: '"blacklisted_domains"."domain" in ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
+        domains: [
+          'mail.example.com',
+          'ｍａｉｌ.example.com',
+          'mail.ｅｘａｍｐｌｅ.com',
+          'mail.example.ｃｏｍ',
+          'ｍａｉｌ.ｅｘａｍｐｌｅ.ｃｏｍ',
+          'example.com',
+          'ｅｘａｍｐｌｅ.com',
+          'example.ｃｏｍ',
+          'ｅｘａｍｐｌｅ.ｃｏｍ',
+          'com',
+          'ｃｏｍ',
+        ],
       },
     ]);
   });
@@ -589,13 +601,31 @@ describe('email domain blacklist lookups', () => {
       new Set(['spam.com', 'junk.org'])
     );
     expect(lookups).toHaveLength(1);
-    expect(lookups[0]?.sql).toBe('"blacklisted_domains"."domain" in ($1, $2, $3)');
+    expect(lookups[0]?.domains).toEqual([
+      'spam.com',
+      'ｓｐａｍ.com',
+      'spam.ｃｏｍ',
+      'ｓｐａｍ.ｃｏｍ',
+      'legit.org',
+      'ｌｅｇｉｔ.org',
+      'legit.ｏｒｇ',
+      'ｌｅｇｉｔ.ｏｒｇ',
+      'junk.org',
+      'ｊｕｎｋ.org',
+      'junk.ｏｒｇ',
+      'ｊｕｎｋ.ｏｒｇ',
+    ]);
   });
 
   it('canonicalizes stored Unicode entries and queries both spellings', async () => {
     expect(canonicalizeBlacklistDomain('MÜNCHEN.example.test')).toBe('xn--mnchen-3ya.example.test');
     const spellings = new Set(blacklistDomainSpellings('xn--mnchen-3ya.example.test'));
     expect(spellings).toContain('münchen.example.test');
+    expect(spellings).toContain('mu\u0308nchen.example.test');
+    expect(new Set(blacklistDomainSpellings('example.test'))).toContain('ｅｘａｍｐｌｅ.test');
+    expect(new Set(blacklistDomainSpellings('xn--mnchen-3ya.xn--p1ai'))).toContain(
+      'münchen.xn--p1ai'
+    );
     const { db, lookups } = blacklistDb(['münchen.example.test']);
 
     expect(
@@ -604,6 +634,17 @@ describe('email domain blacklist lookups', () => {
     expect(lookups).toHaveLength(1);
     expect(lookups[0]?.domains).toContain('xn--mnchen-3ya.example.test');
     expect(lookups[0]?.domains).toContain('münchen.example.test');
+  });
+
+  it('matches compatibility and mixed-label legacy entries', async () => {
+    const fullwidth = blacklistDb(['ｅｘａｍｐｌｅ.test']);
+    expect(await findBlacklistedDomains(fullwidth.db, ['example.test'])).toEqual(
+      new Set(['example.test'])
+    );
+    const mixed = blacklistDb(['münchen.xn--p1ai']);
+    expect(await findBlacklistedDomains(mixed.db, ['xn--mnchen-3ya.xn--p1ai'])).toEqual(
+      new Set(['xn--mnchen-3ya.xn--p1ai'])
+    );
   });
 });
 

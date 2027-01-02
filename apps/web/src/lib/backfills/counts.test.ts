@@ -118,8 +118,8 @@ it('computes all five missing counts in a single query over users', async () => 
   const statement = executeSpy.mock.calls[0]?.[0];
   expect(statement).toBeDefined();
   const { sql: text } = new PgDialect().sqlToQuery(statement as SQL);
-  expect(text.match(/count\(\*\)::int/gi)).toHaveLength(5);
-  expect(text.match(/\bwhere\b/gi)).toHaveLength(5);
+  expect(text.match(/count\(\*\)::int/gi)).toHaveLength(6);
+  expect(text.match(/\bwhere\b/gi)).toHaveLength(6);
   expect(text).toMatch(/"normalized_email"\s+is\s+null/i);
   expect(text).toMatch(/"email_domain"\s+is\s+null/i);
   expect(text).toMatch(/"blocked_at"\s+is\s+null/i);

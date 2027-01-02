@@ -67,6 +67,33 @@ it('canonicalizes a stored Unicode domain to its ASCII A-label', async () => {
 });
 
 it('terminates when a dotted non-ASCII domain cannot be canonicalized', async () => {
+  const overlong = await insertTestUser({
+    google_user_email: `Stuck@${'ü'.repeat(63)}.example.test`,
+    normalized_email: `stuck@${'ü'.repeat(63)}.example.test`,
+  });
+  const highExpansionLabel = Array.from({ length: 57 }, (_, i) => (i % 2 === 0 ? 'ü' : 'ß')).join(
+    ''
+  );
+  const highExpansion = await insertTestUser({
+    google_user_email: `Stuck@${highExpansionLabel}.example.test`,
+    normalized_email: `stuck@${highExpansionLabel}.example.test`,
+  });
+  const fullwidthHyphen = await insertTestUser({
+    google_user_email: 'stuck@ａ－ｂ.example.test',
+    normalized_email: 'stuck@ａ－ｂ.example.test',
+  });
+  const bidiMixed = await insertTestUser({
+    google_user_email: 'stuck@αא.example.test',
+    normalized_email: 'stuck@αא.example.test',
+  });
+  const mixedAlabel = await insertTestUser({
+    google_user_email: 'stuck@münchen.xn--p1ai.example.test',
+    normalized_email: 'stuck@münchen.xn--p1ai.example.test',
+  });
+  const noAt = await insertTestUser({
+    google_user_email: 'legacy.测试',
+    normalized_email: 'legacy.测试',
+  });
   const stuck = await insertTestUser({
     google_user_email: 'Stuck@bad_domain.测试',
     normalized_email: 'stuck@bad_domain.测试',
@@ -79,10 +106,49 @@ it('terminates when a dotted non-ASCII domain cannot be canonicalized', async ()
 
   await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 1, remaining: false });
 
+  expect((await selectUser(overlong.id)).normalized_email).toBe(
+    `stuck@${'ü'.repeat(63)}.example.test`
+  );
+  expect((await selectUser(highExpansion.id)).normalized_email).toBe(
+    `stuck@${highExpansionLabel}.example.test`
+  );
+  expect((await selectUser(fullwidthHyphen.id)).normalized_email).toBe('stuck@ａ－ｂ.example.test');
+  expect((await selectUser(bidiMixed.id)).normalized_email).toBe('stuck@αא.example.test');
+  expect((await selectUser(mixedAlabel.id)).normalized_email).toBe(
+    'stuck@münchen.xn--p1ai.example.test'
+  );
+  expect((await selectUser(noAt.id)).normalized_email).toBe('legacy.测试');
   expect((await selectUser(stuck.id)).normalized_email).toBe('stuck@bad_domain.测试');
   expect((await selectUser(canonical.id)).normalized_email).toBe(
     'user@xn--mnchen-3ya.example.test'
   );
+  expect(await countMissingNormalizedEmails()).toBe(0);
+});
+
+it('canonicalizes multilingual, decomposed, and compatibility stored domains', async () => {
+  const multilingual = await insertTestUser({
+    google_user_email: 'user@münchen.рф.example.test',
+    normalized_email: 'user@münchen.рф.example.test',
+  });
+  const decomposed = await insertTestUser({
+    google_user_email: 'user@mu\u0308nchen.рф.example.test',
+    normalized_email: 'user@mu\u0308nchen.рф.example.test',
+  });
+  const compatibility = await insertTestUser({
+    google_user_email: 'user@ｅｘａｍｐｌｅ.test',
+    normalized_email: 'user@ｅｘａｍｐｌｅ.test',
+  });
+  expect(await countMissingNormalizedEmails()).toBe(3);
+
+  await expect(backfillNormalizedEmailBatch()).resolves.toEqual({ processed: 3, remaining: false });
+
+  expect((await selectUser(multilingual.id)).normalized_email).toBe(
+    'user@xn--mnchen-3ya.xn--p1ai.example.test'
+  );
+  expect((await selectUser(decomposed.id)).normalized_email).toBe(
+    'user@xn--mnchen-3ya.xn--p1ai.example.test'
+  );
+  expect((await selectUser(compatibility.id)).normalized_email).toBe('user@example.test');
   expect(await countMissingNormalizedEmails()).toBe(0);
 });
 

@@ -1,6 +1,6 @@
 import { isBlockedAccount, type AccountBlockFields } from '@kilocode/app-shared/auth';
 import {
-  decodePunycodeLabel,
+  domainSpellingVariants,
   hasNonAsciiCodePoint,
   normalizeSsoDomain,
 } from '@kilocode/app-shared/organizations/sso-domain';
@@ -621,26 +621,7 @@ export function canonicalizeBlacklistDomain(domain: string): string {
  * the Unicode NFC/NFD forms written before entries were canonicalized on save.
  */
 export function blacklistDomainSpellings(domain: string): string[] {
-  const canonical = canonicalizeBlacklistDomain(domain);
-  const spellings = new Set([canonical]);
-  const labels = canonical.split('.');
-  if (labels.some(label => label.startsWith('xn--'))) {
-    let decodedAny = false;
-    const decoded = labels.map(label => {
-      if (!label.startsWith('xn--')) return label;
-      const unicode = decodePunycodeLabel(label);
-      if (unicode === null) return label;
-      decodedAny = true;
-      return unicode;
-    });
-    if (decodedAny) {
-      const unicode = decoded.join('.');
-      spellings.add(unicode);
-      spellings.add(unicode.normalize('NFC'));
-      spellings.add(unicode.normalize('NFD'));
-    }
-  }
-  return [...spellings];
+  return domainSpellingVariants(canonicalizeBlacklistDomain(domain));
 }
 
 /**

@@ -64,16 +64,16 @@ export function emailDomainMatchesBlacklist(
 function blacklistedEmailDomainFilter(blacklist: ReadonlySet<string>): SQL {
   const candidateDomains = new Set<string>();
   const suffixTargets = new Set<string>();
-  for (const domain of blacklist) {
-    for (const spelling of blacklistDomainSpellings(domain)) {
-      candidateDomains.add(spelling);
-      suffixTargets.add(spelling);
+  for (const entry of blacklist) {
+    for (const domain of blacklistDomainSpellings(entry)) {
+      candidateDomains.add(domain);
+      suffixTargets.add(domain);
       // `extractEmailDomain` stores unresolved hosts as `<host>.invalid`. The
       // host can still fall under a resolvable blacklist entry, so admit both
       // exact and subdomain fallback rows through the same indexed predicate.
-      candidateDomains.add(`${spelling}.invalid`);
-      suffixTargets.add(`${spelling}.invalid`);
-      const registrable = extractEmailDomain(`@${spelling}`);
+      candidateDomains.add(`${domain}.invalid`);
+      suffixTargets.add(`${domain}.invalid`);
+      const registrable = extractEmailDomain(`@${domain}`);
       if (registrable === null) continue;
       candidateDomains.add(registrable);
     }

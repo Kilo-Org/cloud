@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSsoDomain } from './sso-domain';
+import { decodePunycodeLabel, normalizeSsoDomain } from './sso-domain';
 
 describe('normalizeSsoDomain', () => {
   it('trims, lowercases and validates ASCII domains', () => {
@@ -25,6 +25,8 @@ describe('normalizeSsoDomain', () => {
     expect(normalizeSsoDomain('xn--9999999999.com')).toBeNull();
     expect(normalizeSsoDomain('xn---tda.com')).toBeNull();
     expect(normalizeSsoDomain('xn--tda.com')).toBe('xn--tda.com');
+    expect(decodePunycodeLabel('xn--example-')).toBeNull();
+    expect(decodePunycodeLabel('xn--abc')).toBeNull();
   });
 
   it('canonicalizes compatibility characters whose mapping is plain ASCII', () => {

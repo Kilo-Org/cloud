@@ -20,6 +20,7 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import { hasNonAsciiCodePoint } from '@kilocode/app-shared/organizations/sso-domain';
 import { TRPCError } from '@trpc/server';
 import { sql, asc, count, isNotNull, desc, min, max, eq, inArray } from 'drizzle-orm';
 import * as z from 'zod';
@@ -95,6 +96,10 @@ function normalizeDomains(domains: string[]) {
   return [...new Set(domains.map(domain => canonicalizeBlacklistDomain(domain)).filter(Boolean))];
 }
 
+function hasIdnSpelling(domain: string): boolean {
+  return hasNonAsciiCodePoint(domain) || domain.toLowerCase().includes('xn--');
+}
+
 function normalizeDomainChanges(input: z.output<typeof AdminBlacklistDomainsInputSchema>) {
   if ('domains' in input) return { add: normalizeDomains(input.domains), remove: undefined };
 
@@ -123,10 +128,18 @@ async function updateDomains(tx: Transaction, add: string[], remove: string[] | 
     )`);
     removedCount = result.rowCount ?? 0;
   } else {
-    // Remove the selected keys and every equivalent spelling, so a legacy Unicode entry is
-    // deleted whether the request names it in Unicode or its canonical A-label form.
+    // Remove the selected keys and every equivalent IDN or compatibility spelling, while
+    // preserving exact-key removal for plain ASCII keys with different case.
     const removalTargets = [
-      ...new Set(remove.flatMap(domain => [domain, ...blacklistDomainSpellings(domain)])),
+      ...new Set(
+        remove.flatMap(domain => {
+          const trimmed = domain.trim();
+          const canonical = canonicalizeBlacklistDomain(trimmed);
+          return hasIdnSpelling(trimmed) || trimmed === canonical
+            ? [domain, ...blacklistDomainSpellings(trimmed)]
+            : [domain];
+        })
+      ),
     ];
     for (let offset = 0; offset < removalTargets.length; offset += DOMAIN_BATCH_SIZE) {
       if (Date.now() > deadline) throw new Error('Blacklist save timed out');
@@ -142,12 +155,56 @@ async function updateDomains(tx: Transaction, add: string[], remove: string[] | 
     }
   }
 
+  const pendingAdds: string[] = [];
+  const ADD_LOOKUP_CHUNK_SIZE = 200;
+  for (let offset = 0; offset < add.length; offset += ADD_LOOKUP_CHUNK_SIZE) {
+    if (Date.now() > deadline) throw new Error('Blacklist save timed out');
+    const chunk = add.slice(offset, offset + ADD_LOOKUP_CHUNK_SIZE);
+    const lookupDomains = [...new Set(chunk.flatMap(domain => blacklistDomainSpellings(domain)))];
+    const existingRows = await tx
+      .select({ domain: blacklisted_domains.domain })
+      .from(blacklisted_domains)
+      .where(inArray(blacklisted_domains.domain, lookupDomains));
+    const existingByCanonical = new Map<string, string[]>();
+    for (const row of existingRows) {
+      const canonical = canonicalizeBlacklistDomain(row.domain);
+      const matches = existingByCanonical.get(canonical);
+      if (matches) matches.push(row.domain);
+      else existingByCanonical.set(canonical, [row.domain]);
+    }
+    for (const domain of chunk) {
+      const matches = existingByCanonical.get(domain) ?? [];
+      if (matches.length === 0) {
+        pendingAdds.push(domain);
+        continue;
+      }
+      // Re-adding an entry stored under an older spelling merges it in place rather than
+      // inserting a duplicate row that would double-count in stats.
+      const legacyMatches = matches.filter(match => match !== domain);
+      if (!matches.includes(domain) && legacyMatches.length > 0) {
+        const promoted = legacyMatches.shift();
+        if (promoted !== undefined) {
+          await tx
+            .update(blacklisted_domains)
+            .set({ domain })
+            .where(eq(blacklisted_domains.domain, promoted));
+        }
+      }
+      if (legacyMatches.length > 0) {
+        const result = await tx
+          .delete(blacklisted_domains)
+          .where(inArray(blacklisted_domains.domain, legacyMatches));
+        removedCount += result.rowCount ?? 0;
+      }
+    }
+  }
+
   const addedDomains: string[] = [];
-  for (let offset = 0; offset < add.length; offset += DOMAIN_BATCH_SIZE) {
+  for (let offset = 0; offset < pendingAdds.length; offset += DOMAIN_BATCH_SIZE) {
     if (Date.now() > deadline) throw new Error('Blacklist save timed out');
     const rows = await tx
       .insert(blacklisted_domains)
-      .values(add.slice(offset, offset + DOMAIN_BATCH_SIZE).map(domain => ({ domain })))
+      .values(pendingAdds.slice(offset, offset + DOMAIN_BATCH_SIZE).map(domain => ({ domain })))
       .onConflictDoNothing({ target: blacklisted_domains.domain })
       .returning({ domain: blacklisted_domains.domain });
     for (const { domain } of rows) addedDomains.push(domain);

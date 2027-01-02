@@ -99,26 +99,104 @@ function decodePunycode(input: string): string | null {
   return result;
 }
 
-/** Decodes one lowercase-or-mixed-case A-label (`xn--...`) to its Unicode label. */
+/**
+ * Decodes one lowercase-or-mixed-case A-label (`xn--...`) to its Unicode label.
+ * Returns null for malformed labels, including decodings without a non-ASCII
+ * code point or with control characters.
+ */
 export function decodePunycodeLabel(label: string): string | null {
   const lowered = label.toLowerCase();
   if (!lowered.startsWith('xn--')) return null;
-  return decodePunycode(lowered.slice(4));
-}
-
-function isValidPunycodeLabel(label: string): boolean {
-  if (!label.startsWith('xn--')) return true;
-  const decoded = decodePunycode(label.slice(4));
-  if (decoded === null) return false;
+  const decoded = decodePunycode(lowered.slice(4));
+  if (decoded === null) return null;
   // A real A-label encodes at least one non-ASCII code point and no controls.
   let hasNonAscii = false;
   for (const char of decoded) {
     const codePoint = char.codePointAt(0);
     if (codePoint === undefined) continue;
     if (codePoint >= 0x80) hasNonAscii = true;
-    if (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)) return false;
+    if (codePoint <= 0x1f || (codePoint >= 0x7f && codePoint <= 0x9f)) return null;
   }
-  return hasNonAscii;
+  return hasNonAscii ? decoded : null;
+}
+
+function isValidPunycodeLabel(label: string): boolean {
+  return !label.startsWith('xn--') || decodePunycodeLabel(label) !== null;
+}
+
+const MAX_DOMAIN_SPELLING_COMBINATIONS = 256;
+
+function fullwidthAsciiChar(char: string): string | null {
+  const codePoint = char.codePointAt(0);
+  if (codePoint === undefined) return null;
+  if (codePoint < 0x21 || codePoint > 0x7e) return null;
+  return String.fromCodePoint(codePoint + 0xfee0);
+}
+
+function fullwidthAsciiLabel(label: string): string | null {
+  let result = '';
+  let changed = false;
+  for (const char of label) {
+    const fullwidth = fullwidthAsciiChar(char);
+    if (fullwidth === null) {
+      result += char;
+      continue;
+    }
+    changed = true;
+    result += fullwidth;
+  }
+  return changed ? result : null;
+}
+
+/**
+ * Every spelling a canonical lowercase domain can have in storage written
+ * before canonicalization: the A-label form, decoded Unicode labels in NFC and
+ * NFD (including mixed label spellings), and fullwidth compatibility forms of
+ * all-ASCII domains. Used to match rows written by earlier releases.
+ */
+export function domainSpellingVariants(domain: string): string[] {
+  const labels = domain.split('.');
+  const labelVariants = labels.map(label => {
+    const variants = new Set<string>([label]);
+    if (label.startsWith('xn--')) {
+      const unicode = decodePunycodeLabel(label);
+      if (unicode !== null) {
+        variants.add(unicode);
+        variants.add(unicode.normalize('NFC'));
+        variants.add(unicode.normalize('NFD'));
+      }
+    } else if (hasNonAsciiCodePoint(label)) {
+      variants.add(label.normalize('NFC'));
+      variants.add(label.normalize('NFD'));
+    }
+    return [...variants];
+  });
+
+  const spellings = new Set<string>();
+  const append = (index: number, prefix: string) => {
+    if (spellings.size >= MAX_DOMAIN_SPELLING_COMBINATIONS) return;
+    if (index === labelVariants.length) {
+      spellings.add(prefix);
+      return;
+    }
+    for (const variant of labelVariants[index] ?? []) {
+      append(index + 1, prefix === '' ? variant : `${prefix}.${variant}`);
+    }
+  };
+  append(0, '');
+
+  if (!hasNonAsciiCodePoint(domain) && !labels.some(label => label.startsWith('xn--'))) {
+    for (let index = 0; index < labels.length; index += 1) {
+      const fullwidth = fullwidthAsciiLabel(labels[index] ?? '');
+      if (fullwidth === null) continue;
+      spellings.add(
+        labels.map((label, position) => (position === index ? fullwidth : label)).join('.')
+      );
+    }
+    const allFullwidth = labels.map(label => fullwidthAsciiLabel(label) ?? label).join('.');
+    if (allFullwidth !== domain) spellings.add(allFullwidth);
+  }
+  return [...spellings];
 }
 
 /**

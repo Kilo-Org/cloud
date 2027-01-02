@@ -45,7 +45,23 @@ describe('normalizeEmail', () => {
         'user@mu\u0308nchen.example.test',
       ])
     );
-    expect(normalizeEmailVariants('user@example.com')).toEqual(['user@example.com']);
+    expect(new Set(normalizeEmailVariants('user@münchen.xn--p1ai.example.test'))).toContain(
+      'user@münchen.xn--p1ai.example.test'
+    );
+    expect(new Set(normalizeEmailVariants('user@xn--mnchen-3ya.xn--p1ai.example.test'))).toContain(
+      'user@münchen.xn--p1ai.example.test'
+    );
+    expect(new Set(normalizeEmailVariants('user@example.test'))).toContain(
+      'user@ｅｘａｍｐｌｅ.test'
+    );
+    expect(new Set(normalizeEmailVariants('user@example.com'))).toEqual(
+      new Set([
+        'user@example.com',
+        'user@ｅｘａｍｐｌｅ.com',
+        'user@example.ｃｏｍ',
+        'user@ｅｘａｍｐｌｅ.ｃｏｍ',
+      ])
+    );
   });
 });
 

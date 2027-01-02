@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it, vi } from 'vitest';
 
-import { blobs, receipts } from '../../src/db/sqlite-schema';
+import { blobs, receipts, session } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub, type SessionSyncDO } from '../../src/dos/SessionSyncDO';
 import {
   LIMITS,
@@ -355,6 +355,254 @@ describe('batches', () => {
       'request_too_large'
     );
     expect(await state(api, id)).toMatchObject({ position: 0, revision: 0 });
+  });
+
+  it('replays repeated changes in order and accounts final UTF-8 inline bytes', async () => {
+    const { api, id, sourceID, principal } = await setup();
+    const first = await upload(api, id, 'first blob');
+    const second = await upload(api, id, 'second blob');
+    expect(first.response.status).toBe(201);
+    expect(second.response.status).toBe(201);
+
+    const response = await api.apply(
+      id,
+      batch(sourceID, 0, 4, [
+        {
+          op: 'put',
+          kind: 'message',
+          id: 'm',
+          blob: { hash: first.hash, bytes: first.bytes.byteLength },
+        },
+        { op: 'put', kind: 'message', id: 'm', value: { text: 'é' } },
+        {
+          op: 'put',
+          kind: 'message',
+          id: 'm',
+          blob: { hash: second.hash, bytes: second.bytes.byteLength },
+        },
+        { op: 'put', kind: 'message', id: 'm', value: { text: 'final é' } },
+      ])
+    );
+    expect(response.status).toBe(200);
+    expect(await readAll(api, id)).toEqual([
+      { kind: 'message', id: 'm', revision: 1, value: { text: 'final é' } },
+    ]);
+    const finalInline = new TextEncoder().encode(JSON.stringify({ text: 'final é' })).byteLength;
+    expect(await state(api, id)).toMatchObject({
+      usage: {
+        entities: 1,
+        inlineBytes: finalInline,
+        blobBytes: first.bytes.byteLength + second.bytes.byteLength,
+      },
+    });
+
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: id });
+    await runInDurableObject(stub, (_instance, storage) => {
+      const rows = drizzle(storage.storage).select().from(blobs).all();
+      expect(rows.map(row => row.state)).toEqual(['unreferenced', 'unreferenced']);
+      expect(
+        rows.every(row => row.deadline <= Date.now() && row.deadline > Date.now() - 10_000)
+      ).toBe(true);
+    });
+  });
+
+  it('validates overwritten and removed blob references in request order', async () => {
+    const { api, id, sourceID } = await setup();
+    const stored = await upload(api, id, 'stored');
+    expect(stored.response.status).toBe(201);
+    const missing = await sha256(new TextEncoder().encode('never uploaded'));
+
+    await expectError(
+      await api.apply(
+        id,
+        batch(sourceID, 0, 2, [
+          {
+            op: 'put',
+            kind: 'asset',
+            id: 'asset',
+            blob: { hash: stored.hash, bytes: stored.bytes.byteLength + 1 },
+          },
+          { op: 'put', kind: 'asset', id: 'asset', value: 'replacement' },
+        ])
+      ),
+      400,
+      'invalid_request'
+    );
+    expect(await readAll(api, id)).toEqual([]);
+    expect(await state(api, id)).toMatchObject({ position: 0, revision: 0 });
+
+    await expectError(
+      await api.apply(
+        id,
+        batch(sourceID, 0, 2, [
+          { op: 'put', kind: 'asset', id: 'asset', blob: { hash: missing, bytes: 1 } },
+          { op: 'remove', kind: 'asset', id: 'asset', cause: 'revert' },
+        ])
+      ),
+      409,
+      'blob_missing'
+    );
+    expect(await readAll(api, id)).toEqual([]);
+    expect(await state(api, id)).toMatchObject({ position: 0, revision: 0 });
+
+    await expectError(
+      await api.apply(
+        id,
+        batch(sourceID, 0, 2, [
+          {
+            op: 'put',
+            kind: 'asset',
+            id: 'a',
+            blob: { hash: stored.hash, bytes: stored.bytes.byteLength + 1 },
+          },
+          { op: 'put', kind: 'asset', id: 'b', blob: { hash: missing, bytes: 1 } },
+        ])
+      ),
+      400,
+      'invalid_request'
+    );
+    await expectError(
+      await api.apply(
+        id,
+        batch(sourceID, 0, 2, [
+          { op: 'put', kind: 'asset', id: 'a', blob: { hash: missing, bytes: 1 } },
+          {
+            op: 'put',
+            kind: 'asset',
+            id: 'b',
+            blob: { hash: stored.hash, bytes: stored.bytes.byteLength + 1 },
+          },
+        ])
+      ),
+      409,
+      'blob_missing'
+    );
+    expect(await readAll(api, id)).toEqual([]);
+  });
+
+  it('refreshes shared, old, and intermediate blobs according to final references', async () => {
+    const { api, id, sourceID, principal } = await setup();
+    const a = await upload(api, id, 'blob a');
+    const b = await upload(api, id, 'blob b');
+    const c = await upload(api, id, 'blob c');
+    for (const uploaded of [a, b, c]) expect(uploaded.response.status).toBe(201);
+    const ref = (uploaded: typeof a) => ({ hash: uploaded.hash, bytes: uploaded.bytes.byteLength });
+
+    expect(
+      (
+        await api.apply(
+          id,
+          batch(sourceID, 0, 1, [
+            { op: 'put', kind: 'message', id: 'old-a', blob: ref(a) },
+            { op: 'put', kind: 'message', id: 'old-b', blob: ref(b) },
+          ])
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await api.apply(
+          id,
+          batch(sourceID, 1, 2, [
+            { op: 'put', kind: 'message', id: 'old-a', blob: ref(c) },
+            { op: 'remove', kind: 'message', id: 'old-b', cause: 'revert' },
+            { op: 'put', kind: 'message', id: 'shared-b-1', blob: ref(b) },
+            { op: 'put', kind: 'message', id: 'shared-b-2', blob: ref(b) },
+            { op: 'put', kind: 'message', id: 'temp-a', blob: ref(a) },
+            { op: 'remove', kind: 'message', id: 'temp-a', cause: 'revert' },
+          ])
+        )
+      ).status
+    ).toBe(200);
+
+    expect(await readAll(api, id)).toEqual([
+      { kind: 'message', id: 'old-a', revision: 2, blob: ref(c) },
+      { kind: 'message', id: 'shared-b-1', revision: 2, blob: ref(b) },
+      { kind: 'message', id: 'shared-b-2', revision: 2, blob: ref(b) },
+    ]);
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: id });
+    await runInDurableObject(stub, (_instance, storage) => {
+      const rows = drizzle(storage.storage).select().from(blobs).all();
+      const states = Object.fromEntries(rows.map(row => [row.hash, row.state]));
+      expect(states).toEqual({
+        [a.hash]: 'unreferenced',
+        [b.hash]: 'ready',
+        [c.hash]: 'ready',
+      });
+    });
+  });
+
+  it('enforces storage budgets from final entity and inline totals', async () => {
+    const { api, id, sourceID, principal } = await setup();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID: id });
+    await runInDurableObject(stub, (_instance, storage) => {
+      drizzle(storage.storage)
+        .update(session)
+        .set({
+          entity_count: LIMITS.sessionEntities,
+          inline_bytes: LIMITS.sessionInlineBytes - 10,
+        })
+        .where(eq(session.key, 1))
+        .run();
+    });
+
+    expect(
+      (
+        await api.apply(
+          id,
+          batch(sourceID, 0, 1, [
+            { op: 'put', kind: 'message', id: 'temp', value: 'x'.repeat(100) },
+            { op: 'remove', kind: 'message', id: 'temp', cause: 'revert' },
+          ])
+        )
+      ).status
+    ).toBe(200);
+    expect(await readAll(api, id)).toEqual([]);
+    expect(await state(api, id)).toMatchObject({
+      usage: { entities: LIMITS.sessionEntities, inlineBytes: LIMITS.sessionInlineBytes - 10 },
+    });
+
+    await expectError(
+      await api.apply(
+        id,
+        batch(sourceID, 1, 2, [{ op: 'put', kind: 'message', id: 'overflow-entity', value: 'x' }])
+      ),
+      413,
+      'storage_budget_exceeded'
+    );
+    expect(await readAll(api, id)).toEqual([]);
+    expect(await state(api, id)).toMatchObject({
+      position: 1,
+      revision: 1,
+      usage: { entities: LIMITS.sessionEntities, inlineBytes: LIMITS.sessionInlineBytes - 10 },
+    });
+
+    await runInDurableObject(stub, (_instance, storage) => {
+      drizzle(storage.storage)
+        .update(session)
+        .set({ entity_count: LIMITS.sessionEntities - 1 })
+        .where(eq(session.key, 1))
+        .run();
+    });
+    await expectError(
+      await api.apply(
+        id,
+        batch(sourceID, 1, 2, [
+          { op: 'put', kind: 'message', id: 'overflow-inline', value: 'x'.repeat(100) },
+        ])
+      ),
+      413,
+      'storage_budget_exceeded'
+    );
+    expect(await readAll(api, id)).toEqual([]);
+    expect(await state(api, id)).toMatchObject({
+      position: 1,
+      revision: 1,
+      usage: {
+        entities: LIMITS.sessionEntities - 1,
+        inlineBytes: LIMITS.sessionInlineBytes - 10,
+      },
+    });
   });
 });
 

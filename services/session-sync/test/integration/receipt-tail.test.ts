@@ -5,12 +5,12 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it } from 'vitest';
 
 import migrations from '../../drizzle/migrations';
-import { receipts } from '../../src/db/sqlite-schema';
+import { blobs, entities, receipts } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { apply } from '../../src/dos/session-sync/batch';
 import * as session from '../../src/dos/session-sync/session';
-import { LIMITS } from '../../src/protocol';
-import { batch, client, newSessionID, personal, testEnv } from '../helpers';
+import { LIMITS, type Change } from '../../src/protocol';
+import { batch, client, newSessionID, personal, sha256, testEnv } from '../helpers';
 
 it('retains the exact accepted tail across retries, rollback, migration and restart', async () => {
   const principal = personal(crypto.randomUUID());
@@ -177,4 +177,165 @@ it('retains the exact accepted tail across retries, rollback, migration and rest
     expect(drizzle(state.storage).select().from(receipts).all()).toEqual([]);
   });
   expect((await api.register(sessionID, sourceID)).status).toBe(410);
+});
+
+it('bounds statements and bound parameters for a maximum-size mixed batch', async () => {
+  const principal = personal(crypto.randomUUID());
+  const sessionID = newSessionID();
+  const sourceID = crypto.randomUUID();
+  const api = client(principal);
+  await (await api.register(sessionID, sourceID)).json();
+
+  const uploaded: { hash: string; bytes: number }[] = [];
+  for (let index = 0; index < 8; index++) {
+    const bytes = new TextEncoder().encode(`blob-${index}`);
+    const hash = await sha256(bytes);
+    expect((await api.putBlob(sessionID, hash, bytes)).status).toBe(201);
+    uploaded.push({ hash, bytes: bytes.byteLength });
+  }
+  const ref = (index: number) => uploaded[index]!;
+  const seededChanges: Change[] = [];
+  for (let index = 0; index < 8; index++) {
+    seededChanges.push({
+      op: 'put',
+      kind: 'message',
+      id: `old-blob-${index}`,
+      blob: ref(index),
+    });
+    seededChanges.push({
+      op: 'put',
+      kind: 'message',
+      id: `old-inline-${index}`,
+      value: { text: `old-${index}` },
+    });
+  }
+  expect((await api.apply(sessionID, batch(sourceID, 0, 1, seededChanges))).status).toBe(200);
+
+  const changes: Change[] = [];
+  for (let index = 0; index < 8; index++) {
+    changes.push({ op: 'remove', kind: 'message', id: `old-blob-${index}`, cause: 'revert' });
+  }
+  for (let index = 0; index < 8; index++) {
+    changes.push({
+      op: 'put',
+      kind: 'message',
+      id: `old-inline-${index}`,
+      value: { text: `updated-${index}` },
+    });
+  }
+  for (let index = 0; index < 8; index++) {
+    changes.push({ op: 'put', kind: 'message', id: `new-blob-${index}`, blob: ref(index) });
+  }
+  for (let index = 0; index < 8; index++) {
+    changes.push({ op: 'put', kind: 'message', id: `cycle-${index}`, blob: ref(index) });
+    changes.push({
+      op: 'put',
+      kind: 'message',
+      id: `cycle-${index}`,
+      value: { text: `intermediate-${index}` },
+    });
+    changes.push({ op: 'put', kind: 'message', id: `cycle-${index}`, blob: ref((index + 1) % 8) });
+  }
+  for (let index = 0; index < 16; index++) {
+    changes.push({
+      op: 'put',
+      kind: 'message',
+      id: `new-inline-${index}`,
+      value: { text: `inline-${index}` },
+    });
+  }
+  expect(changes).toHaveLength(LIMITS.changes);
+
+  const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+  const packet = batch(sourceID, 1, 2, changes);
+  const measured = await runInDurableObject(stub, (_instance, state) => {
+    const statements: { query: string; bindings: number }[] = [];
+    const storage = {
+      sql: {
+        exec(query: string, ...bindings: (string | number | ArrayBuffer | null)[]) {
+          statements.push({ query, bindings: bindings.length });
+          return state.storage.sql.exec(query, ...bindings);
+        },
+      },
+      transactionSync: <T>(fn: () => T) => state.storage.transactionSync(fn),
+    };
+    const db = drizzle(storage as unknown as DurableObjectStorage);
+    const result = state.storage.transactionSync(() =>
+      apply(db, principal, sessionID, packet, 'digest-max', 1000)
+    );
+    return { statements, result };
+  });
+  expect(measured.result.receipt.changes).toBe(LIMITS.changes);
+  expect(measured.statements.length).toBeLessThanOrEqual(20);
+  expect(measured.statements.every(row => row.bindings <= 100)).toBe(true);
+  expect(await (await api.state(sessionID)).json()).toMatchObject({
+    position: 2,
+    revision: 2,
+  });
+  await runInDurableObject(stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    const actualEntities = Object.fromEntries(
+      db
+        .select({
+          kind: entities.kind,
+          id: entities.id,
+          revision: entities.revision,
+          value: entities.value,
+          blob_hash: entities.blob_hash,
+          blob_bytes: entities.blob_bytes,
+        })
+        .from(entities)
+        .all()
+        .map(row => [`${row.kind}/${row.id}`, row])
+    );
+    const expectedEntities: Record<string, unknown> = {};
+    for (let index = 0; index < 8; index++) {
+      expectedEntities[`message/old-inline-${index}`] = {
+        kind: 'message',
+        id: `old-inline-${index}`,
+        revision: 2,
+        value: JSON.stringify({ text: `updated-${index}` }),
+        blob_hash: null,
+        blob_bytes: null,
+      };
+      expectedEntities[`message/new-blob-${index}`] = {
+        kind: 'message',
+        id: `new-blob-${index}`,
+        revision: 2,
+        value: null,
+        blob_hash: ref(index).hash,
+        blob_bytes: ref(index).bytes,
+      };
+      expectedEntities[`message/cycle-${index}`] = {
+        kind: 'message',
+        id: `cycle-${index}`,
+        revision: 2,
+        value: null,
+        blob_hash: ref((index + 1) % 8).hash,
+        blob_bytes: ref((index + 1) % 8).bytes,
+      };
+    }
+    for (let index = 0; index < 16; index++) {
+      expectedEntities[`message/new-inline-${index}`] = {
+        kind: 'message',
+        id: `new-inline-${index}`,
+        revision: 2,
+        value: JSON.stringify({ text: `inline-${index}` }),
+        blob_hash: null,
+        blob_bytes: null,
+      };
+    }
+    for (let index = 0; index < 8; index++) {
+      expect(actualEntities[`message/old-blob-${index}`]).toBeUndefined();
+    }
+    expect(actualEntities).toEqual(expectedEntities);
+    const actualBlobs = Object.fromEntries(
+      db
+        .select({ hash: blobs.hash, state: blobs.state })
+        .from(blobs)
+        .all()
+        .map(row => [row.hash, row.state])
+    );
+    expect(actualBlobs).toEqual(Object.fromEntries(uploaded.map(({ hash }) => [hash, 'ready'])));
+  });
 });

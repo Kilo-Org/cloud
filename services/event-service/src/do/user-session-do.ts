@@ -192,7 +192,7 @@ export class UserSessionDO extends DurableObject<Env> {
       if (initial.utsSid !== undefined) {
         const revalidation = await this.revalidateUtsSocket(ws, initial);
         if (!revalidation.live) return;
-        state = revalidation.state;
+        state = this.getState(ws);
       }
       if (typeof rawMessage !== 'string') return;
 

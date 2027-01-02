@@ -1014,6 +1014,57 @@ describe('UserSessionDO UTS socket liveness', () => {
     }
   });
 
+  it('keeps both concurrent frame updates when they share an in-flight UTS recheck', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-shared-frame-recheck';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        await mutateServerAttachment(stub, {
+          utsRevocationCheckedAt: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000,
+        });
+        await runInDurableObject(stub, async (instance, storageState) => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+          };
+          const checked = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          target.checkUtsRecord = async () => {
+            checked.resolve();
+            await release.promise;
+            return 'live';
+          };
+          const server = storageState.getWebSockets()[0]!;
+          const first = instance.webSocketMessage(
+            server,
+            JSON.stringify({ type: 'context.subscribe', contexts: ['project:a'] })
+          );
+          await checked.promise;
+          const second = instance.webSocketMessage(
+            server,
+            JSON.stringify({ type: 'context.subscribe', contexts: ['project:b'] })
+          );
+          const third = instance.webSocketMessage(
+            server,
+            JSON.stringify({ type: 'context.subscribe', contexts: ['project:c'] })
+          );
+          release.resolve();
+          await Promise.all([first, second, third]);
+          const attachment = server.deserializeAttachment() as { contexts: string[] };
+          expect(new Set(attachment.contexts)).toEqual(
+            new Set(['project:a', 'project:b', 'project:c'])
+          );
+        });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
   it('persists every canonical UTS liveness field on saveState without leaking extras', async () => {
     const fixture = await createUtsFixture('production');
     fixture.setHeadAgeSeconds(2);

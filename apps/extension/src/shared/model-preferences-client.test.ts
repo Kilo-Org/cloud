@@ -1,4 +1,5 @@
 /* eslint-disable max-lines -- Covers the wire contract, error classification, and lastSelected fallbacks in one suite. */
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import type { FetchLike } from './kilo-api-url';
 import {
@@ -107,7 +108,7 @@ describe('model preferences client', () => {
       accept: 'application/json',
       authorization: 'Bearer token-1',
     });
-    expect(request.headers.has('x-kilocode-organizationid')).toBe(false);
+    expect(request.headers.has(ORGANIZATION_ID_HEADER)).toBe(false);
   });
 
   it('scopes org get via tRPC input and never sends the org header', async () => {
@@ -121,7 +122,7 @@ describe('model preferences client', () => {
     );
     expect(request.input).toContain('input=%7B%22organizationId%22%3A%22org-1%22%7D');
     expect(request.input).not.toContain('batch');
-    expect(request.headers.has('x-kilocode-organizationid')).toBe(false);
+    expect(request.headers.has(ORGANIZATION_ID_HEADER)).toBe(false);
   });
 
   it('parses a populated lastSelected object without breaking', async () => {
@@ -197,7 +198,7 @@ describe('model preferences client', () => {
       authorization: request.headers.get('authorization'),
       body: request.body,
       contentType: request.headers.get('content-type'),
-      hasOrgHeader: request.headers.has('x-kilocode-organizationid'),
+      hasOrgHeader: request.headers.has(ORGANIZATION_ID_HEADER),
       input: request.input,
       method: request.method,
     }).toStrictEqual({
@@ -222,7 +223,7 @@ describe('model preferences client', () => {
       authorization: request.headers.get('authorization'),
       body: request.body,
       contentType: request.headers.get('content-type'),
-      hasOrgHeader: request.headers.has('x-kilocode-organizationid'),
+      hasOrgHeader: request.headers.has(ORGANIZATION_ID_HEADER),
       input: request.input,
       method: request.method,
     }).toStrictEqual({

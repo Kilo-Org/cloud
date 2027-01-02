@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { Builder, By, Key } from 'selenium-webdriver';
 import type { WebDriver, WebElement } from 'selenium-webdriver';
 import firefox, { ServiceBuilder } from 'selenium-webdriver/firefox';
@@ -375,7 +376,7 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         if (request.url === '/api/gateway/models') {
           modelCalls += 1;
 
-          const organizationId = request.headers['x-kilocode-organizationid'];
+          const organizationId = request.headers[ORGANIZATION_ID_HEADER.toLowerCase()];
           const scopedOrganizationId = typeof organizationId === 'string' ? organizationId : '';
           const organizationModelCalls =
             (modelCallsByOrganizationId.get(scopedOrganizationId) ?? 0) + 1;
@@ -414,7 +415,7 @@ const startKiloApiServer = async (): Promise<KiloApiHandle> => {
         if (request.url === '/api/gateway/v1/chat/completions') {
           chatCompletionCalls += 1;
           const chatCall = chatCompletionCalls;
-          const organizationHeader = request.headers['x-kilocode-organizationid'];
+          const organizationHeader = request.headers[ORGANIZATION_ID_HEADER.toLowerCase()];
           options.seenChatOrganizationIds?.push(
             typeof organizationHeader === 'string' ? organizationHeader : ''
           );

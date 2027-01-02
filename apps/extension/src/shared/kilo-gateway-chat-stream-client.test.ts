@@ -1,4 +1,5 @@
 /* eslint-disable max-lines, no-promise-executor-return, promise/avoid-new, promise/always-return, promise/prefer-await-to-then, jest/no-conditional-in-test, unicorn/consistent-function-scoping -- Stream fixtures need raw promises and conditional fakes. */
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
@@ -118,7 +119,7 @@ describe('kilo gateway chat stream client', () => {
     });
     expect(contentDeltas).toStrictEqual(['I will ', 'inspect.']);
     expect(seen[0]?.headers.get('accept')).toBe('text/event-stream');
-    expect(seen[0]?.headers.get('x-kilocode-organizationid')).toBe('org-1');
+    expect(seen[0]?.headers.get(ORGANIZATION_ID_HEADER)).toBe('org-1');
     expect(seen[0]?.body).toMatchObject({ stream: true });
   });
 

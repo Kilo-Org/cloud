@@ -1,3 +1,4 @@
+import { ORGANIZATION_ID_HEADER } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
   fetchKiloOrganizations,
@@ -58,6 +59,7 @@ describe('kilo API client', () => {
     expect(seen).toHaveLength(1);
     const request = firstRequest(seen);
     expect(request.input).toBe('https://app.kilo.ai/api/gateway/models');
+    expect(request.headers.get(ORGANIZATION_ID_HEADER)).toBe('org-1');
     expect(Object.fromEntries(request.headers.entries())).toMatchObject({
       accept: 'application/json',
       authorization: 'Bearer token-1',

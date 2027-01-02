@@ -773,6 +773,88 @@ describe('UserSessionDO UTS socket liveness', () => {
     }
   });
 
+  it('reads a fresh UTS socket attachment once when no recheck is due', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-read-once';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        await mutateServerAttachment(stub, { contexts: ['project:uts-read-once'] });
+        await runInDurableObject(stub, async (instance, storageState) => {
+          const target = instance as unknown as {
+            getState: (socket: WebSocket) => unknown;
+          };
+          const originalGetState = target.getState.bind(instance);
+          let stateReads = 0;
+          target.getState = (socket: WebSocket) => {
+            stateReads += 1;
+            return originalGetState(socket);
+          };
+          const server = storageState.getWebSockets()[0]!;
+          const originalDeserialize = server.deserializeAttachment.bind(server);
+          let attachmentReads = 0;
+          server.deserializeAttachment = () => {
+            attachmentReads += 1;
+            return originalDeserialize();
+          };
+          expect(await instance.pushEvent('project:uts-read-once', 'task.created', {})).toBe(true);
+          expect(stateReads).toBe(1);
+          expect(attachmentReads).toBe(1);
+        });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
+  it('keeps the freshest state when a push shares an in-flight UTS recheck', async () => {
+    const fixture = await createUtsFixture('production');
+    fixture.setHeadAgeSeconds(2);
+    installUtsFeed(fixture);
+    try {
+      const userId = 'user-uts-shared-recheck';
+      const { ws, stub } = await connectUtsWs(userId);
+      try {
+        const staleCheckedAt = Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1000;
+        await mutateServerAttachment(stub, {
+          contexts: ['project:uts-shared'],
+          utsRevocationCheckedAt: staleCheckedAt,
+        });
+        await runInDurableObject(stub, async (instance, storageState) => {
+          const target = instance as unknown as {
+            checkUtsRecord: (record: UtsSocketRecord) => Promise<UtsSocketRevocationOutcome>;
+          };
+          const checked = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          target.checkUtsRecord = async () => {
+            checked.resolve();
+            await release.promise;
+            return 'live';
+          };
+          const first = instance.pushEvent('project:uts-shared', 'task.created', {});
+          await checked.promise;
+          const second = instance.pushEvent('project:uts-shared', 'task.created', {});
+          release.resolve();
+          expect(await Promise.all([first, second])).toEqual([true, true]);
+          const attachment = storageState.getWebSockets()[0]!.deserializeAttachment() as {
+            seq: number;
+            utsRevocationCheckedAt?: number;
+          };
+          expect(attachment.seq).toBe(2);
+          expect(attachment.utsRevocationCheckedAt).toBeGreaterThan(staleCheckedAt);
+        });
+      } finally {
+        ws.close();
+      }
+    } finally {
+      restoreUtsFeed();
+    }
+  });
+
   it('persists every canonical UTS liveness field on saveState without leaking extras', async () => {
     const fixture = await createUtsFixture('production');
     fixture.setHeadAgeSeconds(2);

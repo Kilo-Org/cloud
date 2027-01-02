@@ -24,6 +24,7 @@ export {
   utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
+  utsSocketRecheckDue,
   utsSocketUncheckedGap,
   type UtsSession,
   type UtsSocketLivenessState,

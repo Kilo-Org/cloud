@@ -2112,6 +2112,64 @@ describe('paired CLI state', () => {
     host.stop();
   });
 
+  it('publishes a reachability stamp only after the endpoint store records it', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [{ hubId: HUB_ID, key: KEY, lastConnectedAt: 0, ws: WS }],
+    });
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    await vi.waitFor(async () => {
+      await expect(loopbackStatus(harness)).resolves.toMatchObject({
+        lastConnectedAt: 1000,
+        state: { kind: 'connected' },
+      });
+    });
+    await flushTasks();
+    const statusBeforeDrop = await loopbackStatus(harness);
+
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const setItem = harness.storage.setItem;
+    let holdEndpointWrite = true;
+    harness.storage.setItem = async (key, value) => {
+      if (holdEndpointWrite && key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+        holdEndpointWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+
+      return setItem(key, value);
+    };
+
+    harness.clock.now = 9000;
+    socket.handlers.onClose();
+    await writeStarted.promise;
+    await flushTasks();
+
+    // The endpoint write is still pending, so status must keep the persisted stamp.
+    await expect(loopbackStatus(harness)).resolves.toStrictEqual(statusBeforeDrop);
+    expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toStrictEqual({
+      endpoints: [{ hubId: HUB_ID, key: KEY, lastConnectedAt: 1000, ws: WS }],
+    });
+
+    releaseWrite.resolve();
+    await vi.waitFor(async () => {
+      await expect(loopbackStatus(harness)).resolves.toMatchObject({
+        lastConnectedAt: 9000,
+        state: { kind: 'backoff' },
+      });
+    });
+    expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toStrictEqual({
+      endpoints: [{ hubId: HUB_ID, key: KEY, lastConnectedAt: 9000, ws: WS }],
+    });
+    host.stop();
+  });
+
   it('removes a paired CLI that stayed unreachable for a day and keeps a connected one', async () => {
     const harness = createHarness();
     harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });

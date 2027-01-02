@@ -57,6 +57,41 @@ describe('endpoint storage', () => {
     ]);
   });
 
+  it('loads wait for queued endpoint writes before reading', async () => {
+    const storage = createStorage();
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const setItem = storage.setItem;
+    let holdWrite = true;
+
+    storage.setItem = async (key, value) => {
+      if (holdWrite && key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+        holdWrite = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+
+      return setItem(key, value);
+    };
+
+    const saved = saveLocalAgentEndpoint(storage, { hubId: HUB_A, key: KEY, ws: WS_A }, 10);
+    await writeStarted.promise;
+    const loaded = loadLocalAgentEndpoints(storage);
+    let settled = false;
+    void loaded.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    releaseWrite.resolve();
+    await saved;
+    await expect(loaded).resolves.toStrictEqual([
+      { hubId: HUB_A, key: KEY, lastConnectedAt: 10, ws: WS_A },
+    ]);
+  });
+
   it('reads an endpoint stored before the stamp existed and starts its clock', async () => {
     const storage = createStorage();
     storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {

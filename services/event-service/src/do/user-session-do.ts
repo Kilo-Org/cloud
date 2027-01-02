@@ -283,38 +283,68 @@ export class UserSessionDO extends DurableObject<Env> {
 
       const sockets = this.ctx.getWebSockets();
       let delivered = false;
+      let livenessChanged = false;
+      const checks: Promise<void>[] = [];
 
       for (const ws of sockets) {
         const state = this.getState(ws);
         if (!state.contexts.has(context)) continue;
-        let deliveredState = state;
-        if (state.utsSid !== undefined) {
-          const revalidation = await this.revalidateUtsSocket(ws, state);
-          if (!revalidation.live) continue;
-          deliveredState = revalidation.state;
-          if (!deliveredState.contexts.has(context)) continue;
-        }
-        deliveredState.seq += 1;
-        this.saveState(ws, deliveredState);
 
-        const message = {
-          type: 'event',
-          context,
-          event,
-          payload,
-          seq: deliveredState.seq,
-        } satisfies ServerMessage;
-        const text = JSON.stringify(message);
-
-        try {
-          ws.send(text);
-          delivered = true;
-        } catch {
-          // Connection dead — hibernation will clean up
+        if (state.utsSid === undefined) {
+          if (this.deliverEvent(ws, state, context, event, payload)) delivered = true;
+          continue;
         }
 
-        this.checkZombieClose(ws, deliveredState);
+        const now = Date.now();
+        if (utsSocketAuthorizationExpired(state, now)) {
+          closeWebSocketQuietly(ws, 1008, 'Session expired');
+          livenessChanged = true;
+          continue;
+        }
+        if (utsSocketUncheckedGap(state, now)) {
+          closeWebSocketQuietly(ws, 1013, 'Session revalidation required');
+          livenessChanged = true;
+          continue;
+        }
+        if (!utsSocketRecheckDue(state, now)) {
+          // Fresh UTS sockets keep the single-read fast path: deliver from the snapshot.
+          if (this.deliverEvent(ws, state, context, event, payload)) delivered = true;
+          continue;
+        }
+
+        const check = (async () => {
+          const revalidation = await this.revalidateUtsSocket(ws, state, { scheduleAlarm: false });
+          if (revalidation.changed) livenessChanged = true;
+          if (!revalidation.live) return;
+          if (ws.readyState !== WebSocket.OPEN) return;
+
+          // The attachment may have changed while the feed check was in flight; never deliver
+          // from the stale snapshot.
+          const current = this.getState(ws);
+          if (!current.contexts.has(context)) return;
+          if (current.utsSid !== undefined) {
+            const checkedAt = Date.now();
+            if (utsSocketAuthorizationExpired(current, checkedAt)) {
+              closeWebSocketQuietly(ws, 1008, 'Session expired');
+              livenessChanged = true;
+              return;
+            }
+            if (utsSocketUncheckedGap(current, checkedAt)) {
+              closeWebSocketQuietly(ws, 1013, 'Session revalidation required');
+              livenessChanged = true;
+              return;
+            }
+          }
+          if (this.deliverEvent(ws, current, context, event, payload)) delivered = true;
+        })();
+        checks.push(check);
       }
+
+      const results = await Promise.allSettled(checks);
+      const failed = results.find(result => result.status === 'rejected');
+      if (livenessChanged || failed?.status === 'rejected') await this.armUtsAlarm();
+      if (failed?.status === 'rejected') throw failed.reason;
+
       logger.debug('pushEvent: delivered', { sockets: sockets.length, delivered });
       return delivered;
     });
@@ -400,8 +430,8 @@ export class UserSessionDO extends DurableObject<Env> {
     ws: WebSocket,
     state: SocketState = this.getState(ws),
     options: { force?: boolean; scheduleAlarm?: boolean } = {}
-  ): Promise<{ live: boolean; state: SocketState }> {
-    if (state.utsSid === undefined) return { live: true, state };
+  ): Promise<{ live: boolean; state: SocketState; changed: boolean }> {
+    if (state.utsSid === undefined) return { live: true, state, changed: false };
     let revalidatedState: SocketState = state;
     let changed = false;
     let persisted = false;
@@ -433,7 +463,34 @@ export class UserSessionDO extends DurableObject<Env> {
     if (live && recheckDue && !persisted) {
       revalidatedState = this.getState(ws);
     }
-    return { live, state: revalidatedState };
+    return { live, state: revalidatedState, changed };
+  }
+
+  private deliverEvent(
+    ws: WebSocket,
+    state: SocketState,
+    context: string,
+    event: string,
+    payload: unknown
+  ): boolean {
+    state.seq += 1;
+    this.saveState(ws, state);
+    const message = {
+      type: 'event',
+      context,
+      event,
+      payload,
+      seq: state.seq,
+    } satisfies ServerMessage;
+    let delivered = false;
+    try {
+      ws.send(JSON.stringify(message));
+      delivered = true;
+    } catch {
+      // Connection dead — hibernation will clean up
+    }
+    this.checkZombieClose(ws, state);
+    return delivered;
   }
 
   private checkUtsRecord(record: UtsSocketRecord): Promise<UtsSocketRevocationOutcome> {

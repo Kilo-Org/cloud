@@ -573,23 +573,18 @@ export function packMatrix(
         ({ bi, lane }) => hardInvariants({ bi, lane }) && bins[bi].laneCounts[lane] === 0
       );
     } else {
-      // Stack light members into an already-open bin's lightest fitting
-      // non-heavy lane before opening a fresh empty bin. Picking the
-      // lightest lane in an open bin balances both parallel lanes and
-      // keeps per-lane worst-case timeouts well under BIN_DEADLINE_MS.
-      const started = lanes
-        .filter(
-          ({ bi, lane }) =>
-            bins[bi].members.length > 0 &&
-            !bins[bi].laneHeavy[lane] &&
-            bins[bi].loads[lane] + weight <= TARGET_LANE_SECONDS &&
-            hardInvariants({ bi, lane })
-        )
-        .sort((a, b) => a.load - b.load || a.bi - b.bi || a.lane - b.lane);
-      choice = started[0];
-      choice ??= lanes.find(
-        ({ bi, lane }) => hardInvariants({ bi, lane }) && !bins[bi].laneHeavy[lane]
-      );
+      // Light members arrive sorted descending, so first-fit-decreasing in
+      // stable bin/lane order uses exactly the lanes countFfdLanes reserved.
+      // Picking the lightest lane first can fragment capacity and later
+      // overflow a lane past TARGET_LANE_SECONDS.
+      for (let bi = 0; bi < bins.length && !choice; bi++) {
+        for (let lane = 0; lane < 2 && !choice; lane++) {
+          if (bins[bi].laneHeavy[lane]) continue;
+          if (bins[bi].loads[lane] + weight > TARGET_LANE_SECONDS) continue;
+          if (!hardInvariants({ bi, lane })) continue;
+          choice = { bi, lane };
+        }
+      }
     }
     // Demand planning normally reserves every lane before placement. When a
     // lane invariant still blocks placement (for example a same-workspace

@@ -849,6 +849,7 @@ test('light rows reserve descending first-fit-decreasing lanes for unsorted weig
       enabled: true,
       runnerMedium: MED,
       runnerDefault: DEF,
+      minPackedRows: 2,
       weights: weightByName,
     });
     const packed = matrix.filter(r => r.bin);
@@ -871,6 +872,9 @@ test('light rows reserve descending first-fit-decreasing lanes for unsorted weig
   // Ascending first-fit would allocate 5 lanes (3 light bins) here, while
   // descending first-fit-decreasing needs 4 lanes (2 light bins).
   assert.equal(build([1, 1, 5, 6, 8, 9, 10, 10, 14, 14]), 2);
+  // A lightest-lane-first pick loads 18+3 and 19+2, then overflows the last
+  // 2s row onto a 21s lane; first-fit-decreasing pairs 19+3 and 18+2+2.
+  assert.equal(build([2, 2, 3, 18, 19]), 1);
 });
 
 test('missing duplicate and malformed members fail planning', () => {

@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   CONNECTION_TICKET_KEY_PREFIX,
   CONNECTION_TICKET_SHARD_MARKER_KEY,
+  STALE_ALARM_GRACE_MS,
   connectionTicketStorageKey,
   connectionTicketSweepTarget,
   deleteConnectionTicketStorageKeysInBatches,
@@ -37,6 +38,18 @@ const legacyTicketKey = 'ticket';
 const ticketKeyPrefix = CONNECTION_TICKET_KEY_PREFIX;
 const shardMarkerKey = CONNECTION_TICKET_SHARD_MARKER_KEY;
 const STORAGE_LIST_PAGE_SIZE = 128;
+const SWEEP_ALARM_CACHE_TTL_MS = 10_000;
+
+interface ConfirmedSweepAlarm {
+  alarmAt: number;
+  expiresAt: number;
+}
+
+interface InFlightSweepAlarm {
+  target: number;
+  epoch: number;
+  promise: Promise<void>;
+}
 
 function ticketStorageKey(secret: string): Promise<string> {
   return connectionTicketStorageKey(secret);
@@ -64,6 +77,15 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   private isShardCached = false;
   private mintGeneration = 0;
   private alarmQueue: Promise<void> = Promise.resolve();
+  private confirmedSweepAlarm: ConfirmedSweepAlarm | null = null;
+  private inFlightSweepAlarm: InFlightSweepAlarm | null = null;
+  private alarmEpoch = 0;
+
+  private invalidateAlarmCoverage(): void {
+    this.alarmEpoch += 1;
+    this.confirmedSweepAlarm = null;
+    this.inFlightSweepAlarm = null;
+  }
 
   private async resolveIsShard(): Promise<boolean> {
     if (this.isShardCached) return true;
@@ -90,12 +112,54 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   private clearAlarmIfIdle(genBefore: number): Promise<void> {
+    this.invalidateAlarmCoverage();
     const run = this.alarmQueue.then(async () => {
       if (this.mintGeneration !== genBefore) return;
       await this.ctx.storage.deleteAlarm();
     });
     this.alarmQueue = run.catch(() => {});
     return run;
+  }
+
+  private scheduleSweepAlarm(target: number, epoch: number): Promise<void> {
+    const run = this.alarmQueue.then(async () => {
+      const alarmAt = await scheduleAlarmAt(this.ctx.storage, target);
+      if (this.alarmEpoch !== epoch) return;
+      const now = Date.now();
+      const expiresAt = Math.min(now + SWEEP_ALARM_CACHE_TTL_MS, alarmAt + STALE_ALARM_GRACE_MS);
+      this.confirmedSweepAlarm = expiresAt > now ? { alarmAt, expiresAt } : null;
+    });
+    this.alarmQueue = run.catch(() => {});
+    return run;
+  }
+
+  private async ensureSweepAlarm(target: number): Promise<void> {
+    for (;;) {
+      const now = Date.now();
+      const confirmed = this.confirmedSweepAlarm;
+      if (confirmed !== null && confirmed.alarmAt <= target && now < confirmed.expiresAt) {
+        return;
+      }
+      const inFlight = this.inFlightSweepAlarm;
+      if (inFlight !== null && inFlight.target <= target) {
+        await inFlight.promise;
+        if (this.alarmEpoch === inFlight.epoch) return;
+        continue;
+      }
+      const epoch = this.alarmEpoch;
+      const entry: InFlightSweepAlarm = {
+        target,
+        epoch,
+        promise: this.scheduleSweepAlarm(target, epoch),
+      };
+      this.inFlightSweepAlarm = entry;
+      try {
+        await entry.promise;
+      } finally {
+        if (this.inFlightSweepAlarm === entry) this.inFlightSweepAlarm = null;
+      }
+      if (this.alarmEpoch === epoch) return;
+    }
   }
 
   private consumeResponse(stored: unknown, secret: string): ConnectionTicketConsumeResponse | null {
@@ -133,7 +197,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
       );
       this.isShardCached = true;
       this.mintGeneration += 1;
-      await this.armAlarm(connectionTicketSweepTarget(input.expiresAt));
+      await this.ensureSweepAlarm(connectionTicketSweepTarget(input.expiresAt));
       return;
     }
     // Dual-write the legacy slot so rolled-back code can still redeem, and never mark a
@@ -189,6 +253,7 @@ export class ConnectionTicketDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.invalidateAlarmCoverage();
     if (await this.resolveIsShard()) {
       await this.sweepShard();
       return;

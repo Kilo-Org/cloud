@@ -30,9 +30,11 @@ import {
   waitFor,
 } from './helpers/sandbox-control-v2-test-support.js';
 import type {
+  ContainersLaunchInput,
   EgressMode,
   FakeProvider,
   SandboxControlV2,
+  StoredProviderPin,
 } from './helpers/sandbox-control-v2-test-support.js';
 
 registerSandboxControlV2Cleanup();

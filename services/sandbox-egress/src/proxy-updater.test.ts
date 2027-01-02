@@ -34,6 +34,8 @@ const fsFault = vi.hoisted(() => ({
   failRemovePath: undefined as string | undefined,
   capturedRemoved: [] as Array<{ path: string; contents: string }>,
   beforeRead: undefined as ((path: string) => void) | undefined,
+  beforeReadlink: undefined as ((path: string) => void) | undefined,
+  beforeRename: undefined as ((from: string, to: string) => void) | undefined,
 }));
 
 vi.mock('node:fs/promises', async importOriginal => {
@@ -43,6 +45,16 @@ vi.mock('node:fs/promises', async importOriginal => {
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       if (typeof args[0] === 'string') fsFault.beforeRead?.(args[0]);
       return actual.readFile(...args);
+    },
+    readlink: async (...args: Parameters<typeof actual.readlink>) => {
+      if (typeof args[0] === 'string') fsFault.beforeReadlink?.(args[0]);
+      return actual.readlink(...args);
+    },
+    rename: async (...args: Parameters<typeof actual.rename>) => {
+      if (typeof args[0] === 'string' && typeof args[1] === 'string') {
+        fsFault.beforeRename?.(args[0], args[1]);
+      }
+      return actual.rename(...args);
     },
     rm: async (
       path: Parameters<typeof actual.rm>[0],
@@ -181,6 +193,8 @@ afterEach(async () => {
   fsFault.failRemovePath = undefined;
   fsFault.capturedRemoved.length = 0;
   fsFault.beforeRead = undefined;
+  fsFault.beforeReadlink = undefined;
+  fsFault.beforeRename = undefined;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -2116,6 +2130,70 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
   });
 
+  it('restarts a same-version repair when an interrupted journal has no previous generation', async () => {
+    const f = await setupUpdater();
+    await writeFile(f.readyFile, structuredMarker(f.v1.version, 'gen-old'));
+    await writeFile(join(f.stateDir, 'current', 'stack-proxy.mjs'), 'local corruption');
+    // The previous proxy disconnected and removed its marker before the restart began.
+    await rm(f.readyFile, { force: true });
+    const controller = new AbortController();
+    const abortedRestart = vi.fn(async (signal?: AbortSignal) => {
+      await new Promise<void>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        setTimeout(() => controller.abort(new Error('stop now')), 10);
+      });
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => JSON.stringify(f.v1),
+        downloadBytes: async () => f.bytesV1,
+        checkSyntax: async () => {},
+        restartProxy: abortedRestart,
+        sleep: async () => {},
+        signal: controller.signal,
+      })
+    ).rejects.toThrow('stop now');
+    const pending = JSON.parse(
+      await readFile(join(f.stateDir, 'pending-activation.json'), 'utf8')
+    ) as { phase?: string; repairing?: boolean; previousGeneration?: string };
+    expect(pending.phase).toBe('interrupted');
+    expect(pending.repairing).toBe(true);
+    expect(pending.previousGeneration).toBeUndefined();
+
+    // The still-running previous proxy reconnects and rewrites its old same-version marker.
+    await writeFile(f.readyFile, structuredMarker(f.v1.version, 'gen-old'));
+    const recoveryRestart = vi.fn(async () => {
+      await writeFile(f.readyFile, structuredMarker(f.v1.version, 'gen-new'));
+    });
+    await expect(
+      runProxyUpdate({
+        stateDir: f.stateDir,
+        readyFile: f.readyFile,
+        keys,
+        readReleaseParameter: async () => {
+          throw new Error('must complete recovery before reading parameter');
+        },
+        downloadBytes: async () => {
+          throw new Error('must not download during recovery');
+        },
+        checkSyntax: async () => {},
+        restartProxy: recoveryRestart,
+        sleep: async () => {},
+      })
+    ).resolves.toEqual({
+      status: 'updated',
+      version: f.v1.version,
+      sha256: f.v1.sha256,
+    });
+    expect(recoveryRestart).toHaveBeenCalledTimes(1);
+    expect(await readFile(join(f.stateDir, 'current', 'stack-proxy.mjs'))).toEqual(f.bytesV1);
+    expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
   it('resumes restart when an interrupted journal only sees a stale ready marker', async () => {
     const f = await setupUpdater();
     const controller = new AbortController();
@@ -2169,6 +2247,138 @@ describe('proxy updater subprocess timeout and abort resilience', () => {
     expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v2.sha256}`);
     expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
     expect(existsSync(join(f.stateDir, 'failed-sha256'))).toBe(false);
+  });
+
+  it('aborts from awaits inside baked, skipped_failed, and baked-journal branches', async () => {
+    {
+      // Baked branch with no current symlink: abort while reading the symlink target.
+      const root = await makeTempDir();
+      const stateDir = join(root, 'state');
+      const readyFile = join(root, 'ready');
+      const controller = new AbortController();
+      fsFault.beforeReadlink = path => {
+        if (path.endsWith('/current')) controller.abort(new Error('stop now'));
+      };
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir,
+          readyFile,
+          keys,
+          readReleaseParameter: async () => 'baked',
+          downloadBytes: async () => Buffer.from('console.log("v1");\n'),
+          checkSyntax: async () => {},
+          restartProxy,
+          sleep: async () => {},
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('stop now');
+      expect(restartProxy).not.toHaveBeenCalled();
+      expect(existsSync(join(stateDir, 'pending-activation.json'))).toBe(false);
+    }
+    {
+      // Baked branch with a current release: abort while reading its ready marker.
+      const f = await setupUpdater();
+      const controller = new AbortController();
+      fsFault.beforeRead = path => {
+        if (path === f.readyFile) controller.abort(new Error('stop now'));
+      };
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir: f.stateDir,
+          readyFile: f.readyFile,
+          keys,
+          readReleaseParameter: async () => 'baked',
+          downloadBytes: async () => f.bytesV1,
+          checkSyntax: async () => {},
+          restartProxy,
+          sleep: async () => {},
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('stop now');
+      expect(restartProxy).not.toHaveBeenCalled();
+      expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+      expect(existsSync(join(f.stateDir, 'pending-activation.json'))).toBe(false);
+    }
+    {
+      // Baked branch: abort during the journal write leaves a prepared journal that does not
+      // trigger a rollback restart on the next poll.
+      const f = await setupUpdater();
+      const controller = new AbortController();
+      const pendingPath = join(f.stateDir, 'pending-activation.json');
+      fsFault.beforeRename = (_from, to) => {
+        if (to === pendingPath) controller.abort(new Error('stop now'));
+      };
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir: f.stateDir,
+          readyFile: f.readyFile,
+          keys,
+          readReleaseParameter: async () => 'baked',
+          downloadBytes: async () => f.bytesV1,
+          checkSyntax: async () => {},
+          restartProxy,
+          sleep: async () => {},
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('stop now');
+      expect(restartProxy).not.toHaveBeenCalled();
+      expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+      expect(JSON.parse(await readFile(pendingPath, 'utf8'))).toMatchObject({
+        kind: 'baked',
+        phase: 'prepared',
+      });
+      fsFault.beforeRename = undefined;
+
+      const recoveryRestart = vi.fn(async () => {
+        await writeFile(f.readyFile, '{"ok":true}');
+      });
+      await expect(
+        runProxyUpdate({
+          stateDir: f.stateDir,
+          readyFile: f.readyFile,
+          keys,
+          readReleaseParameter: async () => 'baked',
+          downloadBytes: async () => f.bytesV1,
+          checkSyntax: async () => {},
+          restartProxy: recoveryRestart,
+          sleep: async () => {},
+        })
+      ).resolves.toEqual({ status: 'reverted_to_baked' });
+      expect(recoveryRestart).toHaveBeenCalledOnce();
+      expect(existsSync(join(f.stateDir, 'current'))).toBe(false);
+      expect(existsSync(pendingPath)).toBe(false);
+    }
+    {
+      // skipped_failed branch: abort while reading the failed marker must not report success.
+      const f = await setupUpdater();
+      const failedPath = join(f.stateDir, 'failed-sha256');
+      await writeFile(failedPath, `${f.v2.sha256}\n`);
+      const controller = new AbortController();
+      fsFault.beforeRead = path => {
+        if (path === failedPath) controller.abort(new Error('stop now'));
+      };
+      const downloadBytes = vi.fn(async () => f.bytesV2);
+      const restartProxy = vi.fn(async () => {});
+      await expect(
+        runProxyUpdate({
+          stateDir: f.stateDir,
+          readyFile: f.readyFile,
+          keys,
+          readReleaseParameter: async () => JSON.stringify(f.v2),
+          downloadBytes,
+          checkSyntax: async () => {},
+          restartProxy,
+          sleep: async () => {},
+          signal: controller.signal,
+        })
+      ).rejects.toThrow('stop now');
+      expect(downloadBytes).not.toHaveBeenCalled();
+      expect(restartProxy).not.toHaveBeenCalled();
+      expect(await readlink(join(f.stateDir, 'current'))).toBe(`releases/${f.v1.sha256}`);
+    }
   });
 
   it('aborts during parameter read or download without mutating live state', async () => {

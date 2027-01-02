@@ -272,8 +272,12 @@ function isReadyMarkerFor(
   previousGeneration: string | undefined
 ): boolean {
   if (!marker || marker.proxyVersion !== expectedVersion) return false;
-  if (previousGeneration !== undefined && marker.generation === previousGeneration) return false;
-  return true;
+  if (!marker.generation) return false;
+  // Without the previous generation a stale marker with the same proxy version (for example
+  // from a still-running proxy during an in-place repair) is indistinguishable from a fresh
+  // generation. Require a recorded baseline generation before trusting recovery markers.
+  if (previousGeneration === undefined) return false;
+  return marker.generation !== previousGeneration;
 }
 
 /**
@@ -410,6 +414,17 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     // Legacy journal without a phase: require a structured ready marker for this version.
     if (pending.phase !== undefined) return false;
     if (!marker || marker.proxyVersion !== expectedVersion) return false;
+    if (pending.kind === 'release' && pending.previousGeneration === undefined) {
+      if (pending.repairing) return false;
+      if (pending.rollbackTarget) {
+        const previousVersion = await readOptionalFile(
+          join(deps.stateDir, pending.rollbackTarget, 'version.txt')
+        );
+        if (previousVersion === pending.version) return false;
+      }
+    } else if (!marker.generation || marker.generation === pending.previousGeneration) {
+      return false;
+    }
     return await hasReady(deps.readyFile);
   };
 
@@ -458,8 +473,8 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
   // Reconcile an activation journal left behind after readiness before deciding to roll back.
   const pending = await readPendingActivation(pendingFile);
   if (pending) {
+    const currentTargetOnRecovery = await readSymlinkTarget(currentLink);
     if (pending.kind === 'release') {
-      const currentTargetOnRecovery = await readSymlinkTarget(currentLink);
       const expectedRollbackTarget = pending.rollbackTarget ?? undefined;
       if (pending.phase === 'interrupted' && currentTargetOnRecovery === pending.target) {
         // The previous invocation aborted after swapping current. Abort is not a failed
@@ -493,6 +508,13 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
       } else {
         return await rollbackActivation(pending);
       }
+    } else if (
+      pending.phase === 'prepared' &&
+      currentTargetOnRecovery === (pending.rollbackTarget ?? undefined)
+    ) {
+      // Aborted before the baked revert removed `current`; drop the pre-swap journal so the
+      // next evaluation retries the revert instead of rolling back and restarting the release.
+      await removePendingActivation();
     } else if (await reconcilePendingActivation(pending)) {
       if (pending.phase !== 'ready') await markPhaseReady(pending);
       return await finalizePendingActivation(pending);
@@ -517,9 +539,10 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     const pendingForBaked: PendingActivation = {
       kind: 'baked',
       rollbackTarget: existingTarget,
-      phase: 'activating',
+      phase: 'prepared',
       ...(existingMarker?.generation ? { previousGeneration: existingMarker.generation } : {}),
     };
+    throwIfAborted(signal);
     await writePendingActivation(pendingForBaked);
     throwIfAborted(signal);
     await rm(currentLink, { force: true });

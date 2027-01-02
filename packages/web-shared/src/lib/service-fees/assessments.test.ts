@@ -2,6 +2,7 @@ import { describe, expect, test } from '@jest/globals';
 
 import {
   ServiceFeeAssessmentConflictError,
+  ServiceFeeAssessmentWriteConflictError,
   canTransitionServiceFeeOutcome,
   linkServiceFeeAssessmentStripeIds,
   markServiceFeeAssessmentCharged,
@@ -12,6 +13,7 @@ import {
   sanitizeServiceFeeAssessmentMetadata,
   settleLoadedServiceFeeAssessment,
   settleServiceFeeAssessment,
+  summarizeServiceFeePreSettlementRefunds,
   upsertServiceFeeAssessment,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
@@ -37,9 +39,30 @@ function createMemoryAssessmentStore(): ServiceFeeAssessmentStore {
       rows.set(record.assessmentKey, copy);
       return { ...copy };
     },
-    async update(assessmentKey, patch) {
+    async update(assessmentKey, patch, options) {
       const existing = rows.get(assessmentKey);
       if (!existing) throw new Error(`missing ${assessmentKey}`);
+      if (
+        options?.expectedMetadata !== undefined &&
+        JSON.stringify(sanitizeServiceFeeAssessmentMetadata(existing.metadata)) !==
+          JSON.stringify(sanitizeServiceFeeAssessmentMetadata(options.expectedMetadata))
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
+      if (
+        options?.expectedRefunds !== undefined &&
+        (existing.refundedProductMinor !== options.expectedRefunds.refundedProductMinor ||
+          existing.refundedFeeMinor !== options.expectedRefunds.refundedFeeMinor ||
+          existing.refundedGrossMinor !== options.expectedRefunds.refundedGrossMinor)
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
+      if (
+        options?.expectedSettledAt !== undefined &&
+        existing.settledAt !== options.expectedSettledAt
+      ) {
+        throw new ServiceFeeAssessmentWriteConflictError(assessmentKey);
+      }
       const next = {
         ...existing,
         ...patch,
@@ -252,6 +275,71 @@ describe('upsertServiceFeeAssessment', () => {
       service_fee_rate_deviation: true,
       refund_allocation_unresolved: true,
     });
+  });
+
+  test('counts out-of-band credit-note fees separately from unallocated charge refunds', () => {
+    const summary = summarizeServiceFeePreSettlementRefunds({
+      refundedGrossMinor: 0,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      metadata: {
+        pre_settlement_charge_refunded_gross_minor: 2_000,
+        pre_settlement_credit_note_refunds: {
+          cn_fee_only: { grossMinor: 250, productMinor: 0, feeMinor: 250, complete: true },
+        },
+      },
+    });
+
+    expect(summary).toMatchObject({
+      effectiveGrossMinor: 2_250,
+      knownProductMinor: 0,
+      knownFeeMinor: 250,
+      unresolvedGrossMinor: 2_000,
+    });
+  });
+
+  test('does not double-count a credit note refunded through the charge', () => {
+    const summary = summarizeServiceFeePreSettlementRefunds({
+      refundedGrossMinor: 0,
+      refundedProductMinor: 0,
+      refundedFeeMinor: 0,
+      metadata: {
+        pre_settlement_charge_refunded_gross_minor: 250,
+        pre_settlement_credit_note_refunds: {
+          cn_fee_only: {
+            grossMinor: 250,
+            productMinor: 0,
+            feeMinor: 250,
+            complete: true,
+            chargeRefundedMinor: 250,
+          },
+        },
+      },
+    });
+
+    expect(summary).toMatchObject({
+      effectiveGrossMinor: 250,
+      knownProductMinor: 0,
+      knownFeeMinor: 250,
+      unresolvedGrossMinor: 0,
+    });
+  });
+
+  test('rejects reserved keys in pre-settlement credit-note metadata', () => {
+    const raw = JSON.parse(
+      '{"pre_settlement_credit_note_refunds":{' +
+        '"__proto__":{"grossMinor":1,"productMinor":1,"feeMinor":0,"complete":true},' +
+        '"constructor":{"grossMinor":1,"productMinor":1,"feeMinor":0,"complete":true},' +
+        '"prototype":{"grossMinor":1,"productMinor":1,"feeMinor":0,"complete":true},' +
+        '"cn_ok":{"grossMinor":2,"productMinor":2,"feeMinor":0,"complete":true}}}'
+    );
+    const sanitized = sanitizeServiceFeeAssessmentMetadata(raw);
+
+    expect(Object.keys(sanitized.pre_settlement_credit_note_refunds ?? {})).toEqual(['cn_ok']);
+    expect(sanitized.pre_settlement_credit_note_refunds).toEqual({
+      cn_ok: { grossMinor: 2, productMinor: 2, feeMinor: 0, complete: true },
+    });
+    expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'grossMinor')).toBe(false);
   });
 });
 
@@ -581,6 +669,42 @@ describe('refunds and disputes', () => {
     });
     expect(resolved.metadata.refund_allocation_unresolved).toBeUndefined();
 
+    await store.update(pending.assessmentKey, {
+      metadata: { service_fee_rate_deviation: true },
+    });
+    const withLedger = await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+      unresolved: true,
+      metadata: {
+        pre_settlement_credit_note_refunds: {
+          cn_1: { grossMinor: 4_200, productMinor: 4_000, feeMinor: 200, complete: true },
+        },
+      },
+    });
+    expect(withLedger.metadata).toMatchObject({
+      service_fee_rate_deviation: true,
+      refund_allocation_unresolved: true,
+      pre_settlement_credit_note_refunds: {
+        cn_1: { grossMinor: 4_200, productMinor: 4_000, feeMinor: 200, complete: true },
+      },
+    });
+    const resolvedWithLedger = await observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+      unresolved: false,
+    });
+    expect(resolvedWithLedger.metadata.service_fee_rate_deviation).toBe(true);
+    expect(resolvedWithLedger.metadata.pre_settlement_credit_note_refunds).toEqual({
+      cn_1: { grossMinor: 4_200, productMinor: 4_000, feeMinor: 200, complete: true },
+    });
+
     await expect(
       observeServiceFeeAssessmentRefunds({
         store,
@@ -619,6 +743,121 @@ describe('refunds and disputes', () => {
       disputedFeeMinor: 0,
       outcome: 'charged',
       refundedProductMinor: 4_000,
+    });
+  });
+
+  test('rejects stale concurrent refund updates instead of lowering refunded columns', async () => {
+    const base = createMemoryAssessmentStore();
+    const pending = await persistPending(base);
+    await markServiceFeeAssessmentCharged({
+      store: base,
+      assessmentKey: pending.assessmentKey,
+      chargedFeeMinor: 500,
+    });
+    await settleServiceFeeAssessment({
+      store: base,
+      assessmentKey: pending.assessmentKey,
+      settledAt: ACTIVATION,
+      settledProductMinor: 10_000,
+      grossPaidMinor: 10_500,
+      chargedFeeMinor: 500,
+    });
+
+    let readCount = 0;
+    let updateCount = 0;
+    let releaseSecondRead!: () => void;
+    const secondRead = new Promise<void>(resolve => {
+      releaseSecondRead = resolve;
+    });
+    let releaseFirstUpdate!: () => void;
+    const firstUpdated = new Promise<void>(resolve => {
+      releaseFirstUpdate = resolve;
+    });
+    const store: ServiceFeeAssessmentStore = {
+      async transact(fn) {
+        return fn(store);
+      },
+      insert: record => base.insert(record),
+      async findByAssessmentKey(key) {
+        const snapshot = await base.findByAssessmentKey(key);
+        if (++readCount === 2) {
+          releaseSecondRead();
+        }
+        return snapshot;
+      },
+      async update(key, patch, options) {
+        const call = ++updateCount;
+        if (call === 1) {
+          await secondRead;
+          const result = await base.update(key, patch, options);
+          releaseFirstUpdate();
+          return result;
+        }
+        await firstUpdated;
+        return base.update(key, patch, options);
+      },
+    };
+
+    const first = observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+    });
+    const second = observeServiceFeeAssessmentRefunds({
+      store,
+      assessmentKey: pending.assessmentKey,
+      refundedProductMinor: 3_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 3_200,
+    });
+
+    await expect(second).rejects.toMatchObject({ reason: 'non_monotonic_refund' });
+    await expect(first).resolves.toMatchObject({
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+    });
+    expect(await base.findByAssessmentKey(pending.assessmentKey)).toMatchObject({
+      refundedProductMinor: 4_000,
+      refundedFeeMinor: 200,
+      refundedGrossMinor: 4_200,
+    });
+  });
+
+  test('rejects pre-settlement refund updates after the assessment has settled', async () => {
+    const store = createMemoryAssessmentStore();
+    const pending = await persistPending(store);
+    await markServiceFeeAssessmentCharged({
+      store,
+      assessmentKey: pending.assessmentKey,
+      chargedFeeMinor: 500,
+    });
+    await settleServiceFeeAssessment({
+      store,
+      assessmentKey: pending.assessmentKey,
+      settledAt: ACTIVATION,
+      settledProductMinor: 10_000,
+      grossPaidMinor: 10_500,
+      chargedFeeMinor: 500,
+    });
+
+    await expect(
+      observeServiceFeeAssessmentRefunds({
+        store,
+        assessmentKey: pending.assessmentKey,
+        refundedProductMinor: 0,
+        refundedFeeMinor: 0,
+        refundedGrossMinor: 2_000,
+        metadata: { pre_settlement_charge_refunded_gross_minor: 2_000 },
+        expectedSettledAt: null,
+      })
+    ).rejects.toBeInstanceOf(ServiceFeeAssessmentWriteConflictError);
+
+    expect(await store.findByAssessmentKey(pending.assessmentKey)).toMatchObject({
+      refundedGrossMinor: 0,
+      metadata: {},
     });
   });
 });

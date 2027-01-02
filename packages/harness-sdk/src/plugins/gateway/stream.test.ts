@@ -249,6 +249,15 @@ it('fails the stream when the responses shape reports a failed response', async 
   expect(result).toMatchObject({ failure: { reason: 'stream' } });
 });
 
+it.each([
+  { type: 'error', message: 'SYN_ECHO' },
+  { type: 'response.failed', response: { status: 'failed' } },
+])('fails the stream when the responses shape sends a bare failure frame', async ending => {
+  const result = await responsesEnding(ending);
+  expect(result).toMatchObject({ failure: { reason: 'stream' } });
+  expect(JSON.stringify(result)).not.toContain('SYN_ECHO');
+});
+
 it('lets a completed response through, error and all', async () => {
   /* This shape carries `error: null` inside `response` on every call that
      worked. A reader that takes the key for the failure marks every reply a

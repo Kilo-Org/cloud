@@ -47,6 +47,7 @@ import { getSessionIngestDO } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { signSessionShareToken } from './services/session-share-token';
+import { drainSessionErases } from './services/session-erasure';
 import {
   resolveAccessibleKiloSession,
   type AccessibleKiloSession,
@@ -1583,6 +1584,19 @@ describe('scheduled session erase sweep', () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('queries due users only once for an empty erase sweep', async () => {
+    const selectDistinct = vi.fn(() => makeDistinctSelect([]));
+    vi.mocked(getWorkerDb).mockReturnValue({
+      selectDistinct,
+    } as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(
+      drainSessionErases(defaultEnv as unknown as Env, 'scheduled_sweep', Date.now() + 20_000)
+    ).resolves.toBe(true);
+
+    expect(selectDistinct).toHaveBeenCalledTimes(1);
   });
 
   it('resolves and logs only the safe event when the pending query fails', async () => {

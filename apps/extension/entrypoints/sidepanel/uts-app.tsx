@@ -35,6 +35,7 @@ import {
   ACCOUNT_SCOPED_STORE_KEYS,
   AGENT_CONVERSATION_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
+  REMOTE_MCP_TOOLS_ITEM_STORE_KEY,
   setAccountScope,
 } from '@/src/shared/account-scope';
 import {
@@ -203,6 +204,7 @@ const isStoredValue = (value: unknown): boolean => value !== null && value !== u
 const UNKEYED_ITEM_PREFIXES = [
   AGENT_CONVERSATION_ITEM_STORE_KEY,
   AGENT_WORKFLOW_ITEM_STORE_KEY,
+  REMOTE_MCP_TOOLS_ITEM_STORE_KEY,
 ].map(key => `${key.slice('local:'.length)}::`);
 
 const hasUnkeyedAccountStores = async (): Promise<boolean> => {

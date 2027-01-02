@@ -120,6 +120,8 @@ describe('account storage on sign-out', () => {
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-1': { tools: { 'server-1': [] } },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
+      'kiloRemoteMcpToolsItem:user-1::server-1': [{ inputSchema: {}, name: 'old' }],
+      'kiloRemoteMcpToolsItem:user-2::server-2': [{ inputSchema: {}, name: 'kept' }],
       'kiloWebMcpSettings:user-1': { allowWebMcpInSafeMode: true },
       'kiloWebMcpSettings:user-2': { allowWebMcpInSafeMode: false },
       'kiloWorkflowSettings:user-1': { autoApproveWorkflowRuns: true },
@@ -141,6 +143,7 @@ describe('account storage on sign-out', () => {
       'kiloPendingWorkflowSave:user-2': { name: 'kept draft' },
       'kiloRemoteMcpServers:user-2': { servers: [] },
       'kiloRemoteMcpTools:user-2': { tools: { 'server-2': [] } },
+      'kiloRemoteMcpToolsItem:user-2::server-2': [{ inputSchema: {}, name: 'kept' }],
       'kiloWebMcpSettings:user-2': { allowWebMcpInSafeMode: false },
       'kiloWorkflowSettings:user-2': { autoApproveWorkflowRuns: false },
     });
@@ -219,6 +222,7 @@ describe('account storage on sign-out', () => {
     const { local, storage } = createLocalStorage({
       'kiloAgentConversationItem::conv-1': { events: ['legacy'] },
       'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
+      'kiloRemoteMcpToolsItem::server-1': [{ inputSchema: {}, name: 'legacy-tool' }],
     });
 
     await migrateAccountStorage(storage, 'team::alice');
@@ -231,6 +235,10 @@ describe('account storage on sign-out', () => {
       id: 'wf-1',
     });
     expect(local.has('kiloAgentWorkflowItem::wf-1')).toBe(false);
+    expect(local.get('kiloRemoteMcpToolsItem:team%3A%3Aalice::server-1')).toStrictEqual([
+      { inputSchema: {}, name: 'legacy-tool' },
+    ]);
+    expect(local.has('kiloRemoteMcpToolsItem::server-1')).toBe(false);
   });
 
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {
@@ -306,6 +314,7 @@ describe('legacy store quarantine', () => {
       'kiloAgentWorkflowItem::wf-1': { id: 'wf-1' },
       kiloLocalAgentSettings: { enabled: true },
       kiloRemoteMcpTools: { tools: { 'server-1': [] } },
+      'kiloRemoteMcpToolsItem::server-1': [{ inputSchema: {}, name: 'old' }],
     });
 
     await quarantineAccountStorage(storage, 'user-1');
@@ -314,9 +323,13 @@ describe('legacy store quarantine', () => {
     expect(local.get('kiloAgentConversations')).toBeUndefined();
     expect(local.get('kiloAgentDrafts')).toBeUndefined();
     expect(local.get('kiloRemoteMcpTools')).toBeUndefined();
+    expect(local.get('kiloRemoteMcpToolsItem::server-1')).toBeUndefined();
     expect(local.get('kiloQuarantined:user-1:kiloAgentConversationItem::conv-1')).toStrictEqual({
       events: ['old'],
     });
+    expect(local.get('kiloQuarantined:user-1:kiloRemoteMcpToolsItem::server-1')).toStrictEqual([
+      { inputSchema: {}, name: 'old' },
+    ]);
     expect(local.get('kiloQuarantined:user-1:kiloAgentWorkflowItem::wf-1')).toStrictEqual({
       id: 'wf-1',
     });

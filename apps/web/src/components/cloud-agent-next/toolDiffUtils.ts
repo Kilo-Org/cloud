@@ -68,20 +68,6 @@ const applyPatchFileSchema = z
   })
   .refine(file => Boolean(file.filePath || file.relativePath || file.movePath));
 
-const diagnosticSchema = z.object({
-  severity: z.literal(1),
-  message: z.string().trim().min(1),
-  range: z
-    .object({
-      start: z.object({
-        line: z.number().int().nonnegative(),
-        character: z.number().int().nonnegative(),
-      }),
-    })
-    .optional()
-    .catch(undefined),
-});
-
 export type ToolFileChanges = {
   additions?: number;
   deletions?: number;
@@ -151,26 +137,4 @@ export function sumFileChanges(files: ToolFileChanges[]): ToolFileChanges {
         ? files.reduce((total, file) => total + (file.deletions ?? 0), 0)
         : undefined,
   };
-}
-
-export function readToolDiagnostics(value: unknown, filePath: string | undefined) {
-  if (!isPlainRecord(value) || !filePath) return [];
-  const normalizedPath = filePath.replaceAll('\\', '/');
-  const direct = Object.hasOwn(value, filePath) ? value[filePath] : undefined;
-  const fallback = Object.hasOwn(value, normalizedPath) ? value[normalizedPath] : undefined;
-  const entries = direct ?? fallback;
-  if (!Array.isArray(entries)) return [];
-
-  const diagnostics: z.infer<typeof diagnosticSchema>[] = [];
-  for (const entry of entries) {
-    const diagnostic = diagnosticSchema.safeParse(entry);
-    if (!diagnostic.success) continue;
-    const message = diagnostic.data.message;
-    diagnostics.push({
-      ...diagnostic.data,
-      message: message.length > 400 ? `${message.slice(0, 400)}…` : message,
-    });
-    if (diagnostics.length === 3) break;
-  }
-  return diagnostics;
 }

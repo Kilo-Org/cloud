@@ -37,6 +37,7 @@ import type { LoopbackSocketConnect } from './loopback-transport';
 import { createNativeDial } from './native-transport';
 import type { NativeMessagingRuntime } from './native-transport';
 import { PAIRING_PATH, isBrokenPairingUrl, parsePairingUrl } from './pairing';
+import { WEB_NAVIGATION_PERMISSION } from './permissions';
 import { savePairingNotice } from './pairing-notice';
 import { redeemPairingKey } from './redeem';
 import type { LocalAgentFetch } from './redeem';
@@ -1167,12 +1168,12 @@ export const startLocalAgentsHost = (
 
   try {
     permissions?.onAdded?.addListener(added => {
-      if (added.permissions?.includes('webNavigation') === true) {
+      if (added.permissions?.includes(WEB_NAVIGATION_PERMISSION) === true) {
         installPageOpenedTracking();
       }
     });
     permissions?.onRemoved?.addListener(removed => {
-      if (removed.permissions?.includes('webNavigation') === true) {
+      if (removed.permissions?.includes(WEB_NAVIGATION_PERMISSION) === true) {
         uninstallPageOpenedTracking();
       }
     });

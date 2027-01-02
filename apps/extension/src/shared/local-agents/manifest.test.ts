@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import extensionConfig from '../../../wxt.config';
+import { STOP_ALL_LOCAL_AGENTS_COMMAND } from './commands';
+import { LOCAL_AGENT_OPTIONAL_PERMISSIONS, WEB_NAVIGATION_PERMISSION } from './permissions';
 
 /*
  * Chrome refuses to load an extension whose command has no `description`, and
@@ -68,6 +70,17 @@ describe('extension manifest', () => {
       // A required permission that adds a warning turns the extension off for every existing user until they accept it.
       expect(manifest.permissions).not.toContain('downloads');
       expect(manifest.optional_permissions).toContain('downloads');
+    }
+  });
+
+  it('wires the stop command and optional permissions from the shared constants', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const manifest = readManifest(browser);
+
+      expect(STOP_ALL_LOCAL_AGENTS_COMMAND).toBe('stop-all-local-agents');
+      expect(Object.keys(manifest.commands ?? {})).toContain(STOP_ALL_LOCAL_AGENTS_COMMAND);
+      expect(manifest.optional_permissions).toEqual([...LOCAL_AGENT_OPTIONAL_PERMISSIONS]);
+      expect(manifest.optional_permissions).toContain(WEB_NAVIGATION_PERMISSION);
     }
   });
 

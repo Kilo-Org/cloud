@@ -21,6 +21,10 @@ import {
   loadLocalAgentStatus,
 } from '@/src/shared/local-agents/status';
 import type { LocalAgentEndpointStatus } from '@/src/shared/local-agents/status';
+import {
+  LOCAL_AGENT_OPTIONAL_PERMISSIONS,
+  WEB_NAVIGATION_PERMISSION,
+} from '@/src/shared/local-agents/permissions';
 import { createSerialAsyncChain } from '@/src/shared/serial-async-chain';
 import { setLocalAgentsEnabled } from './local-agent-toggle';
 import { LOCAL_AGENTS_COMMAND_ERRORS, sendLocalAgentCommand } from './local-agents-commands';
@@ -83,7 +87,7 @@ const requestLocalAgentPermissions = async (): Promise<void> => {
   try {
     await Promise.race([
       browser.permissions.request({
-        permissions: ['downloads', 'nativeMessaging', 'webNavigation'],
+        permissions: [...LOCAL_AGENT_OPTIONAL_PERMISSIONS],
       }),
       settled.promise,
     ]);
@@ -96,7 +100,7 @@ const requestLocalAgentPermissions = async (): Promise<void> => {
 
 const readPairingPermission = async (): Promise<boolean | undefined> => {
   try {
-    return await browser.permissions.contains({ permissions: ['webNavigation'] });
+    return await browser.permissions.contains({ permissions: [WEB_NAVIGATION_PERMISSION] });
   } catch {
     return undefined;
   }

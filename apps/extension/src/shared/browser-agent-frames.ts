@@ -609,6 +609,10 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
           );
           return;
         }
+
+        // A known child frame with no tree of its own is not readable.
+        // Its inlined copy in the parent tree must not fall through to the snapshot.
+        return;
       }
 
       for (const childId of node.childIds ?? []) {
@@ -696,6 +700,7 @@ export const frameSessionIdOf = (
  * id on either side cannot prove it, so both must agree; callers that omit
  * loader ids on both sides keep matching by id, origin, and session.
  */
+// eslint-disable-next-line max-params -- the frame inventory pair and their session ids stay explicit
 const sameFrameDocument = (
   before: BrowserAgentFrame,
   after: BrowserAgentFrame | undefined,
@@ -1270,26 +1275,27 @@ export const captureAgentAriaSnapshot = async (
 
   const mergedFrames = [...frames];
   const knownFrameIds = new Set(frames.map(frame => frame.id));
-  const newlyAttachedFrames: BrowserAgentFrame[] = [];
 
   for (const frame of current.frames) {
     if (!knownFrameIds.has(frame.id)) {
       knownFrameIds.add(frame.id);
       mergedFrames.push(frame);
-      newlyAttachedFrames.push(frame);
     }
-  }
-
-  for (const { frameId, origin } of withheldFramesOf(newlyAttachedFrames, scope.readableOrigins)) {
-    withheldByFrameId.set(frameId, origin);
   }
 
   const mergedParents = frameParentMap(mergedFrames);
   const mergedDescendants = descendantFramesOf(mergedFrames, root.id);
+  const attachedDescendants = mergedDescendants.filter(frame => !descendantIds.has(frame.id));
+
+  // A frame attached after the inventory was read was never verified.
+  // Its inlined accessibility nodes are withheld instead.
+  for (const frame of attachedDescendants) {
+    unreadableFrameIds.add(frame.id);
+    withheldByFrameId.set(frame.id, frame.origin);
+  }
+
   const mergedDescendantIds = new Set(mergedDescendants.map(frame => frame.id));
-  const attachedDescendantIds = new Set(
-    mergedDescendants.filter(frame => !descendantIds.has(frame.id)).map(frame => frame.id)
-  );
+  const attachedDescendantIds = new Set(attachedDescendants.map(frame => frame.id));
   const attachedOwnerAnchors =
     attachedDescendantIds.size === 0
       ? new Map<string, FrameOwnerAnchor>()

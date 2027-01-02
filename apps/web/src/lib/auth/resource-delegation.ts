@@ -640,10 +640,13 @@ async function forwardUtsControlToken(
     state.verifier,
     `Bearer ${bearer}`,
     { scope: presented.scope, requiresSession: true },
-    waitUntil
+    waitUntil,
+    // This forwarding verifies a session-bound access token; it holds no request address, and
+    // a PAT is refused on this session-required path either way.
+    null
   );
   if (!verified.ok) {
-    if (verified.status === 401) unauthorized();
+    if (verified.status === 401 || verified.status === 400) unauthorized();
     if (verified.status === 403) {
       forbidden('Cloud Agent authority cannot broaden its organization');
     }

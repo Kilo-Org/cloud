@@ -1,5 +1,9 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES, type KiloApiUtsScope } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  type KiloApiUtsScope,
+  type PatLookupBinding,
+} from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /** The scope table is shared with the mobile client (`packages/uts-contracts/src/scopes.ts`). */
@@ -17,7 +21,15 @@ export type { KiloApiUtsScope };
  * `kilo-api` in this environment. Its metadata lives at `KILO_API_RESOURCE_METADATA_PATH` on that
  * origin.
  */
-export type KiloApiUtsTransport = UtsEnvironmentTransport & { resource: string };
+export type KiloApiUtsTransport = UtsEnvironmentTransport & {
+  resource: string;
+  /**
+   * The PAT lookup binding for this deployment, when one is bound. Production builds the
+   * HTTPS+STS lookup in `kilo-api-uts-transport`; tests inject a fixture binding. Absent in
+   * development, where PATs are refused as `pat_not_accepted`.
+   */
+  patLookup?: PatLookupBinding;
+};
 
 export const KILO_API_RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
@@ -33,6 +45,13 @@ export type KiloApiUtsRoute = {
   organizationId?: string;
   /** The route needs a live UTS session (`sid`); a PAT never has one. */
   requiresSession?: boolean;
+  /**
+   * Admit a personal access token beside a session access token. The verifier still refuses a
+   * PAT whose scopes do not include this route's scope, or whose scope is not PAT-eligible in
+   * the registry; the client allow-list does not apply (a PAT names no OAuth client). Routes
+   * opt in explicitly because a PAT is a long-lived, scriptable credential.
+   */
+  allowPat?: true;
   /** Add only the dedicated benchmark grant; leave legacy and session admission unchanged. */
   benchmarkBotOnly?: true;
   /** Admit a signed benchmark grant beside a human token on this route. */

@@ -228,12 +228,16 @@ describe('the UTS scope registry', () => {
     });
   });
 
-  it('allows only inference and the sandbox capabilities on a personal access token', () => {
+  it('allows only inference, the sandbox capabilities and Exa search on a personal access token', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.patEligible)
         .map(([scope]) => scope)
-    ).toEqual([...Object.values(SANDBOX_V1_SCOPES), KILO_GATEWAY_INFERENCE_SCOPE]);
+    ).toEqual([
+      'kilo-api:exa.search',
+      ...Object.values(SANDBOX_V1_SCOPES),
+      KILO_GATEWAY_INFERENCE_SCOPE,
+    ]);
   });
 
   it('keeps the sandbox capabilities off org bot keys', () => {
@@ -361,7 +365,6 @@ describe('the UTS scope registry', () => {
   it.each([
     ['kilo-api:models.read', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:model-preferences.write', ['kilo-extension', 'kilo-mobile']],
-    ['kilo-api:exa.search', ['kilo-extension', 'kilo-mobile']],
     ['kilo-api:cloud-agent.sessions.read', ['kilo-extension', 'kilo-mobile', 'kilo-cli']],
     ['kilo-api:cloud-agent.org-session-history.hydrate', ['kilo-mobile', 'kilo-extension']],
     ['kilo-api:cloud-agent.sessions.write', ['kilo-extension', 'kilo-mobile']],
@@ -388,6 +391,34 @@ describe('the UTS scope registry', () => {
       expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
     }
   );
+
+  it('admits a PAT to kilo-api:exa.search without a session, and no org bot key', () => {
+    expect(utsScopeEntry('kilo-api:exa.search')).toEqual({
+      audience: 'kilo-api',
+      maxLifetimeSeconds: 600,
+      allowedClients: ['kilo-extension', 'kilo-mobile'],
+      subjects: { kind: 'any_user' },
+      thirdPartySafe: false,
+      stepUp: false,
+      patEligible: true,
+      botKeyEligible: false,
+      privileged: false,
+      requiresSession: false,
+      requiresOrgClaim: false,
+      delegable: false,
+      issuance: 'grant',
+      delegatesTo: [],
+      consentText: null,
+      accountOnly: true,
+    });
+    expect(credentialScopeCheck('kilo-api:exa.search', null)).toEqual({ status: 'allowed' });
+    expect(credentialScopeCheck('kilo-api:exa.search', 'org-1')).toEqual({
+      status: 'org_forbidden',
+    });
+    expect(credentialScopeCheck('kilo-api:exa.search', null, 'bot_key')).toEqual({
+      status: 'not_bot_key_eligible',
+    });
+  });
 
   it.each([
     KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,

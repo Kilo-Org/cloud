@@ -1,6 +1,8 @@
 import { STS_UTS_BOT_KEY_LOOKUP, STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { PAT_LOOKUP_TIMEOUT_MS } from '@kilocode/verify';
 import {
+  KILO_API_AUDIENCE,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   PatLookupRequestSchema,
@@ -26,6 +28,16 @@ const MAX_AUTHORIZATION_LENGTH = 16_384;
 export const INFERENCE_TARGET = {
   audience: KILO_GATEWAY_AUDIENCE,
   scope: KILO_GATEWAY_INFERENCE_SCOPE,
+};
+
+/**
+ * What the Web workload's lookup may resolve: the `kilo-api` audience's one PAT-eligible scope,
+ * the billed Exa search proxy. An inference or sandbox PAT is outside this target and answers
+ * `not_found`, exactly as an unknown hash does.
+ */
+export const EXA_SEARCH_PAT_TARGET = {
+  audience: KILO_API_AUDIENCE,
+  scope: KILO_API_UTS_SCOPES.exaSearch,
 };
 
 /**
@@ -259,6 +271,7 @@ async function patLookup(
 export const UNIFIED_PAT_LOOKUP_TARGETS: Readonly<Record<string, PatLookupTarget>> = {
   'ai-gateway': INFERENCE_TARGET,
   [UTS_SANDBOX_WORKLOAD]: SANDBOX_V1_PAT_TARGET,
+  web: EXA_SEARCH_PAT_TARGET,
 };
 
 export async function handlePatLookup(request: Request, deps: PatLookupRoute): Promise<Response> {

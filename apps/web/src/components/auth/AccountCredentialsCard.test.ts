@@ -1066,18 +1066,36 @@ describe('AccountCredentialsCard create panel', () => {
     }
   });
 
-  it('does not offer sandbox scopes to ineligible users or organization bots', () => {
-    for (const props of [
-      { sandboxAccess: { personal: false, organizations: [] } },
-      { orgId: orgs[0].id, sandboxAccess: { personal: true, organizations: orgs } },
-    ]) {
-      const mounted = mountCard(props);
-      try {
-        expect(mounted.container.querySelector('select')).toBeNull();
-        expect(mounted.container.textContent).not.toContain('Sandboxes:');
-      } finally {
-        mounted.cleanup();
-      }
+  it('disables sandbox scopes for ineligible users and hides them from organization bots', () => {
+    const ineligible = mountCard({ sandboxAccess: { personal: false, organizations: [] } });
+    try {
+      expect(ineligible.container.querySelector('select')).toBeNull();
+      const scopeInputs = [
+        ...ineligible.container.querySelectorAll<HTMLInputElement>('input[name="scopes"]'),
+      ];
+      const sandboxInputs = scopeInputs.filter(input =>
+        input.value.startsWith('cloud-agent-next:')
+      );
+      expect(sandboxInputs.length).toBeGreaterThan(0);
+      expect(sandboxInputs.every(input => input.disabled)).toBe(true);
+      expect(ineligible.container.textContent).toContain(
+        'Sandbox scopes are disabled for the selected context.'
+      );
+      expect(scopeInputs.find(input => input.value === 'kilo-api:exa.search')?.disabled).toBe(
+        false
+      );
+    } finally {
+      ineligible.cleanup();
+    }
+
+    const bot = mountCard({
+      orgId: orgs[0].id,
+      sandboxAccess: { personal: true, organizations: orgs },
+    });
+    try {
+      expect(bot.container.textContent).not.toContain('Sandboxes:');
+    } finally {
+      bot.cleanup();
     }
   });
 

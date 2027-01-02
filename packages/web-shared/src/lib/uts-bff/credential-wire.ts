@@ -2,6 +2,7 @@ import {
   CreateBotKeyRequestSchema,
   CreatePatRequestSchema,
   CreatedPatSchema,
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_V1_SCOPE_VALUES,
   StoredServiceAccountUserIdSchema,
@@ -11,12 +12,14 @@ import { z } from 'zod';
 export const CREDENTIAL_SESSION_HEADER = 'x-kilo-credential-session';
 
 /**
- * The one scope a personal access token may carry from this page. Inference is the default, and
- * the three `/v1` Sandbox capabilities are requested explicitly; the server still gates each
- * sandbox scope on its own rollout allowlist before it calls UTS.
+ * The scopes a personal access token may carry from this page. Inference is the default, the
+ * three `/v1` Sandbox capabilities are requested explicitly (the server still gates each
+ * sandbox scope on its own rollout allowlist before it calls UTS), and `kilo-api:exa.search`
+ * admits the token to the billed Exa web-search proxy (`POST /api/exa/search`).
  */
 export const CREDENTIAL_SCOPE_OPTIONS = [
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_API_UTS_SCOPES.exaSearch,
   ...SANDBOX_V1_SCOPE_VALUES,
 ] as const;
 

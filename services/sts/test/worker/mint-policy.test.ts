@@ -643,26 +643,30 @@ describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and 
     }
   );
 
-  it('denies PAT and org bot key lookups to production Web', async () => {
-    for (const entry of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
-      expect(
-        await mintAsShipped('production', 'web', entry, { drainPending: false })
-      ).toMatchObject({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry, reason: 'scope_not_allowed' }],
-      });
-    }
+  it('allows PAT lookup to production Web, and denies org bot key lookup to it', async () => {
+    // The fixture only runs a development signer. An unavailable result here means policy passed.
+    expect(await mintAsShipped('production', 'web', STS_UTS_PAT_LOOKUP)).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+    });
+    expect(await issuedRows()).toEqual([]);
+    expect(await flushedDenials()).toEqual([]);
+
+    expect(
+      await mintAsShipped('production', 'web', STS_UTS_BOT_KEY_LOOKUP, { drainPending: false })
+    ).toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...STS_UTS_BOT_KEY_LOOKUP, reason: 'scope_not_allowed' }],
+    });
     await drainPending();
-    for (const entry of [STS_UTS_PAT_LOOKUP, STS_UTS_BOT_KEY_LOOKUP]) {
-      const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
-        tokens: [entry],
-      });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({
-        status: 'ok',
-        tokens: [{ status: 'denied', ...entry }],
-      });
-    }
+    const response = await postShipped(await kilocodeToken('kilocode-app', WEB_PROJECT_ID), {
+      tokens: [STS_UTS_BOT_KEY_LOOKUP],
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'ok',
+      tokens: [{ status: 'denied', ...STS_UTS_BOT_KEY_LOOKUP }],
+    });
     expect(await issuedRows()).toEqual([]);
   });
 

@@ -14,6 +14,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
 import {
+  KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
   SANDBOX_V1_SCOPES,
   SANDBOX_V1_SCOPE_VALUES,
@@ -67,6 +68,8 @@ function scopeLabel(scope: string): string {
   switch (scope) {
     case KILO_GATEWAY_INFERENCE_SCOPE:
       return 'Inference';
+    case KILO_API_UTS_SCOPES.exaSearch:
+      return 'Web search (Exa)';
     case SANDBOX_V1_SCOPES.read:
       return 'Sandboxes: read-only';
     case SANDBOX_V1_SCOPES.use:
@@ -218,13 +221,10 @@ export function AccountCredentialsCard({
     (isPersonalAccount
       ? sandboxAccess.personal
       : selectedOrg !== undefined && selectedOrg.sandboxEnabled !== false);
-  const anySandboxAccess =
-    !organization &&
-    !!sandboxAccess &&
-    ((!personalAccountDisabled && sandboxAccess.personal) ||
-      memberOrganizations.some(org => org.sandboxEnabled !== false));
   const effectiveScopes = selectedScopes.filter(
-    s => !SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled
+    s =>
+      (!SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled) &&
+      (isPersonalAccount || s !== KILO_API_UTS_SCOPES.exaSearch)
   );
   const accountValid = isPersonalAccount || selectedOrg !== undefined;
   const showAccountPicker = !organization && (memberOrganizations.length > 0 || !accountValid);
@@ -554,12 +554,14 @@ export function AccountCredentialsCard({
       (nextIsPersonal
         ? sandboxAccess.personal
         : nextOrg !== undefined && nextOrg.sandboxEnabled !== false);
-    if (!nextSandboxEnabled) {
-      setSelectedScopes(current => {
-        const kept = current.filter(s => !SANDBOX_SCOPE_SET.has(s));
-        return kept.length > 0 ? kept : [KILO_GATEWAY_INFERENCE_SCOPE];
-      });
-    }
+    setSelectedScopes(current => {
+      const kept = current.filter(
+        s =>
+          (nextSandboxEnabled || !SANDBOX_SCOPE_SET.has(s)) &&
+          (nextIsPersonal || s !== KILO_API_UTS_SCOPES.exaSearch)
+      );
+      return kept.length > 0 ? kept : [KILO_GATEWAY_INFERENCE_SCOPE];
+    });
   }
 
   function create(event: FormEvent<HTMLFormElement>) {
@@ -876,50 +878,58 @@ export function AccountCredentialsCard({
                     </p>
                   </div>
                 )}
-                {!organization &&
-                  (anySandboxAccess || showAccountPicker || hasUnavailableSandboxSelection) && (
-                    <fieldset className="space-y-2">
-                      <legend className="text-sm font-medium">Scopes</legend>
-                      <div className="grid gap-2 sm:grid-cols-2">
-                        {CREDENTIAL_SCOPE_OPTIONS.map(option => {
-                          const isSandbox = SANDBOX_SCOPE_SET.has(option);
-                          const disabled = pending || (isSandbox && !selectedContextSandboxEnabled);
-                          const checked = effectiveScopes.includes(option);
-                          return (
-                            <label
-                              key={option}
-                              className={`border-border bg-card flex items-start gap-2.5 rounded-md border p-2.5 text-sm ${
-                                disabled ? 'opacity-50' : 'cursor-pointer'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                name="scopes"
-                                value={option}
-                                checked={checked}
-                                disabled={disabled}
-                                onChange={() => toggleScope(option)}
-                                className="mt-0.5 size-4"
-                              />
-                              <span className="min-w-0">
-                                <span className="block font-medium">{scopeLabel(option)}</span>
-                                <code className="text-muted-foreground block truncate font-mono text-xs">
-                                  {option}
-                                </code>
-                              </span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                      <p className="text-muted-foreground text-xs">
-                        {hasUnavailableSandboxSelection
-                          ? 'Sandbox access is unavailable for the selected context.'
+                {/* Personal tokens always offer the scope picker: Inference and Web search are
+                    selectable in every context, and sandbox options disable themselves per
+                    context below. Gating the picker on sandbox access or the account picker
+                    hid it entirely from personal users with neither. */}
+                {!organization && (
+                  <fieldset className="space-y-2">
+                    <legend className="text-sm font-medium">Scopes</legend>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {CREDENTIAL_SCOPE_OPTIONS.map(option => {
+                        const isSandbox = SANDBOX_SCOPE_SET.has(option);
+                        const disabled =
+                          pending ||
+                          (isSandbox && !selectedContextSandboxEnabled) ||
+                          (option === KILO_API_UTS_SCOPES.exaSearch && !isPersonalAccount);
+                        const checked = effectiveScopes.includes(option);
+                        return (
+                          <label
+                            key={option}
+                            className={`border-border bg-card flex items-start gap-2.5 rounded-md border p-2.5 text-sm ${
+                              disabled ? 'opacity-50' : 'cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              name="scopes"
+                              value={option}
+                              checked={checked}
+                              disabled={disabled}
+                              onChange={() => toggleScope(option)}
+                              className="mt-0.5 size-4"
+                            />
+                            <span className="min-w-0">
+                              <span className="block font-medium">{scopeLabel(option)}</span>
+                              <code className="text-muted-foreground block truncate font-mono text-xs">
+                                {option}
+                              </code>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <p className="text-muted-foreground text-xs">
+                      {hasUnavailableSandboxSelection
+                        ? 'Sandbox access is unavailable for the selected context.'
+                        : !isPersonalAccount
+                          ? 'Web search (Exa) is available only on personal tokens.'
                           : selectedContextSandboxEnabled
                             ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
                             : 'Sandbox scopes are disabled for the selected context.'}
-                      </p>
-                    </fieldset>
-                  )}
+                    </p>
+                  </fieldset>
+                )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"

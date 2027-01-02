@@ -113,7 +113,12 @@ import {
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
 import { handleUserinfo, identityStoreUserinfo } from './oauth/userinfo';
-import { SANDBOX_V1_PAT_TARGET, handleBotKeyLookup, handlePatLookup } from './pat/http';
+import {
+  EXA_SEARCH_PAT_TARGET,
+  SANDBOX_V1_PAT_TARGET,
+  handleBotKeyLookup,
+  handlePatLookup,
+} from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
   UNSERVED_RETRY_SECONDS,
@@ -263,6 +268,8 @@ const DEPLOYED: Omit<
 /** Sandbox PAT lookups never consume the gateway PAT/bot-key limiter's leases. */
 const sandboxPatLookupLimiter = lookupLimiter();
 const gatewayPatLookupLimiter = lookupLimiter();
+/** Web Exa searches have their own limiter, so search bursts cannot starve gateway lookups. */
+const webPatLookupLimiter = lookupLimiter();
 
 const delegationWindows = {
   issue: newExchangeWindows(),
@@ -842,7 +849,9 @@ async function handleMintRequest(
             cap,
             target.audience === SANDBOX_V1_PAT_TARGET.audience
               ? sandboxPatLookupLimiter
-              : gatewayPatLookupLimiter,
+              : target.audience === EXA_SEARCH_PAT_TARGET.audience
+                ? webPatLookupLimiter
+                : gatewayPatLookupLimiter,
             undefined,
             targetKey,
             memoizedAuthorityPorts(env, ctx, config, options).sso,

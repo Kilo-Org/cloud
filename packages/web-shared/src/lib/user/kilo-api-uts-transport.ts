@@ -1,11 +1,14 @@
 import 'server-only';
+import { STS_UTS_PAT_LOOKUP } from '@kilocode/sts-contracts';
 import { createVerifier, type Verifier, type VerifyResult, type WaitUntil } from '@kilocode/verify';
 import {
   KILO_API_AUDIENCE,
   resourceOriginOf,
   UTS_FEED_HTTPS_WORKLOADS,
+  type PatLookupBinding,
 } from '@kilocode/uts-contracts';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import {
   KILO_API_RESOURCE_METADATA_PATH,
   type KiloApiUtsRoute,
@@ -15,6 +18,8 @@ import {
   utsEnvironmentTransport,
   type UtsEnvironmentTransportConfig,
 } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { httpsPatLookup } from '@kilocode/web-shared/lib/user/uts-pat-lookup';
+import { utsPatLookupPort } from '@kilocode/web-shared/lib/user/uts-pat-verification';
 
 /**
  * The UTS verifier and its transport. The bearer-family classifier lives in
@@ -23,14 +28,28 @@ import {
  * set code or the STS client.
  */
 
-/** A UTS access-token verifier for the Kilo API. */
-export type KiloApiUserVerifier = Verifier<false>;
+/** A UTS verifier for the Kilo API; it accepts PATs, so every call passes a client address. */
+export type KiloApiUserVerifier = Verifier<true>;
+
+/**
+ * The bound PAT lookup for this deployment: the injected binding (tests), else the HTTPS lookup
+ * at the issuer under the `web` workload's `uts:pats.lookup` STS scope. Development binds no
+ * STS, so it has no lookup and PATs are refused as `pat_not_accepted`, as on the Gateway.
+ */
+function patLookupBinding(transport: KiloApiUtsTransport): PatLookupBinding | null {
+  if (transport.patLookup !== undefined) return transport.patLookup;
+  if (transport.environment === 'development') return null;
+  const environment = transport.environment;
+  return httpsPatLookup(transport.issuer, () => stsServiceToken(environment, STS_UTS_PAT_LOOKUP));
+}
 
 /**
  * One verifier per instance for `kilo-api` user routes: UTS issuer only, so an STS token on a user
- * route fails its issuer check. Only the Gateway accepts PATs.
+ * route fails its issuer check. A route admits a PAT only by opting in (`allowPat`); the gate in
+ * `server.ts` refuses the `pat` credential kind everywhere else.
  */
 export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloApiUserVerifier {
+  const patLookup = patLookupBinding(transport);
   return createVerifier({
     audience: KILO_API_AUDIENCE,
     environment: transport.environment,
@@ -41,8 +60,11 @@ export function createKiloApiUserVerifier(transport: KiloApiUtsTransport): KiloA
       revocation: transport.revocation,
       bootstrap: transport.bootstrap,
       scopeRegistry: transport.scopeRegistry,
+      ...(patLookup !== null && {
+        pat: { workload: 'web', lookup: utsPatLookupPort(patLookup) },
+      }),
     },
-  });
+  }) as KiloApiUserVerifier;
 }
 
 /**
@@ -53,7 +75,8 @@ export function verifyKiloApiUtsBearer(
   verifier: KiloApiUserVerifier,
   authorization: string,
   route: KiloApiUtsRoute,
-  waitUntil: WaitUntil
+  waitUntil: WaitUntil,
+  clientAddress: string | null
 ): Promise<VerifyResult> {
   return verifier.verify(
     authorization,
@@ -63,7 +86,7 @@ export function verifyKiloApiUtsBearer(
       ...(route.organizationId !== undefined && { org: route.organizationId }),
       ...(route.requiresSession === true && { requiresSession: true }),
     },
-    { waitUntil }
+    { waitUntil, clientAddress }
   );
 }
 

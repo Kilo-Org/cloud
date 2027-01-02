@@ -326,6 +326,7 @@ const WEB_PRODUCTION_SCOPES = [
   'uts:api-credentials.revoke',
   'uts:discord-stream.issue',
   STS_UTS_SIGNUP_JA4_WRITE.scope,
+  STS_UTS_PAT_LOOKUP.scope,
   'ai-attribution:admin.read',
   'ai-attribution:admin.write',
   'uts-feed:revocation.read',
@@ -2563,13 +2564,14 @@ secrets: [APP_TWO_SECRET]
     ).toEqual([...UTS_FEED_WIDGET_REVOCATION_CALLERS].sort());
   });
 
-  it('grants unified PAT lookup to Gateway and Cloud Agent, and bot key lookup only to Gateway in production', () => {
+  it('grants unified PAT lookup to Gateway, Cloud Agent and Web, and bot key lookup only to Gateway in production', () => {
     const patGranted = policyIndex
       .forEnvironment('production')
       .filter(policy => policy.scopes.includes(STS_UTS_PAT_LOOKUP.scope));
     expect(patGranted.map(policy => policy.workload).sort()).toEqual([
       'ai-gateway',
       'cloud-agent-next',
+      'web',
     ]);
     expect(patGranted.every(policy => policy.audiences.includes(STS_UTS_PAT_LOOKUP.audience))).toBe(
       true
@@ -3463,6 +3465,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
       'uts:api-credentials.revoke',
       'uts:discord-stream.issue',
       STS_UTS_SIGNUP_JA4_WRITE.scope,
+      STS_UTS_PAT_LOOKUP.scope,
     ]);
   });
 

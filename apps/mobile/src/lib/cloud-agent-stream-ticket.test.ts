@@ -60,6 +60,7 @@ describe('fetchCloudAgentStreamTicket', () => {
           Authorization: 'Bearer tok-1',
         },
         body: JSON.stringify({ cloudAgentSessionId: 'agent-1', organizationId: 'org-1' }),
+        signal: expect.any(AbortSignal),
       }
     );
   });
@@ -149,7 +150,9 @@ describe('fetchCloudAgentStreamTicket', () => {
     await fetchCloudAgentStreamTicket('agent-1', undefined, { signal: controller.signal });
 
     const init = fetchMock.mock.calls[0]?.[1] as { signal?: AbortSignal };
-    expect(init.signal).toBe(controller.signal);
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    expect(init.signal).not.toBe(controller.signal);
+    expect(init.signal?.aborted).toBe(false);
   });
 
   it('applies timeoutMs to the ticket request', async () => {

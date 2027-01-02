@@ -835,9 +835,10 @@
       }
     },
     {
-      // Outbound fetch calls in the git-token-service must carry an unconditional
-      // abort deadline signal so an unresponsive upstream cannot hang the Worker.
-      "files": ["services/git-token-service/src/**/*.ts"],
+      // Outbound fetch calls in the git-token-service and web integrations must
+      // carry an unconditional abort deadline signal so an unresponsive upstream
+      // cannot hang the request.
+      "files": ["services/git-token-service/src/**/*.ts", "apps/web/src/lib/integrations/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

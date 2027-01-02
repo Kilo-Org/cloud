@@ -70,6 +70,7 @@ describe('Bitbucket OAuth adapter', () => {
           ).toString('base64')}`,
           'Content-Type': 'application/x-www-form-urlencoded',
         },
+        signal: expect.any(AbortSignal),
       })
     );
     expect(new URLSearchParams(init?.body as string)).toEqual(
@@ -285,6 +286,7 @@ describe('Bitbucket OAuth adapter', () => {
         Accept: 'application/json',
         Authorization: 'Bearer access-token',
       },
+      signal: expect.any(AbortSignal),
     });
   });
 
@@ -383,6 +385,7 @@ describe('Bitbucket OAuth adapter', () => {
           Accept: 'application/json',
           Authorization: 'Bearer access-token',
         },
+        signal: expect.any(AbortSignal),
       }
     );
   });

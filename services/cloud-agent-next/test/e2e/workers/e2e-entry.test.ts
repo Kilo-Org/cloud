@@ -12,6 +12,8 @@ import { e2eSurfaceApp } from '../../../src/e2e-surface/app.js';
 const ALLOWED_USER = 'usr_e2e_surface_allowed';
 const SESSION_ID = `workspace_${crypto.randomUUID()}`;
 const KILO_SESSION_ID = 'ses_e2e_surface_0000000000000001';
+const ABSENT_SESSION_ID = `workspace_${crypto.randomUUID()}`;
+const ABSENT_KILO_SESSION_ID = `ses_${crypto.randomUUID()}`;
 
 function pepperFor(userId: string): string {
   return `pepper-${userId}`;
@@ -112,11 +114,18 @@ beforeAll(async () => {
 
   await db.db
     .insert(cli_sessions_v2)
-    .values({
-      session_id: KILO_SESSION_ID,
-      kilo_user_id: ALLOWED_USER,
-      cloud_agent_session_id: SESSION_ID,
-    })
+    .values([
+      {
+        session_id: KILO_SESSION_ID,
+        kilo_user_id: ALLOWED_USER,
+        cloud_agent_session_id: SESSION_ID,
+      },
+      {
+        session_id: ABSENT_KILO_SESSION_ID,
+        kilo_user_id: ALLOWED_USER,
+        cloud_agent_session_id: ABSENT_SESSION_ID,
+      },
+    ])
     .onConflictDoNothing();
 });
 
@@ -266,8 +275,6 @@ describe('e2e surface auth chain', () => {
 });
 
 describe('internal tRPC reachability (deliberately widened by the single secret)', () => {
-  const ABSENT_SESSION_ID = `workspace_${crypto.randomUUID()}`;
-
   it('reaches updateSession with the secret and a valid JWT and reports the handler error', async () => {
     // Intentional: with the e2e secret plus any valid JWT, `updateSession` is
     // reachable. The assertion is handler-originated (the DO reports its own

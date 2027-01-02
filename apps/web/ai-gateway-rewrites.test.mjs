@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import test from 'node:test';
+import { resolveE2ePorts } from '../extension/scripts/resolve-e2e-ports.mjs';
 
 import {
   AI_GATEWAY_PATH_REWRITES,
@@ -114,6 +115,14 @@ test('rewrites to the local gateway outside Vercel', () => {
   assert.equal(new URL(resolveAiGatewayOrigin({})).port, String(LOCAL_AI_GATEWAY_BASE_PORT));
   assert.equal(
     new URL(resolveAiGatewayOrigin({ KILO_PORT_OFFSET: '2100' })).port,
+    String(LOCAL_AI_GATEWAY_BASE_PORT + 2100)
+  );
+  assert.equal(
+    new URL(resolveE2ePorts({}, {}).VITE_KILO_GATEWAY_URL).port,
+    String(LOCAL_AI_GATEWAY_BASE_PORT)
+  );
+  assert.equal(
+    new URL(resolveE2ePorts({ portOffset: 2100 }, {}).VITE_KILO_GATEWAY_URL).port,
     String(LOCAL_AI_GATEWAY_BASE_PORT + 2100)
   );
 });

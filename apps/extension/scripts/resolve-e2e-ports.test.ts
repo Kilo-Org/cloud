@@ -131,6 +131,20 @@ describe('e2e port resolution', () => {
     ).toThrow(/no usable port for ai-gateway/);
   });
 
+  it('falls back to offset defaults when dev:status omits defaultPorts', () => {
+    expect(
+      resolveE2ePorts({ portOffset: 100, services: [], session: 'kilo-dev-test' }, {})
+    ).toStrictEqual({
+      LOCAL_BACKEND_ORIGIN: localUrl(3100),
+      UTS_ISSUER: localUrl(8900),
+      VITE_CLOUD_AGENT_WS_URL: localUrl(8894, 'ws'),
+      VITE_KILO_API_BASE_URL: localUrl(3100),
+      VITE_KILO_GATEWAY_URL: localUrl(3110),
+      VITE_SESSION_INGEST_WS_URL: localUrl(8921, 'ws'),
+      VITE_UTS_ISSUER: localUrl(8900),
+    });
+  });
+
   it('leaves variables that are already set alone', () => {
     expect(
       resolveE2ePorts(

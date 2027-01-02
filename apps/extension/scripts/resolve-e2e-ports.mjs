@@ -2,12 +2,23 @@
 // Resolves live service ports from `pnpm dev:status --json` for E2E tests.
 // Every port is validated before it reaches a URL.
 // An unusable value falls back to the service default reported by dev:status.
+// Payloads that predate dev:status defaultPorts keep the legacy defaults plus offset.
 // Manual run: pnpm -s -w dev:status --json | node apps/extension/scripts/resolve-e2e-ports.mjs
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { LOCAL_AI_GATEWAY_BASE_PORT } from '../../web/ai-gateway-rewrites.mjs';
 
 const MAX_PORT = 65_535;
 const ESCAPED_SINGLE_QUOTE = String.raw`'\''`;
+
+/** @type {Record<string, number>} */
+const LEGACY_DEFAULT_PORTS = {
+  'ai-gateway': LOCAL_AI_GATEWAY_BASE_PORT,
+  'cloud-agent-next': 8794,
+  'cloudflare-session-ingest': 8821,
+  nextjs: 3000,
+  uts: 8800,
+};
 
 const isRecord = value => typeof value === 'object' && value !== null;
 const isPort = value => Number.isInteger(value) && value >= 1 && value <= MAX_PORT;
@@ -34,14 +45,22 @@ export const resolveE2ePorts = (payload, env = process.env) => {
   const data = isRecord(payload) ? payload : {};
   const services = Array.isArray(data.services) ? data.services : [];
   const defaultPorts = isRecord(data.defaultPorts) ? data.defaultPorts : {};
+  const offset = Number.isInteger(data.portOffset) && data.portOffset >= 0 ? data.portOffset : 0;
+  const hasDefaultPorts = isRecord(data.defaultPorts);
 
   /** @param {string} name */
   const defaultPortFor = name => {
     const port = defaultPorts[name];
-    if (!isPort(port)) {
-      throw new Error(`resolve-e2e-ports: no usable port for ${name}`);
+    if (isPort(port)) {
+      return port;
     }
-    return port;
+    if (!hasDefaultPorts) {
+      const legacyPort = LEGACY_DEFAULT_PORTS[name] + offset;
+      if (isPort(legacyPort)) {
+        return legacyPort;
+      }
+    }
+    throw new Error(`resolve-e2e-ports: no usable port for ${name}`);
   };
 
   /** @param {string} name */

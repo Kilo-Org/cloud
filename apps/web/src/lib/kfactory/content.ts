@@ -512,6 +512,7 @@ export async function cleanAbandonedKFactoryContent(
     store,
     table: contentVersions,
     beforeDelete: row => {
+      if (row.ownerId === null) return;
       invalidateKFactoryTaskContentReads({ store, ownerId: row.ownerId, objectKey: row.key });
     },
   });

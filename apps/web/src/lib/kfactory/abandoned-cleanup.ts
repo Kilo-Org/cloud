@@ -7,7 +7,7 @@ const ABANDONED_CLEANUP_AGE_MS = 60 * 60 * 1_000;
 const ABANDONED_CLEANUP_BATCH_SIZE = 25;
 
 type CleanupTable = typeof contentVersions | typeof instructionVersions;
-type CleanupRow = { id: string; ownerId: string; key: string };
+type CleanupRow = { id: string; ownerId: string | null; key: string };
 
 export async function cleanAbandonedKFactoryRows(params: {
   db: KFactoryDatabase;

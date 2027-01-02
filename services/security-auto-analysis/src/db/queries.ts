@@ -212,141 +212,202 @@ export async function discoverDueOwners(db: WorkerDb, limit: number): Promise<Qu
   return owners;
 }
 
+type ClaimSummaryRow = {
+  config: unknown;
+  is_enabled: boolean | null;
+  total_inflight: number | string | null;
+  auto_inflight: number | string | null;
+  claim_limit: number | string | null;
+  rows: ClaimedQueueRow[] | null;
+};
+
+/**
+ * Rolls back the claim transaction when the raw JSONB eligibility predicate
+ * allowed a claim but the parsed config falls back to defaults. Carries the
+ * empty result that the caller returns after rollback.
+ */
+class ClaimRowsRollback extends Error {
+  constructor(readonly result: ClaimRowsForOwnerResult) {
+    super('rollback claim rows for owner');
+    this.name = 'ClaimRowsRollback';
+  }
+}
+
 export async function claimRowsForOwner(
   db: WorkerDb,
   params: { owner: QueueOwner; jobId: string; maxPerOwner: number }
 ): Promise<ClaimRowsForOwnerResult> {
-  return db.transaction(async tx => {
-    const ownerMatch = ownerMatchSql(params.owner);
-    const readLockedState = () =>
-      tx.execute<OwnerStateRow>(sql`
-        SELECT blocked_until, auto_analysis_enabled_at
-        FROM security_analysis_owner_state
-        WHERE ${ownerMatch}
-        FOR UPDATE
-      `);
+  try {
+    return await db.transaction(async tx => {
+      const ownerMatch = ownerMatchSql(params.owner);
+      const readLockedState = () =>
+        tx.execute<OwnerStateRow>(sql`
+          SELECT blocked_until, auto_analysis_enabled_at
+          FROM security_analysis_owner_state
+          WHERE ${ownerMatch}
+          FOR UPDATE
+        `);
 
-    let stateRows = await readLockedState();
-    if (stateRows.rows.length === 0) {
-      const insertValues =
-        params.owner.type === 'org'
-          ? sql`(${params.owner.id}::uuid, NULL)`
-          : sql`(NULL, ${params.owner.id})`;
-      await tx.execute(sql`
-        INSERT INTO security_analysis_owner_state (owned_by_organization_id, owned_by_user_id)
-        VALUES ${insertValues}
-        ON CONFLICT DO NOTHING
-      `);
-      stateRows = await readLockedState();
-    }
+      let stateRows = await readLockedState();
+      if (stateRows.rows.length === 0) {
+        const insertValues =
+          params.owner.type === 'org'
+            ? sql`(${params.owner.id}::uuid, NULL)`
+            : sql`(NULL, ${params.owner.id})`;
+        await tx.execute(sql`
+          INSERT INTO security_analysis_owner_state (owned_by_organization_id, owned_by_user_id)
+          VALUES ${insertValues}
+          ON CONFLICT DO NOTHING
+        `);
+        stateRows = await readLockedState();
+      }
 
-    const state = stateRows.rows[0] ?? { blocked_until: null, auto_analysis_enabled_at: null };
-    const blockedUntil = normalizeTimestamp(state.blocked_until);
-    const autoAnalysisEnabledAt = normalizeTimestamp(state.auto_analysis_enabled_at);
-    const blocked =
-      blockedUntil !== null && Number.isFinite(Date.parse(blockedUntil))
-        ? Date.parse(blockedUntil) > Date.now()
-        : false;
+      const state = stateRows.rows[0] ?? { blocked_until: null, auto_analysis_enabled_at: null };
+      const blockedUntil = normalizeTimestamp(state.blocked_until);
+      const autoAnalysisEnabledAt = normalizeTimestamp(state.auto_analysis_enabled_at);
+      const blocked =
+        blockedUntil !== null && Number.isFinite(Date.parse(blockedUntil))
+          ? Date.parse(blockedUntil) > Date.now()
+          : false;
 
-    const combinedRows = await tx.execute<{
-      config: unknown;
-      is_enabled: boolean | null;
-      total_inflight: number | string | null;
-      auto_inflight: number | string | null;
-    }>(sql`
-      SELECT
-        config_row.config AS config,
-        config_row.is_enabled AS is_enabled,
-        CASE
-          WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
-          ELSE (
-            SELECT count(*)::int
-            FROM security_findings
-            WHERE ${ownerMatch}
-              AND analysis_status IN ('pending', 'running')
-          )
-        END AS total_inflight,
-        CASE
-          WHEN ${blocked} OR NOT coalesce(config_row.is_enabled, false) THEN 0
-          ELSE (
-            SELECT count(*)::int
+      // The owner-state lock above must stay a separate statement before this
+      // one: under READ COMMITTED an EvalPlanQual recheck only refreshes the
+      // locked owner row, while subqueries keep their pre-wait snapshot. This
+      // statement runs after the lock wait completes so the config read,
+      // inflight counts, claim budget, and SKIP LOCKED claim share a fresh
+      // post-lock snapshot in a single round trip.
+      const summaryRows = await tx.execute<ClaimSummaryRow>(sql`
+        WITH config_row AS (
+          SELECT config, is_enabled
+          FROM agent_configs
+          WHERE agent_type = 'security_scan'
+            AND platform = 'github'
+            AND ${ownerMatch}
+          LIMIT 1
+        ),
+        eligibility AS (
+          SELECT
+            config_row.config AS config,
+            coalesce(config_row.is_enabled, false) AS is_enabled,
+            (
+              NOT ${blocked}
+              AND coalesce(config_row.is_enabled, false)
+              AND config_row.config->>'auto_analysis_enabled' = 'true'
+              AND ${params.maxPerOwner} > 0
+            ) AS eligible
+          FROM (SELECT 1) AS anchor
+          LEFT JOIN config_row ON true
+        ),
+        counts AS (
+          SELECT
+            CASE
+              WHEN eligibility.eligible THEN (
+                SELECT count(*)::int
+                FROM security_findings
+                WHERE ${ownerMatch}
+                  AND analysis_status IN ('pending', 'running')
+              )
+              ELSE 0
+            END AS total_inflight,
+            CASE
+              WHEN eligibility.eligible THEN (
+                SELECT count(*)::int
+                FROM security_analysis_queue
+                WHERE ${ownerMatch}
+                  AND queue_status IN (${queueStatusSql('pending')}, ${queueStatusSql('running')})
+              )
+              ELSE 0
+            END AS auto_inflight
+          FROM eligibility
+        ),
+        budget AS (
+          SELECT
+            eligibility.config AS config,
+            eligibility.is_enabled AS is_enabled,
+            counts.total_inflight AS total_inflight,
+            counts.auto_inflight AS auto_inflight,
+            CASE
+              WHEN eligibility.eligible THEN
+                GREATEST(
+                  0,
+                  LEAST(
+                    ${params.maxPerOwner},
+                    ${SECURITY_ANALYSIS_OWNER_CAP} - counts.total_inflight,
+                    ${AUTO_ANALYSIS_OWNER_CAP} - counts.auto_inflight
+                  )
+                )
+              ELSE 0
+            END AS claim_limit
+          FROM eligibility
+          CROSS JOIN counts
+        ),
+        claimed AS (
+          UPDATE security_analysis_queue
+          SET
+            queue_status = ${queueStatusSql('pending')},
+            claimed_at = now(),
+            claimed_by_job_id = ${params.jobId},
+            claim_token = gen_random_uuid()::text,
+            updated_at = now()
+          WHERE id IN (
+            SELECT id
             FROM security_analysis_queue
-            WHERE ${ownerMatch}
-              AND queue_status IN (${queueStatusSql('pending')}, ${queueStatusSql('running')})
+            WHERE queue_status = ${queueStatusSql('queued')}
+              AND ${ownerMatch}
+              AND coalesce(next_retry_at, '-infinity'::timestamptz) <= now()
+            ORDER BY severity_rank ASC, queued_at ASC, id ASC
+            LIMIT (SELECT claim_limit FROM budget)
+            FOR UPDATE SKIP LOCKED
           )
-        END AS auto_inflight
-      FROM (SELECT 1) AS anchor
-      LEFT JOIN LATERAL (
-        SELECT config, is_enabled
-        FROM agent_configs
-        WHERE agent_type = 'security_scan'
-          AND platform = 'github'
-          AND ${ownerMatch}
-        LIMIT 1
-      ) AS config_row ON true
-    `);
+          RETURNING
+            id,
+            finding_id,
+            claim_token,
+            attempt_count,
+            owned_by_organization_id::text,
+            owned_by_user_id
+        )
+        SELECT
+          budget.config AS config,
+          budget.is_enabled AS is_enabled,
+          budget.total_inflight AS total_inflight,
+          budget.auto_inflight AS auto_inflight,
+          budget.claim_limit AS claim_limit,
+          (SELECT coalesce(json_agg(claimed_row), '[]'::json) FROM claimed AS claimed_row) AS rows
+        FROM budget
+      `);
 
-    const configRow = combinedRows.rows[0];
-    const parsedConfig = parseSecurityConfig(configRow?.config);
-    const isAgentEnabled = configRow?.is_enabled ?? false;
+      const summary = summaryRows.rows[0];
+      const parsedConfig = parseSecurityConfig(summary?.config);
+      const isAgentEnabled = summary?.is_enabled ?? false;
+      const claimedRows = Array.isArray(summary?.rows) ? summary.rows : [];
+      const emptyResult: ClaimRowsForOwnerResult = {
+        rows: [],
+        config: parsedConfig,
+        isAgentEnabled,
+        autoAnalysisEnabledAt,
+        blocked,
+      };
 
-    const emptyResult: ClaimRowsForOwnerResult = {
-      rows: [],
-      config: parsedConfig,
-      isAgentEnabled,
-      autoAnalysisEnabledAt,
-      blocked,
-    };
+      if (!isAgentEnabled || !parsedConfig.auto_analysis_enabled || blocked) {
+        if (claimedRows.length > 0) {
+          throw new ClaimRowsRollback(emptyResult);
+        }
+        return emptyResult;
+      }
 
-    if (!isAgentEnabled || !parsedConfig.auto_analysis_enabled || blocked) {
-      return emptyResult;
-    }
-
-    const totalInflight = Number(configRow?.total_inflight ?? 0);
-    const autoInflight = Number(configRow?.auto_inflight ?? 0);
-    const availableByTotal = Math.max(0, SECURITY_ANALYSIS_OWNER_CAP - totalInflight);
-    const availableByAuto = Math.max(0, AUTO_ANALYSIS_OWNER_CAP - autoInflight);
-    const claimLimit = Math.min(params.maxPerOwner, availableByTotal, availableByAuto);
-
-    if (claimLimit <= 0) {
-      return emptyResult;
-    }
-
-    const claimedRows = await tx.execute<ClaimedQueueRow>(sql`
-      UPDATE security_analysis_queue
-      SET
-        queue_status = ${queueStatusSql('pending')},
-        claimed_at = now(),
-        claimed_by_job_id = ${params.jobId},
-        claim_token = gen_random_uuid()::text,
-        updated_at = now()
-      WHERE id IN (
-        SELECT id
-        FROM security_analysis_queue
-        WHERE queue_status = ${queueStatusSql('queued')}
-          AND ${ownerMatch}
-          AND coalesce(next_retry_at, '-infinity'::timestamptz) <= now()
-        ORDER BY severity_rank ASC, queued_at ASC, id ASC
-        LIMIT ${claimLimit}
-        FOR UPDATE SKIP LOCKED
-      )
-      RETURNING
-        id,
-        finding_id,
-        claim_token,
-        attempt_count,
-        owned_by_organization_id::text,
-        owned_by_user_id
-    `);
-
-    return {
-      rows: claimedRows.rows,
-      config: parsedConfig,
-      isAgentEnabled,
-      autoAnalysisEnabledAt,
-      blocked,
-    };
-  });
+      return {
+        rows: claimedRows,
+        config: parsedConfig,
+        isAgentEnabled,
+        autoAnalysisEnabledAt,
+        blocked,
+      };
+    });
+  } catch (error) {
+    if (error instanceof ClaimRowsRollback) return error.result;
+    throw error;
+  }
 }
 
 export async function updateQueueFromPending(

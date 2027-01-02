@@ -1122,6 +1122,24 @@
       }
     },
     {
+      // Cloud agent next parses and strips `.git` suffixes from repository URLs.
+      // Keep that suffix handling case-insensitive so `.GIT` clone URLs work.
+      "files": ["services/cloud-agent-next/src/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "git-url-normalization/require-case-insensitive-git-suffix": "error"
+      }
+    },
+    {
       // Script modules run through apps/web/src/scripts/index.ts must let the
       // runner close Drizzle connections and flush piped stdout before exiting
       // instead of terminating the process directly.

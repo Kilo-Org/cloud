@@ -1,6 +1,7 @@
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
+import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
 import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
 import { i18n } from '@/i18n';
 import {
@@ -349,9 +350,9 @@ export function shouldAbandonRepoSeed(input: {
 
 /**
  * Resolve a prefill repository to a platform-qualified picker key
- * `platform:fullName`. Continuation prefill is GitHub-only (see
- * `buildContinuePrefillParams` + `isGitHubUrl`), so only a GitHub row may
- * satisfy it: a same-named GitLab/Bitbucket row must never be selected.
+ * `platform:fullName`. A provider-qualified URL resolves against its own
+ * provider; a bare `owner/repo` remains GitHub-only so a same-named
+ * GitLab/Bitbucket row is never selected for it.
  */
 export function resolvePrefillRepoSelection(
   repositories: { platform: string; fullName: string }[],
@@ -361,12 +362,15 @@ export function resolvePrefillRepoSelection(
     return null;
   }
 
-  const targetKey = toRepositoryLookupKey({ platform: 'github', fullName: prefill.repo });
+  const detected = detectRepositoryPlatform(prefill.repo);
+  const platform = detected ?? 'github';
+  const fullName = detected ? formatGitUrlProject(prefill.repo) : prefill.repo;
+  const targetKey = toRepositoryLookupKey({ platform, fullName });
   const match = repositories.find(
     repository =>
-      repository.platform === 'github' && toRepositoryLookupKey(repository) === targetKey
+      repository.platform === platform && toRepositoryLookupKey(repository) === targetKey
   );
-  return match ? toRepositorySelectionKey({ platform: 'github', fullName: match.fullName }) : null;
+  return match ? toRepositorySelectionKey({ platform, fullName: match.fullName }) : null;
 }
 
 /**

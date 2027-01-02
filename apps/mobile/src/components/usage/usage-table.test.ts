@@ -359,10 +359,10 @@ describe('usage breakdown query params', () => {
     expect(parsed).toEqual({ ...providerParams, dimension: 'inferenceProvider' });
   });
 
-  it('restores legacy provider filters from saved and shared N-1 routes', () => {
+  it('restores legacy gateway provider filters without remapping them to inference', () => {
     const legacyJson = JSON.stringify({
-      providers: ['bedrock'],
-      excludedProviders: ['openai'],
+      providers: ['vercel'],
+      excludedProviders: ['baseten'],
       models: ['acme/model'],
     });
     const legacyParams = {
@@ -377,7 +377,8 @@ describe('usage breakdown query params', () => {
         dimension: 'inferenceProvider',
         filters: {
           ...clearUsageFilters(),
-          ...overrides,
+          providers: ['vercel'],
+          excludedProviders: ['baseten'],
           models: ['acme/model'],
         },
         scope: 'org-1',
@@ -390,14 +391,14 @@ describe('usage breakdown query params', () => {
       new URLSearchParams(serialized).get('filters') ?? '{}'
     ) as Record<string, unknown>;
     expect(Object.keys(serializedFilters).sort()).toEqual([
-      'excludedInferenceProviders',
-      'inferenceProviders',
+      'excludedProviders',
       'models',
+      'providers',
     ]);
     expect(parseSerialized(serialized)).toEqual(parsed);
   });
 
-  it('lets canonical provider filter keys win independently per direction', () => {
+  it('keeps legacy gateway provider filters separate from inference provider filters', () => {
     const mixed = parseFilters(
       JSON.stringify({
         inferenceProviders: ['anthropic'],
@@ -410,6 +411,8 @@ describe('usage breakdown query params', () => {
       ...clearUsageFilters(),
       inferenceProviders: ['anthropic'],
       excludedInferenceProviders: ['google'],
+      providers: ['bedrock'],
+      excludedProviders: ['openai'],
     });
     const emptyCanonical = parseFilters(
       JSON.stringify({
@@ -421,7 +424,8 @@ describe('usage breakdown query params', () => {
     expect(emptyCanonical).toEqual({
       ...clearUsageFilters(),
       inferenceProviders: [],
-      excludedInferenceProviders: ['openai'],
+      providers: ['bedrock'],
+      excludedProviders: ['openai'],
     });
   });
 
@@ -436,13 +440,13 @@ describe('usage breakdown query params', () => {
     });
     expect(parseFilters(percentLegacy)).toEqual({
       ...clearUsageFilters(),
-      inferenceProviders: ['100%'],
-      excludedInferenceProviders: ['50%20off'],
+      providers: ['100%'],
+      excludedProviders: ['50%20off'],
     });
     expect(parseFilters(encodeURIComponent(percentLegacy))).toEqual({
       ...clearUsageFilters(),
-      inferenceProviders: ['100%'],
-      excludedInferenceProviders: ['50%20off'],
+      providers: ['100%'],
+      excludedProviders: ['50%20off'],
     });
   });
 
@@ -506,7 +510,12 @@ describe('usage breakdown query params', () => {
 
   it('rejects schema-invalid JSON and unwraps repeated query parameters', () => {
     const invalid = ['{"models":"not-an-array"}', '{"models":[123]}', '["not-an-object"]', 'null'];
-    const bad = ['{"inferenceProviders":"bedrock"}', '{"excludedInferenceProviders":[123]}'];
+    const bad = [
+      '{"inferenceProviders":"bedrock"}',
+      '{"excludedInferenceProviders":[123]}',
+      '{"providers":"bedrock"}',
+      '{"excludedProviders":[123]}',
+    ];
     const payloads = [...invalid, ...bad].flatMap(p => [p, encodeURIComponent(p)]);
     expect(payloads.map(filters => parseFilters(filters))).toEqual(
       payloads.map(() => clearUsageFilters())

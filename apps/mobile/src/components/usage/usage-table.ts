@@ -86,38 +86,30 @@ function parseDimension(value: string | undefined): UsageBreakdownDimension {
   if (value === 'none') {
     return 'none';
   }
-  // A route saved before Provider meant the inference provider.
+  // Saved links grouped by gateway Provider open the inference provider grouping that replaced it.
   if (value === 'provider') {
     return 'inferenceProvider';
   }
   return USAGE_UI_DIMENSIONS.find(candidate => candidate === value) ?? 'none';
 }
 
-const LEGACY_PROVIDER_FILTER_KEYS = [
-  [
-    USAGE_DIMENSION_FILTER_FIELDS.inferenceProvider.include,
-    USAGE_DIMENSION_FILTER_FIELDS.provider.include,
-  ],
-  [
-    USAGE_DIMENSION_FILTER_FIELDS.inferenceProvider.exclude,
-    USAGE_DIMENSION_FILTER_FIELDS.provider.exclude,
-  ],
-] as const satisfies readonly (readonly [string, string])[];
+const LEGACY_GATEWAY_PROVIDER_FILTER_KEYS = [
+  USAGE_DIMENSION_FILTER_FIELDS.provider.include,
+  USAGE_DIMENSION_FILTER_FIELDS.provider.exclude,
+] as const satisfies readonly string[];
 
 function filtersFromRecord(record: Record<string, string[]>): UsageFilters {
-  const filters = createEmptyUsageFilters();
+  const filters: UsageFilters = createEmptyUsageFilters();
   for (const key of USAGE_FILTER_KEYS) {
     const values = record[key];
     if (values !== undefined) {
       filters[key] = values;
     }
   }
-  for (const [canonicalKey, legacyKey] of LEGACY_PROVIDER_FILTER_KEYS) {
-    if (record[canonicalKey] === undefined) {
-      const legacyValues = record[legacyKey];
-      if (legacyValues !== undefined) {
-        filters[canonicalKey] = legacyValues;
-      }
+  for (const legacyKey of LEGACY_GATEWAY_PROVIDER_FILTER_KEYS) {
+    const legacyValues = record[legacyKey];
+    if (legacyValues !== undefined) {
+      filters[legacyKey] = legacyValues;
     }
   }
   return filters;

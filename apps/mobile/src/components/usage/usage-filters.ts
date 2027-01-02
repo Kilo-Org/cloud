@@ -2,11 +2,12 @@ import { inferenceProviderName } from '@kilocode/app-shared/inference-provider-n
 import {
   createEmptyUsageFilters,
   pickUsageFiltersInput,
+  type UsageFilters as SharedUsageFilters,
+  USAGE_DIMENSION_FILTER_FIELDS,
   USAGE_FILTER_KEYS,
   USAGE_UI_DIMENSIONS,
   type UsageFilterDirection,
   usageFilterKeyFor,
-  type UsageFilters,
   type UsageUiDimension,
 } from '@kilocode/app-shared/utils';
 
@@ -14,7 +15,20 @@ import { scopeIncludesUserDimension, type UsageScope } from './usage-scope';
 
 import { foldForSearch } from '../../i18n/fold-for-search';
 
-export type { UsageFilterDirection, UsageFilters };
+export type { UsageFilterDirection };
+
+/**
+ * Legacy gateway-provider filters kept from routes saved before the Provider
+ * dimension switched to the serving inference provider. They stay distinct
+ * from `inferenceProviders` because the two dimensions match different
+ * providers: a request can relay through one gateway and be served by another.
+ */
+type LegacyGatewayProviderFilters = {
+  providers?: string[];
+  excludedProviders?: string[];
+};
+
+export type UsageFilters = SharedUsageFilters & LegacyGatewayProviderFilters;
 
 /**
  * The dimensions the usage analytics dashboard can filter by. User filtering is
@@ -22,6 +36,11 @@ export type { UsageFilterDirection, UsageFilters };
  * keeps it out of personal, self and multi-organization views.
  */
 export type UsageDimension = UsageUiDimension;
+
+/** A legacy route's gateway-provider filter dimension, shown so it can be removed. */
+export type LegacyGatewayProviderDimension = 'provider';
+
+export type ActiveUsageDimension = UsageDimension | LegacyGatewayProviderDimension;
 
 export { EMPTY_USAGE_FILTERS } from '@kilocode/app-shared/utils';
 
@@ -32,7 +51,7 @@ const PERSONAL_DIMENSIONS: readonly UsageDimension[] = USAGE_UI_DIMENSIONS.filte
 const ORG_WIDE_DIMENSIONS: readonly UsageDimension[] = USAGE_UI_DIMENSIONS;
 
 export type ActiveUsageFilter = {
-  dimension: UsageDimension;
+  dimension: ActiveUsageDimension;
   direction: UsageFilterDirection;
   value: string;
 };
@@ -67,17 +86,37 @@ export function filterValuesFor(
 
 /** The tRPC input fragment for the active filters, omitting empty lists. */
 export function toUsageAnalyticsFilterInput(filters: UsageFilters) {
-  return pickUsageFiltersInput(filters);
+  const input: ReturnType<typeof pickUsageFiltersInput> & LegacyGatewayProviderFilters =
+    pickUsageFiltersInput(filters);
+  if (filters.providers !== undefined && filters.providers.length > 0) {
+    input.providers = filters.providers;
+  }
+  if (filters.excludedProviders !== undefined && filters.excludedProviders.length > 0) {
+    input.excludedProviders = filters.excludedProviders;
+  }
+  return input;
 }
 
 export function hasActiveUsageFilters(filters: UsageFilters): boolean {
-  return USAGE_FILTER_KEYS.some(key => filters[key].length > 0);
+  return (
+    USAGE_FILTER_KEYS.some(key => filters[key].length > 0) ||
+    (filters.providers?.length ?? 0) > 0 ||
+    (filters.excludedProviders?.length ?? 0) > 0
+  );
 }
 
 /** Every active filter in stable order, for the active chip row. */
 export function activeUsageFilters(filters: UsageFilters): ActiveUsageFilter[] {
   const active: ActiveUsageFilter[] = [];
   for (const dimension of USAGE_UI_DIMENSIONS) {
+    if (dimension === 'inferenceProvider') {
+      for (const direction of ['include', 'exclude'] as const) {
+        const values = filters[USAGE_DIMENSION_FILTER_FIELDS.provider[direction]] ?? [];
+        for (const value of values) {
+          active.push({ dimension: 'provider', direction, value });
+        }
+      }
+    }
     for (const direction of ['include', 'exclude'] as const) {
       for (const value of filterValuesFor(filters, dimension, direction)) {
         active.push({ dimension, direction, value });
@@ -107,16 +146,25 @@ export function addUsageFilter(
   return next;
 }
 
+function filterKeyForActiveDimension(
+  dimension: ActiveUsageDimension,
+  direction: UsageFilterDirection
+): keyof UsageFilters {
+  return dimension === 'provider'
+    ? USAGE_DIMENSION_FILTER_FIELDS.provider[direction]
+    : usageFilterKeyFor(dimension, direction);
+}
+
 // eslint-disable-next-line max-params -- filter updates consistently take the state, dimension, direction and value
 export function removeUsageFilter(
   filters: UsageFilters,
-  dimension: UsageDimension,
+  dimension: ActiveUsageDimension,
   direction: UsageFilterDirection,
   value: string
 ): UsageFilters {
-  const key = usageFilterKeyFor(dimension, direction);
+  const key = filterKeyForActiveDimension(dimension, direction);
   const existing = filters[key];
-  if (!existing.includes(value)) {
+  if (existing === undefined || !existing.includes(value)) {
     return filters;
   }
   const next: UsageFilters = {
@@ -147,20 +195,21 @@ const DIMENSION_LABEL_KEYS = {
   mode: 'todos.listSettings.mode',
   user: 'agentChat.messageDetails.roleUser',
   inferenceProvider: 'agentChat.contextUsage.provider',
+  provider: 'agentChat.contextUsage.provider',
   project: 'agentChat.sessionFilter.project',
-} as const satisfies Record<UsageDimension, string>;
+} as const satisfies Record<ActiveUsageDimension, string>;
 
 /**
  * Resolves active and suggested user ids to the member's email or name.
  * Existing keys are reused so English copy is not duplicated across catalogs.
  */
-export function usageDimensionLabelKey(dimension: UsageDimension): string {
+export function usageDimensionLabelKey(dimension: ActiveUsageDimension): string {
   return DIMENSION_LABEL_KEYS[dimension];
 }
 
 /** The label of a filter value: a member for a user id, a name for a provider, else the value. */
 export function usageFilterValueLabel(
-  dimension: UsageDimension,
+  dimension: ActiveUsageDimension,
   value: string,
   userLabel: (userId: string) => string
 ): string {

@@ -344,6 +344,21 @@ describe('detectZeroSuccess', () => {
     expect(detectZeroSuccess(rows, { workedPrior7d: new Set(), windowMinutes: 15 })).toEqual([]);
   });
 
+  it('gates a tRPC procedure on prior 2xx history instead of deployment first-seen', () => {
+    const rows = rowsForActors(actors, { route: '/api/trpc/user.get' }, 2);
+    const key = servedKey('POST', '/api/trpc/user.get');
+    expect(
+      detectZeroSuccess(rows, {
+        workedPrior7d: new Set(),
+        firstSeenInDeployment: new Set([key]),
+        windowMinutes: 15,
+      })
+    ).toEqual([]);
+    expect(
+      detectZeroSuccess(rows, { workedPrior7d: new Set([key]), windowMinutes: 15 })
+    ).toHaveLength(1);
+  });
+
   it('does not fire on WAF, 404, 405, 415, or synthetic evidence', () => {
     for (const overrides of [
       { wafAction: 'block' },

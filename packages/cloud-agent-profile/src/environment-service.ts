@@ -59,6 +59,7 @@ import {
   allowedDraftRunCondition,
   buildEnvironmentOwnershipCondition,
   environmentContainsRepository,
+  setupRunOwnershipCondition,
   type EnvironmentSelection,
 } from './environment-lookup';
 import {
@@ -388,6 +389,28 @@ async function applySecretChanges(
   }
 
   return changed;
+}
+
+async function lockDraftSetupRun(
+  tx: EnvironmentTransaction,
+  environmentId: string,
+  owner: EnvironmentOwner
+) {
+  const [run] = await tx
+    .select({
+      id: cloud_agent_environment_setup_runs.id,
+      data: cloud_agent_environment_setup_runs.data,
+    })
+    .from(cloud_agent_environment_setup_runs)
+    .where(
+      and(
+        eq(cloud_agent_environment_setup_runs.draft_environment_id, environmentId),
+        setupRunOwnershipCondition(owner)
+      )
+    )
+    .for('update')
+    .limit(1);
+  return run;
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -840,6 +863,7 @@ async function updateEnvironmentInternal(
   let environment: CloudAgentEnvironment;
   let state: ReturnType<typeof deriveUpdateState>;
   let networkRows: Awaited<ReturnType<typeof networkSecretRow>>[] = [];
+  let lockedSetupRun: Awaited<ReturnType<typeof lockDraftSetupRun>> | undefined;
 
   if (lockedEnvironment !== undefined) {
     environment = lockedEnvironment;
@@ -889,6 +913,9 @@ async function updateEnvironmentInternal(
     if (input.owner.type === 'organization') {
       await lockActiveOrganization(tx, input.owner.id);
     }
+    if (finalSecretChanges.size > 0) {
+      lockedSetupRun = await lockDraftSetupRun(tx, input.environmentId, input.owner);
+    }
     const [locked] = await tx
       .select()
       .from(cloud_agent_environments)
@@ -917,6 +944,9 @@ async function updateEnvironmentInternal(
   } else {
     if (input.owner.type === 'organization') {
       await lockActiveOrganization(tx, input.owner.id);
+    }
+    if (finalSecretChanges.size > 0) {
+      lockedSetupRun = await lockDraftSetupRun(tx, input.environmentId, input.owner);
     }
     const [locked] = await tx
       .select()
@@ -985,6 +1015,21 @@ async function updateEnvironmentInternal(
   if (secretChanges !== undefined && secretChanges.length > 0) {
     if (await applySecretChanges(tx, input.environmentId, sealedSecrets, secretChanges)) {
       state.buildInputsChanged = true;
+    }
+  }
+
+  if (lockedSetupRun !== undefined && environment.is_draft) {
+    const generatedKeys = Array.isArray(lockedSetupRun.data.generated_secret_keys)
+      ? lockedSetupRun.data.generated_secret_keys
+      : [];
+    const remainingKeys = generatedKeys.filter(key => !finalSecretChanges.has(key));
+    if (remainingKeys.length !== generatedKeys.length) {
+      await tx
+        .update(cloud_agent_environment_setup_runs)
+        .set({
+          data: sql`${cloud_agent_environment_setup_runs.data} || ${JSON.stringify({ generated_secret_keys: remainingKeys })}::jsonb`,
+        })
+        .where(eq(cloud_agent_environment_setup_runs.id, lockedSetupRun.id));
     }
   }
 

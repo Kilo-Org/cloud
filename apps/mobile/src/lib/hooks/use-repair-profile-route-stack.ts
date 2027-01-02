@@ -24,10 +24,8 @@ import {
   profileStackRepair,
   withRebuiltParents,
 } from '@/lib/profile-route-stack';
-import {
-  notePendingProfileRetirement,
-  takeRetirableProfileRoutes,
-} from '@/lib/profile-stack-retirement';
+import { notePendingProfileRetirement } from '@/lib/profile-stack-retirement';
+import { useRetireProfileRouteStack } from './use-retire-profile-route-stack';
 
 /** The navigation object a screen of a Stack sees. */
 type StackNavigation = NativeStackNavigationProp<Record<string, undefined>>;
@@ -152,29 +150,5 @@ export function useRepairProfileRouteStack({
     return unsubscribeDecide;
   }, [navigation, organizationId, parents, profile, router, screenPath, self, stack]);
 
-  // The rebuilt copy of a repaired screen is what finishes the repair: every
-  // profile screen watches the Stack for the state that puts a rebuilt copy on
-  // top, and removes the original below it then. Watching here rather than in the
-  // repairing screen is what makes the removal happen at all — the repairing
-  // screen is covered (and unmounted) by the time its rebuilt copy lands.
-  useEffect(() => {
-    const retire = () => {
-      const state = navigation.getState();
-      const next = takeRetirableProfileRoutes({
-        routes: state.routes,
-        index: state.index,
-        stack,
-        now: Date.now(),
-      });
-      if (next === null) {
-        return;
-      }
-      navigation.reset({ ...state, routes: next.routes, index: next.index });
-    };
-    // A screen can mount after the state that retired its original was applied by
-    // another instance, and a navigator reports no further event for a stack that
-    // is already settled, so judge the stack once as this instance mounts.
-    retire();
-    return navigation.addListener('state', retire);
-  }, [navigation, stack]);
+  useRetireProfileRouteStack(navigation, stack);
 }

@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { getQueryErrorCode } from '@/lib/trpc/query-error';
 import { useTRPC } from '@/lib/trpc/utils';
 import { formatDateLabel } from '../helpers';
-import { toCondition, toCurrentAllocations, toDetailPresentation } from './mappers';
+import { toCondition, toCurrentAllocations } from './mappers';
 import { OrgKiloPassDetailView } from './OrgKiloPassDetailView';
 import { childAllocationInput } from './selection';
 import type { OrgKiloPassCondition } from './types';
@@ -28,9 +28,10 @@ export function OrgKiloPassDetail({
   const [isRefreshingPlan, setIsRefreshingPlan] = useState(false);
   const { openBillingPortal, isOpeningPortal } = useOpenBillingPortal(organizationId);
   const hasReconciledPayment = useRef(false);
-  const [draftAllocations, setDraftAllocations] = useState<ReturnType<
-    typeof getAllocations
-  > | null>(null);
+  const [draft, setDraft] = useState<{
+    allocations: ReturnType<typeof getAllocations>;
+    planVersion: number;
+  } | null>(null);
 
   const invalidateKiloPass = async ({ includeBillingHistory = false } = {}) => {
     const queryKeys = [
@@ -47,7 +48,7 @@ export function OrgKiloPassDetail({
     trpc.organizations.kiloPass.updateAllocation.mutationOptions({
       onSuccess: async () => {
         setIsEditing(false);
-        setDraftAllocations(null);
+        setDraft(null);
         setStalePlanMessage(undefined);
         await invalidateKiloPass();
       },
@@ -125,18 +126,25 @@ export function OrgKiloPassDetail({
   }
 
   const detail = detailQuery.data;
-  const presentation = toDetailPresentation(detail);
   const nextAllocations = getAllocations(detail.nextAllocations);
-  const editingAllocations = draftAllocations ?? nextAllocations;
+  const editingAllocations = draft?.allocations ?? nextAllocations;
   const latestRun = detail.latestRun;
+  const visibleStalePlanMessage =
+    stalePlanMessage ??
+    (isEditing && draft !== null && draft.planVersion !== detail.planVersion
+      ? 'Refresh to load the latest assignments before saving.'
+      : undefined);
 
   const onEditDistribution = () => {
-    setDraftAllocations(getAllocations(detail.nextAllocations));
+    setDraft({
+      allocations: getAllocations(detail.nextAllocations),
+      planVersion: detail.planVersion,
+    });
     setStalePlanMessage(undefined);
     setIsEditing(true);
   };
   const onCancelDistribution = () => {
-    setDraftAllocations(null);
+    setDraft(null);
     setStalePlanMessage(undefined);
     setIsEditing(false);
   };
@@ -146,8 +154,11 @@ export function OrgKiloPassDetail({
     void (async () => {
       try {
         const fresh = await detailQuery.refetch();
-        if (fresh.data) {
-          setDraftAllocations(getAllocations(fresh.data.nextAllocations));
+        if (!fresh.isError && fresh.data) {
+          setDraft({
+            allocations: getAllocations(fresh.data.nextAllocations),
+            planVersion: fresh.data.planVersion,
+          });
           setStalePlanMessage(undefined);
         } else {
           toast.error('Could not refresh pass assignments. Try again.');
@@ -197,10 +208,10 @@ export function OrgKiloPassDetail({
       organizationName={organizationName}
       commercialState={detail.commercialState}
       condition={condition}
-      terms={presentation.terms}
+      terms={detail.terms}
       totalPasses={detail.paidSeatCount}
       upcomingTotalPasses={detail.nextPaidSeatCount}
-      cadence={presentation.cadence}
+      cadence={detail.cadence}
       paidThrough={formatDateLabel(detail.paidThrough, '—')}
       currentWindow={
         detail.currentWindow
@@ -218,23 +229,30 @@ export function OrgKiloPassDetail({
       }
       restartHref={`/organizations/${organizationId}/subscriptions/kilo-pass/setup`}
       isEditing={isEditing}
-      stalePlanMessage={stalePlanMessage}
+      stalePlanMessage={visibleStalePlanMessage}
       onEditDistribution={onEditDistribution}
       onCancelDistribution={onCancelDistribution}
       onResetDistribution={onResetDistribution}
       onChildAllocationChange={(childOrganizationId, passCount) =>
-        setDraftAllocations(current =>
-          (current ?? getAllocations(detail.nextAllocations)).map(allocation =>
-            allocation.organizationId === childOrganizationId
-              ? { ...allocation, passCount }
-              : allocation
-          )
-        )
+        setDraft(current => {
+          const base = current ?? {
+            allocations: getAllocations(detail.nextAllocations),
+            planVersion: detail.planVersion,
+          };
+          return {
+            ...base,
+            allocations: base.allocations.map(allocation =>
+              allocation.organizationId === childOrganizationId
+                ? { ...allocation, passCount }
+                : allocation
+            ),
+          };
+        })
       }
       onSaveDistribution={() =>
         updateAllocation.mutate({
           organizationId,
-          expectedPlanVersion: detail.planVersion,
+          expectedPlanVersion: draft?.planVersion ?? detail.planVersion,
           allocations: childAllocationInput(editingAllocations),
         })
       }

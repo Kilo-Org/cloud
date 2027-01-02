@@ -368,6 +368,10 @@ export type GlanceableLiveActivityProps = GlanceableLiveActivityContentState & {
   notice?: string;
   /** An Approve pressed on the card is in flight; omitted otherwise. */
   approving?: boolean;
+  /** Local-only binding of the displayed ask; never present in a server push. */
+  approveSessionId?: string;
+  /** Local-only binding of the displayed ask; never present in a server push. */
+  approvePermissionId?: string;
 };
 
 /**

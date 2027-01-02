@@ -14,10 +14,17 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
+import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type * as OrganizationAuditLogsModule from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { computeDatabaseUrl } from '@kilocode/db';
 import { and, desc, eq } from 'drizzle-orm';
 import type { McpCatalogItem } from '@/lib/organizations/guardrails/catalog';
 import { MAX_MCP_IDENTITY_KEY_LENGTH } from '@/lib/organizations/guardrails/guardrails-policy';
+import {
+  collectPlanNodes,
+  type CapturedQuery,
+  type PlanNode,
+} from '@/tests/helpers/pg-explain.helper';
 import {
   MAX_ORGANIZATION_GUARDRAILS,
   organizationGuardrailLockKey,
@@ -53,6 +60,17 @@ jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => {
+  const actual = jest.requireActual<typeof OrganizationAuditLogsModule>(
+    '@kilocode/web-shared/lib/organizations/organization-audit-logs'
+  );
+  return {
+    ...actual,
+    createAuditLog: jest.fn(actual.createAuditLog),
+    createAuditLogs: jest.fn(actual.createAuditLogs),
+  };
+});
 
 // The connection tests seed thousands of events and run EXPLAIN ANALYZE.
 jest.setTimeout(30_000);
@@ -1334,6 +1352,53 @@ describe('organization guardrails router', () => {
       expect((await latestAuditLog()).message).toBe('Enabled MCP server pkg (npm:pkg)');
     });
 
+    it('rolls back the status update when audit logging fails and passes the transaction', async () => {
+      const { caller, added } = await addPackage();
+      const createAudit = jest.mocked(createAuditLog);
+      createAudit.mockClear();
+      createAudit.mockRejectedValueOnce(new Error('Audit write failed'));
+      const transactionSpy = jest.spyOn(db, 'transaction');
+
+      await expect(
+        caller.organizations.mcpGuardrails.setStatus({
+          organizationId,
+          guardrailId: added.id,
+          status: 'disabled',
+        })
+      ).rejects.toThrow('Audit write failed');
+
+      const [entry] = createAudit.mock.calls[0] ?? [];
+      expect(entry?.tx).toBeDefined();
+      expect(entry?.tx).not.toBe(db);
+      expect(transactionSpy).toHaveBeenCalledTimes(1);
+      const [stored] = await db
+        .select()
+        .from(organization_guardrails)
+        .where(eq(organization_guardrails.id, added.id));
+      expect(stored?.status).toBe('enabled');
+      expect((await latestAuditLog()).action).toBe('organization.guardrail.add');
+    });
+
+    it('rejects with NOT_FOUND and writes no audit log when the guardrail disappears before the update', async () => {
+      const { caller, added } = await addPackage();
+      const createAudit = jest.mocked(createAuditLog);
+      createAudit.mockClear();
+      const commitTransaction = db.transaction.bind(db);
+      jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+        await db.delete(organization_guardrails).where(eq(organization_guardrails.id, added.id));
+        return commitTransaction(run);
+      });
+
+      await expect(
+        caller.organizations.mcpGuardrails.setStatus({
+          organizationId,
+          guardrailId: added.id,
+          status: 'disabled',
+        })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Guardrail not found' });
+      expect(createAudit).not.toHaveBeenCalled();
+    });
+
     it('deletes an guardrail and audits it', async () => {
       const { caller, added } = await addPackage();
 
@@ -1636,7 +1701,6 @@ describe('organization guardrails router', () => {
       await db.insert(organization_mcp_connect_events).values(values);
 
       const caller = await createCallerForRouter(testRouter, owner.id);
-      type CapturedQuery = { text: string; params: unknown[] };
       const originalQuery = pool.query.bind(pool);
       const captured: CapturedQuery[] = [];
       const querySpy = jest.spyOn(pool, 'query').mockImplementation(((...args: unknown[]) => {
@@ -1734,25 +1798,6 @@ describe('organization guardrails router', () => {
       );
       expect(legacyQuery.text).toMatch(/\bOFFSET\s+\$\d+/i);
 
-      type PlanNode = {
-        'Node Type'?: string;
-        'Relation Name'?: string;
-        'Index Name'?: string;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
       const client = await pool.connect();
       let explain: { rows: Record<string, unknown>[] };
       try {
@@ -1998,29 +2043,6 @@ describe('organization guardrails router', () => {
       await db.insert(organization_mcp_connect_events).values(values);
       await pool.query('VACUUM (ANALYZE) organization_mcp_connect_events');
 
-      type CapturedQuery = { text: string; params: unknown[] };
-      type PlanNode = {
-        'Node Type'?: string;
-        'Relation Name'?: string;
-        'Index Name'?: string;
-        'Actual Rows'?: number;
-        'Actual Loops'?: number;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
-
       const caller = await createCallerForRouter(testRouter, owner.id);
       for (const filters of [{}, { decision: 'denied' as const }, { client: 'cli' }]) {
         const originalQuery = pool.query.bind(pool);
@@ -2207,27 +2229,6 @@ describe('organization guardrails router', () => {
       }
       await db.insert(organization_mcp_connect_events).values(values);
 
-      type CapturedQuery = { text: string; params: unknown[] };
-      type PlanNode = {
-        'Node Type'?: string;
-        'Join Type'?: string;
-        'Relation Name'?: string;
-        'Actual Rows'?: number;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
       const hasRelation = (node: PlanNode, relation: string): boolean =>
         node['Relation Name'] === relation ||
         (node.Plans ?? []).some(child => hasRelation(child, relation));
@@ -2318,28 +2319,6 @@ describe('organization guardrails router', () => {
       // Two passes ensure the visibility map marks the newly inserted pages as all-visible.
       await pool.query('VACUUM (ANALYZE, FREEZE) organization_mcp_connect_events');
       await pool.query('VACUUM (ANALYZE, FREEZE) organization_mcp_connect_events');
-
-      type CapturedQuery = { text: string; params: unknown[] };
-      type PlanNode = {
-        'Node Type'?: string;
-        'Relation Name'?: string;
-        'Index Name'?: string;
-        'Heap Fetches'?: number;
-        Plans?: PlanNode[];
-      };
-      const collectPlanNodes = (value: unknown, nodes: PlanNode[] = []): PlanNode[] => {
-        if (Array.isArray(value)) {
-          for (const item of value) collectPlanNodes(item, nodes);
-          return nodes;
-        }
-        if (value === null || typeof value !== 'object') return nodes;
-        const record = value as Record<string, unknown>;
-        if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-        for (const [key, child] of Object.entries(record)) {
-          if (key !== 'Node Type') collectPlanNodes(child, nodes);
-        }
-        return nodes;
-      };
 
       const caller = await createCallerForRouter(testRouter, owner.id);
       const originalQuery = pool.query.bind(pool);

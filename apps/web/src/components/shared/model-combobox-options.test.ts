@@ -2,7 +2,6 @@ import { describe, expect, it } from '@jest/globals';
 import type { ModelOption } from './ModelCombobox';
 import {
   buildModelListLayout,
-  buildModelOptionGroups,
   computeVirtualWindowRange,
   createModelOptionGroupingIndex,
   createModelSearchIndex,
@@ -38,7 +37,13 @@ describe('model combobox options', () => {
       },
     ] satisfies ModelOption[];
 
-    expect(buildModelOptionGroups(options, [])).toEqual([
+    expect(
+      groupIndexedModelOptions(createModelSearchIndex(options), []).map(group => ({
+        id: group.id,
+        heading: group.heading,
+        models: group.entries.map(entry => entry.model),
+      }))
+    ).toEqual([
       { id: 'provider:anthropic-local', heading: 'Anthropic Local', models: [options[0]] },
       { id: 'provider:custom-openai', heading: 'Custom OpenAI', models: [options[1]] },
     ]);
@@ -59,10 +64,14 @@ describe('model combobox options', () => {
     const other = { id: 'provider/other-model', name: 'Other Gateway model' };
 
     expect(
-      buildModelOptionGroups(
-        [other, secondPreferred, preferred],
-        [preferred.id, secondPreferred.id]
-      )
+      groupIndexedModelOptions(createModelSearchIndex([other, secondPreferred, preferred]), [
+        preferred.id,
+        secondPreferred.id,
+      ]).map(group => ({
+        id: group.id,
+        heading: group.heading,
+        models: group.entries.map(entry => entry.model),
+      }))
     ).toEqual([
       { id: 'recommended', heading: 'Recommended', models: [preferred, secondPreferred] },
       { id: 'all-models', heading: 'All Models', models: [other] },
@@ -82,11 +91,15 @@ describe('model combobox options', () => {
     const otherGatewayModel = { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4' };
 
     expect(
-      buildModelOptionGroups(
-        [gatewayModel, providerModel, otherGatewayModel],
+      groupIndexedModelOptions(
+        createModelSearchIndex([gatewayModel, providerModel, otherGatewayModel]),
         [otherGatewayModel.id],
         new Set(['remote:anthropic-local:shared/model.id', 'openai/gpt-5'])
-      )
+      ).map(group => ({
+        id: group.id,
+        heading: group.heading,
+        models: group.entries.map(entry => entry.model),
+      }))
     ).toEqual([
       { id: 'favorites', heading: 'Favorites', models: [gatewayModel, providerModel] },
       { id: 'recommended', heading: 'Recommended', models: [otherGatewayModel] },
@@ -318,22 +331,31 @@ describe('model combobox options', () => {
       filteredGroups.map(group => ({
         id: group.id,
         heading: group.heading,
-        entries: group.entries.map(entry => ({ model: entry.model, isFavorite: entry.isFavorite })),
-      }))
-    ).toEqual(
-      buildModelOptionGroups(
-        matching.map(entry => entry.model),
-        preferredModels,
-        favoriteIds
-      ).map(group => ({
-        id: group.id,
-        heading: group.heading,
-        entries: group.models.map(model => ({
-          model,
-          isFavorite: isFavoriteOption(model, favoriteIds),
+        entries: group.entries.map(entry => ({
+          model: entry.model,
+          isFavorite: entry.isFavorite,
         })),
       }))
-    );
+    ).toEqual([
+      {
+        id: 'provider:alpha',
+        heading: 'Alpha',
+        entries: [{ model: models[1], isFavorite: false }],
+      },
+      {
+        id: 'provider:beta',
+        heading: 'Beta',
+        entries: [{ model: models[2], isFavorite: false }],
+      },
+      {
+        id: 'recommended',
+        heading: 'Recommended',
+        entries: [
+          { model: models[6], isFavorite: false },
+          { model: models[5], isFavorite: false },
+        ],
+      },
+    ]);
   });
 
   it('reuses the precomputed grouping index without sorting or preferred-list scans per query', () => {
@@ -406,19 +428,29 @@ describe('model combobox options', () => {
     } satisfies ModelOption;
 
     expect(
-      buildModelOptionGroups(
-        [kiloCliModel, otherKiloModel],
+      groupIndexedModelOptions(
+        createModelSearchIndex([kiloCliModel, otherKiloModel]),
         [],
         new Set(['remote:kilo:anthropic/claude-sonnet-4'])
-      )
+      ).map(group => ({
+        id: group.id,
+        heading: group.heading,
+        models: group.entries.map(entry => entry.model),
+      }))
     ).toEqual([
       { id: 'favorites', heading: 'Favorites', models: [kiloCliModel] },
       { id: 'provider:kilo', heading: 'Kilo', models: [otherKiloModel] },
     ]);
 
-    expect(buildModelOptionGroups([kiloCliModel, otherKiloModel], [])).toEqual([
-      { id: 'provider:kilo', heading: 'Kilo', models: [kiloCliModel, otherKiloModel] },
-    ]);
+    expect(
+      groupIndexedModelOptions(createModelSearchIndex([kiloCliModel, otherKiloModel]), []).map(
+        group => ({
+          id: group.id,
+          heading: group.heading,
+          models: group.entries.map(entry => entry.model),
+        })
+      )
+    ).toEqual([{ id: 'provider:kilo', heading: 'Kilo', models: [kiloCliModel, otherKiloModel] }]);
   });
 });
 

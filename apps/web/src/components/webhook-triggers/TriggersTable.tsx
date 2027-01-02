@@ -43,9 +43,9 @@ export type TriggerItem = {
 
 type TriggersTableProps = {
   triggers: TriggerItem[];
-  onCopyUrl: (triggerId: string) => void;
+  onCopyUrl?: (triggerId: string) => void;
   onDelete?: (triggerId: string, githubRepo: string) => void;
-  copiedTriggerId: string | null;
+  copiedTriggerId?: string | null;
   getEditUrl: (triggerId: string) => string;
   showCopy?: boolean;
   showEdit?: boolean;
@@ -77,7 +77,8 @@ export const TriggersTable = memo(function TriggersTable({
   invokingTriggerId,
   isInvokeDisabled,
 }: TriggersTableProps) {
-  const hasActions = showCopy || showEdit || showDelete || onInvoke !== undefined;
+  const copyEnabled = showCopy && onCopyUrl !== undefined;
+  const hasActions = copyEnabled || showEdit || showDelete || onInvoke !== undefined;
   const showAuthColumn = triggers.some(trigger => trigger.webhookAuthConfigured != null);
 
   return (
@@ -104,7 +105,7 @@ export const TriggersTable = memo(function TriggersTable({
               isCopied={copiedTriggerId === trigger.triggerId}
               editUrl={getEditUrl(trigger.triggerId)}
               showAuthColumn={showAuthColumn}
-              showCopy={showCopy}
+              showCopy={copyEnabled}
               showEdit={showEdit}
               showDelete={showDelete}
               editLabel={editLabel}
@@ -123,7 +124,7 @@ export const TriggersTable = memo(function TriggersTable({
 
 type TriggerRowProps = {
   trigger: TriggerItem;
-  onCopyUrl: (triggerId: string) => void;
+  onCopyUrl?: (triggerId: string) => void;
   onDelete?: (triggerId: string, githubRepo: string) => void;
   isCopied: boolean;
   editUrl: string;
@@ -231,7 +232,7 @@ const TriggerRow = memo(function TriggerRow({
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => onCopyUrl(trigger.triggerId)}
+                onClick={() => onCopyUrl?.(trigger.triggerId)}
                 title="Copy Webhook URL"
               >
                 {isCopied ? (

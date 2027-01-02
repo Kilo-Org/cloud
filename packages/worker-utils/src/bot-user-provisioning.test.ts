@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, expect, it } from 'vitest';
+import {
+  OPENROUTER_PROVIDER_HASH_PEPPER,
+  VERCEL_PROVIDER_HASH_PEPPER,
+} from '../../db/src/provider-safety-identifier';
 import {
   BOT_AVATAR_PLACEHOLDER,
   buildBotUserInsertValues,
@@ -179,6 +184,24 @@ describe('bot user provisioning', () => {
     ['not-an-email', 'not-an-email'],
   ])('normalizes %j to %j like the canonical email rule', (email, expected) => {
     expect(normalizeEmail(email)).toBe(expected);
+  });
+
+  it('matches the canonical cross-runtime safety identifier vectors', async () => {
+    const hash = (value: string, encoding: 'base64' | 'hex') =>
+      createHash('sha256').update(value).digest(encoding);
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const vercelExpected = hash('d20250815' + VERCEL_PROVIDER_HASH_PEPPER + userId, 'base64');
+    const openRouterHash = hash('d20250815' + OPENROUTER_PROVIDER_HASH_PEPPER + userId, 'base64');
+    const organizationId = 'synthetic-upstream-org';
+    const upstreamExpected = hash(`${organizationId}-${openRouterHash}-${openRouterHash}`, 'hex');
+
+    const identifiers = await generateBotUserSafetyIdentifiers(userId);
+    expect(identifiers.vercel_downstream_safety_identifier).toBe(vercelExpected);
+    expect(identifiers.openrouter_downstream_safety_identifier).toBe(openRouterHash);
+    expect(identifiers.openrouter_upstream_safety_identifier).toBeNull();
+
+    const upstream = await generateBotUserSafetyIdentifiers(userId, organizationId);
+    expect(upstream.openrouter_upstream_safety_identifier).toBe(upstreamExpected);
   });
 
   it('persists every bot default and safety identifier', async () => {

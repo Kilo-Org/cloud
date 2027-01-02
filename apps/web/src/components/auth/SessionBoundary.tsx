@@ -1,6 +1,7 @@
 'use client';
 
-import type { PropsWithChildren } from 'react';
+import { useEffect, type PropsWithChildren } from 'react';
+import { toast } from 'sonner';
 import { useUtsBrowserStatus } from './uts-browser-status-context';
 
 /**
@@ -10,6 +11,9 @@ import { useUtsBrowserStatus } from './uts-browser-status-context';
  */
 export function SessionBoundary({ children }: PropsWithChildren) {
   const status = useUtsBrowserStatus();
+  useEffect(() => {
+    if (status?.sessionEnded === true) toast.dismiss();
+  }, [status?.sessionEnded]);
   if (status?.sessionEnded === true) {
     return (
       <main className="bg-background text-foreground flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center">

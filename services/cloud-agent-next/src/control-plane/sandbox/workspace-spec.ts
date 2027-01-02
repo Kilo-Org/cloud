@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
 import { STORED_SANDBOX_PROVIDERS } from '../../sandbox-v1-catalog.js';
+import { SANDBOX_WORKSPACE_MODES } from '../../shared/control-plane-protocol.js';
 import {
   isolatedReadOnlyRepositorySchema,
   isolatedRepositoryPolicy,
@@ -31,7 +32,7 @@ export type WorkspaceContract = (typeof WORKSPACE_CONTRACTS)[number];
 export const WORKSPACE_DESIRED_STATES = ['stopped', 'preparing', 'ready', 'deleted'] as const;
 export type WorkspaceDesiredState = (typeof WORKSPACE_DESIRED_STATES)[number];
 
-export const WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
+export { SANDBOX_WORKSPACE_MODES as WORKSPACE_MODES };
 
 /** The runtime harness a workspace is pinned to. Kilo v2 is the only harness. */
 export const WORKSPACE_HARNESS_KILO2 = 'kilo2';
@@ -94,7 +95,7 @@ export type IsolatedRepositoryAuthority = z.infer<typeof repositoryAuthoritySche
  */
 export const workspaceSpecPayloadSchema = z
   .object({
-    mode: z.enum(WORKSPACE_MODES),
+    mode: z.enum(SANDBOX_WORKSPACE_MODES),
     directory: z.string().min(1).max(1024),
     owner: workspaceOwnerSchema,
     factoryGrantId: z.uuid().optional(),
@@ -223,6 +224,27 @@ export function readWorkspaceSpec(db: WorkspaceSpecDatabase): WorkspaceSpecRecor
     .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
     .get();
   return row === undefined ? null : toRecord(row);
+}
+
+export type LaunchWorkspaceSpecRead =
+  | { kind: 'absent' }
+  | { kind: 'deleted' }
+  | { kind: 'present'; record: () => WorkspaceSpecRecord };
+
+/**
+ * Reads the single workspace row once for a queued launch phase, leaving spec decoding until the
+ * phase reaches the point where it previously validated the record. Deleted rows short-circuit
+ * without decoding their payload.
+ */
+export function readWorkspaceSpecForLaunch(db: WorkspaceSpecDatabase): LaunchWorkspaceSpecRead {
+  const row = db
+    .select()
+    .from(workspaceSpecTable)
+    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .get();
+  if (row === undefined) return { kind: 'absent' };
+  if (row.desired_state === 'deleted') return { kind: 'deleted' };
+  return { kind: 'present', record: () => toRecord(row) };
 }
 
 /** How long the narrow workspace policy projection stays cached per DO client. */
@@ -356,6 +378,16 @@ export class WorkspaceSpecConflictError extends Error {
 }
 
 /**
+ * New rows persist idle timeout in its column and placement provider/BYOC in
+ * their canonical top-level/binding fields, so `spec_json` omits the copies.
+ */
+function serializeWorkspaceSpec(spec: WorkspaceSpecPayload): string {
+  const { idleTimeoutMs: _idleTimeoutMs, ...canonical } = spec;
+  const { provider: _provider, byoc: _byoc, ...placement } = spec.placement;
+  return JSON.stringify({ ...canonical, placement });
+}
+
+/**
  * Writes the workspace row once. Replaying adoption preserves the stored spec
  * and preparation state. A sandbox cannot adopt a different workspace.
  */
@@ -377,7 +409,7 @@ export function adoptWorkspaceSpec(
     harness: WORKSPACE_HARNESS_KILO2,
     origin: input.origin,
     idle_timeout_ms: input.spec.idleTimeoutMs,
-    spec_json: JSON.stringify(input.spec),
+    spec_json: serializeWorkspaceSpec(input.spec),
     prepare_spec_json: null,
     spec_revision: 1,
     desired_state: 'stopped',

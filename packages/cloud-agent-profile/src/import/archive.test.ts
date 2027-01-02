@@ -178,6 +178,52 @@ describe('decodeConfigArchive', () => {
     expect(decoded.entries.map(entry => entry.path)).toEqual(['SKILL.md']);
   });
 
+  test('skips POSIX symlink entries with a warning instead of decoding the target path', () => {
+    const decoded = decodeConfigArchive(
+      buildStoredZip([
+        {
+          path: 'kilo-config/agent/reviewer.md',
+          content: 'Review.',
+          versionMadeBy: (3 << 8) | 20,
+          externalFileAttributes: 0o100644 << 16,
+        },
+        {
+          path: 'kilo-config/agent/secret.md',
+          content: '/home/user/.config/secret',
+          versionMadeBy: (3 << 8) | 20,
+          externalFileAttributes: 0o120777 << 16,
+        },
+        {
+          path: 'kilo-config/agent/darwin-link.md',
+          content: '/home/user/secret',
+          versionMadeBy: (19 << 8) | 20,
+          externalFileAttributes: 0o120777 << 16,
+        },
+        {
+          path: 'kilo-config/agent/windows-entry.md',
+          content: 'Windows.',
+          versionMadeBy: (0 << 8) | 20,
+          externalFileAttributes: 0o120777 << 16,
+        },
+      ])
+    );
+
+    expect(decoded.entries).toEqual([
+      { path: 'agent/reviewer.md', content: 'Review.' },
+      { path: 'agent/windows-entry.md', content: 'Windows.' },
+    ]);
+    const symlinkIssues = decoded.issues.filter(
+      issue => issue.code === 'invalid-entry-path' && issue.severity === 'warning'
+    );
+    expect(symlinkIssues.map(issue => issue.path).sort()).toEqual([
+      'agent/darwin-link.md',
+      'agent/secret.md',
+    ]);
+    for (const issue of symlinkIssues) {
+      expect(issue.message).toContain('symbolic links are not supported');
+    }
+  });
+
   test('reports invalid entry paths as warnings instead of dropping them silently', () => {
     const decoded = decodeConfigArchive(
       buildZip({ 'agent/reviewer.md': 'Review.', '/etc/passwd': 'nope' })

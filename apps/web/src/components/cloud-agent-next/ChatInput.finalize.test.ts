@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedomDom as installLinkedomDomBase } from './linkedom-test-utils';
 
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import type * as CloudAgentAttachmentUploadModule from '@/hooks/useCloudAgentAttachmentUpload';
@@ -80,75 +80,17 @@ if (typeof globalThis.cancelAnimationFrame === 'undefined') {
   });
 }
 
-type LinkedomParseHtml = (html: string) => {
-  document: Document;
-  window: typeof globalThis & {
-    Event: typeof Event;
-    HTMLTextAreaElement: typeof HTMLTextAreaElement;
-  };
-};
-
-/** linkedom lives in the monorepo pnpm store (transitive); resolve from here. */
-function installLinkedomDom(): {
-  cleanup: () => void;
-  container: HTMLElement;
-  window: Window;
-} {
-  const requireFromHere = createRequire(__filename);
-  const loadLinkedom = (): { parseHTML: LinkedomParseHtml } => {
-    try {
-      return requireFromHere('linkedom') as { parseHTML: LinkedomParseHtml };
-    } catch {
-      return requireFromHere(
-        '../../../../node_modules/.pnpm/linkedom@0.18.12/node_modules/linkedom'
-      ) as { parseHTML: LinkedomParseHtml };
-    }
-  };
-  const { parseHTML } = loadLinkedom();
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-
-  const previous = {
-    window: globalThis.window,
-    document: globalThis.document,
-    HTMLElement: globalThis.HTMLElement,
-    Element: globalThis.Element,
-    Node: globalThis.Node,
-    Event: globalThis.Event,
-    IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
-      .IS_REACT_ACT_ENVIRONMENT,
-  };
-
-  Object.assign(globalThis, {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-
+function installLinkedomDom() {
+  const dom = installLinkedomDomBase();
   // Linkedom has no layout, so the slash-command autocomplete's scrollIntoView
   // call would otherwise throw inside its effect.
-  if (!('scrollIntoView' in window.HTMLElement.prototype)) {
-    Object.defineProperty(window.HTMLElement.prototype, 'scrollIntoView', {
+  if (!('scrollIntoView' in dom.window.HTMLElement.prototype)) {
+    Object.defineProperty(dom.window.HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,
       value: () => {},
     });
   }
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-
-  return {
-    container: container as unknown as HTMLElement,
-    window: window as unknown as Window,
-    cleanup: () => {
-      Object.assign(globalThis, previous);
-    },
-  };
+  return dom;
 }
 
 function buildMockUpload(
@@ -160,6 +102,7 @@ function buildMockUpload(
     removeAttachment: jest.fn(),
     clearAttachments: jest.fn(),
     replaceAttachments: jest.fn(),
+    discardAttachments: jest.fn(),
     hasUploadingAttachments: false,
     getAttachmentsData: jest.fn<() => CloudAgentAttachments | undefined>(),
     finalizeAttachments: jest.fn(async () => undefined),

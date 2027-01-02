@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import {
@@ -64,6 +64,10 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       .run();
     sent = [];
     providerCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      providerCalls += 1;
+      throw new Error('paid launch must not reach the provider');
+    });
     env = {
       BENCH_DB: sqliteD1(sqlite),
       BENCH_QUEUE: {
@@ -83,6 +87,7 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
 
   afterEach(() => {
     sqlite.close();
+    vi.restoreAllMocks();
   });
 
   /** Register an active request whose plan has `pairs` fully staged as queued slots. */
@@ -92,6 +97,31 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     for (let bit = 0; bit < bits; bit += 1)
       if (isSet(bit)) bytes[bit >> 3] = (bytes[bit >> 3] ?? 0) | (1 << (bit & 7));
     return Buffer.from(bytes).toString('base64');
+  }
+
+  /**
+   * Wrap the sqlite-backed D1 so `onPrepare` runs at most once, before the first prepare
+   * whose SQL text contains `marker`. Every call still delegates to the wrapped database.
+   */
+  function hookPrepare(marker: string, onPrepare: () => void) {
+    const baseDb = sqliteD1(sqlite);
+    const hook = { fired: false };
+    const db = {
+      prepare(sqlText: string) {
+        if (sqlText.includes(marker) && !hook.fired) {
+          hook.fired = true;
+          onPrepare();
+        }
+        return baseDb.prepare(sqlText);
+      },
+      batch(statements: D1PreparedStatement[]) {
+        return baseDb.batch(statements);
+      },
+      exec(sqlText: string) {
+        return baseDb.exec(sqlText);
+      },
+    } as unknown as D1Database;
+    return { envWithHook: { ...env, BENCH_DB: db } as unknown as Env, hook };
   }
 
   function seedActiveRequest(
@@ -923,28 +953,13 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
     // Withdraw the serving evidence exactly between the launch's readiness read and its
     // reconcile: the wrapper runs the withdrawal the first time the reconcile SQL is prepared.
     const reconcileSql = `SET status = 'reused', reason = ?`;
-    const baseDb = sqliteD1(sqlite);
-    let withdrew = false;
-    const db = {
-      prepare(sqlText: string) {
-        if (sqlText.includes(reconcileSql) && !withdrew) {
-          withdrew = true;
-          sqlite
-            .prepare(
-              "UPDATE benchmark_profiles SET status = 'pending', run_id = NULL WHERE model = 'vendor/x'"
-            )
-            .run();
-        }
-        return baseDb.prepare(sqlText);
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return baseDb.batch(statements);
-      },
-      exec(sqlText: string) {
-        return baseDb.exec(sqlText);
-      },
-    } as unknown as D1Database;
-    const envWithHook = { ...env, BENCH_DB: db } as unknown as Env;
+    const { envWithHook } = hookPrepare(reconcileSql, () => {
+      sqlite
+        .prepare(
+          "UPDATE benchmark_profiles SET status = 'pending', run_id = NULL WHERE model = 'vendor/x'"
+        )
+        .run();
+    });
 
     const result = await startPaidRequestRun(envWithHook, requestId);
 
@@ -1220,46 +1235,32 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       )
       .run(engineIdentity);
     const runId = `user-paid-${requestId}`;
-    const baseDb = sqliteD1(sqlite);
-    let raced = false;
-    const db = {
-      prepare(sqlText: string) {
-        if (
-          !raced &&
-          sqlText.includes("SET status = 'failed', failure_reason = ?, failure_retryable = ?")
-        ) {
-          raced = true;
-          sqlite
-            .prepare(
-              `UPDATE benchmark_profiles SET status = 'pending', failure_reason = NULL
-              WHERE router = 'efficient' AND model = 'vendor/beta' AND variant = ''
-                AND engine_identity = ? AND repetitions = 3`
-            )
-            .run(engineIdentity);
-          sqlite
-            .prepare(
-              `INSERT INTO benchmark_runs
-                (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
-                  max_concurrency, repetitions, engine_identity, benchmark_user_id,
-                  benchmark_org_id, measurement_revision, admission_marker)
-              VALUES (?, 'efficient', 'decider', 'user', 'running', ?, 0.7, 3, 0, 3, ?,
-                'bot-internal-1', 'bench-org', 3, 'admitted:test')`
-            )
-            .run(runId, '2026-11-20T01:00:00.000Z', engineIdentity);
-        }
-        return baseDb.prepare(sqlText);
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return baseDb.batch(statements);
-      },
-      exec(sqlText: string) {
-        return baseDb.exec(sqlText);
-      },
-    } as unknown as D1Database;
+    const { envWithHook, hook } = hookPrepare(
+      "SET status = 'failed', failure_reason = ?, failure_retryable = ?",
+      () => {
+        sqlite
+          .prepare(
+            `UPDATE benchmark_profiles SET status = 'pending', failure_reason = NULL
+            WHERE router = 'efficient' AND model = 'vendor/beta' AND variant = ''
+              AND engine_identity = ? AND repetitions = 3`
+          )
+          .run(engineIdentity);
+        sqlite
+          .prepare(
+            `INSERT INTO benchmark_runs
+              (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+                max_concurrency, repetitions, engine_identity, benchmark_user_id,
+                benchmark_org_id, measurement_revision, admission_marker)
+            VALUES (?, 'efficient', 'decider', 'user', 'running', ?, 0.7, 3, 0, 3, ?,
+              'bot-internal-1', 'bench-org', 3, 'admitted:test')`
+          )
+          .run(runId, '2026-11-20T01:00:00.000Z', engineIdentity);
+      }
+    );
 
-    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+    const result = await startPaidRequestRun(envWithHook, requestId);
 
-    expect(raced).toBe(true);
+    expect(hook.fired).toBe(true);
     expect(result).toEqual({ runId, claimed: 0, skipped: ['run_exists'] });
     expect(
       sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
@@ -1452,47 +1453,31 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
       { model: 'vendor/beta', variant: '' },
     ]);
     const at = '2026-11-20T02:00:00.000Z';
-    const baseDb = sqliteD1(sqlite);
-    let injected = false;
-    const db = {
-      prepare(sqlText: string) {
-        if (
-          !injected &&
-          sqlText.includes(
-            'ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING'
+    const { envWithHook, hook } = hookPrepare(
+      'ON CONFLICT (router, model, variant, engine_identity, repetitions) DO NOTHING',
+      () => {
+        sqlite
+          .prepare(
+            `INSERT INTO benchmark_profiles
+              (router, model, variant, engine_identity, repetitions, status, run_id,
+                requested_at, updated_at, completed_at, platform_requested, user_requested)
+            VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', 'ready-run', ?, ?, ?, 0, 0)`
           )
-        ) {
-          injected = true;
-          sqlite
-            .prepare(
-              `INSERT INTO benchmark_profiles
-                (router, model, variant, engine_identity, repetitions, status, run_id,
-                  requested_at, updated_at, completed_at, platform_requested, user_requested)
-              VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'ready', 'ready-run', ?, ?, ?, 0, 0)`
-            )
-            .run(engineIdentity, at, at, at);
-          sqlite
-            .prepare(
-              `INSERT INTO profile_remeasures
-                (router, model, variant, engine_identity, repetitions, run_id, requested_at,
-                  claimed_at)
-              VALUES ('efficient', 'vendor/alpha', '', ?, 3, NULL, ?, NULL)`
-            )
-            .run(engineIdentity, at);
-        }
-        return baseDb.prepare(sqlText);
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return baseDb.batch(statements);
-      },
-      exec(sqlText: string) {
-        return baseDb.exec(sqlText);
-      },
-    } as unknown as D1Database;
+          .run(engineIdentity, at, at, at);
+        sqlite
+          .prepare(
+            `INSERT INTO profile_remeasures
+              (router, model, variant, engine_identity, repetitions, run_id, requested_at,
+                claimed_at)
+            VALUES ('efficient', 'vendor/alpha', '', ?, 3, NULL, ?, NULL)`
+          )
+          .run(engineIdentity, at);
+      }
+    );
 
-    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+    const result = await startPaidRequestRun(envWithHook, requestId);
 
-    expect(injected).toBe(true);
+    expect(hook.fired).toBe(true);
     expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
     // The ready row and its queued remeasure are untouched; beta's claim was handed back.
     expect(profileRow('vendor/alpha')).toEqual({
@@ -1629,36 +1614,22 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
         VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'running', ?, ?, ?, 1, 0)`
       )
       .run(engineIdentity, runId, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
-    const baseDb = sqliteD1(sqlite);
-    let restored = false;
-    const db = {
-      prepare(sqlText: string) {
-        if (
-          !restored &&
-          sqlText.includes("SET status = 'failed', failure_reason = ?, failure_retryable = ?")
-        ) {
-          restored = true;
-          sqlite
-            .prepare(
-              `UPDATE benchmark_profiles SET requested_at = ?
-              WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
-                AND engine_identity = ? AND repetitions = 3`
-            )
-            .run('2026-11-20T01:00:00.000Z', engineIdentity);
-        }
-        return baseDb.prepare(sqlText);
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return baseDb.batch(statements);
-      },
-      exec(sqlText: string) {
-        return baseDb.exec(sqlText);
-      },
-    } as unknown as D1Database;
+    const { envWithHook, hook } = hookPrepare(
+      "SET status = 'failed', failure_reason = ?, failure_retryable = ?",
+      () => {
+        sqlite
+          .prepare(
+            `UPDATE benchmark_profiles SET requested_at = ?
+            WHERE router = 'efficient' AND model = 'vendor/alpha' AND variant = ''
+              AND engine_identity = ? AND repetitions = 3`
+          )
+          .run('2026-11-20T01:00:00.000Z', engineIdentity);
+      }
+    );
 
-    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+    const result = await startPaidRequestRun(envWithHook, requestId);
 
-    expect(restored).toBe(true);
+    expect(hook.fired).toBe(true);
     expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
     expect(
       sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)
@@ -1692,35 +1663,21 @@ describe('first paid request for an unmeasured pair (production migrations)', ()
         VALUES ('efficient', 'vendor/alpha', '', ?, 3, 'pending', NULL, ?, ?, 1, 0)`
       )
       .run(engineIdentity, PARKED_REQUESTED_AT, '2026-11-20T00:00:00.000Z');
-    const baseDb = sqliteD1(sqlite);
-    let latched = false;
-    const db = {
-      prepare(sqlText: string) {
-        if (
-          !latched &&
-          sqlText.includes("SET status = 'failed', failure_reason = ?, failure_retryable = ?")
-        ) {
-          latched = true;
-          sqlite
-            .prepare(
-              `UPDATE benchmark_case_runs SET platform_covered = 1
-              WHERE engine_identity = ? AND model = 'vendor/alpha' AND variant = ''`
-            )
-            .run(engineIdentity);
-        }
-        return baseDb.prepare(sqlText);
-      },
-      batch(statements: D1PreparedStatement[]) {
-        return baseDb.batch(statements);
-      },
-      exec(sqlText: string) {
-        return baseDb.exec(sqlText);
-      },
-    } as unknown as D1Database;
+    const { envWithHook, hook } = hookPrepare(
+      "SET status = 'failed', failure_reason = ?, failure_retryable = ?",
+      () => {
+        sqlite
+          .prepare(
+            `UPDATE benchmark_case_runs SET platform_covered = 1
+            WHERE engine_identity = ? AND model = 'vendor/alpha' AND variant = ''`
+          )
+          .run(engineIdentity);
+      }
+    );
 
-    const result = await startPaidRequestRun({ ...env, BENCH_DB: db } as unknown as Env, requestId);
+    const result = await startPaidRequestRun(envWithHook, requestId);
 
-    expect(latched).toBe(true);
+    expect(hook.fired).toBe(true);
     expect(result).toEqual({ runId: null, claimed: 0, skipped: ['pairs_claimed'] });
     expect(
       sqlite.prepare('SELECT status FROM paid_benchmark_requests WHERE id = ?').get(requestId)

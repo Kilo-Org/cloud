@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
-import { calculateJwkThumbprint, decodeJwt, exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { decodeJwt } from 'jose';
 import { testSts } from './sts-test-fixture';
 import {
-  STS_ISSUERS,
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
 } from '@kilocode/sts-contracts';
+import { stsOnlyFetch, stsServiceToken } from '@kilocode/sts-contracts/testing';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import {
   USER_DATA_EXPORT_DISPATCH_SCOPE,
@@ -43,34 +43,16 @@ const CLI_CLIENT = 'kilo-cli';
 const serviceTokens: Record<'dispatch' | 'download', string> = { dispatch: '', download: '' };
 
 beforeAll(async () => {
-  const { privateKey, publicKey } = await generateKeyPair('EdDSA', { extractable: true });
-  const key = await exportJWK(publicKey);
-  const kid = await calculateJwkThumbprint(key);
-  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
-    const url = input instanceof Request ? input.url : String(input);
-    return url === `${STS_ISSUERS.production}/.well-known/jwks.json`
-      ? Response.json({ keys: [{ ...key, kid, alg: 'EdDSA', use: 'sig' }] })
-      : new Response('unexpected', { status: 599 });
-  });
-  const now = Math.floor(Date.now() / 1000);
+  vi.spyOn(globalThis, 'fetch').mockImplementation(stsOnlyFetch);
   for (const [route, scope] of [
     ['dispatch', STS_USER_DATA_EXPORT_DISPATCH.scope],
     ['download', STS_USER_DATA_EXPORT_DOWNLOAD.scope],
   ] as const) {
-    serviceTokens[route] = await new SignJWT({
-      iss: STS_ISSUERS.production,
-      aud: STS_USER_DATA_EXPORT_DISPATCH.audience,
-      sub: 'service:web',
-      client_id: 'web',
-      exp: now + 300,
-      iat: now,
-      jti: crypto.randomUUID(),
+    serviceTokens[route] = await stsServiceToken({
+      workload: 'web',
+      audience: STS_USER_DATA_EXPORT_DISPATCH.audience,
       scope,
-      req: 'web',
-      env: 'production',
-    })
-      .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
-      .sign(privateKey);
+    });
   }
 });
 

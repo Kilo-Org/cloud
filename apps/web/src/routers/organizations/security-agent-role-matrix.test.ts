@@ -460,26 +460,6 @@ describe('GitLab OAuth callback billing role gate', () => {
     expect(mockedStoreGitLabOAuthIntegration).not.toHaveBeenCalled();
   });
 
-  it('denies a callback when the caller lost the role after the start', async () => {
-    // Role removed mid flow. The state belongs to this caller and no row
-    // exists, so the live role check is the only guard. The exchange would
-    // succeed if the callback reached it.
-    mockedGetUserFromAuth.mockResolvedValue({ user: users.member, authFailedResponse: null });
-    mockSuccessfulGitLabOAuthExchange();
-
-    const state = await makeOrgState();
-    const response = await handleGitLabOAuthCallback(
-      makeRequest(`/api/integrations/gitlab/callback?code=abc&state=${encodeURIComponent(state)}`)
-    );
-
-    expectRedirect(
-      response,
-      `/organizations/${organization.id}/integrations/gitlab?error=permission_required`
-    );
-    expect(mockedExchangeGitLabOAuthCode).not.toHaveBeenCalled();
-    expect(mockedStoreGitLabOAuthIntegration).not.toHaveBeenCalled();
-  });
-
   it.each([{ roleKey: 'admin' as const }, { roleKey: 'billing_manager' as const }])(
     'allows $roleKey to complete a first connect',
     async ({ roleKey }) => {

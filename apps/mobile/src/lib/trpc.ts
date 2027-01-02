@@ -109,70 +109,16 @@ const e2eFetch =
   E2E_LATENCY_SESSION_MS > 0 || E2E_LATENCY_MESSAGES_MS > 0 ? e2eLatencyFetch : fetch;
 
 /**
- * Optional caller-supplied header carrying the instant a request's
- * control-plane budget started. `deadlineFetch` charges the elapsed time since
- * that stamp against the deadline and removes the header before the request
- * reaches the wire when headers arrive as a `Headers` instance (matched
- * case-insensitively) or as a record with this exact lowercase key; entry
- * arrays are passed through untouched. No current caller sets it; without it
- * the full `CONTROL_PLANE_DEADLINE_MS` is used.
- */
-const REQUEST_BUDGET_START_HEADER = 'x-kilo-request-budget-start';
-
-/**
- * The budget left once `startedAt` is spent, or the full deadline when the
- * stamp is absent or unreadable.
- */
-function remainingBudgetMs(startedAt: string | null | undefined): number {
-  if (startedAt === null || startedAt === undefined) {
-    return CONTROL_PLANE_DEADLINE_MS;
-  }
-  const startedAtMs = Number(startedAt);
-  if (!Number.isFinite(startedAtMs)) {
-    return CONTROL_PLANE_DEADLINE_MS;
-  }
-  // A header build that spent the whole budget leaves nothing for the request:
-  // it fails as the timeout it is instead of being sent with a fresh deadline.
-  return Math.max(0, CONTROL_PLANE_DEADLINE_MS - (Date.now() - startedAtMs));
-}
-
-/**
- * The budget a request has left once its timing stamp is consumed, plus the
- * headers to send — a `Headers` instance or record without the bookkeeping
- * stamp, while entry arrays pass through untouched. Headers carrying no
- * recognized stamp keep the full deadline.
- */
-function takeRequestBudget(headers: RequestInit['headers']) {
-  if (headers === undefined || Array.isArray(headers)) {
-    return { remainingMs: CONTROL_PLANE_DEADLINE_MS, headers };
-  }
-  if (headers instanceof Headers) {
-    const remainingMs = remainingBudgetMs(headers.get(REQUEST_BUDGET_START_HEADER));
-    const sent = new Headers(headers);
-    sent.delete(REQUEST_BUDGET_START_HEADER);
-    return { remainingMs, headers: sent };
-  }
-  const sent = Object.fromEntries(
-    Object.entries(headers).filter(([name]) => name !== REQUEST_BUDGET_START_HEADER)
-  );
-  return { remainingMs: remainingBudgetMs(headers[REQUEST_BUDGET_START_HEADER]), headers: sent };
-}
-
-/**
- * Fetch wrapper that adds a control-plane deadline (15 s), less whatever
- * elapsed time an optional `x-kilo-request-budget-start` header reports; that
- * header is stripped before sending when headers are a `Headers` instance or a
- * record with that exact key, and without it the full deadline applies.
+ * Fetch wrapper that adds a control-plane deadline (15 s).
  * When E2E latency values are set the deadline is extended by the applicable
  * delay so the synthetic latency does not eat into the real request budget.
  */
 export const deadlineFetch: typeof fetch = async (url, init) => {
   const delayMs = e2eLatencyForUrl(requestUrlString(url));
-  const budget = takeRequestBudget(init?.headers);
   const response = await withDeadline(
-    budget.remainingMs + delayMs,
+    CONTROL_PLANE_DEADLINE_MS + delayMs,
     async signal => {
-      const res = await e2eFetch(url, { ...init, headers: budget.headers, signal });
+      const res = await e2eFetch(url, { ...init, signal });
       return res;
     },
     init?.signal ?? undefined

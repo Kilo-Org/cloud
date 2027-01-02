@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
 import { ACTIVE_MEASUREMENT_REVISION, deciderCasesForRouter } from './measurement-revision';
 import { acceptContainerCaseResult, computeEngineIdentity, dispatchScheduler } from './run';
@@ -56,6 +56,10 @@ describe('paid run per-pair settlement (production migrations)', () => {
       )
       .run(engineIdentity, cases.length * 2, cases.length * 2, NOW, NOW, NOW);
     providerCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      providerCalls += 1;
+      throw new Error('settlement must not reach a provider');
+    });
     env = {
       BENCH_DB: sqliteD1(sqlite),
       BENCH_QUEUE: { async send() {} },
@@ -71,6 +75,7 @@ describe('paid run per-pair settlement (production migrations)', () => {
 
   afterEach(() => {
     sqlite.close();
+    vi.restoreAllMocks();
   });
 
   function seedRun() {

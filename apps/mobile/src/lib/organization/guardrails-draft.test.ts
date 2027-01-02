@@ -538,6 +538,20 @@ describe('buildUpdateInput', () => {
     expect(update).not.toHaveProperty('output');
     expect(update).toEqual(fromDraft(toDraft(config())));
   });
+
+  it('sends the version the draft was based on', () => {
+    const version = 'a'.repeat(64);
+    const update = buildUpdateInput(toDraft(config(), version));
+    expect(update).toEqual({ ...fromDraft(toDraft(config())), expected_version: version });
+  });
+
+  it('keeps a stored version across the draft round trip', () => {
+    const version = 'b'.repeat(64);
+    const draft = toDraft(config(), version);
+    expect(draft.version).toBe(version);
+    expect(isGuardrailsFormDraft(draft)).toBe(true);
+    expect(fromDraft(draft)).toEqual(config());
+  });
 });
 
 describe('isGuardrailsFormDraft', () => {
@@ -549,6 +563,13 @@ describe('isGuardrailsFormDraft', () => {
 
   it('accepts a draft stored by a build that still had output guardrails', () => {
     expect(isGuardrailsFormDraft({ ...toDraft(config()), outputEnabled: false })).toBe(true);
+  });
+
+  it('accepts an older stored draft without a version but rejects a malformed version', () => {
+    const draft = toDraft(config());
+    expect(isGuardrailsFormDraft(draft)).toBe(true);
+    expect(isGuardrailsFormDraft({ ...draft, version: 'short' })).toBe(false);
+    expect(isGuardrailsFormDraft({ ...draft, version: 7 })).toBe(false);
   });
 
   it('accepts a draft that breaks a limit, which Save reports instead', () => {

@@ -21,6 +21,7 @@ import {
   viewSizeLimit,
 } from '@/lib/chat/remote-mcp-app';
 import { type RemoteMcpToolView } from '@/lib/chat/remote-mcp-state';
+import { remoteServerConfig } from '@/lib/chat/remote-mcp-surface';
 import { deviceZone } from '@/lib/chat/tool-set';
 
 import { confirmAndOpenViewLink } from '../markdown-link-confirm';
@@ -154,7 +155,15 @@ function McpAppView({ part, view }: Readonly<McpAppViewProps>) {
       });
       app.onInitialized(() => {
         void app.input(viewArguments(part.state.status === 'completed' ? part.state.input : {}));
-        const answered = mcpCallResultOf(part.callID);
+        const config = remoteServerConfig(view.serverId);
+        const answered =
+          config === undefined
+            ? undefined
+            : mcpCallResultOf(part.callID, {
+                serverId: view.serverId,
+                serverToolName: view.serverToolName,
+                config,
+              });
         if (answered !== undefined) {
           void app.result(answered);
         }

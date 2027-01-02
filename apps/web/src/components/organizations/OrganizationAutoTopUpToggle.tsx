@@ -11,7 +11,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -28,6 +27,10 @@ import { OrganizationAutoTopUpConfigureDialog } from './OrganizationAutoTopUpCon
 import { useOrganizationAutoTopUpToggleMutation } from './useOrganizationAutoTopUpToggleMutation';
 import { CreditExpiryNotice } from '@/components/payment/CreditExpiryNotice';
 import { AutoTopUpLoadFailure } from '@/components/payment/AutoTopUpLoadFailure';
+import {
+  createAutoTopUpInvalidationMutationCallbacks,
+  createAutoTopUpRedirectMutationCallbacks,
+} from '@/components/payment/autoTopUpMutationHandlers';
 
 type Props = {
   organizationId: string;
@@ -51,48 +54,34 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
   const currentThreshold = configData?.thresholdCents ?? DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS;
   const paymentMethodInfo = configData?.paymentMethod ?? null;
 
-  const [selectedAmount, setSelectedAmount] = useState<OrgAutoTopUpAmountCents>(currentAmount);
-
   const toggleMutation = useOrganizationAutoTopUpToggleMutation(organizationId);
 
   const changePaymentMethodMutation = useMutation(
-    trpc.organizations.autoTopUp.changePaymentMethod.mutationOptions({
-      onSuccess: result => {
-        toast.info('Redirecting to update payment method...');
-        window.location.href = result.redirectUrl;
-      },
-      onError: () => {
-        toast.error('Failed to create checkout session');
-      },
-    })
+    trpc.organizations.autoTopUp.changePaymentMethod.mutationOptions(
+      createAutoTopUpRedirectMutationCallbacks()
+    )
   );
 
   const updateAmountMutation = useMutation(
-    trpc.organizations.autoTopUp.updateAmount.mutationOptions({
-      onSuccess: () => {
-        toast.success('Automatic top up amount updated');
-        void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to update amount');
-      },
-    })
+    trpc.organizations.autoTopUp.updateAmount.mutationOptions(
+      createAutoTopUpInvalidationMutationCallbacks({
+        queryClient,
+        getQueryKey: () => trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
+        successMessage: 'Automatic top up amount updated',
+        errorMessage: 'Failed to update amount',
+      })
+    )
   );
 
   const updateThresholdMutation = useMutation(
-    trpc.organizations.autoTopUp.updateThreshold.mutationOptions({
-      onSuccess: () => {
-        toast.success('Automatic top up threshold updated');
-        void queryClient.invalidateQueries({
-          queryKey: trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
-        });
-      },
-      onError: () => {
-        toast.error('Failed to update threshold');
-      },
-    })
+    trpc.organizations.autoTopUp.updateThreshold.mutationOptions(
+      createAutoTopUpInvalidationMutationCallbacks({
+        queryClient,
+        getQueryKey: () => trpc.organizations.autoTopUp.getConfig.queryKey({ organizationId }),
+        successMessage: 'Automatic top up threshold updated',
+        errorMessage: 'Failed to update threshold',
+      })
+    )
   );
 
   const handleToggle = (checked: boolean) => {
@@ -102,7 +91,7 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
     toggleMutation.mutate({
       organizationId,
       currentEnabled: !checked,
-      amountCents: selectedAmount,
+      amountCents: currentAmount,
     });
   };
 
@@ -116,7 +105,6 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
 
   const handleAmountChange = (value: string) => {
     const amountCents = parseInt(value, 10) as OrgAutoTopUpAmountCents;
-    setSelectedAmount(amountCents);
     if (enabled) {
       updateAmountMutation.mutate({ organizationId, amountCents });
     }
@@ -132,8 +120,6 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
     changePaymentMethodMutation.isPending ||
     updateAmountMutation.isPending ||
     updateThresholdMutation.isPending;
-
-  const displayAmount = enabled ? currentAmount : selectedAmount;
 
   if (isLoading) {
     return (
@@ -185,7 +171,7 @@ export function OrganizationAutoTopUpToggle({ organizationId }: Props) {
           <span>Automatically top up</span>
         </Label>
         <Select
-          value={String(displayAmount)}
+          value={String(currentAmount)}
           onValueChange={handleAmountChange}
           disabled={isPending}
         >

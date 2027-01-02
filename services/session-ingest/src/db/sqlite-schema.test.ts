@@ -3,15 +3,20 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { URL } from 'node:url';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { and, desc, eq, gt, gte, isNull, lt, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { ingestItems } from './sqlite-schema';
-import { createPreviousPartLayoutChecker } from '../dos/kilo-sdk-materialization';
+import {
+  boundedMessagePageWhere,
+  createPreviousPartLayoutChecker,
+  unboundedMessagePageWhere,
+} from '../dos/kilo-sdk-materialization';
 import {
   readStoredRunningAssistantCostUsd,
   seedStoredRunningAssistantCostUsd,
 } from '../dos/running-cost-seed';
 import { exportMessagePageWhere, ingestOrderCursor } from '../dos/export-cursor';
+import { getMessageItemIdentityRange } from '../util/compaction';
 
 type Probe = { sql: string; plan: string };
 
@@ -370,14 +375,7 @@ describe('message history paging and recent reads', () => {
           item_data_r2_key: ingestItems.item_data_r2_key,
         })
         .from(ingestItems)
-        .where(
-          and(
-            eq(ingestItems.item_type, 'message'),
-            gte(ingestItems.item_id, 'message/'),
-            lt(ingestItems.item_id, 'message0'),
-            lt(ingestItems.id, 20)
-          )
-        )
+        .where(boundedMessagePageWhere(getMessageItemIdentityRange(), 20))
         .orderBy(desc(ingestItems.id))
         .limit(64)
         .all();
@@ -388,7 +386,7 @@ describe('message history paging and recent reads', () => {
           item_data_r2_key: ingestItems.item_data_r2_key,
         })
         .from(ingestItems)
-        .where(and(eq(ingestItems.item_type, 'message'), gt(ingestItems.id, 10)))
+        .where(unboundedMessagePageWhere(10))
         .orderBy(ingestItems.id)
         .limit(64)
         .all();

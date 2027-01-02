@@ -1,10 +1,9 @@
-import { readFileSync } from 'fs';
-import path from 'path';
 import { afterEach, beforeAll, describe, expect, jest, test } from '@jest/globals';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { parseHTML } from 'linkedom';
 import type * as DialogModule from './InviteMemberDialog';
+import { ORGANIZATION_MEMBER_INVITED_EVENT } from '@kilocode/app-shared/analytics';
 import { hasInviteSeatCapacity } from '@kilocode/app-shared/organizations';
 
 let InviteMemberDialog: typeof DialogModule.InviteMemberDialog;
@@ -13,6 +12,7 @@ let INVITE_SUCCESS_MESSAGE: typeof DialogModule.INVITE_SUCCESS_MESSAGE;
 let organizationMemberInvitedCaptureProperties: typeof DialogModule.organizationMemberInvitedCaptureProperties;
 
 const mutate = jest.fn();
+const mockPosthogCapture = jest.fn();
 let inputChange: ((event: { target: { value: string } }) => void) | undefined;
 /** Seat usage the mocked hook reports; a test overrides it to fill the org. */
 let seatUsage: { usedSeats: number; totalSeats: number } | undefined = {
@@ -50,7 +50,10 @@ jest.mock('@/components/organizations/OrganizationContext', () => ({
   useIsKiloAdmin: () => false,
   useUserOrganizationRole: () => 'owner',
 }));
-jest.mock('posthog-js/react', () => ({ usePostHog: () => undefined }));
+jest.mock('posthog-js/react', () => ({
+  usePostHog: () => ({ capture: mockPosthogCapture }),
+}));
+jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
 jest.mock('../LockableContainer', () => ({
   LockableContainer: ({ children }: { children: React.ReactNode }) => children,
 }));
@@ -101,6 +104,7 @@ describe('InviteMemberDialog with required SSO', () => {
     root = undefined;
     Object.assign(globalThis, previous);
     mutate.mockClear();
+    mockPosthogCapture.mockClear();
     inputChange = undefined;
     seatUsageOptions = undefined;
     organizationMembersOptions = undefined;
@@ -224,6 +228,31 @@ describe('InviteMemberDialog with required SSO', () => {
     }
   });
 
+  test('captures organization_member_invited with only the role on success', () => {
+    const container = mountDialog();
+    act(() => inputChange?.({ target: { value: 'person@example.com' } }));
+    const inviteButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Send Invitation')
+    );
+    act(() => {
+      inviteButton?.click();
+    });
+    const options = mutate.mock.calls[0]?.[1] as {
+      onSuccess: (result: { acceptInviteUrl: string }) => void;
+    };
+    act(() => {
+      options.onSuccess({ acceptInviteUrl: 'https://example.com/invite' });
+    });
+
+    expect(mockPosthogCapture).toHaveBeenCalledWith(ORGANIZATION_MEMBER_INVITED_EVENT, {
+      role: 'member',
+    });
+    const properties = mockPosthogCapture.mock.calls[0]?.[1] as Record<string, unknown>;
+    expect(Object.keys(properties)).toEqual(['role']);
+    expect(properties).not.toHaveProperty('organizationId');
+    expect(properties).not.toHaveProperty('email');
+  });
+
   test('explains a full organization and keeps the owner-row invite blocked', () => {
     seatUsage = { usedSeats: 2, totalSeats: 2 };
     try {
@@ -302,11 +331,5 @@ describe('organizationMemberInvitedCaptureProperties', () => {
       'organizationId'
     );
     expect(organizationMemberInvitedCaptureProperties('member')).not.toHaveProperty('email');
-  });
-
-  test('the dialog source uses the helper and never the old capture argument list', () => {
-    const source = readFileSync(path.resolve(__dirname, './InviteMemberDialog.tsx'), 'utf8');
-    expect(source).toContain('organizationMemberInvitedCaptureProperties');
-    expect(source).not.toContain('organizationId, email, role');
   });
 });

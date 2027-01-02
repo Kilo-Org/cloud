@@ -21,6 +21,10 @@ import {
 import { invalidateSidebarAccessQueries } from '@/lib/sidebar-access-queries';
 import { signedInDevicesRootQueryKey } from '@/lib/auth/signed-in-devices-query';
 import {
+  clearAgentProfileQueries,
+  isAgentProfileQueryKey,
+} from '@/lib/cloud-agent/profile-query-cache';
+import {
   BROWSER_SESSION_CHECK_HEADER,
   browserSessionAnswerSchema,
   browserSessionViewerAnswerSchema,
@@ -38,6 +42,7 @@ export { UtsBrowserStatusContext, useUtsBrowserStatus };
 const SESSION_PATH = '/api/auth/uts/session';
 const SESSION_VIEWER_PATH = '/api/auth/uts/session/viewer';
 const QUERY_KEY = ['browser-session'] as const;
+const KILO_PASS_ROOT_QUERY_KEY = [['kiloPass']] as const;
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
@@ -56,9 +61,20 @@ function isSidebarAccessQueryKey(queryKey: readonly unknown[]): boolean {
  * Cancel and remove every cached query except the session check itself and the sidebar access
  * entries, which stay invalidated so the next signed-in mount reads fresh access.
  */
-function clearNonSessionQueries(queryClient: ReturnType<typeof useQueryClient>): void {
+function clearNonSessionQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  options?: { preserveAgentProfiles?: boolean; preserveViewerAttempt?: string | null }
+): void {
+  const preserveAgentProfiles = options?.preserveAgentProfiles === true;
+  const preserveViewerAttempt = options?.preserveViewerAttempt ?? null;
   const predicate = (query: Query) =>
-    !matchesQueryKey(query.queryKey, QUERY_KEY) && !isSidebarAccessQueryKey(query.queryKey);
+    !matchesQueryKey(query.queryKey, QUERY_KEY) &&
+    !isSidebarAccessQueryKey(query.queryKey) &&
+    !(preserveAgentProfiles && isAgentProfileQueryKey(query.queryKey)) &&
+    !(
+      preserveViewerAttempt !== null &&
+      matchesQueryKey(query.queryKey, ['user', 'browser-session', preserveViewerAttempt])
+    );
   void queryClient.cancelQueries({ predicate });
   queryClient.removeQueries({ predicate });
 }
@@ -92,6 +108,7 @@ export function useBrowserViewer() {
   return {
     status: uts?.status ?? 'loading',
     identityPending: user === undefined,
+    identityUnavailable: viewer.kind === 'unavailable',
     id: user?.id,
     kiloUserId: user?.id,
     name: user?.google_user_name,
@@ -238,10 +255,22 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   const check = data?.check;
   const [seedRetired, setSeedRetired] = useState(false);
   const [identityReset, setIdentityReset] = useState(0);
+  const identityResetRef = useRef(0);
   const [sessionEnded, setSessionEnded] = useState(false);
   const checkRef = useRef<BrowserSessionCheck | undefined>(undefined);
-  const wasSignedInRef = useRef(false);
+  const hadSessionRef = useRef<boolean | null>(null);
   const lastSignedInUserIdRef = useRef<string | null>(null);
+  const seededUser = queryClient.getQueryData<ClientUser | null>(['user']);
+  if (hadSessionRef.current === null) {
+    hadSessionRef.current = seededUser != null;
+  } else if (seededUser != null) {
+    // A seed written after mount (for example by a child during its first render) still
+    // records that this page started with a session.
+    hadSessionRef.current = true;
+  }
+  if (lastSignedInUserIdRef.current === null && seededUser != null) {
+    lastSignedInUserIdRef.current = seededUser.id;
+  }
   const lastViewerUserRef = useRef<{
     user: ClientUser;
     identityReset: number;
@@ -250,8 +279,31 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
 
   useEffect(() => {
     checkRef.current = check;
-    if (check?.kind === 'signed_in') wasSignedInRef.current = true;
+    if (check?.kind === 'signed_in' || (check?.kind === 'unavailable' && check.signedIn !== null)) {
+      hadSessionRef.current = true;
+    }
   }, [check]);
+
+  const hasSessionEvidence = useCallback(
+    () =>
+      hadSessionRef.current === true ||
+      queryClient.getQueryData<ClientUser | null>(['user']) != null ||
+      checkRef.current?.kind === 'signed_in' ||
+      (checkRef.current?.kind === 'unavailable' && checkRef.current.signedIn !== null),
+    [queryClient]
+  );
+
+  const endSession = useCallback(() => {
+    setSessionEnded(true);
+    // The analytics provider unmounts with the page tree, so clear the persisted identity here
+    // before another browser user can inherit it.
+    try {
+      const analytics: typeof window.posthog | undefined = window.posthog;
+      if (analytics?.__loaded) analytics.reset();
+    } catch {
+      // Analytics is best-effort; the signed-out boundary still replaces the page.
+    }
+  }, []);
 
   const retireSeededUser = useCallback(() => {
     setSeedRetired(true);
@@ -259,24 +311,39 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     queryClient.removeQueries({ queryKey: ['user'], exact: true });
   }, [queryClient]);
 
+  const bumpIdentityReset = useCallback(() => {
+    identityResetRef.current += 1;
+    setIdentityReset(identityResetRef.current);
+    return identityResetRef.current;
+  }, []);
+
   const clearSignedInDevices = useCallback(() => {
     // Cached device lists are session-scoped; a sign-out, session end, or back-forward cache
     // restore must not let a later mount reuse them, even when no devices card is mounted.
     queryClient.removeQueries({ queryKey: signedInDevicesRootQueryKey() });
   }, [queryClient]);
 
+  const clearKiloPassQueries = useCallback(() => {
+    // Personal Kilo Pass state and history belong to the previous viewer. Cancel in-flight reads
+    // before removing them so a late reply cannot repopulate the cache.
+    void queryClient.cancelQueries({ queryKey: KILO_PASS_ROOT_QUERY_KEY });
+    queryClient.removeQueries({ queryKey: KILO_PASS_ROOT_QUERY_KEY });
+  }, [queryClient]);
+
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
-      // Fail closed before the refetch settles: a peer sign-out must drop cached page data and
-      // replace the mounted tree even if the session check later returns 503 or fails offline.
-      // A tab already settled as signed out (a public page or the sign-in page) stays as is.
-      if (checkRef.current?.kind !== 'signed_out') {
+      // Replace the page immediately before the refetch settles: a peer sign-out must drop
+      // cached page data and replace the mounted tree even if the session check later returns
+      // 503 or fails offline. A tab that never showed a session stays as is.
+      if (hasSessionEvidence()) {
         clearNonSessionQueries(queryClient);
-        setSessionEnded(true);
+        endSession();
       }
       clearSignedInDevices();
+      clearAgentProfileQueries(queryClient);
+      clearKiloPassQueries();
       if (!enabled) {
         // Legacy NextAuth mode owns a bare ['user'] query. Cancel any in-flight read, then
         // publish null so mounted observers drop stale identity immediately. Meanwhile keep the
@@ -291,7 +358,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       // seed so bare useUser() consumers stop surfacing it before the new session check settles.
       retireSeededUser();
       lastViewerUserRef.current = null;
-      setIdentityReset(reset => reset + 1);
+      bumpIdentityReset();
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       // Clear the active viewer query as well; the refetched session check below decides whether
       // a viewer attempt exists again, and its new attempt key cannot accept the old reply.
@@ -306,7 +373,13 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       void refetch();
     };
     const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) clearSignedInDevices();
+      if (event.persisted) {
+        clearSignedInDevices();
+        clearAgentProfileQueries(queryClient);
+        clearKiloPassQueries();
+        // Re-key profile queries so mounted observers cannot keep rendering the previous view.
+        bumpIdentityReset();
+      }
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('pageshow', onPageShow);
@@ -314,7 +387,17 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('pageshow', onPageShow);
     };
-  }, [enabled, queryClient, refetch, retireSeededUser, clearSignedInDevices]);
+  }, [
+    enabled,
+    queryClient,
+    refetch,
+    retireSeededUser,
+    clearSignedInDevices,
+    clearKiloPassQueries,
+    bumpIdentityReset,
+    hasSessionEvidence,
+    endSession,
+  ]);
 
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
   const bundledViewer = check?.kind === 'signed_in' ? check.user : undefined;
@@ -357,6 +440,11 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   const viewerUser = resolvedViewerUser ?? retainedViewerUser;
 
   const previouslySignedOutRef = useRef(false);
+  const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
+  const lastSignedInViewerSessionRef = useRef<string | null>(null);
+  const lastSignedInViewerIdRef = useRef<string | null>(null);
+  const pendingSessionReplacementRef = useRef<{ previousViewerId: string | null } | null>(null);
+
   useEffect(() => {
     if (!enabled) {
       previouslySignedOutRef.current = false;
@@ -364,15 +452,28 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     }
     const signedOut = check?.kind === 'signed_out';
     if (signedOut && !previouslySignedOutRef.current) {
-      if (wasSignedInRef.current) {
+      if (hasSessionEvidence()) {
         clearNonSessionQueries(queryClient);
-        setSessionEnded(true);
+        endSession();
       }
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
       clearSignedInDevices();
+      clearAgentProfileQueries(queryClient);
+      clearKiloPassQueries();
+      lastSignedInViewerSessionRef.current = null;
+      lastSignedInViewerIdRef.current = null;
+      pendingSessionReplacementRef.current = null;
     }
     previouslySignedOutRef.current = signedOut;
-  }, [enabled, check, queryClient, clearSignedInDevices]);
+  }, [
+    enabled,
+    check,
+    queryClient,
+    clearSignedInDevices,
+    clearKiloPassQueries,
+    hasSessionEvidence,
+    endSession,
+  ]);
 
   useEffect(() => {
     const id = viewerUser?.id ?? null;
@@ -380,30 +481,107 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     const previousId = lastSignedInUserIdRef.current;
     if (previousId !== null && previousId !== id) {
       clearSignedInDevices();
-      clearNonSessionQueries(queryClient);
-      setSessionEnded(true);
+      clearKiloPassQueries();
+      clearNonSessionQueries(queryClient, {
+        preserveAgentProfiles: true,
+        preserveViewerAttempt: viewerAttempt,
+      });
+      clearAgentProfileQueries(queryClient, {
+        keep: { viewer: id, reset: identityResetRef.current },
+      });
+      endSession();
     }
     lastSignedInUserIdRef.current = id;
-  }, [viewerUser?.id, queryClient, clearSignedInDevices]);
+  }, [
+    viewerUser?.id,
+    viewerAttempt,
+    queryClient,
+    clearSignedInDevices,
+    clearKiloPassQueries,
+    endSession,
+  ]);
 
-  const previousViewerSessionRef = useRef<string | null | undefined>(undefined);
-  const lastSignedInViewerSessionRef = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousViewerSessionRef.current;
     previousViewerSessionRef.current = viewerSession;
     // Only an established signed-in session can be replaced: the initial resolution and a
     // transient unavailable check both read as null, and must not evict a prefetched list.
     if (viewerSession !== null) {
+      const currentViewerId = viewerUser?.id ?? null;
       const lastSignedIn = lastSignedInViewerSessionRef.current;
-      lastSignedInViewerSessionRef.current = viewerSession;
       if (lastSignedIn !== null && lastSignedIn !== viewerSession) {
+        const previousViewerId = lastSignedInViewerIdRef.current;
+        const sameViewer =
+          previousViewerId !== null &&
+          currentViewerId !== null &&
+          previousViewerId === currentViewerId;
         clearSignedInDevices();
+        clearKiloPassQueries();
+        if (sameViewer && currentViewerId !== null) {
+          // The same viewer keeps its key, so bump the reset to isolate the next reads.
+          const nextReset = bumpIdentityReset();
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: currentViewerId, reset: nextReset },
+          });
+        } else if (currentViewerId !== null) {
+          // Preserve queries already created for the replacement viewer during this commit.
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: currentViewerId, reset: identityResetRef.current },
+          });
+        } else if (previousViewerId === null) {
+          // Both sessions lack a resolved viewer; bump the reset so no null-viewer cache survives.
+          const nextReset = bumpIdentityReset();
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: null, reset: nextReset },
+          });
+        } else {
+          // The replacement viewer has not resolved yet; preserve only its pending scope.
+          clearAgentProfileQueries(queryClient, {
+            keep: { viewer: null, reset: identityResetRef.current },
+          });
+        }
+        if (currentViewerId !== null) {
+          lastSignedInViewerIdRef.current = currentViewerId;
+          pendingSessionReplacementRef.current = null;
+        } else {
+          pendingSessionReplacementRef.current = { previousViewerId };
+        }
+      } else if (currentViewerId !== null) {
+        const pending = pendingSessionReplacementRef.current;
+        if (pending !== null) {
+          pendingSessionReplacementRef.current = null;
+          if (pending.previousViewerId === currentViewerId) {
+            const nextReset = bumpIdentityReset();
+            clearAgentProfileQueries(queryClient, {
+              keep: { viewer: currentViewerId, reset: nextReset },
+            });
+          }
+        }
+        lastSignedInViewerIdRef.current = currentViewerId;
       }
+      // Track the session even before its viewer resolves so a later replacement never skips
+      // clearing session-scoped caches.
+      lastSignedInViewerSessionRef.current = viewerSession;
     }
     if (previous !== undefined && previous !== viewerSession) {
       invalidateSidebarAccessQueries(queryClient, { refetchType: 'none' });
     }
-  }, [viewerSession, queryClient, clearSignedInDevices]);
+  }, [
+    viewerSession,
+    viewerUser?.id,
+    queryClient,
+    clearSignedInDevices,
+    clearKiloPassQueries,
+    bumpIdentityReset,
+  ]);
+
+  useEffect(() => {
+    if (!enabled || pendingSessionReplacementRef.current === null) return;
+    if (!viewerSettled || viewerUser !== undefined) return;
+    pendingSessionReplacementRef.current = null;
+    clearNonSessionQueries(queryClient);
+    endSession();
+  }, [enabled, viewerSettled, viewerUser, queryClient, endSession]);
 
   useEffect(() => {
     if (
@@ -479,7 +657,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   return (
     <BrowserSessionModeContext.Provider value={mode}>
       <UtsBrowserStatusContext.Provider value={value}>
-        {check?.kind === 'unavailable' && (
+        {!sessionEnded && check?.kind === 'unavailable' && (
           <div
             role="status"
             className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
@@ -490,7 +668,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
             </button>
           </div>
         )}
-        {viewerState.kind === 'unavailable' && (
+        {!sessionEnded && viewerState.kind === 'unavailable' && (
           <div
             role="status"
             className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"

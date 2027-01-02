@@ -211,8 +211,13 @@ export function PrReviewRouteFixture({ surface }: Readonly<{ surface: PrReviewRo
       parsePositiveIntParam(params.line) ?? 0,
       parsePositiveIntParam(params.startLine) ?? undefined
     );
+    const scopedKey = providerPrScopedKey(scope.ref, draftKey);
+    const commentDraftKey =
+      scope.ref.platform === 'github'
+        ? scopedKey
+        : `${scopedKey}@org:${JSON.stringify(scope.organizationId ?? null)}`;
     content = (
-      <SeedShell seeds={long} entityKey={providerPrScopedKey(scope.ref, draftKey)} body={LONG_BODY}>
+      <SeedShell seeds={long} entityKey={commentDraftKey} body={LONG_BODY}>
         <PrReviewCommentComposerScreen />
       </SeedShell>
     );

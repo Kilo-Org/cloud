@@ -113,6 +113,14 @@ public final class ArtifactsProviderModule: Module {
       self.setVisible(visible)
     }
 
+    Function("setArtifactsProviderFenced") { (fenced: Bool) in
+      self.setFenced(fenced)
+    }
+
+    Function("isArtifactsProviderFenced") {
+      self.isFenced()
+    }
+
     OnCreate {
       self.stateLock.lock()
       self.foreground = true
@@ -161,13 +169,13 @@ public final class ArtifactsProviderModule: Module {
       defaults.set(enabled, forKey: ArtifactLockTerms.lockEnabledKey)
       defaults.set(normalized, forKey: ArtifactLockTerms.lockIntervalMsKey)
       if !enabled {
-        defaults.removeObject(forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.clearBackgroundedWindow(in: defaults)
       } else if !foreground
-        && defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) == nil
+        && !ArtifactLockTerms.hasBackgroundedWindow(in: defaults)
       {
         // The app left the foreground while the lock was off or unsettled.
         // Enabling it now still closes the window once the interval passes.
-        defaults.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.recordBackgroundedWindow(in: defaults)
       }
     }
     stateLock.unlock()
@@ -189,9 +197,9 @@ public final class ArtifactsProviderModule: Module {
     if let defaults = Self.sharedDefaults {
       defaults.set(visible, forKey: ArtifactLockTerms.visibleKey)
       if visible && foreground
-        && defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) != nil
+        && ArtifactLockTerms.hasBackgroundedWindow(in: defaults)
       {
-        defaults.removeObject(forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.clearBackgroundedWindow(in: defaults)
       }
     }
     if !visible {
@@ -203,6 +211,28 @@ public final class ArtifactsProviderModule: Module {
 
   private func writeVisibleLocked(_ visible: Bool) {
     Self.sharedDefaults?.set(visible, forKey: ArtifactLockTerms.visibleKey)
+  }
+
+  /**
+   Persists the clear fence that withholds the mirror after a failed mirror
+   clear, independent of the App Lock switch or visibility. Signals the root
+   only when the persisted value changes so an unchanged fence does not churn
+   the Files app.
+   */
+  private func setFenced(_ fenced: Bool) {
+    stateLock.lock()
+    let previous = Self.sharedDefaults?.bool(forKey: ArtifactLockTerms.clearFencedKey) ?? false
+    Self.sharedDefaults?.set(fenced, forKey: ArtifactLockTerms.clearFencedKey)
+    stateLock.unlock()
+    if previous != fenced {
+      notifyArtifactsChanged()
+    }
+  }
+
+  private func isFenced() -> Bool {
+    stateLock.lock()
+    defer { stateLock.unlock() }
+    return Self.sharedDefaults?.bool(forKey: ArtifactLockTerms.clearFencedKey) ?? false
   }
 
   /** Fresh processes and terminated apps never start serving unlocked content. */
@@ -217,9 +247,9 @@ public final class ArtifactsProviderModule: Module {
     stateLock.lock()
     foreground = false
     if let defaults = Self.sharedDefaults,
-      defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) == nil
+      !ArtifactLockTerms.hasBackgroundedWindow(in: defaults)
     {
-      defaults.set(ArtifactLockTerms.nowMs(), forKey: ArtifactLockTerms.backgroundedAtMsKey)
+      ArtifactLockTerms.recordBackgroundedWindow(in: defaults)
     }
     // The background window now governs the mirror; release the foreground
     // lock before the system suspends the process.
@@ -236,17 +266,27 @@ public final class ArtifactsProviderModule: Module {
     stateLock.lock()
     foreground = true
     if let defaults = Self.sharedDefaults,
-      let number = defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) as? NSNumber
+      ArtifactLockTerms.hasBackgroundedWindow(in: defaults)
     {
       let enabled =
         defaults.object(forKey: ArtifactLockTerms.lockEnabledKey) != nil
         && defaults.bool(forKey: ArtifactLockTerms.lockEnabledKey)
       let intervalMs = defaults.double(forKey: ArtifactLockTerms.lockIntervalMsKey)
+      let backgroundedAtMs =
+        (
+          defaults.object(forKey: ArtifactLockTerms.backgroundedAtMsKey) as? NSNumber
+        )?.doubleValue ?? .nan
+      let backgroundedAtMonotonicMs = (
+        defaults.object(forKey: ArtifactLockTerms.backgroundedAtMonotonicMsKey) as? NSNumber
+      )?.doubleValue
+      let backgroundedBootId = defaults.string(forKey: ArtifactLockTerms.backgroundedBootIdKey)
       if !enabled
         || !ArtifactLockTerms.isGracePeriodExpired(
           now: Date(),
-          backgroundedAtMs: number.doubleValue,
-          intervalMs: intervalMs
+          backgroundedAtMs: backgroundedAtMs,
+          backgroundedAtMonotonicMs: backgroundedAtMonotonicMs,
+          intervalMs: intervalMs,
+          backgroundedBootId: backgroundedBootId
         )
       {
         // The foreground lock was released when the app backgrounded; take it
@@ -255,7 +295,7 @@ public final class ArtifactsProviderModule: Module {
         if defaults.bool(forKey: ArtifactLockTerms.visibleKey) {
           holdVisibleLockLocked()
         }
-        defaults.removeObject(forKey: ArtifactLockTerms.backgroundedAtMsKey)
+        ArtifactLockTerms.clearBackgroundedWindow(in: defaults)
       } else {
         // Keep the expired window and close visibility so returning to the
         // foreground cannot reopen the mirror without an unlock.

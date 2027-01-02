@@ -1,18 +1,40 @@
-/**
- * Settles with `promise`, or rejects with the signal's reason as soon as `signal` aborts, even when
- * the work behind `promise` ignores the signal. The work itself is left to finish, so a shared read
- * it started (an STS revalidation, a DNS query) is not cut short for its other waiters.
- */
-export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+import { untilAborted as untilAbortedBySignal } from '@kilocode/ai-gateway-secure-proxy-contracts';
+
+export function untilAborted<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  reason?: () => unknown
+): Promise<T> {
+  if (reason === undefined) return untilAbortedBySignal(work, signal);
   if (signal.aborted) {
-    void promise.catch(() => {});
-    return Promise.reject(signal.reason);
+    // A work that rejects after the abort won must not surface as an unhandled rejection.
+    void work.catch(() => undefined);
+    return new Promise<never>((_, reject) => reject(reason()));
   }
-  const settled = Promise.withResolvers<T>();
-  const onAbort = () => settled.reject(signal.reason);
+  const aborted = Promise.withResolvers<never>();
+  let workSettled = false;
+  const cleanup = () => {
+    workSettled = true;
+    signal.removeEventListener('abort', onAbort);
+  };
+  const onAbort = () => {
+    // Defer so an already-settled work wins the race before reason() is evaluated.
+    void Promise.resolve()
+      .then(() => {
+        if (workSettled) return;
+        return reason();
+      })
+      .then(
+        value => {
+          if (!workSettled) aborted.reject(value);
+        },
+        error => {
+          if (!workSettled) aborted.reject(error);
+        }
+      );
+  };
   signal.addEventListener('abort', onAbort, { once: true });
-  promise
-    .then(settled.resolve, settled.reject)
-    .finally(() => signal.removeEventListener('abort', onAbort));
-  return settled.promise;
+  // Observes a later rejection and removes the abort listener once work settles.
+  void work.then(cleanup, cleanup);
+  return Promise.race([work, aborted.promise]);
 }

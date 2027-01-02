@@ -8,7 +8,7 @@ import {
 import { withTimeout } from '@kilocode/worker-utils';
 import { GitLabAuthTypeSchema } from '@kilocode/worker-utils/gitlab-credential';
 import { GitHubAppTypeSchema } from '@kilocode/worker-utils/github-authorization';
-import jwt from 'jsonwebtoken';
+import { tokenHasRuntimeAuthorizationObjectClaim } from '../session/runtime-authorization-persistence.js';
 import {
   networkSecretGrantsSchema,
   networkSecretEnvironment,
@@ -592,7 +592,7 @@ export function hasRuntimeCredentialProxy(grant: SessionCredentialGrant): boolea
     grant.containmentEnabled !== false &&
     grant.kilo.runtimeProxy !== undefined &&
     (grant.kilo.runtimeCredentialKind !== undefined ||
-      kiloTokenHasRuntimeAuthorization(grant.kilo.token))
+      tokenHasRuntimeAuthorizationObjectClaim(grant.kilo.token))
   );
 }
 
@@ -745,7 +745,7 @@ export function canonicalRepositoryUrl(
       diagnostic?.record({ grantPhase: 'validation', grantFailureReason: 'repository_url' });
       invalidCredentials();
     }
-    const path = url.pathname.replace(/\.git$/, '').slice(1);
+    const path = url.pathname.replace(/\.git$/i, '').slice(1);
     if (
       path.split('/').length < 2 ||
       path.split('/').some(part => !/^[A-Za-z0-9_.-]+$/.test(part) || part === '.' || part === '..')
@@ -1439,23 +1439,6 @@ function repositoryTokenOf(
 }
 
 /**
- * Checks whether a native Kilo token carries a legacy `runtimeAuthorization`
- * claim. UTS inference delegations and bot runtime leases carry no such claim
- * and instead identify themselves via `runtimeCredentialKind`.
- */
-export function kiloTokenHasRuntimeAuthorization(token: string | undefined): boolean {
-  if (token === undefined) return false;
-  const decoded = jwt.decode(token);
-  return (
-    typeof decoded === 'object' &&
-    decoded !== null &&
-    'runtimeAuthorization' in decoded &&
-    typeof decoded.runtimeAuthorization === 'object' &&
-    decoded.runtimeAuthorization !== null
-  );
-}
-
-/**
  * Validates one additional environment member the way the launch repository is
  * validated. A member carries no explicit token, so it always uses the managed
  * credential of its platform.
@@ -1560,7 +1543,7 @@ export async function prepareCredentialGrant(
     invalidCredentials();
   }
   const modernRuntimeAuthorization =
-    singleMemberRuntimeCredential || kiloTokenHasRuntimeAuthorization(token.data);
+    singleMemberRuntimeCredential || tokenHasRuntimeAuthorizationObjectClaim(token.data);
   diagnostic?.fact({
     tokenClass: modernRuntimeAuthorization ? 'runtime_authorized' : 'legacy',
   });

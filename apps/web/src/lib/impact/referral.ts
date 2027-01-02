@@ -12,6 +12,7 @@ import {
   type ImpactAdvocateRegisterParticipantPayload,
 } from '@/lib/impact/advocate';
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
+import { mapWithConcurrency } from '@/lib/concurrency';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
 import {
   IMPACT_REFERRAL_TOUCH_VALIDITY_MS,
@@ -924,29 +925,6 @@ type RegistrationParticipantCompletion = {
   lastErrorMessage: string | null;
   opaqueReferralIdentifier: string | null;
 };
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const run = async () => {
-    while (true) {
-      const index = nextIndex;
-      nextIndex += 1;
-      if (index >= items.length) return;
-      const item = items[index];
-      if (item === undefined) return;
-      results[index] = await worker(item);
-    }
-  };
-  const runnerCount = Math.min(Math.max(concurrency, 1), items.length);
-  await Promise.all(Array.from({ length: runnerCount }, () => run()));
-  return results;
-}
 
 function claimedRowTimestamp(value: string | Date): number {
   return value instanceof Date ? value.getTime() : new Date(value).getTime();

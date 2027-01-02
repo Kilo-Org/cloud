@@ -239,4 +239,23 @@ describe('TriggersTable invocation', () => {
     });
     expect(container.querySelector('button[title="Copy Webhook URL"]')).not.toBeNull();
   });
+
+  it('omits copy action and Actions column when copy is disabled without a handler', () => {
+    const container = render({
+      showCopy: false,
+      onCopyUrl: undefined,
+      triggers: [
+        {
+          ...scheduledTrigger,
+          activationMode: 'webhook',
+          cronExpression: null,
+          cronTimezone: null,
+        },
+      ],
+    });
+    expect(container.querySelector('button[title="Copy Webhook URL"]')).toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('th')).some(cell => cell.textContent === 'Actions')
+    ).toBe(false);
+  });
 });

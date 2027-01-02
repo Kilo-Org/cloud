@@ -14,6 +14,7 @@ import { eq } from 'drizzle-orm';
 import { isUniqueViolation } from '@/lib/db-errors';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { collectPlanNodes, type PlanNode } from '@/tests/helpers/pg-explain.helper';
 import {
   createEnvironment,
   getEnvironment,
@@ -55,27 +56,6 @@ const bitbucket = (repoFullName: string): EnvironmentRepositoryEntry => ({
 });
 
 type CompiledQuery = { sql: string; params: unknown[] };
-type PlanNode = {
-  'Node Type'?: string;
-  'Relation Name'?: string;
-  'Actual Loops'?: number;
-  Plans?: PlanNode[];
-};
-
-function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) collectPlanNodes(item, nodes);
-    return nodes;
-  }
-  if (value === null || typeof value !== 'object') return nodes;
-  const record = value as Record<string, unknown>;
-  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-  for (const [key, child] of Object.entries(record)) {
-    if (key !== 'Node Type') collectPlanNodes(child, nodes);
-  }
-  return nodes;
-}
-
 /** Capture each SELECT statement the service executes, including its parameters. */
 async function captureSelectQueries<T>(
   run: () => Promise<T>

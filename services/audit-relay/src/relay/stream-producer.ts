@@ -150,7 +150,7 @@ export type StreamRefusal =
   | 'invalid_internal_read_proxy_event';
 
 export function streamRefusal(
-  batch: AuditBatch,
+  batch: Pick<AuditBatch, 'stream' | 'events'>,
   queue: string,
   deployment: AuditEnvironment
 ): StreamRefusal | null {

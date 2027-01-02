@@ -894,6 +894,53 @@ describe('PartRenderer patch part summary', () => {
     const result = renderPartElement({ part });
     expect(result).toBeNull();
   });
+
+  it('renders all 50 file rows without a truncation notice at the cap', () => {
+    const files = Array.from({ length: 50 }, (_, index) => `src/file-${index}.ts`);
+    const part = makePatchPart(files);
+    const result = renderPartElement({ part });
+    expect(result).not.toBeNull();
+    expect(findText(result, 'Updated 50 files')).toHaveLength(1);
+    for (const file of files) {
+      expect(findText(result, file)).toHaveLength(1);
+    }
+    expect(
+      findAll(
+        result,
+        el =>
+          el.type === 'Text' &&
+          (el.props as { accessibilityLabel?: string }).accessibilityLabel === 'Content truncated'
+      )
+    ).toHaveLength(0);
+  });
+
+  it('caps rendered file rows and shows a truncation notice above the cap', () => {
+    const files = Array.from({ length: 60 }, (_, index) => `src/file-${index}.ts`);
+    const part = makePatchPart(files);
+    const result = renderPartElement({ part });
+    expect(result).not.toBeNull();
+    expect(findText(result, 'Updated 60 files')).toHaveLength(1);
+    expect(findText(result, 'src/file-0.ts')).toHaveLength(1);
+    expect(findText(result, 'src/file-49.ts')).toHaveLength(1);
+    expect(findText(result, 'src/file-50.ts')).toHaveLength(0);
+    expect(findText(result, 'src/file-59.ts')).toHaveLength(0);
+    const fileRows = findAll(
+      result,
+      el => el.type === 'Text' && (el.props as { numberOfLines?: number }).numberOfLines === 1
+    );
+    expect(fileRows).toHaveLength(50);
+    expect(
+      fileRows.every(el => (el.props as { ellipsizeMode?: string }).ellipsizeMode === 'middle')
+    ).toBe(true);
+    const notices = findAll(
+      result,
+      el =>
+        el.type === 'Text' &&
+        (el.props as { accessibilityLabel?: string }).accessibilityLabel === 'Content truncated'
+    );
+    expect(notices).toHaveLength(1);
+    expect(findText(result, 'Truncated')).toHaveLength(1);
+  });
 });
 
 describe('ToolPartDetailBody mounted patch preview diff lines', () => {

@@ -1,8 +1,6 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { Hono } from 'hono';
-import { createDrizzleClient } from '@kilocode/db/client';
 import {
   agent_environment_profile_repo_bindings,
   agent_environment_profiles,
@@ -11,21 +9,23 @@ import {
   cloud_agent_environment_vars,
   cloud_agent_environments,
   cloud_agent_worktrees,
-  kilocode_users,
-  organizations,
 } from '@kilocode/db/schema';
 import type * as Admission from '../../src/v1/admission.js';
-import type { HonoContext } from '../../src/hono-context.js';
 import type { WorkspaceSpecRecord } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type { Env } from '../../src/types.js';
-import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/workspace-peer.js';
+import type { V1WorkspaceControl } from '../../src/v1/workspace-peer.js';
 import { resolvePlacement } from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
-import { registerV1Routes } from '../../src/v1/routes.js';
 import { createChat, resolveChatLayers } from '../../src/v1/chats.js';
 import { requireSandbox, publicSandboxId } from '../../src/v1/workspaces.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { registerCloudAgentWorkspace } from '../../../session-ingest/src/services/workspace-registration';
+import {
+  createV1BranchFetchMock,
+  createV1DatabaseFixture,
+  createV1Http,
+  createV1WorkspaceStubs,
+} from './v1-sandbox-harness.js';
 
 vi.mock('../../src/v1/auth.js', () => ({
   authenticateV1: async () => auth,
@@ -35,16 +35,8 @@ vi.mock('../../src/v1/admission.js', async importOriginal => {
   return { ...original, resolvePlacement: vi.fn(original.resolvePlacement) };
 });
 
-const connectionString = process.env.POSTGRES_URL;
-if (
-  !connectionString ||
-  !['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)
-) {
-  throw new Error('Sandbox admission tests require a migrated local test database');
-}
-const client = createDrizzleClient({ connectionString, ssl: false });
-const userId = `oauth/test-${randomUUID()}`;
-const orgId = randomUUID();
+const database = createV1DatabaseFixture();
+const { connectionString, client, userId, orgId } = database;
 const auth = { principal: { userId, orgId: null }, token: 'token' } as V1Auth;
 const managed = {
   provider: 'kilo-managed',
@@ -59,35 +51,10 @@ const { publicKey, privateKey } = generateKeyPairSync('rsa', {
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
 });
 
-const summaries = new Map<string, V1WorkspaceSummary>();
-const readSummary = vi.fn(
-  async (sandboxId: string): Promise<V1WorkspaceSummary> =>
-    summaries.get(sandboxId) ?? { workspace: null, status: 'unknown' as const }
-);
-const adopt = vi.fn(
-  async (sandboxId: string, input: Pick<WorkspaceSpecRecord, 'workspaceId' | 'spec'>) => {
-    const workspace = {
-      ...input,
-      contract: 'sandbox_v1',
-      origin: 'sandbox-v1',
-      desiredState: 'ready',
-      specRevision: 1,
-      lastError: null,
-    } as WorkspaceSpecRecord;
-    summaries.set(sandboxId, { workspace, status: 'active' });
-    return { specRevision: workspace.specRevision, spec: workspace.spec };
-  }
-);
-const prepare = vi.fn(
-  async (
-    sandboxId: string,
-    _input?: Parameters<V1WorkspaceControl['prepareV1WorkspaceSandbox']>[0]
-  ): Promise<{ error?: { code: string; message: string; retryable: boolean } }> => {
-    const workspace = summaries.get(sandboxId)?.workspace;
-    if (workspace === undefined || workspace === null) throw new Error('Workspace missing');
-    return {};
-  }
-);
+const { summaries, readSummary, adopt, prepare } = createV1WorkspaceStubs({
+  adopted: { desiredState: 'ready', status: 'active' },
+  prepareMarksReady: false,
+});
 const establishFromWorkspace = vi.fn(async () => 'ready');
 const register = vi.fn((input: Parameters<typeof registerCloudAgentWorkspace>[1]) =>
   registerCloudAgentWorkspace(env as never, input)
@@ -145,28 +112,12 @@ const env = {
   AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
 } as unknown as Env;
 
-const app = new Hono<HonoContext>();
-registerV1Routes(app);
-const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} };
+const http = createV1Http(env);
 
-function http(method: string, path: string, body?: unknown, key?: string) {
-  const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (key !== undefined) headers['idempotency-key'] = key;
-  return app.request(
-    `https://example.test${path}`,
-    {
-      method,
-      headers,
-      body: typeof body === 'string' ? body : JSON.stringify(body),
-    },
-    env,
-    ctx
-  );
-}
-
-let defaultBranchAnswer: { status: number; branch?: string } = { status: 200, branch: 'trunk' };
-let branchLookupUrls: string[] = [];
-const originalFetch = globalThis.fetch;
+const branchFetch = createV1BranchFetchMock({
+  allowedHosts: ['api.github.com', 'gitlab.com', 'gitlab.example.com', 'example.com'],
+  defaultBranch: 'trunk',
+});
 
 async function insertEnvironment(input: {
   repositories?: Array<
@@ -280,31 +231,8 @@ async function clearRows() {
 }
 
 beforeAll(async () => {
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    );
-    if (
-      url.hostname !== 'api.github.com' &&
-      url.hostname !== 'gitlab.com' &&
-      url.hostname !== 'gitlab.example.com' &&
-      url.hostname !== 'example.com'
-    ) {
-      throw new Error(`Unexpected outbound request ${url.toString()}`);
-    }
-    branchLookupUrls.push(url.toString());
-    return defaultBranchAnswer.status === 200
-      ? Response.json({ default_branch: defaultBranchAnswer.branch ?? 'trunk' })
-      : new Response('unavailable', { status: defaultBranchAnswer.status });
-  }) as typeof fetch;
-  await client.db.insert(kilocode_users).values({
-    id: userId,
-    google_user_email: `${randomUUID()}@example.test`,
-    google_user_name: 'Sandbox fixture',
-    google_user_image_url: '',
-    stripe_customer_id: '',
-  });
-  await client.db.insert(organizations).values({ id: orgId, name: 'Test tenant' });
+  branchFetch.install();
+  await database.seed();
 });
 
 beforeEach(async () => {
@@ -313,16 +241,12 @@ beforeEach(async () => {
   vi.clearAllMocks();
   readSummary.mockReset();
   vi.mocked(resolvePlacement).mockResolvedValue(managed);
-  defaultBranchAnswer = { status: 200, branch: 'trunk' };
-  branchLookupUrls = [];
+  branchFetch.reset();
 });
 
 afterAll(async () => {
-  globalThis.fetch = originalFetch;
-  await clearRows();
-  await client.db.delete(organizations).where(eq(organizations.id, orgId));
-  await client.db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
-  await client.pool.end();
+  branchFetch.restore();
+  await database.teardown({ clearRows });
 });
 
 /** The spec of the most recently adopted workspace. */
@@ -370,7 +294,6 @@ it('creates a one-repository environment sandbox with its values and egress', as
     environmentSetupCommandCount: 1,
     repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
     placement: {
-      provider: 'kilo-managed',
       egressMode: 'allowlist',
       egressAllowlist: ['registry.example.com', 'api.example.com'],
     },
@@ -520,7 +443,7 @@ it('reads the default branch from a prefixed GitLab instance', async () => {
 
   const response = await http('POST', '/v1/sandboxes', { environmentId });
   expect(response.status, await response.clone().text()).toBe(201);
-  expect(branchLookupUrls).toContain('https://example.com/gitlab/api/v4/projects/acme%2Fwidgets');
+  expect(branchFetch.urls).toContain('https://example.com/gitlab/api/v4/projects/acme%2Fwidgets');
 });
 
 it('refuses a GitLab token minted for another instance than the clone URL', async () => {

@@ -14,6 +14,7 @@ import {
 import { and, asc, eq, gte, inArray, isNotNull, lt, lte, or, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { ownerFindingPredicate } from './owner';
 
 export const SECURITY_AGENT_AUDIT_REPORT_VERSION = 1;
 export const SECURITY_AGENT_AUDIT_REPORT_PAGE_SIZE = 1000;
@@ -876,9 +877,10 @@ async function loadReportFindingContext(
   ];
   const currentFindingConditions = [
     sql`${security_findings.id} = ANY(${sql.param(findingIds)}::uuid[])`,
-    owner.type === 'user'
-      ? eq(security_findings.owned_by_user_id, owner.id)
-      : eq(security_findings.owned_by_organization_id, owner.id),
+    ownerFindingPredicate({
+      type: owner.type === 'organization' ? 'org' : 'user',
+      id: owner.id,
+    }),
   ];
 
   const result = await runAuditReportQuery(tx, budget, 'scan', () =>

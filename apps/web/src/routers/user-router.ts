@@ -40,6 +40,7 @@ import {
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
 import { capitalize } from '@/lib/utils';
+import { isPostgresSupportedOffset } from '@/lib/timestamp-cursor';
 import {
   MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
   validateEditableDisplayName,
@@ -525,14 +526,6 @@ function normalizeCursorTimestamp(value: string): string {
   }
   const [, date, time, sign, hours, minutes = '00'] = postgres;
   return `${date}T${time}${sign}${hours}:${minutes}`;
-}
-
-function isPostgresSupportedOffset(value: string): boolean {
-  const match = /([+-])(\d{2}):?(\d{2})?$/.exec(value);
-  if (!match) return true;
-  const hours = Number(match[2]);
-  const minutes = Number(match[3] ?? '0');
-  return hours < 15 || (hours === 15 && minutes <= 59);
 }
 
 const CreditDeductionHistoryCursorSchema = z.object({

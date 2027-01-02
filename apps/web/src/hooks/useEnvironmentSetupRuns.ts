@@ -11,7 +11,6 @@ import { useTRPC } from '@/lib/trpc/utils';
 import type { SetupRunResponse } from '@/lib/cloud-agent/environment-setup/response';
 import {
   setupRunFullFetchKeyPart,
-  setupRunListFetchKeyPart,
   UNAVAILABLE_SETUP_RUN_LIVE_STATE,
   type SetupRunLiveState,
 } from '@/lib/cloud-agent/environment-setup/live-state';
@@ -82,7 +81,6 @@ type CompactRunSnapshot = {
 };
 
 type CompactSessionSnapshot = CompactRunSnapshot | null;
-type CompactListSnapshot = { token: string; runs: CompactRunSnapshot[] };
 
 function compactRunFromResponse(run: SetupRunResponse): CompactRunSnapshot | null {
   if (run.compactToken === undefined) return null;
@@ -103,32 +101,6 @@ function compactSessionSeed(
   if (data === undefined) return undefined;
   if (data === null) return null;
   return compactRunFromResponse(data) ?? undefined;
-}
-
-function compactListFingerprint(runs: readonly Pick<CompactRunSnapshot, 'id' | 'token'>[]): string {
-  return runs.flatMap(run => [run.id, run.token]).join('\u001f');
-}
-
-function compactListSeed(
-  data: readonly SetupRunResponse[] | undefined
-): CompactListSnapshot | undefined {
-  if (data === undefined) return undefined;
-  const runs: CompactRunSnapshot[] = [];
-  for (const response of data) {
-    const run = compactRunFromResponse(response);
-    if (!run) return undefined;
-    runs.push(run);
-  }
-  return { token: compactListFingerprint(runs), runs };
-}
-
-function responseListFingerprint(runs: readonly SetupRunResponse[]): string | null {
-  const tokens: Array<{ id: string; token: string }> = [];
-  for (const run of runs) {
-    if (run.compactToken === undefined) return null;
-    tokens.push({ id: run.id, token: run.compactToken });
-  }
-  return compactListFingerprint(tokens);
 }
 
 type BaseQueryOptions<T> = {
@@ -344,138 +316,6 @@ export function useEnvironmentSetupRunBySession(
     ...result,
     error: fullQuery.error ?? (compactLive ? compactQuery.error : null),
   } as unknown as UseQueryResult<SetupRunResponse | null>;
-}
-
-export function useEnvironmentSetupRunsForEnvironment(
-  environmentId: string | null,
-  options: Options = {}
-): UseQueryResult<SetupRunResponse[]> {
-  const trpc = useTRPC();
-  const enabled = options.enabled !== false && !!environmentId;
-  const input = { organizationId: options.organizationId, environmentId: environmentId ?? '' };
-  const scopeKey = `${options.organizationId ?? ''}:${environmentId ?? ''}`;
-
-  const [fullKeyState, setFullKeyState] = useState<{ scopeKey: string; token: string | null }>(
-    () => ({ scopeKey, token: null })
-  );
-  const [compactFailedState, setCompactFailedState] = useState<{
-    scopeKey: string;
-    failed: boolean;
-  }>(() => ({ scopeKey, failed: false }));
-  const [initialSettledState, setInitialSettledState] = useState<{
-    scopeKey: string;
-    settled: boolean;
-  }>(() => ({ scopeKey, settled: false }));
-  const fullKeyToken = fullKeyState.scopeKey === scopeKey ? fullKeyState.token : null;
-  const compactFailed = compactFailedState.scopeKey === scopeKey && compactFailedState.failed;
-  const initialSettled = initialSettledState.scopeKey === scopeKey && initialSettledState.settled;
-  const fullBase = trpc.cloudEnvironments.setupRuns.listForEnvironment.queryOptions(input);
-  const fullQuery = useScopedFullQuery({
-    base: fullBase,
-    queryKey: [
-      ...fullBase.queryKey,
-      compactFailed ? 'remote' : setupRunListFetchKeyPart(fullKeyToken),
-    ],
-    scopeKey,
-    enabled,
-    refetchInterval: data =>
-      compactFailed && data?.some(run => isAgentActive(run.status)) ? POLL_INTERVAL_MS : false,
-  });
-  const fullData = scopedEnvelopeData(fullQuery.data, scopeKey);
-
-  const initialFullSettled = initialSettled || fullQuery.isSuccess || fullQuery.isError;
-  const compactReady = enabled && initialFullSettled;
-  // Only seed compact polling from a settled full response; cached or
-  // placeholder data may be stale while a fresh full read is still in flight.
-  const compactSeed =
-    fullQuery.isSuccess && !fullQuery.isPlaceholderData && !fullQuery.isFetching
-      ? compactListSeed(fullData)
-      : undefined;
-  const compactOptions = trpc.cloudEnvironments.setupRuns.listForEnvironmentCompact.queryOptions(
-    input,
-    {
-      enabled: compactReady,
-      staleTime: POLL_INTERVAL_MS,
-      initialData: compactSeed,
-      refetchInterval: query =>
-        query.state.data?.runs.some(run => isAgentActive(run.status)) ? POLL_INTERVAL_MS : false,
-    }
-  );
-  const compactQuery = useQuery({
-    ...compactOptions,
-    queryKey: compactReady
-      ? compactOptions.queryKey
-      : ([...compactOptions.queryKey, 'pending'] as unknown as typeof compactOptions.queryKey),
-  });
-
-  const compactFailedNow = compactQuery.isError;
-  const compactFingerprint =
-    compactQuery.isSuccess && compactQuery.data
-      ? compactListFingerprint(compactQuery.data.runs)
-      : null;
-  const fullFingerprint =
-    fullQuery.isSuccess && fullData !== undefined ? responseListFingerprint(fullData) : null;
-
-  const lastRetriedAt = useRef<number | null>(null);
-  const fullIsError = fullQuery.isError;
-  const refetchFull = fullQuery.refetch;
-  useEffect(() => {
-    if (!initialFullSettled) return;
-    setInitialSettledState(prev => {
-      if (prev.scopeKey === scopeKey && prev.settled) return prev;
-      return { scopeKey, settled: true };
-    });
-  }, [initialFullSettled, scopeKey]);
-  useEffect(() => {
-    if (!compactReady) return;
-    setCompactFailedState(prev => {
-      if (prev.scopeKey === scopeKey && prev.failed === compactFailedNow) return prev;
-      return { scopeKey, failed: compactFailedNow };
-    });
-  }, [compactFailedNow, compactReady, scopeKey]);
-  const compactWouldAdvanceKey =
-    compactQuery.isSuccess &&
-    compactFingerprint !== null &&
-    (fullFingerprint === null || compactFingerprint !== fullFingerprint) &&
-    compactQuery.dataUpdatedAt > fullQuery.dataUpdatedAt &&
-    compactFingerprint !== fullKeyToken;
-  useEffect(() => {
-    if (!compactQuery.isSuccess || compactFingerprint === null) return;
-    if (fullFingerprint !== null && compactFingerprint === fullFingerprint) return;
-    if (compactQuery.dataUpdatedAt <= fullQuery.dataUpdatedAt) return;
-    setFullKeyState(prev =>
-      prev.scopeKey === scopeKey && prev.token === compactFingerprint
-        ? prev
-        : { scopeKey, token: compactFingerprint }
-    );
-  }, [
-    compactQuery.isSuccess,
-    compactQuery.dataUpdatedAt,
-    compactFingerprint,
-    fullFingerprint,
-    fullQuery.dataUpdatedAt,
-    scopeKey,
-  ]);
-  useEffect(() => {
-    if (!enabled || !compactQuery.isSuccess || !fullIsError) return;
-    if (compactWouldAdvanceKey) return;
-    if (lastRetriedAt.current === compactQuery.dataUpdatedAt) return;
-    lastRetriedAt.current = compactQuery.dataUpdatedAt;
-    void refetchFull();
-  }, [
-    compactQuery.dataUpdatedAt,
-    compactQuery.isSuccess,
-    compactWouldAdvanceKey,
-    enabled,
-    fullIsError,
-    refetchFull,
-  ]);
-
-  const result = mapQueryResult(fullQuery, envelope => scopedEnvelopeData(envelope, scopeKey));
-  return {
-    ...result,
-    error: fullQuery.error ?? (compactFailedNow ? null : compactQuery.error),
-  } as unknown as UseQueryResult<SetupRunResponse[]>;
 }
 
 export function useOpenEnvironmentSetupRuns(options: Options = {}) {

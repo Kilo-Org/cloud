@@ -19,17 +19,15 @@ import {
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { parseBenchmarkProjectId } from '@kilocode/auto-routing-contracts';
 import {
-  dimensionColumn,
   groupedUsageSql,
   liveUsageCoverage,
   measureSumsSql,
-  metricSql,
   resolveBotNumericIds,
+  USAGE_DIMENSIONS,
 } from '@/lib/usage-analytics/query';
 import {
   alongsideAccess,
   authorizeAndPlan,
-  breakdownUserLabel,
   canSeeAllMemberLabels,
   isSalesDemoScope,
   MAX_USER_LABEL_LOOKUP_IDS,
@@ -72,7 +70,17 @@ import {
   type TimeseriesOutputSchema,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
-import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from '@/routers/timeseries-limits';
+import {
+  buildBreakdownSql,
+  buildTableSql,
+  buildTimeseriesSql,
+  formatBreakdown,
+  mapBreakdownValues,
+  mapSummaryRow,
+  mapTableRows,
+  mapTimeseriesRows,
+} from '@/routers/analytics-query-helpers';
+import { assertTimeseriesRowLimit } from '@/routers/timeseries-limits';
 
 export {
   BenchmarkChargesInputSchema,
@@ -126,54 +134,15 @@ export type {
 // Summary
 // ---------------------------------------------------------------------------
 
-function ratioSafe(numerator: number, denominator: number): number {
-  if (denominator === 0) return 0;
-  return numerator / denominator;
-}
-
 function summaryFromRow(
   row: Record<string, unknown> | undefined,
   filters: UsageAnalyticsFilters
 ): SummaryOutput {
-  const costMicrodollars = toSafeNumber(row?.cost);
-  const requestCount = toSafeNumber(row?.request_count);
-  const inputTokens = toSafeNumber(row?.input_tokens);
-  const outputTokens = toSafeNumber(row?.output_tokens);
-  const cacheWriteTokens = toSafeNumber(row?.cache_write_tokens);
-  const cacheHitTokens = toSafeNumber(row?.cache_hit_tokens);
-  const errorCount = toSafeNumber(row?.error_count);
-  const totalLatencyMs = toSafeNumber(row?.latency_ms_sum);
-  const latencyCount = toSafeNumber(row?.latency_count);
-  const totalGenerationTimeMs = toSafeNumber(row?.generation_time_ms_sum);
-  const generationTimeCount = toSafeNumber(row?.generation_time_count);
-  const totalTokens = inputTokens + outputTokens;
-
   return {
-    costMicrodollars,
-    requestCount,
-    inputTokens,
-    outputTokens,
-    cacheWriteTokens,
-    cacheHitTokens,
-    errorCount,
-    cancelledCount: toSafeNumber(row?.cancelled_count),
+    ...mapSummaryRow(row, filters),
     freeRequestCount: toSafeNumber(row?.free_request_count),
     byokRequestCount: toSafeNumber(row?.byok_request_count),
-    totalLatencyMs,
-    totalGenerationTimeMs,
-    latencyCount,
-    generationTimeCount,
-    totalTokens,
-    distinctUsers: toSafeNumber(row?.distinct_users),
     distinctBots: toSafeNumber(row?.distinct_bots),
-    errorRate: ratioSafe(errorCount, requestCount),
-    avgLatencyMs: ratioSafe(totalLatencyMs, latencyCount),
-    avgGenerationTimeMs: ratioSafe(totalGenerationTimeMs, generationTimeCount),
-    costPerRequest: ratioSafe(costMicrodollars, requestCount),
-    tokensPerRequest: ratioSafe(totalTokens, requestCount),
-    cacheHitRatio: ratioSafe(cacheHitTokens, inputTokens + cacheHitTokens),
-    outputInputRatio: ratioSafe(outputTokens, inputTokens),
-    effectiveGranularity: filters.granularity,
   };
 }
 
@@ -190,7 +159,7 @@ type TableOutput = z.infer<typeof TableOutputSchema>;
 type UsageTimeseriesOutput = z.infer<typeof UsageTimeseriesOutputSchema>;
 type UsageTableOutput = z.infer<typeof UsageTableOutputSchema>;
 type BenchmarkChargesOutput = z.infer<typeof BenchmarkChargesOutputSchema>;
-type BreakdownValues = { values: { key: string; value: number }[]; totalValue: number };
+type BreakdownValues = ReturnType<typeof mapBreakdownValues>;
 
 /** How many widget reads one dashboard request runs at once against the read pool. */
 export const DASHBOARD_QUERY_CONCURRENCY = 4;
@@ -290,26 +259,18 @@ async function computeTimeseries(
       groupsByHour: input.granularity === 'hour',
     },
     source =>
-      groupedUsageSql({
+      buildTimeseriesSql({
         source,
         costSource: input.costSource,
         granularity: input.granularity,
-        dimensions: splitBy ? [splitBy] : [],
-        select: sql`${metricSql(input.metric)} AS value`,
-        orderBy: splitBy ? sql`1, 2` : sql`1`,
-        limit: TIMESERIES_QUERY_LIMIT,
+        metric: input.metric,
+        splitBy,
+        registry: USAGE_DIMENSIONS,
       })
   );
   assertTimeseriesRowLimit(rows.length);
 
-  const timeseries = rows.map(row => {
-    const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
-    return {
-      datetime: stringValue(row.bucket),
-      value: toSafeNumber(row.value),
-      label: typeof label === 'string' ? label : undefined,
-    };
-  });
+  const timeseries = mapTimeseriesRows(rows, splitBy);
 
   if (!resolveUsers || splitBy !== 'user') {
     return { timeseries, effectiveGranularity: input.granularity };
@@ -342,7 +303,6 @@ async function computeBreakdownValues(
 ): Promise<BreakdownValues> {
   if (!plan) return { values: [], totalValue: 0 };
 
-  const keyColumn = dimensionColumn(input.dimension);
   const rows = await queryUsage(
     {
       ctx,
@@ -353,43 +313,17 @@ async function computeBreakdownValues(
       groupsByHour: false,
     },
     source =>
-      groupedUsageSql({
+      buildBreakdownSql({
         source,
         costSource: input.costSource,
-        granularity: null,
-        dimensions: [input.dimension],
-        select: sql`${metricSql(input.metric)} AS value`,
-        orderBy: sql`value DESC, 1`,
+        metric: input.metric,
+        dimension: input.dimension,
         limit: input.limit,
+        registry: USAGE_DIMENSIONS,
       })
   );
 
-  const values = rows.map(row => ({
-    key: stringValue(row[keyColumn]),
-    value: toSafeNumber(row.value),
-  }));
-  // Percentages are relative to the *returned* rows (limited by input.limit).
-  // They will not reflect the true share when the result set is capped.
-  const totalValue = values.reduce((sum, row) => sum + row.value, 0);
-  return { values, totalValue };
-}
-
-function formatBreakdown(
-  values: BreakdownValues['values'],
-  totalValue: number,
-  effectiveGranularity: UsageAnalyticsFilters['granularity'],
-  userLabelsById?: Map<string, { id: string; name: string | null; email: string | null }>
-): BreakdownOutput {
-  return {
-    breakdown: values.map(row => ({
-      key: row.key,
-      label: breakdownUserLabel(row.key, userLabelsById),
-      value: row.value,
-      percentage: totalValue > 0 ? (row.value / totalValue) * 100 : 0,
-    })),
-    totalValue,
-    effectiveGranularity,
-  };
+  return mapBreakdownValues(rows, input.dimension);
 }
 
 async function computeTable(
@@ -412,41 +346,17 @@ async function computeTable(
       groupsByHour: input.granularity === 'hour',
     },
     source =>
-      groupedUsageSql({
+      buildTableSql({
         source,
         costSource: input.costSource,
         granularity: input.granularity,
-        dimensions: groupBy,
-        select: sql`
-              COALESCE(SUM(agg.cost), 0)::float8 AS cost,
-              COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
-              COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
-              COALESCE(SUM(agg.output_tokens), 0)::float8 AS output_tokens,
-              COALESCE(SUM(agg.cache_write_tokens), 0)::float8 AS cache_write_tokens,
-              COALESCE(SUM(agg.cache_hit_tokens), 0)::float8 AS cache_hit_tokens,
-              COALESCE(SUM(agg.error_count), 0)::float8 AS error_count`,
-        orderBy: sql`1 DESC, cost DESC`,
+        groupBy,
         limit: input.limit,
+        registry: USAGE_DIMENSIONS,
       })
   );
 
-  const tableRows = rows.map(row => {
-    const dimensions: Record<string, string> = {};
-    for (const dimension of groupBy) {
-      dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
-    }
-    return {
-      datetime: stringValue(row.bucket),
-      dimensions,
-      costMicrodollars: toSafeNumber(row.cost),
-      requestCount: toSafeNumber(row.request_count),
-      inputTokens: toSafeNumber(row.input_tokens),
-      outputTokens: toSafeNumber(row.output_tokens),
-      cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
-      cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
-      errorCount: toSafeNumber(row.error_count),
-    };
-  });
+  const tableRows = mapTableRows(rows, groupBy);
 
   if (!resolveUsers || !groupBy.includes('user')) {
     return { rows: tableRows, effectiveGranularity: input.granularity };

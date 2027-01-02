@@ -31,6 +31,7 @@ type RepositoryEnvironmentChipProps = {
   environment: EnvironmentSummary | null | undefined;
   onChooseEnvironment: (environmentId: string) => void;
   selectedProfileId?: string | null;
+  disabled?: boolean;
 };
 
 export function RepositoryEnvironmentChip({
@@ -41,6 +42,7 @@ export function RepositoryEnvironmentChip({
   environment,
   onChooseEnvironment,
   selectedProfileId,
+  disabled = false,
 }: RepositoryEnvironmentChipProps) {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -69,6 +71,11 @@ export function RepositoryEnvironmentChip({
     () => (environment ? environmentMembers(environment).length : 0),
     [environment]
   );
+  useEffect(() => {
+    if (!disabled) return;
+    setPickerOpen(false);
+    setDialogOpen(false);
+  }, [disabled]);
 
   if (!repository || environments === undefined) return null;
   if (environments.length === 0 && !canManage) return null;
@@ -98,16 +105,18 @@ export function RepositoryEnvironmentChip({
   return (
     <>
       {environments.length > 0 ? (
-        <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+        <Popover open={!disabled && pickerOpen} onOpenChange={disabled ? undefined : setPickerOpen}>
           <PopoverTrigger asChild>
             <button
               ref={chipTriggerRef}
               type="button"
+              disabled={disabled}
               className={cn(
                 contextSegmentClassName,
                 interactiveContextSegmentClassName,
                 environment && 'text-foreground',
-                pickerOpen && 'bg-muted/60 text-foreground'
+                pickerOpen && 'bg-muted/60 text-foreground',
+                disabled && 'cursor-not-allowed opacity-50'
               )}
               aria-label="Choose environment"
             >
@@ -146,7 +155,12 @@ export function RepositoryEnvironmentChip({
         <button
           ref={chipTriggerRef}
           type="button"
-          className={cn(contextSegmentClassName, interactiveContextSegmentClassName)}
+          disabled={disabled}
+          className={cn(
+            contextSegmentClassName,
+            interactiveContextSegmentClassName,
+            disabled && 'cursor-not-allowed opacity-50'
+          )}
           aria-label="Set up environment"
           title={`Save setup commands, environment variables, network secrets, a sandbox size, and network access for ${repositoryLabel}.`}
           onClick={() => setDialogOpen(true)}

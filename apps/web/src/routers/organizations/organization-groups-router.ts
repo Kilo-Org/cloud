@@ -38,7 +38,7 @@ import * as z from 'zod';
 import {
   createOrganizationGroup,
   deleteOrganizationGroup,
-  getOrganizationGroupForManager,
+  getOrganizationGroupForManagerWithPolicyRevision,
   getOrganizationGroupPolicySettings,
   listOrganizationGroupsForManager,
   listOrganizationGroupsForMember,
@@ -111,6 +111,7 @@ const UpdateGroupDetailsInputSchema = GroupIdInputSchema.extend({
   userIds: GroupMemberIdsSchema,
   modelPolicy: ModelPolicySchema.nullable().optional(),
   ...namedPolicyChangeFields,
+  expectedPolicyRevision: z.number().int().min(0).optional(),
 }).strict();
 
 const RemovePolicyInputSchema = GroupIdInputSchema.extend({
@@ -160,6 +161,7 @@ const NamedPolicyUpdateSchema = NamedPolicyTargetSchema.extend({
   name: z.string().min(1).max(80).optional(),
   document: NamedPolicyV2DraftDocumentSchema.optional(),
   restrictToOrganization: z.boolean().optional(),
+  expectedPolicyRevision: z.number().int().min(0).optional(),
 }).strict();
 
 function modelPolicies(policies: OrganizationGroupPolicies): OrganizationGroupModelAccessPolicy[] {
@@ -333,9 +335,17 @@ export const organizationGroupsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .input(GroupIdInputSchema)
     .query(async ({ input }) => {
-      const group = await getOrganizationGroupForManager(input.organizationId, input.groupId);
-      if (!group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
-      return { group: modelOnlyGroup(group) };
+      const result = await getOrganizationGroupForManagerWithPolicyRevision(
+        input.organizationId,
+        input.groupId
+      );
+      if (!result.group) throw new TRPCError({ code: 'NOT_FOUND', message: 'Group not found' });
+      const group = modelOnlyGroup(result.group);
+      const response: { group: typeof group; policyRevision?: number } = {
+        group,
+        policyRevision: result.policyRevision,
+      };
+      return response;
     }),
 
   create: organizationAdminMutationProcedure
@@ -384,6 +394,7 @@ export const organizationGroupsRouter = createTRPCRouter({
         namedPolicyAssignments: input.namedPolicyAssignments,
         namedPolicyDrafts: input.namedPolicyDrafts,
         permissionPolicyAdmin: isPermissionPolicyAdminSession(ctx),
+        expectedPolicyRevision: input.expectedPolicyRevision,
       });
       return { result: modelOnlyGroup(result), policyRevision };
     }),

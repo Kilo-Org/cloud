@@ -310,4 +310,19 @@ describe('agent-friendliness ergonomics', () => {
     expect((composedCaught as Error).message).toContain('Expected fields:');
     expect((composedCaught as Error).message).toContain('organizationId*');
   });
+
+  it('enforces the exactly-one preview target contract from the published catalog', () => {
+    const path = 'cloudAgentNext.getPreviewOptions';
+    const row = liveCatalog[path];
+    if (!row) throw new Error(`Expected ${path} in catalog.json`);
+    const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const cloudAgentSessionId = 'workspace_22222222-2222-4222-8222-222222222222';
+
+    expect(assertInputMatchesSchema(row, path, { worktreeId })).toBe(true);
+    expect(assertInputMatchesSchema(row, path, { cloudAgentSessionId })).toBe(true);
+    expect(() => assertInputMatchesSchema(row, path, {})).toThrow(/published schema/);
+    expect(() => assertInputMatchesSchema(row, path, { worktreeId, cloudAgentSessionId })).toThrow(
+      /published schema/
+    );
+  });
 });

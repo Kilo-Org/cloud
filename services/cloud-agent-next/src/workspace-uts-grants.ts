@@ -84,7 +84,7 @@ export async function callWorkspaceUtsGrant(
   }
   if (response.status === 403) {
     discardResponseBody(response);
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Workspace authority denied' });
+    throw new TRPCError({ code: 'FORBIDDEN', message: CLOUD_AGENT_PARENT_AUTHORITY_DENIED });
   }
   if (!response.ok) {
     discardResponseBody(response);

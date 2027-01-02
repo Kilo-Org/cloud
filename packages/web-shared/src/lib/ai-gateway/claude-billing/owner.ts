@@ -40,3 +40,16 @@ export function claudeBillingOwnerMatches(
       return organizationId === owner.organizationId.toLowerCase() && columns.kilo_user_id == null;
   }
 }
+
+/**
+ * Stable identity for an owner. Organization identifiers compare without case,
+ * matching the database read and {@link claudeBillingOwnerMatches}.
+ */
+export function claudeBillingOwnerKey(owner: ClaudeBillingOwner): string {
+  switch (owner.kind) {
+    case 'personal':
+      return `user:${owner.kiloUserId}`;
+    case 'organization':
+      return `org:${owner.organizationId.toLowerCase()}`;
+  }
+}

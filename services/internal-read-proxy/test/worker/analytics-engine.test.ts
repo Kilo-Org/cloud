@@ -947,7 +947,7 @@ describe('Analytics Engine data plane', () => {
   it('does not disclose upstream errors or redirects', async () => {
     const fetchImpl = vi.fn<typeof fetch>(
       async () =>
-        new Response('private backend details', {
+        new Response(JSON.stringify({ meta: [{ name: 'value', type: 'String' }], data: [] }), {
           status: 302,
           headers: { location: 'https://redirect.example.test' },
         })

@@ -359,8 +359,10 @@ function refusedByLimit(
  * a refused response records the code in its `error` field, or `http_<status>`
  * when it carries none. A 429 is a rate-limit refusal whatever its code, so it
  * is the log line only, except the wrong code that locked the account
- * ({@link AuthAuditAttempt.lockout}). A throw records `internal_error` and
- * rethrows.
+ * ({@link AuthAuditAttempt.lockout}). A set
+ * {@link AuthAuditAttempt.failureReason} takes precedence over the derived
+ * outcome and code, both on a returned response and on a throw. A throw without
+ * one records `internal_error` and rethrows.
  */
 export async function auditAuthRoute(
   request: AuthAuditRequest,
@@ -386,8 +388,10 @@ export async function auditAuthRoute(
 }
 
 /**
- * Runs a tRPC resolver body as one auth attempt. A throw records
- * {@link authAuditErrorCode} of the error and rethrows it unchanged; a
+ * Runs a tRPC resolver body as one auth attempt. A set
+ * {@link AuthAuditAttempt.failureReason} takes precedence over the derived
+ * outcome and code, both on a normal return and on a throw. A throw without one
+ * records {@link authAuditErrorCode} of the error and rethrows it unchanged; a
  * `TOO_MANY_REQUESTS` refusal is the log line only, as a 429 is for a route.
  */
 export async function auditAuthProcedure<T>(

@@ -14,8 +14,7 @@ import type { ControlPlanePrepareInput } from '../../src/shared/control-plane-pr
 import type { Env } from '../../src/types.js';
 import {
   createFakeCredentialBroker,
-  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-  FAKE_DOWNLOADED_RUNTIME_ENV,
+  installFakeSandboxEnv,
 } from '../integration/helpers/fake-credentials.js';
 import {
   createRuntimeProxyMintingPeer,
@@ -64,13 +63,9 @@ export class QaSandboxControl extends SandboxControlV2 {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const broker = createFakeCredentialBroker('standard');
-    Object.assign(this.env as unknown as Record<string, unknown>, {
-      GIT_TOKEN_SERVICE: broker,
-      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
-      ...FAKE_DOWNLOADED_RUNTIME_ENV,
+    installFakeSandboxEnv(this, broker, {
       GITHUB_APP_SLUG: 'qa-review',
       GITHUB_APP_BOT_USER_ID: '9001',
-      WORKER_URL: 'https://worker.example.com',
       KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
       KILO_OPENROUTER_BASE: 'https://api.kilo.ai',
       KILO_SESSION_INGEST_URL: 'https://ingest.kilosessions.ai',
@@ -82,7 +77,6 @@ export class QaSandboxControl extends SandboxControlV2 {
     installFakeProvider(this, this.qaProvider.adapter);
     Object.assign(this, {
       sessionPeerFor: (_ownerId: string, sessionId: string) => this.qaPeer.forSession(sessionId),
-      organizationMembershipFor: async () => true,
     });
   }
 

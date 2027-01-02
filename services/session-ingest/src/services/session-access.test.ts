@@ -1,11 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as WorkerUtils from '@kilocode/worker-utils';
 
-const { queryAccessibleKiloSessionWithSessionScopeMock, sessionCache } = vi.hoisted(() => ({
-  queryAccessibleKiloSessionWithSessionScopeMock: vi.fn(),
-  sessionCache: {
-    getAccessWithEpoch: vi.fn(),
-    putValidated: vi.fn(),
-  },
+const { queryAccessibleKiloSessionWithSessionScopeMock, hasOrganizationAccessMock, sessionCache } =
+  vi.hoisted(() => ({
+    queryAccessibleKiloSessionWithSessionScopeMock: vi.fn(),
+    hasOrganizationAccessMock: vi.fn(),
+    sessionCache: {
+      getAccessWithEpoch: vi.fn(),
+      putValidated: vi.fn(),
+    },
+  }));
+
+vi.mock('@kilocode/worker-utils', async importOriginal => ({
+  ...(await importOriginal<typeof WorkerUtils>()),
+  hasOrganizationAccess: hasOrganizationAccessMock,
 }));
 
 vi.mock('@kilocode/db/client', () => ({
@@ -23,7 +31,8 @@ vi.mock('../dos/SessionAccessCacheDO', () => ({
 const readRetirement = vi.hoisted(() => vi.fn());
 vi.mock('./session-creation-fence', () => ({ readCommittedSessionRetirement: readRetirement }));
 
-const { resolveAccessibleKiloSession } = await import('./session-access');
+const { resolveAccessibleKiloSession, verifyVerifiedKiloSessionAccess } =
+  await import('./session-access');
 
 const env = {
   HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -546,5 +555,85 @@ describe('resolveAccessibleKiloSession', () => {
       cloudAgentSessionScopeId: null,
     });
     expect(settled).toBe(true);
+  });
+});
+
+describe('verifyVerifiedKiloSessionAccess', () => {
+  const sessionId = 'ses_12345678901234567890123456';
+  const verifiedSession = {
+    kiloSessionId: sessionId,
+    organizationId: 'org_current',
+    cloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+  };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('rechecks live workspace and organization access for a verified session', async () => {
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue(verifiedSession);
+    hasOrganizationAccessMock.mockResolvedValue(true);
+
+    await expect(
+      verifyVerifiedKiloSessionAccess(env, {
+        kiloUserId: 'usr_member',
+        sessionId,
+        verifiedSession,
+      })
+    ).resolves.toEqual(verifiedSession);
+    expect(queryAccessibleKiloSessionWithSessionScopeMock).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_member',
+      kiloSessionId: sessionId,
+      expectedOrganizationId: 'org_current',
+      expectedCloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+    });
+    expect(hasOrganizationAccessMock).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_member',
+      organizationId: 'org_current',
+    });
+  });
+
+  it('denies a verified session when its workspace is deleting or its scope no longer matches', async () => {
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue(null);
+
+    await expect(
+      verifyVerifiedKiloSessionAccess(env, {
+        kiloUserId: 'usr_member',
+        sessionId,
+        verifiedSession,
+      })
+    ).resolves.toBeNull();
+    expect(hasOrganizationAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('denies a verified session when the member no longer has direct organization access', async () => {
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue(verifiedSession);
+    hasOrganizationAccessMock.mockResolvedValue(false);
+
+    await expect(
+      verifyVerifiedKiloSessionAccess(env, {
+        kiloUserId: 'usr_removed',
+        sessionId,
+        verifiedSession,
+      })
+    ).resolves.toBeNull();
+  });
+
+  it('does not require organization membership for a verified personal session', async () => {
+    const personal = {
+      kiloSessionId: sessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_scope',
+    };
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue(personal);
+
+    await expect(
+      verifyVerifiedKiloSessionAccess(env, {
+        kiloUserId: 'usr_owner',
+        sessionId,
+        verifiedSession: personal,
+      })
+    ).resolves.toEqual(personal);
+    expect(hasOrganizationAccessMock).not.toHaveBeenCalled();
   });
 });

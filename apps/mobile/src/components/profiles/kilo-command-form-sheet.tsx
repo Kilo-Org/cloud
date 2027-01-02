@@ -4,7 +4,7 @@ import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
-import { type ProfileSaveRefusal } from '@/components/profiles/profile-save-failure';
+import { type ProfileSaveRefusal, profileSaveRefusalStatus } from './profile-save-failure';
 import {
   buildKiloCommandCreatePayload,
   buildKiloCommandUpdatePayload,
@@ -181,16 +181,10 @@ export function KiloCommandFormSheet({
   };
 
   const nameError = nameErrorMessage(t, error, saveFailure?.kind === 'name-conflict');
-  // The one refusal line: a create past the cap names the cap as a warning, and
-  // any other refusal keeps the error tone.
-  let refusalMessage: string | null = null;
-  let refusalTone: 'warn' | 'error' = 'error';
-  if (saveFailure?.kind === 'limit') {
-    refusalMessage = t('profiles.slashCommands.limitReached', { max: MAX_PROFILE_KILO_COMMANDS });
-    refusalTone = 'warn';
-  } else if (saveFailure?.kind === 'refused') {
-    refusalMessage = t('profiles.slashCommands.saveFailed');
-  }
+  const { message: refusalMessage, tone: refusalTone } = profileSaveRefusalStatus(saveFailure, {
+    limit: t('profiles.slashCommands.limitReached', { max: MAX_PROFILE_KILO_COMMANDS }),
+    saveFailed: t('profiles.slashCommands.saveFailed'),
+  });
 
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>

@@ -51,6 +51,7 @@ describe('analysisAttemptState', () => {
     const db = database([{ queueStatus, claimToken: claim }]);
     await expect(analysisAttemptState(env, ID, PROOF)).resolves.toBe(state);
     expectOneLiveRead(db);
+    expect(db.selections[0]).not.toHaveProperty('finding');
   });
 
   it('treats a missing attempt as inactive', async () => {

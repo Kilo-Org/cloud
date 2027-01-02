@@ -1128,6 +1128,43 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     expect(intent.context).toContain(`session-id="${sessionId}"`);
   });
 
+  it('stops the wrapper pump once the socket closes', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const provider = createFakeProvider();
+    await installSandbox(sandboxId, provider);
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const message = promptPayload(messageId(), 'go');
+    await stub.createSessionWithInitialAdmission({
+      metadata: metadata({
+        sessionId,
+        kiloSessionId: kiloSessionId(),
+        sandboxId,
+        worktreeId: `worktree_${crypto.randomUUID()}`,
+        workspacePath: '/workspace/worktrees/pump',
+      }),
+      message,
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const wrapper = await connectAndHello(provider, sandboxId, 'wr_pump_close');
+    const realNext = wrapper.next.bind(wrapper);
+    let closedReads = 0;
+    wrapper.next = timeoutMs => {
+      if (!wrapper.isClosed()) return realNext(timeoutMs);
+      closedReads += 1;
+      return new Promise<null>(() => undefined);
+    };
+    const stopPump = startWrapperPump(wrapper);
+    const socket = (wrapper as unknown as { socket: WebSocket }).socket;
+    socket.dispatchEvent(new CloseEvent('close', { code: 1000 }));
+    expect(wrapper.isClosed()).toBe(true);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(closedReads).toBe(0);
+    stopPump();
+    wrapper.close();
+  });
+
   it('projects questions and permissions and resolves each through getPendingInteractions', async () => {
     const { stub } = await registerOnlySession();
     await stub.onEvents({

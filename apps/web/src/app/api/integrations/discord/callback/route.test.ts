@@ -137,6 +137,7 @@ function expectRedactedDiagnostic(state: string, code?: string) {
 describe('handleDiscordOAuthCallback', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedConsumeProviderOAuthAttempt.mockResolvedValue(true);
     mockedEnsureMemberOrganizationAccess.mockResolvedValue('billing_manager');
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
@@ -672,6 +673,7 @@ describe('handleDiscordOAuthCallback', () => {
     const response = await callDiscordCallback(makeRequest(state));
 
     expectRedirectLocation(response, '/integrations/discord?error=installation_failed');
+    expect(mockedExchangeDiscordCode).toHaveBeenCalledTimes(1);
     expectRedactedDiagnostic(state, 'authorization-code');
   });
 

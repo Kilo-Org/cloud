@@ -1,5 +1,12 @@
 import { sessionLiveTodoStatusSchema } from '@kilocode/session-ingest-contracts';
 import * as z from 'zod';
+import {
+  arrayItemsMatch,
+  createBoundedCache,
+  isTodoCacheMiss,
+  TODO_CACHE_MAX_ENTRIES,
+  TODO_CACHE_TTL_MS,
+} from './todo-cache';
 
 const todoSchema = z.object({
   content: z.string(),
@@ -25,50 +32,14 @@ const todoViewSchema = z.object({
 type Todo = z.infer<typeof todoListSchema>[number];
 type TodoView = z.infer<typeof todoViewSchema>;
 
-export const TODO_PRESENTATION_CACHE_MAX_ENTRIES = 256;
-export const TODO_PRESENTATION_CACHE_TTL_MS = 30_000;
-
-const CACHE_MISS = Symbol('todo-presentation-cache-miss');
-
-type CacheEntry<T> = { value: T; expiresAt: number };
-
-function createBoundedObjectCache<T>() {
-  const entries = new Map<object, CacheEntry<T>>();
-  const pruneExpired = (now: number): void => {
-    for (const [key, entry] of entries) {
-      if (entry.expiresAt <= now) entries.delete(key);
-    }
-  };
-  return {
-    read(key: object, now: number): T | typeof CACHE_MISS {
-      pruneExpired(now);
-      const entry = entries.get(key);
-      if (!entry) return CACHE_MISS;
-      entries.delete(key);
-      entries.set(key, entry);
-      return entry.value;
-    },
-    write(key: object, value: T, now: number): void {
-      pruneExpired(now);
-      entries.delete(key);
-      entries.set(key, { value, expiresAt: now + TODO_PRESENTATION_CACHE_TTL_MS });
-      while (entries.size > TODO_PRESENTATION_CACHE_MAX_ENTRIES) {
-        const oldestKey = entries.keys().next().value;
-        if (oldestKey === undefined) break;
-        entries.delete(oldestKey);
-      }
-    },
-    clear(): void {
-      entries.clear();
-    },
-  };
-}
+export const TODO_PRESENTATION_CACHE_MAX_ENTRIES = TODO_CACHE_MAX_ENTRIES;
+export const TODO_PRESENTATION_CACHE_TTL_MS = TODO_CACHE_TTL_MS;
 
 type ParsedTodoList = { todos: Todo[]; completed: number };
 type CachedTodoList = ParsedTodoList & { sourceItems: unknown[] | null };
 
-const todoListCache = createBoundedObjectCache<CachedTodoList>();
-const viewCache = createBoundedObjectCache<TodoView | undefined>();
+const todoListCache = createBoundedCache<object, CachedTodoList>();
+const viewCache = createBoundedCache<object, TodoView | undefined>();
 
 export function invalidateTodoPresentationCache(): void {
   todoListCache.clear();
@@ -85,21 +56,11 @@ function parseTodoList(source: unknown): ParsedTodoList {
   return { todos, completed };
 }
 
-function matchesCachedSource(source: unknown, cached: CachedTodoList): boolean {
-  if (!Array.isArray(source)) return cached.sourceItems === null;
-  const items = cached.sourceItems;
-  if (items === null || items.length !== source.length) return false;
-  for (let index = 0; index < items.length; index++) {
-    if (items[index] !== source[index]) return false;
-  }
-  return true;
-}
-
 function parseTodos(source: unknown): ParsedTodoList {
   if (typeof source !== 'object' || source === null) return parseTodoList(source);
   const now = Date.now();
   const cached = todoListCache.read(source, now);
-  if (cached !== CACHE_MISS && matchesCachedSource(source, cached)) return cached;
+  if (!isTodoCacheMiss(cached) && arrayItemsMatch(source, cached.sourceItems)) return cached;
   const parsed = parseTodoList(source);
   const entry: CachedTodoList = {
     ...parsed,
@@ -113,7 +74,7 @@ function parseView(raw: unknown): TodoView | undefined {
   if (typeof raw !== 'object' || raw === null) return undefined;
   const now = Date.now();
   const cached = viewCache.read(raw, now);
-  if (cached !== CACHE_MISS) return cached;
+  if (!isTodoCacheMiss(cached)) return cached;
   const parsed = todoViewSchema.safeParse(raw);
   const view = parsed.success ? parsed.data : undefined;
   viewCache.write(raw, view, now);

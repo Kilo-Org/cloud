@@ -215,3 +215,20 @@ export const turnstileJwtConsumptionRedisKey = (guid: string, scope: 'discovery'
  */
 export const playIntegrityCallerDecodeRedisKey = (digest: string, bucket: number) =>
   redisKey(`play-integrity:caller-decode:v1:${digest}:${bucket}`);
+
+/**
+ * Cross-instance invalidation marker for one hashed Claude payer cache owner key;
+ * see `claude-billing/payer-state-invalidation.ts`.
+ */
+export const claudeBillingPayerStateInvalidatedRedisKey = (digest: string) =>
+  redisKey(`claude-billing:payer-state-invalidated:v1:${digest}`);
+
+/** Cross-instance invalidation marker for every Claude payer cache entry. */
+export const CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY = redisKey(
+  'claude-billing:payer-state-invalidated:v1:all'
+);
+
+/** Monotonic sequence shared by every instance when publishing Claude payer invalidation markers. */
+export const CLAUDE_BILLING_PAYER_STATE_INVALIDATION_SEQUENCE_REDIS_KEY = redisKey(
+  'claude-billing:payer-state-invalidation:v1:sequence'
+);

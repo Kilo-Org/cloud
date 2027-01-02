@@ -75,13 +75,25 @@ export async function statusCallbackCredential(
     throw new StatusCallbackCredentialError('origin_mismatch');
   }
   if (!attemptId) throw new StatusCallbackCredentialError('attempt_missing');
-  const read = await readStsToken(env.STS, STATUS_CALLBACK_SCOPE, ctx, {
+  if (env.STS === undefined) {
+    throw new StatusCallbackCredentialError('sts_binding_missing');
+  }
+  const tokenRead = readStsToken(env.STS, STATUS_CALLBACK_SCOPE, ctx, {
     brokerProof: stsBrokerProof(env),
   });
+  const secretRead = readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', ctx);
+  // Mark the background read handled so an STS refusal can reject without an unhandled rejection.
+  void secretRead.catch(() => undefined);
+  let read: Awaited<typeof tokenRead>;
+  try {
+    read = await tokenRead;
+  } catch {
+    throw new StatusCallbackCredentialError('token_unavailable');
+  }
   if (read.kind === 'unavailable') {
     throw new StatusCallbackCredentialError(read.reason, read.deniedReason);
   }
-  const secret = await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', ctx);
+  const secret = await secretRead;
   return {
     headers: {
       Authorization: `Bearer ${read.token}`,

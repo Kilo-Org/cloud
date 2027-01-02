@@ -1,9 +1,7 @@
 import 'server-only';
 
-import { TRPCError } from '@trpc/server';
 import type {
   AgentConfigOwner,
-  DeferredWorkGrantSettlement,
   upsertAgentConfigForOwner,
 } from '@/lib/agent-config/db/agent-configs';
 import {
@@ -14,33 +12,16 @@ import {
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { mutateGitLabMetadata } from '@/lib/integrations/platforms/gitlab/metadata-mutation';
 import {
-  parseGitLabWebhookMetadata,
-  syncWebhooksForRepositories,
-} from '@/lib/integrations/platforms/gitlab/webhook-sync';
-import {
-  settleFailedCodeReviewWrite,
-  type SettleFailedCodeReviewWriteInput,
-} from '@/lib/code-reviews/settle-failed-selection';
-import { toGitLabEnrollmentTRPCError } from '@/lib/integrations/platforms/gitlab/forge-grant';
-import {
-  enrollSelectedGitLabProjects,
-  getValidGitLabToken,
-  repairGitLabForgeGrantEnrollment,
-} from '@/lib/integrations/gitlab-service';
-import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+  syncGitLabWebhooksForIntegration,
+  type GitLabWebhookSyncSummary,
+} from '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks';
+import type { SettleFailedCodeReviewWriteInput } from '@/lib/code-reviews/settle-failed-selection';
+import { settleGitLabDeferredWorkGrants } from '@/lib/code-reviews/gitlab-deferred-settlement';
+import { repairGitLabForgeGrantEnrollment } from '@/lib/integrations/gitlab-service';
 
 type WrittenCodeReviewConfigRow = Awaited<ReturnType<typeof upsertAgentConfigForOwner>>;
 
-export type GitLabWebhookSyncSummary = {
-  created: number;
-  updated: number;
-  deleted: number;
-  errors: Array<{
-    projectId: number;
-    error: string;
-    operation: 'create' | 'update' | 'delete' | 'sync';
-  }>;
-};
+export type { GitLabWebhookSyncSummary };
 
 export type GitLabReviewConfigPostWriteInput = {
   owner: AgentConfigOwner;
@@ -70,65 +51,16 @@ export type GitLabReviewConfigPostWriteInput = {
 export async function settleGitLabReviewConfigWrite(
   input: GitLabReviewConfigPostWriteInput
 ): Promise<void> {
-  const { owner, userId, platform, previousConfig, writtenConfigRow } = input;
-  // Run the reviewer work-grant settlement inside enrolment's final fenced
-  // transaction, so the `runtime_state` swap and outbox retirements commit
-  // atomically with the forge binding; publish the retirements only after that
-  // commit. When enrolment never runs or never reaches its binding write, settle
-  // standalone instead. Any failure before the atomic commit leaves the previous
-  // config, binding and grants in step: roll this write back under its fence and
-  // fail retryably — a repeat save of a half-settled selection would
-  // short-circuit consent and never recompute it.
-  let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
-  const settleAndThrow = async (error: unknown): Promise<never> => {
-    await writtenConfigRow.discardPreEnrolledWorkGrants();
-    await settleFailedCodeReviewWrite({
-      owner,
-      platform,
-      previousConfig: writtenConfigRow.predecessor ?? previousConfig,
-      writtenConfigRevision: writtenConfigRow.config_revision,
-      writtenUpdatedAt: writtenConfigRow.updated_at,
-      inserted: writtenConfigRow.inserted ?? false,
-    });
-    throw toGitLabEnrollmentTRPCError(
-      error,
-      'Code review settings could not finish applying. Try saving again.'
-    );
-  };
-  if (input.enroll) {
-    try {
-      await enrollSelectedGitLabProjects(
-        owner,
-        userId,
-        async tx => {
-          settlement = await writtenConfigRow.runDeferredSettlement(tx);
-          return settlement.outcome !== 'superseded';
-        },
-        {
-          id: writtenConfigRow.id,
-          configRevision: writtenConfigRow.config_revision,
-          updatedAt: writtenConfigRow.updated_at,
-        }
-      );
-    } catch (error) {
-      await settleAndThrow(error);
-    }
-  }
-  if (settlement.outcome === 'none') {
-    try {
-      settlement = await writtenConfigRow.runDeferredSettlement();
-    } catch (error) {
-      await settleAndThrow(error);
-    }
-  }
-  if (settlement.outcome === 'superseded') {
-    await writtenConfigRow.discardPreEnrolledWorkGrants();
-    throw new TRPCError({
-      code: 'CONFLICT',
-      message: 'Code review settings were changed by a newer save. Reload and try again.',
-    });
-  }
-  await writtenConfigRow.publishStagedRetirements(settlement.retirements);
+  const { owner, userId, writtenConfigRow } = input;
+  await settleGitLabDeferredWorkGrants({
+    owner,
+    userId,
+    platform: input.platform,
+    previousConfig: input.previousConfig,
+    written: writtenConfigRow,
+    enroll: input.enroll,
+    failureMessage: 'Code review settings could not finish applying. Try saving again.',
+  });
   const shouldRepair =
     input.repairUnchangedEnabledConnection &&
     (input.repairGuard === 'no_enroll' ? !input.enroll : !input.authorizesScope);
@@ -165,75 +97,33 @@ export async function synchronizeGitLabReviewWebhooks(
       : await getIntegrationForOwner(owner, PLATFORM.GITLAB);
   if (!integration) return null;
 
-  const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
-    integration.metadata
-  );
-  if (!webhookSecret) return null;
-
   const logSuffix = owner.type === 'org' ? ' for organization' : '';
-
-  try {
-    const accessToken = await getValidGitLabToken(
-      integration,
-      owner.type === 'org' ? { userId, organizationId: owner.id } : { userId }
-    );
-
-    const selectedRepositoryIds = input.selectedRepositoryIds.filter(
-      (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-    );
-    const previousSelectedRepositoryIds = input.previousRepositoryIds.filter(
-      (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-    );
-    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
-      accessToken,
-      { secret: webhookSecret, integrationId: integration.id },
-      selectedRepositoryIds,
-      previousSelectedRepositoryIds,
-      configuredWebhooks,
-      instanceUrl
-    );
-
-    if (owner.type === 'org') {
-      // Merge the new webhook configuration, so a writer that changed
-      // another metadata key meanwhile keeps its value.
-      await mutateGitLabMetadata(integration.id, {
-        set: { configured_webhooks: updatedWebhooks },
-      });
-    } else {
-      await updateIntegrationMetadataForOwner(
-        owner,
-        PLATFORM.GITLAB,
-        {
-          configured_webhooks: updatedWebhooks,
-        },
-        integration.id
-      );
-    }
-    const webhookSyncResult: GitLabWebhookSyncSummary = {
-      created: result.created.length,
-      updated: result.updated.length,
-      deleted: result.deleted.length,
-      errors: result.errors,
-    };
-
-    logExceptInTest(`[${logLabel}] Webhook sync completed${logSuffix}`, webhookSyncResult);
-    return webhookSyncResult;
-  } catch (webhookError) {
-    // Log but don't fail the config save
-    logExceptInTest(`[${logLabel}] Webhook sync failed${logSuffix}`, {
-      error: webhookError instanceof Error ? webhookError.message : String(webhookError),
-    });
-    return {
-      created: 0,
-      updated: 0,
-      deleted: 0,
-      errors: [
-        {
-          projectId: 0,
-          error: webhookError instanceof Error ? webhookError.message : 'Unknown error',
-          operation: 'sync',
-        },
-      ],
-    };
-  }
+  return syncGitLabWebhooksForIntegration({
+    integration,
+    userId,
+    organizationId: owner.type === 'org' ? owner.id : undefined,
+    selectedRepositoryIds: input.selectedRepositoryIds,
+    previousRepositoryIds: input.previousRepositoryIds,
+    persistConfiguredWebhooks: async updatedWebhooks => {
+      if (owner.type === 'org') {
+        // Merge the new webhook configuration, so a writer that changed
+        // another metadata key meanwhile keeps its value.
+        await mutateGitLabMetadata(integration.id, {
+          set: { configured_webhooks: updatedWebhooks },
+        });
+      } else {
+        await updateIntegrationMetadataForOwner(
+          owner,
+          PLATFORM.GITLAB,
+          {
+            configured_webhooks: updatedWebhooks,
+          },
+          integration.id
+        );
+      }
+    },
+    logLabel,
+    logSuffix,
+    nonErrorSummaryMessage: 'Unknown error',
+  });
 }

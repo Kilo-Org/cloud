@@ -7,6 +7,8 @@ import { z } from 'zod';
 
 const require = createRequire(import.meta.url);
 
+export const WORKER_OUT_DIR = 'dist/worker';
+
 export const sentryArtifactSchema = z.object({
   file: z.string().regex(/^[\w.-]+$/),
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
@@ -120,7 +122,7 @@ export function workerBuildArgs(environment: string | undefined, config?: string
     'deploy',
     '--dry-run',
     '--outdir',
-    'dist/worker',
+    WORKER_OUT_DIR,
     '--upload-source-maps',
     '--containers-rollout',
     'none',

@@ -1,4 +1,7 @@
 /* eslint-disable max-lines -- cohesive suite: the materialization, viewer, and account-fence cases share one mock harness */
+// eslint-disable-next-line import/no-nodejs-modules -- Compare generated cache filenames against Node's independent digest.
+import { createHash } from 'node:crypto';
+
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -186,6 +189,17 @@ function allowedDocumentUrl(path: string): string {
   return `${ALLOWED_ARTIFACT_ORIGIN}/${path}`;
 }
 
+function cacheFilenameFor(id: string, filename: string): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify([id, filename]))
+    .digest('hex');
+  return `${id}-${digest}-${filename}`;
+}
+
+function cacheUriFor(id: string, filename: string): string {
+  return `file:///cache/session-file-parts/${cacheFilenameFor(id, filename)}`;
+}
+
 function ownedCopy(uri: string) {
   const deleteFile = vi.fn();
   return { uri, delete: deleteFile, deleteFile } as const;
@@ -268,18 +282,14 @@ describe('previewRemoteDocument', () => {
       idempotent: true,
       intermediates: true,
     });
-    const [written, presented] = filesFor(
-      'file:///cache/session-file-parts/doc-private-part-1-report.pdf'
-    );
+    const [written, presented] = filesFor(cacheUriFor('doc-private-part-1', 'report.pdf'));
     expect(written?.write).toHaveBeenCalledWith('QUJD', { encoding: 'base64' });
     expect(presented?.canPreview).toHaveBeenCalledWith({ mimeType: 'application/pdf' });
     expect(presented?.preview).toHaveBeenCalledWith({
       mimeType: 'application/pdf',
       title: 'report',
     });
-    expect(registerTempFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/doc-private-part-1-report.pdf'
-    );
+    expect(registerTempFile).toHaveBeenCalledWith(cacheUriFor('doc-private-part-1', 'report.pdf'));
   });
 
   it('replaces a misleading extension on the preview copy with the MIME extension', async () => {
@@ -290,12 +300,8 @@ describe('previewRemoteDocument', () => {
       filename: 'quarterly.tmp',
     });
 
-    expect(
-      filesFor('file:///cache/session-file-parts/doc-private-part-2-quarterly.pdf').length
-    ).toBeGreaterThan(0);
-    expect(
-      filesFor('file:///cache/session-file-parts/doc-private-part-2-quarterly.tmp')
-    ).toHaveLength(0);
+    expect(filesFor(cacheUriFor('doc-private-part-2', 'quarterly.pdf')).length).toBeGreaterThan(0);
+    expect(filesFor(cacheUriFor('doc-private-part-2', 'quarterly.tmp'))).toHaveLength(0);
   });
 
   it('downloads a signed URL and keeps the copy for the TTL reap', async () => {
@@ -313,7 +319,7 @@ describe('previewRemoteDocument', () => {
     expect(downloadRemoteFile).toHaveBeenCalledWith({
       url: 'https://r2.example.com/report.pdf',
       cacheDirectoryName: 'session-file-parts',
-      cacheFilename: 'doc-private-part-3-report.pdf',
+      cacheFilename: cacheFilenameFor('doc-private-part-3', 'report.pdf'),
       isAllowedUrl: expect.any(Function),
     });
     expect(copy.deleteFile).not.toHaveBeenCalled();
@@ -427,15 +433,13 @@ describe('previewRemoteDocument', () => {
 
     expect(outcome).toBe('opened');
     const source = filesFor('file:///cache/session-file-parts/part-13-summary')[0];
-    const presented = filesFor(
-      'file:///cache/session-file-parts/doc-private-part-13-summary.pdf'
-    )[0];
+    const presented = filesFor(cacheUriFor('doc-private-part-13', 'summary.pdf'))[0];
     expect(source?.copy).toHaveBeenCalledWith(presented, { overwrite: true });
     expect(source?.preview).not.toHaveBeenCalled();
     expect(source?.delete).not.toHaveBeenCalled();
     expect(presented?.canPreview).toHaveBeenCalledWith({ mimeType: 'application/pdf' });
     expect(registerTempFile).toHaveBeenCalledWith(
-      'file:///cache/session-file-parts/doc-private-part-13-summary.pdf'
+      cacheUriFor('doc-private-part-13', 'summary.pdf')
     );
   });
 
@@ -450,9 +454,7 @@ describe('previewRemoteDocument', () => {
     });
 
     expect(outcome).toBe('unavailable');
-    const presented = filesFor(
-      'file:///cache/session-file-parts/doc-private-part-14-summary.pdf'
-    )[0];
+    const presented = filesFor(cacheUriFor('doc-private-part-14', 'summary.pdf'))[0];
     expect(presented?.delete).toHaveBeenCalledTimes(1);
     expect(presented?.preview).not.toHaveBeenCalled();
     expect(registerTempFile).not.toHaveBeenCalled();
@@ -701,9 +703,7 @@ describe('previewRemoteDocument', () => {
     copy.resolve(undefined);
 
     expect(await pending).toBe('account-changed');
-    const destination = filesFor(
-      'file:///cache/session-file-parts/doc-private-part-clear-copy-summary.pdf'
-    )[0];
+    const destination = filesFor(cacheUriFor('doc-private-part-clear-copy', 'summary.pdf'))[0];
     expect(destination?.delete).toHaveBeenCalled();
     expect(destination?.preview).not.toHaveBeenCalled();
     expect(sourceDelete).not.toHaveBeenCalled();
@@ -808,8 +808,29 @@ describe('previewRemoteDocument', () => {
     expect(callsFor(copy.uri, 'preview')).toBe(2);
   });
 
+  it('reports file-unavailable for an oversized data URL preview without writing a cache file', async () => {
+    const oversized = {
+      length: 300 * 1024 * 1024,
+      startsWith: (search: string) => 'data:application/pdf;base64,'.startsWith(search),
+      endsWith: () => false,
+      slice: (start: number, end?: number) =>
+        start === 0 && end !== undefined ? 'data:application/pdf;base64,'.slice(start, end) : '',
+    } as unknown as string;
+
+    expect(
+      await previewRemoteDocument({
+        key: 'part-oversized-data',
+        url: oversized,
+        mimeType: 'application/pdf',
+        filename: 'big.pdf',
+      })
+    ).toBe('file-unavailable');
+    expect(fileSystem.instances).toHaveLength(0);
+    expect(digestStringAsync).not.toHaveBeenCalled();
+  });
+
   it('reuses a fresh data URL preview without rewriting the cache file', async () => {
-    const uri = 'file:///cache/session-file-parts/doc-private-part-data-report.pdf';
+    const uri = cacheUriFor('doc-private-part-data', 'report.pdf');
     const open = () =>
       previewRemoteDocument({
         key: 'part-data',
@@ -827,7 +848,7 @@ describe('previewRemoteDocument', () => {
   });
 
   it('keys data URL previews by payload fingerprint', async () => {
-    const uri = 'file:///cache/session-file-parts/doc-private-part-fingerprint-report.pdf';
+    const uri = cacheUriFor('doc-private-part-fingerprint', 'report.pdf');
     const open = (payload: string) =>
       previewRemoteDocument({
         key: 'part-fingerprint',
@@ -848,7 +869,7 @@ describe('previewRemoteDocument', () => {
     const base = 'Q'.repeat(2052);
     const colliding = `R${'Q'.repeat(1023)}O${'Q'.repeat(1023)}RQQQ`;
     expect(colliding).toHaveLength(base.length);
-    const uri = 'file:///cache/session-file-parts/doc-private-part-collision-report.pdf';
+    const uri = cacheUriFor('doc-private-part-collision', 'report.pdf');
     const open = (payload: string) =>
       previewRemoteDocument({
         key: 'part-collision',
@@ -874,8 +895,8 @@ describe('previewRemoteDocument', () => {
         filename: 'report',
         untrusted,
       });
-    const privateUri = 'file:///cache/session-file-parts/doc-private-part-public-data-report.pdf';
-    const publicUri = 'file:///cache/session-file-parts/doc-public-part-public-data-report.pdf';
+    const privateUri = cacheUriFor('doc-private-part-public-data', 'report.pdf');
+    const publicUri = cacheUriFor('doc-public-part-public-data', 'report.pdf');
 
     expect(await open(false)).toBe('opened');
     expect(await open(true)).toBe('opened');
@@ -889,7 +910,7 @@ describe('previewRemoteDocument', () => {
   });
 
   it('re-materializes a data URL preview after another payload overwrites the same file', async () => {
-    const uri = 'file:///cache/session-file-parts/doc-private-part-overwrite-report.pdf';
+    const uri = cacheUriFor('doc-private-part-overwrite', 'report.pdf');
     const open = (payload: string) =>
       previewRemoteDocument({
         key: 'part-overwrite',
@@ -1152,8 +1173,8 @@ describe('previewRemoteDocument', () => {
     const filenames = downloadRemoteFile.mock.calls.map(
       call => (call[0] as { cacheFilename: string }).cacheFilename
     );
-    expect(filenames[0]).toBe('doc-private-part-shared-shared.pdf');
-    expect(filenames[1]).toBe('doc-public-part-shared-shared.pdf');
+    expect(filenames[0]).toBe(cacheFilenameFor('doc-private-part-shared', 'shared.pdf'));
+    expect(filenames[1]).toBe(cacheFilenameFor('doc-public-part-shared', 'shared.pdf'));
   });
 
   it('keeps the cache bounded and evicts the least recently used copy', async () => {
@@ -1183,9 +1204,7 @@ describe('previewRemoteDocument', () => {
     expect(await open(64)).toBe('opened');
     expect(downloadRemoteFile).toHaveBeenCalledTimes(65);
     expect(
-      fileSystem.directory.files.has(
-        'file:///cache/session-file-parts/doc-private-part-lru-1-file-1.pdf'
-      )
+      fileSystem.directory.files.has(cacheUriFor('doc-private-part-lru-1', 'file-1.pdf'))
     ).toBe(false);
 
     expect(await open(1)).toBe('opened');
@@ -1240,7 +1259,9 @@ describe('previewRemoteDocument', () => {
     expect(downloadRemoteFile).toHaveBeenCalledTimes(2);
     expect(downloadRemoteFile).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ cacheFilename: 'doc-private-part-gen-g1-report.pdf' })
+      expect.objectContaining({
+        cacheFilename: cacheFilenameFor('doc-private-part-gen-g1', 'report.pdf'),
+      })
     );
   });
 
@@ -1479,7 +1500,7 @@ describe('previewLocalDocument', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const sourceUri = 'file:///cache/local-picker/chip-summary';
-    const destinationUri = 'file:///cache/session-file-parts/doc-private-chip-summary-summary.pdf';
+    const destinationUri = cacheUriFor('doc-private-chip-summary', 'summary.pdf');
     const preview = () =>
       previewLocalDocument({
         key: 'chip-summary',

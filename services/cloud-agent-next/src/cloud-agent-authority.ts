@@ -8,7 +8,7 @@ import {
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { environmentSetupClaimSchema } from '@kilocode/worker-utils/environment-setup-authority';
-import { egressModeSchema } from '@kilocode/worker-utils/egress-allowlist';
+import { egressModeSchema, egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   RuntimeAuthorizationSchema,
@@ -24,7 +24,7 @@ import {
   controlPlaneCloudAgentMcpUrlSchema,
 } from './shared/control-plane-protocol.js';
 import { environmentReferenceSchema } from './environment-build/reference.js';
-import { canonicalOrganizationIdSchema } from './shared/organization-id.js';
+import { PrepareSessionSharedFields, clientProvenanceSchema } from './router/schemas.js';
 import { SessionProfileBundleSchema } from './persistence/schemas.js';
 import {
   isLegacySharedSandboxWorkspace,
@@ -71,10 +71,9 @@ export function isWorkspaceAnchorMetadata(metadata: SessionMetadata | null): boo
   return workspaceSessionIdForMetadata(metadata) === metadata.identity.sessionId;
 }
 
-export const workspaceEgressSchema = z
-  .object({
+export const workspaceEgressSchema = egressPolicySchema
+  .safeExtend({
     egressMode: egressModeSchema,
-    egressAllowlist: z.array(z.string()).optional(),
     egressAudit: z.literal(true).optional(),
   })
   .strict();
@@ -413,20 +412,20 @@ export function deriveWorkspaceRuntimeAuthorization(
 
 const workerPreparationMetadataSchema = z
   .object({
-    platform: z.enum(['github', 'gitlab', 'bitbucket']).optional(),
-    gitUrl: z.url({ protocol: /^https$/ }).optional(),
-    bitbucketWorkspaceUuid: z.uuid().optional(),
-    bitbucketRepositoryUuid: z.uuid().optional(),
+    platform: PrepareSessionSharedFields.platform,
+    gitUrl: PrepareSessionSharedFields.gitUrl,
+    bitbucketWorkspaceUuid: PrepareSessionSharedFields.bitbucketWorkspaceUuid,
+    bitbucketRepositoryUuid: PrepareSessionSharedFields.bitbucketRepositoryUuid,
     createdOnPlatform: z.enum(['cloud-agent', 'cloud-agent-web']).optional(),
-    githubAccessPurpose: z.enum(['agent', 'workflow']).optional(),
-    clientProvenance: z.enum(['browser', 'mobile']).optional(),
-    kilocodeOrganizationId: canonicalOrganizationIdSchema.optional(),
-    githubIntegrationId: z.uuid().optional(),
+    githubAccessPurpose: PrepareSessionSharedFields.githubAccessPurpose,
+    clientProvenance: clientProvenanceSchema.extract(['browser', 'mobile']).optional(),
+    kilocodeOrganizationId: PrepareSessionSharedFields.kilocodeOrganizationId,
+    githubIntegrationId: PrepareSessionSharedFields.githubIntegrationId,
     // These fields are resolved by the web app, not accepted by the scoped MCP tool.
     stackOnWorktreeId: z.never().optional(),
-    baseBranch: z.string().min(1).max(contracts.MAX_GIT_BRANCH_LENGTH).optional(),
-    baseSha: contracts.fullCommitShaCaseInsensitiveSchema.optional(),
-    parentWorktreeId: contracts.cloudAgentWorktreeIdSchema.optional(),
+    baseBranch: PrepareSessionSharedFields.baseBranch,
+    baseSha: PrepareSessionSharedFields.baseSha,
+    parentWorktreeId: PrepareSessionSharedFields.parentWorktreeId,
   })
   .passthrough();
 
@@ -442,30 +441,51 @@ export function validateScopedWorkerPreparation(authority: CloudAgentAuthority, 
   }
   const input = { ...parsed };
   for (const key of Object.keys(workerPreparationMetadataSchema.shape)) delete input[key];
-  if (parsed.parentWorktreeId !== undefined) delete input.githubRepo;
+  const hasGithubRepo = input.githubRepo !== undefined;
+  if (hasGithubRepo && parsed.platform !== undefined && parsed.platform !== 'github') {
+    throw new Error('Repository source does not match the declared platform');
+  }
+  if (parsed.gitUrl !== undefined && parsed.platform === 'github') {
+    throw new Error('Repository source does not match the declared platform');
+  }
   const gitUrl = parsed.gitUrl === undefined ? undefined : new URL(parsed.gitUrl);
   const repository =
-    parsed.parentWorktreeId !== undefined || gitUrl === undefined
+    gitUrl === undefined
       ? {}
       : parsed.platform === 'gitlab'
-        ? { gitlabProject: gitUrl.pathname.slice(1).replace(/\.git$/, '') }
+        ? { gitlabProject: gitUrl.pathname.slice(1).replace(/\.git$/i, '') }
         : parsed.platform === 'bitbucket'
           ? {
               bitbucketRepo: {
-                fullName: gitUrl.pathname.slice(1).replace(/\.git$/, ''),
+                fullName: gitUrl.pathname.slice(1).replace(/\.git$/i, ''),
                 workspaceUuid: parsed.bitbucketWorkspaceUuid,
                 repositoryUuid: parsed.bitbucketRepositoryUuid,
               },
             }
           : { publicRepoUrl: parsed.gitUrl };
-  return validateCloudAgentAuthorityRequest(authority, cloudAgentAuthorityProcedure(authority), {
+  const organization =
+    parsed.kilocodeOrganizationId === undefined
+      ? {}
+      : { organizationId: parsed.kilocodeOrganizationId };
+  const procedure = cloudAgentAuthorityProcedure(authority);
+  if (parsed.parentWorktreeId !== undefined && (hasGithubRepo || parsed.gitUrl !== undefined)) {
+    validateCloudAgentAuthorityRequest(authority, procedure, {
+      ...input,
+      ...repository,
+      ...organization,
+    });
+  }
+  if (parsed.parentWorktreeId !== undefined) {
+    delete input.githubRepo;
+    return validateCloudAgentAuthorityRequest(authority, procedure, {
+      ...input,
+      stackOnWorktreeId: parsed.parentWorktreeId,
+      ...organization,
+    });
+  }
+  return validateCloudAgentAuthorityRequest(authority, procedure, {
     ...input,
     ...repository,
-    ...(parsed.parentWorktreeId === undefined
-      ? {}
-      : { stackOnWorktreeId: parsed.parentWorktreeId }),
-    ...(parsed.kilocodeOrganizationId === undefined
-      ? {}
-      : { organizationId: parsed.kilocodeOrganizationId }),
+    ...organization,
   });
 }

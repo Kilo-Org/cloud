@@ -130,17 +130,17 @@ async function makeInferenceCall(
   if (!response.ok) {
     let errorMessage = `HTTP ${response.status} ${response.statusText}`;
     try {
-      const errorData = await response.json();
-      errorMessage = errorData.error?.message || errorData.error || JSON.stringify(errorData);
-    } catch {
-      try {
-        const errorText = await response.text();
-        if (errorText) {
+      const errorText = await response.text();
+      if (errorText) {
+        try {
+          const errorData = JSON.parse(errorText);
+          errorMessage = errorData.error?.message || errorData.error || errorText;
+        } catch {
           errorMessage = errorText;
         }
-      } catch {
-        // Keep the HTTP status message
       }
+    } catch {
+      // Keep the HTTP status message
     }
     throw new Error(`API request failed: ${errorMessage}`);
   }

@@ -552,14 +552,14 @@ describe('ContributorChampionsAdminPage credit grants', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(loginOrder()).toEqual(['alpha-dev', 'Beta-Dev', 'Zeta-Dev']);
-    expect(enrolled.textContent).toContain('Showing 1–3 of 3');
+    expect(enrolled.textContent).toContain('Showing 1-3 of 3');
 
     act(() => {
       setter.call(input, 'BET');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(loginOrder()).toEqual(['Beta-Dev']);
-    expect(enrolled.textContent).toContain('Showing 1–1 of 1');
+    expect(enrolled.textContent).toContain('Showing 1-1 of 1');
   });
 
   it('clamps pagination when leaderboard data shrinks while on a later page', () => {
@@ -593,9 +593,9 @@ describe('ContributorChampionsAdminPage credit grants', () => {
 
     act(() => nextPageButton('Enrolled').click());
     act(() => nextPageButton('Review Queue').click());
-    expect(section('Enrolled').textContent).toContain('Showing 11–12 of 12');
+    expect(section('Enrolled').textContent).toContain('Showing 11-12 of 12');
     expect(section('Enrolled').textContent).toContain('Page 2 of 2');
-    expect(section('Review Queue').textContent).toContain('Showing 11–12 of 12');
+    expect(section('Review Queue').textContent).toContain('Showing 11-12 of 12');
     expect(section('Review Queue').textContent).toContain('Page 2 of 2');
 
     mockLeaderboardData = [
@@ -606,7 +606,7 @@ describe('ContributorChampionsAdminPage credit grants', () => {
 
     for (const heading of ['Enrolled', 'Review Queue']) {
       const text = section(heading).textContent ?? '';
-      expect(text).toContain('Showing 1–10 of 10');
+      expect(text).toContain('Showing 1-10 of 10');
       expect(text).toContain('Page 1 of 1');
       expect(text).toContain(`${heading === 'Enrolled' ? 'enrolled' : 'review'}-1`);
     }

@@ -1,13 +1,10 @@
 /* eslint-disable import/no-nodejs-modules -- the compile check shells out to the Swift toolchain, which only a Node test can do */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { expect, it } from 'vitest';
 
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const STORE_SOURCE = readFileSync(
   new URL('ios/HomeWidgetRefreshStore.swift', import.meta.url),
@@ -143,30 +140,18 @@ it('persists retry ordering and reconciles only the attempted refresh token', ()
   expect(MODULE_SOURCE).toContain('await HomeWidgetRefreshStore.revokeRetired()');
 });
 
-function runSwiftDrainChecks([command, ...compilerArgs]: SwiftToolchain): void {
-  const directory = mkdtempSync(join(tmpdir(), 'home-widget-revocation-drain-'));
-  const binary = join(directory, 'drain-tests');
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      fileURLToPath(new URL('ios/HomeWidgetRevocationDrain.swift', import.meta.url)),
-      fileURLToPath(new URL('tests/HomeWidgetRevocationDrainTests.swift', import.meta.url)),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain(
-      'HomeWidgetRevocationDrain: all checks passed'
-    );
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 const toolchain = swiftToolchain();
 
 if (toolchain !== undefined) {
   it('executes the native revocation drain checks', () => {
-    runSwiftDrainChecks(toolchain);
+    runSwiftChecks(toolchain, {
+      prefix: 'home-widget-revocation-drain-',
+      binaryName: 'drain-tests',
+      sources: [
+        new URL('ios/HomeWidgetRevocationDrain.swift', import.meta.url),
+        new URL('tests/HomeWidgetRevocationDrainTests.swift', import.meta.url),
+      ],
+      expectedOutput: 'HomeWidgetRevocationDrain: all checks passed',
+    });
   });
 }

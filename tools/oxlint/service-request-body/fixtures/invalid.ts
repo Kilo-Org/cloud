@@ -1,4 +1,10 @@
-import type { Context, HonoRequest } from 'hono';
+import type {
+  Context,
+  Context as AliasedContext,
+  HonoRequest,
+  HonoRequest as AliasedHonoRequest,
+} from 'hono';
+import { NextRequest, NextRequest as AliasedNextRequest } from 'next/server';
 
 declare const app: {
   post(path: string, handler: (c: Context) => Promise<unknown>): void;
@@ -216,4 +222,56 @@ export async function destructuringAssignmentAlias(c: Context): Promise<unknown>
 export async function transparentComputedAccess(request: Request): Promise<unknown> {
   await request['json' as const](); // reported
   return request[`text` as const](); // reported
+}
+
+export async function nextRequestParameterRead(request: NextRequest): Promise<unknown> {
+  return request.json(); // reported
+}
+
+export async function nonCanonicalNextRequestParameter(incoming: NextRequest): Promise<unknown> {
+  return incoming.text(); // reported
+}
+
+export async function nextRequestCloneChain(request: NextRequest): Promise<unknown> {
+  const cloned = request.clone();
+  return cloned.arrayBuffer(); // reported
+}
+
+export async function locallyConstructedNextRequest(): Promise<unknown> {
+  const local = new NextRequest('https://example.invalid/');
+  return local.formData(); // reported
+}
+
+export async function awaitedNextRequestAnnotation(
+  request: Awaited<Promise<NextRequest>>
+): Promise<unknown> {
+  return request.bytes(); // reported
+}
+
+export async function destructuredNextRequestParameter({
+  req: incoming,
+}: {
+  req: NextRequest;
+}): Promise<unknown> {
+  return incoming.json(); // reported
+}
+
+export async function aliasedNextRequestParameter(incoming: AliasedNextRequest): Promise<unknown> {
+  return incoming.text(); // reported
+}
+
+export async function aliasedHonoRequestParameter(
+  bodyRequest: AliasedHonoRequest
+): Promise<unknown> {
+  return bodyRequest.json(); // reported
+}
+
+export async function aliasedContextParameter(handler: AliasedContext): Promise<unknown> {
+  return handler.req.formData(); // reported
+}
+
+export async function destructuredAliasedContextParameter({
+  req: target,
+}: AliasedContext): Promise<unknown> {
+  return target.json(); // reported
 }

@@ -46,13 +46,29 @@ describe('getPreviewOptions', () => {
       caller.getPreviewOptions({
         cloudAgentSessionId: SESSION_ID,
         worktreeId: WORKTREE_ID,
-      })
+      } as never)
     ).rejects.toThrow();
   });
 
   it('rejects a malformed target id', async () => {
     const caller = callerFor({});
     await expect(caller.getPreviewOptions({ worktreeId: 'worktree_nope' })).rejects.toThrow();
+  });
+
+  it('rejects unknown keys and non-UUID organization ids', async () => {
+    const caller = callerFor({});
+    await expect(
+      caller.getPreviewOptions({
+        cloudAgentSessionId: SESSION_ID,
+        extra: true,
+      } as never)
+    ).rejects.toThrow();
+    await expect(
+      caller.getPreviewOptions({
+        cloudAgentSessionId: SESSION_ID,
+        organizationId: 'not-a-uuid',
+      })
+    ).rejects.toThrow();
   });
 
   it('rejects an organization-bound legacy token naming another organization or personal scope', async () => {

@@ -115,7 +115,7 @@ vi.mock('@/lib/pr-review/use-pr-review-mutations', () => ({
   }),
 }));
 
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: async () => ({ kind: 'accepted' as const }),
 }));
 vi.mock('@/components/pr-review/review-event-chips', () => ({

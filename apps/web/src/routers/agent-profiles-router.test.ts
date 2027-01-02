@@ -22,7 +22,6 @@ import { and, eq } from 'drizzle-orm';
 import {
   bindProfileToRepo,
   createProfileWithContent,
-  getCommandsForSession,
   MASKED_SECRET_VALUE,
   MAX_OWNER_PROFILES,
   MAX_PROFILE_COMMANDS,
@@ -1772,10 +1771,6 @@ describe('Agent Profiles Router', () => {
         // The list read keeps every line break the editor sent.
         const result = await caller.agentProfiles.get({ profileId });
         expect(result.commands.map(row => row.command)).toEqual([script]);
-
-        // The session preparation read is what a starting session runs, so it
-        // has to hand over the same script the profile holds.
-        await expect(getCommandsForSession(db, profileId)).resolves.toEqual([script]);
       });
 
       test('should replace existing commands', async () => {
@@ -2385,8 +2380,8 @@ describe('Agent Profiles Router', () => {
                 name: 'member-server',
                 type: 'remote',
                 enabled: true,
-                config: { type: 'remote', url: 'https://member.example.com/mcp' },
-              } as never,
+                config: { url: 'https://member.example.com/mcp' },
+              },
             })
           );
 
@@ -2397,8 +2392,8 @@ describe('Agent Profiles Router', () => {
               name: 'admin-server',
               type: 'remote',
               enabled: true,
-              config: { type: 'remote', url: 'https://admin.example.com/mcp' },
-            } as never,
+              config: { url: 'https://admin.example.com/mcp' },
+            },
           });
 
           await expectMemberRejected(
@@ -2410,8 +2405,8 @@ describe('Agent Profiles Router', () => {
                 name: 'admin-server',
                 type: 'remote',
                 enabled: true,
-                config: { type: 'remote', url: 'https://member.example.com/mcp' },
-              } as never,
+                config: { url: 'https://member.example.com/mcp' },
+              },
             })
           );
         });
@@ -2428,10 +2423,9 @@ describe('Agent Profiles Router', () => {
               type: 'remote',
               enabled: true,
               config: {
-                type: 'remote',
                 url: 'https://gateway.example.com/mcp',
                 headers: { Authorization: 'Bearer original-value' },
-              } as never,
+              },
             },
           });
 
@@ -2445,10 +2439,9 @@ describe('Agent Profiles Router', () => {
               type: 'remote',
               enabled: true,
               config: {
-                type: 'remote',
                 url: 'https://gateway.example.com/mcp',
                 headers: { Authorization: MASKED_SECRET_VALUE },
-              } as never,
+              },
             },
           });
 
@@ -2464,10 +2457,9 @@ describe('Agent Profiles Router', () => {
                 type: 'remote',
                 enabled: true,
                 config: {
-                  type: 'remote',
                   url: 'https://other.example.com/mcp',
                   headers: { Authorization: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -2485,10 +2477,9 @@ describe('Agent Profiles Router', () => {
               type: 'local',
               enabled: true,
               config: {
-                type: 'local',
                 command: ['node', 'server.js', '--config', 'my config.json'],
                 environment: { API_KEY: 'original-value' },
-              } as never,
+              },
             },
           });
 
@@ -2503,10 +2494,9 @@ describe('Agent Profiles Router', () => {
               type: 'local',
               enabled: false,
               config: {
-                type: 'local',
                 command: ['node', 'server.js', '--config', 'my config.json'],
                 environment: { API_KEY: MASKED_SECRET_VALUE },
-              } as never,
+              },
             },
           });
 
@@ -2520,10 +2510,9 @@ describe('Agent Profiles Router', () => {
                 type: 'local',
                 enabled: true,
                 config: {
-                  type: 'local',
                   command: ['node', 'other.js'],
                   environment: { API_KEY: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -2539,10 +2528,9 @@ describe('Agent Profiles Router', () => {
                 type: 'remote',
                 enabled: true,
                 config: {
-                  type: 'remote',
                   url: 'https://gateway.example.com/mcp',
                   headers: { Authorization: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });

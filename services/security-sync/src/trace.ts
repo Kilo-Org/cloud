@@ -9,12 +9,12 @@
 
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import {
-  parseQueueTraceContext,
   traceHeaders,
   type TraceContext,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
 
 export {
+  extractQueueTraceContext,
   parseQueueTraceContext,
   parseTraceContext,
   parseTraceparent,
@@ -28,27 +28,6 @@ export type {
   TraceContext,
   TraceContextHeaders,
 } from '../../../packages/ai-gateway-secure-proxy-contracts/src/trace';
-
-/**
- * Validate and strip `trace_context` from a queued security-sync command before schema parsing,
- * so Zod's object stripping does not discard the trace carrier and a malformed carrier never
- * causes a queued command to be rejected.
- */
-export function extractQueueTraceContext(body: unknown): {
-  body: unknown;
-  trace: TraceContext | undefined;
-} {
-  if (
-    typeof body !== 'object' ||
-    body === null ||
-    Array.isArray(body) ||
-    !Object.hasOwn(body, 'trace_context')
-  ) {
-    return { body, trace: undefined };
-  }
-  const { trace_context: rawCarrier, ...rest } = body as Record<string, unknown>;
-  return { body: rest, trace: parseQueueTraceContext(rawCarrier) };
-}
 
 /**
  * Wrap a fetch implementation so validated trace headers are attached to each outbound request,

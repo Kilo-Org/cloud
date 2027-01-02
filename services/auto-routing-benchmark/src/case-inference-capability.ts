@@ -64,6 +64,46 @@ export async function issueCaseInferenceCapability(
   };
 }
 
+type SignedCapability<T> = {
+  header: string;
+  schema: { safeParse(input: unknown): { success: true; data: T } | { success: false } };
+  scope: string;
+  timestamp: (value: T) => number;
+  resourceParts: (value: T) => string[];
+};
+
+async function verifySignedCapability<T>(
+  secrets: readonly string[],
+  headers: Headers,
+  now: number,
+  capability: SignedCapability<T>
+): Promise<T | null> {
+  const signed = decodeSignedHeader(headers, capability.header);
+  if (!signed) return null;
+  const parsed = capability.schema.safeParse(signed.decoded);
+  if (!parsed.success) return null;
+  if (
+    capability.timestamp(parsed.data) > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
+    now - capability.timestamp(parsed.data) >= BENCHMARK_CASE_TTL_MS
+  )
+    return null;
+
+  for (const secret of secrets) {
+    // The same nonblank check `verifyCallbackToken` applies to a secret, on the exact bytes.
+    if (secret.trim().length === 0) continue;
+    if (
+      await verifyCallbackToken({
+        secret,
+        token: signed.token,
+        scope: capability.scope,
+        resourceParts: capability.resourceParts(parsed.data),
+      })
+    )
+      return parsed.data;
+  }
+  return null;
+}
+
 /**
  * Verifies a capability against the configured signing secrets, skipping a blank value with the
  * same check `verifyCallbackToken` applies. The route configures only the dedicated
@@ -75,30 +115,13 @@ export async function verifyCaseInferenceCapability(
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseInvocation | null> {
-  const signed = decodeSignedHeader(headers, BENCHMARK_CASE_HEADER);
-  if (!signed) return null;
-  const invocation = BenchmarkCaseInvocationSchema.safeParse(signed.decoded);
-  if (!invocation.success) return null;
-  if (
-    invocation.data.startedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
-    now - invocation.data.startedAt >= BENCHMARK_CASE_TTL_MS
-  )
-    return null;
-
-  for (const secret of secrets) {
-    // The same nonblank check `verifyCallbackToken` applies to a secret, on the exact bytes.
-    if (secret.trim().length === 0) continue;
-    if (
-      await verifyCallbackToken({
-        secret,
-        token: signed.token,
-        scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
-        resourceParts: benchmarkCaseCapabilityParts(invocation.data),
-      })
-    )
-      return invocation.data;
-  }
-  return null;
+  return verifySignedCapability(secrets, headers, now, {
+    header: BENCHMARK_CASE_HEADER,
+    schema: BenchmarkCaseInvocationSchema,
+    scope: BENCHMARK_CASE_CAPABILITY_SCOPE,
+    timestamp: invocation => invocation.startedAt,
+    resourceParts: benchmarkCaseCapabilityParts,
+  });
 }
 
 export function benchmarkCaseResultCapabilityParts(claim: BenchmarkCaseResultClaim): string[] {
@@ -137,27 +160,11 @@ export async function verifyCaseResultCapability(
   headers: Headers,
   now = Date.now()
 ): Promise<BenchmarkCaseResultClaim | null> {
-  const signed = decodeSignedHeader(headers, BENCHMARK_CASE_RESULT_HEADER);
-  if (!signed) return null;
-  const claim = BenchmarkCaseResultClaimSchema.safeParse(signed.decoded);
-  if (!claim.success) return null;
-  if (
-    claim.data.attemptStartedAt > now + BENCHMARK_CASE_CLOCK_SKEW_MS ||
-    now - claim.data.attemptStartedAt >= BENCHMARK_CASE_TTL_MS
-  )
-    return null;
-
-  for (const secret of secrets) {
-    if (secret.trim().length === 0) continue;
-    if (
-      await verifyCallbackToken({
-        secret,
-        token: signed.token,
-        scope: BENCHMARK_CASE_RESULT_SCOPE,
-        resourceParts: benchmarkCaseResultCapabilityParts(claim.data),
-      })
-    )
-      return claim.data;
-  }
-  return null;
+  return verifySignedCapability(secrets, headers, now, {
+    header: BENCHMARK_CASE_RESULT_HEADER,
+    schema: BenchmarkCaseResultClaimSchema,
+    scope: BENCHMARK_CASE_RESULT_SCOPE,
+    timestamp: claim => claim.attemptStartedAt,
+    resourceParts: benchmarkCaseResultCapabilityParts,
+  });
 }

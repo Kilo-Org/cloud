@@ -844,34 +844,37 @@ describe('device grant endpoints', () => {
     expect(Buffer.byteLength(okBody, 'utf8')).toBeGreaterThan(50 * 1024);
     expect(Buffer.byteLength(okBody, 'utf8')).toBeLessThan(256 * 1024);
 
+    const okResponse = new Response(okBody, {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    });
+    const okStream = okResponse.body!;
     const okFetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       expect(init?.body).toBeInstanceOf(URLSearchParams);
       const form = init?.body instanceof URLSearchParams ? init.body : new URLSearchParams();
       expect(form.get('session_handle')).toBe(HANDLE);
       expect(form.get('client_assertion')).toBeTruthy();
-      return new Response(okBody, {
-        status: 200,
-        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-      });
+      return okResponse;
     });
     const ok = await clientWith('production', okFetch).listDevices(HANDLE);
     expect(ok).toEqual({ kind: 'ok', value: devices });
+    expect(okStream.locked).toBe(false);
 
     const tooBig = `${okBody.slice(0, -1)}${' '.repeat(257 * 1024)}}`;
     expect(Buffer.byteLength(tooBig, 'utf8')).toBeGreaterThan(256 * 1024);
-    const bigFetch = jest.fn(
-      async () =>
-        new Response(tooBig, {
-          status: 200,
-          headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-        })
-    );
+    const bigResponse = new Response(tooBig, {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    });
+    const bigStream = bigResponse.body!;
+    const bigFetch = jest.fn(async () => bigResponse);
     await expect(clientWith('production', bigFetch).listDevices(HANDLE)).resolves.toEqual({
       kind: 'failed',
       reason: 'malformed_response',
       error: null,
       httpStatus: 200,
     });
+    expect(bigStream.locked).toBe(false);
   });
 
   it('does not send a device list request once its caller signal is aborted', async () => {

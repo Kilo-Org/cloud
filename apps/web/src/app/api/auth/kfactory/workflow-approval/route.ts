@@ -22,6 +22,7 @@ import {
   startApprovalIssuance,
   transitionApproval,
 } from '@/lib/kfactory-workflows/approval-state';
+import { logApprovalUnavailable } from '@/lib/kfactory-workflows/approval-telemetry';
 
 const submission = z.strictObject({
   request: canonicalUuid,
@@ -44,29 +45,6 @@ type ApprovalStage =
   | 'issuance'
   | 'grant'
   | 'finalize';
-
-function boundedErrorToken(value: unknown): string | null {
-  if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(value)) return null;
-  return value;
-}
-
-function logApprovalUnavailable(stage: ApprovalStage, action: ApprovalAction, error: unknown) {
-  const errorName =
-    error instanceof Error ? (boundedErrorToken(error.name) ?? 'Error') : 'UnknownError';
-  const errorCode =
-    error !== null && typeof error === 'object'
-      ? boundedErrorToken((error as { code?: unknown }).code)
-      : null;
-  console.error(
-    JSON.stringify({
-      event: 'kfactory.workflow_approval.unavailable',
-      stage,
-      action,
-      errorName,
-      errorCode,
-    })
-  );
-}
 
 export async function POST(request: Request) {
   let stage: ApprovalStage = 'setup';

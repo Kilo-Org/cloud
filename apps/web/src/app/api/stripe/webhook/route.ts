@@ -87,7 +87,7 @@ export async function POST(req: Request): Promise<NextResponse<unknown>> {
   } catch (err: unknown) {
     const errorMessage = err instanceof Error ? err.message : 'Unknown error';
     captureException(err);
-    return new NextResponse(`Webhook Error: ${errorMessage}`, { status: 400 });
+    return new NextResponse(`Webhook Error: ${errorMessage}`, { status: 500 });
   }
 
   return new NextResponse('OK', { status: 200 });

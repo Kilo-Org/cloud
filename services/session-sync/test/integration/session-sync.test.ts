@@ -422,7 +422,7 @@ describe('batches', () => {
             id: 'asset',
             blob: { hash: stored.hash, bytes: stored.bytes.byteLength + 1 },
           },
-          { op: 'put', kind: 'message', id: 'm', value: 'replacement' },
+          { op: 'put', kind: 'asset', id: 'asset', value: 'replacement' },
         ])
       ),
       400,
@@ -565,9 +565,7 @@ describe('batches', () => {
     await expectError(
       await api.apply(
         id,
-        batch(sourceID, 1, 2, [
-          { op: 'put', kind: 'message', id: 'overflow', value: 'x'.repeat(100) },
-        ])
+        batch(sourceID, 1, 2, [{ op: 'put', kind: 'message', id: 'overflow-entity', value: 'x' }])
       ),
       413,
       'storage_budget_exceeded'
@@ -577,6 +575,33 @@ describe('batches', () => {
       position: 1,
       revision: 1,
       usage: { entities: LIMITS.sessionEntities, inlineBytes: LIMITS.sessionInlineBytes - 10 },
+    });
+
+    await runInDurableObject(stub, (_instance, storage) => {
+      drizzle(storage.storage)
+        .update(session)
+        .set({ entity_count: LIMITS.sessionEntities - 1 })
+        .where(eq(session.key, 1))
+        .run();
+    });
+    await expectError(
+      await api.apply(
+        id,
+        batch(sourceID, 1, 2, [
+          { op: 'put', kind: 'message', id: 'overflow-inline', value: 'x'.repeat(100) },
+        ])
+      ),
+      413,
+      'storage_budget_exceeded'
+    );
+    expect(await readAll(api, id)).toEqual([]);
+    expect(await state(api, id)).toMatchObject({
+      position: 1,
+      revision: 1,
+      usage: {
+        entities: LIMITS.sessionEntities - 1,
+        inlineBytes: LIMITS.sessionInlineBytes - 10,
+      },
     });
   });
 });

@@ -5,7 +5,7 @@ import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { expect, it } from 'vitest';
 
 import migrations from '../../drizzle/migrations';
-import { receipts } from '../../src/db/sqlite-schema';
+import { blobs, entities, receipts } from '../../src/db/sqlite-schema';
 import { getSessionSyncDOStub } from '../../src/dos/SessionSyncDO';
 import { apply } from '../../src/dos/session-sync/batch';
 import * as session from '../../src/dos/session-sync/session';
@@ -271,5 +271,71 @@ it('bounds statements and bound parameters for a maximum-size mixed batch', asyn
   expect(await (await api.state(sessionID)).json()).toMatchObject({
     position: 2,
     revision: 2,
+  });
+  await runInDurableObject(stub, (_instance, state) => {
+    const db = drizzle(state.storage);
+    const actualEntities = Object.fromEntries(
+      db
+        .select({
+          kind: entities.kind,
+          id: entities.id,
+          revision: entities.revision,
+          value: entities.value,
+          blob_hash: entities.blob_hash,
+          blob_bytes: entities.blob_bytes,
+        })
+        .from(entities)
+        .all()
+        .map(row => [`${row.kind}/${row.id}`, row])
+    );
+    const expectedEntities: Record<string, unknown> = {};
+    for (let index = 0; index < 8; index++) {
+      expectedEntities[`message/old-inline-${index}`] = {
+        kind: 'message',
+        id: `old-inline-${index}`,
+        revision: 2,
+        value: JSON.stringify({ text: `updated-${index}` }),
+        blob_hash: null,
+        blob_bytes: null,
+      };
+      expectedEntities[`message/new-blob-${index}`] = {
+        kind: 'message',
+        id: `new-blob-${index}`,
+        revision: 2,
+        value: null,
+        blob_hash: ref(index).hash,
+        blob_bytes: ref(index).bytes,
+      };
+      expectedEntities[`message/cycle-${index}`] = {
+        kind: 'message',
+        id: `cycle-${index}`,
+        revision: 2,
+        value: null,
+        blob_hash: ref((index + 1) % 8).hash,
+        blob_bytes: ref((index + 1) % 8).bytes,
+      };
+    }
+    for (let index = 0; index < 16; index++) {
+      expectedEntities[`message/new-inline-${index}`] = {
+        kind: 'message',
+        id: `new-inline-${index}`,
+        revision: 2,
+        value: JSON.stringify({ text: `inline-${index}` }),
+        blob_hash: null,
+        blob_bytes: null,
+      };
+    }
+    for (let index = 0; index < 8; index++) {
+      expect(actualEntities[`message/old-blob-${index}`]).toBeUndefined();
+    }
+    expect(actualEntities).toEqual(expectedEntities);
+    const actualBlobs = Object.fromEntries(
+      db
+        .select({ hash: blobs.hash, state: blobs.state })
+        .from(blobs)
+        .all()
+        .map(row => [row.hash, row.state])
+    );
+    expect(actualBlobs).toEqual(Object.fromEntries(uploaded.map(({ hash }) => [hash, 'ready'])));
   });
 });

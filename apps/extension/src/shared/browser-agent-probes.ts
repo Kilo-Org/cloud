@@ -2162,6 +2162,9 @@ export const targetArgumentsOf = (
   return [...new Set(texts)];
 };
 
+/** Element reference argument keys shared by the origin gate and sensitive-step checks. */
+export const TARGET_ARG_KEYS = ['target', 'ref', 'selector', 'startTarget', 'endTarget'] as const;
+
 /** The tools whose target element decides whether the step is sensitive. */
 const TARGETED_TOOLS: ReadonlySet<string> = new Set([
   'browser_click',
@@ -2184,9 +2187,7 @@ export const sensitiveTargetsOf = (
   toolName: string,
   args: Record<string, unknown>
 ): readonly string[] =>
-  TARGETED_TOOLS.has(toolName)
-    ? targetArgumentsOf(args, ['target', 'ref', 'selector', 'startTarget', 'endTarget'])
-    : [];
+  TARGETED_TOOLS.has(toolName) ? targetArgumentsOf(args, TARGET_ARG_KEYS) : [];
 
 interface SensitiveFieldPresencePayload {
   readonly closed?: boolean | undefined;

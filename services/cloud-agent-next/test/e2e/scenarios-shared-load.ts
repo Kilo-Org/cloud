@@ -21,8 +21,6 @@ import {
   fetchFakeScenarioStatus,
   getSessionSnapshot,
   isMessageCompleted,
-  prepareBrowserSession,
-  type DriverConfig,
   type StreamConnection,
   type StreamEvent,
   type WorktreeSessionResult,
@@ -38,12 +36,12 @@ import {
   bootToCompletion,
   createOwnedSessionRegistry,
   createScenarioDeadline,
+  prepareSession,
   sendTurn,
   sessionSandboxObservation,
   startPacedHoldTurn,
   trackCreations,
   waitForPresentAllocation,
-  type InFlightCreations,
 } from './scenarios-shared-runtime.js';
 import { assertReaderCannotDeriveNonce, parseFileReadEcho } from './scenario-assertions.js';
 import { assertScenarioPreconditions } from './public-surface-support.js';
@@ -105,16 +103,6 @@ export function buildLargeStreamSeedTurns(runId: string): LargeStreamSeedTurns {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-async function prepareSession(
-  creations: InFlightCreations<WorktreeSessionResult>,
-  config: DriverConfig,
-  prompt: string
-): Promise<WorktreeSessionResult> {
-  return creations.run('prepare session', signal =>
-    prepareBrowserSession(config, { prompt, operationKey: randomUUID(), autoCommit: false }, signal)
-  );
 }
 
 /**

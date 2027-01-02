@@ -15,6 +15,7 @@
  * timeout.
  */
 
+import { randomUUID } from 'node:crypto';
 import {
   failureReasonFromEvent,
   fakeDirective,
@@ -24,12 +25,14 @@ import {
   getSessionSnapshot,
   isMessageCompleted,
   openConnectedStream,
+  prepareBrowserSession,
   resolveFakeScope,
   sendMessage,
   type ApiVersion,
   type DriverConfig,
   type StreamConnection,
   type StreamEvent,
+  type WorktreeSessionResult,
 } from './client.js';
 import type { ScenarioEnvironment, SessionSandboxObservation } from './scenario-capabilities.js';
 import {
@@ -265,6 +268,17 @@ export type InFlightCreations<T> = {
    */
   settleAll(timeoutMs: number): Promise<T[]>;
 };
+
+/** Prepare a browser session through the in-flight creation tracker. */
+export async function prepareSession(
+  creations: InFlightCreations<WorktreeSessionResult>,
+  config: DriverConfig,
+  prompt: string
+): Promise<WorktreeSessionResult> {
+  return creations.run('prepare session', signal =>
+    prepareBrowserSession(config, { prompt, operationKey: randomUUID(), autoCommit: false }, signal)
+  );
+}
 
 /**
  * Track the creates a scenario starts, so a create that outlives the scenario

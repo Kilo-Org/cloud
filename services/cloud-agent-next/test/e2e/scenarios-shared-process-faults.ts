@@ -44,13 +44,14 @@ import {
   bootToCompletion,
   createOwnedSessionRegistry,
   createScenarioDeadline,
+  prepareSession,
   sendTurn,
   startPacedHoldTurn,
   trackCreations,
   waitForPresentAllocation,
   type ScenarioDeadline,
 } from './scenarios-shared-runtime.js';
-import { captureControlPlaneFaultTarget, prepareSession } from './scenarios-shared-faults.js';
+import { captureControlPlaneFaultTarget } from './scenarios-shared-faults.js';
 import { assertScenarioPreconditions } from './public-surface-support.js';
 import type { LifecycleArgs, LifecycleResult } from './lifecycle.js';
 import type { SandboxFaultTarget, ScenarioEnvironment } from './scenario-capabilities.js';

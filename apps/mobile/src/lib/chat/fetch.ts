@@ -51,7 +51,12 @@ async function* decoded(body: ReadableStream<Uint8Array>): AsyncGenerator<string
   } finally {
     try {
       if (!finished) {
-        await reader.cancel();
+        try {
+          await reader.cancel();
+        } catch {
+          // The stream may already be errored or torn down. Cancellation is
+          // best-effort cleanup and must not replace the caller's outcome.
+        }
       }
     } finally {
       reader.releaseLock();

@@ -119,6 +119,41 @@ it('cancels the body and releases the lock when the consumer stops early', async
   expect(body.locked).toBe(false);
 });
 
+it('preserves a clean early exit when cancelling the body rejects', async () => {
+  const cancel = vi.fn().mockRejectedValue(new Error('already errored'));
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('first'));
+      controller.enqueue(new TextEncoder().encode('second'));
+    },
+    cancel,
+  });
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: true,
+    status: 200,
+    text: () => Promise.resolve('unused'),
+    body,
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const result = await chatFetch('https://gateway.example/v1/chat/completions', {
+    method: 'POST',
+    headers: {},
+    body: '{}',
+  });
+  const stream = result.stream;
+  if (!stream) {
+    throw new Error('expected chatFetch to return a stream');
+  }
+  const iterator = stream()[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  expect(first.done).toBe(false);
+  await expect(iterator.return?.()).resolves.toEqual({ done: true, value: undefined });
+
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(body.locked).toBe(false);
+});
+
 it('overrides a caller-supplied lowercase feature header without duplicates', async () => {
   const fetchMock = vi.fn().mockResolvedValue({
     ok: true,

@@ -204,6 +204,26 @@ describe('GET /api/integrations/google/connect', () => {
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
   });
 
+  test('checks signed organization scope before validating organization ID format', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/connect?organizationId=not-a-uuid') as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockedCreateGoogleOAuthState).not.toHaveBeenCalled();
+  });
+
   test('passes a valid returnTo through to the OAuth state', async () => {
     const { GET } = await import('./route');
     const response = await GET(

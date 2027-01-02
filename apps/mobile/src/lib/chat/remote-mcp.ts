@@ -15,7 +15,11 @@ import { isSignOutActive } from '@/lib/auth/sign-out-state';
 import { connectionRefusesWrites } from '@/lib/hooks/use-offline-banner-state';
 import { withRemoteMcpFetchMarking } from '@/lib/telemetry/mcp-sse-probe';
 
-import { forgetCallResults, rememberCallResult } from './remote-mcp-call-results';
+import {
+  forgetCallResults,
+  forgetCallResultsFor,
+  rememberCallResult,
+} from './remote-mcp-call-results';
 import {
   armCooldown,
   bumpRevision,
@@ -52,7 +56,12 @@ import {
   subscribeRemoteMcpServers,
   whenRemoteMcpServersLoaded,
 } from './remote-mcp-store';
-import { publishRemoteMcpViews } from './remote-mcp-surface';
+import {
+  forgetRemoteMcpCallViews,
+  forgetRemoteMcpCallViewsFor,
+  publishRemoteMcpViews,
+  rememberRemoteMcpCallView,
+} from './remote-mcp-surface';
 import { type ChatPlace } from './scope';
 
 /**
@@ -200,8 +209,25 @@ function depsFor(
       }
     },
     onCallResult: answered => {
-      if (active()) {
-        rememberCallResult(answered);
+      if (!active()) {
+        return;
+      }
+      rememberCallResult(answered, { serverId: server.id, config: attempt.config });
+      const found = discovered.get(server.id);
+      if (found?.outcome !== 'ready') {
+        return;
+      }
+      for (const [toolName, view] of found.views) {
+        if (view.serverToolName === answered.tool) {
+          rememberRemoteMcpCallView(answered.callId, {
+            toolName,
+            serverId: view.serverId,
+            serverToolName: view.serverToolName,
+            resourceUri: view.resourceUri,
+            config: attempt.config,
+          });
+          break;
+        }
       }
     },
   };
@@ -290,8 +316,15 @@ function publish(): void {
   });
   publication = update.snapshot;
   snapshot = update.snapshot.states;
-  if (previous === undefined || previous.views !== update.snapshot.views) {
-    publishRemoteMcpViews(update.snapshot.views);
+  if (
+    previous === undefined ||
+    previous.views !== update.snapshot.views ||
+    previous.inputs.servers !== update.snapshot.inputs.servers
+  ) {
+    const configs = new Map(
+      update.snapshot.inputs.servers.map(server => [server.id, configOf(server)])
+    );
+    publishRemoteMcpViews(update.snapshot.views, configs);
   }
   if (!update.changed) {
     return;
@@ -313,6 +346,8 @@ function dropStaleAnswers(): void {
     closeAppsFor(id);
     running.delete(id);
     forgetViewDocumentsFor(id);
+    forgetCallResultsFor(id);
+    forgetRemoteMcpCallViewsFor(id);
   }
   if (stale.length > 0) {
     publicationRevision += 1;
@@ -520,6 +555,7 @@ function resetRuntime(nextScope: string | undefined): void {
   forgetCache();
   discovered = new Map();
   forgetCallResults();
+  forgetRemoteMcpCallViews();
   forgetViewDocuments();
   running.clear();
   closeAllApps();

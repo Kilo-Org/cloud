@@ -21,6 +21,9 @@
  */
 
 import areas from './changelog-areas.json';
+import { createChangelogNoteClassifier } from './changelog-note-classification.mjs';
+
+const classifier = createChangelogNoteClassifier(areas);
 
 /** A product area a fix touched: a key of `changelog-areas.json`'s `areas`. */
 export type ChangelogArea = keyof typeof areas.areas;
@@ -57,61 +60,8 @@ const NOTE = /^- (.+)$/;
 /** `1.0.16` in `1.0.16 (build 720 iOS, 721 Android)`. */
 const VERSION_PREFIX = /^\d+\.\d+\.\d+/;
 
-/** `fix(mobile)!: ` in a commit subject: the type, its scope and the separator. */
-const CONVENTIONAL_PREFIX = /^([a-z][a-z-]*)(?:\(([^)]*)\))?!?:\s+(.+)$/;
-
-/** A slash-joined type, as `chore/remove autotriage code` writes one. */
-const SLASHED_TYPE = /^[a-z][a-z-]*\//;
-
-/** The pull request a section's bullet shipped in: `([#10334](url))`. */
-const PULL_REQUEST_LINK = /\s*\(\[#\d+\]\([^)]*\)\)$/;
-
-/** The older sections' bare reference: `(#6670)`. */
-const BARE_PULL_REQUEST = /\s*\(#\d+\)$/;
-
-/** The generated sections' machine line: `areas: chat, sign-in`. */
-const AREAS_LINE = /^areas:\s*(.*)$/;
-
-/**
- * The commit types whose work a reader cannot see in the app. The rest — `feat`,
- * `fix`, `perf`, and any subject with no conventional prefix — ship a change.
- */
-const INTERNAL_TYPES = new Set(areas.internalTypes);
-
-/** The feature types: what belongs in the New list. */
-const FEATURE_TYPES = { feat: true } satisfies Readonly<Record<string, true>>;
-
 /** The three blocks a composed section states its notes under. */
 const GROUPS = ['new', 'changes', 'fixes'] as const;
-
-/** The workflow's bodies for a section that carries no reader-facing change. */
-const NO_CHANGE_NOTES = new Set(areas.noChangeNotes);
-
-/**
- * Subjects a reader cannot see a change in even though their commit type ships
- * one: a demo behind a flag, the app's own transport plumbing, and the tweaks
- * that only move a card's padding or drop a section label. Matched against the
- * subject after its conventional prefix comes off.
- */
-const UNSEEN_WORK = areas.unseenWorkPatterns.map(pattern => new RegExp(pattern, 'i'));
-
-/**
- * Shipped subjects that name no change in a sentence. The file is generated
- * output, so an ungrammatical subject cannot be rewritten at its source after
- * it landed; the screen leaves it out instead of printing it as news.
- */
-const UNREADABLE_NOTES = new Set(areas.unreadableSubjects);
-
-/**
- * The policy the NEW group and the Release composer share: the scopes that
- * never reach the phone app, the subjects that name no phone change, and the
- * leading verbs that state a removal or a restriction instead of a feature.
- */
-const DROP_SCOPES = new Set(areas.newGroup.dropScopes.map(scope => scope.toLocaleLowerCase('en')));
-const DROP_SUBJECT_PATTERNS = areas.newGroup.dropSubjectPatterns.map(
-  pattern => new RegExp(pattern, 'i')
-);
-const CHANGE_PREFIX = new RegExp(`^(?:${areas.newGroup.changePrefixes.join('|')})\\b`, 'i');
 
 /** How many areas the fixes line names; the rest are the polish behind them. */
 const FIXES_AREA_LIMIT = areas.limits.areas;
@@ -122,87 +72,28 @@ function versionOf(heading: string): string {
   return VERSION_PREFIX.exec(text)?.[0] ?? text;
 }
 
-/**
- * `subject` without the pull request reference a commit subject ends in.
- *
- * The changelog links the pull request a change shipped in, which is how a
- * maintainer traces it. A reader has no use for the number, and the link is not
- * drawn here, so both forms of the reference come off with the rest of the
- * record.
- */
-function withoutPullRequest(subject: string): string {
-  const link = PULL_REQUEST_LINK.exec(subject);
-  const withoutLink = link ? subject.slice(0, link.index) : subject;
-  const bare = BARE_PULL_REQUEST.exec(withoutLink);
-  return (bare ? withoutLink.slice(0, bare.index) : withoutLink).trim();
-}
-
 /** The area a commit scope names, or null when the map has no entry for it. */
 function areaOfScope(scope: string | undefined): ChangelogArea | null {
-  if (scope === undefined) {
-    return null;
-  }
-  const key = scope.trim().toLocaleLowerCase('en');
-  const area: unknown = (areas.scopeToArea as Record<string, string | undefined>)[key];
-  return area === undefined ? null : (area as ChangelogArea);
+  return classifier.areaOfScope(scope) as ChangelogArea | null;
+}
+
+/** The areas a generated `areas:` line names, ignoring tags this build does not ship. */
+function areasOfLine(line: string): ChangelogArea[] {
+  return classifier.areasOfLine(line) as ChangelogArea[];
 }
 
 /** A bullet as the reader gets it, or null when the bullet is internal work. */
 type ReaderNote = Readonly<{ kind: 'new' | 'fix'; text: string; scope?: string }>;
 
 function readerFacingNote(bullet: string): ReaderNote | null {
-  const line = bullet.trim();
-  if (NO_CHANGE_NOTES.has(line) || line.startsWith('(') || SLASHED_TYPE.test(line)) {
+  const note = classifier.classifyBullet(bullet, { dropLegacyMarkers: true });
+  if (note === null) {
     return null;
   }
-  const conventional = CONVENTIONAL_PREFIX.exec(line);
-  const type = conventional?.[1];
-  if (type !== undefined && INTERNAL_TYPES.has(type)) {
-    return null;
-  }
-  const scope = conventional?.[2];
-  if (scope !== undefined && DROP_SCOPES.has(scope.trim().toLocaleLowerCase('en'))) {
-    return null;
-  }
-  const subject = withoutPullRequest(conventional?.[3] ?? line);
-  if (
-    subject === '' ||
-    UNSEEN_WORK.some(pattern => pattern.test(subject)) ||
-    DROP_SUBJECT_PATTERNS.some(pattern => pattern.test(subject))
-  ) {
-    return null;
-  }
-  if (UNREADABLE_NOTES.has(subject.toLocaleLowerCase('en'))) {
-    return null;
-  }
-  // A removal or a restriction is a change the reader should see, but it is
-  // not a new feature: it joins the fixes the areas line counts.
-  const isFix =
-    (type !== undefined && !Object.hasOwn(FEATURE_TYPES, type)) || CHANGE_PREFIX.test(subject);
   // The notes are English commit subjects, so the English casing is the right
   // one: a Turkish device would otherwise take the leading `i` to `İ`.
-  const text = subject.charAt(0).toLocaleUpperCase('en') + subject.slice(1);
-  return isFix ? { kind: 'fix', text, scope } : { kind: 'new', text };
-}
-
-/** The areas a list of scopes names, in the map's own order. */
-function orderedAreas(seen: Iterable<ChangelogArea>): ChangelogArea[] {
-  const present = new Set<ChangelogArea>(seen);
-  return (Object.keys(areas.areas) as ChangelogArea[]).filter(area => present.has(area));
-}
-
-/** The areas a generated `areas:` line names, ignoring tags this build does not ship. */
-function areasOfLine(line: string): ChangelogArea[] {
-  const match = AREAS_LINE.exec(line.trim());
-  if (match === null) {
-    return [];
-  }
-  const known = new Set<string>(Object.keys(areas.areas));
-  const tags = (match[1] ?? '')
-    .split(',')
-    .map(tag => tag.trim())
-    .filter(tag => known.has(tag));
-  return orderedAreas(tags as ChangelogArea[]);
+  const text = note.subject.charAt(0).toLocaleUpperCase('en') + note.subject.slice(1);
+  return note.kind === 'fix' ? { kind: 'fix', text, scope: note.scope } : { kind: 'new', text };
 }
 
 /**
@@ -254,7 +145,7 @@ function countArea(counts: Map<ChangelogArea, number>, area: ChangelogArea): voi
  */
 function absorb(draft: Draft, bullet: string): void {
   if (draft.group === 'changes') {
-    const change = withoutPullRequest(bullet).trim();
+    const change = classifier.withoutPullRequest(bullet);
     if (change !== '') {
       // A `### Changes` section is curated already, so the line is the copy
       // the reader gets; only its first letter is normalised.
@@ -302,7 +193,8 @@ function absorb(draft: Draft, bullet: string): void {
  * the map's own order so a section reads stably.
  */
 function topAreas(counts: ReadonlyMap<ChangelogArea, number>): ChangelogArea[] {
-  return (Object.keys(areas.areas) as ChangelogArea[])
+  const ordered = classifier.orderedAreas(counts.keys()) as ChangelogArea[];
+  return ordered
     .filter(area => (counts.get(area) ?? 0) > 0)
     .sort((left, right) => (counts.get(right) ?? 0) - (counts.get(left) ?? 0))
     .slice(0, FIXES_AREA_LIMIT);

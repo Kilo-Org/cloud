@@ -77,6 +77,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { createChangelogNoteClassifier } from '../apps/mobile/src/components/changelog-note-classification.mjs';
+
 const CHANGELOG_DEFAULT = 'apps/mobile/CHANGELOG.md';
 
 // The product areas the reader-facing notes name, and the commit scopes that
@@ -88,6 +90,7 @@ const AREA_MAP_PATH = new URL(
   import.meta.url
 );
 const AREA_MAP = JSON.parse(readFileSync(AREA_MAP_PATH, 'utf8'));
+const classifier = createChangelogNoteClassifier(AREA_MAP);
 
 // How many features one section lists; the rest ship their note in the areas
 // line, which the screen and this composer cap identically.
@@ -234,50 +237,14 @@ export function linkPullRequest(subject) {
   );
 }
 
-/** `fix(mobile)!: keep the composer` as its type, its scope and its body. */
-const CONVENTIONAL_SUBJECT = /^([a-z][a-z-]*)(?:\(([^)]*)\))?!?:\s+(.+)$/;
-
-/**
- * The commit types whose work a reader cannot see in the app. The release
- * workflow already keeps app-local files out of the notes, so this covers the
- * types a shipped file can still carry.
- */
-const INTERNAL_SUBJECT_TYPES = new Set(AREA_MAP.internalTypes);
-
-/**
- * Subjects a reader cannot see a change in even though their commit type ships
- * one: a demo behind a flag, the app's own transport plumbing, and the tweaks
- * that only move a card's padding or drop a section label. The screen applies
- * the same list to sections that already shipped
- * (`apps/mobile/src/components/changelog-sections.ts`).
- */
-const UNSEEN_WORK = AREA_MAP.unseenWorkPatterns.map(pattern => new RegExp(pattern, 'i'));
-
-/**
- * Shipped subjects that name no change in a sentence, dropped until the file
- * they landed in is gone from the app's history.
- */
-const UNREADABLE_SUBJECTS = new Set(AREA_MAP.unreadableSubjects);
-
-// The NEW group policy both this composer and the bundled screen read
-// (`apps/mobile/src/components/changelog-sections.ts`): scopes that never reach
-// the phone app, subjects that name no phone change, and the leading verbs that
-// state a removal or a restriction rather than a feature.
-const DROP_SCOPES = new Set(AREA_MAP.newGroup.dropScopes.map(scope => scope.toLowerCase()));
-const DROP_SUBJECT_PATTERNS = AREA_MAP.newGroup.dropSubjectPatterns.map(
-  pattern => new RegExp(pattern, 'i')
-);
-const CHANGE_PREFIX = new RegExp(`^(?:${AREA_MAP.newGroup.changePrefixes.join('|')})\\b`, 'i');
-
 /** The area a commit scope names, or the map's generic tag when it names none. */
 export function areaOfScope(scope) {
-  const key = scope === undefined ? '' : scope.trim().toLowerCase();
-  return AREA_MAP.scopeToArea[key] ?? AREA_MAP.generic;
+  return classifier.areaOfScope(scope) ?? AREA_MAP.generic;
 }
 
 /** The areas of `AREAS`, in the map's own order so a section reads stably. */
 function orderedAreas(seen) {
-  return Object.keys(AREA_MAP.areas).filter(area => seen.has(area));
+  return classifier.orderedAreas(seen);
 }
 
 /**
@@ -285,7 +252,7 @@ function orderedAreas(seen) {
  * notes. They are file text, not shipped subjects, and neither is news.
  */
 export function isNoChangeMarker(text) {
-  return text === INITIAL_MARKER.slice(2) || text === NO_CHANGES_MARKER.slice(2);
+  return classifier.isNoChangeMarker(text);
 }
 
 /**
@@ -293,39 +260,14 @@ export function isNoChangeMarker(text) {
  * it belongs to, or null when a reader cannot see the change in it.
  */
 export function readerFacingSubject(subject) {
-  if (isNoChangeMarker(subject)) {
+  const note = classifier.classifyBullet(subject);
+  if (note === null) {
     return null;
   }
-  const conventional = CONVENTIONAL_SUBJECT.exec(subject);
-  const type = conventional ? conventional[1] : null;
-  if (type !== null && INTERNAL_SUBJECT_TYPES.has(type)) {
-    return null;
-  }
-  const scope = conventional ? conventional[2] : undefined;
-  if (scope !== undefined && DROP_SCOPES.has(scope.trim().toLowerCase())) {
-    return null;
-  }
-  const body = conventional ? conventional[3] : subject;
-  if (
-    UNSEEN_WORK.some(pattern => pattern.test(body)) ||
-    DROP_SUBJECT_PATTERNS.some(pattern => pattern.test(body))
-  ) {
-    return null;
-  }
-  const plain = body
-    .replace(/\(\s*\[?#\d+.*$/, '')
-    .trim()
-    .toLowerCase();
-  if (UNREADABLE_SUBJECTS.has(plain)) {
-    return null;
-  }
-  // A removal or a restriction is a change the reader should see, but it is not
-  // a new feature: it joins the fixes the areas line counts.
-  const isFeature = (type === null || type === 'feat') && !CHANGE_PREFIX.test(body);
   return {
-    kind: isFeature ? 'new' : 'fix',
+    kind: note.kind,
     text: linkPullRequest(subject),
-    scope,
+    scope: note.scope,
   };
 }
 
@@ -372,10 +314,7 @@ export function changelogBodyLines(subjects) {
 
 /** `subject` without the pull request reference a changelog line ends in. */
 export function plainSubject(subject) {
-  return subject
-    .replace(/\s*\(\[#\d+\]\([^)]*\)\)$/, '')
-    .replace(/\s*\(#\d+\)$/, '')
-    .trim();
+  return classifier.withoutPullRequest(subject);
 }
 
 /**

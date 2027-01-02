@@ -10,6 +10,10 @@ import {
   runtimeArtifactObjectKey,
   runtimeArtifactReleaseKey,
 } from '../../../src/sandbox-control/runtime-artifact-keys.ts';
+import {
+  KEY_ID_PATTERN,
+  PROXY_RELEASE_SIGNING_ALGORITHMS,
+} from '../../../../sandbox-egress/src/proxy-release.ts';
 
 const image = new URL('./', import.meta.url);
 const runtime = new URL('../runtime/', import.meta.url);
@@ -92,7 +96,6 @@ async function hash(path, includeSha512 = false) {
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
-const KEY_ID = /^[A-Za-z0-9._-]{1,64}$/;
 const PUBLIC_KEY_PEM =
   /^-----BEGIN PUBLIC KEY-----\r?\n[A-Za-z0-9+/=\r\n]+\r?\n-----END PUBLIC KEY-----$/;
 
@@ -109,14 +112,14 @@ async function readReleaseKeys(path) {
   }
   const publicKeys = Object.entries(keys).map(([id, pem]) => {
     let key;
-    if (KEY_ID.test(id) && typeof pem === 'string' && PUBLIC_KEY_PEM.test(pem.trim())) {
+    if (KEY_ID_PATTERN.test(id) && typeof pem === 'string' && PUBLIC_KEY_PEM.test(pem.trim())) {
       try {
         key = createPublicKey(pem);
       } catch {
         // Report the same error for malformed and unsupported key data.
       }
     }
-    if (key?.asymmetricKeyType !== 'ed25519' && key?.asymmetricKeyType !== 'ml-dsa-87') {
+    if (!key || !PROXY_RELEASE_SIGNING_ALGORITHMS.includes(key.asymmetricKeyType)) {
       throw new Error('Expected an Ed25519 or ML-DSA-87 public key and a valid key ID');
     }
     return [id, key.export({ type: 'spki', format: 'pem' })];

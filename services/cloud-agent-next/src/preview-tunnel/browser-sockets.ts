@@ -1,3 +1,4 @@
+import { readUtsSocketLiveness } from '@kilocode/uts-contracts';
 import {
   PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES,
   isPreviewTunnelWebSocketId,
@@ -5,7 +6,6 @@ import {
 } from '../shared/preview-tunnel-protocol.js';
 import {
   utsSocketLiveness,
-  utsSocketLivenessSchema,
   type UtsSocketLivenessState,
   type UtsSocketRecord,
 } from '../uts-socket-revocation.js';
@@ -37,15 +37,30 @@ export type BrowserSocketAttachment = {
   uts: UtsSocketLivenessState;
 };
 
+/** Single writer for browser socket attachments; returns the persisted shape. */
+export function writeBrowserAttachment(
+  socket: WebSocket,
+  attachment: BrowserSocketAttachment
+): BrowserSocketAttachment {
+  socket.serializeAttachment({
+    tunnelSeq: attachment.tunnelSeq,
+    expiresAtMs: attachment.expiresAtMs,
+    ...attachment.uts,
+  });
+  return attachment;
+}
+
 export function writeTunnelSeq(
   socket: WebSocket,
   tunnelSeq: number,
   expiresAtMs?: number,
   parent: UtsSocketRecord | null = null
 ): BrowserSocketAttachment {
-  const uts = utsSocketLiveness(parent);
-  socket.serializeAttachment({ tunnelSeq, expiresAtMs, ...uts });
-  return { tunnelSeq, expiresAtMs, uts };
+  return writeBrowserAttachment(socket, {
+    tunnelSeq,
+    expiresAtMs,
+    uts: utsSocketLiveness(parent),
+  });
 }
 
 /** Reads and validates a socket attachment once, for wake restoration and accept. */
@@ -58,24 +73,11 @@ export function readBrowserAttachment(socket: WebSocket): BrowserSocketAttachmen
   const rawExpiry = attachment.expiresAtMs;
   const expiresAtMs =
     typeof rawExpiry === 'number' && Number.isSafeInteger(rawExpiry) ? rawExpiry : undefined;
-  const uts =
-    'utsSid' in attachment ? utsSocketLivenessSchema.safeParse(attachment).data : undefined;
-  return { tunnelSeq: seq, expiresAtMs, uts: uts ?? {} };
+  return { tunnelSeq: seq, expiresAtMs, uts: readUtsSocketLiveness(attachment) };
 }
 
 export function readTunnelSeq(socket: WebSocket): number | null {
-  const attachment: unknown = socket.deserializeAttachment();
-  if (typeof attachment !== 'object' || attachment === null) return null;
-  const seq = (attachment as { tunnelSeq?: unknown }).tunnelSeq;
-  return typeof seq === 'number' && Number.isInteger(seq) ? seq : null;
-}
-
-export function readBrowserExpiry(socket: WebSocket): number | undefined {
-  const attachment: unknown = socket.deserializeAttachment();
-  if (typeof attachment !== 'object' || attachment === null || !('expiresAtMs' in attachment))
-    return undefined;
-  const expiry = attachment.expiresAtMs;
-  return typeof expiry === 'number' && Number.isSafeInteger(expiry) ? expiry : undefined;
+  return readBrowserAttachment(socket)?.tunnelSeq ?? null;
 }
 
 function textOverBound(text: string): boolean {

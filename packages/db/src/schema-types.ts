@@ -2424,6 +2424,9 @@ export const StoredAgentConfigSchema = z
 export type AgentVisibility = z.infer<typeof AgentVisibilitySchema>;
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;
 
+export const SKILL_SOURCE_TYPES = ['marketplace', 'custom', 'skills-sh'] as const;
+export type SkillSourceType = (typeof SKILL_SOURCE_TYPES)[number];
+
 export { OrganizationSettingsSchema };
 
 // --- AuditLogAction ---

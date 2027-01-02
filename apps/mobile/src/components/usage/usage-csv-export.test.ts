@@ -207,6 +207,40 @@ describe('escapeCsvField', () => {
     }
   );
 
+  it.each([
+    'proj;=SUM(A1)',
+    'proj; =SUM(A1)',
+    'proj;+cmd',
+    'proj;-2',
+    'proj;@SUM',
+    'proj;\tfoo',
+    'proj;\rfoo',
+    'a;=1;=2',
+    '=1;=2',
+    'proj;;=1+1',
+  ])('neutralizes formula triggers after semicolons in %j', value => {
+    const escaped = escapeCsvField(value);
+    expect(escaped.startsWith('"')).toBe(true);
+    expect(escaped).not.toMatch(/(^|;)\s*[=+\-@\t\r]/);
+    expect(escaped).not.toContain('""');
+  });
+
+  it('quotes benign semicolon values without adding a quote', () => {
+    expect(escapeCsvField('proj;bar')).toBe('"proj;bar"');
+  });
+
+  it('keeps semicolon formula triggers neutralized in semicolon-split CSV rows', () => {
+    const csv = buildCsv({
+      rows: [{ ...ROWS[0], dimensions: { model: 'proj;=SUM(A1);end' } }],
+      groupBy: ['model'],
+    });
+    const row = csv.split('\n')[1] ?? '';
+    const afterSemicolon = row.split(';').slice(1);
+    for (const segment of afterSemicolon) {
+      expect(segment).not.toMatch(/^\s*[=+\-@\t\r]/);
+    }
+  });
+
   it('quotes fields with commas, quotes and line breaks per RFC 4180', () => {
     expect(escapeCsvField('plain')).toBe('plain');
     expect(escapeCsvField('a,b')).toBe('"a,b"');

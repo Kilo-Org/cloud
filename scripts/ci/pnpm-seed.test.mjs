@@ -1791,10 +1791,10 @@ test('seed publish prepare resolves to an x64 runner from production config', ()
   assert.ok(binding, variableName);
   assert.ok(binding.targets.includes('github:repo'));
   assert.equal(String(binding.production), 'blacksmith-4vcpu-ubuntu-2404');
-  assert.equal(fallback, 'ubuntu-latest');
+  assert.equal(fallback, 'blacksmith-4vcpu-ubuntu-2404');
   assert.equal(
     String(WORKFLOW.jobs.publish['runs-on']),
-    "${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}"
+    "${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}"
   );
 });
 

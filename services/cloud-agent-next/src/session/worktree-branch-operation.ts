@@ -116,6 +116,72 @@ export function matchesExpectedWorktree(
   return metadata?.workspace?.worktreeId === expectedWorktreeId;
 }
 
+type UnchangedBaseCacheEntry = {
+  baseBranch: string | undefined;
+  baseSha: string | undefined;
+  fallbackBranch: string | undefined;
+  repository: SessionMetadata['repository'];
+  repositoryBaseBranch: string | undefined;
+  repositoryBaseSha: string | undefined;
+  upstreamBranch: string | undefined;
+  workspace: SessionMetadata['workspace'];
+  workspaceBranchName: string | undefined;
+  agent: SessionMetadata['agent'];
+  appendSystemPrompt: string | undefined;
+  sessionId: string;
+};
+
+const unchangedBaseCache = new WeakMap<SessionMetadata, UnchangedBaseCacheEntry>();
+
+function readUnchangedBaseCache(
+  metadata: SessionMetadata,
+  base: { baseBranch?: string; baseSha?: string },
+  fallbackBranch: string | undefined
+): boolean {
+  const cached = unchangedBaseCache.get(metadata);
+  if (cached === undefined) return false;
+  const repository = metadata.repository;
+  if (
+    cached.baseBranch !== base.baseBranch ||
+    cached.baseSha !== base.baseSha ||
+    cached.fallbackBranch !== fallbackBranch ||
+    cached.repository !== repository ||
+    cached.repositoryBaseBranch !== repository?.baseBranch ||
+    cached.repositoryBaseSha !== repository?.baseSha ||
+    cached.upstreamBranch !== repository?.upstreamBranch ||
+    cached.workspace !== metadata.workspace ||
+    cached.workspaceBranchName !== metadata.workspace?.branchName ||
+    cached.agent !== metadata.agent ||
+    cached.appendSystemPrompt !== metadata.agent?.appendSystemPrompt ||
+    cached.sessionId !== metadata.identity.sessionId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function rememberUnchangedBase(
+  metadata: SessionMetadata,
+  base: { baseBranch?: string; baseSha?: string },
+  fallbackBranch: string | undefined
+): void {
+  const repository = metadata.repository;
+  unchangedBaseCache.set(metadata, {
+    baseBranch: base.baseBranch,
+    baseSha: base.baseSha,
+    fallbackBranch,
+    repository,
+    repositoryBaseBranch: repository?.baseBranch,
+    repositoryBaseSha: repository?.baseSha,
+    upstreamBranch: repository?.upstreamBranch,
+    workspace: metadata.workspace,
+    workspaceBranchName: metadata.workspace?.branchName,
+    agent: metadata.agent,
+    appendSystemPrompt: metadata.agent?.appendSystemPrompt,
+    sessionId: metadata.identity.sessionId,
+  });
+}
+
 /**
  * Applies an effective base to grouped metadata and the stacked instruction.
  *
@@ -128,24 +194,39 @@ export function withRepositoryBase(
   fallbackBranch?: string
 ): SessionMetadata {
   if (metadata.repository === undefined) return metadata;
+  if (readUnchangedBaseCache(metadata, base, fallbackBranch)) return metadata;
   const branch =
     metadata.workspace?.branchName ??
     fallbackBranch ??
     metadata.repository.upstreamBranch ??
     metadata.identity.sessionId;
   const effectiveBaseBranch = base.baseBranch ?? metadata.repository.baseBranch;
+  const repository = { ...metadata.repository, ...base };
+  const appendSystemPrompt =
+    metadata.agent === undefined
+      ? undefined
+      : withStackedWorkspaceInstruction(
+          metadata.agent.appendSystemPrompt,
+          effectiveBaseBranch,
+          branch
+        );
+  const repositoryUnchanged =
+    repository.baseBranch === metadata.repository.baseBranch &&
+    repository.baseSha === metadata.repository.baseSha;
+  const instructionUnchanged =
+    metadata.agent === undefined || appendSystemPrompt === metadata.agent.appendSystemPrompt;
+  if (repositoryUnchanged && instructionUnchanged) {
+    rememberUnchangedBase(metadata, base, fallbackBranch);
+    return metadata;
+  }
   const next: SessionMetadata = {
     ...metadata,
-    repository: { ...metadata.repository, ...base },
+    repository,
   };
   if (metadata.agent !== undefined) {
     next.agent = {
       ...metadata.agent,
-      appendSystemPrompt: withStackedWorkspaceInstruction(
-        metadata.agent.appendSystemPrompt,
-        effectiveBaseBranch,
-        branch
-      ),
+      appendSystemPrompt,
     };
   }
   return next;

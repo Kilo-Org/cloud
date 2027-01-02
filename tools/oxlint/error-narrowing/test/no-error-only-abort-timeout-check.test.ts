@@ -12,6 +12,7 @@ const oxlintBinary = path.join(repositoryRoot, 'node_modules', '.bin', 'oxlint')
 type OxlintOutput = {
   readonly diagnostics: readonly {
     readonly code: string;
+    readonly filename: string;
     readonly message: string;
     readonly labels: readonly { readonly span: { readonly offset: number } }[];
   }[];
@@ -112,26 +113,18 @@ test('enforces the rule on services and packages through the repository config',
     const relativePaths = (files: readonly string[]) =>
       files.map(file => path.relative(repositoryRoot, file));
 
-    const invalid = await runRootOxlint(relativePaths(sourceProbes));
-    const invalidReport = JSON.parse(invalid.stdout) as OxlintOutput;
-    const invalidCodes = invalidReport.diagnostics
-      .filter(diagnostic => diagnostic.code.startsWith('error-narrowing('))
-      .map(diagnostic => diagnostic.code);
-    assert.equal(invalidCodes.length, sourceProbes.length);
-    assert.ok(
-      invalidCodes.every(code => code === 'error-narrowing(no-error-only-abort-timeout-check)')
+    const result = await runRootOxlint(relativePaths([...sourceProbes, ...ignoredProbes]));
+    const report = JSON.parse(result.stdout) as OxlintOutput;
+    const ruleDiagnostics = report.diagnostics.filter(diagnostic =>
+      diagnostic.code.startsWith('error-narrowing(')
     );
-    assert.equal(invalid.exitCode, 1);
-
-    const ignored = await runRootOxlint(relativePaths(ignoredProbes));
-    const ignoredReport = JSON.parse(ignored.stdout) as OxlintOutput;
     assert.deepEqual(
-      ignoredReport.diagnostics.filter(diagnostic =>
-        diagnostic.code.startsWith('error-narrowing(')
-      ),
-      []
+      ruleDiagnostics.map(diagnostic => [diagnostic.filename, diagnostic.code]).sort(),
+      relativePaths(sourceProbes)
+        .map(probe => [probe, 'error-narrowing(no-error-only-abort-timeout-check)'])
+        .sort()
     );
-    assert.equal(ignored.exitCode, 0);
+    assert.equal(result.exitCode, 1);
   } finally {
     for (const directory of directories) {
       rmSync(directory, { recursive: true, force: true });

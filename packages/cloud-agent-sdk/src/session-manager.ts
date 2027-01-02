@@ -1356,11 +1356,30 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
   let deliveredFailedPromptSequence = 0;
   const fetchedSessionDataAtom = atom<FetchedSessionData | null>(null);
   /**
-   * Catalog of kilo slash commands the wrapper has reported. Populated by
-   * `commands.available` events sent on every /stream connect (cached in the
-   * DO) and on every wrapper push. Empty list = wrapper hasn't reported yet.
+   * Catalog of kilo slash commands the wrapper has reported for Cloud Agent
+   * sessions. Populated by `commands.available` events sent on every /stream
+   * connect (cached in the DO) and on every wrapper push.
    */
-  const availableCommandsAtom = atom<SlashCommandInfo[]>([]);
+  const cloudAgentAvailableCommandsAtom = atom<SlashCommandInfo[]>([]);
+  /**
+   * Active session's slash command catalog. Remote sessions read it directly
+   * from `remoteCommandStateAtom.commands` so web and mobile cannot diverge;
+   * Cloud Agent sessions use their wrapper-reported catalog. Writes update the
+   * active surface's canonical catalog.
+   */
+  const availableCommandsAtom = atom<SlashCommandInfo[], [SlashCommandInfo[]], void>(
+    get =>
+      get(activeSessionTypeAtom) === 'remote'
+        ? get(remoteCommandStateAtom).commands
+        : get(cloudAgentAvailableCommandsAtom),
+    (get, set, next) => {
+      if (get(activeSessionTypeAtom) === 'remote') {
+        set(remoteCommandStateAtom, state => ({ ...state, commands: next }));
+      } else {
+        set(cloudAgentAvailableCommandsAtom, next);
+      }
+    }
+  );
   /**
    * Bound status reported with the catalog: present only when the wrapper
    * bounded it, so the composer can say that rows are missing instead of
@@ -1928,7 +1947,7 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     store.set(childSessionHydrationStatesAtom, new Map());
     store.set(childSessionErrorsAtom, new Map());
     store.set(childSessionStatusesAtom, new Map());
-    store.set(availableCommandsAtom, []);
+    store.set(cloudAgentAvailableCommandsAtom, []);
     store.set(availableCommandsCatalogStatusAtom, null);
     store.set(worktreeChangesRefreshAtom, null);
     store.set(workspaceArtifactsRefreshAtom, null);
@@ -4051,12 +4070,16 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
           return;
         }
         if (event.type === 'commands.available') {
-          // Replace the catalog wholesale. The DO sends the full list on
-          // every connect, so we never need to merge incrementally. The bound
-          // status is replaced with it: a catalog the wrapper bounded keeps its
-          // notice, and an unbounded one clears any previous notice.
-          store.set(availableCommandsAtom, event.commands);
-          store.set(availableCommandsCatalogStatusAtom, event.catalogStatus ?? null);
+          // Remote sessions derive their catalog from `remoteCommandState`, so
+          // a remote event must not write a second client copy. Cloud Agent
+          // sessions replace the wrapper catalog wholesale: the DO sends the
+          // full list on every connect. The bound status is replaced with it:
+          // a catalog the wrapper bounded keeps its notice, and an unbounded
+          // one clears any previous notice.
+          if (activeSessionType !== 'remote') {
+            store.set(cloudAgentAvailableCommandsAtom, event.commands);
+            store.set(availableCommandsCatalogStatusAtom, event.catalogStatus ?? null);
+          }
           return;
         }
         if (event.type === 'queue.changed' && activeSessionType === 'remote') {

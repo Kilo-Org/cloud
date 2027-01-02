@@ -10911,6 +10911,61 @@ describe('createSessionManager', () => {
       mockSessionCallbacks.onRemoteCommandStateChange?.(nextState);
       expect(atomValue(config.store, mgr.atoms.remoteCommandState)).toEqual(nextState);
     });
+
+    it('derives availableCommands from remote command state for remote sessions', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      const remoteCommands = [{ name: 'review', description: 'Review changes', hints: [] }];
+      mockSessionCallbacks.onRemoteCommandStateChange?.({
+        ownerConnectionId: 'owner',
+        refresh: 'idle',
+        commands: remoteCommands,
+      });
+      expect(atomValue(config.store, mgr.atoms.availableCommands)).toEqual(remoteCommands);
+    });
+
+    it('ignores commands.available events for remote sessions', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      const remoteCommands = [{ name: 'review', description: 'Review changes', hints: [] }];
+      mockSessionCallbacks.onRemoteCommandStateChange?.({
+        ownerConnectionId: 'owner',
+        refresh: 'idle',
+        commands: remoteCommands,
+      });
+      mockSessionCallbacks.onEvent?.({
+        type: 'commands.available',
+        commands: [{ name: 'stale', description: 'Stale catalog', hints: [] }],
+      });
+      expect(
+        atomValue<RemoteCommandState>(config.store, mgr.atoms.remoteCommandState).commands
+      ).toEqual(remoteCommands);
+      expect(atomValue(config.store, mgr.atoms.availableCommands)).toEqual(remoteCommands);
+    });
+
+    it('routes availableCommands writes by active session type', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const cloudCommands = [{ name: 'cloud', description: 'Cloud command', hints: [] }];
+      config.store.set(mgr.atoms.availableCommands, cloudCommands);
+      expect(atomValue(config.store, mgr.atoms.availableCommands)).toEqual(cloudCommands);
+      expect(
+        atomValue<RemoteCommandState>(config.store, mgr.atoms.remoteCommandState).commands
+      ).toEqual([]);
+
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      const remoteCommands = [{ name: 'remote', description: 'Remote command', hints: [] }];
+      config.store.set(mgr.atoms.availableCommands, remoteCommands);
+      expect(
+        atomValue<RemoteCommandState>(config.store, mgr.atoms.remoteCommandState).commands
+      ).toEqual(remoteCommands);
+      expect(atomValue(config.store, mgr.atoms.availableCommands)).toEqual(remoteCommands);
+    });
   });
 
   describe('switchSession remote command state clearing', () => {

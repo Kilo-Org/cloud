@@ -257,10 +257,6 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
       commands: [],
       canExitSession: undefined,
     };
-    // Last successfully parsed remote command catalog, deep-copied on
-    // every publish so later mutation of consumer-held arrays, command
-    // objects, or nested hints cannot corrupt prior state history.
-    let lastValidCommands: SlashCommandInfo[] = [];
     function publishRemoteModelState(next: RemoteModelState): void {
       remoteModelState = next;
       config.onRemoteModelStateChange?.(next);
@@ -328,8 +324,10 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
     }
 
     function publishCommands(commands: SlashCommandInfo[]): void {
+      // `remoteCommandState.commands` is the single catalog cache; deep-copy on
+      // every write so consumer-held arrays or command objects cannot mutate it.
       const snapshotted = deepCopyCommands(commands);
-      lastValidCommands = snapshotted;
+      remoteCommandState = { ...remoteCommandState, commands: snapshotted };
       sink.onServiceEvent({
         type: 'commands.available',
         commands: deepCopyCommands(snapshotted),
@@ -337,7 +335,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
     }
 
     function snapshotCommands(): SlashCommandInfo[] {
-      return deepCopyCommands(lastValidCommands);
+      return deepCopyCommands(remoteCommandState.commands);
     }
 
     // One definition of what "the owner changed" means for model state, command

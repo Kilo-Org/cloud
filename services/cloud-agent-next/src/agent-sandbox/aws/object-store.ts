@@ -47,7 +47,7 @@ export function createAwsObjectStore(input: {
   async function remove(key: string, prefix: 'launch' | 'stopped'): Promise<void> {
     const url = instanceTarget(key, prefix);
     const response = await client.request(url, { method: 'DELETE' });
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
   }
   return {
     launchExists: key => exists(key, 'launch'),
@@ -61,7 +61,7 @@ export function createAwsObjectStore(input: {
         headers: { 'content-type': 'application/json', 'if-none-match': '*' },
         body,
       });
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
     },
     deleteLaunch: key => remove(key, 'launch'),
   };

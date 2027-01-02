@@ -1139,7 +1139,8 @@
       "files": [
         "packages/worker-utils/src/**/*.ts",
         "packages/web-shared/src/**/*.ts",
-        "services/audit-relay/src/**/*.ts"
+        "services/audit-relay/src/**/*.ts",
+        "services/cloud-agent-next/src/**/*.ts"
       ],
       "excludeFiles": [
         "**/*.test.ts",

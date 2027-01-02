@@ -38,6 +38,7 @@ const paid = vi.hoisted(() => ({
   fetchQuery: vi.fn(),
   alert: vi.fn(),
   announceForAccessibility: vi.fn(),
+  announceError: vi.fn(),
   estimate: { value: undefined as unknown },
   estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
@@ -104,6 +105,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { error: paid.announceError, success: vi.fn(), warning: vi.fn() },
+}));
 vi.mock('@tanstack/react-query', () => ({
   // The component only hands this to the real hook, which the mock replaces. The
   // mock marks a placeholder as present so the query stub below can tell a call
@@ -592,7 +596,7 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('announces a failed save to screen readers while keeping the error toast', () => {
+it('routes a failed save through the announcing toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
@@ -601,8 +605,8 @@ it('announces a failed save to screen readers while keeping the error toast', ()
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
-  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
+  expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
+  expect(toast.error).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
   });
@@ -677,8 +681,8 @@ it('announces the invalid-safeguards refusal to screen readers while keeping the
     onValueChange(true);
   });
 
-  expect(toast.error).toHaveBeenCalledWith('Invalid limits', undefined);
-  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Invalid limits');
+  expect(paid.announceError).toHaveBeenCalledWith('Invalid limits');
+  expect(toast.error).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
   });
@@ -890,8 +894,8 @@ describe('briefing estimate debounce', () => {
 
     expect(paid.alert).not.toHaveBeenCalled();
     expect(paid.mutate).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith('agentBriefing.estimateUnavailable', undefined);
-    expect(paid.announceForAccessibility).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
+    expect(paid.announceError).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
+    expect(toast.error).not.toHaveBeenCalled();
     const switchNode = mounted.root.find(node => (node.type as string) === 'Switch');
     const state = switchNode.props as { accessibilityState?: { busy?: boolean } };
     expect(state.accessibilityState?.busy).toBe(false);

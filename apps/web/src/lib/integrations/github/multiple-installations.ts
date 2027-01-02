@@ -23,6 +23,18 @@ export function canOrganizationCreateSharedGitHubConnection(organizationId: stri
   return getSharedGitHubInstallationOrganizationIds().has(organizationId);
 }
 
+export const GITHUB_SHARED_CONNECTION_ADMISSION_KEY = 'github_shared_connection_admission';
+
+export type GitHubSharedConnectionAdmission = 'allowlist' | 'review_family';
+
+export function getGitHubSharedConnectionAdmission(
+  metadata: unknown
+): GitHubSharedConnectionAdmission | null {
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) return null;
+  const value = (metadata as Record<string, unknown>)[GITHUB_SHARED_CONNECTION_ADMISSION_KEY];
+  return value === 'allowlist' || value === 'review_family' ? value : null;
+}
+
 export function parseSharedGitHubInstallationOrganizationIds(value: string): Set<string> {
   return parseGitHubOrganizationIds(value, 'GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS');
 }

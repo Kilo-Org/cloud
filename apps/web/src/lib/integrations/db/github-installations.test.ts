@@ -66,7 +66,10 @@ import {
   backfillGitHubInstallations,
   type GitHubInstallationBackfillResult,
 } from './github-installations-backfill';
-import { assertGitHubInstallationRuntimeAuthorized } from '../github/runtime-authorization';
+import {
+  assertGitHubInstallationRuntimeAuthorized,
+  filterAuthorizedGitHubInstallationIntegrationIds,
+} from '../github/runtime-authorization';
 import { setAgentEnabledForOwner, upsertAgentConfig } from '@/lib/agent-config/db/agent-configs';
 import { getPlatformIntegration } from '../../bot/platform-helpers';
 import {
@@ -1596,6 +1599,13 @@ describe('GitHub installation persistence', () => {
       { ...data('123456'), kiloUserId: otherOwnerId }
     );
     if (!siblingConnection.ok) throw new Error('Expected sibling connection');
+    const [siblingRow] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, siblingConnection.integrationId));
+    expect(siblingRow?.metadata).toMatchObject({
+      github_shared_connection_admission: 'review_family',
+    });
     await connectVerifiedGitHubInstallation(
       { type: 'org', id: approvedChild.id },
       { ...data('123456'), kiloUserId: ownerId }
@@ -1604,7 +1614,7 @@ describe('GitHub installation persistence', () => {
       { type: 'org', id: unrelatedOrg.id },
       { ...data('123456'), kiloUserId: ownerId }
     );
-    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = approvedChild.id;
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
     await db
       .update(organizations)
       .set({ deleted_at: new Date().toISOString() })
@@ -1640,6 +1650,368 @@ describe('GitHub installation persistence', () => {
     expect(disconnectedAtFor(unrelatedOrg.id)).toBeNull();
   });
 
+  test('keeps an allowlisted shared connection usable after allowlist removal', async () => {
+    const organizationA = await createTestOrganization('Removed allowlist holder', ownerId, 0);
+    const organizationB = await createTestOrganization('Removed allowlist shared', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = organizationB.id;
+    const first = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: organizationA.id },
+      data('123457')
+    );
+    const second = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: organizationB.id },
+      { ...data('123457'), kiloUserId: otherOwnerId }
+    );
+    if (!first.ok || !second.ok) throw new Error('Expected shared connections');
+    const [created] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, second.integrationId));
+    expect(created?.metadata).toMatchObject({
+      github_shared_connection_admission: 'allowlist',
+    });
+    await db
+      .update(platform_integrations)
+      .set({ metadata: null })
+      .where(eq(platform_integrations.id, second.integrationId));
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: organizationB.id },
+        { ...data('123457'), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
+    const [refreshed] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, second.integrationId));
+    expect(refreshed?.metadata).toMatchObject({
+      github_shared_connection_admission: 'allowlist',
+    });
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('123457', 'standard', second.integrationId, 'agent')
+    ).resolves.toBeUndefined();
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        '123457',
+        'standard',
+        second.integrationId,
+        'management'
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('123457', 'standard', [second.integrationId])
+    ).resolves.toEqual([second.integrationId]);
+
+    await disconnectGitHubInstallation({ type: 'org', id: organizationB.id }, second.integrationId);
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: organizationB.id },
+        { ...data('123457'), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toEqual({ ok: false, reason: 'shared_installation_disabled' });
+  });
+
+  test('requires a current allowlist or live family for legacy shared connections without markers', async () => {
+    const root = await createTestOrganization('Backfill root', ownerId, 0);
+    const holder = await createTestOrganization('Backfill holder', otherOwnerId, 0);
+    const familyChild = await createTestOrganization('Backfill family child', otherOwnerId, 0);
+    const allowlistedOrg = await createTestOrganization('Backfill allowlisted', ownerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = allowlistedOrg.id;
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: root.id })
+      .where(inArray(organizations.id, [holder.id, familyChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123461'));
+    const family = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: familyChild.id },
+      { ...data('123461'), kiloUserId: otherOwnerId }
+    );
+    const allowlisted = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: allowlistedOrg.id },
+      { ...data('123461'), kiloUserId: ownerId }
+    );
+    if (!family.ok || !allowlisted.ok) throw new Error('Expected shared connections');
+    await db
+      .update(platform_integrations)
+      .set({ metadata: null })
+      .where(inArray(platform_integrations.id, [family.integrationId, allowlisted.integrationId]));
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('123461', 'standard', [
+        family.integrationId,
+        allowlisted.integrationId,
+      ])
+    ).resolves.toEqual([family.integrationId]);
+
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = allowlistedOrg.id;
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('123461', 'standard', [
+        family.integrationId,
+        allowlisted.integrationId,
+      ])
+    ).resolves.toEqual([family.integrationId, allowlisted.integrationId]);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = '';
+
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, root.id));
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('123461', 'standard', family.integrationId, 'agent')
+    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('123461', 'standard', [
+        family.integrationId,
+        allowlisted.integrationId,
+      ])
+    ).resolves.toEqual([]);
+  });
+
+  test('denies legacy family links whose holder or family is unavailable', async () => {
+    const kinds = [
+      'suspended_holder',
+      'auth_invalid_holder',
+      'inactive_holder',
+      'disconnected_holder',
+      'deleted_holder_org',
+      'deleted_root_org',
+      'reparented_member',
+    ] as const;
+    const legacyLinks: { installationId: string; integrationId: string }[] = [];
+    for (const [index, kind] of kinds.entries()) {
+      const root = await createTestOrganization(`Unavailable family root ${index}`, ownerId, 0);
+      const holder = await createTestOrganization(
+        `Unavailable family holder ${index}`,
+        otherOwnerId,
+        0
+      );
+      const member = await createTestOrganization(
+        `Unavailable family member ${index}`,
+        otherOwnerId,
+        0
+      );
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: root.id })
+        .where(inArray(organizations.id, [holder.id, member.id]));
+      const installationId = `1240${index}`;
+      const holderConnection = await connectVerifiedGitHubInstallation(
+        { type: 'org', id: holder.id },
+        data(installationId)
+      );
+      const memberConnection = await connectVerifiedGitHubInstallation(
+        { type: 'org', id: member.id },
+        { ...data(installationId), kiloUserId: otherOwnerId }
+      );
+      if (!holderConnection.ok || !memberConnection.ok) {
+        throw new Error('Expected shared connections');
+      }
+      await db
+        .update(platform_integrations)
+        .set({ metadata: null })
+        .where(eq(platform_integrations.id, memberConnection.integrationId));
+      legacyLinks.push({
+        installationId,
+        integrationId: memberConnection.integrationId,
+      });
+
+      if (kind === 'suspended_holder') {
+        await db
+          .update(platform_integrations)
+          .set({ suspended_at: new Date().toISOString() })
+          .where(eq(platform_integrations.id, holderConnection.integrationId));
+      } else if (kind === 'auth_invalid_holder') {
+        await db
+          .update(platform_integrations)
+          .set({ auth_invalid_at: new Date().toISOString() })
+          .where(eq(platform_integrations.id, holderConnection.integrationId));
+      } else if (kind === 'inactive_holder') {
+        await db
+          .update(platform_integrations)
+          .set({ integration_status: 'suspended' })
+          .where(eq(platform_integrations.id, holderConnection.integrationId));
+      } else if (kind === 'disconnected_holder') {
+        await db
+          .update(platform_integrations)
+          .set({ github_disconnected_at: new Date().toISOString() })
+          .where(eq(platform_integrations.id, holderConnection.integrationId));
+      } else if (kind === 'deleted_holder_org') {
+        await db
+          .update(organizations)
+          .set({ deleted_at: new Date().toISOString() })
+          .where(eq(organizations.id, holder.id));
+      } else if (kind === 'deleted_root_org') {
+        await db
+          .update(organizations)
+          .set({ deleted_at: new Date().toISOString() })
+          .where(eq(organizations.id, root.id));
+      } else {
+        const otherRoot = await createTestOrganization(
+          `Unavailable family other root ${index}`,
+          ownerId,
+          0
+        );
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: otherRoot.id })
+          .where(eq(organizations.id, member.id));
+      }
+    }
+
+    for (const link of legacyLinks) {
+      await expect(
+        assertGitHubInstallationRuntimeAuthorized(
+          link.installationId,
+          'standard',
+          link.integrationId,
+          'agent'
+        )
+      ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+    }
+  });
+
+  test('merges shared admission into non-object metadata on an existing connection', async () => {
+    const holder = await createTestOrganization('Non-object holder', ownerId, 0);
+    const shared = await createTestOrganization('Non-object shared', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = shared.id;
+    const first = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      data('123464')
+    );
+    const second = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: shared.id },
+      { ...data('123464'), kiloUserId: otherOwnerId }
+    );
+    if (!first.ok || !second.ok) throw new Error('Expected shared connections');
+    await db
+      .update(platform_integrations)
+      .set({ metadata: sql`'["legacy"]'::jsonb` })
+      .where(eq(platform_integrations.id, second.integrationId));
+
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: shared.id },
+        { ...data('123464'), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
+
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, second.integrationId));
+    expect(row?.metadata).toEqual({ github_shared_connection_admission: 'allowlist' });
+  });
+
+  test('merges shared admission into non-object metadata on a pending connection', async () => {
+    const holder = await createTestOrganization('Pending non-object holder', ownerId, 0);
+    const shared = await createTestOrganization('Pending non-object shared', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = shared.id;
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123465'));
+    const [pending] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: shared.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_account_id: '98765',
+        integration_status: 'pending',
+        github_app_type: 'standard',
+        metadata: sql`'["legacy"]'::jsonb`,
+      })
+      .returning({ id: platform_integrations.id });
+    if (!pending) throw new Error('Expected pending connection');
+
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: shared.id },
+        { ...data('123465'), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true, integrationId: pending.id });
+
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, pending.id));
+    expect(row?.metadata).toEqual({ github_shared_connection_admission: 'allowlist' });
+  });
+
+  test('clears shared admission metadata when an existing shared link becomes workflow', async () => {
+    const holder = await createTestOrganization('Role change holder', ownerId, 0);
+    const shared = await createTestOrganization('Role change shared', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = shared.id;
+    const first = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: holder.id },
+      data('123462')
+    );
+    const second = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: shared.id },
+      { ...data('123462'), kiloUserId: otherOwnerId }
+    );
+    if (!first.ok || !second.ok) throw new Error('Expected shared connections');
+    await disconnectGitHubInstallation({ type: 'org', id: holder.id }, first.integrationId);
+    const [beforePromotion] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, second.integrationId));
+    expect(beforePromotion?.metadata).toMatchObject({
+      github_shared_connection_admission: 'allowlist',
+    });
+
+    await expect(
+      connectVerifiedGitHubInstallation(
+        { type: 'org', id: shared.id },
+        { ...data('123462'), kiloUserId: otherOwnerId }
+      )
+    ).resolves.toMatchObject({ ok: true });
+
+    const [row] = await db
+      .select({
+        role: platform_integrations.github_connection_role,
+        metadata: platform_integrations.metadata,
+      })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, second.integrationId));
+    expect(row?.role).toBe('workflow');
+    expect(row?.metadata).not.toHaveProperty('github_shared_connection_admission');
+  });
+
+  test('clears stale shared admission metadata when a pending connection becomes workflow', async () => {
+    const organization = await createTestOrganization('Pending role change', ownerId, 0);
+    const [pending] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: organization.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_account_id: '98765',
+        integration_status: 'pending',
+        github_app_type: 'standard',
+        metadata: {
+          github_shared_connection_admission: 'allowlist',
+          pending_approval: { status: 'awaiting_installation' },
+        },
+      })
+      .returning({ id: platform_integrations.id });
+    if (!pending) throw new Error('Expected pending connection');
+
+    await expect(
+      connectVerifiedGitHubInstallation({ type: 'org', id: organization.id }, data('123463'))
+    ).resolves.toMatchObject({ ok: true, integrationId: pending.id });
+
+    const [row] = await db
+      .select({ metadata: platform_integrations.metadata })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, pending.id));
+    expect(row?.metadata).not.toHaveProperty('github_shared_connection_admission');
+    expect(row?.metadata).toMatchObject({
+      pending_approval: { status: 'awaiting_installation' },
+    });
+  });
+
   test('keeps sibling child agent-only links while the family root is live', async () => {
     const root = await createTestOrganization('Live root sibling root', ownerId, 0);
     const holder = await createTestOrganization('Live root sibling holder', otherOwnerId, 0);
@@ -1667,7 +2039,7 @@ describe('GitHub installation persistence', () => {
     expect(siblingLink?.disconnectedAt).toBeNull();
   });
 
-  test('preserves remaining family and unrelated links when a member org leaves', async () => {
+  test('preserves allowlist-admitted and remaining family links when a member org leaves', async () => {
     const parent = await createTestOrganization('Member leave parent', ownerId, 0);
     const holder = await createTestOrganization('Member leave holder', otherOwnerId, 0);
     const leavingChild = await createTestOrganization('Member leave leaver', otherOwnerId, 0);
@@ -1715,11 +2087,43 @@ describe('GitHub installation persistence', () => {
         row => row.organizationId === organizationId && row.installationId === installationId
       )?.disconnectedAt;
 
-    expect(disconnectedAtFor(leavingChild.id, '123456')).not.toBeNull();
+    expect(disconnectedAtFor(leavingChild.id, '123456')).toBeNull();
     expect(disconnectedAtFor(stayingChild.id, '123456')).toBeNull();
     expect(disconnectedAtFor(holder.id, '123456')).toBeNull();
     expect(disconnectedAtFor(leavingChild.id, '234567')).toBeNull();
     expect(disconnectedAtFor(unrelatedHolder.id, '234567')).toBeNull();
+  });
+
+  test('preserves legacy allowlisted owner links when the organization leaves a family', async () => {
+    const parent = await createTestOrganization('Legacy leave parent', ownerId, 0);
+    const holder = await createTestOrganization('Legacy leave holder', otherOwnerId, 0);
+    const leavingChild = await createTestOrganization('Legacy leave leaver', otherOwnerId, 0);
+    process.env.GITHUB_SHARED_INSTALLATION_ORGANIZATION_IDS = leavingChild.id;
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(inArray(organizations.id, [holder.id, leavingChild.id]));
+    await connectVerifiedGitHubInstallation({ type: 'org', id: holder.id }, data('123466'));
+    const leavingConnection = await connectVerifiedGitHubInstallation(
+      { type: 'org', id: leavingChild.id },
+      { ...data('123466'), kiloUserId: otherOwnerId }
+    );
+    if (!leavingConnection.ok) throw new Error('Expected shared connection');
+    await db
+      .update(platform_integrations)
+      .set({ metadata: null })
+      .where(eq(platform_integrations.id, leavingConnection.integrationId));
+
+    await disconnectLeavingFamilyReviewLinks({
+      organizationId: leavingChild.id,
+      previousRootOrganizationId: parent.id,
+    });
+
+    const [row] = await db
+      .select({ disconnectedAt: platform_integrations.github_disconnected_at })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, leavingConnection.integrationId));
+    expect(row?.disconnectedAt).toBeNull();
   });
 
   test('admits a secondary without changing an incumbent automation workflow', async () => {

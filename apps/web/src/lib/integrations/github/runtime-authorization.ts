@@ -23,6 +23,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import {
   canOrganizationCreateSharedGitHubConnection,
+  getGitHubSharedConnectionAdmission,
   getSharedGitHubInstallationOrganizationIds,
 } from './multiple-installations';
 import { getGitHubRuntimeAuthorizationScope } from './runtime-authorization-scope';
@@ -85,6 +86,7 @@ type RuntimeAssociation = GitHubInstallationHolderState & {
   integration: GitHubInstallationHolderState['integration'] & {
     github_installation_id: string | null;
     github_connection_role: 'workflow' | 'agent_only' | null;
+    metadata: unknown;
   };
   installation: {
     lifecycle_state: 'unknown' | 'active' | 'suspended' | 'deleted';
@@ -232,6 +234,7 @@ const runtimeAssociationSelection = {
     github_disconnected_at: platform_integrations.github_disconnected_at,
     github_installation_id: platform_integrations.github_installation_id,
     github_connection_role: platform_integrations.github_connection_role,
+    metadata: platform_integrations.metadata,
   },
   installation: {
     lifecycle_state: github_app_installations.lifecycle_state,
@@ -321,6 +324,7 @@ async function filterAuthorizedGitHubInstallationIntegrationIdsUncached(
       integration.github_connection_role === 'agent_only' &&
       integration.owned_by_organization_id !== null &&
       integration.github_installation_id !== null &&
+      getGitHubSharedConnectionAdmission(integration.metadata) !== 'allowlist' &&
       !sharedOrganizationIds.has(integration.owned_by_organization_id)
     ) {
       const candidates =
@@ -343,7 +347,8 @@ async function filterAuthorizedGitHubInstallationIntegrationIdsUncached(
     const organizationId = integration.owned_by_organization_id;
     const agentOnlySharingAllowed =
       organizationId !== null &&
-      (sharedOrganizationIds.has(organizationId) ||
+      (getGitHubSharedConnectionAdmission(integration.metadata) === 'allowlist' ||
+        sharedOrganizationIds.has(organizationId) ||
         (integration.github_installation_id !== null &&
           familyOrganizationsByInstallation
             .get(integration.github_installation_id)
@@ -428,7 +433,8 @@ async function assertGitHubInstallationRuntimeAuthorizedUncached(
     association.integration.github_connection_role === 'agent_only' &&
     association.integration.owned_by_organization_id !== null &&
     association.integration.github_installation_id !== null
-      ? canOrganizationCreateSharedGitHubConnection(
+      ? getGitHubSharedConnectionAdmission(association.integration.metadata) === 'allowlist' ||
+        canOrganizationCreateSharedGitHubConnection(
           association.integration.owned_by_organization_id
         ) ||
         (await isOrganizationInGitHubReviewFamily(

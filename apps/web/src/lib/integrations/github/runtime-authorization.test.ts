@@ -11,6 +11,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { runWithGitHubRuntimeAuthorizationScope } from './runtime-authorization-scope';
+import type * as MultipleInstallationsModule from './multiple-installations';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
 
@@ -41,12 +42,16 @@ jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
     mockIsOrganizationInGitHubReviewFamily(...args),
 }));
 
-jest.mock('./multiple-installations', () => ({
-  canOrganizationCreateSharedGitHubConnection: (...args: unknown[]) =>
-    mockCanOrganizationCreateSharedGitHubConnection(...args),
-  getSharedGitHubInstallationOrganizationIds: (...args: unknown[]) =>
-    mockGetSharedGitHubInstallationOrganizationIds(...args),
-}));
+jest.mock('./multiple-installations', () => {
+  const actual = jest.requireActual<typeof MultipleInstallationsModule>('./multiple-installations');
+  return {
+    canOrganizationCreateSharedGitHubConnection: (...args: unknown[]) =>
+      mockCanOrganizationCreateSharedGitHubConnection(...args),
+    getSharedGitHubInstallationOrganizationIds: (...args: unknown[]) =>
+      mockGetSharedGitHubInstallationOrganizationIds(...args),
+    getGitHubSharedConnectionAdmission: actual.getGitHubSharedConnectionAdmission,
+  };
+});
 
 const association = {
   integration: {
@@ -59,6 +64,7 @@ const association = {
     github_disconnected_at: null,
     github_connection_role: 'workflow',
     github_installation_id: '00000000-0000-4000-8000-000000000001',
+    metadata: null,
   },
   installation: {
     lifecycle_state: 'active',
@@ -579,6 +585,82 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
     );
   });
 
+  it('keeps allowlist-admitted associations authorized after the allowlist changes', async () => {
+    mockGetOrganizationsInGitHubReviewFamily.mockReset().mockResolvedValue([]);
+    mockIsOrganizationInGitHubReviewFamily.mockReset().mockResolvedValue(false);
+    mockCanOrganizationCreateSharedGitHubConnection.mockReset().mockReturnValue(false);
+    mockGetSharedGitHubInstallationOrganizationIds.mockReset().mockReturnValue(new Set());
+    const allowlistedAgentOnly = {
+      ...association,
+      integration: {
+        ...association.integration,
+        id: 'integration-allowlisted',
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+        metadata: { github_shared_connection_admission: 'allowlist' },
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      userRecordId: null,
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockResolvedValue([allowlistedAgentOnly]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', [
+        'integration-allowlisted',
+      ])
+    ).resolves.toEqual(['integration-allowlisted']);
+    expect(mockGetOrganizationsInGitHubReviewFamily).not.toHaveBeenCalled();
+    expect(mockIsOrganizationInGitHubReviewFamily).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['review-family admission', { github_shared_connection_admission: 'review_family' }],
+    ['null admission', { github_shared_connection_admission: null }],
+    ['unknown admission', { github_shared_connection_admission: 'other' }],
+    ['string metadata', 'allowlist'],
+    ['array metadata', []],
+    ['null metadata', null],
+  ])('refuses %s outside the allowlist and live family', async (_label, metadata) => {
+    const organizationAgentOnly = {
+      ...association,
+      integration: {
+        ...association.integration,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+        metadata,
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      userRecordId: null,
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockResolvedValue([organizationAgentOnly]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    await expect(
+      filterAuthorizedGitHubInstallationIntegrationIds('installation-1', 'lite', ['integration-1'])
+    ).resolves.toEqual([]);
+    expect(mockGetOrganizationsInGitHubReviewFamily).toHaveBeenCalledWith(
+      association.integration.github_installation_id,
+      ['organization-1']
+    );
+  });
+
   it('refuses organization agent-only associations outside the sharing allowlist and live family', async () => {
     const organizationAgentOnly = {
       ...association,
@@ -624,6 +706,40 @@ describe('filterAuthorizedGitHubInstallationIntegrationIds', () => {
         'management'
       )
     ).resolves.toBeUndefined();
+  });
+
+  it('keeps a connection admitted through the sharing allowlist after it leaves the allowlist', async () => {
+    const organizationAgentOnly = {
+      ...association,
+      integration: {
+        ...association.integration,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+        metadata: { github_shared_connection_admission: 'allowlist' },
+      },
+      userRecordId: null,
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([organizationAgentOnly]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+    mockGetOrganizationsInGitHubReviewFamily.mockReset().mockResolvedValue([]);
+    mockGetSharedGitHubInstallationOrganizationIds.mockReset().mockReturnValue(new Set());
+    mockCanOrganizationCreateSharedGitHubConnection.mockReset().mockReturnValue(false);
+    mockIsOrganizationInGitHubReviewFamily.mockReset().mockResolvedValue(false);
+
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized('installation-1', 'lite', 'integration-1', 'agent')
+    ).resolves.toBeUndefined();
+    expect(mockIsOrganizationInGitHubReviewFamily).not.toHaveBeenCalled();
   });
 });
 

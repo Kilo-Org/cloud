@@ -789,12 +789,15 @@
     },
     {
       // Incoming HTTP request bodies in cloud-agent-next and web route handlers
-      // must be read through bounded stream helpers. Existing production
-      // handlers below are deferred to separate bounded-body review.
+      // and helpers must be read through bounded stream helpers. Existing
+      // production handlers and helpers below are deferred to separate
+      // bounded-body review.
       "files": [
         "services/cloud-agent-next/src/**/*.ts",
         "apps/web/src/app/**/*.ts",
-        "apps/web/src/app/**/*.tsx"
+        "apps/web/src/app/**/*.tsx",
+        "apps/web/src/lib/**/*.ts",
+        "apps/web/src/lib/**/*.tsx"
       ],
       "excludeFiles": [
         "services/cloud-agent-next/src/server.ts",
@@ -832,6 +835,11 @@
         "apps/web/src/app/api/kilo-pass/play/notifications/route.ts",
         "apps/web/src/app/api/mobile/widgets/push-token/route.ts",
         "apps/web/src/app/api/profile/redeem-promocode/route.ts",
+        // Existing web route helpers deferred to separate bounded-body review.
+        "apps/web/src/lib/integrations/oauth/platforms/gitlab-connect.ts",
+        "apps/web/src/lib/operator/operator-route.ts",
+        "apps/web/src/lib/scim/directory-sync-response.ts",
+        "apps/web/src/lib/usage-record-request.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",

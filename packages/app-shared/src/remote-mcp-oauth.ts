@@ -42,7 +42,12 @@ export const parseAuthorizationRedirect = (redirectUrl: string, expectedState: s
     throw new RemoteMcpOAuthRedirectError('Expected OAuth state must not be empty.');
   }
 
-  const params = new URL(redirectUrl).searchParams;
+  let params: URLSearchParams;
+  try {
+    params = new URL(redirectUrl).searchParams;
+  } catch {
+    throw new RemoteMcpOAuthRedirectError('Authorization redirect URL is not valid.');
+  }
 
   const states = params.getAll('state');
   if (states.length === 0) {

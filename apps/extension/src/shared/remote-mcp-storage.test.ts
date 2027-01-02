@@ -208,9 +208,16 @@ describe('remote MCP storage', () => {
       ...savedServer,
       auth: {
         oauth: {
-          clientInformation: { client_id: 'client-abc' },
+          clientInformation: {
+            client_id: 'client-abc',
+            issuer: 'https://auth.example',
+          },
           codeVerifier: 'verifier-xyz',
-          tokens: { access_token: 'access-123', token_type: 'Bearer' },
+          tokens: {
+            access_token: 'access-123',
+            issuer: 'https://auth.example',
+            token_type: 'Bearer',
+          },
         },
         type: 'oauth',
       } as const,

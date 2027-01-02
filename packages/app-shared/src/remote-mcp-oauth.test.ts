@@ -152,4 +152,8 @@ describe('parseAuthorizationRedirect', () => {
       )
     ).toThrow('access_denied: nope');
   });
+
+  it('throws a typed error for a malformed redirect URL', () => {
+    expect(redirectError('not a url')).toBeInstanceOf(RemoteMcpOAuthRedirectError);
+  });
 });

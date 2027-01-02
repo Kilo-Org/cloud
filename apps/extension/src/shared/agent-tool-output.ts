@@ -1,8 +1,9 @@
 import { z } from 'zod';
 import type { AgentToolName } from './agent-conversation';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+import type { KiloBrowserToolName } from './browser-tool-contract';
 
-export const SCREENSHOT_TOOL_NAME = `${KILO_BROWSER_TOOL_PREFIX}browser_take_screenshot`;
+export const SCREENSHOT_TOOL_NAME: KiloBrowserToolName = `${KILO_BROWSER_TOOL_PREFIX}browser_take_screenshot`;
 
 export const viewportScreenshotMediaTypeSchema = z.enum(['image/jpeg', 'image/png', 'image/webp']);
 

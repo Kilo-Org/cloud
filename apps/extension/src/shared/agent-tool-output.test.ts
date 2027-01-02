@@ -16,6 +16,7 @@ describe('agent tool output helpers', () => {
     );
     expect(SCREENSHOT_TOOL_NAME).toBe(toKiloBrowserToolName('browser_take_screenshot'));
   });
+
   it('returns the captured screenshot image for every browser_take_screenshot image type', () => {
     const png = 'data:image/png;base64,iVBORw0KGgo=';
     const jpeg = 'data:image/jpeg;base64,/9j/';

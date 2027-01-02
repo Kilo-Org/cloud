@@ -5086,6 +5086,36 @@ describe('CliLiveTransport remote attachment capabilities', () => {
 
     transport.destroy();
   });
+
+  it('publishes undefined on reconnect even when no capability was observed', async () => {
+    const connection = createConnection();
+    jest
+      .mocked(connection.sendCommand)
+      .mockImplementation((_sessionId, command) =>
+        Promise.resolve(command === 'list_models' ? WIRE_CATALOG : { ok: true })
+      );
+    const capabilities: ({ attachments?: boolean } | undefined)[] = [];
+    const { transport, userWebConnection } = createTransportWithSinks({
+      connection,
+      onCliCapabilitiesReported: capability => capabilities.push(capability),
+    });
+
+    transport.connect();
+    emitOwner(connection);
+    await Promise.resolve();
+    await Promise.resolve();
+    capabilities.length = 0;
+
+    userWebConnection.emitReconnect();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // The session manager may hold a capability seeded from session resolution
+    // while the transport has never observed one; reconnect must still reset it.
+    expect(capabilities).toEqual([undefined]);
+
+    transport.destroy();
+  });
 });
 
 describe('CliLiveTransport send_message parts', () => {

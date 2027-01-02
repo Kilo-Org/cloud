@@ -214,19 +214,11 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
     let sessionStopped = false;
     let ownerConnectionId: string | null = null;
     let lastForwardedHeartbeatStatus: string | null = null;
-    /**
-     * Latest per-session capabilities observed in a `sessions.heartbeat` or
-     * `sessions.list` payload for this session. `undefined` means the CLI
-     * has not reported any (older CLIs, mid-reconnect, or a heartbeat/list
-     * payload that omitted this session). Compared structurally on every
-     * new observation; only emitted on a real change.
-     */
-    let currentCapabilities: { attachments?: boolean | undefined } | undefined = undefined;
+    // The session manager owns the single capability snapshot (seeded from
+    // session resolution and updated from every live observation). Forward
+    // every observation and reset unchanged so its state cannot drift from
+    // the transport's, including absent-capability resets after reconnect.
     function publishCapabilities(next: { attachments?: boolean | undefined } | undefined): void {
-      const previousAttachments = currentCapabilities?.attachments;
-      const nextAttachments = next?.attachments;
-      if (previousAttachments === nextAttachments) return;
-      currentCapabilities = next;
       config.onCliCapabilitiesReported?.(next);
     }
     const modelDiscovery = createDiscoveryRequestSlot(

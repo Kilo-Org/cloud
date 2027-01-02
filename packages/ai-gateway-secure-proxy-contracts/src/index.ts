@@ -15,6 +15,19 @@ export const FORWARDED_UPSTREAM_HEADERS = [
 ] as const;
 
 /**
+ * Headers required by RFC 9110 on specific upstream status codes and forwarded only for the
+ * matching status: WWW-Authenticate (401, §15.5.2), Allow (405, §15.5.6), and
+ * Proxy-Authenticate (407, §15.5.8).
+ */
+export const STATUS_REQUIRED_UPSTREAM_HEADERS: Readonly<
+  Partial<Record<number, readonly string[]>>
+> = {
+  401: ['www-authenticate'],
+  405: ['allow'],
+  407: ['proxy-authenticate'],
+};
+
+/**
  * Headers that prevent intermediaries from compressing or caching streamed upstream responses.
  * `Content-Encoding: identity` is needed because Vercel modifies encoding/compression, and
  * `no-transform` keeps a proxy in front of the gateway from buffering a stream.
@@ -32,6 +45,10 @@ export function buildUpstreamOutputHeaders(response: Response): Headers {
   const outputHeaders = new Headers();
 
   for (const headerKey of FORWARDED_UPSTREAM_HEADERS) {
+    const value = response.headers.get(headerKey);
+    if (value) outputHeaders.set(headerKey, value);
+  }
+  for (const headerKey of STATUS_REQUIRED_UPSTREAM_HEADERS[response.status] ?? []) {
     const value = response.headers.get(headerKey);
     if (value) outputHeaders.set(headerKey, value);
   }

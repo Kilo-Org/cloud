@@ -1,6 +1,5 @@
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import type { Organization } from '@kilocode/db/schema';
-import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
 import { readCachedOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/organization-entitlement-cache';
 import {
@@ -12,6 +11,7 @@ import {
   assertOrganizationSso,
   getOrganizationsAccessRoles,
   organizationRestAccessContext,
+  type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import type { AuthorizedOrgData } from './organization-auth';
@@ -77,6 +77,52 @@ function hasRowLevelEntitlementBypass(organization: Organization): boolean {
 }
 
 /**
+ * Decides whether the caller may start checkout for the organization's billing
+ * target. Self-managed organizations check the caller's billing role directly;
+ * parent-managed organizations require a billing role on the parent and must
+ * pass the parent's SSO policy unless already subscribed.
+ */
+export async function canCheckoutOrganizationTrial({
+  organizationId,
+  billingOrganization,
+  classification,
+  access,
+  context,
+  signal,
+}: {
+  organizationId: string;
+  billingOrganization: Organization;
+  classification: Pick<OrganizationEntitlementClassification, 'displayStatus'>;
+  access: AuthorizedOrgData['access'];
+  context: OrganizationAccessContext;
+  signal?: AbortSignal;
+}): Promise<boolean> {
+  if (access.kind !== 'member') {
+    return false;
+  }
+  const isParentManaged = billingOrganization.id !== organizationId.toLowerCase();
+  if (!isParentManaged) {
+    return canManageOrganizationBilling(access.role);
+  }
+  if (classification.displayStatus === 'subscribed') {
+    return false;
+  }
+  try {
+    signal?.throwIfAborted();
+    const roles = await getOrganizationsAccessRoles(context, [billingOrganization.id]);
+    signal?.throwIfAborted();
+    if (!canManageOrganizationBilling(roles.get(billingOrganization.id))) {
+      return false;
+    }
+    await assertOrganizationSso(context, billingOrganization.id);
+    return true;
+  } catch (error) {
+    if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') throw error;
+    return false;
+  }
+}
+
+/**
  * Computes the `organizations.trialStatus` payload from the organization row and
  * request auth already resolved for an SSR page load. Root organizations whose
  * loaded row has a row-level entitlement bypass skip all entitlement reads;
@@ -108,7 +154,7 @@ export async function resolveOrganizationTrialStatus({
   const requestContext = organizationRestAccessContext(requestAuth, {
     headers: new Headers(),
     surface: 'server-component',
-  }) as unknown as TRPCContext;
+  });
 
   let billingOrganization: Organization;
   let classification: OrganizationEntitlementClassification;
@@ -132,25 +178,14 @@ export async function resolveOrganizationTrialStatus({
     classification = entitlement;
   }
 
-  const isParentManaged = billingOrganization.id !== organizationId.toLowerCase();
-  let canCheckout = false;
-  if (access.kind === 'member') {
-    if (!isParentManaged) {
-      canCheckout = canManageOrganizationBilling(access.role);
-    } else if (classification.displayStatus !== 'subscribed') {
-      try {
-        signal?.throwIfAborted();
-        const roles = await getOrganizationsAccessRoles(requestContext, [billingOrganization.id]);
-        signal?.throwIfAborted();
-        if (canManageOrganizationBilling(roles.get(billingOrganization.id))) {
-          await assertOrganizationSso(requestContext, billingOrganization.id);
-          canCheckout = true;
-        }
-      } catch (error) {
-        if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') throw error;
-      }
-    }
-  }
+  const canCheckout = await canCheckoutOrganizationTrial({
+    organizationId,
+    billingOrganization,
+    classification,
+    access,
+    context: requestContext,
+    signal,
+  });
 
   return buildOrganizationTrialStatus({
     organizationId,

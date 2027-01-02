@@ -889,7 +889,7 @@ function groupRolesByOrganization(rows: CallerRoleRow[]): Map<string, Organizati
  * allowlist, even when a procedure also accepts a batch of organizations.
  */
 export async function getOrganizationsAccessRoles(
-  ctx: TRPCContext,
+  ctx: OrganizationAccessContext,
   organizationIds: Organization['id'][]
 ): Promise<Map<string, OrganizationRole>> {
   // The same organization may arrive in either UUID case; one canonical spelling keys the

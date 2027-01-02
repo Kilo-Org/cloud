@@ -188,13 +188,15 @@ test('uses a non-30s freshness window from health for freshness checks', async (
   assert.equal(writes.length, 4);
 });
 
-test('sustain resets the window when heartbeat gaps exceed health freshnessMs', async () => {
-  const { io, request, current, previous } = fixture();
-  const read = io.health;
-  io.health = async t => ({ ...(await read(t)), freshnessMs: 10000 });
-  await assert.rejects(release(io, request), /health timeout/);
-  assert.deepEqual(current, previous);
-  assert.ok(io.state.pending.length > 0);
+test('sustain resets the window when heartbeat gaps reach health freshnessMs', async () => {
+  for (const freshnessMs of [10000, 15000]) {
+    const { io, request, current, previous } = fixture();
+    const read = io.health;
+    io.health = async t => ({ ...(await read(t)), freshnessMs });
+    await assert.rejects(release(io, request), /health timeout/);
+    assert.deepEqual(current, previous);
+    assert.ok(io.state.pending.length > 0);
+  }
 });
 
 test('reuses verified artifact checks for identical sha256 and url within one release', async () => {

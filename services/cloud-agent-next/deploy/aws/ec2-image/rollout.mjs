@@ -150,7 +150,7 @@ async function sustain(io, entries, after) {
           last &&
           last.connectedAt === link.connectedAt &&
           link.heartbeat > last.heartbeat &&
-          link.heartbeat - last.heartbeat <= health.freshnessMs
+          link.heartbeat - last.heartbeat < health.freshnessMs
             ? last.start
             : link.heartbeat;
         samples.set(target, { start, heartbeat: link.heartbeat, connectedAt: link.connectedAt });

@@ -571,6 +571,27 @@ type LiveWindow = {
   zones: ReadonlySet<string>;
 };
 
+/** The end of the global upstream 429 hold, so a restart keeps honouring `Retry-After`. */
+const CLOUDFLARE_HOLD_UNTIL_KEY = 'cloudflare_hold_until';
+/** The end of the create-only 503 hold, so a restart keeps honouring `Retry-After`. */
+const CLOUDFLARE_CREATE_HOLD_UNTIL_KEY = 'cloudflare_create_hold_until';
+
+/**
+ * Reads a persisted upstream hold. An expired, non-numeric, or non-finite value is treated as no
+ * hold and removed so a stale entry cannot wedge the object.
+ */
+function readStoredHoldUntil(
+  kv: { get(key: string): unknown; delete(key: string): void },
+  key: string,
+  now: number
+): number {
+  const value = kv.get(key);
+  if (value === undefined) return 0;
+  if (typeof value === 'number' && Number.isFinite(value) && value > now) return value;
+  kv.delete(key);
+  return 0;
+}
+
 /** The account's Worker script names at the previous complete window check, and when. */
 const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
 /** The account's Custom Domains (`[hostname, service]` pairs) at the previous check, and when. */
@@ -871,6 +892,16 @@ export class DeployTokenDO extends DurableObject<Env> {
         .get();
       if (hold !== undefined) this.#credentialHold = { until: hold.until, holdMs: hold.holdMs };
       const now = Date.now();
+      this.#cloudflareHoldUntil = readStoredHoldUntil(
+        this.ctx.storage.kv,
+        CLOUDFLARE_HOLD_UNTIL_KEY,
+        now
+      );
+      this.#cloudflareCreateHoldUntil = readStoredHoldUntil(
+        this.ctx.storage.kv,
+        CLOUDFLARE_CREATE_HOLD_UNTIL_KEY,
+        now
+      );
       if (!this.#servicingAlarm && !(await this.#hasLiveAlarm(now))) {
         await this.#tryScheduleAlarm(now, false);
       }
@@ -1219,10 +1250,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         .where(eq(schema.deployToken.slot, slot))
         .run();
       if (created.retryAfterMs !== null) {
-        this.#cloudflareCreateHoldUntil = Math.max(
-          this.#cloudflareCreateHoldUntil,
-          Date.now() + created.retryAfterMs
-        );
+        this.#setCloudflareCreateHoldUntil(Date.now() + created.retryAfterMs);
       }
       await this.#auditMintFailed(caller, grant.permissionSet, slot, 'unknown', null);
       const retryDelayMs = created.retryable
@@ -2042,6 +2070,20 @@ export class DeployTokenDO extends DurableObject<Env> {
     return Math.max(this.#cloudflareHoldUntil, this.#cloudflareCreateHoldUntil);
   }
 
+  /** Extends the global 429 hold and persists it synchronously before any later `await`. */
+  #setCloudflareHoldUntil(until: number): void {
+    if (until <= this.#cloudflareHoldUntil) return;
+    this.#cloudflareHoldUntil = until;
+    this.ctx.storage.kv.put(CLOUDFLARE_HOLD_UNTIL_KEY, until);
+  }
+
+  /** Extends the create-only 503 hold and persists it synchronously before any later `await`. */
+  #setCloudflareCreateHoldUntil(until: number): void {
+    if (until <= this.#cloudflareCreateHoldUntil) return;
+    this.#cloudflareCreateHoldUntil = until;
+    this.ctx.storage.kv.put(CLOUDFLARE_CREATE_HOLD_UNTIL_KEY, until);
+  }
+
   /** Ends a creation that gave nothing to the caller and made no known token. */
   async #failCreation(
     slot: number,
@@ -2097,10 +2139,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         .run();
     }
     if (failure.retryAfterMs !== null) {
-      this.#cloudflareHoldUntil = Math.max(
-        this.#cloudflareHoldUntil,
-        Date.now() + failure.retryAfterMs
-      );
+      this.#setCloudflareHoldUntil(Date.now() + failure.retryAfterMs);
     }
   }
 
@@ -3360,10 +3399,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     const rowPrune = this.#nextRowPruneAt();
     if (rowPrune !== null) target = Math.min(target, rowPrune);
     if (target === Number.POSITIVE_INFINITY) return;
-    // A 429 `Retry-After` hold is in-memory only; keep the stored alarm no earlier than it so a
-    // cold start cannot wake inside the wait and attempt Cloudflare calls again. While the hold
-    // runs, replace an earlier stored alarm outright: `scheduleAt` would keep it and let the alarm
-    // fire inside the wait.
+    // Keep the stored alarm no earlier than the active 429 `Retry-After` hold so a cold start
+    // cannot wake inside the wait and attempt Cloudflare calls again. The hold is persisted too;
+    // while it runs, replace an earlier stored alarm outright: `scheduleAt` would keep it and let
+    // the alarm fire inside the wait.
     const heldUntil = this.#cloudflareHoldUntil > now ? this.#cloudflareHoldUntil : 0;
     const scheduledAt = Math.max(target, now + 1_000, heldUntil);
     if (heldUntil > 0) {

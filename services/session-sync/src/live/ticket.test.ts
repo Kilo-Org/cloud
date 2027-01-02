@@ -22,6 +22,7 @@ import {
   forwardLiveTicket,
   issueCommandTicket,
   mintTicket,
+  mintTicketFromGrant,
   redeemLiveTicket,
   sameTicket,
   ticketSchema,
@@ -1099,6 +1100,156 @@ describe('UTS one-use live tickets', () => {
     expect(await response.json()).toMatchObject({ error: { code: 'rate_limited' } });
     expect(ipLimit).toHaveBeenCalledExactlyOnceWith({ key: 'ticket:198.51.100.12' });
   });
+});
+
+describe('mintTicketFromGrant', () => {
+  it.each([undefined, 'uts'] as const)(
+    'fails closed for a credential without legacy family %s',
+    async family => {
+      await expect(
+        mintTicketFromGrant(
+          env,
+          {
+            principal,
+            expiresAt: nowSeconds() + 60,
+            ...(family === undefined ? {} : { family }),
+          },
+          'session-relay',
+          'viewer',
+          SESSION
+        )
+      ).rejects.toMatchObject({
+        status: 401,
+        code: 'invalid_grant',
+        message: 'A legacy sync grant is required',
+      });
+    }
+  );
+
+  it('logs mint_ticket and fails closed when the environment is unset', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(
+      mintTicketFromGrant(
+        { ...env, ENVIRONMENT: undefined },
+        { principal, expiresAt: nowSeconds() + 60, family: 'legacy' },
+        'session-relay',
+        'viewer',
+        SESSION
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'auth_unavailable' });
+    expect(log).toHaveBeenCalledWith(
+      'Session sync live ticket dependency failure',
+      expect.objectContaining({ operation: 'mint_ticket', errorClass: 'ConfigurationError' })
+    );
+  });
+
+  it('rejects expired credentials and caps ticket expiry at two minutes', async () => {
+    await expect(
+      mintTicketFromGrant(
+        env,
+        { principal, expiresAt: nowSeconds() - 1, family: 'legacy' },
+        'session-relay',
+        'viewer',
+        SESSION
+      )
+    ).rejects.toMatchObject({ status: 401, code: 'invalid_grant' });
+
+    const minted = await mintTicketFromGrant(
+      env,
+      { principal, expiresAt: nowSeconds() + 10_000, family: 'legacy' },
+      'session-relay',
+      'viewer',
+      SESSION
+    );
+    const claims = await verifyTicket(minted.ticket, env, 'session-relay');
+    expect(claims).toMatchObject({ aud: 'session-relay', sessionID: SESSION, role: 'viewer' });
+    expect(claims!.exp - claims!.iat).toBe(120);
+  });
+});
+
+describe('ticket route grant verification work', () => {
+  const SID = '11111111-1111-4111-8111-111111111111';
+
+  function routeEnv() {
+    return {
+      ...env,
+      USER_REQUEST_LIMITER: {
+        limit: vi.fn(async () => ({ success: true })),
+      } as unknown as Env['USER_REQUEST_LIMITER'],
+      SESSION_SYNC_DO: {
+        idFromName: (name: string) => name,
+        get: () => ({ authorizeLive: vi.fn(async () => ({ ok: true })) }),
+      } as unknown as Env['SESSION_SYNC_DO'],
+    };
+  }
+
+  it.each([
+    ['live relay', `/v1/sessions/${SESSION}/live-ticket`, { role: 'viewer' }],
+    ['presence', '/v1/presence/ticket', { role: 'viewer' }],
+    ['notifications', '/v1/notifications/ticket', undefined],
+  ] as const)(
+    'verifies the legacy grant exactly once for %s tickets',
+    async (_name, path, body) => {
+      const token = await grant();
+      const verify = vi.spyOn(crypto.subtle, 'verify');
+      const response = await app.request(
+        path,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        },
+        routeEnv()
+      );
+      expect(response.status).toBe(200);
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(await response.json()).toMatchObject({ ticket: expect.any(String) });
+    }
+  );
+
+  it.each([
+    ['live relay', `/v1/sessions/${SESSION}/live-ticket`, { role: 'viewer' }],
+    ['presence', '/v1/presence/ticket', { role: 'viewer' }],
+    ['notifications', '/v1/notifications/ticket', undefined],
+  ] as const)(
+    'rejects a direct UTS access token on the %s route without reading the secret',
+    async (_name, path, body) => {
+      const { mint } = await createUtsFixture();
+      const access = await mint({
+        aud: 'session-sync',
+        scope: 'session-sync:grants.exchange',
+        sub: USER,
+        sid: SID,
+      });
+      const sts = stsBinding({ SESSION_SYNC_SECRET: SECRET, NEXTAUTH_SECRET: SECRET });
+      const getBundle = vi.spyOn(sts, 'getBundle');
+      vi.spyOn(auth, 'authorizeSyncCredential').mockResolvedValue({
+        principal,
+        expiresAt: nowSeconds() + 60,
+        family: 'uts',
+      });
+      const response = await app.request(
+        path,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${access}`,
+            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        },
+        { ...routeEnv(), STS: sts }
+      );
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({
+        error: { code: 'invalid_grant', message: 'A legacy sync grant is required' },
+      });
+      expect(getBundle).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('live ticket dependency failure logging', () => {

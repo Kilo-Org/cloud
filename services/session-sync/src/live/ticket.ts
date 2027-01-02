@@ -255,6 +255,32 @@ export async function issueCommandTicket(
   return token;
 }
 
+/** Mints a socket ticket from the credential the route already verified. */
+export async function mintTicketFromGrant(
+  env: Env,
+  credential: SyncCredential,
+  audience: LiveAudience,
+  role: LiveRole,
+  sessionID?: string,
+  ctx?: SecretsExecutionContext
+): Promise<{ ticket: string; expiresAt: string }> {
+  if (!env.ENVIRONMENT) {
+    logLiveTicketDependencyFailure('mint_ticket');
+    throw new LiveTicketError(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
+  }
+  // A UTS grant mints its own one-use ticket at the issuer; a direct access token must never
+  // become a reusable Worker ticket.
+  if (credential.family !== 'legacy') {
+    throw new LiveTicketError(401, 'invalid_grant', 'A legacy sync grant is required');
+  }
+  return mintSignedLiveTicket(
+    env,
+    credential,
+    { audience, role, ...(sessionID === undefined ? {} : { sessionID }) },
+    ctx
+  );
+}
+
 /** Exchanges the same, freshly verified grant that authorized the route. ACL checks precede this. */
 export async function mintTicket(
   request: Request,

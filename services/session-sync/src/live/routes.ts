@@ -34,7 +34,7 @@ import {
   authorizeSocketTicket,
   issueCommandTicket,
   mintCloudAgentRunnerTicket,
-  mintTicket,
+  mintTicketFromGrant,
 } from './ticket';
 import { phase, requestMetrics } from '../metrics';
 import {
@@ -114,10 +114,9 @@ live.post('/sessions/:id/live-ticket', async c => {
   const parsed = z.strictObject({ role: sessionSyncLiveRoleSchema }).safeParse(input);
   if (!parsed.success) return error('invalid_request', 'A live role is required');
   return json(
-    await mintTicket(
-      c.req.raw,
+    await mintTicketFromGrant(
       c.env,
-      auth.principal,
+      auth,
       'session-relay',
       parsed.data.role,
       auth.sessionID,
@@ -247,10 +246,9 @@ live.post('/presence/ticket', async c => {
   if (!parsed.success)
     return error('invalid_request', 'A presence viewer, runner, or controller role is required');
   return json(
-    await mintTicket(
-      c.req.raw,
+    await mintTicketFromGrant(
       c.env,
-      auth.principal,
+      auth,
       'session-presence',
       parsed.data.role,
       undefined,

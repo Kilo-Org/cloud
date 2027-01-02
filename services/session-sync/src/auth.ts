@@ -764,6 +764,7 @@ export type SyncCredential = {
   principal: Principal;
   expiresAt: number;
   localSessionSync?: GrantLocalSessionSync;
+  family?: 'legacy' | 'uts';
 };
 
 /** Validates a grant and exposes its deadline without accepting raw Kilo credentials. */
@@ -797,6 +798,7 @@ export async function verifyGrant(
     ? {
         principal: bound.data,
         expiresAt: claims.data.exp,
+        family: 'legacy',
         ...(claims.data.localSessionSync !== undefined && {
           localSessionSync: claims.data.localSessionSync,
         }),
@@ -860,7 +862,7 @@ export async function verifyUtsCredential(
     );
     if (denied) return denied;
     observeUserAuth('session-sync', 'sessions.authorize', 'uts');
-    return { principal: principal.data, expiresAt: decision.claims.exp };
+    return { principal: principal.data, expiresAt: decision.claims.exp, family: 'uts' };
   } catch (error) {
     return unavailable('authorize', error);
   }

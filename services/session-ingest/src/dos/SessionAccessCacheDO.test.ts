@@ -252,3 +252,28 @@ describe('SessionAccessCacheDO lazy migration', () => {
     }
   );
 });
+
+describe('SessionAccessCacheDO invalidation fence', () => {
+  it('rejects a validated write whose captured epoch was invalidated before warming', async () => {
+    const { instance, insertedRows } = makeDO();
+    const capturedEpoch = await instance.getInvalidationEpoch();
+
+    await instance.invalidateAll();
+    await instance.putValidated(access, capturedEpoch);
+
+    expect(insertedRows).toEqual([]);
+    expect(await instance.getInvalidationEpoch()).toBeGreaterThan(capturedEpoch);
+
+    await instance.putValidated(access, await instance.getInvalidationEpoch());
+    expect(insertedRows).toHaveLength(1);
+  });
+
+  it('rejects a validated write for a tombstoned session even with the current epoch', async () => {
+    const { instance, insertedRows } = makeDO();
+
+    await instance.deleteSession(access.sessionId);
+    await instance.putValidated(access, await instance.getInvalidationEpoch());
+
+    expect(insertedRows).toEqual([]);
+  });
+});

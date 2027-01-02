@@ -140,7 +140,12 @@ function persistedRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResult: unknown[] = []) {
+function makeDb(
+  selectResults: unknown[][],
+  insertResult: unknown[],
+  updateResult: unknown[] = [],
+  options: { afterRetirementRead?: () => void | Promise<void> } = {}
+) {
   const updateSets: unknown[] = [];
   const updateConditions: SQL[] = [];
   const forConditions: SQL[] = [];
@@ -159,7 +164,10 @@ function makeDb(selectResults: unknown[][], insertResult: unknown[], updateResul
     }),
     limit: vi.fn(() => select),
     for: vi.fn(async () => {
-      if (selectedTable === cli_session_retirements) return [];
+      if (selectedTable === cli_session_retirements) {
+        await options.afterRetirementRead?.();
+        return [];
+      }
 
       const condition = selectConditions.at(-1);
       if (condition) forConditions.push(condition);
@@ -748,7 +756,66 @@ describe('Cloud Agent session scope routes', () => {
     );
   });
 
-  it('completes the invalidation epoch read before starting the transaction and warms the cache', async () => {
+  it('overlaps the invalidation epoch read with the transaction and skips a late epoch', async () => {
+    const created = persistedRow();
+    const epochDeferred = Promise.withResolvers<number>();
+    let liveEpoch = 5;
+    const getInvalidationEpoch = vi.fn(() => epochDeferred.promise);
+    const staleAccessEntries: unknown[] = [];
+    const putValidated = vi.fn(async (access: unknown) => {
+      staleAccessEntries.push(access);
+    });
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch,
+      putValidated,
+    } as never);
+    let invalidatedDuringTransaction = false;
+    const { db, insertedValues } = makeDb(
+      [
+        [
+          {
+            sessionId: rootSessionId,
+            organizationId: created.organization_id,
+            cloudAgentSessionScopeId: cloudAgentSessionId,
+          },
+        ],
+      ],
+      [created],
+      [],
+      {
+        // The transaction has now performed its first authoritative read. Invalidate
+        // the cache and complete the late epoch before the transaction finishes.
+        afterRetirementRead: async () => {
+          liveEpoch += 1;
+          invalidatedDuringTransaction = true;
+          epochDeferred.resolve(liveEpoch);
+          await Promise.resolve();
+        },
+      }
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    const response = await makeApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId }),
+      }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(invalidatedDuringTransaction).toBe(true);
+    expect(getInvalidationEpoch).toHaveBeenCalledTimes(1);
+    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(db.transaction).mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+    expect(insertedValues).toHaveLength(1);
+    expect(putValidated).not.toHaveBeenCalled();
+    expect(staleAccessEntries).toEqual([]);
+  });
+
+  it('warms with a pre-transaction epoch and leaves invalidation fencing to the cache', async () => {
     const created = persistedRow();
     const { db, insertedValues } = makeDb(
       [
@@ -759,24 +826,17 @@ describe('Cloud Agent session scope routes', () => {
             cloudAgentSessionScopeId: cloudAgentSessionId,
           },
         ],
-        [],
       ],
       [created]
     );
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
-    const epochDeferred = Promise.withResolvers<number>();
-    const epochStarted = Promise.withResolvers<void>();
-    const getInvalidationEpoch = vi.fn(() => {
-      epochStarted.resolve();
-      return epochDeferred.promise;
-    });
     const putValidated = vi.fn(async () => undefined);
     vi.mocked(getSessionAccessCacheDO).mockReturnValue({
-      getInvalidationEpoch,
+      getInvalidationEpoch: vi.fn(async () => 7),
       putValidated,
     } as never);
 
-    const pending = makeApp().fetch(
+    const response = await makeApp().fetch(
       new Request('http://local/session', {
         method: 'POST',
         headers: assertionHeaders(),
@@ -784,20 +844,8 @@ describe('Cloud Agent session scope routes', () => {
       }),
       env
     );
-    await epochStarted.promise;
-    await Promise.resolve();
 
-    // The transaction must not begin until the epoch snapshot has completed.
-    expect(db.transaction).not.toHaveBeenCalled();
-    expect(insertedValues).toHaveLength(0);
-
-    epochDeferred.resolve(9);
-    const response = await pending;
     expect(response.status).toBe(200);
-    expect(getInvalidationEpoch).toHaveBeenCalledTimes(1);
-    expect(getInvalidationEpoch.mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(db.transaction).mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
-    );
     expect(insertedValues).toHaveLength(1);
     expect(putValidated).toHaveBeenCalledWith(
       {
@@ -805,8 +853,107 @@ describe('Cloud Agent session scope routes', () => {
         organizationId: created.organization_id,
         cloudAgentSessionScopeId: cloudAgentSessionId,
       },
-      9
+      7
     );
+  });
+
+  it('schedules V1 cache warming through waitUntil with the captured epoch', async () => {
+    const created = persistedRow();
+    const { db } = makeDb(
+      [
+        [
+          {
+            sessionId: rootSessionId,
+            organizationId: created.organization_id,
+            cloudAgentSessionScopeId: cloudAgentSessionId,
+          },
+        ],
+      ],
+      [created]
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const warmDeferred = Promise.withResolvers<void>();
+    const putValidated = vi.fn(async (_access: unknown, _expectedEpoch?: number) => {
+      await warmDeferred.promise;
+    });
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(async () => 5),
+      putValidated,
+    } as never);
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+
+    const response = await makeApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId }),
+      }),
+      env,
+      { waitUntil } as unknown as ExecutionContext
+    );
+
+    expect(response.status).toBe(200);
+    expect(putValidated).toHaveBeenCalledWith(
+      {
+        sessionId: childSessionId,
+        organizationId: created.organization_id,
+        cloudAgentSessionScopeId: cloudAgentSessionId,
+      },
+      5
+    );
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    const warm = waitUntil.mock.calls[0]?.[0];
+    expect(warm).toBeInstanceOf(Promise);
+
+    let settled = false;
+    void warm?.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    warmDeferred.resolve();
+    await warm;
+    expect(settled).toBe(true);
+  });
+
+  it('retains a pending epoch read through waitUntil on an SSO refusal', async () => {
+    const { db } = makeDb(
+      [
+        [
+          {
+            sessionId: rootSessionId,
+            organizationId: null,
+            cloudAgentSessionScopeId: cloudAgentSessionId,
+          },
+        ],
+      ],
+      []
+    );
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const epochDeferred = Promise.withResolvers<number>();
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      getInvalidationEpoch: vi.fn(() => epochDeferred.promise),
+      putValidated: vi.fn(),
+    } as never);
+    legacySso.checkLegacyOrganizationSso.mockResolvedValueOnce('sso_required');
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+
+    const response = await makeApp().fetch(
+      new Request('http://local/session', {
+        method: 'POST',
+        headers: assertionHeaders(),
+        body: JSON.stringify({ sessionId: childSessionId }),
+      }),
+      env,
+      { waitUntil } as unknown as ExecutionContext
+    );
+
+    expect(response.status).toBe(403);
+    expect(db.transaction).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    epochDeferred.resolve(2);
+    await waitUntil.mock.calls[0]?.[0];
   });
 
   it('keeps creating a scoped child when acquiring the cache stub for warm-up fails', async () => {
@@ -845,7 +992,7 @@ describe('Cloud Agent session scope routes', () => {
     expect(insertedValues).toHaveLength(1);
   });
 
-  it('bounds the invalidation epoch read by its deadline and still creates the child', async () => {
+  it('does not wait for a bounded invalidation epoch read before creating the child', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       const created = persistedRow();
@@ -858,7 +1005,6 @@ describe('Cloud Agent session scope routes', () => {
               cloudAgentSessionScopeId: cloudAgentSessionId,
             },
           ],
-          [],
         ],
         [created]
       );
@@ -882,13 +1028,13 @@ describe('Cloud Agent session scope routes', () => {
         env
       );
       await epochStarted.promise;
-      await Promise.resolve();
-      expect(db.transaction).not.toHaveBeenCalled();
-
-      await vi.advanceTimersByTimeAsync(2_000);
       const response = await pending;
       expect(response.status).toBe(200);
+      expect(db.transaction).toHaveBeenCalledTimes(1);
       expect(insertedValues).toHaveLength(1);
+      expect(putValidated).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(putValidated).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();

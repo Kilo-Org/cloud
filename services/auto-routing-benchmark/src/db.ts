@@ -122,6 +122,53 @@ import {
 } from './profile-failure-history';
 
 export type CaseResultRow = typeof caseResults.$inferSelect;
+
+/** The `case_results` columns every run-finalization consumer reads. */
+const CASE_RESULT_FINALIZATION_COLUMNS = [
+  'model',
+  'variant',
+  'case_id',
+  'rep',
+  'route_key',
+  'score',
+  'latency_ms',
+  'cost_usd',
+  'input_tokens',
+  'cached_input_tokens',
+  'output_tokens',
+  'reasoning_tokens',
+  'error',
+  'route_hit',
+  'exit_code',
+  'timed_out',
+  'copied_from_prior',
+] as const satisfies readonly (keyof CaseResultRow)[];
+
+export type CaseResultFinalizationRow = Pick<
+  CaseResultRow,
+  (typeof CASE_RESULT_FINALIZATION_COLUMNS)[number]
+>;
+
+/** Explicit projection so finalization never transfers or decodes wide diagnostic columns. */
+export const CASE_RESULT_FINALIZATION_PROJECTION = {
+  model: caseResults.model,
+  variant: caseResults.variant,
+  case_id: caseResults.case_id,
+  rep: caseResults.rep,
+  route_key: caseResults.route_key,
+  score: caseResults.score,
+  latency_ms: caseResults.latency_ms,
+  cost_usd: caseResults.cost_usd,
+  input_tokens: caseResults.input_tokens,
+  cached_input_tokens: caseResults.cached_input_tokens,
+  output_tokens: caseResults.output_tokens,
+  reasoning_tokens: caseResults.reasoning_tokens,
+  error: caseResults.error,
+  route_hit: caseResults.route_hit,
+  exit_code: caseResults.exit_code,
+  timed_out: caseResults.timed_out,
+  copied_from_prior: caseResults.copied_from_prior,
+} as const;
 export type RunRow = typeof benchmarkRuns.$inferSelect;
 export type RunModelRow = typeof runModels.$inferSelect;
 export type ConfigDeciderModelRow = Omit<typeof configDeciderModels.$inferSelect, 'router'> & {
@@ -2335,14 +2382,19 @@ export async function readRunLaneAccounting(
   return { initialized, laneCounts, laneFailures, expectations, cancelled, missingScheduled };
 }
 
-export async function getCaseResults(db: D1Database, runId: string): Promise<CaseResultRow[]> {
-  return drizzle(db).select().from(caseResults).where(eq(caseResults.run_id, runId));
+export async function getCaseResults(
+  db: D1Database,
+  runId: string
+): Promise<CaseResultFinalizationRow[]> {
+  return drizzle(db)
+    .select(CASE_RESULT_FINALIZATION_PROJECTION)
+    .from(caseResults)
+    .where(eq(caseResults.run_id, runId));
 }
 
 /** `case_results` columns D1 stores as 0/1 and Drizzle decodes to booleans. */
-type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
+type RawCaseResultRow = Omit<CaseResultFinalizationRow, 'route_hit'> & {
   route_hit: number | null;
-  retried: number | null;
 };
 
 /**
@@ -2356,9 +2408,9 @@ type RawCaseResultRow = Omit<CaseResultRow, 'route_hit' | 'retried'> & {
 export async function getCaseResultsWithCopiedSlots(
   db: D1Database,
   input: { runId: string; router: AutoRouter; engineIdentity: string }
-): Promise<{ rows: CaseResultRow[]; copiedSlots: Set<string> }> {
+): Promise<{ rows: CaseResultFinalizationRow[]; copiedSlots: Set<string> }> {
   const { sql: rowsSql, params } = drizzle(db)
-    .select()
+    .select(CASE_RESULT_FINALIZATION_PROJECTION)
     .from(caseResults)
     .where(eq(caseResults.run_id, input.runId))
     .toSQL();
@@ -2366,7 +2418,7 @@ export async function getCaseResultsWithCopiedSlots(
     db.prepare(rowsSql).bind(...params),
     copiedValidCaseSlotsStatement(db, input),
   ]);
-  const rows: CaseResultRow[] = [];
+  const rows: CaseResultFinalizationRow[] = [];
   const slotRows: CopiedCaseSlotRow[] = [];
   for (const result of results) {
     for (const row of result.results) {
@@ -2374,12 +2426,11 @@ export async function getCaseResultsWithCopiedSlots(
         slotRows.push(row);
         continue;
       }
-      // Match `getCaseResults`' Drizzle decoding exactly: only these two columns carry a
+      // Match `getCaseResults`' Drizzle decoding exactly: only `route_hit` carries a
       // boolean mode, and null stays null.
       rows.push({
         ...row,
         route_hit: row.route_hit === null ? null : Boolean(row.route_hit),
-        retried: row.retried === null ? null : Boolean(row.retried),
       });
     }
   }

@@ -4597,7 +4597,6 @@ describe('processJob — canonical registry publication', () => {
     vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
       copiedSlots: new Set(),
       rows: cases.map(c => ({
-        run_id: runId,
         model,
         variant,
         case_id: c.id,
@@ -4610,20 +4609,10 @@ describe('processJob — canonical registry publication', () => {
         output_tokens: null,
         reasoning_tokens: null,
         error: null,
-        fallback_reason: null,
         route_hit: null,
-        retried: null,
         exit_code: 0,
-        output_prefix: 'ok',
-        event_count: 1,
-        last_event_types: 'x',
-        tool_calls: 1,
-        tool_names: '["bash"]',
-        step_count: 2,
-        final_finish_reason: 'stop',
         rep: 0,
         timed_out: 0,
-        prompt_revision: MEASUREMENT_REVISION,
         copied_from_prior: 0,
       })),
     });

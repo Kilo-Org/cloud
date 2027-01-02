@@ -1,0 +1,1 @@
+CREATE INDEX `created_sessions_session` ON `created_sessions` (`tenant_type`,`tenant_id`,`session_id`) WHERE "created_sessions"."deleted_at" IS NULL;

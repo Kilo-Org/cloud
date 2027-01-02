@@ -23,12 +23,4 @@
       "tag": "0002_creator_session_order",
       "breakpoints": true
     },
-    {
-      "idx": 3,
-      "version": "6",
-      "when": 1796767191942,
-      "tag": "0003_high_frank_castle",
-      "breakpoints": true
-    }
-  ]
-}
+    {"idx":3,"version":"6","when":1796767191942,"tag":"0003_high_frank_castle","breakpoints":true},{"idx":4,"version":"6","when":1798895535239,"tag":"0004_created_sessions_session_idx","breakpoints":true}]}

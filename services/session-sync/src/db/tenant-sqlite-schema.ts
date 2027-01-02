@@ -50,6 +50,9 @@ export const createdSessions = sqliteTable(
     index('created_sessions_active')
       .on(table.tenant_type, table.tenant_id, table.status)
       .where(sql`${table.status} IN (${sql.raw(`'${ACTIVE_SESSION_STATUSES.join("', '")}'`)})`),
+    index('created_sessions_session')
+      .on(table.tenant_type, table.tenant_id, table.session_id)
+      .where(sql`${table.deleted_at} IS NULL`),
   ]
 );
 

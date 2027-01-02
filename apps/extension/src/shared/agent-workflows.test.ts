@@ -313,6 +313,21 @@ describe('matchesWorkflowScope function', () => {
       matchesWorkflowScope(withPrefix, 'https://shop.example.com/products/discount-50%25')
     ).toBe(true);
   });
+
+  it('accepts percent-encoded pathPrefix values', () => {
+    const spacesPrefix = { ...base, pathPrefix: '/a%20b' };
+    expect(matchesWorkflowScope(spacesPrefix, 'https://shop.example.com/a%20b/start')).toBe(true);
+    expect(matchesWorkflowScope(spacesPrefix, 'https://shop.example.com/a%20b')).toBe(true);
+    expect(matchesWorkflowScope(spacesPrefix, 'https://shop.example.com/ab/start')).toBe(false);
+
+    const unicodePrefix = { ...base, pathPrefix: '/products/caf%C3%A9' };
+    expect(
+      matchesWorkflowScope(unicodePrefix, 'https://shop.example.com/products/caf%C3%A9/menu')
+    ).toBe(true);
+    expect(matchesWorkflowScope(unicodePrefix, 'https://shop.example.com/products/cafe')).toBe(
+      false
+    );
+  });
 });
 
 describe('searchAgentWorkflows function', () => {

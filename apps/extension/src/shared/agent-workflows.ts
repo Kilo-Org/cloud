@@ -250,6 +250,12 @@ const normalizePathPrefix = (prefix: string): string | undefined => {
   return resolveDotSegments(decoded);
 };
 
+const canonicalizePercentCase = (value: string): string =>
+  value.replaceAll(/%[0-9a-f]{2}/gi, match => match.toUpperCase());
+
+const normalizeRawPath = (value: string): string =>
+  resolveDotSegments(canonicalizePercentCase(normalizePathSeparators(value)));
+
 const extractRawPathname = (url: string, fallback: string): string => {
   const cleaned = url.replaceAll(/[\t\n\r]/g, '');
   const schemeEnd = cleaned.indexOf('://');
@@ -277,11 +283,12 @@ const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean =>
     return false;
   }
 
-  const rawNormalized = normalizePathSeparators(pathname);
-  if (
-    !rawNormalized.startsWith(normalizedPrefix) ||
-    !resolveDotSegments(rawNormalized).startsWith(normalizedPrefix)
-  ) {
+  const rawPrefix = normalizeRawPath(pathPrefix);
+  const rawNormalized = canonicalizePercentCase(normalizePathSeparators(pathname));
+  const rawResolved = resolveDotSegments(rawNormalized);
+  const matchesPrefix = (candidate: string): boolean =>
+    candidate.startsWith(normalizedPrefix) || candidate.startsWith(rawPrefix);
+  if (!matchesPrefix(rawNormalized) || !matchesPrefix(rawResolved)) {
     return false;
   }
 

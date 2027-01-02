@@ -44,8 +44,15 @@ type TryEntry = {
 
 type HelperFunctions = {
   defined: Set<string>;
+  analyzed: Set<string>;
   consuming: Map<string, Set<number>>;
   wrapping: Map<string, Set<number>>;
+};
+
+type ConsumeSummary = {
+  fallthroughUnconsumed: boolean;
+  leakReturn: boolean;
+  leakThrow: boolean;
 };
 
 const BODY_METHODS = new Set(['json', 'text', 'arrayBuffer', 'bytes', 'blob', 'formData']);
@@ -269,29 +276,88 @@ function isInjectedFetchTypeNode(node: Node): boolean {
   return false;
 }
 
-function isInjectedFetchTypeAnnotation(identifier: ESTree.Identifier): boolean {
+function typeAnnotationNode(identifier: ESTree.Identifier): Node | null {
   const annotation = (identifier as { typeAnnotation?: unknown }).typeAnnotation;
-  if (!isNode(annotation)) return false;
+  if (!isNode(annotation)) return null;
   const typeNode = (annotation as { typeAnnotation?: unknown }).typeAnnotation;
-  return isNode(typeNode) && isInjectedFetchTypeNode(typeNode);
+  return isNode(typeNode) ? typeNode : null;
 }
 
-function variableHasInjectedFetchType(variable: Variable): boolean {
+function variableHasMatchingType(variable: Variable, matches: (node: Node) => boolean): boolean {
+  const matchesIdentifier = (identifier: unknown): boolean => {
+    if (!isNode(identifier)) return false;
+    const typeNode = typeAnnotationNode(identifier as ESTree.Identifier);
+    return typeNode !== null && matches(typeNode);
+  };
   for (const identifier of variable.identifiers) {
-    if (isInjectedFetchTypeAnnotation(identifier)) return true;
+    if (matchesIdentifier(identifier)) return true;
   }
   for (const definition of variable.defs) {
     const name = (definition as { name?: unknown }).name;
-    if (isNode(name) && isInjectedFetchTypeAnnotation(name as ESTree.Identifier)) return true;
+    if (matchesIdentifier(name)) return true;
     const node = (definition as { node?: unknown }).node;
     if (!isNode(node)) continue;
-    if (isInjectedFetchTypeAnnotation(node as ESTree.Identifier)) return true;
+    if (matchesIdentifier(node)) return true;
     const id = (node as { id?: unknown }).id;
-    if (isNode(id) && isInjectedFetchTypeAnnotation(id as ESTree.Identifier)) return true;
+    if (matchesIdentifier(id)) return true;
     const left = (node as { left?: unknown }).left;
-    if (isNode(left) && isInjectedFetchTypeAnnotation(left as ESTree.Identifier)) return true;
+    if (matchesIdentifier(left)) return true;
   }
   return false;
+}
+
+function variableHasInjectedFetchType(variable: Variable): boolean {
+  return variableHasMatchingType(variable, isInjectedFetchTypeNode);
+}
+
+function typeNodeHasFetchProperty(node: Node, propertyName: string): boolean {
+  const typed = node as {
+    type?: unknown;
+    members?: unknown;
+    types?: unknown;
+    typeAnnotation?: unknown;
+  };
+  if (typed.type === 'TSTypeLiteral') {
+    if (!Array.isArray(typed.members)) return false;
+    return typed.members.some(member => {
+      if (!isNode(member) || member.type !== 'TSPropertySignature') return false;
+      const signature = member as { key?: unknown; typeAnnotation?: unknown };
+      const key = signature.key;
+      if (!isNode(key)) return false;
+      const keyName =
+        key.type === 'Identifier'
+          ? key.name
+          : key.type === 'Literal' && typeof key.value === 'string'
+            ? key.value
+            : null;
+      if (keyName !== propertyName) return false;
+      const annotation = signature.typeAnnotation;
+      if (!isNode(annotation)) return false;
+      const typeNode = (annotation as { typeAnnotation?: unknown }).typeAnnotation;
+      return isNode(typeNode) && isInjectedFetchTypeNode(typeNode);
+    });
+  }
+  if (typed.type === 'TSUnionType' || typed.type === 'TSIntersectionType') {
+    return (
+      Array.isArray(typed.types) &&
+      typed.types.some(item => isNode(item) && typeNodeHasFetchProperty(item, propertyName))
+    );
+  }
+  if (typed.type === 'TSParenthesizedType') {
+    const inner = typed.typeAnnotation;
+    return isNode(inner) && typeNodeHasFetchProperty(inner, propertyName);
+  }
+  return false;
+}
+
+function identifierHasFetchPropertyType(
+  sourceCode: SourceCode,
+  identifier: ESTree.Identifier,
+  propertyName: string
+): boolean {
+  const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
+  if (variable === null) return false;
+  return variableHasMatchingType(variable, node => typeNodeHasFetchProperty(node, propertyName));
 }
 
 function isEnvReference(expression: ESTree.Expression): boolean {
@@ -320,10 +386,12 @@ function isFetchLikeValueExpression(
     if (target.name === 'fetch' || target.name === 'fetchWithTimeout') {
       return !isLocallyDefined(sourceCode, target);
     }
-    return INJECTED_FETCH_NAMES.has(target.name) || isInjectedFetchTypeAnnotation(target);
+    const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+    if (variable !== null && variableHasInjectedFetchType(variable)) return true;
+    return INJECTED_FETCH_NAMES.has(target.name);
   }
   if (target.type === 'MemberExpression') {
-    return FETCH_REFERENCE_MEMBERS.has(memberPropertyName(target) ?? '');
+    return isFetchMemberExpression(sourceCode, target, false);
   }
   if (target.type === 'LogicalExpression') {
     return (
@@ -341,14 +409,13 @@ function isFetchLikeValueExpression(
 }
 
 function isInjectedFetchIdentifier(sourceCode: SourceCode, identifier: ESTree.Identifier): boolean {
-  if (isInjectedFetchTypeAnnotation(identifier)) return true;
   const variable = resolveVariable(sourceCode, identifier as unknown as ESTree.IdentifierReference);
   if (variable !== null && variableHasInjectedFetchType(variable)) return true;
-  if (!INJECTED_FETCH_NAMES.has(identifier.name)) return false;
-  if (variable === null || variable.defs.length === 0) return true;
+  const named = INJECTED_FETCH_NAMES.has(identifier.name);
+  if (variable === null || variable.defs.length === 0) return named;
   return variable.defs.some(definition => {
     const definitionType = (definition as { type: string }).type;
-    if (definitionType === 'Parameter') return true;
+    if (definitionType === 'Parameter') return named;
     if (definitionType !== 'Variable') return false;
     const declarator = (definition as { node?: unknown }).node;
     if (!isNode(declarator)) return false;
@@ -356,6 +423,24 @@ function isInjectedFetchIdentifier(sourceCode: SourceCode, identifier: ESTree.Id
     if (!isNode(init)) return false;
     return isFetchLikeValueExpression(sourceCode, init as ESTree.Expression);
   });
+}
+
+function isFetchMemberExpression(
+  sourceCode: SourceCode,
+  member: ESTree.MemberExpression,
+  allowMemberFetch: boolean
+): boolean {
+  const property = memberPropertyName(member);
+  if (property === null) return false;
+  if (!FETCH_REFERENCE_MEMBERS.has(property)) return false;
+  const object = unwrap(member.object as ESTree.Expression);
+  if (object.type === 'Identifier' && object.name === 'globalThis') return true;
+  if (isServiceBindingObject(object)) return true;
+  if (allowMemberFetch) {
+    return object.type === 'Identifier' || object.type === 'MemberExpression';
+  }
+  if (object.type !== 'Identifier') return false;
+  return identifierHasFetchPropertyType(sourceCode, object, property);
 }
 
 function isFetchCallee(
@@ -370,17 +455,7 @@ function isFetchCallee(
     return isInjectedFetchIdentifier(sourceCode, target);
   }
   if (target.type === 'MemberExpression') {
-    const property = memberPropertyName(target);
-    if (property === null) return false;
-    if (property === 'fetch') {
-      const object = unwrap(target.object as ESTree.Expression);
-      if (isServiceBindingObject(object)) return true;
-      if (allowMemberFetch) {
-        return object.type === 'Identifier' || object.type === 'MemberExpression';
-      }
-      return object.type === 'Identifier' && object.name === 'globalThis';
-    }
-    return FETCH_REFERENCE_MEMBERS.has(property);
+    return isFetchMemberExpression(sourceCode, target, allowMemberFetch);
   }
   if (target.type === 'LogicalExpression') {
     return (
@@ -551,6 +626,9 @@ function isConsumeOrCancelCall(
   }
   if (callee.type === 'Identifier') {
     if (helpers?.defined.has(callee.name)) {
+      if (helpers.analyzed.has(callee.name) || helpers.consuming.has(callee.name)) {
+        return helperArgumentMatches(call, target, helpers.consuming);
+      }
       if (
         EXPLICIT_CONSUMING_HELPER_PATTERN.test(callee.name) &&
         call.arguments.some(argument => argumentConsumesResponse(argument, target))
@@ -691,7 +769,7 @@ function guaranteedConsumeOrCancel(
     case 'IfStatement': {
       if (
         node.alternate === null &&
-        isResponsePresenceCheck(node.test, target) &&
+        (isResponsePresenceCheck(node.test, target) || isBodyPresenceCheck(node.test, target)) &&
         guaranteedConsumeOrCancel(node.consequent, target, helpers)
       ) {
         return true;
@@ -778,7 +856,171 @@ function helperParameterIdentifier(parameter: Node | undefined): ESTree.Identifi
   return null;
 }
 
-function everyReturnWrapsResponse(node: Node, target: RefTarget): boolean {
+function summarizeHelperFlow(
+  node: Node,
+  target: RefTarget,
+  helpers: HelperFunctions
+): ConsumeSummary {
+  const safe: ConsumeSummary = {
+    fallthroughUnconsumed: false,
+    leakReturn: false,
+    leakThrow: false,
+  };
+  const fallsThrough: ConsumeSummary = {
+    fallthroughUnconsumed: true,
+    leakReturn: false,
+    leakThrow: false,
+  };
+  switch (node.type) {
+    case 'BlockStatement':
+    case 'Program':
+    case 'StaticBlock': {
+      let unconsumedReach = true;
+      let leakReturn = false;
+      let leakThrow = false;
+      for (const statement of node.body) {
+        if (!unconsumedReach) break;
+        const summary = summarizeHelperFlow(statement, target, helpers);
+        leakReturn ||= summary.leakReturn;
+        leakThrow ||= summary.leakThrow;
+        unconsumedReach = summary.fallthroughUnconsumed;
+      }
+      return {
+        fallthroughUnconsumed: unconsumedReach,
+        leakReturn,
+        leakThrow,
+      };
+    }
+    case 'ExpressionStatement':
+    case 'VariableDeclaration':
+      return guaranteedConsumeOrCancel(node, target, helpers) ? safe : fallsThrough;
+    case 'ReturnStatement':
+      return {
+        fallthroughUnconsumed: false,
+        leakReturn:
+          node.argument === null || !guaranteedConsumeOrCancel(node.argument, target, helpers),
+        leakThrow: false,
+      };
+    case 'ThrowStatement':
+      return {
+        fallthroughUnconsumed: false,
+        leakReturn: false,
+        leakThrow:
+          node.argument === null || !guaranteedConsumeOrCancel(node.argument, target, helpers),
+      };
+    case 'IfStatement': {
+      if (guaranteedConsumeOrCancel(node.test, target, helpers)) return safe;
+      const consequent = summarizeHelperFlow(node.consequent, target, helpers);
+      if (
+        node.alternate === null &&
+        (isResponsePresenceCheck(node.test, target) || isBodyPresenceCheck(node.test, target))
+      ) {
+        return {
+          fallthroughUnconsumed: consequent.fallthroughUnconsumed,
+          leakReturn: consequent.leakReturn,
+          leakThrow: consequent.leakThrow,
+        };
+      }
+      if (isBodyNullCheck(node.test, target)) {
+        if (node.alternate === null) return fallsThrough;
+        const alternate = summarizeHelperFlow(node.alternate, target, helpers);
+        return {
+          fallthroughUnconsumed: alternate.fallthroughUnconsumed,
+          leakReturn: alternate.leakReturn,
+          leakThrow: alternate.leakThrow,
+        };
+      }
+      const alternate =
+        node.alternate === null
+          ? fallsThrough
+          : summarizeHelperFlow(node.alternate, target, helpers);
+      return {
+        fallthroughUnconsumed: consequent.fallthroughUnconsumed || alternate.fallthroughUnconsumed,
+        leakReturn: consequent.leakReturn || alternate.leakReturn,
+        leakThrow: consequent.leakThrow || alternate.leakThrow,
+      };
+    }
+    case 'TryStatement': {
+      if (node.finalizer !== null) {
+        const finalizer = summarizeHelperFlow(node.finalizer, target, helpers);
+        if (!finalizer.fallthroughUnconsumed && !finalizer.leakReturn && !finalizer.leakThrow) {
+          return safe;
+        }
+      }
+      const firstStatement = node.block.body[0];
+      if (firstStatement !== undefined) {
+        const firstSummary = summarizeHelperFlow(firstStatement, target, helpers);
+        if (
+          !firstSummary.fallthroughUnconsumed &&
+          !firstSummary.leakReturn &&
+          !firstSummary.leakThrow
+        ) {
+          return safe;
+        }
+      }
+      const block = summarizeHelperFlow(node.block, target, helpers);
+      if (node.handler === null) {
+        return {
+          fallthroughUnconsumed: block.fallthroughUnconsumed,
+          leakReturn: block.leakReturn,
+          leakThrow: block.leakThrow,
+        };
+      }
+      const handler = summarizeHelperFlow(node.handler.body, target, helpers);
+      if (!block.fallthroughUnconsumed && !block.leakReturn && !block.leakThrow) {
+        return {
+          fallthroughUnconsumed: handler.fallthroughUnconsumed,
+          leakReturn: handler.leakReturn,
+          leakThrow: handler.leakThrow,
+        };
+      }
+      return {
+        fallthroughUnconsumed: block.fallthroughUnconsumed || handler.fallthroughUnconsumed,
+        leakReturn: block.leakReturn || handler.leakReturn,
+        leakThrow: handler.leakThrow,
+      };
+    }
+    case 'ForStatement':
+    case 'ForInStatement':
+    case 'ForOfStatement':
+    case 'WhileStatement':
+    case 'DoWhileStatement': {
+      const body = summarizeHelperFlow(node.body, target, helpers);
+      return {
+        fallthroughUnconsumed: true,
+        leakReturn: body.leakReturn,
+        leakThrow: body.leakThrow,
+      };
+    }
+    case 'LabeledStatement':
+      return summarizeHelperFlow(node.body, target, helpers);
+    case 'EmptyStatement':
+    case 'DebuggerStatement':
+    case 'BreakStatement':
+    case 'ContinueStatement':
+      return fallsThrough;
+    default:
+      return guaranteedConsumeOrCancel(node, target, helpers) ? safe : fallsThrough;
+  }
+}
+
+function helperAlwaysConsumesOrCancels(
+  body: Node,
+  target: RefTarget,
+  helpers: HelperFunctions
+): boolean {
+  const summary = summarizeHelperFlow(body, target, helpers);
+  return !summary.fallthroughUnconsumed && !summary.leakReturn && !summary.leakThrow;
+}
+
+function everyReturnWrapsResponse(
+  node: Node,
+  target: RefTarget,
+  helpers?: HelperFunctions
+): boolean {
+  if (node.type !== 'BlockStatement') {
+    return returnsResponse(node as ESTree.Expression, target, helpers);
+  }
   let returnCount = 0;
   let allWrapResponse = true;
   const visit = (current: Node) => {
@@ -786,18 +1028,46 @@ function everyReturnWrapsResponse(node: Node, target: RefTarget): boolean {
     if (current !== node && functionBoundary(current)) return;
     if (current.type === 'ReturnStatement') {
       returnCount += 1;
-      if (!returnsResponse(current.argument, target)) allWrapResponse = false;
+      if (!returnsResponse(current.argument, target, helpers)) allWrapResponse = false;
+      return;
+    }
+    if (current.type === 'ThrowStatement') {
+      allWrapResponse = false;
       return;
     }
     for (const child of childNodes(current)) visit(child);
   };
   visit(node);
-  return returnCount > 0 && allWrapResponse;
+  return returnCount > 0 && allWrapResponse && blockAlwaysExits(node);
+}
+
+function collectHelperBodyAliases(
+  root: Node,
+  target: RefTarget,
+  sourceCode: SourceCode
+): Binding[] {
+  const aliases: Binding[] = [];
+  const visit = (node: Node) => {
+    if (node !== root && functionBoundary(node)) return;
+    if (node.type === 'VariableDeclaration' && node.kind === 'const') {
+      for (const declaration of node.declarations) {
+        if (declaration.id.type !== 'Identifier' || declaration.init === null) continue;
+        const owner = responseBodyOwner(sourceCode, declaration.init);
+        if (owner === null || !bindingsMatch(owner, target.response)) continue;
+        const alias = bindingFromIdentifier(sourceCode, declaration.id);
+        if (!aliases.some(existing => bindingsMatch(existing, alias))) aliases.push(alias);
+      }
+    }
+    for (const child of childNodes(node)) visit(child);
+  };
+  visit(root);
+  return aliases;
 }
 
 function collectHelperFunctions(program: Node, sourceCode: SourceCode): HelperFunctions {
   const helpers: HelperFunctions = {
     defined: new Set(),
+    analyzed: new Set(),
     consuming: new Map(),
     wrapping: new Map(),
   };
@@ -807,6 +1077,17 @@ function collectHelperFunctions(program: Node, sourceCode: SourceCode): HelperFu
     if (!functionBoundary(node)) return;
     helpers.defined.add(name);
     candidates.push({ name, node });
+  };
+
+  const addVariableDeclaration = (statement: Node) => {
+    if (statement.type !== 'VariableDeclaration') return;
+    for (const declaration of statement.declarations) {
+      if (declaration.id.type !== 'Identifier' || declaration.init === null) continue;
+      const init = unwrap(declaration.init);
+      if (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') {
+        addCandidate(declaration.id.name, init);
+      }
+    }
   };
 
   const programBody = (program as { body?: unknown }).body;
@@ -828,50 +1109,81 @@ function collectHelperFunctions(program: Node, sourceCode: SourceCode): HelperFu
       if (declaration.type === 'FunctionDeclaration') {
         const id = (declaration as { id?: unknown }).id;
         if (isNode(id) && id.type === 'Identifier') addCandidate(id.name, declaration);
+      } else {
+        addVariableDeclaration(declaration);
       }
       continue;
     }
-    if (statement.type === 'VariableDeclaration') {
-      for (const declaration of statement.declarations) {
-        if (declaration.id.type !== 'Identifier' || declaration.init === null) continue;
-        const init = unwrap(declaration.init);
-        if (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') {
-          addCandidate(declaration.id.name, init);
-        }
-      }
-    }
+    addVariableDeclaration(statement);
   }
+
+  const entries: {
+    name: string;
+    body: Node;
+    index: number;
+    target: RefTarget;
+  }[] = [];
 
   for (const candidate of candidates) {
     const body = (candidate.node as { body?: unknown }).body;
     if (!isNode(body)) continue;
     const params = (candidate.node as { params?: unknown }).params;
     if (!Array.isArray(params)) continue;
+    const identifiers: (ESTree.Identifier | null)[] = [];
+    let indexAnalysisAvailable = true;
     for (let index = 0; index < params.length; index += 1) {
       const parameter = params[index];
-      if (!isNode(parameter)) continue;
-      const identifier = helperParameterIdentifier(parameter);
-      if (identifier === null) continue;
+      const identifier = isNode(parameter) ? helperParameterIdentifier(parameter) : null;
+      if (identifier === null) indexAnalysisAvailable = false;
+      identifiers.push(identifier);
+    }
+    if (indexAnalysisAvailable) helpers.analyzed.add(candidate.name);
+    for (let index = 0; index < identifiers.length; index += 1) {
+      const identifier = identifiers[index];
+      if (identifier === null || identifier === undefined) continue;
       const target: RefTarget = {
         sourceCode,
         response: bindingFromIdentifier(sourceCode, identifier),
         bodyAliases: [],
       };
-      if (guaranteedConsumeOrCancel(body, target)) {
-        let indices = helpers.consuming.get(candidate.name);
-        if (indices === undefined) {
-          indices = new Set();
-          helpers.consuming.set(candidate.name, indices);
-        }
-        indices.add(index);
+      target.bodyAliases = collectHelperBodyAliases(body, target, sourceCode);
+      entries.push({
+        name: candidate.name,
+        body,
+        index,
+        target,
+      });
+    }
+  }
+
+  const addIndex = (map: Map<string, Set<number>>, name: string, index: number): boolean => {
+    let indices = map.get(name);
+    if (indices === undefined) {
+      indices = new Set();
+      map.set(name, indices);
+    }
+    if (indices.has(index)) return false;
+    indices.add(index);
+    return true;
+  };
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const entry of entries) {
+      if (
+        !helpers.consuming.get(entry.name)?.has(entry.index) &&
+        helperAlwaysConsumesOrCancels(entry.body, entry.target, helpers) &&
+        addIndex(helpers.consuming, entry.name, entry.index)
+      ) {
+        changed = true;
       }
-      if (everyReturnWrapsResponse(body, target)) {
-        let indices = helpers.wrapping.get(candidate.name);
-        if (indices === undefined) {
-          indices = new Set();
-          helpers.wrapping.set(candidate.name, indices);
-        }
-        indices.add(index);
+      if (
+        !helpers.wrapping.get(entry.name)?.has(entry.index) &&
+        everyReturnWrapsResponse(entry.body, entry.target, helpers) &&
+        addIndex(helpers.wrapping, entry.name, entry.index)
+      ) {
+        changed = true;
       }
     }
   }
@@ -933,6 +1245,22 @@ function isBodyNullCheck(expression: ESTree.Expression, target: RefTarget): bool
     const argument = value.argument as ESTree.Expression;
     return isResponseBodyRef(argument, target);
   }
+  if (value.type === 'LogicalExpression' && value.operator === '||') {
+    return (
+      isBodyNullCheck(value.left as ESTree.Expression, target) &&
+      isBodyNullCheck(value.right as ESTree.Expression, target)
+    );
+  }
+  if (value.type === 'MemberExpression') {
+    const property = memberPropertyName(value);
+    if (property === 'bodyUsed') {
+      return isResponseRef(value.object as ESTree.Expression, target);
+    }
+    if (property === 'locked') {
+      return isResponseBodyRef(value.object as ESTree.Expression, target);
+    }
+    return false;
+  }
   if (value.type !== 'BinaryExpression') return false;
   if (
     value.operator !== '===' &&
@@ -947,6 +1275,17 @@ function isBodyNullCheck(expression: ESTree.Expression, target: RefTarget): bool
     (isResponseBodyRef(value.left, target) && isNullLiteral(value.right)) ||
     (isNullLiteral(value.left) && isResponseBodyRef(value.right, target));
   return equality ? matches : false;
+}
+
+function isBodyPresenceCheck(expression: ESTree.Expression, target: RefTarget): boolean {
+  const value = unwrap(expression);
+  if (isResponseBodyRef(value, target)) return true;
+  if (value.type !== 'BinaryExpression') return false;
+  if (value.operator !== '!==' && value.operator !== '!=') return false;
+  return (
+    (isResponseBodyRef(value.left, target) && isNullishLiteral(value.right)) ||
+    (isNullishLiteral(value.left) && isResponseBodyRef(value.right, target))
+  );
 }
 
 function hasFinalizerGuard(
@@ -1155,8 +1494,16 @@ function analyzeProgram(
   const ancestors: Node[] = [];
   const helpers = collectHelperFunctions(program, sourceCode);
 
-  const currentFrame = (): Frame => frames[frames.length - 1]!;
-  const currentScope = (): Node => scopes[scopes.length - 1]!;
+  const currentFrame = (): Frame => {
+    const frame = frames[frames.length - 1];
+    if (frame === undefined) throw new Error('Missing frame');
+    return frame;
+  };
+  const currentScope = (): Node => {
+    const scope = scopes[scopes.length - 1];
+    if (scope === undefined) throw new Error('Missing scope');
+    return scope;
+  };
 
   const addRecord = (binding: Binding, node: Node, block: Node): void => {
     const frame = currentFrame();

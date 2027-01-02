@@ -348,3 +348,152 @@ export async function wrappingHelperReturnsResponse() {
   if (flag) return wrapResponse(response);
   return response;
 }
+
+declare const otherResponse: Response;
+
+function cancelFirstResponse(a: Response, b: Response): void {
+  void a.body?.cancel();
+  void b;
+}
+
+export async function definedHelperCorrectParameterEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) {
+    cancelFirstResponse(response, otherResponse);
+    return { ok: false };
+  }
+  return response;
+}
+
+const wrapConciseResponse = (response: Response) => new Response(response.body);
+
+export async function conciseArrowWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapConciseResponse(response);
+  return response;
+}
+
+export const rejectExportedResponse = async (response: Response): Promise<never> => {
+  await response.body?.cancel().catch(() => undefined);
+  throw new Error('rejected');
+};
+
+export async function exportedConstHelperBeforeReturn() {
+  const response = await fetch(url);
+  if (!response.ok) return rejectExportedResponse(response);
+  return response;
+}
+
+function readAndClose(response: Response): Promise<void> | void {
+  const stream = response.body;
+  return stream?.cancel();
+}
+
+export async function aliasedHelperBodyEarlyThrow() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    await readAndClose(response);
+    return { ok: false };
+  }
+  return response;
+}
+
+function cancelIfBodyPresent(response: Response): void {
+  if (response.body) {
+    void response.body.cancel();
+  }
+}
+
+export async function bodyPresenceHelperEarlyThrow() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cancelIfBodyPresent(response);
+    return { ok: false };
+  }
+  return response;
+}
+
+function cancelOnEitherBranch(response: Response, shouldCancel: boolean): void {
+  if (shouldCancel) {
+    void response.body?.cancel();
+    return;
+  }
+  void response.body?.cancel();
+}
+
+export async function allBranchesConsumingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cancelOnEitherBranch(response, flag);
+    return { ok: false };
+  }
+  return response;
+}
+
+function wrapInnerResponse(response: Response): Response {
+  return new Response(response.body, { status: response.status });
+}
+
+function wrapOuterResponse(response: Response): Response {
+  return wrapInnerResponse(response);
+}
+
+export async function composedWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapOuterResponse(response);
+  return response;
+}
+
+declare const optionsFetcher: { fetcher(key: string): Promise<{ ok: boolean }> };
+
+export async function nonHttpFetcherMemberEarlyThrow() {
+  const outcome = await optionsFetcher.fetcher('key');
+  if (flag) throw new Error('flagged');
+  return outcome;
+}
+
+function cancelBodyWithTry(response: Response): void {
+  try {
+    void response.body?.cancel();
+  } catch {}
+}
+
+export async function tryCatchHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cancelBodyWithTry(response);
+    return { ok: false };
+  }
+  return response;
+}
+
+function cancelUnavailableBody(response: Response): void {
+  const body = response.body;
+  if (body === null || response.bodyUsed || body.locked) return;
+  try {
+    void body.cancel();
+  } catch {}
+}
+
+export async function unavailableBodyHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cancelUnavailableBody(response);
+    return { ok: false };
+  }
+  return response;
+}
+
+function handleError(response: Response, { code }: { code: string }): void {
+  void response.body?.cancel();
+  void code;
+}
+
+export async function nonIdentifierParameterHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    handleError(response, { code: 'failed' });
+    return { ok: false };
+  }
+  return response;
+}

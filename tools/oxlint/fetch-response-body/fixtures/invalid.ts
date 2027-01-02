@@ -274,3 +274,159 @@ export async function cloneReadsHelperEarlyThrow() {
   if (await cloneReadsResponse(response)) throw new Error('body'); // reported
   return response;
 }
+
+export async function typedFetchAliasEarlyThrow(egress: GitHubEgressFetch) {
+  const requestFetch = egress;
+  const response = await requestFetch(url);
+  if (flag) throw new Error('flagged'); // reported
+  return response;
+}
+
+function cancelFirstResponse(a: Response, b: Response): void {
+  void a.body?.cancel();
+  void b;
+}
+
+export async function definedHelperWrongParameterEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) {
+    cancelFirstResponse(otherResponse, response);
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+function cancelStatus(response: Response): boolean {
+  return response.ok;
+}
+
+export async function definedCancelNamedNonConsumingEarlyThrow() {
+  const response = await fetch(url);
+  if (cancelStatus(response)) throw new Error('status'); // reported
+  return response;
+}
+
+function maybeWrapResponse(response: Response, shouldWrap: boolean): Response | undefined {
+  if (shouldWrap) return new Response(response.body);
+}
+
+export async function fallthroughWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return maybeWrapResponse(response, flag); // reported
+  return response;
+}
+
+function wrapOrThrowResponse(response: Response, shouldThrow: boolean): Response {
+  if (shouldThrow) throw new Error('failed');
+  return new Response(response.body);
+}
+
+export async function throwingWrappingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) return wrapOrThrowResponse(response, flag); // reported
+  return response;
+}
+
+function maybeCancelResponse(response: Response, shouldCancel: boolean): void {
+  if (shouldCancel) return;
+  void response.body?.cancel();
+}
+
+export async function partiallyConsumingHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) {
+    maybeCancelResponse(response, flag);
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+function readStatus(response: Response): boolean {
+  return response.ok;
+}
+
+function readStatusWrapper(response: Response): boolean {
+  return readStatus(response);
+}
+
+export async function helperCallingNonConsumingReadHelperEarlyThrow() {
+  const response = await fetch(url);
+  if (readStatusWrapper(response)) throw new Error('status'); // reported
+  return response;
+}
+
+export const readOnlyResponseStatus = async (response: Response) => response.ok;
+
+export async function exportedConstNonConsumingHelperEarlyThrow() {
+  const response = await fetch(url);
+  if (await readOnlyResponseStatus(response)) throw new Error('status'); // reported
+  return response;
+}
+
+function cancelUnlessFlag(response: Response): void {
+  const body = response.body;
+  if (body === null || flag) return;
+  try {
+    void body.cancel();
+  } catch {}
+}
+
+export async function unrelatedGuardHelperEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    cancelUnlessFlag(response);
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+function tryCancelCatchReturnHelper(response: Response): void {
+  try {
+    void risky();
+    void response.body?.cancel();
+  } catch {
+    return;
+  }
+}
+
+export async function helperTryCatchReturnLeakEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    tryCancelCatchReturnHelper(response);
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+function tryCancelCatchThrowHelper(response: Response): void {
+  try {
+    void risky();
+    void response.body?.cancel();
+  } catch (error) {
+    throw error;
+  }
+}
+
+export async function helperTryCatchThrowLeakEarlyReturn() {
+  const response = await fetch(url);
+  if (!response.ok) {
+    tryCancelCatchThrowHelper(response);
+    return { ok: false }; // reported
+  }
+  return response;
+}
+
+function cancelLabelledResponse(a: Response, { label }: { label: string }, b: Response): void {
+  void a.body?.cancel();
+  void label;
+  void b;
+}
+
+export async function nonIdentifierParameterHelperWrongArgumentEarlyReturn() {
+  const response = await fetch(url);
+  if (flag) {
+    cancelLabelledResponse(otherResponse, { label: 'failed' }, response);
+    return { ok: false }; // reported
+  }
+  return response;
+}

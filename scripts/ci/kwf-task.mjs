@@ -1403,6 +1403,7 @@ function buildCommands(kind, input, options = {}) {
         GITHUB_WORKSPACE: workspaceRoot,
         POSTGRES_URL: POSTGRES_BASE_URL,
         CLOUD_AGENT_WORKERS_SHARD_COUNT: String(CLOUD_AGENT_WORKERS_SHARD_COUNT),
+        ...DISABLED_TEST_SELECTION_ENV,
       };
       if (files.length > 0) env.TARGETED_FILES = JSON.stringify(files);
       if (targetedFromTestOnly) env.TARGETED_FROM_TEST_ONLY = 'true';

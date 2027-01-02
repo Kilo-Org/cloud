@@ -3193,6 +3193,8 @@ const CACHE_KINDS = new Set([
   'mobile-test-shard',
   'workspace-packed-bin',
   'test-scripts-shard',
+  'web-test-shard',
+  'cloud-agent-row',
 ]);
 
 function resetFixture() {
@@ -3264,8 +3266,11 @@ function assertValidPlanHints(plan, { treeSha, policySha }) {
       `${task.key} matches the canonical tree hint payload`
     );
     assert.ok(CACHE_KINDS.has(task.input.kind), `${task.key} kind is allowlisted`);
+    const postgresWebShard = task.input.kind === 'web-test-shard' && task.input.mode === 'full';
     assert.ok(
-      task.profile === 'fast' || task.profile === 'normal',
+      task.profile === 'fast' ||
+        task.profile === 'normal' ||
+        (postgresWebShard && task.profile === 'postgres'),
       `${task.key} uses an allowed profile`
     );
   }
@@ -3471,10 +3476,11 @@ test('plans fail closed for cache hints on unsafe merge_group runs', () => {
     const webTasks = plan.tasks.filter(task => task.input.kind === 'web-test-shard');
     assert.ok(webTasks.length > 0);
     for (const task of webTasks) {
+      assert.equal(task.input.mode, 'related', `${task.key} stays in related mode`);
       assert.equal(
         Object.hasOwn(task, 'cacheKey'),
         false,
-        `${task.key} web-test-shard is outside the allowlist`
+        `${task.key} related web-test-shard is outside the allowlist`
       );
     }
   } finally {
@@ -3520,6 +3526,7 @@ test('plans fail closed for cache hints on unsafe merge_group runs', () => {
     );
     assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
     for (const task of plan.tasks) {
+      if (task.input.kind === 'web-test-shard' && task.input.mode === 'full') continue;
       if (task.profile === 'postgres' || task.input.kind === 'test-scripts-db') {
         assert.equal(
           Object.hasOwn(task, 'cacheKey'),
@@ -3531,6 +3538,74 @@ test('plans fail closed for cache hints on unsafe merge_group runs', () => {
   } finally {
     dbChange.git(['reset', '--quiet', '--hard', dbChange.base]);
     dbChange.git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('merge_group full web shards hint across normal and postgres while related stay unhinted', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const write = (rel, body) => {
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, body);
+    };
+    addWebShardPartitionFixture(write);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'web cache partition fixture']);
+    const partitionBase = git(['rev-parse', 'HEAD']).trim();
+
+    write('packages/db/src/index.ts', 'export const db = 5;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'web cache full trigger']);
+    const fullHead = git(['rev-parse', 'HEAD']).trim();
+    const fullTree = git(['rev-parse', 'HEAD^{tree}']).trim();
+    const plan = buildNativePlan(planInput(partitionBase, fullHead, { event: 'merge_group' }), {
+      cwd: dir,
+      policyRoot: repoRoot,
+    });
+    assertValidPlanHints(plan, { treeSha: fullTree, policySha: partitionBase });
+    const fullTasks = plan.tasks.filter(
+      task => task.input.kind === 'web-test-shard' && task.input.mode === 'full'
+    );
+    assert.equal(fullTasks.length, FULL_WEB_SHARDS.length);
+    assert.ok(
+      fullTasks.some(task => task.profile === 'normal'),
+      'pure web shards use the normal profile'
+    );
+    assert.ok(
+      fullTasks.some(task => task.profile === 'postgres'),
+      'database web shards use the postgres profile'
+    );
+    for (const task of fullTasks) {
+      assert.match(task.cacheKey, CACHE_KEY_RE, `${task.key} full web shard emits a t1 cacheKey`);
+    }
+
+    git(['reset', '--quiet', '--hard', partitionBase]);
+    git(['clean', '--quiet', '-f']);
+    write('apps/web/src/main.ts', "export const main = 'related';\n");
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'web cache related change']);
+    const relatedHead = git(['rev-parse', 'HEAD']).trim();
+    const relatedPlan = buildNativePlan(
+      planInput(partitionBase, relatedHead, { event: 'merge_group' }),
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(relatedPlan), { ok: true, problems: [] });
+    const relatedTasks = relatedPlan.tasks.filter(task => task.input.kind === 'web-test-shard');
+    assert.ok(relatedTasks.length > 0);
+    for (const task of relatedTasks) {
+      assert.equal(task.input.mode, 'related');
+      assert.equal(
+        Object.hasOwn(task, 'cacheKey'),
+        false,
+        `${task.key} related web shard emits no cacheKey`
+      );
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
   }
 });
 

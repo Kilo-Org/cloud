@@ -244,6 +244,49 @@ function eligibleCaseCatalog() {
         input: { kind: 'test-scripts-shard', shard: 1, total: 4 },
       }),
     ],
+    [
+      'web-test-shard full normal',
+      makeTask({
+        key: 'ci/web-test/shard-1',
+        obligations: ['web-test/shard-1'],
+        input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 96 },
+      }),
+    ],
+    [
+      'web-test-shard full postgres',
+      makeTask({
+        key: 'ci/web-test/shard-96',
+        profile: 'postgres',
+        obligations: ['web-test/shard-96'],
+        input: { kind: 'web-test-shard', mode: 'full', shard: 96, shardTotal: 96 },
+      }),
+    ],
+    [
+      'cloud-agent-row workers',
+      makeTask({
+        key: 'ci/cloud-agent-next/workers-1',
+        obligations: ['cloud-agent-next/workers-1'],
+        input: {
+          kind: 'cloud-agent-row',
+          row: 'workers-1',
+          targetedFiles: [],
+          targetedFromTestOnly: false,
+        },
+      }),
+    ],
+    [
+      'cloud-agent-row packed wrapper',
+      makeTask({
+        key: 'ci/cloud-agent-next/wrapper-other-3',
+        obligations: ['cloud-agent-next/wrapper-other-3', 'cloud-agent-next/wrapper-other-6'],
+        input: {
+          kind: 'cloud-agent-row',
+          row: 'wrapper-other-3+wrapper-other-6',
+          targetedFiles: [],
+          targetedFromTestOnly: false,
+        },
+      }),
+    ],
   ];
 }
 
@@ -258,7 +301,10 @@ test('merge_group and push emit exact-tree hints for the allowlisted kinds', () 
           tasks,
           event,
           originalObligationLanes: new Map(
-            task.obligations.map(obligation => [obligation, 'normal'])
+            task.obligations.map(obligation => [
+              obligation,
+              task.profile === 'postgres' ? 'postgres' : 'normal',
+            ])
           ),
         })
       );
@@ -276,6 +322,65 @@ test('merge_group and push emit exact-tree hints for the allowlisted kinds', () 
       );
     }
   }
+});
+
+test('postgres web-test-shard full hints key off the postgres profile and lane', () => {
+  const build = () =>
+    makeTask({
+      key: 'ci/web-test/shard-64',
+      profile: 'postgres',
+      obligations: ['web-test/shard-64'],
+      input: { kind: 'web-test-shard', mode: 'full', shard: 64, shardTotal: 96 },
+    });
+  for (const event of ['merge_group', 'push']) {
+    const task = build();
+    attachTreeCacheHints(
+      attachArgs({
+        tasks: [task],
+        event,
+        originalObligationLanes: new Map([['web-test/shard-64', 'postgres']]),
+      })
+    );
+    assert.match(task.cacheKey, EXPECTED_KEY_RE, `${event} postgres web shard emits t1 key`);
+    assert.equal(task.cacheKey, expectedHint(task), `${event} postgres hint payload matches`);
+  }
+  const pureShard = makeTask({
+    key: 'ci/web-test/shard-1',
+    obligations: ['web-test/shard-1'],
+    input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 96 },
+  });
+  attachTreeCacheHints(
+    attachArgs({
+      tasks: [pureShard],
+      originalObligationLanes: new Map([['web-test/shard-1', 'postgres']]),
+    })
+  );
+  assert.match(
+    pureShard.cacheKey,
+    EXPECTED_KEY_RE,
+    'normal-profile web shard accepts the raw postgres obligation lane'
+  );
+  const missingLane = build();
+  attachTreeCacheHints(
+    attachArgs({
+      tasks: [missingLane],
+      originalObligationLanes: new Map(),
+    })
+  );
+  assert.equal(Object.hasOwn(missingLane, 'cacheKey'), false, 'missing original lane fails closed');
+  const pullRequest = build();
+  attachTreeCacheHints(
+    attachArgs({
+      tasks: [pullRequest],
+      event: 'pull_request',
+      originalObligationLanes: new Map([['web-test/shard-64', 'postgres']]),
+    })
+  );
+  assert.equal(
+    Object.hasOwn(pullRequest, 'cacheKey'),
+    false,
+    'pull_request postgres web shard emits no cacheKey'
+  );
 });
 
 test('hints are deterministic and canonicalize task.input property order', () => {
@@ -303,7 +408,10 @@ test('pull_request and unsupported events never emit hints', () => {
           tasks,
           event,
           originalObligationLanes: new Map(
-            task.obligations.map(obligation => [obligation, 'normal'])
+            task.obligations.map(obligation => [
+              obligation,
+              task.profile === 'postgres' ? 'postgres' : 'normal',
+            ])
           ),
         })
       );
@@ -436,6 +544,28 @@ test('task eligibility fails closed for profiles, lanes, and dependencies', () =
       `profile ${String(profile)} emits no cacheKey`
     );
   }
+  const cloudAgentFast = makeTask({
+    key: 'ci/cloud-agent-next/workers-1',
+    profile: 'fast',
+    obligations: ['cloud-agent-next/workers-1'],
+    input: {
+      kind: 'cloud-agent-row',
+      row: 'workers-1',
+      targetedFiles: [],
+      targetedFromTestOnly: false,
+    },
+  });
+  attachTreeCacheHints(argsForTask(cloudAgentFast));
+  assert.equal(
+    Object.hasOwn(cloudAgentFast, 'cacheKey'),
+    false,
+    'cloud-agent-row fast profile emits no cacheKey'
+  );
+  assert.equal(
+    cloudAgentFast.cacheKey,
+    undefined,
+    'cloud-agent-row fast profile returns undefined'
+  );
   for (const lane of ['postgres', 'isolated', 'hosted', 'unknown', undefined]) {
     const task = makeTask();
     attachTreeCacheHints(
@@ -486,11 +616,6 @@ test('task eligibility fails closed for profiles, lanes, and dependencies', () =
 test('disallowed task kinds and malformed inputs emit no hints', () => {
   const disallowed = [
     [
-      'web-test-shard full',
-      'ci',
-      { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 2 },
-    ],
-    [
       'web-test-shard related',
       'ci',
       {
@@ -505,7 +630,7 @@ test('disallowed task kinds and malformed inputs emit no hints', () => {
     ['test-scripts-db', 'ci', { kind: 'test-scripts-db', suite: 'container-usage' }],
     ['test-scripts-db-shard', 'ci', { kind: 'test-scripts-db-shard', suite: 'container-usage' }],
     [
-      'cloud-agent-row',
+      'cloud-agent-row invalid row',
       'ci',
       { kind: 'cloud-agent-row', row: 'a', targetedFiles: [], targetedFromTestOnly: false },
     ],
@@ -584,6 +709,100 @@ test('disallowed task kinds and malformed inputs emit no hints', () => {
       'ci',
       { kind: 'test-scripts-shard', shard: 5, total: 4 },
       'ci/test-scripts/1/4',
+    ],
+    [
+      'web-test-shard full wrong total',
+      'ci',
+      { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 2 },
+      'ci/web-test/shard-1',
+    ],
+    [
+      'web-test-shard full shard past total',
+      'ci',
+      { kind: 'web-test-shard', mode: 'full', shard: 97, shardTotal: 96 },
+      'ci/web-test/shard-97',
+    ],
+    [
+      'web-test-shard full zero shard',
+      'ci',
+      { kind: 'web-test-shard', mode: 'full', shard: 0, shardTotal: 96 },
+      'ci/web-test/shard-1',
+    ],
+    [
+      'web-test-shard full extra key',
+      'ci',
+      {
+        kind: 'web-test-shard',
+        mode: 'full',
+        shard: 1,
+        shardTotal: 96,
+        files: ['apps/web/src/a.test.ts'],
+      },
+      'ci/web-test/shard-1',
+    ],
+    [
+      'web-test-shard related',
+      'ci',
+      {
+        kind: 'web-test-shard',
+        mode: 'related',
+        files: ['apps/web/src/a.test.ts'],
+        shard: 1,
+        shardTotal: 1,
+      },
+      'ci/web-test/related-shard-1/1',
+    ],
+    [
+      'cloud-agent-row postgres part',
+      'ci',
+      { kind: 'cloud-agent-row', row: 'other-pg-1', targetedFiles: [] },
+      'ci/cloud-agent-next/other-pg-1',
+    ],
+    [
+      'cloud-agent-row network other part',
+      'ci',
+      { kind: 'cloud-agent-row', row: 'other', targetedFiles: [] },
+      'ci/cloud-agent-next/other',
+    ],
+    [
+      'cloud-agent-row targeted part',
+      'ci',
+      { kind: 'cloud-agent-row', row: 'unit-targeted', targetedFiles: [] },
+      'ci/cloud-agent-next/unit-targeted',
+    ],
+    [
+      'cloud-agent-row targeted files',
+      'ci',
+      {
+        kind: 'cloud-agent-row',
+        row: 'unit-1',
+        targetedFiles: ['services/cloud-agent-next/src/unit/example.test.ts'],
+      },
+      'ci/cloud-agent-next/unit-1',
+    ],
+    [
+      'cloud-agent-row targeted from test only',
+      'ci',
+      { kind: 'cloud-agent-row', row: 'unit-1', targetedFromTestOnly: true },
+      'ci/cloud-agent-next/unit-1',
+    ],
+    [
+      'cloud-agent-row extra key',
+      'ci',
+      {
+        kind: 'cloud-agent-row',
+        row: 'unit-1',
+        targetedFiles: [],
+        targetedFromTestOnly: false,
+        lanes: true,
+      },
+      'ci/cloud-agent-next/unit-1',
+    ],
+    [
+      'cloud-agent-row malformed targeted files',
+      'ci',
+      { kind: 'cloud-agent-row', row: 'unit-1', targetedFiles: 'x' },
+      'ci/cloud-agent-next/unit-1',
     ],
     [
       'typecheck-group empty group',
@@ -752,21 +971,41 @@ test('hints key off the tree and policy, not the commit sha or clean changed fil
 test('a mixed task list only attaches cacheKey to eligible tasks', () => {
   const eligible = makeTask();
   const ineligible = makeTask({
-    key: 'ci/web-test/shard-1',
+    key: 'ci/web-test/related-shard-1/2',
     profile: 'postgres',
-    obligations: ['web-test/shard-1'],
-    input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 2 },
+    obligations: ['web-test/related-shard-1/2'],
+    input: {
+      kind: 'web-test-shard',
+      mode: 'related',
+      files: ['apps/web/src/a.test.ts'],
+      shard: 1,
+      shardTotal: 2,
+    },
+  });
+  const agentPostgres = makeTask({
+    key: 'ci/cloud-agent-next/other-pg-1',
+    profile: 'postgres',
+    obligations: ['cloud-agent-next/other-pg-1'],
+    input: {
+      kind: 'cloud-agent-row',
+      row: 'other-pg-1',
+      targetedFiles: [],
+      targetedFromTestOnly: false,
+    },
   });
   attachTreeCacheHints(
     attachArgs({
-      tasks: [eligible, ineligible],
+      tasks: [eligible, ineligible, agentPostgres],
       originalObligationLanes: new Map([
         ['typecheck/web', 'normal'],
-        ['web-test/shard-1', 'postgres'],
+        ['web-test/related-shard-1/2', 'postgres'],
+        ['cloud-agent-next/other-pg-1', 'postgres'],
       ]),
     })
   );
   assert.match(eligible.cacheKey, EXPECTED_KEY_RE);
   assert.equal(Object.hasOwn(ineligible, 'cacheKey'), false);
   assert.equal(ineligible.cacheKey, undefined);
+  assert.equal(Object.hasOwn(agentPostgres, 'cacheKey'), false);
+  assert.equal(agentPostgres.cacheKey, undefined);
 });

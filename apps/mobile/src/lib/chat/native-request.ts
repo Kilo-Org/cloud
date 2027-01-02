@@ -1,6 +1,7 @@
 /* eslint-disable no-bitwise -- the request identity uses a 32-bit digest matching the native module */
 import { type ModelRequest, type ToolDefinition } from '@kilocode/harness-sdk';
 
+import { createNativeToolCache } from './native-tool-cache';
 import { type NativeTool, nativeTools } from './native-tool-schema';
 import { offeredTools } from './offered-tools';
 
@@ -11,25 +12,15 @@ export const NATIVE_TOOL_SCHEMA_CACHE_MAX_ENTRIES = 128;
 /** Keys longer than this are not cached, so an oversized schema cannot grow memory. */
 export const NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH = 32 * 1024;
 
-type ToolSchemaCacheEntry = {
-  readonly tool: NativeTool | undefined;
-  readonly storedAt: number;
-};
-
-const toolSchemaCache = new Map<string, ToolSchemaCacheEntry>();
+const toolSchemaCache = createNativeToolCache<NativeTool | undefined>({
+  ttlMs: NATIVE_TOOL_SCHEMA_CACHE_TTL_MS,
+  maxEntries: NATIVE_TOOL_SCHEMA_CACHE_MAX_ENTRIES,
+  maxKeyLength: NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH,
+});
 
 /** Drops every cached converted tool schema. */
 export function clearNativeToolSchemaCache(): void {
   toolSchemaCache.clear();
-}
-
-function toolSchemaKey(tool: ToolDefinition): string | undefined {
-  try {
-    const key = JSON.stringify([tool.name, tool.description, tool.parameters]);
-    return key.length > NATIVE_TOOL_SCHEMA_CACHE_MAX_KEY_LENGTH ? undefined : key;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -39,33 +30,7 @@ function toolSchemaKey(tool: ToolDefinition): string | undefined {
  * its omission is not parsed and logged again on every request.
  */
 function cachedNativeTool(tool: ToolDefinition): NativeTool | undefined {
-  const key = toolSchemaKey(tool);
-  if (key === undefined) {
-    return nativeTools([tool]).tools[0];
-  }
-  const now = Date.now();
-  const entry = toolSchemaCache.get(key);
-  if (entry !== undefined) {
-    if (now - entry.storedAt >= NATIVE_TOOL_SCHEMA_CACHE_TTL_MS) {
-      toolSchemaCache.delete(key);
-    } else {
-      // A hit refreshes recency, so eviction drops the least recently used schema.
-      toolSchemaCache.delete(key);
-      toolSchemaCache.set(key, entry);
-      return entry.tool;
-    }
-  }
-  const toolSchema = nativeTools([tool]).tools[0];
-  toolSchemaCache.delete(key);
-  toolSchemaCache.set(key, { tool: toolSchema, storedAt: now });
-  while (toolSchemaCache.size > NATIVE_TOOL_SCHEMA_CACHE_MAX_ENTRIES) {
-    const oldest = toolSchemaCache.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    toolSchemaCache.delete(oldest);
-  }
-  return toolSchema;
+  return toolSchemaCache.getOrCompute(tool, () => nativeTools([tool]).tools[0]);
 }
 
 function convertedNativeTools(tools: readonly ToolDefinition[]): readonly NativeTool[] {

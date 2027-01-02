@@ -1,5 +1,6 @@
 import { type ToolDefinition } from '@kilocode/harness-sdk';
 
+import { createNativeToolCache } from './native-tool-cache';
 import { type NativeOmission, omittedTools } from './native-tool-schema';
 import { offeredTools } from './offered-tools';
 
@@ -10,25 +11,15 @@ export const NATIVE_TOOL_OMISSION_CACHE_MAX_ENTRIES = 128;
 /** Keys longer than this are not cached, so an oversized schema cannot grow memory. */
 export const NATIVE_TOOL_OMISSION_CACHE_MAX_KEY_LENGTH = 32 * 1024;
 
-type ToolOmissionCacheEntry = {
-  readonly omitted: readonly NativeOmission[];
-  readonly storedAt: number;
-};
-
-const toolOmissionCache = new Map<string, ToolOmissionCacheEntry>();
+const toolOmissionCache = createNativeToolCache<readonly NativeOmission[]>({
+  ttlMs: NATIVE_TOOL_OMISSION_CACHE_TTL_MS,
+  maxEntries: NATIVE_TOOL_OMISSION_CACHE_MAX_ENTRIES,
+  maxKeyLength: NATIVE_TOOL_OMISSION_CACHE_MAX_KEY_LENGTH,
+});
 
 /** Drops every cached tool omission analysis. */
 export function clearNativeToolOmissionCache(): void {
   toolOmissionCache.clear();
-}
-
-function toolOmissionKey(tool: ToolDefinition): string | undefined {
-  try {
-    const key = JSON.stringify([tool.name, tool.description, tool.parameters]);
-    return key.length > NATIVE_TOOL_OMISSION_CACHE_MAX_KEY_LENGTH ? undefined : key;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -41,33 +32,7 @@ function toolOmissionKey(tool: ToolDefinition): string | undefined {
  * carries the raw definition and a hit must return the same omissions.
  */
 function cachedToolOmission(tool: ToolDefinition): readonly NativeOmission[] {
-  const key = toolOmissionKey(tool);
-  if (key === undefined) {
-    return omittedTools(offeredTools([tool]));
-  }
-  const now = Date.now();
-  const entry = toolOmissionCache.get(key);
-  if (entry !== undefined) {
-    if (now - entry.storedAt >= NATIVE_TOOL_OMISSION_CACHE_TTL_MS) {
-      toolOmissionCache.delete(key);
-    } else {
-      // A hit refreshes recency, so eviction drops the least recently used tool.
-      toolOmissionCache.delete(key);
-      toolOmissionCache.set(key, entry);
-      return entry.omitted;
-    }
-  }
-  const omitted = omittedTools(offeredTools([tool]));
-  toolOmissionCache.delete(key);
-  toolOmissionCache.set(key, { omitted, storedAt: now });
-  while (toolOmissionCache.size > NATIVE_TOOL_OMISSION_CACHE_MAX_ENTRIES) {
-    const oldest = toolOmissionCache.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    toolOmissionCache.delete(oldest);
-  }
-  return omitted;
+  return toolOmissionCache.getOrCompute(tool, () => omittedTools(offeredTools([tool])));
 }
 
 /** Every offered tool's omissions, reusing the per-tool analysis on repeat calls. */

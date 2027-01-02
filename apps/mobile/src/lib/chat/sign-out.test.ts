@@ -482,6 +482,18 @@ describe('the centralized MCP teardown', () => {
     expect(omittedToolsSpy).toHaveBeenCalledTimes(2);
   });
 
+  it('clears the schema and omission caches independently', () => {
+    const cachedSchema = nativeRequestWithSchemaTool();
+    omittedToolsCached([schemaTool]);
+    omittedToolsCached([schemaTool]);
+    expect(omittedToolsSpy).toHaveBeenCalledTimes(1);
+
+    clearNativeToolSchemaCache();
+    expect(nativeRequestWithSchemaTool().tools?.[0]).not.toBe(cachedSchema.tools?.[0]);
+    omittedToolsCached([schemaTool]);
+    expect(omittedToolsSpy).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['remote MCP servers', REMOTE_MCP_SERVERS_KEY, seedSecuredPreferences],
     ['settings tools switch', SETTINGS_TOOLS_ENABLED_KEY, seedSecuredPreferences],

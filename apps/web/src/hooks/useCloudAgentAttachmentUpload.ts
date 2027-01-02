@@ -75,6 +75,12 @@ export type UseCloudAgentAttachmentUploadReturn = {
    * NOT released: the snapshot that owns them must decide that on settlement.
    */
   replaceAttachments: (attachments: CloudAgentAttachmentFile[]) => void;
+  /**
+   * Drop the visible attachments without releasing their pending-ledger rows.
+   * Used when the composer is retired across an account change: the rows must
+   * not be released under the next account's request context.
+   */
+  discardAttachments: () => void;
   hasUploadingAttachments: boolean;
   getAttachmentsData: () => CloudAgentAttachments | undefined;
   finalizeAttachments: () => Promise<CloudAgentAttachments | undefined>;
@@ -571,6 +577,21 @@ export function useCloudAgentAttachmentUpload(
       });
   }, []);
 
+  const discardAttachments = useCallback(() => {
+    attachmentsRef.current.forEach(attachment => {
+      if (shouldCancelCloudAgentAttachmentUpload(attachment.status)) {
+        cancelledAttachmentIdsRef.current.add(attachment.id);
+      }
+      const xhr = activeUploadsRef.current.get(attachment.id);
+      if (xhr) {
+        xhr.abort();
+        activeUploadsRef.current.delete(attachment.id);
+      }
+      if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+    });
+    setAttachments([]);
+  }, []);
+
   const getAttachmentsData = useCallback(
     () => buildCloudAgentAttachments(messageUuid, attachmentsRef.current),
     [messageUuid]
@@ -619,6 +640,7 @@ export function useCloudAgentAttachmentUpload(
     removeAttachment,
     clearAttachments,
     replaceAttachments,
+    discardAttachments,
     hasUploadingAttachments: attachments.some(attachment =>
       shouldCancelCloudAgentAttachmentUpload(attachment.status)
     ),

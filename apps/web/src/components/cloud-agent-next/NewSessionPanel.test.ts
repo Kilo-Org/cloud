@@ -85,8 +85,22 @@ const mockQueryClient = {
   query: jest.fn(async () => ({ status: 'unavailable', repositories: [] })),
 };
 const mockCreateLocalSession = jest.fn((_draft: unknown) => 'local-session-1');
-const mockClearDiscardedPrompt = jest.fn();
+let mockDiscardedPrompt: string | null = 'Fix the upload handoff';
+const mockClearDiscardedPrompt = jest.fn(() => {
+  mockDiscardedPrompt = null;
+});
 const mockReleaseMutate = jest.fn(async (_input: unknown) => undefined);
+let mockModeValue: string | undefined;
+let mockModeDisabled: boolean | undefined;
+let mockModeOnValueChange: ((value: string) => void) | undefined;
+let mockModelComboBoxDisabled: boolean | undefined;
+let mockModelOnValueChange: ((model: string) => void) | undefined;
+let mockVariantDisabled: boolean | undefined;
+let mockVariantOnValueChange: ((variant: string) => void) | undefined;
+let mockProfileDisabled: boolean | undefined;
+let mockProfileOnSelect: ((id: string | null) => void) | undefined;
+let mockEnvironmentDisabled: boolean | undefined;
+let mockEnvironmentOnChoose: ((id: string) => void) | undefined;
 let mockBrowserViewer: { status: string; kiloUserId?: string } = { status: 'loading' };
 let mockUtsStatus: { viewerSession: string | null } | null = null;
 let mockEligibility: { isEligible: boolean; accessLevel: 'full' | 'limited'; balance: number } = {
@@ -273,7 +287,7 @@ jest.mock('./local-sessions/LocalSessionsProvider', () => ({
     createLocalSession: (draft: unknown) => mockCreateLocalSession(draft),
     retryLocalSession: () => null,
     discardLocalSession: () => {},
-    discardedPrompt: 'Fix the upload handoff',
+    discardedPrompt: mockDiscardedPrompt,
     clearDiscardedPrompt: mockClearDiscardedPrompt,
     settleLocalSessions: () => {},
   }),
@@ -387,13 +401,20 @@ jest.mock('@kilocode/cloud-agent-sdk/message-id', () => ({
 jest.mock('@/components/SetPageTitle', () => ({ SetPageTitle: () => null }));
 jest.mock('./CloudAgentModeCombobox', () => ({
   CloudAgentModeCombobox: ({
+    value,
     onValueChange,
     customOptions,
+    disabled,
   }: {
+    value?: string;
     onValueChange: (value: string) => void;
     customOptions?: { value: string; label: string }[];
-  }) =>
-    createElement(
+    disabled?: boolean;
+  }) => {
+    mockModeValue = value;
+    mockModeDisabled = disabled;
+    mockModeOnValueChange = onValueChange;
+    return createElement(
       'div',
       null,
       (customOptions ?? []).map(option =>
@@ -403,36 +424,81 @@ jest.mock('./CloudAgentModeCombobox', () => ({
           option.label
         )
       )
-    ),
+    );
+  },
 }));
 jest.mock('@/components/shared/ModelCombobox', () => ({
-  ModelCombobox: ({ value }: { value?: string }) => {
+  ModelCombobox: ({
+    value,
+    disabled,
+    onValueChange,
+  }: {
+    value?: string;
+    disabled?: boolean;
+    onValueChange?: (model: string) => void;
+  }) => {
     mockModelComboboxValue = value;
+    mockModelComboBoxDisabled = disabled;
+    mockModelOnValueChange = onValueChange;
     return null;
   },
 }));
-jest.mock('@/components/shared/VariantCombobox', () => ({ VariantCombobox: () => null }));
+jest.mock('@/components/shared/VariantCombobox', () => ({
+  VariantCombobox: ({
+    disabled,
+    onValueChange,
+  }: {
+    disabled?: boolean;
+    onValueChange?: (variant: string) => void;
+  }) => {
+    mockVariantDisabled = disabled;
+    mockVariantOnValueChange = onValueChange;
+    return null;
+  },
+}));
 jest.mock('@/components/shared/InsufficientBalanceBanner', () => ({
   InsufficientBalanceBanner: () => null,
 }));
 jest.mock('@/components/cloud-agent/ProfilePickerPopover', () => ({
-  ProfilePickerPopover: () => null,
+  ProfilePickerPopover: ({
+    disabled,
+    onOverrideProfileSelect,
+  }: {
+    disabled?: boolean;
+    onOverrideProfileSelect?: (id: string | null) => void;
+  }) => {
+    mockProfileDisabled = disabled;
+    mockProfileOnSelect = onOverrideProfileSelect;
+    return null;
+  },
 }));
 jest.mock('./BrowseCommandsDialog', () => ({ BrowseCommandsDialog: () => null }));
 jest.mock('./MobileToolbarPopover', () => ({ MobileToolbarPopover: () => null }));
 jest.mock('./MobileSidebarToggle', () => ({ MobileSidebarToggle: () => null }));
-jest.mock('./AttachmentPreviewStrip', () => ({ AttachmentPreviewStrip: () => null }));
+jest.mock('./AttachmentPreviewStrip', () => ({
+  AttachmentPreviewStrip: ({ attachments }: { attachments: { file: File }[] }) =>
+    createElement(
+      'div',
+      { 'data-attachment-preview': 'true' },
+      attachments.map(attachment => attachment.file.name).join(',')
+    ),
+}));
 jest.mock('./RepositoryEnvironmentChip', () => ({
   RepositoryEnvironmentChip: ({
     onChooseEnvironment,
+    disabled,
   }: {
     onChooseEnvironment: (environmentId: string) => void;
-  }) =>
-    createElement(
+    disabled?: boolean;
+  }) => {
+    mockEnvironmentDisabled = disabled;
+    mockEnvironmentOnChoose = onChooseEnvironment;
+    return createElement(
       'button',
-      { onClick: () => onChooseEnvironment('environment-1') },
+      { disabled, onClick: () => onChooseEnvironment('environment-1') },
       'Choose test environment'
-    ),
+    );
+  },
 }));
 jest.mock('./RepositoryProviderOnboardingPanel', () => ({
   RepositoryProviderOnboardingPanel: () => null,
@@ -623,18 +689,25 @@ async function waitForStartButton(container: HTMLElement): Promise<HTMLButtonEle
 }
 
 class MockXMLHttpRequest {
+  static instances: MockXMLHttpRequest[] = [];
+  static autoComplete = true;
   readonly upload: { onprogress: ((event: ProgressEvent) => void) | null } = { onprogress: null };
   status = 200;
+  aborted = false;
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onabort: (() => void) | null = null;
 
+  constructor() {
+    MockXMLHttpRequest.instances.push(this);
+  }
   open() {}
   setRequestHeader() {}
   send() {
-    queueMicrotask(() => this.onload?.());
+    if (MockXMLHttpRequest.autoComplete) queueMicrotask(() => this.onload?.());
   }
   abort() {
+    this.aborted = true;
     this.onabort?.();
   }
 }
@@ -651,6 +724,10 @@ type HandoffDraft = {
 };
 
 let NewSessionPanel: typeof NewSessionPanelComponent;
+
+beforeEach(() => {
+  mockDiscardedPrompt = 'Fix the upload handoff';
+});
 
 describe('NewSessionPanel slash-command combobox', () => {
   it('exposes combobox state and links to the active option', async () => {
@@ -1998,11 +2075,34 @@ describe('NewSessionPanel draft retirement', () => {
     mockEnvironments = [];
     mockEnvironmentListFailed = false;
     mockUploadUrlRequest = undefined;
+    mockModelCatalog = {
+      data: mockDefaultModelCatalog.data.map((model, index) =>
+        index === 0 ? { ...model, opencode: { variants: { medium: {}, high: {} } } } : model
+      ),
+    };
+    mockModelPreferences = { lastSelected: null, isLoading: false, setLastSelected: jest.fn() };
+    mockModelComboboxValue = undefined;
+    mockModeValue = undefined;
+    mockModeDisabled = undefined;
+    mockModeOnValueChange = undefined;
+    mockModelComboBoxDisabled = undefined;
+    mockModelOnValueChange = undefined;
+    mockVariantDisabled = undefined;
+    mockVariantOnValueChange = undefined;
+    mockProfileDisabled = undefined;
+    mockProfileOnSelect = undefined;
+    mockEnvironmentDisabled = undefined;
+    mockEnvironmentOnChoose = undefined;
+    MockXMLHttpRequest.instances = [];
+    MockXMLHttpRequest.autoComplete = true;
   });
 
   afterEach(() => {
     mockBrowserViewer = { status: 'loading' };
     mockUtsStatus = null;
+    mockModelCatalog = mockDefaultModelCatalog;
+    MockXMLHttpRequest.autoComplete = true;
+    MockXMLHttpRequest.instances = [];
     delete (globalThis as { XMLHttpRequest?: typeof XMLHttpRequest }).XMLHttpRequest;
   });
 
@@ -2017,6 +2117,12 @@ describe('NewSessionPanel draft retirement', () => {
       act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
       const startButton = await waitForStartButton(dom.container);
       expect(textareaValue(dom.container)).toBe('Fix the upload handoff');
+      const staleModeChange = mockModeOnValueChange;
+      const staleModelChange = mockModelOnValueChange;
+      const staleVariantChange = mockVariantOnValueChange;
+      const staleProfileSelect = mockProfileOnSelect;
+      const staleEnvironmentChoose = mockEnvironmentOnChoose;
+      expect(mockVariantDisabled).toBe(false);
 
       dispatchStorage('unrelated-key', 'changed', window.localStorage);
       dispatchStorage(
@@ -2028,10 +2134,27 @@ describe('NewSessionPanel draft retirement', () => {
       expect(startButton.hasAttribute('disabled')).toBe(false);
       expect(textareaValue(dom.container)).toBe('Fix the upload handoff');
 
+      const clearCallsBefore = mockClearDiscardedPrompt.mock.calls.length;
       dispatchStorage('nextauth.message', peerSignOutNotice, window.localStorage);
 
       expectComposerRetired(dom.container);
-      expect(mockClearDiscardedPrompt).toHaveBeenCalled();
+      expect(mockClearDiscardedPrompt.mock.calls.length).toBe(clearCallsBefore + 1);
+      expect(mockModeDisabled).toBe(true);
+      expect(mockModelComboBoxDisabled).toBe(true);
+      expect(mockProfileDisabled).toBe(true);
+      expect(mockEnvironmentDisabled).toBe(true);
+      expect(mockModeValue).toBe('code');
+      expect(mockModelComboboxValue).toBe('');
+      act(() => {
+        staleModeChange?.('plan');
+        staleModelChange?.('model-2');
+        staleVariantChange?.('high');
+        staleProfileSelect?.('profile-1');
+        staleEnvironmentChoose?.('environment-1');
+      });
+      expect(mockModelPreferences.setLastSelected).not.toHaveBeenCalled();
+      expect(mockModeValue).toBe('code');
+      expect(mockModelComboboxValue).toBe('');
       act(() => changeTextareaValue(dom.container, 'attempted after retirement'));
       expect(textareaValue(dom.container)).toBe('');
       act(() => startButton.click());
@@ -2095,6 +2218,7 @@ describe('NewSessionPanel draft retirement', () => {
   it('drops retired attachments without asking the next session to release them', async () => {
     mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-a' };
     mockUtsStatus = { viewerSession: 'session-a' };
+    MockXMLHttpRequest.autoComplete = false;
     Object.assign(globalThis, { XMLHttpRequest: MockXMLHttpRequest });
     const dom = installLinkedomDom();
     const root = createRoot(dom.container);
@@ -2107,14 +2231,27 @@ describe('NewSessionPanel draft retirement', () => {
           new File(['handoff'], 'handoff.txt', { type: 'text/plain' }),
         ]);
       });
-      await waitForStartButton(dom.container);
+      expect(
+        dom.container.querySelector('[data-attachment-preview="true"]')?.textContent
+      ).toContain('handoff.txt');
+      for (let attempt = 0; attempt < 80 && MockXMLHttpRequest.instances.length === 0; attempt++) {
+        await act(async () => {
+          await new Promise(resolve => setTimeout(resolve, 0));
+        });
+      }
       expect(mockUploadUrlRequest).toBeDefined();
+      const xhr = MockXMLHttpRequest.instances[0];
+      if (!xhr) throw new Error('Upload XHR was not created');
+      expect(xhr.onload).not.toBeNull();
+      expect(xhr.aborted).toBe(false);
 
       mockBrowserViewer = { status: 'authenticated', kiloUserId: 'user-b' };
       mockUtsStatus = { viewerSession: 'session-b' };
       act(() => root.render(createElement(NewSessionPanel, { userId: 'user-a' })));
 
       expectComposerRetired(dom.container);
+      expect(dom.container.querySelector('[data-attachment-preview="true"]')).toBeNull();
+      expect(xhr.aborted).toBe(true);
       expect(mockReleaseMutate).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());

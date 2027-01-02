@@ -310,6 +310,61 @@ describe('cloud agent attachment upload progress', () => {
   });
 });
 
+describe('cloud agent attachment discarding', () => {
+  it('revokes outgoing preview URLs when discarded', async () => {
+    const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+    const previous = {
+      window: globalThis.window,
+      document: globalThis.document,
+      XMLHttpRequest: globalThis.XMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    Object.assign(globalThis, {
+      window,
+      document: window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const revokeSpy = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const root = createRoot(container);
+    let api: ReturnType<typeof useCloudAgentAttachmentUpload> | undefined;
+    function Harness() {
+      api = useCloudAgentAttachmentUpload({ messageUuid: 'message-1' });
+      return null;
+    }
+
+    try {
+      act(() => root.render(createElement(Harness)));
+      act(() =>
+        api?.replaceAttachments([
+          {
+            id: 'image-1',
+            file: createFile('diagram.png', 'image/png'),
+            contentType: 'image/png',
+            kind: 'image',
+            previewUrl: 'blob:old-preview',
+            status: 'complete',
+            progress: 100,
+            r2Key: 'uploads/image-1',
+          },
+        ])
+      );
+      expect(api?.attachments).toHaveLength(1);
+
+      act(() => api?.discardAttachments());
+
+      expect(api?.attachments).toEqual([]);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:old-preview');
+    } finally {
+      await act(async () => root.unmount());
+      revokeSpy.mockRestore();
+      Object.assign(globalThis, previous);
+    }
+  });
+});
+
 describe('cloud agent attachment descriptors and limits', () => {
   it('builds canonical attachments from completed uploads in display order', () => {
     const attachments: CloudAgentAttachmentFile[] = [

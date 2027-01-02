@@ -128,6 +128,7 @@ export function LocalSessionsProvider({
     []
   );
   const mountedRef = useRef(true);
+  const retiredRef = useRef(false);
   const pendingRetriesRef = useRef(new Set<() => void>());
   // Resolves false when cleanup cancels the wait, so the caller stops retrying.
   const waitForRetry = useCallback(
@@ -165,7 +166,7 @@ export function LocalSessionsProvider({
       for (let tries = 0; ; tries++) {
         try {
           const serverId = await sendRef.current(session, attempt);
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || retiredRef.current) return;
           if (serverId === attempt.kiloSessionId) {
             settle({ state: 'synced' });
           } else {
@@ -174,7 +175,7 @@ export function LocalSessionsProvider({
           }
           return;
         } catch (error) {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || retiredRef.current) return;
           const delay = IN_PROGRESS_RETRY_DELAYS_MS[tries];
           if (delay === undefined || !isCloudSessionCreationInProgressError(error)) {
             settle(failedSync(error, canReleaseUploads));
@@ -182,7 +183,13 @@ export function LocalSessionsProvider({
           }
           canReleaseUploads = false;
           if (!(await waitForRetry(delay))) return;
-          if (!mountedRef.current || !localSessionsRef.current.some(isCurrent)) return;
+          if (
+            !mountedRef.current ||
+            retiredRef.current ||
+            !localSessionsRef.current.some(isCurrent)
+          ) {
+            return;
+          }
         }
       }
     },
@@ -218,6 +225,7 @@ export function LocalSessionsProvider({
   const createLocalSession = useCallback(
     (draft: LocalSessionDraft) => {
       const attempt = newAttempt();
+      if (retiredRef.current) return attempt.kiloSessionId;
       const session: LocalSession = {
         ...draft,
         ...attempt,
@@ -233,6 +241,7 @@ export function LocalSessionsProvider({
 
   const retryLocalSession = useCallback(
     (kiloSessionId: string) => {
+      if (retiredRef.current) return null;
       const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
       if (!session || session.sync.state !== 'failed') return null;
 
@@ -266,6 +275,7 @@ export function LocalSessionsProvider({
 
   const discardLocalSession = useCallback(
     (kiloSessionId: string) => {
+      if (retiredRef.current) return;
       const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
       if (!session) return;
       updateLocalSessions(previous =>
@@ -281,7 +291,15 @@ export function LocalSessionsProvider({
   );
 
   const clearDiscardedPrompt = useCallback(() => setDiscardedPrompt(null), []);
-  useRetireSecretDrafts(clearDiscardedPrompt, { skipInitial: true });
+  const retireLocalSessions = useCallback(() => {
+    retiredRef.current = true;
+    for (const cancel of [...pendingRetriesRef.current]) cancel();
+    pendingRetriesRef.current.clear();
+    updateLocalSessions(() => []);
+    setDiscardedPrompt(null);
+    writeStoredLocalSessions(storageKey, []);
+  }, [storageKey, updateLocalSessions]);
+  useRetireSecretDrafts(retireLocalSessions, { skipInitial: true });
 
   const settleLocalSessions = useCallback(
     (listedIds: ReadonlySet<string>, openSessionId: string | null) => {

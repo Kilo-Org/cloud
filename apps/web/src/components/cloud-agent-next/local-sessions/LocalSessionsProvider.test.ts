@@ -141,6 +141,18 @@ describe('LocalSessionsProvider discard ownership', () => {
     return id;
   }
 
+  function dispatchStorage(
+    key: string | null,
+    newValue: string | null,
+    storageArea: unknown = null
+  ) {
+    act(() => {
+      const event = new window.Event('storage');
+      Object.assign(event, { key, newValue, storageArea });
+      window.dispatchEvent(event);
+    });
+  }
+
   it('drops a discarded prompt when another tab announces sign-out', async () => {
     mount(async () => {
       throw definitiveError;
@@ -148,18 +160,6 @@ describe('LocalSessionsProvider discard ownership', () => {
     const id = await create();
     act(() => sessions.discardLocalSession(id));
     expect(sessions.discardedPrompt).toBe('Fix this');
-
-    const dispatchStorage = (
-      key: string | null,
-      newValue: string | null,
-      storageArea: unknown = null
-    ) => {
-      act(() => {
-        const event = new window.Event('storage');
-        Object.assign(event, { key, newValue, storageArea });
-        window.dispatchEvent(event);
-      });
-    };
 
     dispatchStorage('unrelated-key', 'changed');
     dispatchStorage(
@@ -178,6 +178,36 @@ describe('LocalSessionsProvider discard ownership', () => {
       JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
     );
     expect(sessions.discardedPrompt).toBeNull();
+  });
+
+  it('retires stored local sessions on peer sign-out and blocks later discard or retry', async () => {
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] });
+    const send = jest
+      .fn<SendLocalSession>()
+      .mockRejectedValue({ message: 'creation_in_progress', data: { code: 'CONFLICT' } });
+    mount(send);
+    const id = await create();
+    expect(sessions.localSessions).toHaveLength(1);
+    expect(window.sessionStorage.getItem('test')).not.toBeNull();
+    expect(jest.getTimerCount()).toBe(1);
+
+    dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+
+    expect(sessions.localSessions).toEqual([]);
+    expect(sessions.discardedPrompt).toBeNull();
+    expect(window.sessionStorage.getItem('test')).toBeNull();
+    expect(jest.getTimerCount()).toBe(0);
+    act(() => sessions.discardLocalSession(id));
+    expect(sessions.discardedPrompt).toBeNull();
+    expect(sessions.retryLocalSession(id)).toBeNull();
+
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10000);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('cleans up a definitively failed session once and restores its prompt', async () => {

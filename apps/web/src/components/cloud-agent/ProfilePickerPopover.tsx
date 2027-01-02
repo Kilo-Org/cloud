@@ -47,6 +47,7 @@ type ProfilePickerPopoverProps = {
   platform?: 'github' | 'gitlab';
   /** The session's environment. A V2 environment skips the repo binding; the effective default still applies. */
   environment?: { repositories?: unknown } | null;
+  disabled?: boolean;
 };
 
 export function ProfilePickerPopover({
@@ -57,6 +58,7 @@ export function ProfilePickerPopover({
   repoFullName,
   platform,
   environment,
+  disabled = false,
 }: ProfilePickerPopoverProps) {
   const [open, setOpen] = useState(false);
   const [pickingOverride, setPickingOverride] = useState(false);
@@ -70,6 +72,9 @@ export function ProfilePickerPopover({
   useEffect(() => {
     if (!open) setPickingOverride(false);
   }, [open]);
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   const openManageProfiles = (section: ProfilesSection) => {
     setTargetSection(section);
@@ -131,14 +136,16 @@ export function ProfilePickerPopover({
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={disabled ? false : open} onOpenChange={disabled ? undefined : setOpen}>
         <PopoverTrigger asChild>
           <button
             type="button"
+            disabled={disabled}
             className={cn(
               contextSegmentClassName,
               interactiveContextSegmentClassName,
-              open && 'bg-muted/60 text-foreground'
+              open && 'bg-muted/60 text-foreground',
+              disabled && 'cursor-not-allowed opacity-50'
             )}
           >
             <Layers className="size-3.5 shrink-0" aria-hidden="true" />

@@ -374,6 +374,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const [selectedProfileId, setSelectedProfileId] = useAtom(selectedProfileIdAtom);
   const resetSessionForm = useSetAtom(resetSessionFormAtom);
+  const handleProfileSelect = useCallback(
+    (id: string | null) => {
+      if (draftRetiredRef.current) return;
+      setSelectedProfileId(id);
+    },
+    [setSelectedProfileId]
+  );
 
   useEffect(() => {
     safeLocalStorage.removeItem('cloud-agent:devcontainer-enabled');
@@ -395,6 +402,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const availableVariants = modelOptions.find(m => m.id === model)?.variants ?? [];
 
   useEffect(() => {
+    if (draftRetiredRef.current) return;
     if (modelOptions.length === 0) {
       if (model) {
         setModel('');
@@ -438,8 +446,14 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     serverLastSelected,
   ]);
 
+  const handleModeChange = useCallback((nextMode: AgentMode) => {
+    if (draftRetiredRef.current) return;
+    setMode(nextMode);
+  }, []);
+
   const handleModelChange = useCallback(
     (newModel: string) => {
+      if (draftRetiredRef.current) return;
       setModel(newModel);
       setIsModelUserSelected(true);
       const serverVariant =
@@ -461,6 +475,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const handleVariantChange = useCallback(
     (newVariant: string) => {
+      if (draftRetiredRef.current) return;
       setVariant(newVariant);
       if (model) {
         persistServerLastSelected({
@@ -617,7 +632,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     repository: environmentRepository,
   });
   const repositoryEnvironment = sessionEnvironment.environment;
-  const { requestedEnvironment } = sessionEnvironment;
+  const { requestedEnvironment, resetEnvironment } = sessionEnvironment;
   const startValidationMessage =
     startValidation?.field === 'repository'
       ? !selectedRepo && !hasPublicRepo
@@ -768,7 +783,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   );
 
   const commitStackedSelection = useCallback(() => {
-    if (!stackedTarget || !stackedSource) return;
+    if (draftRetiredRef.current || !stackedTarget || !stackedSource) return;
     setPickedRepo(selectedRepo);
     setPickedPlatform(selectedPlatform);
     setPickedGitHubIntegrationId(selectedGitHubIntegrationId);
@@ -1521,18 +1536,27 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     setDraftRetired(true);
     setPrompt('');
     clearDiscardedPrompt();
+    setMode('code');
+    setModel('');
+    setVariant(undefined);
+    setIsModelUserSelected(false);
+    setIsRepoUserSelected(false);
+    setPickedPlatform('github');
     setPickedRepo('');
     setPickedGitHubIntegrationId(undefined);
     setPickedPublicRepoUrl('');
+    setRepoPopoverOpen(false);
     setStackedWorkspaceTarget(null);
     setShowAutocomplete(false);
     setSelectedIndex(0);
     setStartValidation(null);
     resetSessionForm();
-    attachmentUpload.replaceAttachments([]);
+    resetEnvironment();
+    attachmentUpload.discardAttachments();
   }, [
     attachmentUpload,
     clearDiscardedPrompt,
+    resetEnvironment,
     resetSessionForm,
     setSelectedIndex,
     setShowAutocomplete,
@@ -1756,7 +1780,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
             {/* Mobile: single trigger that opens Mode + Model + Variant */}
             <MobileToolbarPopover
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={handleModeChange}
               model={displayModel}
               modelOptions={modelOptions}
               onModelChange={handleModelChange}
@@ -1764,6 +1788,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               variant={displayVariant}
               availableVariants={displayVariants}
               onVariantChange={handleVariantChange}
+              disabled={draftRetired}
               modelPickerDisabled={hasAgentModelOverride}
               modelPickerTooltip={
                 hasAgentModelOverride ? `Locked by agent "${pinnedAgent.agentName}"` : undefined
@@ -1780,8 +1805,9 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
             <div className="hidden md:contents">
               <CloudAgentModeCombobox
                 value={mode}
-                onValueChange={setMode}
+                onValueChange={handleModeChange}
                 customOptions={customModeOptions}
+                disabled={draftRetired}
                 variant="compact"
                 className="min-w-0"
               />
@@ -1804,6 +1830,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                   models={modelOptions}
                   value={model}
                   onValueChange={handleModelChange}
+                  disabled={draftRetired}
                   isLoading={!modelsData}
                   variant="compact"
                   className="min-w-0"
@@ -1830,12 +1857,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                       variants={availableVariants}
                       value={variant}
                       onValueChange={handleVariantChange}
+                      disabled={draftRetired}
                       className="min-w-0"
                     />
                   )}
             </div>
 
-            {slashCommands.length > 0 && (
+            {!draftRetired && slashCommands.length > 0 && (
               <div className="hidden xl:block">
                 <BrowseCommandsDialog commands={slashCommands} />
               </div>
@@ -1927,14 +1955,22 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                   </SegmentText>
                 </span>
               ) : (
-                <Popover open={repoPopoverOpen} onOpenChange={setRepoPopoverOpen}>
+                <Popover
+                  open={!draftRetired && repoPopoverOpen}
+                  onOpenChange={open => {
+                    if (open && draftRetiredRef.current) return;
+                    setRepoPopoverOpen(open);
+                  }}
+                >
                   <PopoverTrigger asChild>
                     <button
                       type="button"
+                      disabled={draftRetired}
                       className={cn(
                         contextSegmentClassName,
                         interactiveContextSegmentClassName,
-                        selectedRepo && 'text-foreground'
+                        selectedRepo && 'text-foreground',
+                        draftRetired && 'cursor-not-allowed opacity-50'
                       )}
                     >
                       <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
@@ -2077,6 +2113,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                     stackedSource ? 'ready' : stackedSourceQuery.isError ? 'missing' : 'loading'
                   }
                   onRemove={() => {
+                    if (draftRetiredRef.current) return;
                     commitStackedSelection();
                     setStackedWorkspaceTarget(null);
                   }}
@@ -2092,19 +2129,22 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 environments={sessionEnvironment.matches}
                 environment={repositoryEnvironment}
                 onChooseEnvironment={environmentId => {
+                  if (draftRetiredRef.current) return;
                   setStartValidation(null);
                   sessionEnvironment.chooseEnvironment(environmentId);
                 }}
                 selectedProfileId={selectedProfileId}
+                disabled={draftRetired}
               />
               <ProfilePickerPopover
                 organizationId={organizationId}
                 currentUserId={userId}
                 selectedOverrideProfileId={selectedProfileId}
-                onOverrideProfileSelect={setSelectedProfileId}
+                onOverrideProfileSelect={handleProfileSelect}
                 repoFullName={selectedRepo || undefined}
                 platform={profileBindingPlatform}
                 environment={repositoryEnvironment}
+                disabled={draftRetired}
               />
             </div>
           </div>

@@ -4,6 +4,7 @@ import { captureException } from '@sentry/nextjs';
 import { SECURITY_AUTO_ANALYSIS_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError, fetchWithinBudget } from '@/lib/bounded-service-fetch';
+import { readBoundedResponseJson } from '@/lib/bounded-response-body';
 import { sanitizeErrorForTelemetry } from '@/lib/sanitize-error-for-telemetry';
 import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
@@ -32,6 +33,7 @@ type CallbackStage =
   | 'worker_response';
 
 const MAX_ERROR_MESSAGE_LENGTH = 1000;
+const MAX_WORKER_RESPONSE_BYTES = 1024 * 1024;
 
 function normalizeErrorForTelemetry(error: unknown): unknown {
   if (error instanceof Error || typeof error !== 'object' || error === null) return error;
@@ -200,7 +202,10 @@ export async function POST(
       }
     );
     stage = 'worker_response';
-    const workerBody: unknown = await workerResponse.json();
+    const workerBody: unknown = await readBoundedResponseJson(
+      workerResponse,
+      MAX_WORKER_RESPONSE_BYTES
+    );
     return NextResponse.json(workerBody, { status: workerResponse.status });
   } catch (error) {
     const secrets = [

@@ -8,6 +8,7 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { captureException } from '@sentry/nextjs';
 import { parseDatabaseMetrics, type DatabaseMetrics } from '@/lib/supabase-pool-metrics';
+import { readBoundedResponseText } from '@/lib/bounded-response-body';
 import {
   databaseLabelFromRef,
   KNOWN_DATABASE_TARGETS,
@@ -18,6 +19,8 @@ import {
  * default targets; an explicitly set SUPABASE_DATABASE_REFS override is still honored
  * during rollout.
  */
+const MAX_METRICS_RESPONSE_BYTES = 4 * 1024 * 1024;
+
 function getDatabaseRefs(): string[] {
   const fallback = KNOWN_DATABASE_TARGETS.map(target => target.ref);
   const raw = getEnvVariable('SUPABASE_DATABASE_REFS');
@@ -54,7 +57,7 @@ async function scrapeDatabase(
     return { metrics: null, error };
   }
 
-  const text = await response.text();
+  const text = await readBoundedResponseText(response, MAX_METRICS_RESPONSE_BYTES);
   const parsed = parseDatabaseMetrics(text);
 
   return {

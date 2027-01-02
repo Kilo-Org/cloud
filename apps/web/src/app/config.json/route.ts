@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readBoundedResponseJson } from '@/lib/bounded-response-body';
 import { kiloExtras } from './extras';
 
 /**
@@ -12,6 +13,7 @@ import { kiloExtras } from './extras';
 
 const UPSTREAM = 'https://opencode.ai/config.json';
 const CACHE_SECONDS = 60 * 60; // 1 hour
+const MAX_UPSTREAM_BYTES = 1024 * 1024;
 
 export type Schema = Record<string, unknown>;
 
@@ -84,7 +86,7 @@ export async function GET() {
   }
   let upstream: Schema;
   try {
-    upstream = (await res.json()) as Schema;
+    upstream = (await readBoundedResponseJson(res, MAX_UPSTREAM_BYTES)) as Schema;
   } catch {
     return NextResponse.json(
       { error: `upstream ${UPSTREAM} returned invalid JSON` },

@@ -311,10 +311,23 @@ describe('POST /api/auth/verify-turnstile siteverify failure attribution', () =>
       'malformed JSON test-turnstile-secret turnstile-token 192.0.2.1'
     );
     const upstream = new Response('{"success":', { status: 200 });
-    jest.spyOn(upstream, 'json').mockRejectedValueOnce(failure);
     jest.mocked(global.fetch).mockResolvedValueOnce(upstream);
+    const actualParse = JSON.parse;
+    const parseSpy = jest
+      .spyOn(JSON, 'parse')
+      .mockImplementationOnce(actualParse)
+      .mockImplementationOnce(() => {
+        throw failure;
+      });
 
-    const response = await POST(request());
+    let response: Response;
+    let parseCalls = 0;
+    try {
+      response = await POST(request());
+      parseCalls = parseSpy.mock.calls.length;
+    } finally {
+      parseSpy.mockRestore();
+    }
 
     expect(response.status).toBe(503);
     await expect(response.json()).resolves.toEqual({
@@ -328,6 +341,7 @@ describe('POST /api/auth/verify-turnstile siteverify failure attribution', () =>
         errorName: 'SyntaxError',
       },
     ]);
+    expect(parseCalls).toBe(2);
     expect(String(errorSpy.mock.calls[0]?.[0])).not.toContain(failure.message);
     expect(captureException).toHaveBeenCalledTimes(1);
     const [captured, context] = jest.mocked(captureException).mock.calls[0] ?? [];

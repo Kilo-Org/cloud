@@ -52,6 +52,7 @@ import {
   type PersonalEnvironmentBuildRead,
 } from '../shared/personal-environment-build-read.js';
 import { kiloApiWriteSessionKey } from '../uts-write-procedures.js';
+import { KILO_API_READ_PATHS } from '../uts-read-procedures.js';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { createWorktreeChatAdmission } from '../worktree-chat-admission.js';
 import {
@@ -265,17 +266,7 @@ function readRouteOf(
   pathname: string,
   requestOrg: string | undefined
 ): { route: 'sessions.read' | 'sessions.read.org'; requestOrg?: string } | null {
-  const isRead =
-    pathname === '/trpc/getSession' ||
-    pathname === '/trpc/getPreparationAttempts' ||
-    pathname === '/trpc/getSandboxStatus' ||
-    pathname === '/trpc/getWorktreeChanges' ||
-    pathname === '/trpc/getWorktreeFile' ||
-    pathname === '/trpc/listPreviewServices' ||
-    pathname === '/trpc/getWorkspaceSnapshotRecovery' ||
-    pathname === '/trpc/listWorkspaceArtifacts' ||
-    pathname === '/trpc/getWorkspaceArtifactDownloadUrl';
-  if (!isRead) return null;
+  if (!KILO_API_READ_PATHS.has(pathname)) return null;
   return requestOrg === undefined
     ? { route: 'sessions.read' }
     : { route: 'sessions.read.org', requestOrg };

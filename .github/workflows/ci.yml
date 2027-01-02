@@ -2512,7 +2512,7 @@ jobs:
   # The same call in the full mode, where it waits for the verdict. It is its own
   # job because `needs` cannot differ by mode: a skipped `full-tests` in the
   # needs of the job above would delay it and could skip the called jobs. The
-  # name stays `uts-migrations`: the deploy guards look up `uts-migrations / migrate`.
+  # name stays `uts-migrations`: the deploy guards look up its `migrate` and `noop` receipts.
   uts-migrations-gated:
     name: uts-migrations
     needs: [changes, full-tests]

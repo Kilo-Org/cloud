@@ -22,6 +22,7 @@ import { load } from 'js-yaml';
 
 import { afterSuite, concurrentSuite, registerTest } from './ci/worker-test-harness.mjs';
 
+import { MIGRATION_RECEIPT_JOB_NAMES } from './ci/check-uts-migrations-needed.mjs';
 import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
 
@@ -81,12 +82,56 @@ function test(name, fn) {
   tests.push({ name, fn });
 }
 
-test('UTS migration calls queue without replacing pending CI receipts', () => {
-  assert.deepEqual(workflow('uts-production-migrations').concurrency, {
+test('UTS migration writes queue without serializing read-only detection or no-op receipts', () => {
+  const uts = workflow('uts-production-migrations');
+  assert.equal(uts.concurrency, undefined, 'the workflow carries no write lock');
+  assert.deepEqual(Object.keys(uts.jobs).sort(), ['build', 'migrate', 'noop']);
+  assert.equal(uts.jobs.build.concurrency, undefined, 'detection runs without the write lock');
+  assert.equal(uts.jobs.noop.concurrency, undefined, 'no-op receipts run without the write lock');
+  assert.deepEqual(uts.jobs.migrate.concurrency, {
     group: 'uts-production-migrations',
     'cancel-in-progress': false,
     queue: 'max',
   });
+  assert.deepEqual(uts.jobs.build.needs, undefined);
+  assert.deepEqual(uts.jobs.noop.needs, ['build']);
+  assert.deepEqual(uts.jobs.migrate.needs, ['build']);
+  assert.equal(uts.jobs.migrate.environment.name, 'uts-production-migrations');
+  assert.equal(uts.jobs.noop.environment, undefined);
+  assert.deepEqual(
+    MIGRATION_RECEIPT_JOB_NAMES,
+    ['migrate', 'noop'].map(id => `uts-migrations / ${uts.jobs[id].name ?? id}`),
+    'the detector verifies the exact receipt jobs the reusable workflow produces'
+  );
+  const runs = (name, runMigrate, repository = 'Kilo-Org/cloud', ref = 'refs/heads/main') =>
+    evaluateExpression(uts.jobs[name].if, {
+      github: { repository, ref },
+      needs: { build: { outputs: { run_migrate: runMigrate } } },
+    });
+  for (const [name, runMigrate, expected] of [
+    ['build', 'false', true],
+    ['noop', 'false', true],
+    ['migrate', 'false', false],
+    ['noop', 'true', false],
+    ['migrate', 'true', true],
+    ['noop', '', false],
+    ['migrate', '', true],
+  ]) {
+    assert.equal(
+      runs(name, runMigrate),
+      expected,
+      `${name}: run_migrate=${JSON.stringify(runMigrate)}`
+    );
+  }
+  for (const name of ['build', 'migrate', 'noop']) {
+    const runMigrate = name === 'noop' ? 'false' : 'true';
+    assert.equal(runs(name, runMigrate, 'Fork/cloud'), false, `${name} on a fork`);
+    assert.equal(
+      runs(name, runMigrate, 'Kilo-Org/cloud', 'refs/heads/topic'),
+      false,
+      `${name} off main`
+    );
+  }
 });
 
 test('either manual Worker deploy refuses UTS without the exact SHA migration result', () => {
@@ -130,6 +175,7 @@ jq -r "$2" <<< "$response"
       conclusion: 'success',
       head_sha: sha,
     };
+    const noopMigration = { ...migration, name: 'uts-migrations / noop' };
 
     for (const [jobName, worker] of [['deploy-manual-sts', 'services/uts-feed']]) {
       const { steps, permissions } = workers.jobs[jobName];
@@ -168,15 +214,26 @@ jq -r "$2" <<< "$response"
         [[run], [{ ...migration, conclusion: 'skipped' }]],
         [[run], [{ ...migration, head_sha: '0'.repeat(40) }]],
         [[run], [{ ...migration, name: 'other / migrate' }]],
+        [[run], [{ ...noopMigration, status: 'in_progress' }]],
+        [[run], [{ ...noopMigration, conclusion: 'skipped' }]],
+        [[run], [{ ...noopMigration, head_sha: '0'.repeat(40) }]],
+        [[run], [{ ...noopMigration, name: 'other / noop' }]],
       ]) {
         const denied = dispatch(runs, jobs);
         assert.equal(denied.status, 1, denied.stderr);
         assert.match(denied.stderr, /requires a successful uts-migrations/);
       }
 
-      const allowed = dispatch([run], [migration]);
-      assert.equal(allowed.status, 0, allowed.stderr);
-      assert.match(allowed.stdout, /Verified UTS migrations/);
+      for (const jobs of [
+        [migration],
+        [noopMigration],
+        [{ ...migration, conclusion: 'skipped' }, noopMigration],
+        [migration, { ...noopMigration, conclusion: 'skipped' }],
+      ]) {
+        const allowed = dispatch([run], jobs);
+        assert.equal(allowed.status, 0, allowed.stderr);
+        assert.match(allowed.stdout, /Verified UTS migrations/);
+      }
       for (const descendant of [
         'services/uts/src/../package.json',
         join(cwd, 'services/uts-feed/src/child'),

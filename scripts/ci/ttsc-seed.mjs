@@ -690,22 +690,32 @@ const allowedScratchParents = () => {
   return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
 };
 
-export function assertSafeScratchDir(scratchDir, repoRoot) {
-  if (typeof scratchDir !== 'string' || !scratchDir.trim()) {
-    throw ttscError('invalid_scratch', 'scratch directory required');
+const assertAllowedReplayPath = (directory, repoRoot, code, label) => {
+  if (typeof directory !== 'string' || !directory.trim()) {
+    throw ttscError(code, `${label} required`);
   }
-  const resolved = resolve(scratchDir);
+  const resolved = resolve(directory);
   const reserved = new Set([resolve('/'), resolve(homedir()), resolve(repoRoot)]);
   if (process.env.RUNNER_TEMP) reserved.add(resolve(process.env.RUNNER_TEMP));
   if (reserved.has(resolved)) {
-    throw ttscError('invalid_scratch', 'scratch directory is reserved');
+    throw ttscError(code, `${label} is reserved`);
   }
   const allowed = allowedScratchParents().some(
     parent => resolved !== parent && resolved.startsWith(`${parent}${sep}`)
   );
   if (!allowed) {
-    throw ttscError('invalid_scratch', 'scratch directory outside allowed parent');
+    throw ttscError(code, `${label} outside allowed parent`);
   }
+  return resolved;
+};
+
+export function assertSafeScratchDir(scratchDir, repoRoot) {
+  const resolved = assertAllowedReplayPath(
+    scratchDir,
+    repoRoot,
+    'invalid_scratch',
+    'scratch directory'
+  );
   const stat = lstatOrNull(resolved);
   if (stat) {
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -715,6 +725,21 @@ export function assertSafeScratchDir(scratchDir, repoRoot) {
     if (!marker || marker.isSymbolicLink() || !marker.isFile()) {
       throw ttscError('invalid_scratch', 'refusing to remove a non-scratch directory');
     }
+  }
+  return resolved;
+}
+
+export function assertSafeReplayDir(directory, repoRoot, label) {
+  const name = typeof label === 'string' && label ? label : 'replay';
+  const resolved = assertAllowedReplayPath(
+    directory,
+    repoRoot,
+    'invalid_arguments',
+    `${name} directory`
+  );
+  const stat = lstatOrNull(resolved);
+  if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw ttscError('invalid_arguments', `${name} directory required`);
   }
   return resolved;
 }
@@ -754,17 +779,13 @@ export function replayTtscSeed(options = {}) {
   }
   const root = resolve(repositoryRoot);
   const scratchDir = assertSafeScratchDir(scratch, root);
+  const storeDir = assertSafeReplayDir(store, root, 'store');
+  const corepackDir = assertSafeReplayDir(corepack, root, 'corepack');
   const bytes = Buffer.isBuffer(archive) ? archive : Buffer.from(archive ?? '');
   validateTtscArchive(bytes, validated);
   const { closureKey, fallbackKey } = computeTtscPluginKeyDetails(root);
   if (closureKey !== validated.closureKey || fallbackKey !== validated.fallbackKey) {
     throw ttscError('replay_key_mismatch', 'producer keys differ from consumer keys');
-  }
-  for (const [name, directory] of Object.entries({ store, corepack })) {
-    const stat = typeof directory === 'string' ? lstatOrNull(resolve(directory)) : null;
-    if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
-      throw ttscError('invalid_arguments', `${name} directory required`);
-    }
   }
   rmSync(scratchDir, { recursive: true, force: true });
   mkdirSync(scratchDir, { recursive: true });
@@ -797,8 +818,6 @@ export function replayTtscSeed(options = {}) {
   const repoArchive = join(scratchDir, 'repo.tar');
   runToolSync('git', ['-C', root, 'archive', '--format=tar', `--output=${repoArchive}`, sourceSha]);
   runToolSync('tar', ['-xf', repoArchive, '-C', workDir]);
-  const storeDir = resolve(store);
-  const corepackDir = resolve(corepack);
   runToolSync('docker', [
     'run',
     '--rm',

@@ -20,21 +20,19 @@ export type RemoteMcpAuth =
   | { readonly headerName: string; readonly headerValue?: string; readonly type: 'header' }
   | { readonly type: 'oauth'; readonly oauth?: RemoteMcpOAuthState | undefined };
 
-export type RemoteMcpAuthType = RemoteMcpAuth['type'];
+export const REMOTE_MCP_AUTH_TYPES = ['none', 'bearer', 'header', 'oauth'] as const;
+
+export type RemoteMcpAuthType = (typeof REMOTE_MCP_AUTH_TYPES)[number];
 
 export const REMOTE_MCP_AUTH_LABELS = {
-  none: 'None',
   bearer: 'Bearer token',
   header: 'Custom header',
+  none: 'None',
   oauth: 'OAuth',
 } satisfies Record<RemoteMcpAuthType, string>;
 
-export const REMOTE_MCP_AUTH_TYPES = Object.keys(
-  REMOTE_MCP_AUTH_LABELS
-) as readonly RemoteMcpAuthType[];
-
 export const isRemoteMcpAuthType = (value: string): value is RemoteMcpAuthType =>
-  (REMOTE_MCP_AUTH_TYPES as readonly string[]).includes(value);
+  REMOTE_MCP_AUTH_TYPES.some(type => type === value);
 
 export interface RemoteMcpCachedTool {
   readonly description?: string | undefined;

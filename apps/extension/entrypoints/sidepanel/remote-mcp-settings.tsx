@@ -7,9 +7,12 @@ import type { JSX } from 'react';
 import {
   isRemoteMcpAuthType,
   REMOTE_MCP_AUTH_LABELS,
-  type RemoteMcpAuthType,
-  type RemoteMcpServer,
-  type RemoteMcpStore,
+  REMOTE_MCP_AUTH_TYPES,
+} from '../../src/shared/remote-mcp';
+import type {
+  RemoteMcpAuthType,
+  RemoteMcpServer,
+  RemoteMcpStore,
 } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
@@ -228,9 +231,9 @@ const ServerForm = ({
           }}
           value={form.authType}
         >
-          {Object.entries(REMOTE_MCP_AUTH_LABELS).map(([value, label]) => (
+          {REMOTE_MCP_AUTH_TYPES.map(value => (
             <option key={value} value={value}>
-              {label}
+              {REMOTE_MCP_AUTH_LABELS[value]}
             </option>
           ))}
         </select>

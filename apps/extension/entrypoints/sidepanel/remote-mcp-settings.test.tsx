@@ -17,11 +17,8 @@ vi.mock('./remote-mcp-client', () => ({
   invalidateRemoteMcpSession: vi.fn(),
 }));
 
-import {
-  REMOTE_MCP_AUTH_LABELS,
-  type RemoteMcpServer,
-  type RemoteMcpStore,
-} from '../../src/shared/remote-mcp';
+import { REMOTE_MCP_AUTH_LABELS, REMOTE_MCP_AUTH_TYPES } from '../../src/shared/remote-mcp';
+import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { RemoteMcpSettings } from './remote-mcp-settings';
@@ -89,13 +86,13 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     );
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
-    const select = screen.getByLabelText('Auth') as HTMLSelectElement;
+    const select = screen.getByLabelText<HTMLSelectElement>('Auth');
     expect(Array.from(select.options, option => [option.value, option.textContent])).toStrictEqual(
-      Object.entries(REMOTE_MCP_AUTH_LABELS)
+      REMOTE_MCP_AUTH_TYPES.map(value => [value, REMOTE_MCP_AUTH_LABELS[value]])
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Late server' }));
-    expect((screen.getByLabelText('Auth') as HTMLSelectElement).value).toBe('header');
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit Late server' }));
+    expect(screen.getByLabelText<HTMLSelectElement>('Auth').value).toBe('header');
   });
 
   it('keeps the shared store intact when hydration rejects', async () => {

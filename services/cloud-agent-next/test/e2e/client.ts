@@ -963,19 +963,6 @@ export async function interruptSession(
   return trpcCall<InterruptResult>(config, 'interruptSession', { sessionId }, { signal });
 }
 
-export async function answerPermission(
-  config: DriverConfig,
-  sessionId: string,
-  permissionId: string,
-  response: 'once' | 'always' | 'reject'
-): Promise<{ success: boolean }> {
-  return trpcCall<{ success: boolean }>(config, 'answerPermission', {
-    sessionId,
-    permissionId,
-    response,
-  });
-}
-
 export async function answerQuestion(
   config: DriverConfig,
   sessionId: string,
@@ -1093,24 +1080,6 @@ export async function fetchFakeScenarioStatus(
     throw new Error(`fetchFakeScenarioStatus(${tag}) failed: ${response.status}`);
   }
   return await response.json<FakeScenarioStatus>();
-}
-
-/**
- * Diagnostic detail for a gate that never engaged. The boolean wait alone
- * cannot distinguish "the model request was never sent" (requests=0, a sandbox
- * or startup stall) from "the model answered without running the gate tool"
- * (requests>0), so report the fake-server counters too.
- */
-export async function gateEngagementDetail(
-  config: DriverConfig,
-  tag: string,
-  timeoutMs: number
-): Promise<string> {
-  const status = await fetchFakeScenarioStatus(config.fakeLlmUrl, tag).catch(() => null);
-  const detail = status
-    ? `requests=${status.requests}; toolCalls=${JSON.stringify(status.toolCalls)}; toolResults=${JSON.stringify(status.toolResults)}`
-    : 'fake scenario status unavailable';
-  return `gate:${tag} did not engage within ${timeoutMs}ms; ${detail}`;
 }
 
 /**
@@ -1597,63 +1566,4 @@ export async function collectUntilTerminal(
 ): Promise<{ terminal: StreamEvent | null; events: StreamEvent[] }> {
   const terminal = await stream.waitForTerminal(timeoutMs, messageId);
   return { terminal, events: [...stream.events] };
-}
-
-/** Wait for the WebSocket to actually open (not just for instantiation). */
-export function waitForOpen(ws: WebSocket, timeoutMs = 5_000): Promise<void> {
-  if (ws.readyState === WebSocket.OPEN) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('stream open timeout')), timeoutMs);
-    ws.once('open', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    ws.once('error', err => {
-      clearTimeout(timer);
-      reject(err);
-    });
-  });
-}
-
-export type AssertionResult = { ok: boolean; message: string };
-
-/**
- * Lightweight sequence matcher: each matcher must pass in order, skipping
- * non-matching events. Returns the first failure as a human-readable message.
- */
-export function expectEventSequence(
-  events: StreamEvent[],
-  matchers: Array<(event: StreamEvent) => boolean | string>,
-  matcherNames: string[]
-): AssertionResult {
-  let cursor = 0;
-  for (let m = 0; m < matchers.length; m++) {
-    const matcher = matchers[m];
-    if (!matcher) continue;
-    const name = matcherNames[m] ?? `matcher[${m}]`;
-    let matched = false;
-    while (cursor < events.length) {
-      const event = events[cursor];
-      cursor++;
-      if (!event) continue;
-      const result = matcher(event);
-      if (result === true) {
-        matched = true;
-        break;
-      }
-      if (typeof result === 'string') {
-        return {
-          ok: false,
-          message: `matcher "${name}" rejected event: ${result}`,
-        };
-      }
-    }
-    if (!matched) {
-      return {
-        ok: false,
-        message: `matcher "${name}" did not match any event; got ${events.length} events total`,
-      };
-    }
-  }
-  return { ok: true, message: `matched ${matchers.length} events in sequence` };
 }

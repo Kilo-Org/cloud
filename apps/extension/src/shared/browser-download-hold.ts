@@ -500,9 +500,13 @@ export const approvalNeedAdmitsItem = (
   item: Pick<DownloadHoldItem, 'finalUrl' | 'filename' | 'id' | 'url'> & {
     readonly tabId?: number | undefined;
   },
-  announcement?: { readonly suggestedFilename?: string },
-  at: number = Date.now()
+  options: {
+    readonly announcement?: { readonly suggestedFilename?: string } | undefined;
+    readonly at?: number;
+  } = {}
 ): boolean => {
+  const at = options.at ?? Date.now();
+
   if (approvalNeedExpired(need, at)) {
     return false;
   }
@@ -513,7 +517,7 @@ export const approvalNeedAdmitsItem = (
 
   return (
     (item.tabId === undefined || item.tabId === need.tabId) &&
-    downloadTargetMatches(need.target, item, announcement)
+    downloadTargetMatches(need.target, item, options.announcement)
   );
 };
 
@@ -521,16 +525,23 @@ export const approvalNeedAdmitsItem = (
 export const approvalNeedMatchesUrl = (
   need: ApprovalNeed,
   url: string,
-  tabId: number,
-  at: number = Date.now(),
-  announcement?: { readonly suggestedFilename?: string }
-): boolean =>
-  !approvalNeedExpired(need, at) &&
-  need.tabId === tabId &&
-  (need.kind === 'armed' ||
-    announcement?.suggestedFilename === undefined ||
-    announcement.suggestedFilename === need.filename) &&
-  downloadTargetMatches(need.target, { url }, announcement);
+  options: {
+    readonly announcement?: { readonly suggestedFilename?: string } | undefined;
+    readonly at?: number;
+    readonly tabId: number;
+  }
+): boolean => {
+  const at = options.at ?? Date.now();
+
+  return (
+    !approvalNeedExpired(need, at) &&
+    need.tabId === options.tabId &&
+    (need.kind === 'armed' ||
+      options.announcement?.suggestedFilename === undefined ||
+      options.announcement.suggestedFilename === need.filename) &&
+    downloadTargetMatches(need.target, { url }, options.announcement)
+  );
+};
 
 /** The session's live approval, with the same expiry and spend rules as the hold. */
 export interface ApprovalNeedStore {
@@ -580,7 +591,7 @@ export const createApprovalNeedStore = ({
       const need = needOf(session);
 
       if (need === undefined || need.kind !== 'armed') {
-        return undefined;
+        return;
       }
 
       const spent = spentApprovalNeed(need, itemId, filename);
@@ -1153,7 +1164,7 @@ export const createDownloadHold = ({
     const need = needOf(tab.session);
 
     return need !== undefined &&
-      approvalNeedAdmitsItem(need, { ...item, tabId: tab.tabId }, announcement, now())
+      approvalNeedAdmitsItem(need, { ...item, tabId: tab.tabId }, { announcement, at: now() })
       ? need
       : undefined;
   };

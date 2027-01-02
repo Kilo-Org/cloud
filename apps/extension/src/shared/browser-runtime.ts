@@ -2755,7 +2755,7 @@ export const createBrowserRuntime = ({
   ): boolean => {
     const need = approvalNeedOf(session);
 
-    if (need === undefined || !approvalNeedAdmitsItem(need, item, undefined, clock())) {
+    if (need === undefined || !approvalNeedAdmitsItem(need, item, { at: clock() })) {
       return false;
     }
 
@@ -2779,20 +2779,19 @@ export const createBrowserRuntime = ({
   const approvedNeedUrl = (
     session: string,
     url: string,
-    tabId: number,
-    suggestedFilename?: string
+    options: { readonly suggestedFilename?: string; readonly tabId: number }
   ): boolean => {
     const need = approvalNeedOf(session);
 
     return (
       need !== undefined &&
-      approvalNeedMatchesUrl(
-        need,
-        url,
-        tabId,
-        clock(),
-        suggestedFilename === undefined ? undefined : { suggestedFilename }
-      )
+      approvalNeedMatchesUrl(need, url, {
+        at: clock(),
+        ...(options.suggestedFilename === undefined
+          ? {}
+          : { announcement: { suggestedFilename: options.suggestedFilename } }),
+        tabId: options.tabId,
+      })
     );
   };
 
@@ -3173,7 +3172,10 @@ export const createBrowserRuntime = ({
 
     if (
       approvedNeed?.kind === 'armed' &&
-      approvalNeedMatchesUrl(approvedNeed, input.url, input.tabId, clock())
+      approvalNeedMatchesUrl(approvedNeed, input.url, {
+        at: clock(),
+        tabId: input.tabId,
+      })
     ) {
       return undefined;
     }
@@ -4296,6 +4298,7 @@ export const createBrowserRuntime = ({
       tabDownloadWatches.delete(tabId);
     }
 
+    const boundApproval = approvalNeedOf(sessionHandle);
     const registration = tabDownloadRegistrations.get(tabId);
 
     if (registration?.session === sessionHandle) {
@@ -4303,8 +4306,6 @@ export const createBrowserRuntime = ({
       forgetDownloadTab(tabId);
       downloadHold?.tab({ detach: tabId });
     }
-
-    const boundApproval = approvalNeedOf(sessionHandle);
 
     if (boundApproval?.tabId === tabId) {
       if (downloadHold === undefined) {
@@ -6099,7 +6100,10 @@ export const createBrowserRuntime = ({
                   ? {
                       exempt: (item: BrowserDownloadItem) => approvedItem(sessionKey, item),
                       exemptUrl: (url: string, urlTabId: number, suggestedFilename?: string) =>
-                        approvedNeedUrl(sessionKey, url, urlTabId, suggestedFilename),
+                        approvedNeedUrl(sessionKey, url, {
+                          ...(suggestedFilename === undefined ? {} : { suggestedFilename }),
+                          tabId: urlTabId,
+                        }),
                     }
                   : {}
               );

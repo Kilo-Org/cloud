@@ -571,6 +571,30 @@ describe('panel workflow runs', () => {
     });
   });
 
+  it('clears a pending workflow request on account scope change and unmount', async () => {
+    fixture.modelCatalogLoaded = false;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+
+    const rendered = renderPanel();
+    await flushAsync();
+    expect(getDefaultStore().get(workflowRunRequestAtom)).toStrictEqual({ workflowId: 'wf-1' });
+
+    act(() => {
+      setAccountScope('account-b');
+    });
+    expect(getDefaultStore().get(workflowRunRequestAtom)).toBeUndefined();
+    rendered.unmount();
+
+    setAccountScope('account-c');
+    fixture.modelCatalogLoaded = false;
+    getDefaultStore().set(workflowRunRequestAtom, { workflowId: 'wf-1' });
+    const secondRender = renderPanel();
+    await flushAsync();
+    expect(getDefaultStore().get(workflowRunRequestAtom)).toStrictEqual({ workflowId: 'wf-1' });
+    secondRender.unmount();
+    expect(getDefaultStore().get(workflowRunRequestAtom)).toBeUndefined();
+  });
+
   it('aborts and clears an active turn when the account scope changes', async () => {
     const gate = deferred();
     fixture.runAgentGate = gate.promise;

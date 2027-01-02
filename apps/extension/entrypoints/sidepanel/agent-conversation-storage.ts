@@ -22,6 +22,7 @@ import {
   accountScopeGeneration,
   conversationItemStoreKey,
   scopedStoreKey,
+  subscribeToAccountScopeChange,
 } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
@@ -1428,6 +1429,13 @@ export const useStoredAgentConversations = ({
 
   useEffect(() => {
     isMountedRef.current = true;
+    const unsubscribeScope = subscribeToAccountScopeChange(() => {
+      if (isLoadedRef.current) {
+        // A loaded store belongs to the account that loaded it; clear the shared atom
+        // So readers cannot observe the previous account after a switch.
+        setConversationStoreAtom(undefined);
+      }
+    });
     const hydrationTimers = hydrationTimersRef.current;
     const hydrationRetries = hydrationRetriesRef.current;
     /*
@@ -1438,6 +1446,7 @@ export const useStoredAgentConversations = ({
       setConversationStoreAtom(storeRef.current);
     }
     return () => {
+      unsubscribeScope();
       isMountedRef.current = false;
       for (const timer of hydrationTimers.values()) {
         clearTimeout(timer);

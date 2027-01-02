@@ -1762,6 +1762,7 @@ describe('useStoredAgentConversations persistence', () => {
     await waitForInitialSync(accountALegacyKey);
 
     setAccountScope('account-b');
+    expect(atomStore.get(conversationStoreAtom)).toBeUndefined();
     const publishedBeforeSwitch = atomStore.get(conversationStoreAtom);
     await act(async () => {
       hook![4](current => setAssistantText(current, 'for another scope'));

@@ -453,6 +453,8 @@ export const AgentChatPanel = ({
   const draftsHydratedRef = useRef(false);
   const remoteMcpRefreshedRef = useRef(false);
   const isMountedRef = useRef(true);
+  const workflowRunStartTokenRef = useRef(0);
+  const workflowRunStartScopeRef = useRef<number | null>(null);
   const [remoteMcpToolWarning, setRemoteMcpToolWarning] = useState<string>();
   const [pendingCreateDefaultConversationId, setPendingCreateDefaultConversationId] = useState<
     string | undefined
@@ -673,6 +675,9 @@ export const AgentChatPanel = ({
     return () => {
       unsubscribeScope();
       isMountedRef.current = false;
+      workflowRunStartScopeRef.current = null;
+      workflowRunStartTokenRef.current += 1;
+      getDefaultStore().set(workflowRunRequestAtom, undefined);
       const runConversationIds = new Set(runStates.keys());
       for (const runState of runStates.values()) {
         runState.abort.abort();
@@ -1078,6 +1083,16 @@ export const AgentChatPanel = ({
 
   const cleanupStaleScopeRuns = (): void => {
     const currentGeneration = accountScopeGeneration();
+    // A queued workflow request belongs to the account that queued it.
+    getDefaultStore().set(workflowRunRequestAtom, undefined);
+    if (
+      workflowRunStartScopeRef.current !== null &&
+      workflowRunStartScopeRef.current !== currentGeneration
+    ) {
+      workflowRunStartScopeRef.current = null;
+      workflowRunStartTokenRef.current += 1;
+      setIsWorkflowRunStarting(false);
+    }
     const staleConversationIds: string[] = [];
     for (const [conversationId, runState] of runStatesRef.current) {
       if (runState.scopeGeneration !== currentGeneration) {
@@ -1450,11 +1465,12 @@ export const AgentChatPanel = ({
       return;
     }
     // Hold the active flag until createRunState marks the conversation running.
+    const scopeGeneration = accountScopeGeneration();
+    const startToken = (workflowRunStartTokenRef.current += 1);
+    workflowRunStartScopeRef.current = scopeGeneration;
     setIsWorkflowRunStarting(true);
     // Clear the request first so a re-render cannot double-fire.
     getDefaultStore().set(workflowRunRequestAtom, undefined);
-
-    const scopeGeneration = accountScopeGeneration();
     const isCurrentWorkflowScope = (): boolean =>
       isMountedRef.current && accountScopeGeneration() === scopeGeneration;
 
@@ -1656,8 +1672,11 @@ export const AgentChatPanel = ({
         ];
         void startTurn(conversationId, conversationEventsWithToolExchange, runState);
       } finally {
-        if (isMountedRef.current) {
-          setIsWorkflowRunStarting(false);
+        if (workflowRunStartTokenRef.current === startToken) {
+          workflowRunStartScopeRef.current = null;
+          if (isMountedRef.current) {
+            setIsWorkflowRunStarting(false);
+          }
         }
       }
     })();

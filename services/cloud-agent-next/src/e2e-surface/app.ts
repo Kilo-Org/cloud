@@ -25,10 +25,9 @@
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { INTERNAL_API_KEY_HEADER, checkInternalApiKey } from '../internal-service-auth.js';
 import { authMiddleware } from '../middleware/auth.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import type { HonoContext } from '../hono-context.js';
 import { handleAllocationInspect } from './allocation.js';
@@ -39,8 +38,6 @@ import {
   handleCallbackMint,
   handleCallbackRead,
 } from './callbacks.js';
-
-const INTERNAL_API_KEY_HEADER = 'x-internal-api-key';
 
 /**
  * Gate one: the e2e-scoped internal API secret. It runs before the JWT gate, so
@@ -57,13 +54,12 @@ export const e2eSurfaceSecretMiddleware = createMiddleware<HonoContext>(
       await next();
       return;
     }
-    const expected = await readCloudAgentNextSecret(
+    const verdict = await checkInternalApiKey(
+      c.req.header(INTERNAL_API_KEY_HEADER),
       c.env,
-      'INTERNAL_API_SECRET',
       requestContext(c)
-    ).catch(() => undefined);
-    const presented = c.req.header(INTERNAL_API_KEY_HEADER);
-    if (!expected || !presented || !timingSafeEqual(presented, expected)) {
+    );
+    if (verdict !== 'match') {
       return new Response('Unauthorized', { status: 401 });
     }
     await next();

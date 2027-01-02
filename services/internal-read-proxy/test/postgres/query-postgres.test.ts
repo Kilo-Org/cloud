@@ -388,7 +388,7 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
       if (encoded.result.status === 'ok' && plainEncodedPeer.status === 'ok') {
         // Encoded mode retains no duplicate rows array; `rowCount` is authoritative and
         // the non-encoded peer keeps its `rows` intact.
-        expect(encoded.result.rows).toEqual([]);
+        expect('rows' in encoded.result).toBe(false);
         expect(encoded.result.rowCount).toBe(10);
         expect(plainEncodedPeer.rows).toHaveLength(10);
         expect(new TextDecoder().decode(encoded.preEncodedBody)).toBe(
@@ -413,7 +413,7 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(encodedTruncated.result.rowCount).toBe(plainTruncated.rowCount);
         expect(encodedTruncated.result.rowCount).toBeGreaterThan(0);
         expect(encodedTruncated.result.rowCount).toBeLessThan(20);
-        expect(encodedTruncated.result.rows).toEqual([]);
+        expect('rows' in encodedTruncated.result).toBe(false);
         expect(new TextDecoder().decode(encodedTruncated.preEncodedBody)).toBe(
           JSON.stringify({ ...plainTruncated, durationMs: encodedTruncated.result.durationMs })
         );

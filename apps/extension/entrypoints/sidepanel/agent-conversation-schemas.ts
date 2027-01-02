@@ -193,11 +193,11 @@ export const storedConversationEventsSchema = z.object({
 });
 
 // The retired page tools table is shared with the persisted schema so migration and validation stay in lockstep.
-export const isLegacyPageToolName = (name: string): name is LegacyPageToolName =>
+const isLegacyPageToolName = (name: string): name is LegacyPageToolName =>
   Object.hasOwn(LEGACY_PAGE_TOOL_NAMES, name);
 
 // The retired call's fields are renamed to the replacement tool's arguments, so the migrated call carries names the replacement accepts.
-export const toMigratedBrowserArguments = (
+const toMigratedBrowserArguments = (
   legacyName: LegacyPageToolName,
   event: {
     readonly elementId?: string | undefined;

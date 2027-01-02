@@ -11,7 +11,10 @@ import {
   storedConversationIndexSchema,
   storedConversationsSchema,
 } from './agent-conversation-schemas';
-import type { StoredConversationIndex } from './agent-conversation-schemas';
+import type {
+  StoredConversationIndex,
+  StoredConversationMetadata,
+} from './agent-conversation-schemas';
 import {
   ACCOUNT_STORE_KEYS,
   accountScope,
@@ -186,8 +189,6 @@ export const toPersistedConversationStore = (
 
   return conversations === undefined ? retained : { ...retained, conversations };
 };
-
-type StoredConversationMetadata = StoredConversationIndex['conversations'][number];
 
 const getConversationDisplayTitle = (conversation: StoredAgentConversation): string | undefined =>
   conversation.eventsLoaded === false

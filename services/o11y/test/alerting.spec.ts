@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   alertMarkerKey,
   readAlertMarkers,
+  readAlertSuppression,
   shouldSuppress,
   recordAlertFired,
 } from '../src/alerting/dedup';
@@ -263,6 +264,50 @@ describe('dedup', () => {
     await expect(shouldSuppress(kv, 'page', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
     expect(get).toHaveBeenCalledTimes(1);
     expect(get).toHaveBeenCalledWith('o11y:v2:alert:page:error_rate:a%253Ab:c:d');
+  });
+
+  it('reads ticket suppression markers in bounded bulk chunks with canonical precedence', async () => {
+    const calls: string[][] = [];
+    const store = new Map<string, string | null>([
+      ['o11y:alert:ticket:error_rate:openai:m1:kilo-gateway', 'marker'],
+      ['o11y:alert:page:error_rate:openai:m2:kilo-gateway', 'marker'],
+      // Canonical empty string takes precedence over an existing legacy marker.
+      ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', ''],
+      ['o11y:alert:ticket:error_rate:a%3Ab:c:d', 'legacy'],
+    ]);
+    const kv = {
+      get: async (keys: string[]) => {
+        calls.push(keys);
+        return new Map(keys.map(key => [key, store.get(key) ?? null]));
+      },
+    } as unknown as KVNamespace;
+    const dimensions = [
+      { provider: 'openai', model: 'm1', clientName: 'kilo-gateway' },
+      { provider: 'openai', model: 'm2', clientName: 'kilo-gateway' },
+      { provider: 'openai', model: 'missing', clientName: 'kilo-gateway' },
+      { provider: 'a%3Ab', model: 'c', clientName: 'd' },
+      ...Array.from({ length: 60 }, (_, index) => ({
+        provider: 'p%q',
+        model: `m${index}`,
+        clientName: 'c',
+      })),
+    ];
+
+    const suppression = await readAlertSuppression(kv, 'ticket', 'error_rate', dimensions);
+
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.every(keys => keys.length <= 100)).toBe(true);
+    expect(suppression.size).toBe(dimensions.length);
+    expect(
+      suppression.get(alertMarkerKey('ticket', 'error_rate', 'openai', 'm1', 'kilo-gateway'))
+    ).toBe(true);
+    expect(
+      suppression.get(alertMarkerKey('ticket', 'error_rate', 'openai', 'm2', 'kilo-gateway'))
+    ).toBe(true);
+    expect(
+      suppression.get(alertMarkerKey('ticket', 'error_rate', 'openai', 'missing', 'kilo-gateway'))
+    ).toBe(false);
+    expect(suppression.get(alertMarkerKey('ticket', 'error_rate', 'a%3Ab', 'c', 'd'))).toBe(false);
   });
 
   it('reads unambiguous legacy markers in bulk and keys the map by canonical key within the KV bound', async () => {

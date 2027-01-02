@@ -7,13 +7,14 @@ import {
   FRESH_SNAPSHOT_HINT,
   looksLikeBrowserRef,
   STALE_REF_ERROR,
+  toUpstreamToolName,
 } from './browser-agent-checks';
 import {
   classifyFocusedElement,
   classifyTargetElement,
   RETARGET_TO_CONTROL_FUNCTION,
 } from './browser-agent-probes';
-import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { BrowserToolResolvedTarget, BrowserToolUniqueTarget } from './browser-tool-session';
 import type { EvalTabResult } from './tab-debugger';
@@ -78,9 +79,6 @@ export const INTERACT_BROWSER_TOOL_NAMES = [
 export type InteractBrowserToolName = (typeof INTERACT_BROWSER_TOOL_NAMES)[number];
 
 const INTERACT_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(INTERACT_BROWSER_TOOL_NAMES);
-
-const toUpstreamToolName = (name: string): string =>
-  name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
 
 /** Accepts either the upstream name (`browser_click`) or the model-facing `kilo_` name. */
 export const isInteractBrowserToolName = (name: string): boolean =>

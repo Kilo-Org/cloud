@@ -20,6 +20,7 @@ import {
   SENSITIVE_REASON,
   STEP_TOKEN_TTL_MS,
   toBrowserOrigin,
+  toUpstreamToolName,
 } from './browser-agent-checks';
 import type {
   BrowserGrant,
@@ -93,7 +94,7 @@ import {
   watchForDialog,
   withModalState,
 } from './browser-tool-dialog';
-import { runKiloBrowserTool, toUpstreamToolName } from './browser-tool-dispatch';
+import { runKiloBrowserTool } from './browser-tool-dispatch';
 import type { BrowserToolDispatchOptions } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
 import type {

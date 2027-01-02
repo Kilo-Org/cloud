@@ -7,11 +7,12 @@ import {
   ambiguousSelectorError,
   originPatternMatches,
   toBrowserOrigin,
+  toUpstreamToolName,
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import type { AgentReadScope } from './browser-agent-frames';
-import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
+
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR } from './browser-tool-dialog';
 import type {
   BrowserToolDialog,
@@ -55,9 +56,6 @@ export const PAGE_BROWSER_TOOL_NAMES = [
 export type PageBrowserToolName = (typeof PAGE_BROWSER_TOOL_NAMES)[number];
 
 const PAGE_BROWSER_TOOL_NAME_SET: ReadonlySet<string> = new Set(PAGE_BROWSER_TOOL_NAMES);
-
-const toUpstreamToolName = (name: string): string =>
-  name.startsWith(KILO_BROWSER_TOOL_PREFIX) ? name.slice(KILO_BROWSER_TOOL_PREFIX.length) : name;
 
 /** Accepts either the upstream name (`browser_navigate`) or the model-facing `kilo_` name. */
 export const isPageBrowserToolName = (name: string): boolean =>

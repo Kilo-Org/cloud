@@ -918,6 +918,7 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     const requestHash = await playRequestHashOf(code);
     const started = Promise.withResolvers<void>();
     let decodes = 0;
+    let now = 1_000_000;
     const store = recordingStore(claimed);
     const { gate } = await service(store.access, async () => {
       decodes += 1;
@@ -933,11 +934,10 @@ describe('token endpoint: kilo-mobile code exchange', () => {
             packageName: PACKAGE,
             certificateDigest: Buffer.from(DIGEST).toString('base64url'),
           }),
-          requestDetails: { requestPackageName: PACKAGE, requestHash, timestampMillis: Date.now() },
+          requestDetails: { requestPackageName: PACKAGE, requestHash, timestampMillis: now },
         },
       };
     });
-    let now = 1_000_000;
     gate.now = () => now;
     const params = playParams();
     const codeRecord = attestedCode(code);
@@ -950,6 +950,11 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     const retry = await attestCodeExchange(params, codeRecord, gate);
     expect(retry).toEqual({ status: 'exchange' });
     expect(store.claims).toHaveLength(2);
+    expect(store.settles[0].result).toEqual({
+      kind: 'attested',
+      publicKey: null,
+      signCount: null,
+    });
     expect(gate.inFlight.size).toBe(0);
     void stalled;
   });
@@ -989,6 +994,50 @@ describe('token endpoint: kilo-mobile code exchange', () => {
     );
     expect(outcome instanceof Response && outcome.status).toBe(503);
     expect(store.claims).toHaveLength(0);
+    expect(gate.inFlight.has(code)).toBe(false);
+  });
+
+  it('keeps a newer entry when a lease-expired attempt settles late without an abort', async () => {
+    const firstStarted = Promise.withResolvers<void>();
+    const firstHeld = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const secondHeld = Promise.withResolvers<void>();
+    let decodes = 0;
+    let now = 1_000_000;
+    const store = recordingStore(claimed, 'refused');
+    const { gate } = await service(store.access, async () => {
+      decodes += 1;
+      if (decodes === 1) {
+        firstStarted.resolve();
+        await firstHeld.promise;
+      } else {
+        secondStarted.resolve();
+        await secondHeld.promise;
+      }
+      return { status: 'invalid_token' };
+    });
+    gate.now = () => now;
+    const code = randomCredential();
+    const params = playParams();
+    const codeRecord = attestedCode(code);
+
+    const first = attestCodeExchange(params, codeRecord, gate);
+    await firstStarted.promise;
+    expect(gate.inFlight.has(code)).toBe(true);
+
+    now += ATTESTATION_IN_FLIGHT_LEASE_MS;
+    const second = attestCodeExchange(params, codeRecord, gate);
+    await secondStarted.promise;
+    expect(gate.inFlight.has(code)).toBe(true);
+
+    firstHeld.resolve();
+    const firstOutcome = await first;
+    expect(firstOutcome instanceof Response && firstOutcome.status).toBe(400);
+    expect(gate.inFlight.has(code)).toBe(true);
+
+    secondHeld.resolve();
+    const secondOutcome = await second;
+    expect(secondOutcome instanceof Response && secondOutcome.status).toBe(400);
     expect(gate.inFlight.has(code)).toBe(false);
   });
 

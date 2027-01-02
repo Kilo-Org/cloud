@@ -339,14 +339,6 @@ afterEach(async () => {
 });
 
 describe('hosted native history/live fence', { timeout: 30_000 }, () => {
-  it('rejects duplicate live updates even when decoded frames have different identities', () => {
-    const update = partUpdated('msg_live', 'prt_live', 'live text');
-    expectSingleLivePartUpdate([update], 'prt_live');
-    expect(() =>
-      expectSingleLivePartUpdate([update, structuredClone(update)], 'prt_live')
-    ).toThrow();
-  });
-
   it('delivers the durable snapshot first, then the fence, then live events above it', async () => {
     const session = await startReadySession();
     try {

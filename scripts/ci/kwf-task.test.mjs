@@ -348,8 +348,8 @@ after(() => {
 test('every emitted plan task input resolves through the fixed dispatcher allowlist', () => {
   const { dir, base, git } = fixture;
 
-  // Full push plan: covers every planner-emitted task kind including build,
-  // hosted/isolated obligations and catalog-main.
+  // Full push plan: covers every planner-emitted task kind including build;
+  // hosted/isolated obligations and catalog-main are delegated to GHA.
   writeFileSync(join(dir, 'scripts/ci/kwf-plan.mjs'), '// touched planner\n');
   const routerPath = join(dir, 'apps/web/src/routers/example.ts');
   mkdirSync(dirname(routerPath), { recursive: true });
@@ -391,16 +391,19 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
     'mobile-check-unused',
     'extension-verify',
     'extension-build-firefox',
-    'extension-e2e-shard',
   ]) {
     assert.ok(kinds.has(kind), `full plan emits ${kind}`);
   }
   assert.ok(!kinds.has('catalog-main'), 'catalog-main is delegated to GHA kilo-mcp-catalog.yml');
-  const hosted = [...resolvedFull.values()].filter(command => !command.supported);
-  assert.ok(hosted.length > 0, 'hosted/isolated obligations are explicit and unsupported');
   assert.ok(
-    hosted.some(command => command.kind === 'extension-e2e-shard'),
-    'extension e2e is unsupported on the native sandbox'
+    !kinds.has('extension-e2e-shard'),
+    'extension Chrome e2e shards are delegated to GHA extension-ci.yml'
+  );
+  const hosted = [...resolvedFull.values()].filter(command => !command.supported);
+  assert.deepEqual(
+    hosted.map(command => command.kind),
+    [],
+    'hosted/isolated obligations stay delegated to GHA'
   );
   const pythonTask = fullPlan.tasks.find(task =>
     task.input.members?.some(

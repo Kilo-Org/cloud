@@ -54,6 +54,16 @@ function hasFullPermissionCommand(command: string | null | undefined): boolean {
   );
 }
 
+/** True when this content asks for a permission the card can show in full. */
+export function canOfferSessionApproval(content: SessionLiveActivityContentState): boolean {
+  return (
+    content.statusKind === 'needsInput' &&
+    content.awaitingPermission &&
+    content.approvalKey !== null &&
+    hasFullPermissionCommand(content.permissionCommand)
+  );
+}
+
 function translate(key: string): string {
   return i18n.t(key);
 }
@@ -177,11 +187,7 @@ export function buildSessionNotificationCard(
       ? parseTimestamp(content.scheduledAt).getTime()
       : statusSince;
   const waiting = content.statusKind === 'needsInput';
-  const canApprove =
-    waiting &&
-    content.awaitingPermission &&
-    content.approvalKey !== null &&
-    hasFullPermissionCommand(content.permissionCommand);
+  const canApprove = canOfferSessionApproval(content);
   const timed = content.statusKind === 'running' && Number.isFinite(statusSince);
   return {
     sessionId: content.sessionId,
@@ -198,6 +204,7 @@ export function buildSessionNotificationCard(
     openUrl: launcherSessionUrl(content.sessionId),
     approveLabel: canApprove ? translate('common.approve') : null,
     approvalKey: canApprove ? content.approvalKey : null,
+    approveCommandShown: canApprove,
     ...(timed
       ? quietFields(content)
       : {

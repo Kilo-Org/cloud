@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
       userId?: string | null;
       organizationId: string | null;
       approvalKey: string | null;
+      approveCommandShown?: boolean;
       finishedUntil?: number;
     }[]
   >(() => []),
@@ -185,6 +186,7 @@ describe('a session Approve in a cold process', () => {
         userId: 'user-1',
         organizationId: null,
         approvalKey: 'a'.repeat(64),
+        approveCommandShown: true,
       },
     ]);
     _setStoredContextReaderForTests(() => ({ kind: 'account', ctx: PERSONAL }));
@@ -204,6 +206,26 @@ describe('a session Approve in a cold process', () => {
     );
     // No JS content survived the restart: the native card owns the approval
     // action, so approving clears it there and reposts the stored card.
+    expect(mocks.clearSessionApproval).toHaveBeenCalledExactlyOnceWith('session-1', 'a'.repeat(64));
+  });
+
+  it('answers nothing from a restored card that never recorded the full command', async () => {
+    mocks.getStoredSessionCards.mockReturnValue([
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: null,
+        approvalKey: 'a'.repeat(64),
+      },
+    ]);
+    _setStoredContextReaderForTests(() => ({ kind: 'account', ctx: PERSONAL }));
+    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+
+    await expect(restoreFollowedSessionCardsFromStorage()).resolves.toBe(true);
+    expect(mocks.clearSessionApproval).toHaveBeenCalledExactlyOnceWith('session-1', 'a'.repeat(64));
+    await expect(approveFollowedSession('session-1', 'a'.repeat(64))).resolves.toBe(false);
+
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.clearSessionApproval).toHaveBeenCalledExactlyOnceWith('session-1', 'a'.repeat(64));
   });
 

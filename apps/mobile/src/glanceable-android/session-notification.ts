@@ -49,6 +49,12 @@ export type SessionNotificationCard = {
   approveLabel: string | null;
   approvalKey: string | null;
   /**
+   * True only when the card shows the waiting permission's full command. A
+   * restored card from an earlier build has no such marker, so it keeps Open
+   * alone and its cached approval does not act headlessly.
+   */
+  approveCommandShown: boolean;
+  /**
    * The state time, in epoch milliseconds; absent when none is known. Only
    * a Working card uses it for the system timer. Other cards name the
    * absolute time in their text and clear the system timestamp.
@@ -101,6 +107,8 @@ export type StoredSessionCard = {
   userId?: string | null;
   organizationId: string | null;
   approvalKey: string | null;
+  /** True only for a card that showed the full permission command. */
+  approveCommandShown?: boolean;
   /**
    * Set on a finished card: the epoch time its window ends. It is kept so a
    * teardown can cancel it, and is never followed again.
@@ -120,6 +128,7 @@ const storedSessionCardSchema = contractSchema<StoredSessionCard>(
     [SESSION_CARD_CONTRACT.keys.userId]: storedOptionalStringSchema.optional(),
     [SESSION_CARD_CONTRACT.keys.organizationId]: storedOptionalStringSchema,
     [SESSION_CARD_CONTRACT.keys.approvalKey]: storedOptionalStringSchema,
+    [SESSION_CARD_CONTRACT.keys.approveCommandShown]: z.boolean().optional(),
     [SESSION_CARD_CONTRACT.finishedUntilKey]: z.number().optional(),
   })
 );

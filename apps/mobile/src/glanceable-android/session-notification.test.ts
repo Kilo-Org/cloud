@@ -48,6 +48,7 @@ const CARD: SessionNotificationCard = {
   openUrl: 'kiloapp:///cloud/sessions/session-1',
   approveLabel: null,
   approvalKey: null,
+  approveCommandShown: false,
   whenMs: Date.parse('2026-10-12T09:48:00.000Z'),
   chronometer: true,
   quietAtMs: 0,
@@ -126,6 +127,34 @@ describe('session notification bridge', () => {
 
     expect(getStoredSessionCards()).toEqual([
       { sessionId: 'session-1', organizationId: null, approvalKey: null },
+    ]);
+  });
+
+  it('reads whether a stored card showed the full approval command', () => {
+    mocks.getSessionCards.mockReturnValue(
+      JSON.stringify([
+        {
+          sessionId: 'session-1',
+          organizationId: null,
+          approvalKey: 'a'.repeat(64),
+          approveCommandShown: true,
+        },
+        { sessionId: 'session-2', organizationId: null, approvalKey: 'b'.repeat(64) },
+      ])
+    );
+
+    expect(getStoredSessionCards()).toEqual([
+      {
+        sessionId: 'session-1',
+        organizationId: null,
+        approvalKey: 'a'.repeat(64),
+        approveCommandShown: true,
+      },
+      {
+        sessionId: 'session-2',
+        organizationId: null,
+        approvalKey: 'b'.repeat(64),
+      },
     ]);
   });
 

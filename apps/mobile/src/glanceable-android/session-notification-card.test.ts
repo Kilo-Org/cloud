@@ -235,6 +235,7 @@ describe('buildSessionNotificationCard', () => {
     expect(shown).toMatchObject({
       approveLabel: i18n.t('common.approve'),
       approvalKey: key,
+      approveCommandShown: true,
       openLabel: i18n.t('glanceable.openSession'),
       openUrl: 'kiloapp:///cloud/sessions/session-1',
     });
@@ -242,6 +243,7 @@ describe('buildSessionNotificationCard', () => {
     const boundary = permission('x'.repeat(SESSION_LIVE_COMMAND_LIMIT - 1));
     expect(boundary.approveLabel).toBe(i18n.t('common.approve'));
     expect(boundary.approvalKey).toBe(key);
+    expect(boundary.approveCommandShown).toBe(true);
 
     for (const incomplete of [
       undefined,
@@ -254,6 +256,7 @@ describe('buildSessionNotificationCard', () => {
       const card = permission(incomplete);
       expect(card.approveLabel, JSON.stringify(incomplete)).toBeNull();
       expect(card.approvalKey, JSON.stringify(incomplete)).toBeNull();
+      expect(card.approveCommandShown, JSON.stringify(incomplete)).toBe(false);
       expect(card.openLabel).toBe(i18n.t('glanceable.openSession'));
       expect(card.openUrl).toBe('kiloapp:///cloud/sessions/session-1');
     }
@@ -272,5 +275,6 @@ describe('buildSessionNotificationCard', () => {
 
     expect(card.approveLabel).toBeNull();
     expect(card.approvalKey).toBeNull();
+    expect(card.approveCommandShown).toBe(false);
   });
 });

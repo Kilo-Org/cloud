@@ -28,7 +28,7 @@ import {
 } from '@/lib/glanceable/session-activity-tokens-android';
 import { areStructuredValuesEqual } from '@/lib/structural-equality';
 
-import { buildSessionNotificationCard } from './session-notification-card';
+import { buildSessionNotificationCard, canOfferSessionApproval } from './session-notification-card';
 import {
   clearSessionApproval,
   dismissSessionCard,
@@ -213,6 +213,11 @@ export function restoreFollowedSessionCards(
     } else if (card.finishedUntil === undefined) {
       kept.add(card.sessionId);
       restoreSessionCard(card.sessionId);
+      if (card.approvalKey !== null && card.approveCommandShown !== true) {
+        // A card stored by an earlier build has no record that it showed the
+        // full command: drop its cached approval so Approve cannot act on it.
+        clearSessionApproval(card.sessionId, card.approvalKey);
+      }
     } else if (card.finishedUntil > now) {
       finished.push(card.sessionId);
     } else {
@@ -469,6 +474,20 @@ export async function approveFollowedSession(
 ): Promise<boolean> {
   const stored = followed.get(sessionId);
   if (stored === undefined) {
+    return false;
+  }
+  if (stored.content === null) {
+    // A follow rebuilt from native storage has no JS content: the stored card
+    // is the authority for the action the shade shows, and must record that it
+    // displayed the full command for this exact request.
+    const displayed = getStoredSessionCards().find(card => card.sessionId === sessionId);
+    if (displayed?.approveCommandShown !== true || displayed.approvalKey !== approvalKey) {
+      return false;
+    }
+  } else if (
+    stored.content.approvalKey !== approvalKey ||
+    !canOfferSessionApproval(stored.content)
+  ) {
     return false;
   }
   const authEpoch = currentAuthEpoch();

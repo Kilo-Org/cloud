@@ -12,6 +12,7 @@
     "openUrl": "openUrl",
     "approveLabel": "approveLabel",
     "approvalKey": "approvalKey",
+    "approveCommandShown": "approveCommandShown",
     "whenMs": "whenMs",
     "chronometer": "chronometer",
     "quietAtMs": "quietAtMs",

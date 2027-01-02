@@ -166,6 +166,17 @@ describe('approveFollowedSession', () => {
       NOW
     );
     expect(lastCard()).toMatchObject({ sessionId: 'session-1', approvalKey: null });
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: 'Migrate the billing webhooks',
+      statusKind: 'needsInput',
+      statusSince: new Date(NOW).toISOString(),
+      scheduledAt: null,
+      awaitingPermission: true,
+      approvalKey: 'e'.repeat(64),
+      permissionCommand: 'pnpm test',
+      updatedAt: '2026-10-12T10:01:00.000Z',
+    });
 
     await expect(approveFollowedSession('session-1', 'e'.repeat(64))).resolves.toBe(true);
 
@@ -178,6 +189,39 @@ describe('approveFollowedSession', () => {
         },
       })
     );
+  });
+
+  it('refuses approval for a live request whose card did not show the full command', async () => {
+    const approvalKey = 'c'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate('update', {
+      sessionId: 'session-1',
+      title: 'Migrate the billing webhooks',
+      statusKind: 'needsInput',
+      statusSince: '2026-10-12T09:55:00.000Z',
+      scheduledAt: null,
+      awaitingPermission: true,
+      approvalKey,
+      permissionCommand: 'pnpm test…',
+      updatedAt: '2026-10-12T10:01:00.000Z',
+    });
+    expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
+
+    await expect(approveFollowedSession('session-1', approvalKey)).resolves.toBe(false);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+  });
+
+  it('refuses approval from a card action that names a different request', async () => {
+    const approvalKey = 'c'.repeat(64);
+    followSession({ ...RUNNING, status: 'permission' }, CTX, NOW);
+    await applySessionLiveUpdate(
+      'update',
+      permissionUpdate(approvalKey, '2026-10-12T10:01:00.000Z')
+    );
+    expect(lastCard()).toMatchObject({ approveLabel: 'Approve', approvalKey });
+
+    await expect(approveFollowedSession('session-1', 'd'.repeat(64))).resolves.toBe(false);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
   it('leaves the card asking when the request is retryable', async () => {
@@ -213,7 +257,13 @@ describe('approveFollowedSession', () => {
   it('ignores an approval for a restored card that resolves after the cards were ended', async () => {
     const approvalKey = 'a'.repeat(64);
     mocks.getStoredSessionCards.mockReturnValue([
-      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey },
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        approvalKey,
+        approveCommandShown: true,
+      },
     ]);
     restoreFollowedSessionCards(CTX);
     const deferred = Promise.withResolvers<{ kind: 'approved' }>();
@@ -335,7 +385,13 @@ describe('approveFollowedSession', () => {
   it('records the answered key on a restored follow so a tray sync ignores the stale ask', async () => {
     const approvalKey = 'f'.repeat(64);
     mocks.getStoredSessionCards.mockReturnValue([
-      { sessionId: 'session-1', userId: 'user-1', organizationId: 'org-1', approvalKey },
+      {
+        sessionId: 'session-1',
+        userId: 'user-1',
+        organizationId: 'org-1',
+        approvalKey,
+        approveCommandShown: true,
+      },
     ]);
     restoreFollowedSessionCards(CTX);
     mocks.runGlanceableApprove.mockResolvedValueOnce({ kind: 'approved' });
@@ -364,6 +420,7 @@ describe('approveFollowedSession', () => {
         userId: OTHER_CTX.userId,
         organizationId: OTHER_CTX.organizationId,
         approvalKey,
+        approveCommandShown: true,
       },
     ]);
     restoreFollowedSessionCards(OTHER_CTX);

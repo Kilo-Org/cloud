@@ -103,6 +103,16 @@ describe('SessionNotificationCard', () => {
   it('parses the bridge JSON with the reader the store writes for', () => {
     expect(MODULE).toContain('fillFromJson(JSONObject(cardJson))');
   });
+
+  it('shows a session Approve action only when the card recorded the full command', () => {
+    const build = body(NOTIFICATIONS, 'private fun builder(');
+    expect(build).toMatch(
+      /card\.approveLabel\?\.let \{ label ->\s+if \(card\.approvalKey != null && card\.approveCommandShown\) \{\s+builder\.addAction\(ApprovalGate\.action/
+    );
+    expect(body(NOTIFICATIONS, 'fun fillFromJson(')).toContain(
+      'approveCommandShown = json.optBoolean(BuildConfig.SESSION_CARD_KEY_APPROVE_COMMAND_SHOWN)'
+    );
+  });
 });
 
 describe('session notification contract', () => {
@@ -239,7 +249,7 @@ describe('SessionNotifications', () => {
     expect(post).toMatch(/!force &&[\s\S]*?previousJson == stored\.toString\(\)/);
     expect(body(NOTIFICATIONS, 'fun postQuiet(')).toContain('post(context, card, 0, force = true)');
     expect(body(NOTIFICATIONS, 'fun restore(')).toMatch(
-      /post\(context, SessionNotificationCard\(\)\.apply \{ fillFromJson\(json\) \}, 0, force = true\)/
+      /post\(context, SessionNotificationCard\(\)\.apply \{[\s\S]*?fillFromJson\(json\)[\s\S]*?\}, 0, force = true\)/
     );
     const write = post.indexOf('.commitOrReport("Cannot persist the followed session card")');
     const build = post.indexOf('val builder = builder(context, shown)');
@@ -353,6 +363,7 @@ describe('SessionNotifications', () => {
     expect(restore).toContain('json.has(FINISHED_UNTIL)');
     expect(restore).toContain('fillFromJson(json)');
     expect(restore).toContain('post(context, SessionNotificationCard()');
+    expect(restore).toContain('if (approvalKey != null && !approveCommandShown)');
     expect(MODULE).toContain('AsyncFunction("restoreSession")');
     expect(MODULE).toContain('SessionNotifications.restore(context, sessionId)');
   });
@@ -363,6 +374,7 @@ describe('SessionNotifications', () => {
     expect(clear).toContain('if (card.approvalKey != approvalKey)');
     expect(clear).toContain('card.approvalKey = null');
     expect(clear).toContain('card.approveLabel = null');
+    expect(clear).toContain('card.approveCommandShown = false');
     expect(clear).toContain('post(context, card, 0, force = true)');
     expect(MODULE).toContain('AsyncFunction("clearSessionApproval")');
     expect(MODULE).toContain('SessionNotifications.clearApproval(context, sessionId, approvalKey)');

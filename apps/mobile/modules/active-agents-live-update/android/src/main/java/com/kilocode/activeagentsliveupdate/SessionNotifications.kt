@@ -547,7 +547,13 @@ internal object SessionNotifications {
     if (json.has(FINISHED_UNTIL)) {
       return
     }
-    post(context, SessionNotificationCard().apply { fillFromJson(json) }, 0, force = true)
+    post(context, SessionNotificationCard().apply {
+      fillFromJson(json)
+      if (approvalKey != null && !approveCommandShown) {
+        approvalKey = null
+        approveLabel = null
+      }
+    }, 0, force = true)
   }
 
   /**
@@ -584,6 +590,7 @@ internal object SessionNotifications {
     }
     card.approvalKey = null
     card.approveLabel = null
+    card.approveCommandShown = false
     post(context, card, 0, force = true)
   }
 
@@ -652,11 +659,11 @@ internal object SessionNotifications {
       builder.setWhen(0).setShowWhen(false)
     }
 
-    // Approve first, then Open. Approve is omitted, not disabled, when the card
-    // carries no approval key, and it is the one action that changes the
-    // agent's work, so it carries the presence gate.
+    // Approve first, then Open. Approve is omitted, not disabled, unless the
+    // card carries an approval key and recorded that it showed the full
+    // command; it is the one action that changes the agent's work.
     card.approveLabel?.let { label ->
-      if (card.approvalKey != null) {
+      if (card.approvalKey != null && card.approveCommandShown) {
         builder.addAction(ApprovalGate.action(context, icon, label, approveIntent(context, card)))
       }
     }
@@ -733,6 +740,7 @@ class SessionNotificationCard : Record {
   @Field var openUrl: String = ""
   @Field var approveLabel: String? = null
   @Field var approvalKey: String? = null
+  @Field var approveCommandShown: Boolean = false
   @Field var whenMs: Double = 0.0
   @Field var chronometer: Boolean = false
   @Field var quietAtMs: Double = 0.0
@@ -757,6 +765,7 @@ class SessionNotificationCard : Record {
     put(BuildConfig.SESSION_CARD_KEY_OPEN_URL, openUrl)
     put(BuildConfig.SESSION_CARD_KEY_APPROVE_LABEL, approveLabel ?: absent)
     put(BuildConfig.SESSION_CARD_KEY_APPROVAL_KEY, approvalKey ?: absent)
+    put(BuildConfig.SESSION_CARD_KEY_APPROVE_COMMAND_SHOWN, approveCommandShown)
     put(BuildConfig.SESSION_CARD_KEY_WHEN_MS, whenMs)
     put(BuildConfig.SESSION_CARD_KEY_CHRONOMETER, chronometer)
     put(BuildConfig.SESSION_CARD_KEY_QUIET_AT_MS, quietAtMs)
@@ -775,6 +784,7 @@ class SessionNotificationCard : Record {
     compactText = optionalString(json, BuildConfig.SESSION_CARD_KEY_COMPACT_TEXT)
     approveLabel = optionalString(json, BuildConfig.SESSION_CARD_KEY_APPROVE_LABEL)
     approvalKey = optionalString(json, BuildConfig.SESSION_CARD_KEY_APPROVAL_KEY)
+    approveCommandShown = json.optBoolean(BuildConfig.SESSION_CARD_KEY_APPROVE_COMMAND_SHOWN)
     sessionId = json.optString(BuildConfig.SESSION_CARD_KEY_SESSION_ID)
     title = json.optString(BuildConfig.SESSION_CARD_KEY_TITLE)
     text = json.optString(BuildConfig.SESSION_CARD_KEY_TEXT)

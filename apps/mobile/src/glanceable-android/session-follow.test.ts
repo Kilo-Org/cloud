@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
       userId?: string | null;
       organizationId: string | null;
       approvalKey: string | null;
+      approveCommandShown?: boolean;
       finishedUntil?: number;
     }[]
   >(() => []),
@@ -369,6 +370,7 @@ describe('syncFollowedSessionCards', () => {
         userId: 'user-1',
         organizationId: 'org-1',
         approvalKey: clearedKey,
+        approveCommandShown: true,
       },
     ]);
     restoreFollowedSessionCards(CTX, NOW);
@@ -388,7 +390,7 @@ describe('syncFollowedSessionCards', () => {
     expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
   });
 
-  it('never offers Approve for a restored approval without its full command', async () => {
+  it('never offers or answers Approve for a restored approval without its full command', async () => {
     const clearedKey = 'f'.repeat(64);
     const nextKey = 'a'.repeat(64);
     const stored = {
@@ -401,7 +403,9 @@ describe('syncFollowedSessionCards', () => {
     restoreFollowedSessionCards(CTX, NOW);
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
 
-    await approveFollowedSession('session-1', clearedKey);
+    expect(mocks.clearSessionApproval).toHaveBeenCalledExactlyOnceWith('session-1', clearedKey);
+    await expect(approveFollowedSession('session-1', clearedKey)).resolves.toBe(false);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     mocks.getStoredSessionCards.mockReturnValue([{ ...stored, approvalKey: nextKey }]);
     mocks.postSessionCard.mockClear();
 
@@ -411,7 +415,7 @@ describe('syncFollowedSessionCards', () => {
     );
 
     expect(lastCard()).toMatchObject({ approveLabel: null, approvalKey: null });
-    expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
   it('does not revive a cleared approval after a failed repost restores the old card', async () => {

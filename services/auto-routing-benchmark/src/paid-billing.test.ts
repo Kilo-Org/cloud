@@ -2031,13 +2031,39 @@ describe('paid pool pins', () => {
     // must roll the request report back with it. A commit split across two writes would leave a
     // terminal intent beside a false success that no later drain could ever repair.
     const baseDb = sqliteD1(sqlite);
+    const sqlByStatement = new WeakMap<D1PreparedStatement, string>();
+    const rawStatement = new WeakMap<D1PreparedStatement, D1PreparedStatement>();
+    const track = (statement: D1PreparedStatement, sql: string): D1PreparedStatement => {
+      const tracked = new Proxy(statement, {
+        get(target, property) {
+          if (property === 'bind')
+            return (...values: Parameters<D1PreparedStatement['bind']>) =>
+              track(target.bind(...values), sql);
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      }) as D1PreparedStatement;
+      sqlByStatement.set(tracked, sql);
+      rawStatement.set(tracked, statement);
+      return tracked;
+    };
     const db = {
-      prepare: baseDb.prepare,
+      prepare: (sql: string) => track(baseDb.prepare(sql), sql),
       exec: baseDb.exec,
       // A real transaction on the real connection: the request report (statement 0) executes
       // inside it, then the outbox statement fails. D1's own batch is atomic the same way, so
-      // the rollback is the exact behaviour under test rather than an emulation of it.
+      // the rollback is the exact behaviour under test rather than an emulation of it. Only the
+      // close batch fails so the earlier publish read batch still executes normally.
       async batch(statements: D1PreparedStatement[]) {
+        const writeBatch = statements.some(statement =>
+          /\bUPDATE\s+paid_benchmark_(?:billing_outbox|requests)\b/i.test(
+            sqlByStatement.get(statement) ?? ''
+          )
+        );
+        if (!writeBatch)
+          return baseDb.batch(
+            statements.map(statement => rawStatement.get(statement) ?? statement)
+          );
         sqlite.exec('BEGIN');
         try {
           const results = [];

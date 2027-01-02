@@ -1,16 +1,12 @@
 import 'server-only';
 
 import {
-  fetchGitLabBoundToAddress,
+  fetchGitLabValidated,
   GITLAB_REQUEST_TIMEOUT_MS,
-  GITLAB_RESPONSE_TOO_LARGE_MESSAGE,
+  GitLabResponseTooLargeError,
   MAX_GITLAB_RESPONSE_BYTES,
-  readBoundedGitLabResponse,
 } from '@/lib/integrations/platforms/gitlab/adapter';
-import {
-  buildGitLabUrl,
-  resolveGitLabUrlSafely,
-} from '@/lib/integrations/platforms/gitlab/instance-url';
+import { buildGitLabUrl } from '@/lib/integrations/platforms/gitlab/instance-url';
 import {
   classifyGitLabError,
   GitLabApiStatusError,
@@ -40,17 +36,21 @@ export async function requestGitLabJson<T>(
     : undefined;
   const url = buildGitLabUrl(access.instanceUrl, path, query);
   try {
-    const response = await fetchGitLabValidated(url, {
-      method: request.method ?? 'GET',
-      headers: {
-        Authorization: `Bearer ${access.accessToken}`,
-        Accept: 'application/json',
-        ...(request.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    const response = await fetchGitLabValidated(
+      url,
+      {
+        method: request.method ?? 'GET',
+        headers: {
+          Authorization: `Bearer ${access.accessToken}`,
+          Accept: 'application/json',
+          ...(request.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: request.body !== undefined ? JSON.stringify(request.body) : undefined,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
       },
-      body: request.body !== undefined ? JSON.stringify(request.body) : undefined,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
-    });
+      { preserveReadError: true }
+    );
     if (!response.ok) {
       // Only the status survives — the provider body is never re-emitted.
       throw new GitLabApiStatusError(
@@ -89,7 +89,7 @@ export async function requestGitLabText(
         redirect: 'manual',
         signal: AbortSignal.timeout(GITLAB_REQUEST_TIMEOUT_MS),
       },
-      maxResponseBytes
+      { maxResponseBytes, preserveReadError: true }
     );
     if (!response.ok) {
       throw new GitLabApiStatusError(
@@ -101,36 +101,10 @@ export async function requestGitLabText(
   } catch (error) {
     if (
       maxResponseBytes < MAX_GITLAB_RESPONSE_BYTES &&
-      error instanceof Error &&
-      error.message === GITLAB_RESPONSE_TOO_LARGE_MESSAGE
+      error instanceof GitLabResponseTooLargeError
     ) {
       throw new GitLabReviewError('too_large', tooLargeMessage);
     }
     throw classifyGitLabError(error);
   }
-}
-
-/**
- * Resolve the URL once (refusing unsafe hosts), then send the request bound
- * to the resolved address. Both transports enforce the supplied response-byte
- * ceiling before buffering the body.
- */
-async function fetchGitLabValidated(
-  url: string,
-  init: RequestInit,
-  maxResponseBytes = MAX_GITLAB_RESPONSE_BYTES
-): Promise<Response> {
-  const resolvedUrl = await resolveGitLabUrlSafely(url);
-  if (!resolvedUrl.address) {
-    return readBoundedGitLabResponse(await fetch(url, { ...init, redirect: 'manual' }), {
-      maxResponseBytes,
-      signal: init.signal ?? undefined,
-      preserveReadError: true,
-    });
-  }
-  return fetchGitLabBoundToAddress(
-    { ...resolvedUrl, address: resolvedUrl.address },
-    init,
-    maxResponseBytes
-  );
 }

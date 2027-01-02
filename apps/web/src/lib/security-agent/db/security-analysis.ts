@@ -23,7 +23,7 @@ import {
   SECURITY_ANALYSIS_OWNER_CAP,
 } from '../core/constants';
 import type { Owner } from '@/lib/owner';
-import { toOwner } from './owner';
+import { ownerFindingPredicate, toOwner } from './owner';
 
 export { AUTO_ANALYSIS_MAX_ATTEMPTS, AUTO_ANALYSIS_OWNER_CAP, SECURITY_ANALYSIS_OWNER_CAP };
 
@@ -232,9 +232,7 @@ function ownerCondition(owner: Owner) {
 }
 
 function ownerFindingsCondition(owner: Owner) {
-  return owner.type === 'org'
-    ? eq(security_findings.owned_by_organization_id, owner.id)
-    : eq(security_findings.owned_by_user_id, owner.id);
+  return ownerFindingPredicate(owner);
 }
 
 function ownerQueueCondition(owner: Owner) {
@@ -451,10 +449,7 @@ export async function enqueueBacklogFindings(params: {
   const ownerConverted = toOwner(params.owner);
   const maxRank = getSecuritySeverityThresholdRank(params.autoAnalysisMinSeverity);
 
-  const ownerCondition =
-    ownerConverted.type === 'org'
-      ? sql`${security_findings.owned_by_organization_id} = ${ownerConverted.id}`
-      : sql`${security_findings.owned_by_user_id} = ${ownerConverted.id}`;
+  const ownerCondition = ownerFindingPredicate(ownerConverted);
 
   const executor = params.tx ?? db;
 

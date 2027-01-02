@@ -335,6 +335,59 @@ describe('grantCreditForCategory', () => {
     }
   );
 
+  it.each([
+    {
+      name: 'self-service ineligible',
+      options: { credit_category: 'bulk-invalid', counts_as_selfservice: true },
+      promotion: { credit_category: 'bulk-invalid', amount_usd: 10 },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.invalid,
+      message: 'Invalid promotional code',
+    },
+    {
+      name: 'expired',
+      options: { credit_category: 'bulk-expired', counts_as_selfservice: false },
+      promotion: {
+        credit_category: 'bulk-expired',
+        amount_usd: 10,
+        promotion_ends_at: new Date(Date.now() - 1000),
+      },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.expired,
+      message: 'This promotional code has expired',
+    },
+    {
+      name: 'missing amount',
+      options: { credit_category: 'bulk-missing-amount', counts_as_selfservice: false },
+      promotion: { credit_category: 'bulk-missing-amount' },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.missing_amount,
+      message: 'Missing required amount_usd for credit category bulk-missing-amount',
+    },
+    {
+      name: 'non-positive cap',
+      options: { credit_category: 'bulk-cap', counts_as_selfservice: false },
+      promotion: {
+        credit_category: 'bulk-cap',
+        amount_usd: 10,
+        total_redemptions_allowed: 0,
+      },
+      errorCode: PROMO_REDEMPTION_ERROR_CODES.cap_reached,
+      message: `This promotional code ${GRANT_MSG_CAP_REACHED}`,
+    },
+  ])(
+    'reports structured error code for bulk promo grant $name validation failure',
+    async ({ options, promotion, errorCode, message }) => {
+      const results = await grantBulkPersonalCreditsForCategoryConfig(
+        [mockUser, mockUser],
+        options,
+        promotion
+      );
+
+      expect(results).toEqual([
+        { success: false, message, errorCode },
+        { success: false, message, errorCode },
+      ]);
+    }
+  );
+
   it('checks the redemption cap with a bounded existence query', async () => {
     const user = await insertTestUser();
     const category = `BOUNDED_CAP_QUERY_${crypto.randomUUID()}`;

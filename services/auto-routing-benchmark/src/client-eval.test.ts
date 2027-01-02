@@ -30,6 +30,7 @@ import {
   getClientCase,
   getClientRoutingCaseResults,
   listOwnerClientProfiles,
+  listOwnerClientProfilesWithRollups,
   materializeOwnerClientProfiles,
   refreshClientProfileRollup,
   rollUpClientCases,
@@ -451,6 +452,275 @@ describe('client eval (real SQLite)', () => {
     expect(counted.rowsRead()).toBe(1);
     expect(counted.queries()).toHaveLength(1);
     expect(counted.batchSizes()).toEqual([]);
+  });
+
+  it('reuses cached dirty rollups across read-only status and plan reads', async () => {
+    const cases = DECIDER_CASES.slice(0, 3);
+    for (const benchCase of cases) {
+      await gradeClientEvalResult(
+        db,
+        CONFIG,
+        upload({ caseId: benchCase.id, exitCode: 1, output: 'down' }),
+        deps
+      );
+    }
+    const counted = countingDb(db);
+    const changesBefore = sqlite.prepare('SELECT total_changes() AS changes').get();
+    const first = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(first).toEqual([expect.objectContaining({ status: 'pending', results: 3, errors: 3 })]);
+    expect(counted.queries()).toHaveLength(2);
+    expect(counted.rowsRead()).toBe(1 + cases.length);
+
+    counted.reset();
+    const second = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(second).toEqual(first);
+    expect(counted.queries()).toHaveLength(1);
+    expect(counted.rowsRead()).toBe(1);
+    expect(counted.queries().every(query => !/^\s*(update|insert|delete)\b/i.test(query))).toBe(
+      true
+    );
+    expect(sqlite.prepare('SELECT total_changes() AS changes').get()).toEqual(changesBefore);
+  });
+
+  it('invalidates cached dirty rollups on upload and delete', async () => {
+    const [firstCase, secondCase] = DECIDER_CASES;
+    if (!firstCase || !secondCase) throw new Error('dataset needs two cases');
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: firstCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    const counted = countingDb(db);
+    const cached = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(cached[0]?.results).toBe(1);
+
+    await gradeClientEvalResult(
+      counted.db,
+      CONFIG,
+      upload({ caseId: secondCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    counted.reset();
+    const afterUpload = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(afterUpload[0]?.results).toBe(2);
+    expect(counted.queries()).toHaveLength(2);
+    expect(counted.rowsRead()).toBe(1 + 2);
+
+    const profile = afterUpload[0];
+    if (!profile) throw new Error('profile missing');
+    const stored = sqlite
+      .prepare('SELECT revision FROM client_case_results WHERE case_id = ?')
+      .get(secondCase.id) as { revision: number } | undefined;
+    if (!stored) throw new Error('stored case missing');
+    await deleteClientCaseUpload(db, {
+      profileId: profile.id,
+      caseId: secondCase.id,
+      rep: 0,
+      revision: stored.revision,
+    });
+    counted.reset();
+    const afterDelete = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(afterDelete[0]?.results).toBe(1);
+    expect(counted.queries()).toHaveLength(2);
+    expect(counted.rowsRead()).toBe(1 + 1);
+  });
+
+  it('misses the dirty rollup cache when profile metadata changes', async () => {
+    await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 1, output: 'down' }), deps);
+    const counted = countingDb(db);
+    const first = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(first[0]?.results).toBe(1);
+    sqlite.exec(`UPDATE client_profiles SET updated_at = '2026-10-16T12:00:01.000Z'`);
+    counted.reset();
+    const second = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(second[0]).toMatchObject({ results: 1, updated_at: '2026-10-16T12:00:01.000Z' });
+    expect(counted.queries()).toHaveLength(2);
+    expect(counted.rowsRead()).toBe(1 + 1);
+  });
+
+  it('expires dirty rollup cache entries after the TTL', async () => {
+    const base = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(base);
+    try {
+      await gradeClientEvalResult(db, CONFIG, upload({ exitCode: 1, output: 'down' }), deps);
+      const counted = countingDb(db);
+      await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+      counted.reset();
+      now.mockReturnValue(base + 29_999);
+      await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+      expect(counted.queries()).toHaveLength(1);
+      expect(counted.rowsRead()).toBe(1);
+      counted.reset();
+      now.mockReturnValue(base + 30_000);
+      await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+      expect(counted.queries()).toHaveLength(2);
+      expect(counted.rowsRead()).toBe(1 + 1);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('bounds the dirty rollup cache with LRU eviction', async () => {
+    const insertProfile = sqlite.prepare(
+      `INSERT INTO client_profiles (
+        id, owner_type, owner_id, router, entry_kind, provider, model, variant,
+        engine_identity, repetitions, status, upload_seq, created_at, updated_at
+      ) VALUES (?, 'org', ?, 'efficient', 'client', 'ollama', ?, 'low', ?, 1, 'pending', 1, ?, ?)`
+    );
+    const insertCase = sqlite.prepare(
+      `INSERT INTO client_case_results (profile_id, case_id, rep, route_key, output,
+        cost_usd, duration_ms, exit_code, timed_out, score, grader_cost_usd, uploaded_at, revision)
+       VALUES (?, 'case-1', 0, 'implementation/code_generation', 'answer', 0, 900, 0, 0, 1, 0,
+        '2026-10-10', 1)`
+    );
+    for (let index = 0; index < 257; index++) {
+      const id = `cache-lru-${index}`;
+      insertProfile.run(
+        id,
+        ORG_ID,
+        `qwen3:${index}`,
+        ENGINE,
+        '2026-10-10T00:00:00.000Z',
+        '2026-10-10T00:00:00.000Z'
+      );
+      insertCase.run(id);
+    }
+    const counted = countingDb(db);
+    const first = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(first).toHaveLength(257);
+    expect(counted.rowsRead()).toBe(257 + 257);
+    counted.reset();
+    const second = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(second).toHaveLength(257);
+    expect(counted.queries()).toHaveLength(2);
+    expect(counted.rowsRead()).toBe(257 + 1);
+  });
+
+  it('computes rollups fresh when materializing and invalidates their cache', async () => {
+    const [firstCase, secondCase] = DECIDER_CASES;
+    if (!firstCase || !secondCase) throw new Error('dataset needs two cases');
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: firstCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    const counted = countingDb(db);
+    const cached = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(cached[0]?.results).toBe(1);
+    sqlite
+      .prepare(
+        `INSERT INTO client_case_results (profile_id, case_id, rep, route_key, output,
+          cost_usd, duration_ms, exit_code, timed_out, score, grader_cost_usd, uploaded_at, revision)
+         VALUES (?, ?, 0, 'implementation/code_generation', 'down', 0, 1000, 1, 0, 0, 0,
+          '2026-10-16T12:00:00.000Z', 2)`
+      )
+      .run(cached[0]?.id, secondCase.id);
+    const [materialized] = await materializeOwnerClientProfiles(counted.db, context, 'efficient');
+    expect(materialized?.results).toBe(2);
+    sqlite
+      .prepare('UPDATE client_profiles SET p50_latency_ms = NULL WHERE id = ?')
+      .run(cached[0]?.id);
+    counted.reset();
+    const after = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(after[0]?.results).toBe(2);
+    expect(counted.queries()).toHaveLength(2);
+  });
+
+  it('does not cache a rollup invalidated while its read was in flight', async () => {
+    const [firstCase, secondCase] = DECIDER_CASES;
+    if (!firstCase || !secondCase) throw new Error('dataset needs two cases');
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: firstCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    await gradeClientEvalResult(
+      db,
+      CONFIG,
+      upload({ caseId: secondCase.id, exitCode: 1, output: 'down' }),
+      deps
+    );
+    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    if (!profile) throw new Error('profile missing');
+    const stored = sqlite
+      .prepare('SELECT revision FROM client_case_results WHERE case_id = ?')
+      .get(secondCase.id) as { revision: number } | undefined;
+    if (!stored) throw new Error('stored case missing');
+
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>(resolve => {
+      releaseRead = resolve;
+    });
+    let readPaused!: () => void;
+    const paused = new Promise<void>(resolve => {
+      readPaused = resolve;
+    });
+    let intercepted = false;
+    const wrap = (statement: D1PreparedStatement): D1PreparedStatement =>
+      new Proxy(statement, {
+        get(target, property) {
+          if (property === 'bind') {
+            return (...values: unknown[]) => wrap(target.bind(...(values as never[])));
+          }
+          if (property === 'all') {
+            return async () => {
+              const result = await target.all();
+              readPaused();
+              await readGate;
+              return result;
+            };
+          }
+          if (property === 'raw') {
+            return async (options?: { columnNames?: boolean }) => {
+              const result = await target.raw(options as never);
+              readPaused();
+              await readGate;
+              return result;
+            };
+          }
+          const value = Reflect.get(target, property);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+    const racing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            const statement = target.prepare(query);
+            if (
+              !intercepted &&
+              /from "client_case_results"/i.test(query) &&
+              !/exists/i.test(query)
+            ) {
+              intercepted = true;
+              return wrap(statement);
+            }
+            return statement;
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const inFlight = listOwnerClientProfilesWithRollups(racing, context, 'efficient');
+    await paused;
+    await deleteClientCaseUpload(db, {
+      profileId: profile.id,
+      caseId: secondCase.id,
+      rep: 0,
+      revision: stored.revision,
+    });
+    releaseRead();
+    expect((await inFlight)[0]?.results).toBe(2);
+
+    const counted = countingDb(db);
+    const fresh = await listOwnerClientProfilesWithRollups(counted.db, context, 'efficient');
+    expect(fresh[0]?.results).toBe(1);
+    expect(counted.queries()).toHaveLength(2);
   });
 
   it('keeps a materialized zero-case profile clean after its only upload is deleted', async () => {

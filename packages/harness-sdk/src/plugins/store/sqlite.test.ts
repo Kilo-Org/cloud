@@ -5,7 +5,15 @@ import { EFFORTS } from '../../core/model.js';
 import { SessionStore, type SessionStoreService } from '../../core/storage.js';
 import { migrations } from './migrations.js';
 import { layerNodeStore } from './node.js';
-import { textOf, type Turn, type TurnPart } from '../../core/turn.js';
+import { assertParts } from './rows.js';
+import {
+  textOf,
+  TURN_PART_KINDS,
+  TURN_ROLES,
+  type Turn,
+  type TurnPart,
+  type TurnPartKind,
+} from '../../core/turn.js';
 
 const database = (): DatabaseSync => new DatabaseSync(':memory:');
 
@@ -417,6 +425,56 @@ it('stores every canonical effort level', async () => {
   expect(stored).toEqual([...EFFORTS]);
 });
 
+it('stores every canonical turn role and part kind', async () => {
+  const db = database();
+  let nextPart = 0;
+  const partFor = (kind: TurnPartKind): TurnPart => {
+    const id = `prt_${String(nextPart++)}`;
+    switch (kind) {
+      case 'image': {
+        return { id, kind, body: 'ZW5j', media: 'image/png' };
+      }
+      case 'toolCall': {
+        return { id, kind, body: '{}', callId: 'call_1', name: 'read' };
+      }
+      case 'toolResult': {
+        return { id, kind, body: 'ok', callId: 'call_1', failed: false };
+      }
+      case 'reasoning': {
+        return { id, kind, body: 'thought' };
+      }
+      case 'text':
+      case 'summary':
+      case 'redacted': {
+        return { id, kind, body: 'said' };
+      }
+    }
+  };
+  const written: readonly Turn[] = [
+    ...TURN_ROLES.map((role, index) => ({
+      id: `trn_${String(index)}`,
+      sessionId: session.id,
+      role,
+      parts: [partFor('text')],
+    })),
+    {
+      id: `trn_${String(TURN_ROLES.length)}`,
+      sessionId: session.id,
+      role: TURN_ROLES[0],
+      parts: TURN_PART_KINDS.map(partFor),
+    },
+  ];
+  const loaded = await use(db, store =>
+    Effect.gen(function* () {
+      yield* store.create(session);
+      yield* store.append({ sessionId: session.id, turns: written, prompted: 0 });
+      return yield* store.load(session.id);
+    })
+  );
+
+  expect(loaded).toEqual(written);
+});
+
 it('answers with nothing for a session it has never heard of', async () => {
   const read = await use(database(), store => store.read('ses_missing'));
 
@@ -470,6 +528,25 @@ it('refuses a row the schema cannot explain rather than handing it back', async 
      cannot pass this test by failing for some other reason. */
   expect(failed).toMatchObject({ operation: 'load' });
   expect(String(failed.cause)).toContain('invalid type on $input[0].kind');
+});
+
+it('refuses a part row whose session identifier is not a string', () => {
+  // oxlint-disable-next-line unicorn/no-null -- SQLite rows spell absent columns as null
+  const empty = null;
+  const row = {
+    id: 'prt_1',
+    turnId: 'trn_1',
+    sessionId: 42,
+    kind: 'text',
+    body: 'hello',
+    media: empty,
+    signature: empty,
+    callId: empty,
+    name: empty,
+    failed: empty,
+  };
+
+  expect(() => assertParts([row])).toThrow('invalid type on $input[0].sessionId');
 });
 
 it('keeps two sessions apart', async () => {

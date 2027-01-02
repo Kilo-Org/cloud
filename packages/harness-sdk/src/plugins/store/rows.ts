@@ -1,8 +1,8 @@
 import { Duration } from 'effect';
 import { createAssert } from 'typia';
-import type { Effort } from '../../core/model.js';
 import type { StoredSession } from '../../core/storage.js';
-import type { TurnPart, TurnRole } from '../../core/turn.js';
+import type { TurnPart } from '../../core/turn.js';
+import type { parts, sessions, turns } from './schema.js';
 
 /**
  * What comes back off the disk, and what it means.
@@ -13,40 +13,20 @@ import type { TurnPart, TurnRole } from '../../core/turn.js';
  * believes any of it.
  */
 
-/** The rows this store reads back, stated so they can be validated at the edge. */
-interface SessionRow {
-  readonly id: string;
-  readonly system: string;
-  readonly model: string;
-  readonly effort: Effort | null;
-  readonly maxTokens: number | null;
-  readonly prompted: number | null;
-  /** A JSON array of tool names, as `toolsIn` writes it. */
-  readonly tools: string | null;
-  readonly compactAt: number | null;
-  readonly summaryTokens: number | null;
-  /** A canonical duration string, as `inlineForIn` writes it. */
-  readonly inlineFor: string | null;
-  readonly maxRounds: number | null;
-}
+/** The rows this store reads back, derived from the schema so they cannot drift. */
+type SessionRow = typeof sessions.$inferSelect;
+type TurnRow = typeof turns.$inferSelect;
+type PartRow = typeof parts.$inferSelect;
 
-interface TurnRow {
-  readonly id: string;
-  readonly sessionId: string;
-  readonly role: TurnRole;
-}
-
-interface PartRow {
-  readonly id: string;
-  readonly turnId: string;
-  readonly kind: TurnPart['kind'];
-  readonly body: string;
-  readonly media: string | null;
-  readonly signature: string | null;
-  readonly callId: string | null;
-  readonly name: string | null;
-  readonly failed: boolean | null;
-}
+/** Every column of a session row is a key the mapper below must consider. */
+type SessionRowKey = keyof SessionRow;
+type StoredSessionKey = keyof StoredSession;
+type SessionColumnsMatch = [
+  Exclude<SessionRowKey, StoredSessionKey>,
+  Exclude<StoredSessionKey, SessionRowKey>,
+] extends [never, never]
+  ? StoredSession
+  : never;
 
 const assertSessions = createAssert<readonly SessionRow[]>();
 const assertTurns = createAssert<readonly TurnRow[]>();
@@ -119,7 +99,7 @@ const byTurn = (rows: readonly PartRow[]): Map<string, TurnPart[]> => {
 };
 
 /** A column with no value is a value the caller never named, which is absent here. */
-const asStoredSession = (row: SessionRow): StoredSession => ({
+const asStoredSession = (row: SessionRow): SessionColumnsMatch => ({
   id: row.id,
   system: row.system,
   model: row.model,

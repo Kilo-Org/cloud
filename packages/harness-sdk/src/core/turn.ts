@@ -98,7 +98,19 @@ interface Turn {
   readonly parts: readonly TurnPart[];
 }
 
-type TurnRole = 'user' | 'assistant';
+const TURN_ROLES = ['user', 'assistant'] as const;
+type TurnRole = (typeof TURN_ROLES)[number];
+
+const TURN_PART_KINDS = [
+  'text',
+  'summary',
+  'reasoning',
+  'redacted',
+  'image',
+  'toolCall',
+  'toolResult',
+] as const;
+type TurnPartKind = (typeof TURN_PART_KINDS)[number];
 
 const turnPrefix = 'trn';
 const partPrefix = 'prt';
@@ -135,5 +147,5 @@ const draftOf = ({ id: _id, ...draft }: TurnPart): PartDraft => draft;
 const partsOf = (input: string | readonly PartDraft[]): readonly PartDraft[] =>
   typeof input === 'string' ? [{ kind: 'text', body: input }] : input;
 
-export type { PartDraft, Turn, TurnDraft, TurnPart, TurnRole };
-export { draftOf, makePart, makeTurn, partsOf, textOf };
+export type { PartDraft, Turn, TurnDraft, TurnPart, TurnPartKind, TurnRole };
+export { draftOf, makePart, makeTurn, partsOf, textOf, TURN_PART_KINDS, TURN_ROLES };

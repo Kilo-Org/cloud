@@ -601,6 +601,25 @@
       }
     },
     {
+      // Allowlisted `.name` membership behind an Error-only instanceof guard misses
+      // DOMException timeout and abort errors where DOMException is not an Error
+      // subclass, so both runtime classes must be accepted before the lookup.
+      "files": ["services/**/*.ts"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/tests/**/*.ts",
+        "**/fixtures/**/*.ts",
+        "**/*-fixture.ts"
+      ],
+      "rules": {
+        "error-narrowing/no-error-only-allowlisted-error-class": "error"
+      }
+    },
+    {
       // PostgreSQL unique-constraint errors arrive wrapped in DrizzleQueryError,
       // so a top-level `.constraint` comparison or unique-index message check
       // misses the violation. Code must walk the bounded `.cause` chain or

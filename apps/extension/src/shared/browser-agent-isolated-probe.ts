@@ -110,6 +110,8 @@ const boxesPayloadSchema = z.object({
 });
 const snapshotPayloadSchema = z.object({
   hidden: z.unknown().optional(),
+  truncated: z.boolean().optional(),
+  unproven: z.boolean().optional(),
   values: z.unknown().optional(),
 });
 const snapshotHiddenSchema = z.array(z.string());
@@ -281,6 +283,8 @@ export const readIsolatedSensitivePresence = async (
 /** The hidden text and sensitive field values one or more readable frames report. */
 export interface IsolatedSnapshotProbes {
   readonly hiddenText: ReadonlySet<string>;
+  /** Set when a frame was too large or too closed to check all of its hidden text. */
+  readonly hiddenTextUnchecked?: boolean;
   readonly sensitiveValues: readonly string[];
 }
 
@@ -308,11 +312,16 @@ export const readIsolatedSnapshotProbes = async (
   );
   const hiddenText = new Set<string>();
   const sensitiveValues = new Set<string>();
+  let hiddenTextUnchecked = false;
 
   for (const { result } of results) {
     const payload = parsePayload(result, snapshotPayloadSchema);
     const hidden = snapshotHiddenSchema.safeParse(payload?.hidden);
     const values = snapshotValuesSchema.safeParse(payload?.values);
+
+    if (payload?.truncated === true) {
+      hiddenTextUnchecked = true;
+    }
 
     for (const text of hidden.success ? hidden.data : []) {
       if (text !== '') {
@@ -327,7 +336,11 @@ export const readIsolatedSnapshotProbes = async (
     }
   }
 
-  return { hiddenText, sensitiveValues: [...sensitiveValues] };
+  return {
+    hiddenText,
+    ...(hiddenTextUnchecked ? { hiddenTextUnchecked: true } : {}),
+    sensitiveValues: [...sensitiveValues],
+  };
 };
 
 const translate = (box: ScreenshotBox, offset: { left: number; top: number }): ScreenshotBox => ({

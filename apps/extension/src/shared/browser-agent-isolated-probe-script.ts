@@ -14,6 +14,9 @@
  * scope; its sensitive-field rules match the page source the debugger probes in
  * `browser-agent-probes.ts` carry. It answers JSON text.
  */
+/** The most text nodes one hidden-text or snapshot scan checks before failing closed. */
+export const MAX_HIDDEN_TEXT_NODES = 5000;
+
 /** Rules supplied by the caller because the serialized probe reads no module scope. */
 export interface IsolatedAgentProbeRules {
   readonly maxHiddenTextNodes?: number | undefined;
@@ -107,6 +110,17 @@ export const runIsolatedAgentProbe = (
         // A world without closed-root access falls back to the open root below.
         closedRootReadFailed = true;
       }
+    }
+
+    const closedRoots = (
+      globalThis as typeof globalThis & {
+        __kiloClosedRoots?: WeakMap<Element, ShadowRoot>;
+      }
+    ).__kiloClosedRoots;
+    const closedRoot = closedRoots?.get(element);
+
+    if (closedRoot !== undefined) {
+      return closedRoot;
     }
 
     return element.shadowRoot;
@@ -577,7 +591,7 @@ export const runIsolatedAgentProbe = (
   }
 
   if (kind === 'hidden-text' || kind === 'snapshot') {
-    // Mirrors `hiddenTextProbeExpression` in `browser-agent-probes.ts`: only the printed names the snapshot is about to show are checked, and a node walk past the cap fails closed by hiding every candidate neither seen visible nor hidden.
+    // The shared hidden-text walk for the scripting and debugger backends: only the printed names the snapshot is about to show are checked, and a node walk past the cap or an unreadable closed root fails closed by hiding every candidate neither seen visible nor hidden.
     const snapshot = kind === 'snapshot';
     let candidates: string[] = [];
 
@@ -597,17 +611,76 @@ export const runIsolatedAgentProbe = (
 
     const candidateSet = new Set(candidates);
     const maxHiddenTextNodes = probeRules?.maxHiddenTextNodes;
+    const shadowHostableTags = probeRules?.shadowHostableHtmlTags;
 
     if (
       // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
       typeof maxHiddenTextNodes !== 'number' ||
       !Number.isInteger(maxHiddenTextNodes) ||
-      maxHiddenTextNodes < 0
+      maxHiddenTextNodes < 0 ||
+      !Array.isArray(shadowHostableTags) ||
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the injected probe rules at the world boundary
+      !shadowHostableTags.every(tag => typeof tag === 'string')
     ) {
-      return JSON.stringify({ hidden: [...candidateSet].filter(candidate => candidate !== '') });
+      const hidden = [...candidateSet].filter(candidate => candidate !== '');
+      return JSON.stringify(
+        snapshot
+          ? { hidden, truncated: true, unproven: false, values: [] }
+          : { hidden, truncated: true, unproven: false }
+      );
     }
 
-    const MAX_TEXT_NODES = maxHiddenTextNodes;
+    const shadowHostableNames = new Set(shadowHostableTags);
+
+    let maxTextNodes = maxHiddenTextNodes;
+    let closedRootsManaged = false;
+    const readProbeConfig = (value: unknown): void => {
+      if (value === null || value === undefined) {
+        return;
+      }
+
+      let config: unknown = value;
+
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- serialized scripting args arrive as strings
+      if (typeof value === 'string') {
+        try {
+          config = JSON.parse(value);
+        } catch {
+          config = Number(value);
+        }
+      }
+
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the configured node cap at the probe boundary
+      if (typeof config === 'number' && Number.isFinite(config) && config > 0) {
+        maxTextNodes = config;
+        return;
+      }
+
+      // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the probe config object at the probe boundary
+      if (config !== null && typeof config === 'object') {
+        // eslint-disable-next-line typescript/no-unsafe-type-assertion -- config is an untrusted JSON object
+        const record = config as {
+          readonly closedRootsManaged?: unknown;
+          readonly maxTextNodes?: unknown;
+        };
+        const { maxTextNodes: configuredMaxTextNodes } = record;
+
+        if (
+          // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates the configured node cap at the probe boundary
+          typeof configuredMaxTextNodes === 'number' &&
+          Number.isFinite(configuredMaxTextNodes) &&
+          configuredMaxTextNodes > 0
+        ) {
+          maxTextNodes = configuredMaxTextNodes;
+        }
+
+        if (record.closedRootsManaged === true) {
+          closedRootsManaged = true;
+        }
+      }
+    };
+
+    readProbeConfig(target);
     const HIDDEN: string[] = [];
     const seen = new Set<string>();
     const values: string[] = [];
@@ -878,7 +951,11 @@ export const runIsolatedAgentProbe = (
     const root: Element | null = document.body ?? document.documentElement;
 
     if (root === null) {
-      return JSON.stringify(snapshot ? { hidden: [], values } : { hidden: [] });
+      return JSON.stringify(
+        snapshot
+          ? { hidden: [], truncated: false, unproven: false, values }
+          : { hidden: [], truncated: false, unproven: false }
+      );
     }
 
     let candidateCount = 0;
@@ -905,11 +982,17 @@ export const runIsolatedAgentProbe = (
     }
 
     if (!snapshot && candidateCount === 0) {
-      return JSON.stringify({ hidden: [] });
+      return JSON.stringify({ hidden: [], truncated: false, unproven: false });
     }
 
     const rootHidden = isHiddenRoot(root);
     const nonRendered = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
+    let scannedTextNodes = 0;
+    let truncated = false;
+    let closedRootsUnreadableHost = false;
+    const closedRootsAccessible = closedRootsManaged ? true : closedRootsReadable();
+    const closedRootsUnreadable = (): boolean =>
+      !closedRootsManaged && (closedRootReadFailed || !closedRootsAccessible);
     const visible = new Set<string>();
     const hiddenLabels = new Set<string>();
     const roots: Node[] = [root];
@@ -921,6 +1004,14 @@ export const runIsolatedAgentProbe = (
 
       if (shadow !== null) {
         roots.push(shadow);
+      } else if (!closedRootsManaged && closedRootsUnreadable()) {
+        const name = htmlNameOf(element);
+
+        // Every built-in shadow host and custom element may carry a closed root this world cannot open, which can hide light-DOM text slotted into it.
+        if (name.includes('-') || shadowHostableNames.has(name)) {
+          closedRootsUnreadableHost = true;
+          truncated = true;
+        }
       }
 
       for (const attribute of ['aria-label', 'alt', 'title', 'placeholder']) {
@@ -955,8 +1046,6 @@ export const runIsolatedAgentProbe = (
       },
     };
     const NO_WHITESPACE = /\S/u;
-    let scannedTextNodes = 0;
-    let truncated = false;
     const recordCandidate = (text: string, parent: Element | null): void => {
       if (rootHidden || (parent !== null && isHiddenElement(parent))) {
         if (!seen.has(text)) {
@@ -972,7 +1061,7 @@ export const runIsolatedAgentProbe = (
         return false;
       }
 
-      if (scannedTextNodes >= MAX_TEXT_NODES) {
+      if (scannedTextNodes >= maxTextNodes) {
         truncated = true;
         return true;
       }
@@ -1019,16 +1108,29 @@ export const runIsolatedAgentProbe = (
       }
     }
 
-    if (truncated) {
+    const found = HIDDEN.length;
+
+    if (truncated || closedRootsUnreadableHost) {
       for (const candidate of candidateSet) {
-        if (candidate !== '' && !seen.has(candidate) && !visible.has(candidate)) {
+        if (
+          candidate !== '' &&
+          !seen.has(candidate) &&
+          (closedRootsUnreadableHost || !visible.has(candidate))
+        ) {
           seen.add(candidate);
           HIDDEN.push(candidate);
         }
       }
     }
 
-    return JSON.stringify(snapshot ? { hidden: HIDDEN, values } : { hidden: HIDDEN });
+    const failClosed = HIDDEN.length > found;
+    const unproven = seen.size < candidateCount;
+
+    return JSON.stringify(
+      snapshot
+        ? { hidden: HIDDEN, truncated: failClosed, unproven, values }
+        : { hidden: HIDDEN, truncated: failClosed, unproven }
+    );
   }
 
   if (kind === 'values') {

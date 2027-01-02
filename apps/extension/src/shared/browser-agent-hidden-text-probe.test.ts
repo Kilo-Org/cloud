@@ -392,12 +392,13 @@ describe('hidden text outside the light text nodes', () => {
     );
 
     vi.stubGlobal('__kiloClosedRoots', roots);
-    const { hidden } = page.run(
+    const result = page.run(
       hiddenTextProbeExpression(['Closed secret', 'Closed shown', 'Slotted text'])
     );
     vi.unstubAllGlobals();
 
-    expect(hidden).toStrictEqual(new Set(['Closed secret', 'Slotted text']));
+    expect(result.hidden).toStrictEqual(new Set(['Closed secret', 'Slotted text']));
+    expect(JSON.parse(result.answer)).toMatchObject({ truncated: false, unproven: true });
   });
 
   it('finds the names of hidden elements, and keeps a name a visible element shares', () => {

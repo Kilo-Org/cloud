@@ -21,7 +21,11 @@ import {
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
-import { createIsolatedWorldCache, ISOLATED_AGENT_PROBE_RULES } from './browser-agent-probes';
+import {
+  createIsolatedWorldCache,
+  ISOLATED_AGENT_PROBE_RULES,
+  MAX_HIDDEN_TEXT_NODES,
+} from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
 import { decodeBase64, parsePngDimensionsFromBase64 } from './browser-png';
 import {
@@ -46,6 +50,7 @@ import {
   MAX_BROWSER_TOOL_FIND_LINES,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
   renderBrowserAriaSnapshotLine,
+  UNCHECKED_TEXT_NOTE,
 } from './browser-tool-snapshot';
 import type { BrowserAriaSnapshotLine } from './browser-tool-snapshot';
 import {
@@ -4032,7 +4037,12 @@ export const createBrowserToolSession = ({
     },
     call: ScriptingCallContext
   ): Promise<
-    | { readonly lines: readonly string[]; readonly ok: true }
+    | {
+        readonly lines: readonly string[];
+        readonly ok: true;
+        /** `UNCHECKED_TEXT_NOTE` when `lines` miss text that could not be checked. */
+        readonly uncheckedTextNote?: string;
+      }
     | { readonly error: string; readonly ok: false }
   > => {
     const { boxes, depth, frameId, maxLines, merge, targetSelector } = options;
@@ -4169,6 +4179,7 @@ export const createBrowserToolSession = ({
       probes.sensitiveValues.length === 0
         ? undefined
         : createSensitiveValueMasker(probes.sensitiveValues);
+    const unchecked = 'hiddenTextUnchecked' in probes && Boolean(probes.hiddenTextUnchecked);
     const lines = renderScriptingLines(kept, {
       mask,
       truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
@@ -4184,7 +4195,11 @@ export const createBrowserToolSession = ({
       { merge }
     );
 
-    return { lines, ok: true };
+    return {
+      lines,
+      ok: true,
+      ...(unchecked ? { uncheckedTextNote: UNCHECKED_TEXT_NOTE } : {}),
+    };
   };
 
   const resolveTargetArg = (
@@ -4729,19 +4744,22 @@ export const createBrowserToolSession = ({
             : []
         );
 
+        const uncheckedNote =
+          captured.uncheckedTextNote === undefined ? '' : `\n${captured.uncheckedTextNote}`;
+
         if (blocks.length === 0) {
           return {
             ok: true,
             value:
-              parsed.data.text === undefined
+              (parsed.data.text === undefined
                 ? `No matches for /${parsed.data.regex ?? ''}/.`
-                : `No matches for "${parsed.data.text}".`,
+                : `No matches for "${parsed.data.text}".`) + uncheckedNote,
           };
         }
 
         return {
           ok: true,
-          value: `Found ${String(blocks.length)} matching line(s):\n\n${blocks.join('\n--\n')}`,
+          value: `Found ${String(blocks.length)} matching line(s):${uncheckedNote}\n\n${blocks.join('\n--\n')}`,
         };
       }
 
@@ -4888,8 +4906,10 @@ export const createBrowserToolSession = ({
           parsed.data.filename === undefined
             ? ''
             : `\nFilename "${parsed.data.filename}" was not written: this extension has no workspace root, so the snapshot is returned inline.`;
+        const uncheckedNote =
+          captured.uncheckedTextNote === undefined ? '' : `\n${captured.uncheckedTextNote}`;
 
-        return { ok: true, value: `${captured.lines.join('\n')}${note}` };
+        return { ok: true, value: `${captured.lines.join('\n')}${uncheckedNote}${note}` };
       }
 
       case 'browser_take_screenshot': {
@@ -5153,7 +5173,7 @@ export const createBrowserToolSession = ({
             args: [
               request.kind,
               request.selector ?? '',
-              '',
+              String(MAX_HIDDEN_TEXT_NODES),
               JSON.stringify(ISOLATED_AGENT_PROBE_RULES),
             ],
             func: runIsolatedAgentProbe,

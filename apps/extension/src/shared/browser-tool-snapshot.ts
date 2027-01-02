@@ -24,6 +24,9 @@ export type BrowserToolPageSession = Pick<
 
 /** Lines of aria snapshot text one result returns. The cap keeps one page from flooding the model's context. */
 export const MAX_BROWSER_TOOL_SNAPSHOT_LINES = 2000;
+/** Tells the agent why a snapshot is missing its text, so it does not take the page for an empty one. */
+export const UNCHECKED_TEXT_NOTE =
+  '... (text left out: the page is too large to check for text it hides from the user)';
 /** Characters of a single browser tool result. Shared with the read-action formatters. */
 export const MAX_BROWSER_TOOL_RESULT_LENGTH = 60_000;
 /** Characters kept per aria name; a pathological attribute cannot dominate a line. */

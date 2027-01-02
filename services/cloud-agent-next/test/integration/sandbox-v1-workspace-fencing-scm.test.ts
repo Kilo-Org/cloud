@@ -3,6 +3,8 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
 import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
 import { chatMetadata } from '../../src/v1/chats.js';
+import type { V1Auth } from '../../src/v1/auth.js';
+import type { SandboxHandle } from '../../src/v1/workspaces.js';
 import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
 import { readWorkspaceSnapshotAllocation } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { awsEc2Ref } from '../../src/sandbox-control/aws-ec2-lifecycle.js';
@@ -392,7 +394,18 @@ describe('sandbox v1 workspace SCM admission', () => {
       });
       const sandboxId = 'ses-0123456789abcdef';
       const metadata = chatMetadata({
-        auth: { principal: { userId: USER_ID, orgId: null } } as never,
+        auth: {
+          principal: { userId: USER_ID, orgId: null },
+          credential: 'pat',
+          previewCredential: {
+            kind: 'pat',
+            patId: '00000000-0000-4000-8000-000000000001',
+            exp: 1,
+          },
+          scope: 'cloud-agent-next:sandboxes.v1.use',
+          token: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+          revalidate: async () => true,
+        } satisfies V1Auth,
         handle: {
           row: {
             worktreeId: WORKSPACE_ID,
@@ -406,12 +419,12 @@ describe('sandbox v1 workspace SCM admission', () => {
             createdAt: '2026-12-10T00:00:00.000Z',
             updatedAt: '2026-12-10T00:00:00.000Z',
           },
-          control: {} as never,
+          control: {} as SandboxHandle['control'],
           status: 'running',
-          sandboxId: sandboxId as never,
+          sandboxId,
           runtime: null,
           summaryUnavailable: false,
-        },
+        } satisfies SandboxHandle,
         spec: spec({
           mode: 'repository',
           repositories: [{ fullName: 'o/r' }],
@@ -419,13 +432,13 @@ describe('sandbox v1 workspace SCM admission', () => {
         }),
         cloudAgentSessionId: chat.cloudAgentSessionId,
         kiloSessionId,
-        runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
+        runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
         model: 'kilo/test',
       });
       return stub.prepare(
         buildControlPlaneSessionRegistration(
           metadata,
-          buildControlPlaneSandboxSelection(metadata, env as never, sandboxId as never)
+          buildControlPlaneSandboxSelection(metadata, env, sandboxId)
         )
       );
     }

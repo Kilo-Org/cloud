@@ -7539,7 +7539,9 @@ export const createBrowserRuntime = ({
             guardSettlement.kept.length > 0 ||
             holdReports.some(file => file.kept);
           const names =
-            possiblySaved === undefined ? stoppedNames : [...stoppedNames, possiblySaved];
+            possiblySaved === undefined
+              ? stoppedNames
+              : [...new Set([...stoppedNames, possiblySaved])];
 
           return {
             kind: 'result',

@@ -1166,6 +1166,72 @@ describe('background WebMCP execution branch', () => {
     });
   });
 
+  it('names a file once when the hold already reported the same name', async () => {
+    const tabs = new Map([[87, { id: 87, title: 'Example', url: 'https://example.com/' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const downloadsApi: BrowserDownloadsApi = {
+      cancel: async () => undefined,
+      onCreated: { addListener: () => undefined, removeListener: () => undefined },
+    };
+    const hold = {
+      announce: () => undefined,
+      arm: () => undefined,
+      closeSession: () => undefined,
+      drain: () => [
+        {
+          filename: 'the downloaded file',
+          kept: false,
+          since: Date.now() - 60_000,
+          step: undefined,
+          tabId: 87,
+          url: undefined,
+        },
+      ],
+      handle: () => false,
+      navigate: () => undefined,
+      needOf: () => undefined,
+      settle: async () => 'waiting_for_item' as const,
+      tab: () => undefined,
+      tracked: () => undefined,
+    };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [{ result: { ok: true, value: 'done' } }],
+    };
+    const runtime = getBrowserRuntime({
+      debuggerApi: undefined,
+      downloadHold: hold,
+      downloadsApi: () => downloadsApi,
+      scriptingApi,
+      tabsApi,
+    });
+
+    await runtime.openSession({
+      controllerId: 'controller-1',
+      sessionHandle: 'session-1',
+      title: 'Work',
+    });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: 87 });
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      downloadHold: hold,
+      downloadsApi: () => downloadsApi,
+      request: executeRequest({ caller: agent, tabId: 87 }),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(response).toStrictEqual({
+      ok: true,
+      result: {
+        error:
+          'The download of the downloaded file may have been saved: downloading a file needs your approval.',
+        ok: false,
+      },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
   it('cancels a download an agent WebMCP call starts in a tab the page opened', async () => {
     const tabs = new Map([
       [84, { id: 84, title: 'Example', url: 'https://example.com/' }],

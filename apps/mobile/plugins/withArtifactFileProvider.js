@@ -42,8 +42,15 @@ const {
 // here adds a write phase or a write capability.
 const TARGET_NAME = 'ArtifactsFileProvider';
 const IOS_APP_CONTRACT = require('./ios-app-contract.json');
-const BUNDLE_IDENTIFIER = `${IOS_APP_CONTRACT.bundleIdentifier}.${TARGET_NAME}`;
 const ARTIFACT_MIRROR_CONTRACT = require('./artifact-mirror-contract.json');
+function resolveBundleIdentifier(config) {
+  if (!config.ios?.bundleIdentifier) {
+    throw new Error(
+      `ios.bundleIdentifier is required so ${TARGET_NAME} can be embedded in the app`
+    );
+  }
+  return `${config.ios.bundleIdentifier}.${TARGET_NAME}`;
+}
 // The group the app already carries (expo-widgets' withAppGroupEntitlements) and
 // the one `src/lib/artifacts/artifact-mirror-paths.ts` mirrors into.
 const APP_GROUP_IDENTIFIER = IOS_APP_CONTRACT.appGroupIdentifier;
@@ -164,6 +171,7 @@ function projectHasSourceFile(xcodeProject, fileName) {
 function withFileProviderTarget(config) {
   return withXcodeProject(config, projectConfig => {
     const xcodeProject = projectConfig.modResults;
+    const bundleIdentifier = resolveBundleIdentifier(projectConfig);
     const existingTarget = xcodeProject.pbxTargetByName(TARGET_NAME);
     if (existingTarget) {
       // `pbxTargetByName` returns the target body, which carries no uuid; match
@@ -174,6 +182,17 @@ function withFileProviderTarget(config) {
       );
       if (!targetUuid) {
         throw new Error(`withArtifactFileProvider: no ${TARGET_NAME} target in the Xcode project`);
+      }
+      // Keep an existing target's product bundle identifier in sync with the
+      // app's bundle identifier when prebuild runs over a generated tree.
+      const objects = xcodeProject.hash?.project?.objects;
+      const configurationListUuid = unquote(targets[targetUuid].buildConfigurationList);
+      const configurationList = objects?.XCConfigurationList?.[configurationListUuid];
+      for (const entry of configurationList?.buildConfigurations ?? []) {
+        const buildConfiguration = objects?.XCBuildConfiguration?.[entry.value];
+        if (buildConfiguration?.buildSettings) {
+          buildConfiguration.buildSettings.PRODUCT_BUNDLE_IDENTIFIER = `"${bundleIdentifier}"`;
+        }
       }
       const groups = xcodeProject.hash.project.objects.PBXGroup;
       const groupKey = Object.keys(groups).find(
@@ -204,7 +223,7 @@ function withFileProviderTarget(config) {
 
     const xCConfigurationList = addXCConfigurationList(xcodeProject, {
       targetName: TARGET_NAME,
-      bundleIdentifier: BUNDLE_IDENTIFIER,
+      bundleIdentifier,
       deploymentTarget,
       appleTeamId: projectConfig.ios?.appleTeamId,
       marketingVersion,
@@ -286,7 +305,7 @@ function withFileProviderEasConfig(config) {
                 ...appExtensions,
                 {
                   targetName: TARGET_NAME,
-                  bundleIdentifier: BUNDLE_IDENTIFIER,
+                  bundleIdentifier: resolveBundleIdentifier(config),
                   entitlements: {
                     'com.apple.security.application-groups': [APP_GROUP_IDENTIFIER],
                     ...(isProductionBuild(config)

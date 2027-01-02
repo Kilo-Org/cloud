@@ -99,6 +99,7 @@ import {
   PAGES_DEV_PRODUCTION_ORIGIN,
   PAGES_PRODUCTION_ORIGIN,
   O11Y_PRODUCTION_ORIGIN,
+  AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN,
   O11Y_LOCAL_PORT,
   O11Y_LOCAL_ORIGIN,
   isRegisteredStsScope,
@@ -1139,6 +1140,18 @@ describe('production origins', () => {
     });
     expect(PAGES_PRODUCTION_ORIGIN).toBe('https://pages.kiloapps.io');
     expect(PAGES_DEV_PRODUCTION_ORIGIN).toBe('https://pages-dev.kiloapps.io');
+  });
+
+  it('names the ai-gateway-secure-proxy production origin', () => {
+    const origin = new URL(AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN);
+    expect(origin.protocol).toBe('https:');
+    expect(origin.origin).toBe(AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN);
+    expect(origin.pathname).toBe('/');
+    expect(origin.search).toBe('');
+    expect(origin.hash).toBe('');
+    expect(AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN).toBe(
+      'https://kilocode-ai-gateway-secure-proxy.vercel.app'
+    );
   });
 
   it('names the o11y production origin and local port', () => {

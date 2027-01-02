@@ -6,6 +6,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import {
+  AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN,
   GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
   LOCAL_STS_BASE_PORT,
   LOCAL_STS_ISSUER,
@@ -59,6 +60,7 @@ const TEST_SCOPES = {
   'git-token-service': { scopes: ['git-token-service:rpc.tokens.read'] },
   'session-sync': { scopes: ['session-sync:internal.call'] },
   o11y: { scopes: ['o11y:api-metrics.write'] },
+  'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
 } as const;
 
 const TEST_POLICIES = loadPolicies(
@@ -78,6 +80,7 @@ scopes: [
   'sts:secret-crud',
   'git-token-service:rpc.tokens.read',
   'session-sync:internal.call',
+  'ai-gateway-secure-proxy:request.forward',
 ]
 `,
     'web.yaml': `
@@ -264,7 +267,7 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
       if (body.get('subject_token') === '__VALID__') body.set('subject_token', subjectToken);
       verifier = new IdentityVerifier({
         policies: TEST_POLICIES.all(),
-        environment: config.environment,
+        environment: exchangeConfig.environment,
         audience: config.issuer,
         fetch: providerFetch([provider]).fetch,
       });
@@ -1022,6 +1025,40 @@ describe('STS RFC 8693 OAuth 2.0 Token Exchange facade (POST /oauth/token)', () 
     }
 
     const productionConfig: StsConfig = { ...config, environment: 'production' };
+    for (const field of ['audience', 'resource'] as const) {
+      const body = new URLSearchParams({
+        grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+        subject_token: '__VALID__',
+        subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+        scope: 'ai-gateway-secure-proxy:request.forward',
+      });
+      body.set(field, AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN);
+      const response = await exchange(body);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        scope: 'ai-gateway-secure-proxy:request.forward',
+      });
+    }
+
+    for (const target of [
+      GIT_TOKEN_SERVICE_PRODUCTION_ORIGIN,
+      SESSION_SYNC_PRODUCTION_ORIGIN,
+      `${AI_GATEWAY_SECURE_PROXY_PRODUCTION_ORIGIN}/`,
+    ]) {
+      for (const field of ['audience', 'resource'] as const) {
+        const body = new URLSearchParams({
+          grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,
+          subject_token: '__VALID__',
+          subject_token_type: OAUTH_TOKEN_TYPE_ID_TOKEN,
+          scope: 'ai-gateway-secure-proxy:request.forward',
+        });
+        body.set(field, target);
+        const response = await exchange(body);
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({ error: 'invalid_target' });
+      }
+    }
+
     const productionLocalOrigin = await exchange(
       new URLSearchParams({
         grant_type: OAUTH_TOKEN_EXCHANGE_GRANT_TYPE,

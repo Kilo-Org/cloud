@@ -101,9 +101,26 @@ import {
   BFF_RESOURCE_SCOPES,
   BROWSER_SESSION_COALESCABLE_SCOPES,
   BROWSER_SESSION_MINT_SCOPES,
+  CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ENVIRONMENT_BUILD_READ_SCOPE,
+  CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+  CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE,
   CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE,
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_WRITE_SCOPE,
+  CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES,
+  CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
   EVENT_SERVICE_SUBSCRIBE_SCOPE,
+  KILO_API_CLOUD_AGENT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSION_HISTORY_HYDRATE_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
   KILO_MCP_AUDIENCE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
@@ -468,6 +485,85 @@ describe('cloud-agent-next sessions.preview scope', () => {
     expect(entry?.allowedClients).toEqual([KILO_WEB_CLIENT_ID]);
     expect(entry?.requiresSession).toBe(true);
     expect(entry?.browserSessionMint).toBe(true);
+  });
+});
+
+describe('Cloud Agent UTS scope constants and route policies', () => {
+  it('preserves every consolidated wire value and its registry metadata', () => {
+    const scopes = [
+      [CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'cloud-agent-next:sessions.read'],
+      [CLOUD_AGENT_NEXT_SESSIONS_WRITE_SCOPE, 'cloud-agent-next:sessions.write'],
+      [CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE, 'cloud-agent-next:sessions.delete'],
+      [CLOUD_AGENT_NEXT_SESSIONS_PREVIEW_SCOPE, 'cloud-agent-next:sessions.preview'],
+      [CLOUD_AGENT_NEXT_ENVIRONMENT_BUILD_READ_SCOPE, 'cloud-agent-next:environment-build.read'],
+      [
+        CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+        'cloud-agent-next:pending-interactions.read',
+      ],
+      [CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE, 'cloud-agent-next:message-result.read'],
+      [CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE, 'cloud-agent-next:org-message-result.read'],
+      [CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE, 'cloud-agent-next:session-history.hydrate'],
+      [
+        CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+        'cloud-agent-next:org-session-history.hydrate',
+      ],
+      [CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE, 'cloud-agent-next:preview-options.read'],
+      [CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE, 'cloud-agent-next:allocation-offers.read'],
+      [
+        CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
+        'cloud-agent-next:worktrees.delete-sole-session',
+      ],
+      [
+        CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+        'cloud-agent-next:hosted-workspace-sessions.delete-personal',
+      ],
+      [KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE, 'kilo-api:cloud-agent.sessions.read'],
+      [KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'kilo-api:cloud-agent.sessions.write'],
+      [
+        KILO_API_CLOUD_AGENT_SESSION_HISTORY_HYDRATE_SCOPE,
+        'kilo-api:cloud-agent.session-history.hydrate',
+      ],
+      [
+        KILO_API_CLOUD_AGENT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+        'kilo-api:cloud-agent.org-session-history.hydrate',
+      ],
+    ] as const;
+
+    for (const [scope, wire] of scopes) {
+      expect(scope).toBe(wire);
+      const entry = UTS_SCOPE_REGISTRY[scope];
+      expect(entry?.audience).toBe(wire.slice(0, wire.indexOf(':')));
+      expect(entry?.requiresSession).toBe(true);
+    }
+  });
+
+  it('aligns every route policy with the registry organization-claim metadata', () => {
+    for (const policy of Object.values(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES)) {
+      const entry = UTS_SCOPE_REGISTRY[policy.scope];
+      expect(entry?.audience).toBe(CLOUD_AGENT_NEXT_AUDIENCE);
+      expect(entry?.requiresSession).toBe(true);
+      expect(policy.requiresSession).toBe(true);
+      if (entry?.requiresOrgClaim === true) {
+        expect(policy.org).toBe('required');
+      }
+      if (policy.org === 'forbidden') {
+        expect(entry?.requiresOrgClaim).toBe(false);
+      }
+    }
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.sessionsRead.org).toBe('forbidden');
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.sessionsWrite.org).toBe('forbidden');
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.sessionsDelete.org).toBe('forbidden');
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.sessionsReadOrg.org).toBe('required');
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.sessionsWriteOrg.org).toBe('required');
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.sessionsDeleteOrg.org).toBe('required');
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.allocationOffersRead).toEqual({
+      scope: 'cloud-agent-next:allocation-offers.read',
+      requiresSession: true,
+      org: 'required',
+    });
+    expect(CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.hostedWorkspaceSessionDeletePersonal.org).toBe(
+      'forbidden'
+    );
   });
 });
 

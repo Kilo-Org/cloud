@@ -3,7 +3,7 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { z } from 'zod';
 import { FEED_REFRESH_AFTER_MS, MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import {
-  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES,
   isInteractiveUserUtsGrant,
 } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils';
@@ -86,11 +86,14 @@ const personalOnlyOperations: ReadonlySet<string> = new Set([
   'POST /trpc/send',
 ]);
 
-const scopes = {
-  read: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
-  write: 'cloud-agent-next:sessions.write',
-  delete: 'cloud-agent-next:sessions.delete',
-} as const;
+const {
+  sessionsRead,
+  sessionsWrite,
+  sessionsDelete,
+  sessionsReadOrg,
+  sessionsWriteOrg,
+  sessionsDeleteOrg,
+} = CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES;
 
 // A request that names no organization needs a personal token. One that names an organization
 // needs a token bound to it: the mint checked the membership, and the gate compares the claim
@@ -98,12 +101,12 @@ const scopes = {
 const gate = createUtsUserGate({
   audience: CLOUD_AGENT_NEXT_AUDIENCE,
   routes: {
-    read: { scope: scopes.read, requiresSession: true, org: 'forbidden' },
-    write: { scope: scopes.write, requiresSession: true, org: 'forbidden' },
-    delete: { scope: scopes.delete, requiresSession: true, org: 'forbidden' },
-    'read.org': { scope: scopes.read, requiresSession: true, org: 'required' },
-    'write.org': { scope: scopes.write, requiresSession: true, org: 'required' },
-    'delete.org': { scope: scopes.delete, requiresSession: true, org: 'required' },
+    read: sessionsRead,
+    write: sessionsWrite,
+    delete: sessionsDelete,
+    'read.org': sessionsReadOrg,
+    'write.org': sessionsWriteOrg,
+    'delete.org': sessionsDeleteOrg,
   } satisfies Record<string, UtsUserRoute>,
 });
 

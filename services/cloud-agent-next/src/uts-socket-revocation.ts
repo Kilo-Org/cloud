@@ -3,7 +3,8 @@ import {
   createUtsUserGate,
 } from '@kilocode/worker-uts-auth';
 import {
-  CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_AUDIENCE,
+  CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES,
   type UtsSocketRecord,
   type UtsSocketRevocationOutcome,
 } from '@kilocode/uts-contracts';
@@ -48,9 +49,9 @@ export type { UtsSocketRecord, UtsSocketRevocationOutcome };
 // `checkSession` reads only the feed configuration; the route table exists
 // for the gate's shape and is never decided on here.
 const gate = createUtsUserGate({
-  audience: 'cloud-agent-next',
+  audience: CLOUD_AGENT_NEXT_AUDIENCE,
   routes: {
-    read: { scope: CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, requiresSession: true, org: 'forbidden' },
+    read: CLOUD_AGENT_NEXT_UTS_ROUTE_POLICIES.sessionsRead,
   },
 });
 

@@ -40,11 +40,37 @@ describe('CodeReviewSessionInputSchema', () => {
     expect(parsed.futureField).toBe('kept');
   });
 
-  it.each(['', 'x'.repeat(256), 42])(
-    'falls back to an omitted reviewBaseBranch for invalid value %j',
+  it.each([
+    '',
+    'x'.repeat(256),
+    42,
+    'HEAD',
+    'refs/heads/main',
+    'refs/pull/24/head',
+    '--upload-pack=other',
+    '-leading-hyphen',
+    '/leading-slash',
+    'trailing-slash/',
+    'trailing-dot.',
+    'bad..ref',
+    'bad:ref',
+    'feature/@{bad',
+    "feature/unsafe'quote",
+    'feature/with space',
+    'feature.lock',
+    'feature/.hidden',
+    '.hidden',
+    '@',
+  ])('falls back to an omitted reviewBaseBranch for invalid value %j', reviewBaseBranch => {
+    const parsed = CodeReviewSessionInputSchema.parse({ ...baseInput, reviewBaseBranch });
+    expect(parsed.reviewBaseBranch).toBeUndefined();
+  });
+
+  it.each(['main', 'release/2.x', 'feature/alex+metadata@v2,fix=1#manual', 'x'.repeat(255)])(
+    'keeps valid reviewBaseBranch value %j',
     reviewBaseBranch => {
       const parsed = CodeReviewSessionInputSchema.parse({ ...baseInput, reviewBaseBranch });
-      expect(parsed.reviewBaseBranch).toBeUndefined();
+      expect(parsed.reviewBaseBranch).toBe(reviewBaseBranch);
     }
   );
 

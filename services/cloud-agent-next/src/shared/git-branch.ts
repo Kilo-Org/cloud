@@ -17,6 +17,12 @@ export function matchesProviderReviewRef(platform: string | undefined, branch: s
   );
 }
 
+/**
+ * Wrapper-safe mirror of `branchNameSchema` and `optionalReviewBaseBranchSchema`
+ * from `@kilocode/app-shared/code-review` (kept free of workspace imports so the
+ * isolated wrapper build can bundle this file). `git-branch-max-length.parity.test.ts`
+ * keeps both schemas behaviorally aligned with the canonical module.
+ */
 const forbiddenGitBranchCharacters = new Set(['~', '^', ':', '?', '*', '[', '\\', "'"]);
 
 function containsForbiddenGitBranchCharacter(value: string): boolean {

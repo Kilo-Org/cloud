@@ -74,6 +74,46 @@ export interface CodeReviewSessionInput {
   sandboxAllocation?: SandboxAllocation;
 }
 
+const forbiddenGitBranchCharacters = new Set(['~', '^', ':', '?', '*', '[', '\\', "'"]);
+
+function containsForbiddenGitBranchCharacter(value: string): boolean {
+  for (const character of value) {
+    const charCode = character.charCodeAt(0);
+    if (charCode <= 32 || charCode === 127 || forbiddenGitBranchCharacters.has(character)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isShellSafeGitBranchName(value: string): boolean {
+  if (value === '@') return false;
+  if (value.startsWith('-') || value.startsWith('/') || value.endsWith('/')) return false;
+  if (value.endsWith('.') || value.includes('..') || value.includes('//')) return false;
+  if (value.includes('@{') || containsForbiddenGitBranchCharacter(value)) return false;
+
+  return value
+    .split('/')
+    .every(segment => segment.length > 0 && !segment.startsWith('.') && !segment.endsWith('.lock'));
+}
+
+export const branchNameSchema = z
+  .string()
+  .min(1, 'Branch name cannot be empty')
+  .max(255, 'Branch name too long')
+  .refine(
+    isShellSafeGitBranchName,
+    'Branch name must be a valid shell-safe Git branch or review ref'
+  );
+
+// A review base is a short branch name for git clone --branch. Invalid hints
+// fall back to the ordinary checkout rather than failing an otherwise valid review.
+export const optionalReviewBaseBranchSchema = branchNameSchema
+  .refine(branch => branch !== 'HEAD' && !branch.startsWith('refs/'))
+  .optional()
+  .catch(undefined);
+
 export const CodeReviewSessionInputSchema = z.looseObject({
   githubRepo: z.string().optional(),
   gitUrl: z.string().optional(),
@@ -83,7 +123,7 @@ export const CodeReviewSessionInputSchema = z.looseObject({
   model: z.string(),
   variant: z.string().optional(),
   upstreamBranch: z.string(),
-  reviewBaseBranch: z.string().min(1).max(255).optional().catch(undefined),
+  reviewBaseBranch: optionalReviewBaseBranchSchema,
   githubToken: z.string().optional(),
   gitToken: z.string().optional(),
   platform: z.enum(CODE_REVIEW_PLATFORMS).optional(),

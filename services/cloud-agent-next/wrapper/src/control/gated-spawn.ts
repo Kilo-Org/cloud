@@ -6,7 +6,7 @@ import {
   type SpawnOptionsWithoutStdio,
 } from 'node:child_process';
 import type { Writable } from 'node:stream';
-import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../../src/shared/runtime-environment.js';
+import { isStrippedExecutionEnvVar } from '../../../src/shared/runtime-environment.js';
 
 const GATE_SCRIPT = 'IFS= read -r start && [ "$start" = start ] && exec "$@"';
 const POST_GATE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -33,41 +33,12 @@ export type GatedSpawnOptionsWithoutStdio = SpawnOptionsWithoutStdio & {
   postGateEnv?: Readonly<Record<string, string>>;
 };
 
-/**
- * Shell-startup, option, and interpreter-loader variables stripped before
- * spawning the pre-placement `/bin/sh` gate so untrusted environment values
- * cannot execute code prior to cgroup placement.
- */
-const GATED_SHELL_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
-  ENV: true,
-  BASH_ENV: true,
-  SHINIT: true,
-  SHELLOPTS: true,
-  BASHOPTS: true,
-  PS4: true,
-  PROMPT_COMMAND: true,
-  IFS: true,
-  CDPATH: true,
-  ZDOTDIR: true,
-  FPATH: true,
-  GLOBIGNORE: true,
-  BUN_OPTIONS: true,
-  NODE_OPTIONS: true,
-  PYTHONSTARTUP: true,
-  PERL5OPT: true,
-  RUBYOPT: true,
-  GCONV_PATH: true,
-};
-
 export function sanitizeGatedSpawnEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
   const source = env ?? process.env;
   const sanitized: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(source)) {
     if (value === undefined) continue;
-    if (
-      Object.hasOwn(GATED_SHELL_STRIPPED_ENV_VARS, key) ||
-      EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => key.startsWith(prefix))
-    ) {
+    if (isStrippedExecutionEnvVar(key)) {
       continue;
     }
     sanitized[key] = value;

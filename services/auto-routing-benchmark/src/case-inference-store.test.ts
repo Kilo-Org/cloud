@@ -1784,9 +1784,9 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'completed' });
-    // Initial batch, selection batch with the blocked permit/budget check, receipt discovery +
-    // read, one booking batch + inspection update, and the post-reconcile check.
-    expect(counted.roundTrips()).toBe(7);
+    // Initial batch, selection batch with the blocked permit/budget check, admitted-request read,
+    // one booking batch + inspection update, and the post-reconcile check.
+    expect(counted.roundTrips()).toBe(6);
   });
 
   it('keeps a pending prior receipt blocked without forwarding', async () => {
@@ -1818,9 +1818,9 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'admitted' });
-    // Initial batch, selection with the blocked permit/budget check, receipt discovery/read,
+    // Initial batch, selection with the blocked permit/budget check, admitted-request read,
     // inspection update and the post-reconcile check.
-    expect(counted.roundTrips()).toBe(6);
+    expect(counted.roundTrips()).toBe(5);
   }, 30_000);
 
   it('reconciles a reservation-heavy budget instead of treating it as final', async () => {
@@ -1868,7 +1868,7 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'completed' });
-    expect(counted.roundTrips()).toBe(7);
+    expect(counted.roundTrips()).toBe(6);
   }, 30_000);
 
   it('leaves a prior platform-covered permit outside the case generation untouched', async () => {
@@ -1937,7 +1937,7 @@ describe('outstanding receipt: one payer chains two logical calls', () => {
     expect(
       sqlite.prepare('SELECT state FROM paid_model_requests WHERE id = ?').get(prior.id)
     ).toEqual({ state: 'admitted' });
-    expect(counted.roundTrips()).toBe(5);
+    expect(counted.roundTrips()).toBe(4);
   }, 30_000);
 });
 

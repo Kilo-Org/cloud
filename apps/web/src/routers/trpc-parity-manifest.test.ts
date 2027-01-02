@@ -69,9 +69,6 @@ const STATIC_ROUTE_CONSTANTS: Readonly<Record<string, string>> = {
  * or an explicit `excluded` reason.
  */
 const GRANDFATHERED_PENDING_WEB_API_ROUTES: Readonly<Record<string, true>> = {
-  '/api/defaults': true,
-  '/api/models/stats': true,
-  '/api/models/stats/[slug]': true,
   '/api/organizations': true,
   '/api/profile': true,
   '/api/profile/redeem-promocode': true,

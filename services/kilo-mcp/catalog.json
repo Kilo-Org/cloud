@@ -25826,6 +25826,17 @@
     ],
     "searchBlob": "modelPreferences.setLastSelected Save the model and variant a user selected most recently, so the app can preselect it next time. modelpreferences setlastselected model variant model variant"
   },
+  "models.defaults": {
+    "path": "models.defaults",
+    "kind": "query",
+    "summary": "Return the app default model IDs: the efficient default model and the free default model. Use to find which model the app selects by default when no preference is set.",
+    "inputSchema": {},
+    "tags": [
+      "models",
+      "defaults"
+    ],
+    "searchBlob": "models.defaults Return the app default model IDs: the efficient default model and the free default model. Use to find which model the app selects by default when no preference is set. models defaults"
+  },
   "models.list": {
     "path": "models.list",
     "kind": "query",
@@ -25923,6 +25934,31 @@
       "cloudagentselectedmodel"
     ],
     "searchBlob": "models.selectorList List the models available for a model selector: returns the personal model list for a user, or the models available to a specific organization filtered by audience (member or shared services). Use when an agent needs to populate a model picker or check which models a user or organization can access. models selectorlist organizationid audience cloudagentselectedmodel organizationId audience cloudAgentSelectedModel"
+  },
+  "models.stats": {
+    "path": "models.stats",
+    "kind": "query",
+    "summary": "Return published model statistics: all active models in database order with sanitized Enkrypt scores, or one model by slug with its metadata and eligible scores. Use to compare model benchmarks or inspect a specific model.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Model slug to read; omit input to list every active model."
+        }
+      },
+      "required": [
+        "slug"
+      ]
+    },
+    "tags": [
+      "models",
+      "stats",
+      "slug"
+    ],
+    "searchBlob": "models.stats Return published model statistics: all active models in database order with sanitized Enkrypt scores, or one model by slug with its metadata and eligible scores. Use to compare model benchmarks or inspect a specific model. models stats slug slug"
   },
   "moderation.acceptTerms": {
     "path": "moderation.acceptTerms",

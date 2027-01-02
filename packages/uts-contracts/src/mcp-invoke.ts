@@ -263,9 +263,16 @@ export const MCP_ORG_PENDING_INTERACTIONS_PATH =
 
 export const ORG_PENDING_INTERACTIONS_PROCEDURE = MCP_ORG_PENDING_INTERACTIONS_PATH;
 
+/** Global model catalog reads that take no organization and are safe for any catalog.invoke caller. */
+const GLOBAL_MODEL_READ_TARGETS: Record<string, true> = {
+  'models.list': true,
+  'models.defaults': true,
+  'models.stats': true,
+};
+
 // These targets are global or authorize access using the review's stored owner.
 const RESOURCE_TARGETS: Record<string, true> = {
-  'models.list': true,
+  ...GLOBAL_MODEL_READ_TARGETS,
   ...MCP_DELEGATED_READ_PATHS,
   'publicReports.getLeaderboardModelProviderUsage': true,
   'publicReports.getLeaderboardModelUsage': true,
@@ -292,7 +299,8 @@ export function mcpInvokeTenantForCatalogTarget(
   path: string,
   inputSchema: Record<string, unknown>
 ): McpInvokeTenant {
-  const inputlessModel = path === 'models.list' || isMcpDelegatedReadPath(path);
+  const inputlessModel =
+    Object.hasOwn(GLOBAL_MODEL_READ_TARGETS, path) || isMcpDelegatedReadPath(path);
   const schemas = inputlessModel && Object.keys(inputSchema).length === 0 ? [] : [inputSchema];
   return mcpInvokeTenantForTarget(path, schemas);
 }

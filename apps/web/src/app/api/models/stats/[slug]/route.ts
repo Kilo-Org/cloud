@@ -1,8 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { publishEnkryptModelStats } from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
 import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import { publishModelStatsBySlug } from '@kilocode/web-shared/lib/model-stats/public-model-stats';
 
 export const revalidate = 0;
 export const dynamic = 'force-dynamic';
@@ -21,18 +21,16 @@ export async function GET(
     const { slug } = await params;
 
     const snapshot = await getModelStatsSnapshot();
-    const entry = snapshot.entries.find(({ stat }) => stat.slug === slug);
+    const published = publishModelStatsBySlug(snapshot, slug);
 
-    if (!entry) {
+    if (!published) {
       return NextResponse.json(
         { error: `Model with slug "${slug}" not found` },
         { status: 404, headers }
       );
     }
 
-    return NextResponse.json(publishEnkryptModelStats(entry.stat, snapshot, entry.verification), {
-      headers,
-    });
+    return NextResponse.json(published, { headers });
   } catch (error) {
     console.error('Error fetching model stat by slug:', error);
     captureException(error, {

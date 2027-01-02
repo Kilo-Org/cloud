@@ -239,7 +239,7 @@ type PublishedBenchmarks<B> = B extends object
   ? Omit<B, 'enkrypt'> & { enkrypt?: EnkryptPublishedBenchmark }
   : B;
 
-type PublishedModelStats<T extends StatModel> = Omit<T, 'openrouterData' | 'benchmarks'> & {
+export type PublishedModelStats<T extends StatModel> = Omit<T, 'openrouterData' | 'benchmarks'> & {
   openrouterData: Omit<T['openrouterData'], 'enkrypt'>;
   benchmarks: PublishedBenchmarks<T['benchmarks']>;
 };

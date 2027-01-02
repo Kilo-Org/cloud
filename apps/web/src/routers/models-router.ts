@@ -1,5 +1,6 @@
 import { getModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { ORGANIZATION_MODEL_AUDIENCES } from '@kilocode/app-shared/organizations';
 import {
@@ -9,6 +10,15 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FREE_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
+import {
+  publishActiveModelStats,
+  publishModelStatsBySlug,
+} from '@kilocode/web-shared/lib/model-stats/public-model-stats';
 import { getPersonalModelList } from '@kilocode/web-shared/lib/ai-gateway/handlers/models';
 import { loadOrganizationModelCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/organization-model-catalog';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
@@ -56,6 +66,47 @@ async function loadSelectorList(
 
 export const modelsRouter = createTRPCRouter({
   preferred: baseProcedure.query(() => getPreferredModels()),
+
+  /**
+   * The default model IDs the app selects without a user preference: the
+   * efficient default and the free default.
+   */
+  defaults: baseProcedure.meta({ uts: KILO_API_UTS_SCOPES.modelsRead }).query(() => ({
+    defaultModel: KILO_AUTO_EFFICIENT_MODEL.id,
+    defaultFreeModel: KILO_AUTO_FREE_MODEL.id,
+  })),
+
+  /**
+   * Published model statistics: every active model in database order when no
+   * input is passed, or one model's statistics when `{ slug }` is supplied.
+   * Inactive models keep their metadata on a slug read while their scores stay
+   * withheld, and an unknown slug is NOT_FOUND.
+   */
+  stats: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })
+    .input(
+      z
+        .object({
+          slug: z
+            .string()
+            .trim()
+            .min(1)
+            .describe('Model slug to read; omit input to list every active model.'),
+        })
+        .optional()
+    )
+    .query(async ({ ctx, input }) => {
+      const snapshot = await getModelStatsSnapshot({ fromDb: ctx.fromDb });
+      if (!input) return publishActiveModelStats(snapshot);
+      const published = publishModelStatsBySlug(snapshot, input.slug);
+      if (!published) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: `Model with slug "${input.slug}" not found`,
+        });
+      }
+      return published;
+    }),
 
   list: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.modelsRead })

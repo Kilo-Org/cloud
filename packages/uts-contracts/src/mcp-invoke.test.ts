@@ -101,6 +101,23 @@ describe('MCP invoke tenant binding', () => {
   });
 
   it.each([
+    ['models.defaults', {}],
+    ['models.stats', {}],
+    ['models.stats', { type: 'object', properties: { slug: { type: 'string' } } }],
+  ] as const)(
+    'classifies global model read %s as resource-scoped for personal and organization callers',
+    (path, schema) => {
+      expect(isMcpDelegatedReadPath(path)).toBe(false);
+      const tenant = mcpInvokeTenantForCatalogTarget(path, schema);
+      expect(tenant).toEqual({ kind: 'resource' });
+      expect(mcpInvokeTenantMatches(null, undefined, tenant)).toBe(true);
+      expect(mcpInvokeTenantMatches(org, undefined, tenant)).toBe(true);
+      expect(mcpInvokeTenantMatches(org, { slug: 'model' }, tenant)).toBe(true);
+      expect(mcpInvokeTenantMatches(org, { organizationId: otherOrg }, tenant)).toBe(false);
+    }
+  );
+
+  it.each([
     'publicReports.getLeaderboardModelProviderUsage',
     'publicReports.getLeaderboardModelUsage',
     'publicReports.getLeaderboardProviderRace',

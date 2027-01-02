@@ -847,9 +847,15 @@
         "apps/web/src/lib/model-eval-ingest-client.ts",
         "apps/web/src/lib/session-sync/session-sync-client.ts",
         "apps/web/src/lib/security-agent/services/security-worker-request.ts",
-        "apps/web/src/routers/active-sessions-router.ts"
+        "apps/web/src/routers/active-sessions-router.ts",
+        "apps/web/src/app/api/**/*.ts"
       ],
       "excludeFiles": [
+        // Existing web API route handlers are tracked separately.
+        "apps/web/src/app/api/auth/verify-turnstile/route.ts",
+        "apps/web/src/app/api/cron/db-pool-metrics/route.ts",
+        "apps/web/src/app/api/exa/*/route.ts",
+        "apps/web/src/app/api/internal/security-analysis-callback/*/route.ts",
         "services/auto-routing-benchmark/src/bench-runner-container.ts",
         "services/auto-routing-benchmark/src/benchmark-token.ts",
         "services/auto-routing-benchmark/src/case-inference.ts",

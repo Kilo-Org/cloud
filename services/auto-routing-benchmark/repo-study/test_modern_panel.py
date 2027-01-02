@@ -113,9 +113,9 @@ class FakeContainer:
         return chunks(self.export_tar)
 
     def get_archive(self, path):
-        assert path == "/testbed", path
+        assert path == "/testbed/.git", path
         self.get_archive_called = True
-        return chunks(self.testbed_tar), {"name": "testbed", "size": len(self.testbed_tar)}
+        return chunks(self.testbed_tar), {"name": ".git", "size": len(self.testbed_tar)}
 
     def exec_run(self, *args, **kwargs):
         raise AssertionError("container_audit must not execute commands inside the container")
@@ -160,7 +160,7 @@ def make_repo(directory, files, *, config_setup=None):
         config_setup(repo)
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
-        archive.add(str(repo), arcname="testbed")
+        archive.add(str(repo / ".git"), arcname=".git")
     return buffer.getvalue(), base_commit
 
 

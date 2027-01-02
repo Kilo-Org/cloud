@@ -72,6 +72,9 @@ export interface BrowserOpenSessionInput extends BrowserSessionRef {
 export interface BrowserShareTabInput extends BrowserSessionRef {
   readonly tabId?: number | undefined;
 }
+export interface BrowserShareTabsInput extends BrowserSessionRef {
+  readonly tabIds: readonly number[];
+}
 export interface BrowserTabGroupOpenResult {
   readonly groupId?: number | undefined;
 }
@@ -109,6 +112,12 @@ export interface BrowserTabGroupController {
   readonly restore: () => Promise<boolean>;
   readonly sessionForTab: (tabId: number) => string | undefined;
   readonly shareActiveTab: (input: BrowserShareTabInput) => Promise<BrowserShareTabResult>;
+  /**
+   * Shares several tabs of one session in order, persisting the resulting
+   * session state once after the grouping work. A tab removed or revoked while
+   * an earlier grouping call is pending is not added back.
+   */
+  readonly shareTabs?: (input: BrowserShareTabsInput) => Promise<readonly BrowserShareTabResult[]>;
   readonly tabsForSession: (sessionHandle: string) => number[];
 }
 
@@ -158,6 +167,12 @@ interface SessionState {
   title: string;
 }
 
+interface ShareBatch {
+  readonly revokedTabs: Set<number>;
+  readonly sessionHandle: string;
+  stopped: boolean;
+}
+
 /**
  * `now` supplies the ended ordering. The factory keeps it monotonic, so a
  * coarse or real-clock source can never tie two sessions: the newest closed
@@ -190,6 +205,8 @@ export const createBrowserTabGroupController = ({
   const pendingAdopted = new Map<string, number>();
   /* Handles whose close is still updating the browser group, so adoption waits for it. */
   const closing = new Set<string>();
+  /* Share batches awaiting browser grouping, so removals during grouping are not added back. */
+  const shareBatches = new Set<ShareBatch>();
 
   const trimPendingAdopted = (): void => {
     while (pendingAdopted.size > ENDED_SESSION_LIMIT) {
@@ -613,6 +630,11 @@ export const createBrowserTabGroupController = ({
       return;
     }
 
+    for (const batch of shareBatches) {
+      if (batch.sessionHandle === sessionHandle) {
+        batch.stopped = true;
+      }
+    }
     closing.add(sessionHandle);
 
     try {
@@ -738,15 +760,11 @@ export const createBrowserTabGroupController = ({
     return { groupId: adopted.groupId, kind: 'adopted' };
   };
 
-  const shareActiveTab = async (input: BrowserShareTabInput): Promise<BrowserShareTabResult> => {
-    const session = sessions.get(input.sessionHandle);
-    const resolved = input.tabId ?? (await activeTabId());
-    if (resolved === undefined) {
-      return { kind: 'no_tab' };
-    }
-    if (session === undefined) {
-      return { kind: 'no_session' };
-    }
+  const shareTab = async (
+    session: SessionState,
+    input: BrowserShareTabInput,
+    resolved: number
+  ): Promise<BrowserShareTabResult> => {
     // `/browser share` names no tab: the user's active tab must not reach into another live session's group (D9).
     // A tab the runtime names itself (a session's new tab, a popup of its own tab) is the caller's already.
     const holder = input.tabId === undefined ? sessionForTab(resolved) : undefined;
@@ -757,10 +775,89 @@ export const createBrowserTabGroupController = ({
     if (api.group !== undefined) {
       await groupTab(session, resolved);
     }
-    await persist();
     return session.groupId === undefined
       ? { kind: 'shared', tabId: resolved }
       : { groupId: session.groupId, kind: 'shared', tabId: resolved };
+  };
+
+  const shareActiveTab = async (input: BrowserShareTabInput): Promise<BrowserShareTabResult> => {
+    const session = sessions.get(input.sessionHandle);
+    const resolved = input.tabId ?? (await activeTabId());
+    if (resolved === undefined) {
+      return { kind: 'no_tab' };
+    }
+    if (session === undefined) {
+      return { kind: 'no_session' };
+    }
+    const result = await shareTab(session, input, resolved);
+    await persist();
+    return result;
+  };
+
+  const shareTabs = async (
+    input: BrowserShareTabsInput
+  ): Promise<readonly BrowserShareTabResult[]> => {
+    const initial = sessions.get(input.sessionHandle);
+    if (initial === undefined) {
+      return input.tabIds.map(() => ({ kind: 'no_session' }));
+    }
+
+    const initiallyOwned = new Set(initial.tabs);
+    const batch: ShareBatch = {
+      revokedTabs: new Set(),
+      sessionHandle: input.sessionHandle,
+      stopped: false,
+    };
+    const results: BrowserShareTabResult[] = [];
+
+    shareBatches.add(batch);
+    try {
+      for (const tabId of input.tabIds) {
+        const session = sessions.get(input.sessionHandle);
+
+        if (
+          batch.stopped ||
+          batch.revokedTabs.has(tabId) ||
+          session === undefined ||
+          session.ended
+        ) {
+          results.push({ kind: 'no_session' });
+          continue;
+        }
+
+        // An owned tab removed while an earlier tab grouped stays removed rather than being added back.
+        if (initiallyOwned.has(tabId) && !session.tabs.includes(tabId)) {
+          results.push({ kind: 'no_session' });
+          continue;
+        }
+
+        // A new tab another live session took while grouping stays with that session.
+        if (!initiallyOwned.has(tabId)) {
+          const holder = sessionForTab(tabId);
+
+          if (holder !== undefined && holder !== input.sessionHandle) {
+            results.push({ kind: 'held', tabId });
+            continue;
+          }
+        }
+
+        // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
+        const result = await shareTab(
+          session,
+          { sessionHandle: input.sessionHandle, tabId },
+          tabId
+        );
+        results.push(result);
+      }
+
+      if (results.some(result => result.kind === 'shared')) {
+        await persist();
+      }
+    } finally {
+      shareBatches.delete(batch);
+    }
+
+    return results;
   };
 
   const tabsForSession = (sessionHandle: string): number[] => {
@@ -804,6 +901,12 @@ export const createBrowserTabGroupController = ({
       ) {
         session.tabs = session.tabs.filter(id => id !== tabId);
         changed = true;
+
+        for (const batch of shareBatches) {
+          if (batch.sessionHandle === session.sessionHandle) {
+            batch.revokedTabs.add(tabId);
+          }
+        }
       }
     }
 
@@ -826,6 +929,12 @@ export const createBrowserTabGroupController = ({
 
         delete session.groupId;
         changed = true;
+
+        for (const batch of shareBatches) {
+          if (batch.sessionHandle === session.sessionHandle) {
+            batch.stopped = true;
+          }
+        }
       }
     }
 
@@ -836,6 +945,10 @@ export const createBrowserTabGroupController = ({
   const noteTabRemoved = (tabId: number): void => {
     if (!restored) {
       removedBeforeRestore.add(tabId);
+    }
+
+    for (const batch of shareBatches) {
+      batch.revokedTabs.add(tabId);
     }
 
     let changed = false;
@@ -880,6 +993,7 @@ export const createBrowserTabGroupController = ({
     restore,
     sessionForTab,
     shareActiveTab,
+    shareTabs,
     tabsForSession,
   };
 };

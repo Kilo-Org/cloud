@@ -7098,6 +7098,11 @@ export const createBrowserRuntime = ({
     // No group yet: create it from the session's tabs plus this one, titled and coloured like a shared tab (D9: the group is what the agent may act on).
     const owned = [...new Set([...groups.tabsForSession(openerSession), tabId])];
 
+    if (groups.shareTabs !== undefined) {
+      await groups.shareTabs({ sessionHandle: openerSession, tabIds: owned });
+      return;
+    }
+
     for (const ownedTab of owned) {
       // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
       await groups.shareActiveTab({ sessionHandle: openerSession, tabId: ownedTab });

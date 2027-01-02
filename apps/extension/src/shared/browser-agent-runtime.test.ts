@@ -9566,6 +9566,88 @@ describe('agent browser calls', () => {
     expect(updates).toContainEqual({ groupId: 42, props: { color: 'grey', title: 'Kilo · Work' } });
   });
 
+  it('persists an ungrouped opener session once after grouping its tabs and popup', async () => {
+    const groupCalls: {
+      readonly groupId?: number;
+      readonly tabIds: readonly number[];
+    }[] = [];
+    const updates: { readonly groupId: number; readonly props: Record<string, unknown> }[] = [];
+    const store: { sessions?: PersistedTabGroupSession[] } = {
+      sessions: [
+        { ended: false, sessionHandle: 'session-1', tabs: [TAB_ID, 12, 13], title: 'Work' },
+      ],
+    };
+    let writes = 0;
+    const persistence: BrowserTabGroupPersistence = {
+      read: async () => store.sessions,
+      write: async sessions => {
+        writes += 1;
+        store.sessions = sessions.map(session => ({ ...session, tabs: [...session.tabs] }));
+      },
+    };
+    const controller = createBrowserTabGroupController({
+      api: {
+        group: async options => {
+          groupCalls.push(
+            options.groupId === undefined
+              ? { tabIds: [...options.tabIds] }
+              : { groupId: options.groupId, tabIds: [...options.tabIds] }
+          );
+
+          return 42;
+        },
+        tabQuery: async () => [{ active: true, id: TAB_ID }],
+        update: async (groupId, props) => {
+          updates.push({ groupId, props });
+        },
+      },
+      persistence,
+    });
+    await controller.restore();
+
+    const tab: BrowserTabInfo = { id: TAB_ID, title: 'Example', url: `${MAIN_ORIGIN}/dashboard` };
+    const { runtime } = await createHarness({
+      share: false,
+      tabGroups: controller,
+      tabsApi: {
+        get: async tabId => ({ ...tab, id: tabId }),
+        query: async () => [tab],
+      },
+    });
+    writes = 0;
+
+    const popupId = 88;
+    await runtime.noteTabCreated(popupId, TAB_ID);
+
+    expect(writes).toBe(1);
+    expect(groupCalls).toStrictEqual([
+      { tabIds: [TAB_ID] },
+      { groupId: 42, tabIds: [12] },
+      { groupId: 42, tabIds: [13] },
+      { groupId: 42, tabIds: [popupId] },
+    ]);
+    expect(updates).toStrictEqual([
+      { groupId: 42, props: { color: 'grey', title: 'Kilo · Work' } },
+    ]);
+    expect(controller.tabsForSession('session-1')).toStrictEqual([TAB_ID, 12, 13, popupId]);
+    expect(controller.listSessions()[0]?.groupId).toBe(42);
+    expect(store.sessions).toStrictEqual([
+      {
+        ended: false,
+        groupId: 42,
+        sessionHandle: 'session-1',
+        tabs: [TAB_ID, 12, 13, popupId],
+        title: 'Work',
+      },
+    ]);
+
+    const restarted = createBrowserTabGroupController({ api: {}, persistence });
+    await restarted.restore();
+
+    expect(restarted.tabsForSession('session-1')).toStrictEqual([TAB_ID, 12, 13, popupId]);
+    expect(restarted.listSessions()[0]?.groupId).toBe(42);
+  });
+
   it('ends the group as `Kilo · ended` and stops targeting its tabs', async () => {
     const { controller, updates } = createGroups();
     const { runtime } = await createHarness({ share: false, tabGroups: controller });

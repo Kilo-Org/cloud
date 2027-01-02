@@ -15,7 +15,7 @@ import {
 import {
   applyApprovalDecision,
   pendingApprovalAtom,
-  pendingLockAtom,
+  pendingLifecycleAtom,
   requestApproval as realRequestApproval,
 } from './pending-approval';
 import type { ApprovalOutcome } from './pending-approval';
@@ -886,7 +886,7 @@ describe('save_workflow', () => {
     }).toStrictEqual({ count: 1, draftCleared: true });
     expect({
       atom: atomStore.get(pendingApprovalAtom),
-      lock: atomStore.get(pendingLockAtom),
+      lock: atomStore.get(pendingLifecycleAtom).phase !== 'idle',
     }).toStrictEqual({ atom: undefined, lock: false });
   });
 

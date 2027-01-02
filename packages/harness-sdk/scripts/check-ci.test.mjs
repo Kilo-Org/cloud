@@ -67,9 +67,9 @@ const processIsAlive = pid => {
   }
 };
 
-test('defaultParallelism is bounded to 2..4', () => {
-  assert.equal(defaultParallelism(), Math.min(4, Math.max(2, availableParallelism())));
-  assert.ok(defaultParallelism() >= 2 && defaultParallelism() <= 4);
+test('defaultParallelism is bounded to 2..7', () => {
+  assert.equal(defaultParallelism(), Math.min(7, Math.max(2, availableParallelism())));
+  assert.ok(defaultParallelism() >= 2 && defaultParallelism() <= 7);
 });
 
 test('phases keep migrations alone in the last phase', () => {

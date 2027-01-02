@@ -4,7 +4,8 @@ import {
   kiloSdkUserMessageSchema,
   kiloSdkPartSchema,
   sessionIdSchema,
-  cloudAgentSessionIdSchema,
+  cloudAgentSessionIdSchema as canonicalCloudAgentSessionIdSchema,
+  storedCloudAgentSessionIdSchema as storedCloudAgentSessionIdContractSchema,
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
   customerBillingFailureSchema,
@@ -18,9 +19,36 @@ import {
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { preparationAttemptBaseSchema, preparationAttemptPageSchema } from './preparation-step';
 
-export { cloudAgentSessionIdSchema, preparationAttemptBaseSchema, preparationAttemptPageSchema };
+export {
+  canonicalCloudAgentSessionIdSchema,
+  preparationAttemptBaseSchema,
+  preparationAttemptPageSchema,
+};
 import { projectKilo2Message } from './kilo2-source-messages';
-import type { CloudSessionSnapshotPage, MessageInfo, Part, SessionGoal } from './types';
+import type {
+  CloudAgentSessionId,
+  CloudSessionSnapshotPage,
+  MessageInfo,
+  Part,
+  SessionGoal,
+} from './types';
+
+/**
+ * The legacy public SDK session-id schema. It accepts any non-empty string,
+ * including ids minted before the canonical `workspace_<uuid>` shape.
+ */
+export const cloudAgentSessionIdSchema = z.custom<CloudAgentSessionId>(
+  value => typeof value === 'string' && value.length > 0
+);
+
+/**
+ * A Cloud Agent session id read from storage. Stored rows may predate the
+ * canonical `workspace_<uuid>` shape, so validation delegates to the shared
+ * storage contract while exposing the SDK's branded id to callers.
+ */
+export const storedCloudAgentSessionIdSchema = z.custom<CloudAgentSessionId>(
+  value => storedCloudAgentSessionIdContractSchema.safeParse(value).success
+);
 
 export const mutationCursorSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
@@ -201,7 +229,7 @@ export const cloudMessagePartSchema = z.preprocess(
 );
 
 export const cloudSessionMessagesPageInputSchema = z.object({
-  sessionId: z.string().pipe(cloudAgentSessionIdSchema),
+  sessionId: z.string().pipe(canonicalCloudAgentSessionIdSchema),
   kiloSessionId: sessionIdSchema.optional(),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),

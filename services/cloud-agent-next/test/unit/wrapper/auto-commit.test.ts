@@ -822,7 +822,7 @@ describe('runAutoCommit', () => {
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'branch')).toBe(false);
   });
 
-  it.each(['unknown', 'failed'] as const)(
+  it.each(['pushed', 'failed'] as const)(
     'emits a bounded, anchored shared commit fact with push status %s',
     async pushStatus => {
       mockGetCurrentBranch.mockResolvedValue('work');
@@ -966,7 +966,7 @@ describe('runAutoCommit', () => {
     );
     const { opts, events } = createOpts();
     expect(await runAutoCommit(opts)).toEqual({ success: true });
-    expect(events.at(-1)?.data).toMatchObject({ success: true, commitHash, pushStatus: 'unknown' });
+    expect(events.at(-1)?.data).toMatchObject({ success: true, commitHash, pushStatus: 'pushed' });
     expect(events.at(-1)?.data.commitMessage).toBeUndefined();
   });
 
@@ -1479,7 +1479,7 @@ describe('runAutoCommit', () => {
           commitMessage: 'test commit\n',
           userMessageId: 'user',
           messageId: 'assistant',
-          pushStatus: 'unknown',
+          pushStatus: 'pushed',
           message: 'Changes committed; push command completed',
         });
         expect(autoCommitRecordSchema.safeParse(events.at(-1)?.data).success).toBe(true);
@@ -2002,7 +2002,7 @@ describe('runAutoCommit', () => {
     expect(await runAutoCommit(opts)).toEqual({ success: true });
     expect(events.at(-1)?.data).toMatchObject({
       success: true,
-      pushStatus: 'unknown',
+      pushStatus: 'pushed',
       message: 'Changes committed; push command completed',
     });
     expect(mockGit.mock.calls.some(([args]) => args[0] === 'push')).toBe(true);
@@ -2556,7 +2556,7 @@ describe('runAutoCommit', () => {
       success: true,
       commitHash: signedServerCommit,
       commitMessage: 'test commit\n\nbody line\n',
-      pushStatus: 'unknown',
+      pushStatus: 'pushed',
       message: 'Changes committed; push command completed',
     });
   });

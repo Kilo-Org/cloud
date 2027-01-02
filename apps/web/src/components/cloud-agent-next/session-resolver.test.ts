@@ -135,6 +135,18 @@ describe('web session resolution', () => {
     }
   );
 
+  it('resolves a stored legacy cloud session id without requiring the canonical shape', async () => {
+    const f = fixture();
+    f.getSession.mockResolvedValue({
+      cloud_agent_session_id: 'agent_12345678-1234-4234-9234-123456789abc',
+    });
+    await expect(f.resolve(kiloSessionId)).resolves.toEqual({
+      type: 'cloud-agent',
+      kiloSessionId,
+      cloudAgentSessionId: 'agent_12345678-1234-4234-9234-123456789abc',
+    });
+  });
+
   it('does not treat an empty cached identity as a cloud transport', async () => {
     const f = fixture();
     f.readCachedCloudSessionId.mockReturnValue('');

@@ -12901,9 +12901,19 @@ fi
       `#!/usr/bin/env bash
 if [[ "$*" == "test /proc/123/exe -ef /usr/local/bin/caddy" ]]; then
   test -f "$VM_STATE_DIR/pinned-caddy"
-else
+  exit $?
+fi
+if [[ "\${1:-}" == "-H" || "\${1:-}" == "-u" || "\${1:-}" == "-E" ]]; then
+  while [[ "\${1:-}" == -* ]]; do
+    case "$1" in
+      -u) shift 2 ;;
+      -H|-E) shift ;;
+      *) break ;;
+    esac
+  done
   exec "$@"
 fi
+exec "$@"
 `,
       { mode: 0o755 }
     );

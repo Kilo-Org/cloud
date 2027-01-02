@@ -77,12 +77,23 @@ internal object KiloActionContract {
     val slug = slugOf(intent ?: return null) ?: return null
     val json = JSONObject().put("action", slug)
     for ((field, extra) in FIELDS) {
-      val value = intent.getStringExtra(extra) ?: intent.data?.getQueryParameter(field)
+      val value = intent.getStringExtra(extra) ?: queryParameter(intent.data, field)
       if (value != null) {
         json.put(field, value)
       }
     }
     return Resolved(slug, json.toString())
+  }
+
+  private fun queryParameter(uri: Uri?, field: String): String? {
+    if (uri == null || !uri.isHierarchical) {
+      return null
+    }
+    return try {
+      uri.getQueryParameter(field)
+    } catch (_e: RuntimeException) {
+      null
+    }
   }
 
   /** The contract slug of an intent: its custom action, or its action URL. */
@@ -100,17 +111,27 @@ internal object KiloActionContract {
    * and null for any other URL. A slug the contract does not define is null too.
    */
   private fun slugFromUrl(raw: String?): String? {
-    val uri = raw?.let { Uri.parse(it) } ?: return null
-    if (uri.scheme != SCHEME) {
+    val uri = raw?.let {
+      try {
+        Uri.parse(it)
+      } catch (_e: RuntimeException) {
+        null
+      }
+    } ?: return null
+    if (uri.scheme != SCHEME || !uri.isHierarchical) {
       return null
     }
-    val segments = uri.pathSegments.orEmpty().filter { it.isNotEmpty() }
-    val slug = when {
-      uri.host == HOST -> segments.singleOrNull()
-      uri.host.isNullOrEmpty() && segments.size == 2 && segments.first() == HOST -> segments[1]
-      else -> null
+    return try {
+      val segments = uri.pathSegments.orEmpty().filter { it.isNotEmpty() }
+      val slug = when {
+        uri.host == HOST -> segments.singleOrNull()
+        uri.host.isNullOrEmpty() && segments.size == 2 && segments.first() == HOST -> segments[1]
+        else -> null
+      }
+      slug?.takeIf(SLUG_BY_ACTION::containsValue)
+    } catch (_e: RuntimeException) {
+      null
     }
-    return slug?.takeIf(SLUG_BY_ACTION::containsValue)
   }
 
 }

@@ -16,6 +16,7 @@ Object.assign(dom.window, {
   localStorage: {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
   },
 });
 Object.assign(globalThis, {
@@ -102,6 +103,17 @@ describe('useSessionEnvironment', () => {
     act(() => session().chooseEnvironment('second'));
     expect(session().environment?.id).toBe('second');
     expect(session().requestedEnvironment).toEqual({ id: 'second' });
+  });
+
+  it('clears the selected environment and stored choice when reset', () => {
+    render();
+    act(() => session().chooseEnvironment('second'));
+    expect(storage.size).toBe(1);
+    act(() => session().resetEnvironment());
+    expect(session().selection.status).toBe('choose');
+    expect(session().environment).toBeUndefined();
+    expect(session().requestedEnvironment).toBeUndefined();
+    expect(storage.size).toBe(0);
   });
 
   it('restores the last choice after remounting without choosing the first match', () => {

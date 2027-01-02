@@ -3,6 +3,7 @@ import {
   generateSandboxId,
   getDefaultSandboxDestination,
   getManagedOutboundContainerId,
+  isAnyIdInParsedList,
   isOrgInList,
   selectSandboxForNewSession,
   selectSandboxProvider,
@@ -225,35 +226,25 @@ describe('getManagedOutboundContainerId', () => {
 });
 
 describe('isOrgInList', () => {
-  it('returns false for an empty list', () => {
-    expect(isOrgInList('', 'org-a')).toBe(false);
+  it.each<[string | undefined, string | undefined, boolean]>([
+    ['', 'org-a', false],
+    [undefined, 'org-a', false],
+    ['*', 'org-a', true],
+    ['*', undefined, true],
+    ['org-a,org-b', 'org-b', true],
+    [' org-a , org-b ', 'org-a', true],
+    ['org-a,org-b', 'org-c', false],
+    ['org-a,org-b', undefined, false],
+  ])('evaluates %j for %j', (raw, orgId, expected) => {
+    expect(isOrgInList(raw, orgId)).toBe(expected);
   });
+});
 
-  it('returns false when the list is undefined', () => {
-    expect(isOrgInList(undefined, 'org-a')).toBe(false);
-  });
-
-  it('returns true for any org when the list is "*"', () => {
-    expect(isOrgInList('*', 'org-a')).toBe(true);
-  });
-
-  it('returns true for undefined orgId when the list is "*"', () => {
-    expect(isOrgInList('*', undefined)).toBe(true);
-  });
-
-  it('returns true when orgId is in the list', () => {
-    expect(isOrgInList('org-a,org-b', 'org-b')).toBe(true);
-  });
-
-  it('trims whitespace around entries', () => {
-    expect(isOrgInList(' org-a , org-b ', 'org-a')).toBe(true);
-  });
-
-  it('returns false when orgId is not in the list', () => {
-    expect(isOrgInList('org-a,org-b', 'org-c')).toBe(false);
-  });
-
-  it('returns false for undefined orgId when the list is specific', () => {
-    expect(isOrgInList('org-a,org-b', undefined)).toBe(false);
+describe('isAnyIdInParsedList', () => {
+  it('matches non-empty sets, wildcards, and defined candidates only', () => {
+    expect(isAnyIdInParsedList(new Set(), undefined)).toBe(false);
+    expect(isAnyIdInParsedList(new Set(['*']), undefined)).toBe(true);
+    expect(isAnyIdInParsedList(new Set(['org-a']), 'org-a', undefined)).toBe(true);
+    expect(isAnyIdInParsedList(new Set(['org-a']), undefined, 'org-b')).toBe(false);
   });
 });

@@ -2549,7 +2549,7 @@ test('web-test starts from a Jest test-only file, not any web test-only package'
   assert.doesNotMatch(
     condition,
     /test_only_packages/,
-    'a non-Jest apps/web file must not fan out all 72 web-test shards'
+    'a non-Jest apps/web file must not fan out all 96 web-test shards'
   );
 });
 
@@ -2562,7 +2562,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ fromJSON(needs.changes.outputs.web_test_shards) }}',
     'web-test shards come from changes outputs'
   );
-  assert.match(job.name, /web-test \(\{0\}\/72\)/);
+  assert.match(job.name, /web-test \(\{0\}\/96\)/);
   assert.match(
     job.name,
     /web-test \(related \{0\}\/\{1\}\)', matrix\.shard, needs\.changes\.outputs\.web_test_shard_count\)/
@@ -2575,7 +2575,7 @@ test('the web-test shards install the closure their Jest suite reads', () => {
     '${{ needs.changes.outputs.web_test_shard_count }}',
     'the related shard total comes from changes outputs'
   );
-  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/72"/);
+  assert.match(run.run, /pnpm --filter web test --shard="\$SHARD\/96"/);
   assert.doesNotMatch(run.run, /cache_args|kwf-jest-cache/);
 });
 
@@ -2661,9 +2661,9 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     assert.ok(CLOUD_AGENT_FULL_PARTS.includes(part), `${part} is selected`);
   }
   assert.ok(
-    !CLOUD_AGENT_FULL_PARTS.includes('workers-49') &&
-      !CLOUD_AGENT_FULL_PARTS.includes('workers-50'),
-    'only the 48 worker shards are listed'
+    !CLOUD_AGENT_FULL_PARTS.includes('workers-65') &&
+      !CLOUD_AGENT_FULL_PARTS.includes('workers-66'),
+    'only the 64 worker shards are listed'
   );
   assert.ok(
     !CLOUD_AGENT_FULL_PARTS.includes('wrapper-other'),
@@ -2696,7 +2696,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
       `${oldStep} is folded into the shared runner`
     );
   }
-  for (let shard = 1; shard <= 48; shard += 1) {
+  for (let shard = 1; shard <= 64; shard += 1) {
     assert.ok(CLOUD_AGENT_FULL_PARTS.includes(`workers-${shard}`), `workers-${shard} is selected`);
   }
   const runnerScript = readFileSync(
@@ -2705,7 +2705,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
   );
   for (const command of [
     '--shard="$SHARD/8"',
-    '--shard="$SHARD/48"',
+    '--shard="$SHARD/64"',
     '--shard="$SHARD/3"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
@@ -2994,8 +2994,8 @@ test('packed cloud-agent-next rows run every logical part with its original comm
     {
       row: 'workers-2+workers-44',
       expectedCalls: [
-        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
-        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/64',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/64',
       ],
       logical: ['workers-2', 'workers-44'],
     },
@@ -3091,8 +3091,8 @@ test('a failed first cloud-agent-next part does not stop the second and fails th
       });
       assert.equal(run.result.status, 1, run.result.stderr);
       assert.deepEqual(run.calls, [
-        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/48',
-        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/48',
+        'workers-2\tpnpm\t--filter cloud-agent-next run test:integration --shard=2/64',
+        'workers-44\tpnpm\t--filter cloud-agent-next run test:integration --shard=44/64',
       ]);
       assert.ok(
         run.result.stdout.includes(`Cloud Agent logical part workers-2: ${expectedStatuses[0]}`),
@@ -3387,11 +3387,11 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
     ['unit-1+unit-targeted', /Invalid Cloud Agent row/],
     ['workers-targeted+workers-1', /Invalid Cloud Agent row/],
     ['workers-1+workers-targeted', /Invalid Cloud Agent row/],
-    ['workers-1+workers-2', /Invalid Cloud Agent row/],
-    ['workers-1+workers-3', /Invalid Cloud Agent row/],
+    ['workers-1+workers-2+workers-3', /Invalid Cloud Agent row/],
+    ['workers-1+workers-3+workers-4', /Invalid Cloud Agent row/],
     ['unit-1+workers-2', /Invalid Cloud Agent row/],
     ['other-pg-1+other-pg-2', /Invalid Cloud Agent row/],
-    ['workers-49', /Invalid Cloud Agent row/],
+    ['workers-65', /Invalid Cloud Agent row/],
   ]) {
     const malformedRoot = mkdtempSync(join(tmpdir(), 'cloud-agent-malformed-'));
     try {
@@ -3403,7 +3403,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 67);
+  assert.equal(cloudAgentFullRows.length, 83);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });
@@ -3594,7 +3594,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   );
   assert.ok(
     affectedStep.run.includes(
-      `test_scripts_db_suites='["container-usage","session-ingest-do","session-ingest-pg","worker-utils"]'`
+      `test_scripts_db_suites='["container-usage","session-ingest-do-1","session-ingest-do-2","session-ingest-pg","worker-utils"]'`
     ),
     'the data filter selects every DB suite'
   );
@@ -3602,8 +3602,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
   assert.match(affectedStep.run, /contains\(\["cloudflare-session-ingest"\]\)/);
   assert.match(
     affectedStep.run,
-    /if \$session then "session-ingest-do", "session-ingest-pg" else empty end/,
-    'the session-ingest suites run as two parallel rows'
+    /if \$session then "session-ingest-do-1", "session-ingest-do-2", "session-ingest-pg" else empty end/,
+    'the session-ingest suites run as three parallel rows'
   );
   assert.match(affectedStep.run, /if \(\$meter or \$session\) then "worker-utils" else empty end/);
   assert.match(affectedStep.run, /echo "test_scripts_db_suites=\$test_scripts_db_suites"/);
@@ -3694,7 +3694,8 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
     'the meter suite reads its filter and the detector answer'
   );
   for (const [name, suite] of [
-    ['Run Session Ingest Durable Object regressions', 'session-ingest-do'],
+    ['Run Session Ingest Durable Object regressions (1/2)', 'session-ingest-do-1'],
+    ['Run Session Ingest Durable Object regressions (2/2)', 'session-ingest-do-2'],
     ['Run Session Ingest Postgres tests', 'session-ingest-pg'],
   ]) {
     assert.equal(
@@ -3703,6 +3704,16 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       `${name}: gated on the data filter, its matrix suite, and the detector answer`
     );
   }
+  assert.equal(
+    dbStep('Run Session Ingest Durable Object regressions (1/2)').run,
+    'pnpm --filter cloudflare-session-ingest run test:integration --shard=1/2',
+    'the first durable object shard forwards its shard selector'
+  );
+  assert.equal(
+    dbStep('Run Session Ingest Durable Object regressions (2/2)').run,
+    'pnpm --filter cloudflare-session-ingest run test:integration --shard=2/2',
+    'the second durable object shard forwards its shard selector'
+  );
   assert.equal(
     dbStep('Run Session Ingest Postgres tests').run,
     'NODE_ENV=development pnpm drizzle migrate && pnpm --filter cloudflare-session-ingest test:postgres',
@@ -3758,7 +3769,7 @@ test('test-scripts and test-scripts-db start only for the inputs their suites re
       "--filter 'container-usage-meter...' --filter '@kilocode/db...' --filter kilocode-monorepo",
     ],
     [
-      'session-ingest-do',
+      'session-ingest-do-1|session-ingest-do-2',
       "--filter 'cloudflare-session-ingest...' --filter 'notifications...' --filter 'cloudflare-security-auto-analysis...'",
     ],
     [
@@ -6998,7 +7009,7 @@ test('matrix limits apply in the full mode only', () => {
     'typecheck-groups': 4,
     'lint-groups': 4,
     'test-scripts': 4,
-    'test-scripts-db': 4,
+    'test-scripts-db': 5,
     'uts-postgres': 6,
   };
   const matrices = Object.keys(ciJobs).filter(name => ciJobs[name].strategy);
@@ -9364,6 +9375,7 @@ test('cloud-agent-next main push selects dependency parts from affected files', 
   });
   assert.ok(gitToken.parts.includes('workers-1'));
   assert.ok(gitToken.parts.includes('workers-48'));
+  assert.ok(gitToken.parts.includes('workers-64'));
   assert.ok(gitToken.parts.includes('wrapper-process'));
   assert.ok(gitToken.parts.includes('other-pg-3'));
 
@@ -9401,6 +9413,7 @@ test('cloud-agent-next main push selects dependency parts from affected files', 
     test_only_files: [envTest],
   });
   assert.ok(full.parts.includes('workers-48'));
+  assert.ok(full.parts.includes('workers-64'));
 });
 
 test('every workflow service container image is pinned to a digest', () => {

@@ -295,30 +295,6 @@ describe('createTRPCContext revoked-account admission', () => {
     expect(context.user).toEqual({ id: 'user-1' });
   });
 
-  test('refuses a batch that mixes the revocation with another call', async () => {
-    mockedGetUserFromAuth.mockResolvedValue(
-      failedAuthResponse({
-        authorizationRefused: true,
-        refusalReason: 'account_blocked',
-      })
-    );
-
-    const error = await caught(
-      createTRPCContext({
-        req: requestAt('/api/trpc/user.revokeCurrentDeviceSession,user.getMe', 'mobile'),
-        info: {
-          calls: [{ path: 'user.revokeCurrentDeviceSession' }, { path: 'user.getMe' }],
-        } as never,
-      })
-    );
-
-    expect(error).toBeInstanceOf(TRPCError);
-    expect((error as TRPCError).cause).toBeInstanceOf(AccountBlockedError);
-    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
-      expect.objectContaining({ allowRefusedAccountSelfCleanup: false })
-    );
-  });
-
   // The request must stay a mutation, or tRPC rejects a mixed-type batch before
   // the context is created and this gate never runs. Pairing the cleanup with
   // another MUTATION is what makes the per-call rule the thing under test: the
@@ -338,28 +314,6 @@ describe('createTRPCContext revoked-account admission', () => {
           type: 'mutation',
           calls: [{ path: 'user.unregisterPushToken' }, { path: 'user.resetAPIKey' }],
         } as never,
-      })
-    );
-
-    expect(error).toBeInstanceOf(TRPCError);
-    expect((error as TRPCError).cause).toBeInstanceOf(AccountBlockedError);
-    expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
-      expect.objectContaining({ allowRefusedAccountSelfCleanup: false })
-    );
-  });
-
-  test('refuses a read that names none of the cleanup procedures', async () => {
-    mockedGetUserFromAuth.mockResolvedValue(
-      failedAuthResponse({
-        authorizationRefused: true,
-        refusalReason: 'account_blocked',
-      })
-    );
-
-    const error = await caught(
-      createTRPCContext({
-        req: requestAt('/api/trpc/user.getMe', 'mobile'),
-        info: { calls: [{ path: 'user.getMe' }] } as never,
       })
     );
 

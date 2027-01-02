@@ -1,9 +1,13 @@
 import {
   activeSessionSchema,
   autocommitCompletedDataSchema,
+  canonicalCloudAgentSessionIdSchema,
   cloudAgentEventSchema,
+  cloudAgentSessionIdSchema,
   cloudMessagePartSchema,
+  cloudSessionMessagesPageInputSchema,
   cloudSessionMessagesPageSchema,
+  storedCloudAgentSessionIdSchema,
   cloudSessionMessagesPageWireSchema,
   cloudSessionMetadataSchema,
   cloudWorktreeChangesReadyDataSchema,
@@ -46,6 +50,39 @@ describe('permissionAskedDataSchema', () => {
     ['metadata size', { metadata: { diff: 'x'.repeat(4 * 1024 * 1024) } }],
   ])('rejects a request over the %s limit', (_name, override) => {
     expect(permissionAskedDataSchema.safeParse({ ...request, ...override }).success).toBe(false);
+  });
+});
+
+describe('Cloud Agent session id schemas', () => {
+  const canonicalId = 'workspace_12345678-1234-4234-9234-123456789abc';
+  const legacyId = 'agent_00000000-0000-4000-8000-000000000001';
+
+  it('keeps the public cloudAgentSessionIdSchema permissive for legacy ids', () => {
+    expect(cloudAgentSessionIdSchema.safeParse(canonicalId).success).toBe(true);
+    expect(cloudAgentSessionIdSchema.safeParse(legacyId).success).toBe(true);
+    expect(cloudAgentSessionIdSchema.safeParse('').success).toBe(false);
+    expect(cloudAgentSessionIdSchema.safeParse(null).success).toBe(false);
+  });
+
+  it('exposes the canonical contract under a distinct schema', () => {
+    expect(canonicalCloudAgentSessionIdSchema.safeParse(canonicalId).success).toBe(true);
+    expect(canonicalCloudAgentSessionIdSchema.safeParse(legacyId).success).toBe(false);
+  });
+
+  it('reads canonical and legacy stored ids but rejects empty values', () => {
+    expect(storedCloudAgentSessionIdSchema.parse(canonicalId)).toBe(canonicalId);
+    expect(storedCloudAgentSessionIdSchema.parse(legacyId)).toBe(legacyId);
+    expect(storedCloudAgentSessionIdSchema.safeParse('').success).toBe(false);
+    expect(storedCloudAgentSessionIdSchema.safeParse(undefined).success).toBe(false);
+  });
+
+  it('requires canonical session ids on the messages page input', () => {
+    expect(cloudSessionMessagesPageInputSchema.safeParse({ sessionId: canonicalId }).success).toBe(
+      true
+    );
+    expect(cloudSessionMessagesPageInputSchema.safeParse({ sessionId: legacyId }).success).toBe(
+      false
+    );
   });
 });
 

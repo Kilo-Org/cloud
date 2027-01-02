@@ -3,6 +3,7 @@ import type {
   GetWorktreeFileOutput,
   WorktreeChangesFile,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type { z } from 'zod';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { SessionStub } from '../sandbox-session/session-stub.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
@@ -10,26 +11,19 @@ import { logControlDiagnostic, sanitizeDiagnosticToken } from '../sandbox-contro
 import { errorDetails } from '../telemetry/error-diagnostics.js';
 import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
+import type { changesCaptureSchema, changesFileSchema } from './schemas.js';
 import { V1Failure, notFound, unavailable } from './errors.js';
 import { listWorkspaceChats } from './workspaces.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
-/** The capture scope a changed file is listed under; a file read must name it exactly. */
-type WorktreeChangesScope = NonNullable<WorktreeChangesFile['scope']>;
-
 /** One changed file's identity inside a capture: the tuple a file read must match exactly. */
-export type ChangesFile = {
-  path: string;
-  scope?: WorktreeChangesScope;
-  revision: number;
-};
+export type ChangesFile = z.infer<typeof changesFileSchema>;
 
 /** One captured revision of the workspace's changes, as the passive read projects it. */
-export type ChangesCapture = {
-  revision: number;
-  files: ChangesFile[];
-  truncated: boolean;
-};
+export type ChangesCapture = z.infer<typeof changesCaptureSchema>;
+
+/** The capture scope a changed file is listed under; a file read must name it exactly. */
+type WorktreeChangesScope = NonNullable<WorktreeChangesFile['scope']>;
 
 function notCaptured(message = 'The workspace changes are not captured'): V1Failure {
   return new V1Failure(409, 'changes_not_captured', message, {

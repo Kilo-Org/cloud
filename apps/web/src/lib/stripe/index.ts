@@ -199,6 +199,7 @@ import {
   isServiceFeeOnlyRefundedCharge,
   observeServiceFeeChargeRefunded,
   observeServiceFeeCreditNote,
+  ServiceFeeObservationNotReadyError,
 } from '@/lib/service-fees/refunds';
 import {
   observeServiceFeeDisputeClosed,
@@ -2163,6 +2164,17 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
     case 'credit_note.voided': {
       const stripe = await getStripeClient();
+      try {
+        await observeServiceFeeCreditNote({
+          store: createServiceFeeStores().assessments,
+          creditNote: event.data.object,
+          stripe,
+        });
+      } catch (error) {
+        if (!(error instanceof ServiceFeeObservationNotReadyError)) {
+          throw error;
+        }
+      }
       await handlePaidSeatCoverageCreditNoteEvent({
         creditNote: event.data.object,
         eventCreated: event.created,

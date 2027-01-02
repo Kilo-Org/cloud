@@ -457,6 +457,23 @@ export async function mapWithConcurrency<T, R>(
   return results;
 }
 
+/** Resolves after `ms`, or earlier when `signal` aborts, without leaking an abort listener. */
+export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
+}
+
 export async function withTimeoutAndAbort<T>(
   promise: Promise<T>,
   opts: TimeoutAbortOptions

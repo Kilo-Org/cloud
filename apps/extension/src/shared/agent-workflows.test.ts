@@ -322,9 +322,15 @@ describe('matchesWorkflowScope function', () => {
       'https://shop.example.com/products%e2%9f%8b..%e2%9f%8badmin',
       'https://shop.example.com/products%e2%9f%8d..%e2%9f%8dadmin',
       'https://shop.example.com/products%e2%a7%b5..%e2%a7%b5admin',
+      'https://shop.example.com/products%e2%a7%b6..%e2%a7%b6admin',
+      'https://shop.example.com/products%e2%a7%b7..%e2%a7%b7admin',
       'https://shop.example.com/products%e2%a7%b8..%e2%a7%b8admin',
       'https://shop.example.com/products%e2%a7%b9..%e2%a7%b9admin',
+      'https://shop.example.com/products%e2%ab%bb..%e2%ab%bbadmin',
       'https://shop.example.com/products%e2%ab%bd..%e2%ab%bdadmin',
+      'https://shop.example.com/products%e2%b9%8a..%e2%b9%8aadmin',
+      'https://shop.example.com/products%f0%9f%99%bc..%f0%9f%99%bcadmin',
+      'https://shop.example.com/products%f0%9f%99%bd..%f0%9f%99%bdadmin',
       'https://shop.example.com/products/%2e%2e%3f/admin',
       'https://shop.example.com/products/%2e%2e%23/admin',
       'https://shop.example.com/products/.%ef%b8%8f./admin',
@@ -344,6 +350,37 @@ describe('matchesWorkflowScope function', () => {
     for (const url of rejectedUrls) {
       expect(matchesWorkflowScope(withPrefix, url)).toBe(false);
     }
+  });
+
+  it('rejects normalization-revealed encoded path variants outside the prefix', () => {
+    const withPrefix = { ...base, pathPrefix: '/products' };
+    const rejectedUrls = [
+      'https://shop.example.com/products/\uFF052e\uFF052e/admin',
+      'https://shop.example.com/products/%EF%BC%852e%EF%BC%852e/admin',
+      'https://shop.example.com/products/%EF%BC%85%32%65%EF%BC%85%32%65%2Fadmin',
+      'https://shop.example.com/products/%25%32%65%25%32%65%2Fadmin',
+    ];
+    for (const url of rejectedUrls) {
+      expect(matchesWorkflowScope(withPrefix, url)).toBe(false);
+    }
+  });
+
+  it('converges on stable literal percent paths without skipping prefix decoding', () => {
+    const literalPercentPrefix = { ...base, pathPrefix: '/discount-50%25' };
+    expect(
+      matchesWorkflowScope(literalPercentPrefix, 'https://shop.example.com/discount-50%25/page')
+    ).toBe(true);
+    expect(
+      matchesWorkflowScope(literalPercentPrefix, 'https://shop.example.com/discount-50/page')
+    ).toBe(false);
+
+    const encodedSlashPrefix = { ...base, pathPrefix: '/a%2Fb' };
+    expect(matchesWorkflowScope(encodedSlashPrefix, 'https://shop.example.com/a%2Fb/page')).toBe(
+      true
+    );
+    expect(matchesWorkflowScope(encodedSlashPrefix, 'https://shop.example.com/a/b/page')).toBe(
+      false
+    );
   });
 
   it('returns false for malformed or non-converging percent-encoding', () => {

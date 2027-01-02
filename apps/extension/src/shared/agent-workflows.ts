@@ -180,7 +180,10 @@ const normalizePathCompatibility = (value: string): string =>
   value
     .normalize('NFKC')
     .replaceAll(/[\u3002\uFF61]/g, '.')
-    .replaceAll(/[\u2044\u2215\u2216\u2571\u2572\u27CB\u27CD\u29F5\u29F8\u29F9\u2AFD]/g, '/');
+    .replaceAll(/[\u2044\u2215\u2216\u2571\u2572]/g, '/')
+    .replaceAll(/[\u27CB\u27CD\u29F5\u29F6\u29F7\u29F8\u29F9]/g, '/')
+    .replaceAll(/[\u2AFB\u2AFD\u2E4A]/g, '/')
+    .replaceAll(/[\u{1F67C}\u{1F67D}]/gu, '/');
 
 const normalizePathSeparators = (value: string): string =>
   normalizePathCompatibility(value)
@@ -363,7 +366,17 @@ const matchesNormalizedPath = (pathname: string, pathPrefix: string): boolean =>
     if (!normalized.startsWith(prefixAtPass)) {
       return false;
     }
-    if (decoded === current) {
+    // Convergence is checked on the normalized output, which can reveal new percent escapes.
+    if (normalized === current) {
+      // A stable path must still satisfy every remaining prefix representation.
+      for (let nextPass = pass + 1; nextPass < MAX_PATH_DECODE_PASSES; nextPass++) {
+        const nextPrefix =
+          prefixRepresentations[Math.min(nextPass + 1, prefixRepresentations.length - 1)] ??
+          rawPrefix;
+        if (!normalized.startsWith(nextPrefix)) {
+          return false;
+        }
+      }
       return true;
     }
     current = normalized;

@@ -442,13 +442,17 @@ export function computeRegistryRoutingTableVersion(
             ]),
         ]),
       ttfts: (knobs.summaries ?? [])
-        .map(summary => [
-          summary.model,
-          summary.variant ?? null,
-          summary.routeKey,
-          summary.p50TtftMs ?? null,
-        ])
-        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+        .map(summary => {
+          const tuple = [
+            summary.model,
+            summary.variant ?? null,
+            summary.routeKey,
+            summary.p50TtftMs ?? null,
+          ];
+          return { tuple, sortKey: JSON.stringify(tuple) };
+        })
+        .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+        .map(({ tuple }) => tuple),
       prices: [...new Set(contributors.map(c => c.model))].sort().map(model => {
         const pricing = knobs.prices?.get(model);
         return [

@@ -18,6 +18,8 @@ const CHUNK_OVERHEAD = 12;
 const IDAT_TYPE = 0x49_44_41_54;
 const PNG_HEADER_BYTES = 24;
 const PNG_HEADER_BASE64_CHARS = 32;
+/** How far into a base64 payload to look for the header, allowing inline whitespace. */
+const PNG_HEADER_SCAN_CHARS = 64;
 
 /**
  * The zlib header's FLEVEL field (RFC 1950): 0 and 1 mark the fastest and fast
@@ -383,11 +385,12 @@ export const parsePngDimensionsFromBase64 = (
   base64: string,
   start = 0
 ): PngDimensions | undefined => {
+  const scanEnd = Math.min(base64.length, start + PNG_HEADER_SCAN_CHARS);
   let headerBase64 = '';
 
   for (
     let index = start;
-    index < base64.length && headerBase64.length < PNG_HEADER_BASE64_CHARS;
+    index < scanEnd && headerBase64.length < PNG_HEADER_BASE64_CHARS;
     index += 1
   ) {
     const code = base64.codePointAt(index) ?? 0;

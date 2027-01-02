@@ -1,6 +1,12 @@
 /* eslint-disable max-lines -- zero-copy stream recording helpers share PNG fixtures with the suite. */
 import { describe, expect, it, vi } from 'vitest';
-import { pngCompressionLevelOf, recompressPng, recompressPngBase64 } from './browser-png';
+import {
+  parsePngDimensionsFromDataUrl,
+  PNG_DATA_URL_PREFIX,
+  pngCompressionLevelOf,
+  recompressPng,
+  recompressPngBase64,
+} from './browser-png';
 import { pngChunk, pngChunksOf, pngScanlinesOf, writeRgbPng } from './browser-png-test-images';
 
 const NativeBlob = globalThis.Blob;
@@ -352,6 +358,22 @@ describe('png re-deflate', () => {
     const png = withLeadingIdatChunks(writeRgbPng({ level: 0 }), [0, 1]);
 
     expect(pngCompressionLevelOf(png)).toBe(0);
+  });
+});
+
+describe('png dimensions', () => {
+  it('reads IHDR dimensions across inline whitespace', () => {
+    const base64 = Buffer.from(writeRgbPng({ level: 0 })).toString('base64');
+    const dataUrl = `${PNG_DATA_URL_PREFIX}${base64.slice(0, 8)} \n${base64.slice(8)}`;
+
+    expect(parsePngDimensionsFromDataUrl(dataUrl)).toStrictEqual({ height: 48, width: 64 });
+  });
+
+  it('bounds header scanning so leading whitespace cannot force a full scan', () => {
+    const base64 = Buffer.from(writeRgbPng({ level: 0 })).toString('base64');
+    const dataUrl = `${PNG_DATA_URL_PREFIX}${' '.repeat(100)}${base64}`;
+
+    expect(parsePngDimensionsFromDataUrl(dataUrl)).toBeUndefined();
   });
 });
 

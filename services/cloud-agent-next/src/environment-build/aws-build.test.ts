@@ -33,7 +33,10 @@ import {
   type BuildInputRecord,
   type BuildRow,
 } from './store.js';
-import { awsEc2BuildTargetSchema } from './aws-ec2-build-target.js';
+import {
+  awsEc2BuildTargetSchema,
+  invalidateAwsEc2BuildTargetRuntimeCache,
+} from './aws-ec2-build-target.js';
 import type * as AwsCredentialResolver from '../byoc/aws-credential-resolver.js';
 
 const resolveByocConfig = vi.hoisted(() => vi.fn());
@@ -1196,6 +1199,63 @@ describe('createAwsByocConfigurationCache', () => {
     expect(resolve).toHaveBeenCalledTimes(33);
     await cache.resolve(sources[1]);
     expect(resolve).toHaveBeenCalledTimes(34);
+  });
+
+  it('re-resolves cached configuration after the shared build-target cache invalidates the owner', async () => {
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const source = { organizationId: 'org-a', credentialId: 'cred-a' } as ByocSource;
+    try {
+      await cache.resolve(source);
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(1);
+
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-a' } });
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('does not reuse or repopulate an in-flight resolution invalidated by the shared cache', async () => {
+    const gate = Promise.withResolvers<void>();
+    const resolve = vi.fn(async () => {
+      await gate.promise;
+      return EC2_TEST_CONFIG;
+    });
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const source = { organizationId: 'org-b', credentialId: 'cred-b' } as ByocSource;
+    try {
+      const pending = cache.resolve(source);
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-b' } });
+      gate.resolve();
+      await pending;
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
+  });
+
+  it('does not reuse cached configuration after the owner invalidation epoch is evicted', async () => {
+    const resolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({ now: () => 0, resolve });
+    const source = { organizationId: 'org-evict', credentialId: 'cred-evict' } as ByocSource;
+    try {
+      await cache.resolve(source);
+      invalidateAwsEc2BuildTargetRuntimeCache({ owner: { organizationId: 'org-evict' } });
+      for (let index = 0; index < 64; index++) {
+        invalidateAwsEc2BuildTargetRuntimeCache({
+          owner: { organizationId: `org-other-${index}` },
+        });
+      }
+      await cache.resolve(source);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      invalidateAwsEc2BuildTargetRuntimeCache();
+    }
   });
 });
 

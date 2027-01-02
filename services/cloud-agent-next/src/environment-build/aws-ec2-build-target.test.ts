@@ -24,6 +24,7 @@ import {
   resolveAwsEc2EnvironmentBuildTarget,
   RUNTIME_ACCESS_CACHE_TTL_MS,
 } from './aws-ec2-build-target.js';
+import { createAwsByocConfigurationCache } from './aws-build.js';
 
 const OWNER_ID = '11111111-1111-4111-8111-111111111111';
 const OTHER_OWNER_ID = '11111111-1111-4111-8111-111111111112';
@@ -664,6 +665,31 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     expect(decryptConnection).toHaveBeenCalledTimes(2);
   });
 
+  it('clears cached connection and runtime access when the admission configuration cache invalidates', async () => {
+    const aws = installAwsFetch();
+    const { env } = bundleEnv();
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(1);
+    expect(decryptConnection).toHaveBeenCalledTimes(1);
+    expect(aws.stsCalls()).toBe(2);
+
+    const cache = createAwsByocConfigurationCache({
+      now: () => 0,
+      resolve: async () => EC2_TEST_CONFIG,
+    });
+    cache.invalidate({ organizationId: OWNER_ID, credentialId: CREDENTIAL_ID });
+
+    await resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+      cacheConnection: true,
+    });
+    expect(fetchConnection).toHaveBeenCalledTimes(2);
+    expect(decryptConnection).toHaveBeenCalledTimes(2);
+    expect(aws.stsCalls()).toBe(3);
+  });
+
   it('invalidates cached connection data when a fresh decryption fails', async () => {
     installAwsFetch();
     const { env } = bundleEnv();
@@ -690,6 +716,34 @@ describe('resolveAwsEc2EnvironmentBuildTarget', () => {
     ).resolves.toEqual(expectedTarget());
     expect(fetchConnection).toHaveBeenCalledTimes(3);
     expect(decryptConnection).toHaveBeenCalledTimes(3);
+  });
+
+  it('invalidates admission configuration when a fresh decryption fails without a cached connection', async () => {
+    installAwsFetch();
+    const { env } = bundleEnv();
+    const configurationResolve = vi.fn(async () => EC2_TEST_CONFIG);
+    const cache = createAwsByocConfigurationCache({
+      now: () => 0,
+      resolve: configurationResolve,
+    });
+    const source = { organizationId: OWNER_ID, credentialId: CREDENTIAL_ID };
+
+    await cache.resolve(source);
+    expect(configurationResolve).toHaveBeenCalledTimes(1);
+
+    decryptConnection.mockRejectedValueOnce(new ByocAwsProviderError('byoc_aws_not_ready'));
+    await expect(
+      resolveAwsEc2EnvironmentBuildTarget(env, REFERENCE, CONTEXT, undefined, {
+        cacheConnection: true,
+      })
+    ).resolves.toEqual({
+      ok: false,
+      provider: 'aws-ec2',
+      reason: 'AWS compute setup is not ready',
+    });
+
+    await cache.resolve(source);
+    expect(configurationResolve).toHaveBeenCalledTimes(2);
   });
 
   it('does not share in-flight STS or stack I/O between concurrent resolutions', async () => {

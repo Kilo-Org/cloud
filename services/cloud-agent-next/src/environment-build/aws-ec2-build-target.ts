@@ -65,6 +65,34 @@ const connectionCache = new Map<string, ConnectionCacheEntry>();
 const connectionResolutionTokens = new Map<string, number>();
 let nextConnectionResolutionToken = 0;
 
+const MAX_INVALIDATION_EPOCH_ENTRIES = 64;
+let invalidationSequence = 0;
+let globalInvalidationEpoch = 0;
+const ownerInvalidationEpochs = new Map<string, number>();
+
+function bumpOwnerInvalidationEpoch(ownerKey: string) {
+  const epoch = ++invalidationSequence;
+  ownerInvalidationEpochs.delete(ownerKey);
+  ownerInvalidationEpochs.set(ownerKey, epoch);
+  while (ownerInvalidationEpochs.size > MAX_INVALIDATION_EPOCH_ENTRIES) {
+    const oldest = ownerInvalidationEpochs.keys().next().value;
+    if (oldest === undefined) break;
+    ownerInvalidationEpochs.delete(oldest);
+    // Eviction reverts this owner to the default epoch, so advance the global epoch to keep any
+    // token recorded before its invalidation from matching the post-eviction token.
+    globalInvalidationEpoch = ++invalidationSequence;
+  }
+}
+
+function currentInvalidationToken(ownerKey: string) {
+  return `${globalInvalidationEpoch}:${ownerInvalidationEpochs.get(ownerKey) ?? 0}`;
+}
+
+/** Bounded, owner-scoped token that changes whenever the shared AWS target caches are invalidated. */
+export function awsEc2BuildTargetInvalidationToken(owner: ByocOwner): string {
+  return currentInvalidationToken(byocOwnerKey(owner));
+}
+
 function runtimeAccessCacheKey(ownerKey: string, credentialId: string) {
   return `${ownerKey}\n${credentialId}`;
 }
@@ -231,11 +259,14 @@ export function invalidateAwsEc2BuildTargetRuntimeCache(target?: {
     runtimeAccessCache.clear();
     connectionCache.clear();
     connectionResolutionTokens.clear();
+    globalInvalidationEpoch = ++invalidationSequence;
+    ownerInvalidationEpochs.clear();
     return;
   }
   const ownerKey = byocOwnerKey(target.owner);
   invalidateRuntimeAccessEntries(ownerKey, target.credentialId);
   invalidateConnectionEntriesForOwner(ownerKey, target.credentialId);
+  bumpOwnerInvalidationEpoch(ownerKey);
 }
 
 export async function resolveAwsEc2EnvironmentBuildTarget(
@@ -260,6 +291,7 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
   }
   const cacheConnection = options?.cacheConnection === true && preloadedConnection === undefined;
   const ownerKey = byocOwnerKey(owner);
+  const startedInvalidationToken = currentInvalidationToken(ownerKey);
   let resolutionToken: number | undefined;
   let cacheTarget: { owner: ByocOwner; credentialId: string } | undefined;
   try {
@@ -294,6 +326,7 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
           // configuration and the runtime access derived from the old credential.
           if (connectionCache.get(key) === cachedEntry) connectionCache.delete(key);
           invalidateRuntimeAccessEntries(ownerKey, cachedEntry.connection.credentialId);
+          bumpOwnerInvalidationEpoch(ownerKey);
         }
       }
       cacheTarget = { owner, credentialId: connection.credentialId };
@@ -311,7 +344,15 @@ export async function resolveAwsEc2EnvironmentBuildTarget(
     }
     // A stack update can change the live host AMI without rewriting the saved connection, so the
     // build target names the live base that the launch will read.
-    const runtime = cachedRuntimeAccess(owner, connection.credentialId);
+    const resolutionSuperseded =
+      resolutionToken !== undefined &&
+      connectionResolutionTokens.get(connectionCacheKey(ownerKey, connectionBackendKey(env))) !==
+        resolutionToken;
+    const cacheRuntime =
+      currentInvalidationToken(ownerKey) === startedInvalidationToken && !resolutionSuperseded;
+    const runtime = cacheRuntime
+      ? cachedRuntimeAccess(owner, connection.credentialId)
+      : createAwsEc2RuntimeAccess(undefined, undefined, { coalesceInFlight: false });
     const live = await (await runtime(configuration, { env, ctx })).resolveStack();
     return {
       ok: true as const,

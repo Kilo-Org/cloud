@@ -5,7 +5,12 @@ import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
 import type { SnapshotCaptureResult } from '../sandbox-control/snapshots.js';
 import type { BuilderLifecycleState } from './builder-state.js';
 import type { BuilderLaunch } from './builder-provider.js';
-import { awsBuildOwner, type AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
+import {
+  awsBuildOwner,
+  awsEc2BuildTargetInvalidationToken,
+  invalidateAwsEc2BuildTargetRuntimeCache,
+  type AwsEc2BuilderAllocation,
+} from './aws-ec2-build-target.js';
 import { createAwsEc2BuilderLifecycle } from './aws-ec2-builder.js';
 import { awsEc2Ref } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { readAwsBuildState } from './aws-build-state.js';
@@ -31,7 +36,7 @@ import { createBuildScm, type BuildScmTarget } from './build-scm.js';
 import type { BuilderProvider } from './builder-provider.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { resolveAwsEc2ByocConfiguration } from '../byoc/aws-credential-resolver.js';
-import { byocOwnerKey, type ByocSource } from '../byoc/owner.js';
+import { byocOwnerFields, byocOwnerKey, type ByocSource } from '../byoc/owner.js';
 import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
 import { awsEgressFailure, awsEgressFailureResponse } from '../egress/aws-egress-error.js';
 
@@ -43,26 +48,37 @@ export function createAwsByocConfigurationCache(input: {
   now: () => number;
   resolve: (source: ByocSource) => Promise<AwsEc2ByocConfiguration>;
 }) {
-  const values = new Map<string, { value: AwsEc2ByocConfiguration; expiresAt: number }>();
-  const inflight = new Map<string, Promise<AwsEc2ByocConfiguration>>();
+  const values = new Map<
+    string,
+    { value: AwsEc2ByocConfiguration; expiresAt: number; token: string }
+  >();
+  const inflight = new Map<string, { promise: Promise<AwsEc2ByocConfiguration>; token: string }>();
   let generation = 0;
   const key = (source: ByocSource) => `${byocOwnerKey(source)}:${source.credentialId}`;
+  const currentToken = (source: ByocSource) =>
+    awsEc2BuildTargetInvalidationToken(byocOwnerFields(source));
   function invalidate(source?: ByocSource): void {
     generation += 1;
     if (!source) {
       values.clear();
       inflight.clear();
+      invalidateAwsEc2BuildTargetRuntimeCache();
       return;
     }
     const sourceKey = key(source);
     values.delete(sourceKey);
     inflight.delete(sourceKey);
+    invalidateAwsEc2BuildTargetRuntimeCache({
+      owner: byocOwnerFields(source),
+      credentialId: source.credentialId,
+    });
   }
   function resolve(source: ByocSource): Promise<AwsEc2ByocConfiguration> {
     const sourceKey = key(source);
+    const token = currentToken(source);
     const cached = values.get(sourceKey);
     if (cached) {
-      if (cached.expiresAt > input.now()) {
+      if (cached.token === token && cached.expiresAt > input.now()) {
         values.delete(sourceKey);
         values.set(sourceKey, cached);
         return Promise.resolve(cached.value);
@@ -70,15 +86,26 @@ export function createAwsByocConfigurationCache(input: {
       values.delete(sourceKey);
     }
     const running = inflight.get(sourceKey);
-    if (running) return running;
+    if (running && running.token === token) return running.promise;
+    if (running) inflight.delete(sourceKey);
     const startedGeneration = generation;
     const started = Promise.resolve().then(async () => {
       try {
-        const value = await input.resolve(source);
-        if (generation === startedGeneration) {
+        let value: AwsEc2ByocConfiguration;
+        try {
+          value = await input.resolve(source);
+        } catch (error) {
+          invalidateAwsEc2BuildTargetRuntimeCache({
+            owner: byocOwnerFields(source),
+            credentialId: source.credentialId,
+          });
+          throw error;
+        }
+        if (generation === startedGeneration && currentToken(source) === token) {
           values.set(sourceKey, {
             value,
             expiresAt: input.now() + BYOC_CONFIGURATION_TTL_MS,
+            token,
           });
           while (values.size > BYOC_CONFIGURATION_MAX) {
             const oldest = values.keys().next().value;
@@ -88,10 +115,10 @@ export function createAwsByocConfigurationCache(input: {
         }
         return value;
       } finally {
-        if (inflight.get(sourceKey) === started) inflight.delete(sourceKey);
+        if (inflight.get(sourceKey)?.promise === started) inflight.delete(sourceKey);
       }
     });
-    inflight.set(sourceKey, started);
+    inflight.set(sourceKey, { promise: started, token });
     return started;
   }
   return { resolve, invalidate };

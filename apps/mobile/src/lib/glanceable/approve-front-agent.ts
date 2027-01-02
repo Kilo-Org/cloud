@@ -1,5 +1,4 @@
 /* eslint-disable max-lines -- the injected-deps contract, the bounded ask wait, and the wired defaults stay together. */
-import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import {
   type KiloSessionId,
   type SessionManager,
@@ -10,10 +9,10 @@ import { buildActiveSessionsTrayInput } from '@/lib/active-sessions-live';
 import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
 
-import { whenGlanceableAckHydrationSettled } from './ack-hydration';
 import { isPermissionNotPendingError } from './permission-not-pending';
-import { resolveAnsweredRaises } from './attention-rows';
 import { type FrontApprovableRow, pickFrontApprovableSession } from './front-approval';
+import { runOneShotPublish } from './one-shot-publish';
+import { getGlanceableSinks } from './sink-registry';
 
 /**
  * One waiting ask replayed by the wrapper. Only the id matters: the wrist
@@ -257,33 +256,32 @@ export async function refreshGlanceableSurfacesFromRows(input: {
   scope: FrontApprovalScope;
   now: number;
 }): Promise<void> {
-  const { rows, scope, now } = input;
+  const { rows, scope } = input;
   if (scope.userId === null) {
     // No confirmed account: the push fence would reject the snapshot, so
     // there is nothing honest to publish.
     return;
   }
-  // Loaded here, not imported statically: `notifications` pulls the expo
-  // notification runtime and `react-native` into its graph, and node-only
-  // suites and the headless approval graph import this module.
-  const { applyGlanceablePushData } = await import('@/lib/notifications');
+  // Loaded here, not imported statically: `persist` pulls the widget store and
+  // native secure store into its graph, and node-only suites and the headless
+  // approval graph import this module.
   const { restorePersistedGlanceable } = await import('@/lib/glanceable/persist');
-  await Promise.all([
-    // A freshly launched (headless) process has no in-memory fence yet; the
-    // persisted one is what every pushed snapshot is fenced against.
-    restorePersistedGlanceable(),
-    whenGlanceableAckHydrationSettled(),
-  ]);
-  const snapshot = buildGlanceableSnapshot({
+  // A freshly launched (headless) process has no in-memory fence yet; the
+  // persisted one is what every pushed snapshot is fenced against, and its
+  // revision seeds the publisher built below.
+  await restorePersistedGlanceable();
+  const context = { userId: scope.userId, organizationId: scope.organizationId };
+  await runOneShotPublish({ context }, async publishRows => {
     // A raise the user answered from the needs-input notification is no
     // longer waiting: count it the way the in-app list does, or the
     // republished surface contradicts the result notification.
-    sessions: resolveAnsweredRaises(rows),
-    userId: scope.userId,
-    organizationId: scope.organizationId,
-    now,
+    await publishRows(rows);
   });
-  await applyGlanceablePushData({ type: 'active_agents_glanceable', ...snapshot });
+  await Promise.all(
+    getGlanceableSinks()
+      .flatMap(sink => [sink.waitForNativeStart?.(), sink.waitForNativeTerminal?.()])
+      .filter((pending): pending is Promise<void> => pending !== undefined)
+  );
 }
 
 /**

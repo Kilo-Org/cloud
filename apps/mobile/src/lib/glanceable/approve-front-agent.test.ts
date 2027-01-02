@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type SessionManager } from '@kilocode/cloud-agent-sdk';
 
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
-import { applyGlanceablePushData } from '@/lib/notifications';
 import {
   __hydrateSessionAttentionForTests,
   __resetSessionAttentionForTests,
@@ -27,12 +26,27 @@ import {
   refreshGlanceableSurfacesFromRows,
 } from './approve-front-agent';
 import { type FrontApprovableRow } from './front-approval';
+import {
+  _resetHomeWidgetDataForTests,
+  getHomeWidgetDetails,
+  setHomeWidgetDetails,
+} from './home-widget-data';
+import {
+  type GlanceableSink,
+  registerGlanceableSink,
+  unregisterGlanceableSink,
+} from './sink-registry';
 
-// The default refresh dep publishes through the notification runtime and
-// restores the persisted snapshot: both are mocked so this pure suite can drive
-// the derive itself.
-vi.mock('@/lib/notifications', () => ({ applyGlanceablePushData: vi.fn(async () => true) }));
-vi.mock('./persist', () => ({ restorePersistedGlanceable: vi.fn(async () => undefined) }));
+// The default refresh dep restores the persisted snapshot: mocked so this pure
+// suite can drive the derive itself.
+vi.mock('./persist', () => ({
+  restorePersistedGlanceable: vi.fn(async () => undefined),
+  getLastGlanceableSnapshot: () => null,
+  getGlanceableSnapshotForSignedInScope: () => null,
+  getLocalScopeKey: () => null,
+  adoptGlanceableScopeKey: () => undefined,
+  getAuthenticatedGlanceableScopeKey: async () => null,
+}));
 // The ack store's hydration read, so a case can hold the store in `loading`.
 vi.mock('@/lib/persist/encrypted-kv', async () => {
   const { sessionAttentionKvFake } = await import('@/test/session-attention-fake');
@@ -511,10 +525,29 @@ describe('refreshGlanceableSurfacesFromRows', () => {
   const RAISE = '2026-01-01T00:00:00.000Z';
   const DAY_MS = 24 * 60 * 60 * 1000;
 
+  function collectSink(overrides: Partial<GlanceableSink> = {}) {
+    const snapshots: Parameters<GlanceableSink['publish']>[0][] = [];
+    const sink: GlanceableSink = {
+      publish: snapshot => {
+        snapshots.push(snapshot);
+      },
+      startOrUpdate: () => undefined,
+      endImmediate: () => undefined,
+      ...overrides,
+    };
+    registerGlanceableSink(sink);
+    return {
+      snapshots,
+      release: () => {
+        unregisterGlanceableSink(sink);
+      },
+    };
+  }
+
   beforeEach(async () => {
-    vi.mocked(applyGlanceablePushData).mockClear();
     resetSessionAttentionKvFake();
     __resetSessionAttentionForTests();
+    _resetHomeWidgetDataForTests();
     // Settle the store first, so the wait below resolves at once unless a case
     // deliberately holds it, instead of every case paying the deadline.
     await __hydrateSessionAttentionForTests();
@@ -524,6 +557,7 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     // Open any read a case gated, so its hydration cannot resolve into a later
     // case.
     resetSessionAttentionKvFake();
+    _resetHomeWidgetDataForTests();
   });
 
   it('waits for the ack store to hydrate before deriving', async () => {
@@ -542,6 +576,7 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     const releaseRead = gateSessionAttentionKvRead();
     void __hydrateSessionAttentionForTests();
     expect(getHydrationSnapshot()).toBe('loading');
+    const { snapshots, release } = collectSink();
 
     let settled = false;
     const derive = (async () => {
@@ -553,16 +588,15 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     // only the held hydration read can keep the derive back.
     await nextEventLoopTurn();
     expect(settled).toBe(false);
-    expect(applyGlanceablePushData).not.toHaveBeenCalled();
+    expect(snapshots).toEqual([]);
 
     releaseRead();
     await derive;
-    expect(applyGlanceablePushData).toHaveBeenCalledTimes(1);
+    expect(snapshots).toHaveLength(1);
     // The restored ack made the raise idle, so the earlier answer was not
     // published as waiting.
-    expect(applyGlanceablePushData).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'active_agents_glanceable', needsInput: 0 })
-    );
+    expect(snapshots[0]).toMatchObject({ needsInput: 0 });
+    release();
   });
 
   it('still derives after the bounded deadline when the ack store never settles', async () => {
@@ -570,14 +604,62 @@ describe('refreshGlanceableSurfacesFromRows', () => {
     // the derive, and it must, instead of hanging the wrist control's refresh.
     __resetSessionAttentionForTests();
     expect(getHydrationSnapshot()).toBe('loading');
+    const { snapshots, release } = collectSink();
 
     // Real clock on purpose: this case pins the production deadline itself.
     await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
-    expect(applyGlanceablePushData).toHaveBeenCalledTimes(1);
+    expect(snapshots).toHaveLength(1);
     // The unhydrated store left the raise unanswered, so it still counts as
     // waiting — the derive ran regardless, which is the fail-open contract.
-    expect(applyGlanceablePushData).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'active_agents_glanceable', needsInput: 1 })
-    );
+    expect(snapshots[0]).toMatchObject({ needsInput: 1 });
+    release();
+  });
+
+  it('preserves the saved approval key and row titles through the publisher', async () => {
+    const row = { ...PERMISSION_ROW, title: 'Fix the login flow' };
+    setHomeWidgetDetails({
+      approvalKey: 'a'.repeat(64),
+      primaryKind: 'needsInput',
+      primaryTitle: 'Fix the login flow',
+      waitingAgents: [{ title: 'Fix the login flow', kind: 'permission' }],
+      scheduledAgents: [],
+    });
+    const { snapshots, release } = collectSink();
+
+    await refreshGlanceableSurfacesFromRows({ rows: [row], scope, now: 1 });
+
+    expect(snapshots).toHaveLength(1);
+    expect(getHomeWidgetDetails()).toMatchObject({
+      approvalKey: 'a'.repeat(64),
+      primaryTitle: 'Fix the login flow',
+    });
+    release();
+  });
+
+  it('waits for native start and terminal submission before resolving', async () => {
+    const start = Promise.withResolvers<undefined>();
+    const terminal = Promise.withResolvers<undefined>();
+    const { snapshots, release } = collectSink({
+      waitForNativeStart: () => start.promise,
+      waitForNativeTerminal: () => terminal.promise,
+    });
+
+    let settled = false;
+    const run = (async () => {
+      await refreshGlanceableSurfacesFromRows({ rows: [PERMISSION_ROW], scope, now: 1 });
+      settled = true;
+    })();
+    await vi.waitFor(() => {
+      expect(snapshots).toHaveLength(1);
+    });
+    expect(settled).toBe(false);
+    start.resolve(undefined);
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    terminal.resolve(undefined);
+    await run;
+    expect(settled).toBe(true);
+    release();
   });
 });

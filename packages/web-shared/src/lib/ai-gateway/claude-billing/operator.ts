@@ -170,6 +170,7 @@ export async function unlinkClaudeUserProfile(
     // the next attempt, so 401 is worth retrying rather than sending the
     // customer to Claude Console.
     if (response.status === 401) invalidateClaudeOperatorToken();
+    await response.body?.cancel().catch(() => undefined);
     return unlinkStatusResult(response.status);
   }
   const parsed = unlinkResponseSchema.safeParse(await response.json().catch(() => null));

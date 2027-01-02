@@ -479,7 +479,7 @@ describe('step tokens', () => {
   });
 });
 
-describe('sensitive form fields', () => {
+describe('sensitive step rules', () => {
   it('knows the current consent routes of Slack, Atlassian and Facebook', () => {
     const cases = [
       'https://slack.com/oauth/v2/authorize?client_id=1',

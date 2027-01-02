@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive classification, tokens and masking helpers. */
+/* eslint-disable max-lines -- One policy module owns grant classes, origin matching, sensitive-step reasons, tokens and masking helpers. */
 import { z } from 'zod';
 import { KILO_BROWSER_TOOL_PREFIX, SAFE_BROWSER_TOOL_NAMES } from './browser-tool-contract';
 

@@ -709,7 +709,8 @@ const hydratePartitionedConversationStore = async (
   if (activeMetadata === undefined || !Array.isArray(rawConversations)) {
     return value;
   }
-  const rawActive = rawConversations.find(
+  const conversations: readonly unknown[] = rawConversations;
+  const rawActive = conversations.find(
     candidate => isRecord(candidate) && candidate['id'] === activeConversationId
   );
   if (!isRecord(rawActive) || Array.isArray(rawActive['events'])) {

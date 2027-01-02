@@ -280,6 +280,24 @@ describe('withheld frame detection', () => {
       withheldFramesOf(FRAMES, ['https://app.example.com', 'https://pay.example.com'])
     ).toStrictEqual([]);
   });
+
+  it('withholds an opaque child frame even under a wildcard grant', () => {
+    const frames = [
+      ...FRAMES,
+      { id: 'ad', origin: 'opaque:null', parentId: 'main', url: 'about:blank' },
+    ];
+
+    expect(withheldFramesOf(frames, ['*'])).toContainEqual({
+      frameId: 'ad',
+      origin: 'opaque:null',
+    });
+    expect(
+      withheldFramesOf(frames, ['https://app.example.com', 'https://pay.example.com'])
+    ).toContainEqual({
+      frameId: 'ad',
+      origin: 'opaque:null',
+    });
+  });
 });
 
 describe('a page that changes while it is read', () => {
@@ -487,6 +505,59 @@ describe('scoped snapshot', () => {
 
     expect(capture.text).toBe('(no accessibility nodes)');
     expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
+  });
+
+  it('fails closed when the frame tree is unavailable', async () => {
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => MAIN_TREE,
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => {
+        throw new Error('Page.getFrameTree failed');
+      },
+      'Runtime.evaluate': () => ({ result: { value: '{"hidden":[],"values":[]}' } }),
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, { readableOrigins: ['*'] });
+
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.lines).toStrictEqual([]);
+    expect(capture.refs).toStrictEqual([]);
+    expect(capture.readableFrameIds).toStrictEqual([]);
+  });
+
+  it('does not emit unprobed hidden text or sensitive values under a wildcard grant without a frame tree', async () => {
+    const session = createFakeSession({
+      'Accessibility.getFullAXTree': () => ({
+        nodes: [
+          { childIds: ['2', '3'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 31,
+            name: { value: 'hidden banner' },
+            nodeId: '2',
+            role: { value: 'StaticText' },
+          },
+          {
+            backendDOMNodeId: 32,
+            name: { value: 'hunter2' },
+            nodeId: '3',
+            role: { value: 'StaticText' },
+          },
+        ],
+      }),
+      'Page.createIsolatedWorld': () => ({ executionContextId: 5 }),
+      'Page.getFrameTree': () => {
+        throw new Error('Page.getFrameTree failed');
+      },
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: ['hidden banner'], values: ['hunter2'] }) },
+      }),
+    });
+
+    const view = await captureAgentSnapshotView(session, { readableOrigins: ['*'] });
+
+    expect(view.text).not.toContain('hidden banner');
+    expect(view.text).not.toContain('hunter2');
+    expect(view.lines).toStrictEqual([]);
   });
 
   it('splices a readable frame’s tree in at the iframe node', async () => {
@@ -2007,7 +2078,7 @@ describe('out-of-process iframes', () => {
     expect(boxes).toStrictEqual({ boxes: [{ height: 200, left: 40, top: 120, width: 400 }] });
   });
 
-  it('renders the tab’s own tree when the frame tree call fails', async () => {
+  it('fails closed when the tab’s frame tree call fails', async () => {
     const capture = await captureAgentAriaSnapshot(
       createFakeSession({
         'Accessibility.getFullAXTree': () => OOPIF_MAIN_TREE,
@@ -2020,8 +2091,10 @@ describe('out-of-process iframes', () => {
       { readableOrigins: [MAIN_ORIGIN] }
     );
 
-    expect(capture.text).toContain('- button "Submit" [ref=e2]');
-    expect(capture.text).not.toContain('origin withheld');
+    expect(capture.text).toBe('(no accessibility nodes)');
+    expect(capture.lines).toStrictEqual([]);
+    expect(capture.refs).toStrictEqual([]);
+    expect(capture.readableFrameIds).toStrictEqual([]);
   });
 
   it('withholds a frame whose child session is unknown and still keeps the owner box measurable', async () => {

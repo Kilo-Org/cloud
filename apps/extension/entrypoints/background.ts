@@ -455,7 +455,9 @@ export const handleTabDebuggerRequest = async ({
         ok: true,
         result: outcome.result,
         type: BROWSER_TOOL_MESSAGE,
-        ...(outcome.withheldFrames === undefined ? {} : { withheldFrames: outcome.withheldFrames }),
+        ...(outcome.withheldFrames === undefined
+          ? {}
+          : { withheldFrames: [...outcome.withheldFrames] }),
       };
     }
 

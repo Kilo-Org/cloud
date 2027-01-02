@@ -393,12 +393,15 @@ function writeIngestMetaNumber(
 }
 
 /**
- * Drops the incomplete-seed cursor and partial total in individual keyed deletes, so every
- * caller that writes the complete running total leaves no seed progress behind.
+ * Drops the incomplete-seed cursor and partial total in one statement, so every caller that
+ * writes the complete running total leaves no seed progress behind.
  */
 function clearRunningCostSeedMeta(db: DrizzleSqliteDODatabase): void {
-  db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_COST_SEED_CURSOR_META_KEY)).run();
-  db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_COST_SEED_TOTAL_META_KEY)).run();
+  db.delete(ingestMeta)
+    .where(
+      inArray(ingestMeta.key, [RUNNING_COST_SEED_CURSOR_META_KEY, RUNNING_COST_SEED_TOTAL_META_KEY])
+    )
+    .run();
 }
 
 type CloneMetaKey =
@@ -1785,17 +1788,22 @@ export class SessionIngestDO extends DurableObject<Env> {
           },
         });
         if (seed.complete) {
-          runningCostUsd = seed.totalCostUsd;
-          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
-          // Small sessions that finish on their first step never wrote seed progress.
-          if (storedSeedCursor !== null || storedSeedTotal !== null) {
-            clearRunningCostSeedMeta(this.db);
-          }
+          const completeTotalUsd = seed.totalCostUsd;
+          runningCostUsd = completeTotalUsd;
+          this.ctx.storage.transactionSync(() => {
+            writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, completeTotalUsd);
+            // Small sessions that finish on their first step never wrote seed progress.
+            if (storedSeedCursor !== null || storedSeedTotal !== null) {
+              clearRunningCostSeedMeta(this.db);
+            }
+          });
         } else {
-          if (seed.nextCursor !== null) {
-            writeIngestMetaNumber(this.db, RUNNING_COST_SEED_CURSOR_META_KEY, seed.nextCursor);
-          }
-          writeIngestMetaNumber(this.db, RUNNING_COST_SEED_TOTAL_META_KEY, seed.totalCostUsd);
+          this.ctx.storage.transactionSync(() => {
+            if (seed.nextCursor !== null) {
+              writeIngestMetaNumber(this.db, RUNNING_COST_SEED_CURSOR_META_KEY, seed.nextCursor);
+            }
+            writeIngestMetaNumber(this.db, RUNNING_COST_SEED_TOTAL_META_KEY, seed.totalCostUsd);
+          });
         }
       }
 
@@ -3069,8 +3077,11 @@ export class SessionIngestDO extends DurableObject<Env> {
     if (!window.bounded) {
       if (storedRunningCostUsd === null) {
         if (Number.isFinite(computed.totalCost)) {
-          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
-          clearRunningCostSeedMeta(this.db);
+          const totalCost = computed.totalCost;
+          this.ctx.storage.transactionSync(() => {
+            writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, totalCost);
+            clearRunningCostSeedMeta(this.db);
+          });
         }
       } else if (
         Number.isFinite(computed.totalCost) &&
@@ -3080,8 +3091,11 @@ export class SessionIngestDO extends DurableObject<Env> {
           storedUsd: storedRunningCostUsd,
           recomputedUsd: computed.totalCost,
         });
-        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, computed.totalCost);
-        clearRunningCostSeedMeta(this.db);
+        const totalCost = computed.totalCost;
+        this.ctx.storage.transactionSync(() => {
+          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, totalCost);
+          clearRunningCostSeedMeta(this.db);
+        });
       }
     } else if (storedRunningCostUsd === null) {
       const seed = seedStoredRunningAssistantCostUsd(this.db, {
@@ -3089,9 +3103,12 @@ export class SessionIngestDO extends DurableObject<Env> {
         maxBodyBytes: SESSION_METRICS_WINDOW_MAX_BYTES,
       });
       if (seed.complete) {
-        storedRunningCostUsd = seed.totalCostUsd;
-        writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, storedRunningCostUsd);
-        clearRunningCostSeedMeta(this.db);
+        const completeTotalUsd = seed.totalCostUsd;
+        storedRunningCostUsd = completeTotalUsd;
+        this.ctx.storage.transactionSync(() => {
+          writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, completeTotalUsd);
+          clearRunningCostSeedMeta(this.db);
+        });
       }
     }
     const metrics =
@@ -4145,8 +4162,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     writeCloneMeta(this.db, 'cloneDestinationSessionId', params.destinationSessionId);
     // Staged rows are written here, outside the ingest loop, so the running cost no longer
     // describes them: drop it and let the destination seed from its copied rows once.
-    this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
-    clearRunningCostSeedMeta(this.db);
+    this.ctx.storage.transactionSync(() => {
+      this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
+      clearRunningCostSeedMeta(this.db);
+    });
     // Keep "no cut key <=> full clone" true on every write, without relying on
     // resets wiping the whole meta table.
     if (params.upToMessageId !== undefined) {

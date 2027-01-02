@@ -145,8 +145,13 @@ function runRunningCostSeed(
     }
 
     if (budget !== undefined && bodyBytesFetched + batchBodyBytes > budget.maxBodyBytes) {
+      const firstRow = batch[0];
       const singleResumedRow =
-        allowOversizedResumeRow && bodyBytesFetched === 0 && batch.length === 1;
+        allowOversizedResumeRow &&
+        bodyBytesFetched === 0 &&
+        firstRow !== undefined &&
+        firstRow.cost_usd === null &&
+        firstRow.body_bytes > budget.maxBodyBytes;
       if (!singleResumedRow) return result(false);
     }
     bodyBytesFetched += batchBodyBytes;

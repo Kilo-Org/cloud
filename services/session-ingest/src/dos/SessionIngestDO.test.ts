@@ -923,6 +923,8 @@ describe('SessionIngestDO live activity + cost persist', () => {
     afterTransaction?: () => Promise<void>;
     /** If set, Postgres update rejects with this error. */
     persistError?: Error;
+    /** If set, writing this ingest meta key throws. */
+    failMetaWriteKey?: string;
     r2Objects?: Record<string, string>;
     sessionRow?: {
       worktreeId: string | null;
@@ -1215,6 +1217,9 @@ describe('SessionIngestDO live activity + cost persist', () => {
             onConflictDoUpdate: vi.fn(() => ({
               run: vi.fn(() => {
                 if (values.key !== undefined) {
+                  if (options.failMetaWriteKey === values.key) {
+                    throw new Error('meta write failed');
+                  }
                   meta.set(values.key, values.value ?? null);
                   if (inTransaction) metaWritesInTransaction.add(values.key);
                 } else if (values.item_id !== undefined) {
@@ -3487,6 +3492,8 @@ describe('SessionIngestDO live activity + cost persist', () => {
       String(SESSION_METRICS_WINDOW_MAX_ROWS)
     );
     expect(Number(harness.meta.get(RUNNING_COST_SEED_TOTAL_META_KEY))).toBeCloseTo(2, 10);
+    expect(harness.metaWritesInTransaction.has(RUNNING_COST_SEED_CURSOR_META_KEY)).toBe(true);
+    expect(harness.metaWritesInTransaction.has(RUNNING_COST_SEED_TOTAL_META_KEY)).toBe(true);
     expect(harness.lastPgSet).not.toHaveProperty('total_cost_microdollars');
 
     // Between seed steps, replace a seeded row's cost and offload another seeded row's body.
@@ -3509,6 +3516,26 @@ describe('SessionIngestDO live activity + cost persist', () => {
       SESSION_METRICS_WINDOW_MAX_ROWS * 0.001 + 0.001 + 0.001 + 0.5 + 0.25 - 0.001 - 0.001;
     expect(Number(harness.meta.get('runningAssistantCostUsd'))).toBeCloseTo(expected, 10);
     expect(sqlFragmentText(harness.lastPgSet!.total_cost_microdollars)).toContain('2750000');
+  });
+
+  it('rolls back partial seed progress when persisting it fails', async () => {
+    const seededRows = Array.from({ length: SESSION_METRICS_WINDOW_MAX_ROWS + 2 }, (_, index) => ({
+      item_id: `message/seed-${index}`,
+      item_data: '{}',
+      cost_usd: 0.001,
+    }));
+    const harness = makeLiveHarness({
+      seedMessageRows: seededRows,
+      failMetaWriteKey: RUNNING_COST_SEED_TOTAL_META_KEY,
+    });
+
+    await expect(
+      harness.durableObject.ingest([assistantItem('new', 0.5)], 'usr_live', 'ses_live', 1, 1_000)
+    ).rejects.toThrow('meta write failed');
+    await harness.settle();
+
+    expect(harness.meta.has(RUNNING_COST_SEED_CURSOR_META_KEY)).toBe(false);
+    expect(harness.meta.has(RUNNING_COST_SEED_TOTAL_META_KEY)).toBe(false);
   });
 
   it('tracks an un-offloaded seeded row in the partial seed total', async () => {
@@ -3590,8 +3617,9 @@ describe('SessionIngestDO live activity + cost persist', () => {
       1_000
     );
     await harness.settle();
-    // The first batch has no total yet, so the seeding write runs after the transaction.
-    expect(harness.metaWritesInTransaction.has('runningAssistantCostUsd')).toBe(false);
+    // The first batch has no total yet, so the seed writes it in its own transaction.
+    expect(harness.metaWritesInTransaction.has('runningAssistantCostUsd')).toBe(true);
+    harness.metaWritesInTransaction.clear();
 
     await harness.durableObject.ingest(
       [assistantItem('m1', 0.5)],
@@ -4351,14 +4379,15 @@ describe('SessionIngestDO clone primitives', () => {
         where: (condition: unknown) => ({
           run: () => {
             if (table !== ingestMeta) return;
-            // `ne(key, 'deleted')` wipes all but the tombstone; `eq(key, k)` deletes one key.
-            const key = collectBoundParams(condition).find(
+            // `ne(key, 'deleted')` wipes all but the tombstone; keyed deletes remove the
+            // bound key or keys.
+            const keys = collectBoundParams(condition).filter(
               (p): p is string => typeof p === 'string'
             );
-            if (key === 'deleted') {
+            if (keys.includes('deleted')) {
               for (const k of meta.keys()) if (k !== 'deleted') meta.delete(k);
-            } else if (key !== undefined) {
-              meta.delete(key);
+            } else {
+              for (const key of keys) meta.delete(key);
             }
           },
           returning: () => ({
@@ -5020,6 +5049,25 @@ describe('SessionIngestDO clone primitives', () => {
     expect(
       harness.durableObject.inspectCloneStage({ ...cutIdentity, upToMessageId: 'msg_01' })
     ).toMatchObject({ status: 'mismatch', storedStage: 'complete' });
+  });
+
+  it('clears stored running cost and seed progress when staging a clone batch', async () => {
+    const harness = makeCloneHarness();
+    harness.meta.set('runningAssistantCostUsd', '1');
+    harness.meta.set(RUNNING_COST_SEED_CURSOR_META_KEY, '1');
+    harness.meta.set(RUNNING_COST_SEED_TOTAL_META_KEY, '1');
+    await harness.durableObject.stageCloneBatch('usr_test', {
+      sourceSessionId: 'src',
+      destinationSessionId: 'dst',
+      rows: [],
+      nextCursor: null,
+      rollingDigest: 'digest',
+      copiedItemCount: 0,
+    });
+
+    expect(harness.meta.has('runningAssistantCostUsd')).toBe(false);
+    expect(harness.meta.has(RUNNING_COST_SEED_CURSOR_META_KEY)).toBe(false);
+    expect(harness.meta.has(RUNNING_COST_SEED_TOTAL_META_KEY)).toBe(false);
   });
 
   it('records no message cut for a full clone stage and clears a stale one', async () => {

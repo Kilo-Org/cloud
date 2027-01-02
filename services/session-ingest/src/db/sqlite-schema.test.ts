@@ -392,6 +392,15 @@ describe('running cost seed', () => {
         budget: { maxRows: 10, maxBodyBytes: 1024 },
       });
       expect(second).toEqual({ complete: true, totalCostUsd: 0.75, nextCursor: 2 });
+
+      // An oversized first row still advances past the stored-cost row that follows it.
+      expect(
+        advanceRunningCostSeed(db, {
+          cursor: null,
+          initialTotalCostUsd: 0,
+          budget: { maxRows: 10, maxBodyBytes: 1 },
+        })
+      ).toEqual({ complete: true, totalCostUsd: 0.75, nextCursor: 2 });
     } finally {
       sqlite.close();
     }

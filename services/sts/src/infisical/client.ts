@@ -312,7 +312,7 @@ async function managerFetch(
   }
 }
 
-type AccessToken = { value: string; expiresAt: number; generation: number };
+type AccessToken = { value: string; expiresAt: number; generation: number; invalidated: boolean };
 
 /**
  * Plain-REST client for Infisical Cloud. It logs in with Infisical JWT Auth using a JWT the
@@ -343,6 +343,9 @@ export class InfisicalClient {
   }
 
   private invalidateToken(failedToken: AccessToken): void {
+    // Mark the token itself so an operation that memoized it still refreshes even when a
+    // concurrent login has already replaced the shared cache with a newer token.
+    failedToken.invalidated = true;
     if (this.token !== failedToken) return;
     this.token = null;
     // Tell every in-flight operation that its memoized token is no longer valid.
@@ -379,6 +382,7 @@ export class InfisicalClient {
     return deadlineMs => {
       if (token !== null) {
         if (
+          !token.invalidated &&
           token.generation === this.tokenGeneration &&
           token.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()
         ) {
@@ -387,7 +391,11 @@ export class InfisicalClient {
         token = null;
       }
       const cached = this.token;
-      if (cached !== null && cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()) {
+      if (
+        cached !== null &&
+        !cached.invalidated &&
+        cached.expiresAt - TOKEN_EXPIRY_MARGIN_MS > Date.now()
+      ) {
         token = cached;
         return Promise.resolve(token);
       }
@@ -443,6 +451,7 @@ export class InfisicalClient {
       value: parsed.data.accessToken,
       expiresAt: Date.now() + parsed.data.expiresIn * 1000,
       generation: this.tokenGeneration,
+      invalidated: false,
     };
     this.token = token;
     return token;

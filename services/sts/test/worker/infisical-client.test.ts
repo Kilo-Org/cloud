@@ -496,6 +496,84 @@ describe('InfisicalClient token invalidation', () => {
     expect(loginCount).toBe(2);
   });
 
+  it('refreshes an operation token rejected after another login replaced the shared cache', async () => {
+    const loginA = Promise.withResolvers<Response>();
+    const loginB = Promise.withResolvers<Response>();
+    const loginAStarted = Promise.withResolvers<void>();
+    const loginBStarted = Promise.withResolvers<void>();
+    const rootFolders = Promise.withResolvers<Response>();
+    const rootFoldersStarted = Promise.withResolvers<void>();
+    const projectRead = Promise.withResolvers<Response>();
+    const projectReadStarted = Promise.withResolvers<void>();
+    let loginCount = 0;
+    standInStep(
+      call => {
+        if (call.url.pathname === '/api/v4/secrets') {
+          if (
+            call.url.searchParams.get('recursive') === 'true' &&
+            call.authorization?.endsWith('token-a')
+          ) {
+            return new Response(new ReadableStream({ cancel: () => Promise.resolve() }), {
+              headers: { 'Content-Length': String(4 * 1024 * 1024 + 1) },
+            });
+          }
+          return call.authorization?.endsWith('token-b')
+            ? Response.json({ secrets: [] })
+            : new Response(null, { status: 401 });
+        }
+        if (call.url.pathname === '/api/v1/projects/project-1') {
+          projectReadStarted.resolve();
+          return projectRead.promise as unknown as Response;
+        }
+        if (call.url.pathname === '/api/v1/folders') {
+          const path = call.url.searchParams.get('path') ?? '/';
+          if (path === '/') {
+            rootFoldersStarted.resolve();
+            return rootFolders.promise as unknown as Response;
+          }
+          return call.authorization?.endsWith('token-b')
+            ? Response.json({ folders: [] })
+            : new Response(null, { status: 401 });
+        }
+        return new Response(null, { status: 500 });
+      },
+      () => {
+        loginCount += 1;
+        if (loginCount === 1) {
+          loginAStarted.resolve();
+          return loginA.promise as unknown as Response;
+        }
+        if (loginCount === 2) {
+          loginBStarted.resolve();
+          return loginB.promise as unknown as Response;
+        }
+        return Response.json({ accessToken: `token-${loginCount}`, expiresIn: 600 });
+      }
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt', {
+      sharePendingLogin: false,
+    });
+
+    const operation = client.listMetadataForCrud('development');
+    await loginAStarted.promise;
+    const other = client.readFolder('/workloads', null);
+    await loginBStarted.promise;
+
+    loginA.resolve(Response.json({ accessToken: 'token-a', expiresIn: 600 }));
+    await rootFoldersStarted.promise;
+    const project = client.listProjectEnvironmentsForCrud();
+    await projectReadStarted.promise;
+
+    loginB.resolve(Response.json({ accessToken: 'token-b', expiresIn: 600 }));
+    await expect(other).resolves.toMatchObject({ status: 'fresh' });
+
+    projectRead.resolve(new Response(null, { status: 401 }));
+    await expect(project).resolves.toMatchObject({ status: 'unreachable' });
+    rootFolders.resolve(Response.json({ folders: [{ name: 'workloads' }] }));
+
+    await expect(operation).resolves.toEqual({ status: 'fresh', secrets: [], hidden: 0 });
+  });
+
   it('invalidates the active token on a 401 and logs in again', async () => {
     const counter = { logins: 0 };
     const calls = standInStep(call => {

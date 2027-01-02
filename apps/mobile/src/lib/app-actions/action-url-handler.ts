@@ -68,7 +68,7 @@ export function handleAppActionPath({
     return true;
   }
   if (shouldStashPendingDeepLink(resolved, initial)) {
-    setPendingDeepLink(resolved, 'universal-link');
+    setPendingDeepLink(resolved, 'universal-link', { sessionBound: true });
   }
   return true;
 }

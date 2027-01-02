@@ -11,7 +11,7 @@
 // generic retryable copy.
 
 import { i18n } from '@/i18n';
-import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
+import { type classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { type ProviderPrPlatform } from '@/lib/pr-review/provider-pr-ref';
 import {
   isPrOperationAmbiguous,
@@ -163,19 +163,4 @@ export function mutationErrorDisplay(
     kind: 'retryable',
     message: prMutationRetryableMessage(MUTATION_SURFACE_BY_DISPLAY[surface]),
   };
-}
-
-/**
- * Classify + select display in one step. Convenience for call sites that
- * only hold the thrown error.
- */
-export function mutationErrorDisplayFromError(
-  surface: MutationErrorDisplaySurface,
-  error: unknown,
-  term?: string
-): MutationErrorDisplay {
-  return mutationErrorDisplay(surface, classifyPrReviewMutationError(error), {
-    rawError: error,
-    term,
-  });
 }

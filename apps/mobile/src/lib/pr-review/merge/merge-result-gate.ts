@@ -88,7 +88,9 @@ export function gateMergeResult(result: MergePullRequestResult): MergeResultGate
  * The sheet uses this so the throw is co-located with the decision
  * logic that causes it.
  */
-export function assertMergeResult(result: MergePullRequestResult): MergeResultGate {
+export function assertMergeResult(
+  result: MergePullRequestResult
+): Exclude<MergeResultGate, { kind: 'incomplete' }> {
   const gate = gateMergeResult(result);
   if (gate.kind === 'incomplete') {
     throw new MergeNotCompletedError({

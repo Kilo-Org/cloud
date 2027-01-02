@@ -2,10 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
-import {
-  mutationErrorDisplay,
-  mutationErrorDisplayFromError,
-} from '@/lib/pr-review/mutation-error-display';
+import { mutationErrorDisplay } from '@/lib/pr-review/mutation-error-display';
 import {
   PR_OPERATION_AMBIGUOUS_MESSAGE,
   PR_OPERATION_NOT_RECORDED_COPY_KEY,
@@ -56,11 +53,6 @@ describe('mutationErrorDisplay', () => {
       kind: 'retryable',
       message: PR_OPERATION_AMBIGUOUS_MESSAGE,
     });
-    // The convenience wrapper classifies then selects the same inline copy.
-    expect(mutationErrorDisplayFromError('submit', ambiguous)).toEqual({
-      kind: 'retryable',
-      message: PR_OPERATION_AMBIGUOUS_MESSAGE,
-    });
   });
 
   it('maps the persistence-failure marker to the retry-blocking kind with the localized copy', () => {
@@ -84,10 +76,6 @@ describe('mutationErrorDisplay', () => {
         message: notRecorded,
       }
     );
-    expect(mutationErrorDisplayFromError('submit', persistenceFailed)).toEqual({
-      kind: 'bad-request',
-      message: notRecorded,
-    });
   });
 
   it('uses the surface-specific bad-request inline message', () => {
@@ -116,12 +104,6 @@ describe('mutationErrorDisplay', () => {
       kind: 'bad-request',
       message: "This comment can't be edited. It may have been deleted.",
     });
-    expect(
-      mutationErrorDisplayFromError('edit-comment', makeError('BAD_REQUEST', 'Comment is too long'))
-    ).toEqual({
-      kind: 'bad-request',
-      message: "This comment can't be edited. It may have been deleted.",
-    });
   });
 
   it('maps a provider 404 to the terminal edit-comment copy', () => {
@@ -129,14 +111,15 @@ describe('mutationErrorDisplay', () => {
     // the deleted-comment copy with Save down (the `not-found` kind), not the
     // retryable fall-through its classifier yields for NOT_FOUND.
     const gone = makeError('NOT_FOUND', 'PR not found, you do not have access');
-    expect(classifyPrReviewMutationError(gone)).toEqual({ kind: 'retryable' });
-    expect(mutationErrorDisplayFromError('edit-comment', gone)).toEqual({
+    const classification = classifyPrReviewMutationError(gone);
+    expect(classification).toEqual({ kind: 'retryable' });
+    expect(mutationErrorDisplay('edit-comment', classification, { rawError: gone })).toEqual({
       kind: 'not-found',
       message: "This comment can't be edited. It may have been deleted.",
     });
     // Other surfaces keep the retryable fall-through: their 404s are outside
     // the own-comment edit slice, and the localized copy replaces the raw text.
-    expect(mutationErrorDisplayFromError('composer', gone)).toEqual({
+    expect(mutationErrorDisplay('composer', classification, { rawError: gone })).toEqual({
       kind: 'retryable',
       message: 'Could not post comment.',
     });
@@ -150,18 +133,6 @@ describe('mutationErrorDisplay', () => {
       makeError('BAD_REQUEST', 'You cannot perform the requested action')
     );
     expect(mutationErrorDisplay('submit', classification, { term: 'merge request' })).toEqual({
-      kind: 'bad-request',
-      message:
-        "This review can't be submitted as is. The merge request may have changed, or you can't review your own merge request.",
-    });
-    // The convenience wrapper forwards the term too.
-    expect(
-      mutationErrorDisplayFromError(
-        'submit',
-        makeError('BAD_REQUEST', 'You cannot perform the requested action'),
-        'merge request'
-      )
-    ).toEqual({
       kind: 'bad-request',
       message:
         "This review can't be submitted as is. The merge request may have changed, or you can't review your own merge request.",
@@ -217,15 +188,18 @@ describe('mutationErrorDisplay', () => {
     // The server's "try again in about N minutes" line is English-only; the
     // inline box shows the localized wait copy instead, on every surface.
     const rateLimited = makeError('TOO_MANY_REQUESTS', 'GitHub rate limit reached. Try again.');
-    expect(mutationErrorDisplayFromError('composer', rateLimited)).toEqual({
+    const classification = classifyPrReviewMutationError(rateLimited);
+    expect(mutationErrorDisplay('composer', classification, { rawError: rateLimited })).toEqual({
       kind: 'retryable',
       message: 'Too many requests. Please try again later.',
     });
-    expect(mutationErrorDisplayFromError('edit-comment', rateLimited)).toEqual({
-      kind: 'retryable',
-      message: 'Too many requests. Please try again later.',
-    });
-    expect(mutationErrorDisplayFromError('submit', rateLimited)).toEqual({
+    expect(mutationErrorDisplay('edit-comment', classification, { rawError: rateLimited })).toEqual(
+      {
+        kind: 'retryable',
+        message: 'Too many requests. Please try again later.',
+      }
+    );
+    expect(mutationErrorDisplay('submit', classification, { rawError: rateLimited })).toEqual({
       kind: 'retryable',
       message: 'Too many requests. Please try again later.',
     });
@@ -238,7 +212,11 @@ describe('mutationErrorDisplay', () => {
       'BAD_GATEWAY',
       'The connected provider could not be reached. Try again.'
     );
-    expect(mutationErrorDisplayFromError('edit-comment', gateway)).toEqual({
+    expect(
+      mutationErrorDisplay('edit-comment', classifyPrReviewMutationError(gateway), {
+        rawError: gateway,
+      })
+    ).toEqual({
       kind: 'retryable',
       message: "Couldn't save your comment. Check your connection and try again.",
     });
@@ -248,24 +226,28 @@ describe('mutationErrorDisplay', () => {
     // A conflict means the PR moved under the writer, not a transport
     // problem: connection copy would misdiagnose it.
     const conflict = makeError('CONFLICT', 'GitHub reported a conflict for this PR');
-    expect(mutationErrorDisplayFromError('composer', conflict)).toEqual({
+    const classification = classifyPrReviewMutationError(conflict);
+    expect(mutationErrorDisplay('composer', classification, { rawError: conflict })).toEqual({
       kind: 'retryable',
       message: 'This changed while you were working on it. Reload it and try again.',
     });
-    expect(mutationErrorDisplayFromError('edit-comment', conflict)).toEqual({
+    expect(mutationErrorDisplay('edit-comment', classification, { rawError: conflict })).toEqual({
       kind: 'retryable',
       message: 'This changed while you were working on it. Reload it and try again.',
     });
-    expect(mutationErrorDisplayFromError('submit', conflict)).toEqual({
+    expect(mutationErrorDisplay('submit', classification, { rawError: conflict })).toEqual({
       kind: 'retryable',
       message: 'This changed while you were working on it. Reload it and try again.',
     });
   });
 
-  it('mutationErrorDisplayFromError classifies then selects', () => {
+  it('classifies a forbidden error then selects the server message', () => {
     const serverMessage = 'Repository was archived so is read-only.';
     expect(
-      mutationErrorDisplayFromError('composer', makeError('FORBIDDEN', serverMessage))
+      mutationErrorDisplay(
+        'composer',
+        classifyPrReviewMutationError(makeError('FORBIDDEN', serverMessage))
+      )
     ).toEqual({
       kind: 'forbidden',
       message: serverMessage,

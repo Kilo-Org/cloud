@@ -1,7 +1,7 @@
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
 
 import { setMergePartialSuccess } from './merge-result-banner-store';
-import { gateMergeResult, type MergePullRequestResult } from './merge-result-gate';
+import { assertMergeResult, type MergePullRequestResult } from './merge-result-gate';
 
 type MergeSuccessEffects = {
   /** Whether the sheet should celebrate (haptic + refetch + dismiss). */
@@ -13,19 +13,13 @@ type MergeSuccessEffects = {
  *
  * - `clean` and `partial` both return `{ celebrate: true }`.
  * - `partial` also writes the persistent banner to `merge-result-banner-store`.
- * - `incomplete` returns `{ celebrate: false }` and writes nothing.
- *
- * In production the mutation hook throws on `incomplete` before the sheet
- * reaches this helper, so the `incomplete` branch is defensive.
+ * - `incomplete` throws `MergeNotCompletedError` and writes nothing.
  */
 export function applyMergeSuccessEffects(
   result: MergePullRequestResult,
   ref: ProviderPrRef
 ): MergeSuccessEffects {
-  const gate = gateMergeResult(result);
-  if (gate.kind === 'incomplete') {
-    return { celebrate: false };
-  }
+  const gate = assertMergeResult(result);
   if (gate.kind === 'partial') {
     setMergePartialSuccess(ref, { reason: gate.reason });
   }

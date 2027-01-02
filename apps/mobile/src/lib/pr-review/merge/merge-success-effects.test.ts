@@ -35,13 +35,4 @@ describe('applyMergeSuccessEffects', () => {
     expect(celebrate).toBe(true);
     expect(consumeMergePartialSuccess(REF)).toBeNull();
   });
-
-  it('incomplete result is unreachable in the sheet because the hook throws first; defensively it does not celebrate or write a banner', () => {
-    const result = { merged: false, sha: 'sha', branchDeleted: false } as const;
-
-    const { celebrate } = applyMergeSuccessEffects(result, REF);
-
-    expect(celebrate).toBe(false);
-    expect(consumeMergePartialSuccess(REF)).toBeNull();
-  });
 });

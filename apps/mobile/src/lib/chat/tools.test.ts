@@ -1,5 +1,8 @@
+import { Effect, Result } from 'effect';
+import { type Tool, ToolFailure } from '@kilocode/harness-sdk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type ChatToolGate, chatToolGate } from './chat-tool-gate';
 import { type StoredRemoteMcpServer } from './remote-mcp-store';
 import { discoveryOf, type RemoteMcpDiscovery } from './remote-mcp-state';
 import { server, tool } from './remote-mcp.test-helpers';
@@ -127,6 +130,151 @@ describe('the tools the registry holds', () => {
     mcp.tools.push(KILO);
 
     expect(namesOf(chatToolsWithMcp())).toEqual(['time', 'web_search', 'mcp_kilo_read-file']);
+  });
+});
+
+/** A chat gate whose Kilo-tools switch the test moves by hand. */
+function kiloToolsGate(initial = true) {
+  const state = { enabled: initial };
+  const listeners = new Set<() => void>();
+  const gate: ChatToolGate = {
+    webSearchEnabled: () => true,
+    kiloToolsEnabled: () => state.enabled,
+    onRevoked: (_flag, listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  const revoke = () => {
+    state.enabled = false;
+    for (const listener of new Set(listeners)) {
+      listener();
+    }
+  };
+  const listenerCount = () => listeners.size;
+  return { gate, revoke, state, listenerCount };
+}
+
+const tick = () =>
+  new Promise<void>(resolve => {
+    setImmediate(() => {
+      resolve();
+    });
+  });
+
+function runGated(entry: Tool, gate: ChatToolGate) {
+  return Effect.runPromise(
+    Effect.result(entry.run({ id: 'call-1', name: entry.definition.name, arguments: '{}' })).pipe(
+      Effect.provideService(chatToolGate, gate)
+    )
+  );
+}
+
+describe('a chat that turns the Kilo tools off', () => {
+  it('refuses before invoking the tool when the chat has them off', async () => {
+    const { gate } = kiloToolsGate(false);
+    const run = vi.fn(() => Effect.succeed('read it'));
+    mcp.tools.push({
+      definition: { name: 'mcp_kilo_read-file' },
+      run,
+    } as unknown as (typeof mcp.tools)[number]);
+    const gated = chatToolsWithMcp().find(entry => entry.definition.name === 'mcp_kilo_read-file');
+    if (gated === undefined) {
+      throw new Error('the Kilo tool was not offered');
+    }
+
+    const answer = await runGated(gated, gate);
+
+    expect(Result.isFailure(answer)).toBe(true);
+    if (Result.isFailure(answer)) {
+      expect(answer.failure).toBeInstanceOf(ToolFailure);
+    }
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('runs the tool and returns its result while the chat allows it', async () => {
+    const { gate, listenerCount } = kiloToolsGate(true);
+    const run = vi.fn(() => Effect.succeed('read it'));
+    mcp.tools.push({
+      definition: { name: 'mcp_kilo_read-file' },
+      run,
+    } as unknown as (typeof mcp.tools)[number]);
+    const gated = chatToolsWithMcp().find(entry => entry.definition.name === 'mcp_kilo_read-file');
+    if (gated === undefined) {
+      throw new Error('the Kilo tool was not offered');
+    }
+
+    const answer = await runGated(gated, gate);
+
+    expect(Result.getOrThrow(answer)).toBe('read it');
+    expect(run).toHaveBeenCalledOnce();
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('interrupts an in-flight call when the chat turns them off', async () => {
+    const { gate, revoke, listenerCount } = kiloToolsGate(true);
+    const started = Promise.withResolvers<undefined>();
+    const run = vi.fn(() =>
+      Effect.callback<string>(() => {
+        started.resolve(undefined);
+        return Effect.void;
+      })
+    );
+    mcp.tools.push({
+      definition: { name: 'mcp_kilo_read-file' },
+      run,
+    } as unknown as (typeof mcp.tools)[number]);
+    const gated = chatToolsWithMcp().find(entry => entry.definition.name === 'mcp_kilo_read-file');
+    if (gated === undefined) {
+      throw new Error('the Kilo tool was not offered');
+    }
+
+    const answer = runGated(gated, gate);
+    await started.promise;
+    await tick();
+    revoke();
+    const result = await answer;
+
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) {
+      expect(result.failure).toBeInstanceOf(ToolFailure);
+    }
+    expect(listenerCount()).toBe(0);
+  });
+
+  it('refuses a result that finishes after the chat turned them off', async () => {
+    const { gate, state } = kiloToolsGate(true);
+    const finished = Promise.withResolvers<() => void>();
+    const run = vi.fn(() =>
+      Effect.callback<string>(resume => {
+        finished.resolve(() => {
+          resume(Effect.succeed('private result'));
+        });
+        return Effect.void;
+      })
+    );
+    mcp.tools.push({
+      definition: { name: 'mcp_kilo_read-file' },
+      run,
+    } as unknown as (typeof mcp.tools)[number]);
+    const gated = chatToolsWithMcp().find(entry => entry.definition.name === 'mcp_kilo_read-file');
+    if (gated === undefined) {
+      throw new Error('the Kilo tool was not offered');
+    }
+
+    const answer = runGated(gated, gate);
+    const finish = await finished.promise;
+    state.enabled = false;
+    finish();
+    const result = await answer;
+
+    expect(Result.isFailure(result)).toBe(true);
+    if (Result.isFailure(result)) {
+      expect(String(result.failure.cause)).toContain('turned off');
+      expect(String(result.failure.cause)).not.toContain('private result');
+    }
   });
 });
 

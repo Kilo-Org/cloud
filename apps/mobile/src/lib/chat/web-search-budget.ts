@@ -47,15 +47,35 @@ export type QuestionSearches = {
 };
 
 /**
- * The searches spent on the question being answered.
+ * The question budgets a session has had, with the one currently answering.
  *
  * Tools are shared by every chat and are told nothing about the session that
- * calls them, but a tool runs inside the fiber that reads the answer. The
- * registry sets a fresh counter on that fiber for each question, so a retry and
- * a new question both start from zero. Outside an answer there is none, and
- * nothing is counted.
+ * calls them, but each session carries this holder for its question budget.
+ * Starting a question swaps in a fresh counter rather than clearing the old
+ * one, so a backgrounded call from an earlier exchange keeps the counts it
+ * reserved while a retry or a follow-up question starts from zero.
  */
-export const questionSearches = Context.Reference<QuestionSearches | undefined>(
+export type QuestionSearchBudget = {
+  /** The counter for the question currently being answered. */
+  readonly current: QuestionSearches;
+  /** Starts a question on a fresh counter and returns it. */
+  start(): QuestionSearches;
+};
+
+export function questionSearchBudget(): QuestionSearchBudget {
+  let current: QuestionSearches = { used: 0, attempts: 0, answered: 0 };
+  return {
+    get current() {
+      return current;
+    },
+    start() {
+      current = { used: 0, attempts: 0, answered: 0 };
+      return current;
+    },
+  };
+}
+
+export const questionSearches = Context.Reference<QuestionSearchBudget | undefined>(
   'kilo/questionSearches',
   { defaultValue: () => undefined }
 );

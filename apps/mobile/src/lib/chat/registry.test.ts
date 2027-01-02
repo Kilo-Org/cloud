@@ -7,6 +7,8 @@ import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, CREDITS_FAILURE_KEY } from './backend-target';
 import { asMessages } from './turns';
 import { chatFlagBehind, type ChatFlagName } from './chat-flag';
+import { type ChatToolGate, chatToolGate } from './chat-tool-gate';
+import { type QuestionSearchBudget, questionSearches } from './web-search-budget';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -51,6 +53,16 @@ let storedModel: string | null = null;
 let storedTools: readonly string[] | null = null;
 /** Ends the answer that is arriving, so a test decides when a turn finishes. */
 let finish: (() => void) | undefined = undefined;
+/** The chat tool gate the answering fiber was given, so a test can inspect it. */
+let answeringGate: ChatToolGate | undefined = undefined;
+/** The gate and search budget a session received when it opened. */
+let sessionGate: ChatToolGate | undefined = undefined;
+let sessionSearches: QuestionSearchBudget | undefined = undefined;
+/** Whether the gate allowed each tool group before the session id was bound. */
+let unboundSessionGate: { readonly webSearch: boolean; readonly kiloTools: boolean } | undefined =
+  undefined;
+/** The search budget the answering fiber was given. */
+let answeringSearches: QuestionSearchBudget | undefined = undefined;
 /** Fails the answer that is arriving without a done event, so a test decides when a turn breaks. */
 let crash: (() => void) | undefined = undefined;
 let emitEvent: ((event: ModelEvent) => void) | undefined = undefined;
@@ -144,6 +156,7 @@ const mcp = vi.hoisted(() => ({
   tools: [] as { readonly definition: { readonly name: string } }[],
   /** The per-chat setting, absent meaning on. */
   enabled: new Map<string, boolean>(),
+  writeGate: undefined as Promise<void> | undefined,
   refuseNextWrite: false,
   ensure: vi.fn(async () => {
     await Promise.resolve();
@@ -249,28 +262,34 @@ const handleFor = (id: string) => {
         );
       }
       return Stream.callback<ModelEvent, Error>(queue =>
-        Effect.sync(() => {
-          asked.push(said);
-          emitEvent = event => {
-            Queue.offerUnsafe(queue, event);
-          };
-          Queue.offerUnsafe(queue, { kind: 'delta', text: 'ok' });
-          finish = () => {
-            const held = totals.get(id);
-            totals.set(id, {
-              inputTokens: (held?.inputTokens ?? 0) + CALL.inputTokens,
-              outputTokens: (held?.outputTokens ?? 0) + CALL.outputTokens,
-              cacheReadTokens: (held?.cacheReadTokens ?? 0) + CALL.cacheReadTokens,
-              cacheWriteTokens: 0,
-              cost: (held?.cost ?? 0) + (CALL.cost ?? 0),
-            });
-            Queue.offerUnsafe(queue, { kind: 'done', usage: CALL, stop: 'end' });
-            Queue.endUnsafe(queue);
-          };
-          crash = () => {
-            Queue.failCauseUnsafe(queue, Cause.fail(new Error('the answer failed mid-stream')));
-          };
-          return Effect.void;
+        Effect.gen(function* mockAnswer() {
+          const gate = yield* chatToolGate;
+          const searches = yield* questionSearches;
+          return yield* Effect.sync(() => {
+            answeringGate = gate;
+            answeringSearches = searches;
+            asked.push(said);
+            emitEvent = event => {
+              Queue.offerUnsafe(queue, event);
+            };
+            Queue.offerUnsafe(queue, { kind: 'delta', text: 'ok' });
+            finish = () => {
+              const held = totals.get(id);
+              totals.set(id, {
+                inputTokens: (held?.inputTokens ?? 0) + CALL.inputTokens,
+                outputTokens: (held?.outputTokens ?? 0) + CALL.outputTokens,
+                cacheReadTokens: (held?.cacheReadTokens ?? 0) + CALL.cacheReadTokens,
+                cacheWriteTokens: 0,
+                cost: (held?.cost ?? 0) + (CALL.cost ?? 0),
+              });
+              Queue.offerUnsafe(queue, { kind: 'done', usage: CALL, stop: 'end' });
+              Queue.endUnsafe(queue);
+            };
+            crash = () => {
+              Queue.failCauseUnsafe(queue, Cause.fail(new Error('the answer failed mid-stream')));
+            };
+            return Effect.void;
+          });
         })
       );
     },
@@ -295,15 +314,26 @@ const handleFor = (id: string) => {
 
 /** Opens a session that is released when the scope holding it closes. */
 const openInScope = (id: string) =>
-  Effect.acquireRelease(Effect.succeed(handleFor(id)), () =>
-    Effect.promise(async () => {
-      await closing;
-      released.push(id);
-      if (refuseCloseFor === id) {
-        throw new Error('the conversation could not be written down');
-      }
-    })
-  );
+  Effect.gen(function* openSessionContext() {
+    sessionGate = yield* chatToolGate;
+    sessionSearches = yield* questionSearches;
+    unboundSessionGate =
+      sessionGate === undefined
+        ? undefined
+        : {
+            webSearch: sessionGate.webSearchEnabled(),
+            kiloTools: sessionGate.kiloToolsEnabled(),
+          };
+    return yield* Effect.acquireRelease(Effect.succeed(handleFor(id)), () =>
+      Effect.promise(async () => {
+        await closing;
+        released.push(id);
+        if (refuseCloseFor === id) {
+          throw new Error('the conversation could not be written down');
+        }
+      })
+    );
+  });
 
 vi.mock('@kilocode/harness-sdk', async () => {
   const { addUsage, isZeroUsage, parseUsage, subtractUsage } = await vi.importActual<
@@ -436,6 +466,7 @@ vi.mock('./kilo-mcp', () => ({
   },
   setMcpEnabled: async (sessionId: string, enabled: boolean, signal?: AbortSignal) => {
     await Promise.resolve();
+    await mcp.writeGate;
     if (signal?.aborted) {
       throw new Error('cancelled');
     }
@@ -723,6 +754,18 @@ const settled = async () => {
   }
 };
 
+async function until(ready: () => boolean): Promise<void> {
+  if (ready()) {
+    return;
+  }
+  await new Promise<undefined>(resolve => {
+    setImmediate(() => {
+      resolve(undefined);
+    });
+  });
+  await until(ready);
+}
+
 /** Lets effect fibers and queued stream events turn without using the faked timers. */
 const drain = async () => {
   for (let round = 0; round < 8; round += 1) {
@@ -796,7 +839,13 @@ beforeEach(async () => {
   settingsSwitch.enabled = true;
   mcp.tools.length = 0;
   mcp.enabled.clear();
+  mcp.writeGate = undefined;
   mcp.refuseNextWrite = false;
+  answeringGate = undefined;
+  answeringSearches = undefined;
+  sessionGate = undefined;
+  sessionSearches = undefined;
+  unboundSessionGate = undefined;
   remote.tools.length = 0;
   remote.offered.length = 0;
   continuesWith = [];
@@ -3458,6 +3507,199 @@ describe('a refused flag choice whose session is already behind', () => {
     expect(snapshotOf(opened).sessionId).toBe('s2');
     expect(chatFlagBehind(snapshotOf(opened).kiloTools)).toBe(false);
     expect(chatFlagValueOf(snapshotOf(opened).kiloTools, true)).toBe(false);
+  });
+});
+
+describe('a tool switch turned off during an active answer', () => {
+  it.each(['webSearch', 'kiloTools'] satisfies readonly ChatFlagName[])(
+    'updates the live gate for %s and notifies its listeners before persistence',
+    async flag => {
+      mcp.tools.push({ definition: { name: 'mcp_kilo_read-file' } });
+      storedTools = [...BASE, ...SETTINGS, 'mcp_kilo_read-file'];
+      await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+      await settled();
+      const gate = answeringGate;
+      if (gate === undefined) {
+        throw new Error('the answering fiber had no chat tool gate');
+      }
+      const enabled = () =>
+        flag === 'webSearch' ? gate.webSearchEnabled() : gate.kiloToolsEnabled();
+      expect(enabled()).toBe(true);
+      const revoked = vi.fn<() => void>();
+      const unsubscribe = gate.onRevoked(flag, revoked);
+      const writeGate = Promise.withResolvers<undefined>();
+      if (flag === 'webSearch') {
+        choiceWrites.gate = writeGate.promise;
+      } else {
+        mcp.writeGate = writeGate.promise;
+      }
+
+      const tapping = setChatFlag({ sessionId: opened, place, flag, next: false });
+      await until(
+        () =>
+          (flag === 'webSearch' ? snapshotOf(opened).webSearch : snapshotOf(opened).kiloTools)
+            .kind === 'picking'
+      );
+      expect(enabled()).toBe(false);
+      expect(revoked).toHaveBeenCalledOnce();
+      writeGate.resolve(undefined);
+      await tapping;
+      await settled();
+
+      expect(clonesMade).toBe(0);
+      expect(snapshotOf(opened)).toMatchObject({ status: 'working' });
+      expect(
+        flag === 'webSearch' ? snapshotOf(opened).webSearch : snapshotOf(opened).kiloTools
+      ).toMatchObject({ kind: 'saved', choice: false, application: 'moving' });
+      expect(enabled()).toBe(false);
+
+      failCloneFor = opened;
+      finish?.();
+      await settled();
+
+      expect(
+        flag === 'webSearch' ? snapshotOf(opened).webSearch : snapshotOf(opened).kiloTools
+      ).toEqual({ kind: 'saved', choice: false, application: 'behind' });
+      expect(enabled()).toBe(false);
+      unsubscribe();
+    }
+  );
+
+  it('shares the live gate and search budget with the session open context', async () => {
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    if (
+      sessionGate === undefined ||
+      answeringGate === undefined ||
+      sessionSearches === undefined ||
+      answeringSearches === undefined
+    ) {
+      throw new Error('the session or answering fiber had no chat tool gate or search budget');
+    }
+    expect(unboundSessionGate).toEqual({ webSearch: false, kiloTools: false });
+    expect(sessionGate).toBe(answeringGate);
+    expect(sessionSearches).toBe(answeringSearches);
+    expect(sessionSearches.current).toBe(answeringSearches.current);
+    expect(sessionGate.webSearchEnabled()).toBe(true);
+    expect(sessionGate.kiloToolsEnabled()).toBe(true);
+    const revoked = vi.fn<() => void>();
+    sessionGate.onRevoked('webSearch', revoked);
+    const writeGate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = writeGate.promise;
+
+    const tapping = setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
+    await until(() => snapshotOf(opened).webSearch.kind === 'picking');
+    expect(sessionGate.webSearchEnabled()).toBe(false);
+    expect(revoked).toHaveBeenCalledOnce();
+    writeGate.resolve(undefined);
+    await tapping;
+    await settled();
+    finish?.();
+    await settled();
+  });
+
+  it('shares the live gate and search budget with a reopened session', async () => {
+    const previousGate = sessionGate;
+    const previousSearches = sessionSearches;
+    await releaseChat(opened);
+    continued = [];
+    storedChat(opened, place);
+
+    await enterChat(place, opened);
+    await settled();
+
+    expect(continued).toContain(opened);
+    if (sessionGate === undefined || sessionSearches === undefined) {
+      throw new Error('the reopened session had no chat tool gate or search budget');
+    }
+    const gate = sessionGate;
+    const searches = sessionSearches;
+    expect(gate).not.toBe(previousGate);
+    expect(searches).not.toBe(previousSearches);
+    expect(unboundSessionGate).toEqual({ webSearch: false, kiloTools: false });
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+
+    expect(answeringGate).toBe(gate);
+    expect(answeringSearches).toBe(searches);
+    expect(answeringSearches?.current).toBe(searches.current);
+    expect(gate.webSearchEnabled()).toBe(true);
+    expect(gate.kiloToolsEnabled()).toBe(true);
+    finish?.();
+    await settled();
+  });
+
+  it('refuses tool groups while a reopened session is bound but not yet installed', async () => {
+    await releaseChat(opened);
+    continued = [];
+    storedChat(opened, place);
+    const gate = Promise.withResolvers<undefined>();
+    questionRead.gate = gate.promise;
+    const entering = enterChat(place, opened);
+    try {
+      await until(() => questionRead.started);
+      if (sessionGate === undefined) {
+        throw new Error('the reopening session had no chat tool gate');
+      }
+      expect(sessionGate.webSearchEnabled()).toBe(false);
+      expect(sessionGate.kiloToolsEnabled()).toBe(false);
+    } finally {
+      questionRead.gate = undefined;
+      gate.resolve(undefined);
+      await entering;
+    }
+    await settled();
+    expect(sessionGate.webSearchEnabled()).toBe(true);
+    expect(sessionGate.kiloToolsEnabled()).toBe(true);
+    await releaseChat(opened);
+  });
+
+  it('starts each question on a fresh search budget without clearing the previous one', async () => {
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    const first = answeringSearches?.current;
+    if (first === undefined) {
+      throw new Error('the answering fiber had no search budget');
+    }
+    first.used = 3;
+    first.attempts = 4;
+    first.answered = 2;
+    finish?.();
+    await settled();
+
+    await say(opened, { text: 'second', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    const second = answeringSearches?.current;
+
+    expect(second).not.toBe(first);
+    expect(second).toEqual({ used: 0, attempts: 0, answered: 0 });
+    expect(first).toEqual({ used: 3, attempts: 4, answered: 2 });
+    finish?.();
+    await settled();
+  });
+
+  it('lets calls observe the restored choice if persisting the disabled switch is refused', async () => {
+    await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
+    await settled();
+    const gate = answeringGate;
+    if (gate === undefined) {
+      throw new Error('the answering fiber had no chat tool gate');
+    }
+    const writeGate = Promise.withResolvers<undefined>();
+    choiceWrites.gate = writeGate.promise;
+    choiceWrites.refuse = 1;
+
+    const tapping = setChatFlag({ sessionId: opened, place, flag: 'webSearch', next: false });
+    await until(() => snapshotOf(opened).webSearch.kind === 'picking');
+    expect(gate.webSearchEnabled()).toBe(false);
+    writeGate.resolve(undefined);
+    await expect(tapping).rejects.toThrow('the choice could not be written');
+
+    expect(gate.webSearchEnabled()).toBe(true);
+    expect(snapshotOf(opened).webSearch).toEqual({
+      kind: 'refused',
+      was: { choice: null, application: 'current' },
+    });
   });
 });
 

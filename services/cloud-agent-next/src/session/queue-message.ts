@@ -232,6 +232,8 @@ async function assertSandboxV1MessageAdmission(input: {
 export type RuntimeAuthorizationInspection = {
   workspaceSessionId: string | undefined;
   decodedClaims: unknown;
+  /** The active stored authorization id the Session DO confirmed, when any. */
+  activeAuthorizationId?: string;
   /** Set when an expired stored authorization still carries the id to replace. */
   expectedOldId?: string;
 };
@@ -289,7 +291,13 @@ export function interpretRuntimeAuthorizationStatus(
   // `legacy` is a credential-compatibility status for a stored authorization,
   // not the retired `agent_*` session plane.
   if (state.state === 'legacy' || state.state === 'active') {
-    return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
+    return {
+      workspaceSessionId: state.workspaceSessionId,
+      decodedClaims: claims,
+      ...(state.state === 'active' && state.id !== undefined
+        ? { activeAuthorizationId: state.id }
+        : {}),
+    };
   }
   if (state.state === 'revoked') {
     logRuntimeAuthorizationDiagnostic(
@@ -524,6 +532,9 @@ export async function preflightAndAdmitContinuation<T>(
         procedure,
         replayBudget: effectiveCtx.replayBudget,
         ...(metadata === undefined ? {} : { metadata }),
+        ...(reads.runtimeAuthorization.activeAuthorizationId === undefined
+          ? {}
+          : { activeRuntimeAuthorizationId: reads.runtimeAuthorization.activeAuthorizationId }),
       });
   const [renewalResult, modelResult] = await Promise.allSettled([renewal, modelPreflight]);
   // Preserve serial precedence: a workspace-authority renewal failure ran

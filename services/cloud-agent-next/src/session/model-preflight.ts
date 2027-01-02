@@ -7,7 +7,10 @@ import type { CloudAgentSessionState, PersistenceEnv } from '../persistence/type
 import { fetchSessionMetadata } from './metadata.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
-import { hasModernRuntimeAuthorization } from './runtime-authorization-persistence.js';
+import {
+  hasModernRuntimeAuthorization,
+  reusableStoredRuntimeToken,
+} from './runtime-authorization-persistence.js';
 import { retiredRuntimeMessage } from '../persistence/session-metadata.js';
 import { secretReadFailure } from '../secrets.js';
 
@@ -21,6 +24,12 @@ type StoredSessionPreflightInput = {
   replayBudget?: DOReplayBudget;
   /** Already-fetched session metadata to reuse; null means the session is known to be missing. */
   metadata?: CloudAgentSessionState | null;
+  /**
+   * The stored runtime authorization id the Session DO just reported as
+   * active. Omitted for legacy, expired, recovered, unchecked, or factory-grant
+   * sessions, which must still ask the DO for the current authorization.
+   */
+  activeRuntimeAuthorizationId?: string;
 };
 
 type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
@@ -87,39 +96,56 @@ async function assertModelFromStoredContext(
   if (metadata.auth.factoryGrantId !== undefined || hasModernRuntimeAuthorization(metadata)) {
     // The owning DO renews short-lived backing tokens within the existing delegation.
     const destination = modelValidationAudience(input.env, metadata.identity.orgId);
-    const outcome = await getSandboxSessionStub(input.env, input.userId, input.cloudAgentSessionId)
-      .getRuntimeToken(destination, 'return-revoked')
-      .catch((error: unknown) => {
-        if (secretReadFailure(error)?.retryable) {
+    const reusable =
+      metadata.auth.factoryGrantId === undefined && input.activeRuntimeAuthorizationId !== undefined
+        ? reusableStoredRuntimeToken({
+            metadata,
+            authorizationId: input.activeRuntimeAuthorizationId,
+            destination,
+          })
+        : null;
+    if (reusable !== null) {
+      token = reusable;
+    } else {
+      // Factory grants and unchecked or non-reusable authorizations still need the DO's live check.
+      const outcome = await getSandboxSessionStub(
+        input.env,
+        input.userId,
+        input.cloudAgentSessionId
+      )
+        .getRuntimeToken(destination, 'return-revoked')
+        .catch((error: unknown) => {
+          if (secretReadFailure(error)?.retryable) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Could not check model availability for this session',
+              cause: error,
+            });
+          }
+          if (!isTransientDurableObjectFailure(error)) throw error;
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
             message: 'Could not check model availability for this session',
             cause: error,
           });
-        }
-        if (!isTransientDurableObjectFailure(error)) throw error;
+        });
+      if (typeof outcome === 'object' && outcome?.type === 'unavailable') {
         throw new TRPCError({
           code: 'SERVICE_UNAVAILABLE',
           message: 'Could not check model availability for this session',
-          cause: error,
         });
-      });
-    if (typeof outcome === 'object' && outcome?.type === 'unavailable') {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message: 'Could not check model availability for this session',
-      });
+      }
+      if (!outcome || typeof outcome !== 'string') {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message:
+            typeof outcome === 'object' && outcome?.type === 'revoked'
+              ? 'Runtime authorization denied'
+              : 'Model catalog authentication unavailable',
+        });
+      }
+      token = outcome;
     }
-    if (!outcome || typeof outcome !== 'string') {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message:
-          typeof outcome === 'object' && outcome?.type === 'revoked'
-            ? 'Runtime authorization denied'
-            : 'Model catalog authentication unavailable',
-      });
-    }
-    token = outcome;
   }
   await assertKiloModelAvailable({
     env: input.env,

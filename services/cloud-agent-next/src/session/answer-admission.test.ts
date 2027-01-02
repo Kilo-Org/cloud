@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import type * as RuntimeAuthorizationModule from '@kilocode/worker-utils/runtime-authorization';
@@ -226,6 +227,83 @@ describe('answerWithAdmission continuation preflight', () => {
     expect(stub.getRuntimeAuthorizationStatus).not.toHaveBeenCalled();
     expect(assertKiloModelAvailable).toHaveBeenCalledTimes(1);
     expect(stub.admitAnswerContinuation).toHaveBeenCalledOnce();
+  });
+
+  it('reuses a stored runtime authorization when continuation preflight confirms it is active', async () => {
+    const runtimeToken = jwt.sign(
+      {
+        sub: USER_ID,
+        runtimeAuthorization: {
+          id: 'authorization-1',
+          resourceKind: 'cloud-agent-next',
+          resourceId: SESSION_ID,
+        },
+        aud: 'kilo-api',
+        exp: Math.floor(Date.now() / 1000) + 600,
+      },
+      randomBytes(32).toString('hex')
+    );
+    const stub = makeStub({
+      getContinuationPreflight: vi.fn().mockResolvedValue({
+        metadata: { ...metadata, auth: { kilocodeToken: runtimeToken } },
+        runtimeAuthorization: { state: 'active', id: 'authorization-1' },
+      }),
+    });
+
+    await expect(
+      answerWithAdmission({
+        env: makeEnv(),
+        userId: USER_ID,
+        authToken: delegatedToken,
+        cloudAgentSessionId: SESSION_ID,
+        reply: { action: 'answer', questionId: 'q_1', answers: [['yes']] },
+        deps: { validatePromptBalance: vi.fn().mockResolvedValue({ success: true }) },
+      })
+    ).resolves.toEqual({ outcome: 'sent' });
+
+    expect(stub.getRuntimeToken).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: runtimeToken })
+    );
+  });
+
+  it('keeps the DO lookup path when continuation preflight recovered an expired authorization', async () => {
+    const runtimeToken = jwt.sign(
+      {
+        sub: USER_ID,
+        runtimeAuthorization: {
+          id: 'authorization-1',
+          resourceKind: 'cloud-agent-next',
+          resourceId: SESSION_ID,
+        },
+        aud: 'kilo-api',
+        exp: Math.floor(Date.now() / 1000) + 600,
+      },
+      randomBytes(32).toString('hex')
+    );
+    const stub = makeStub({
+      getContinuationPreflight: vi.fn().mockResolvedValue({
+        metadata: { ...metadata, auth: { kilocodeToken: runtimeToken } },
+        runtimeAuthorization: { state: 'expired', id: 'authorization-1' },
+      }),
+    });
+    stub.getRuntimeToken.mockResolvedValue('renewed-api-value');
+
+    await expect(
+      answerWithAdmission({
+        env: makeEnv(),
+        userId: USER_ID,
+        authToken: delegatedToken,
+        cloudAgentSessionId: SESSION_ID,
+        reply: { action: 'answer', questionId: 'q_1', answers: [['yes']] },
+        deps: { validatePromptBalance: vi.fn().mockResolvedValue({ success: true }) },
+      })
+    ).resolves.toEqual({ outcome: 'sent' });
+
+    expect(stub.getRuntimeToken).toHaveBeenCalledWith('kilo-api', 'return-revoked');
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: 'renewed-api-value' })
+    );
   });
 
   it('recovers an expired runtime authorization from the single preflight read', async () => {

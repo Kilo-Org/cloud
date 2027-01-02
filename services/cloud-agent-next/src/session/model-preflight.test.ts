@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -268,10 +269,126 @@ describe('modern preflight token renewal', () => {
     vi.mocked(getSandboxSessionStub).mockReturnValue({ getRuntimeToken } as unknown as SessionStub);
   });
 
+  const activeAuthorizationId = '22222222-2222-4222-8222-222222222222';
+  function activeRuntimeToken(options: { expMs?: number; aud?: string; id?: string } = {}): string {
+    return jwt.sign(
+      {
+        sub: 'user-1',
+        runtimeAuthorization: {
+          id: options.id ?? activeAuthorizationId,
+          resourceKind: 'cloud-agent-next',
+          resourceId: metadata.identity.sessionId,
+        },
+        aud: options.aud ?? 'kilo-api',
+        exp: Math.floor((options.expMs ?? Date.now() + 10 * 60_000) / 1000),
+      },
+      randomBytes(32).toString('hex')
+    );
+  }
+
+  it('reuses an active stored runtime authorization without a Session DO lookup', async () => {
+    const token = activeRuntimeToken();
+    vi.mocked(fetchSessionMetadata).mockResolvedValue({
+      ...metadata,
+      auth: { kilocodeToken: token },
+    });
+
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      activeRuntimeAuthorizationId: activeAuthorizationId,
+    });
+
+    expect(getSandboxSessionStub).not.toHaveBeenCalled();
+    expect(getRuntimeToken).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: token })
+    );
+  });
+
+  it('uses the per-destination stored authorization when reusing an active one', async () => {
+    const apiToken = activeRuntimeToken();
+    const gatewayToken = activeRuntimeToken({ aud: 'kilo-gateway', id: 'other-id' });
+    vi.mocked(fetchSessionMetadata).mockResolvedValue({
+      ...metadata,
+      auth: {
+        kilocodeToken: gatewayToken,
+        runtimeTokens: {
+          'kilo-api': apiToken,
+          'kilo-gateway': gatewayToken,
+          'session-ingest': gatewayToken,
+        },
+      },
+    });
+
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      activeRuntimeAuthorizationId: activeAuthorizationId,
+    });
+
+    expect(getRuntimeToken).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: apiToken })
+    );
+  });
+
+  it('still calls the DO for a factory-grant session even with an active authorization id', async () => {
+    const token = activeRuntimeToken();
+    vi.mocked(fetchSessionMetadata).mockResolvedValue({
+      ...metadata,
+      auth: { kilocodeToken: token, factoryGrantId: 'grant-1' },
+    });
+    getRuntimeToken.mockResolvedValue('factory-api-value');
+
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      activeRuntimeAuthorizationId: activeAuthorizationId,
+    });
+
+    expect(getRuntimeToken).toHaveBeenCalledWith('kilo-api', 'return-revoked');
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: 'factory-api-value' })
+    );
+  });
+
+  it.each([
+    ['unchecked', undefined, activeRuntimeToken()],
+    ['mismatched authorization id', 'other-authorization', activeRuntimeToken()],
+    ['near expiry', activeAuthorizationId, activeRuntimeToken({ expMs: Date.now() + 4 * 60_000 })],
+    ['wrong audience', activeAuthorizationId, activeRuntimeToken({ aud: 'kilo-gateway' })],
+  ])('falls back to the DO when the stored authorization is %s', async (_case, activeId, token) => {
+    vi.mocked(fetchSessionMetadata).mockResolvedValue({
+      ...metadata,
+      auth: { kilocodeToken: token },
+    });
+    getRuntimeToken.mockResolvedValue('renewed-api-value');
+
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      ...(activeId === undefined ? {} : { activeRuntimeAuthorizationId: activeId }),
+    });
+
+    expect(getRuntimeToken).toHaveBeenCalledWith('kilo-api', 'return-revoked');
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ originalToken: 'renewed-api-value' })
+    );
+  });
+
   it.each([preflightExistingPromptModel, preflightPreparedInitialPromptModel])(
     'renews the expired backing token before prompt validation',
     async preflight => {
-      getRuntimeToken.mockResolvedValue('renewed-token');
+      getRuntimeToken.mockResolvedValue('renewed-api-value');
       await preflight({
         env,
         userId: 'user-1',
@@ -286,7 +403,7 @@ describe('modern preflight token renewal', () => {
       expect(getRuntimeToken).toHaveBeenCalledTimes(1);
       expect(getRuntimeToken).toHaveBeenCalledWith('kilo-api', 'return-revoked');
       expect(assertKiloModelAvailable).toHaveBeenCalledWith(
-        expect.objectContaining({ originalToken: 'renewed-token' })
+        expect.objectContaining({ originalToken: 'renewed-api-value' })
       );
     }
   );

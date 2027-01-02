@@ -12,16 +12,14 @@ import {
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
+  CloudAgentNextRuntimeAuthorizationClaimSchema,
   issueRuntimeProxyAttestation,
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret } from './secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEFAULT_BACKEND_URL } from './constants.js';
-import {
-  hasRuntimeAuthorizationClaim,
-  tokenHasRuntimeAuthorizationClaim,
-} from './session/runtime-authorization-persistence.js';
+import { hasRuntimeAuthorizationClaim } from './session/runtime-authorization-persistence.js';
 import { logger } from './logger.js';
 import { modelValidationAudience } from './model-validation-audience.js';
 import { currentTraceContext, traceHeaders, traceLogFields } from './trace.js';
@@ -37,6 +35,7 @@ const MODEL_VALIDATION_RETRY_WAIT_BUDGET_MS = 2_000;
 const MODEL_VALIDATION_RETRY_AFTER_MAX_MS = 30_000;
 const MODEL_VALIDATION_CACHE_TTL_MS = 60_000;
 const MODEL_VALIDATION_CACHE_MAX_ENTRIES = 500;
+const MODEL_VALIDATION_VERIFIED_TOKEN_DIGESTS_MAX = 4;
 const MODEL_VALIDATION_COOLDOWN_MAX_ENTRIES = 500;
 const MODEL_VALIDATION_UNAVAILABLE_MESSAGE = 'Model availability could not be verified';
 const KNOWN_PLATFORM_LABELS: ReadonlySet<string> = new Set(KNOWN_PLATFORMS);
@@ -138,6 +137,8 @@ function logValidationAttemptFailure(
 type CachedModelValidationResult = {
   result: Extract<ModelValidationResult, { type: 'valid' }>;
   expiresAt: number;
+  /** Digests of attested runtime authorizations sharing this entry's stable identity. */
+  verifiedTokenDigests?: Set<string>;
 };
 
 const modelValidationCache = new Map<string, CachedModelValidationResult>();
@@ -187,13 +188,40 @@ function sha256Hex(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
+type RuntimeTokenCacheIdentity = {
+  key: string;
+  digest: string;
+};
+
+function runtimeTokenCacheIdentity(
+  decoded: unknown,
+  digest: string
+): RuntimeTokenCacheIdentity | undefined {
+  if (typeof decoded !== 'object' || decoded === null) return undefined;
+  const claims = decoded as Record<string, unknown>;
+  const subject =
+    typeof claims.sub === 'string' && claims.sub.length > 0
+      ? claims.sub
+      : typeof claims.kiloUserId === 'string' && claims.kiloUserId.length > 0
+        ? claims.kiloUserId
+        : undefined;
+  const authorization = CloudAgentNextRuntimeAuthorizationClaimSchema.safeParse(
+    claims.runtimeAuthorization
+  );
+  if (subject === undefined || !authorization.success) return undefined;
+  return {
+    key: `ra:${authorization.data.resourceKind}:${authorization.data.resourceId}:${authorization.data.id}:${subject}`,
+    digest,
+  };
+}
+
 function modelValidationCacheKey(
   selectedUrl: string,
   officialUrl: string,
   modelId: string,
-  context: EffectiveCatalogContext
+  context: EffectiveCatalogContext,
+  credentialKey: string
 ): string {
-  const tokenDigest = sha256Hex(context.token ?? '');
   return JSON.stringify([
     selectedUrl,
     officialUrl,
@@ -201,11 +229,11 @@ function modelValidationCacheKey(
     context.organizationId ?? null,
     context.feature,
     Boolean(context.runtimeCredential),
-    tokenDigest,
+    credentialKey,
   ]);
 }
 
-function readModelValidationCache(key: string): CachedModelValidationResult['result'] | undefined {
+function readModelValidationCacheEntry(key: string): CachedModelValidationResult | undefined {
   const entry = modelValidationCache.get(key);
   if (!entry) return undefined;
   if (entry.expiresAt <= Date.now()) {
@@ -215,12 +243,25 @@ function readModelValidationCache(key: string): CachedModelValidationResult['res
   // Refresh insertion order so the most recently used entry is evicted last.
   modelValidationCache.delete(key);
   modelValidationCache.set(key, entry);
-  return entry.result;
+  return entry;
+}
+
+function recordVerifiedTokenDigest(entry: CachedModelValidationResult, digest: string): void {
+  const digests = entry.verifiedTokenDigests ?? new Set<string>();
+  entry.verifiedTokenDigests = digests;
+  digests.delete(digest);
+  while (digests.size >= MODEL_VALIDATION_VERIFIED_TOKEN_DIGESTS_MAX) {
+    const oldestDigest = digests.values().next().value;
+    if (oldestDigest === undefined) break;
+    digests.delete(oldestDigest);
+  }
+  digests.add(digest);
 }
 
 function writeModelValidationCache(
   key: string,
-  result: CachedModelValidationResult['result']
+  result: CachedModelValidationResult['result'],
+  verifiedTokenDigest?: string
 ): void {
   modelValidationCache.delete(key);
   while (modelValidationCache.size >= MODEL_VALIDATION_CACHE_MAX_ENTRIES) {
@@ -231,6 +272,9 @@ function writeModelValidationCache(
   modelValidationCache.set(key, {
     result,
     expiresAt: Date.now() + MODEL_VALIDATION_CACHE_TTL_MS,
+    ...(verifiedTokenDigest === undefined
+      ? {}
+      : { verifiedTokenDigests: new Set([verifiedTokenDigest]) }),
   });
 }
 
@@ -606,12 +650,13 @@ async function attestCatalogContext(
   context: EffectiveCatalogContext,
   selectedUrl: string,
   officialUrl: string,
+  decodedToken: unknown,
+  catalogToken: string | undefined,
   ctx?: SecretsExecutionContext
 ): Promise<void> {
-  if (!context.token) return;
+  if (!context.token || catalogToken === undefined) return;
   const encodedBase = providerBaseUrlEncodedInToken(context.token);
-  const token = tokenWithoutCatalogBase(context.token);
-  if (!hasRuntimeAuthorizationClaim(jwt.decode(token))) return;
+  if (!hasRuntimeAuthorizationClaim(decodedToken)) return;
   context.runtimeCredential = true;
   const deny = () =>
     new TRPCError({ code: 'FORBIDDEN', message: 'Model catalog authentication unavailable' });
@@ -621,7 +666,10 @@ async function attestCatalogContext(
   if (!secret) throw deny();
   try {
     const audience = modelValidationAudience(env, context.organizationId);
-    const verified = await verifyKiloTokenForPolicy(token, secret, { audience, mode: 'required' });
+    const verified = await verifyKiloTokenForPolicy(catalogToken, secret, {
+      audience,
+      mode: 'required',
+    });
     if (verified.claims.organizationId !== context.organizationId) throw deny();
     const authorization = verified.claims.runtimeAuthorization;
     if (!authorization || authorization.resourceKind !== 'cloud-agent-next') throw deny();
@@ -631,7 +679,7 @@ async function attestCatalogContext(
       userId: verified.userId,
       authorizationId: authorization.id,
       resourceId: authorization.resourceId,
-      bearer: token,
+      bearer: catalogToken,
     });
   } catch {
     throw deny();
@@ -668,16 +716,54 @@ export async function assertKiloModelAvailable(
       context.organizationId
     );
   }
-  context.runtimeCredential = tokenHasRuntimeAuthorizationClaim(
-    context.token ? tokenWithoutCatalogBase(context.token) : undefined
+  const catalogToken = context.token ? tokenWithoutCatalogBase(context.token) : undefined;
+  const decodedToken = catalogToken === undefined ? null : jwt.decode(catalogToken);
+  context.runtimeCredential = hasRuntimeAuthorizationClaim(decodedToken);
+  const tokenDigest = sha256Hex(context.token ?? '');
+  const runtimeIdentity = runtimeTokenCacheIdentity(decodedToken, tokenDigest);
+  const cacheKey = modelValidationCacheKey(
+    selectedUrl,
+    officialUrl,
+    modelId,
+    context,
+    runtimeIdentity?.key ?? tokenDigest
   );
-  const cacheKey = modelValidationCacheKey(selectedUrl, officialUrl, modelId, context);
-  let result: ModelValidationResult | undefined = readModelValidationCache(cacheKey);
+  const cachedEntry = readModelValidationCacheEntry(cacheKey);
+  let result: ModelValidationResult | undefined;
+  if (cachedEntry) {
+    if (runtimeIdentity === undefined) {
+      result = cachedEntry.result;
+    } else if (cachedEntry.verifiedTokenDigests?.has(runtimeIdentity.digest)) {
+      result = cachedEntry.result;
+    } else {
+      // A rotated authorization claiming the same identity must still pass attestation
+      // before it may reuse the cached valid result.
+      await attestCatalogContext(
+        input.env,
+        context,
+        selectedUrl,
+        officialUrl,
+        decodedToken,
+        catalogToken,
+        input.ctx
+      );
+      recordVerifiedTokenDigest(cachedEntry, runtimeIdentity.digest);
+      result = cachedEntry.result;
+    }
+  }
   if (!result) {
-    await attestCatalogContext(input.env, context, selectedUrl, officialUrl, input.ctx);
+    await attestCatalogContext(
+      input.env,
+      context,
+      selectedUrl,
+      officialUrl,
+      decodedToken,
+      catalogToken,
+      input.ctx
+    );
     result = await validateFromSource(selectedUrl, publicOfficialUrl, source, modelId, context);
     if (result.type === 'valid') {
-      writeModelValidationCache(cacheKey, result);
+      writeModelValidationCache(cacheKey, result, runtimeIdentity?.digest);
     }
   }
   const fields = {

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   verifyRuntimeProxyAttestation,
@@ -5,6 +6,7 @@ import {
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TRPCError } from '@trpc/server';
+import jwt from 'jsonwebtoken';
 import type { Env } from './types.js';
 import {
   assertKiloModelAvailable,
@@ -1668,17 +1670,22 @@ describe('buildKiloOverrideValidationUrl', () => {
 });
 
 describe('modern model validation trust boundary', () => {
-  const secret = 'model-validation-test-secret';
+  const secret = randomBytes(32).toString('hex');
   const env = { KILOCODE_BACKEND_BASE_URL: 'https://backend.test', NEXTAUTH_SECRET: secret };
   const authorizationId = '11111111-1111-4111-8111-111111111111';
   async function token(
-    options: { secret?: string; audience?: string; organizationId?: string } = {}
+    options: {
+      secret?: string;
+      audience?: string;
+      organizationId?: string;
+      expiresInSeconds?: number;
+    } = {}
   ) {
     return (
       await signModernKiloToken({
         userId: 'oauth/test',
         secret: options.secret ?? secret,
-        expiresInSeconds: 3600,
+        expiresInSeconds: options.expiresInSeconds ?? 3600,
         audience: options.audience ?? ['kilo-api', 'kilo-gateway'],
         tokenPurpose: 'delegated-workload',
         credentialExchange: false,
@@ -1696,6 +1703,134 @@ describe('modern model validation trust boundary', () => {
   afterEach(() => {
     clearModelValidationCache();
     vi.restoreAllMocks();
+  });
+
+  it('reuses a cached runtime validation for a rotated authorization with the same identity', async () => {
+    const first = await token({ expiresInSeconds: 3600 });
+    const rotated = await token({ expiresInSeconds: 3601 });
+    expect(rotated).not.toBe(first);
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'private/model',
+      originalToken: first,
+      procedure: 'send',
+    });
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'private/model',
+      originalToken: rotated,
+      procedure: 'send',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects forged authorizations claiming a cached identity without evicting verified digests', async () => {
+    const bearer = await token();
+    const forged = await token({ secret: randomBytes(32).toString('hex'), expiresInSeconds: 3602 });
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+
+    await assertKiloModelAvailable({
+      env,
+      submittedModel: 'private/model',
+      originalToken: bearer,
+      procedure: 'send',
+    });
+    await expect(
+      assertKiloModelAvailable({
+        env,
+        submittedModel: 'private/model',
+        originalToken: forged,
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertKiloModelAvailable({
+        env: { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' },
+        submittedModel: 'private/model',
+        originalToken: bearer,
+        procedure: 'send',
+      })
+    ).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds verified runtime authorization digests per cached entry to four entries', async () => {
+    const bearers = await Promise.all(
+      [0, 1, 2, 3, 4].map(index => token({ expiresInSeconds: 3600 + index }))
+    );
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+
+    for (const bearer of bearers) {
+      await assertKiloModelAvailable({
+        env,
+        submittedModel: 'private/model',
+        originalToken: bearer,
+        procedure: 'send',
+      });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const secretlessEnv = { KILOCODE_BACKEND_BASE_URL: 'https://backend.test' };
+    await expect(
+      assertKiloModelAvailable({
+        env: secretlessEnv,
+        submittedModel: 'private/model',
+        originalToken: bearers[0],
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      assertKiloModelAvailable({
+        env: secretlessEnv,
+        submittedModel: 'private/model',
+        originalToken: bearers[1],
+        procedure: 'send',
+      })
+    ).resolves.toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps malformed runtime authorizations on the raw-digest path and rejects them', async () => {
+    const malformed = jwt.sign(
+      {
+        version: 1,
+        kiloUserId: 'oauth/test',
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 3600,
+        aud: ['kilo-api', 'kilo-gateway'],
+        tokenPurpose: 'delegated-workload',
+        credentialExchange: false,
+        runtimeAuthorization: {
+          id: 'not-a-uuid',
+          resourceKind: 'cloud-agent-next',
+          resourceId: '',
+        },
+      },
+      secret
+    );
+    const fetchMock = vi
+      .spyOn(global, 'fetch')
+      .mockImplementation(() => Promise.resolve(Response.json({ valid: true })));
+
+    await expect(
+      assertKiloModelAvailable({
+        env,
+        submittedModel: 'private/model',
+        originalToken: malformed,
+        procedure: 'send',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('serves cached runtime-token validations without rereading the signing secret', async () => {

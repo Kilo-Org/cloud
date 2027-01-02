@@ -226,6 +226,9 @@ export function createSessionExecutionV2Handlers() {
                 procedure: 'initiateFromKilocodeSessionV2',
                 replayBudget: admissionContext.replayBudget,
                 metadata: prefetchedMetadata,
+                ...(inspection.activeAuthorizationId === undefined
+                  ? {}
+                  : { activeRuntimeAuthorizationId: inspection.activeAuthorizationId }),
               });
           const [renewalResult, modelResult] = await Promise.allSettled([renewal, modelPreflight]);
           if (renewalResult.status === 'rejected') throw renewalResult.reason;

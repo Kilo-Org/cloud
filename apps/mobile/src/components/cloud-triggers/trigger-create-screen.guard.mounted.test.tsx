@@ -31,6 +31,15 @@ import { deviceTimeZone } from '@/lib/intl-cache';
 
 import { TriggerCreateScreen } from './trigger-create-screen';
 
+type MountedScreen = Awaited<ReturnType<typeof renderWithProviders>>;
+const mountedScreens: MountedScreen[] = [];
+
+async function mount(ui: Parameters<typeof renderWithProviders>[0]) {
+  const mounted = await renderWithProviders(ui);
+  mountedScreens.push(mounted);
+  return mounted;
+}
+
 // The harness supplies only the surface the guard reads from navigation, so the
 // context is read through the `unknown` shape the other focus suites use.
 const NavigationContext = VendoredNavigationContext as Context<unknown>;
@@ -267,6 +276,9 @@ async function submitForm(renderer: {
 
 describe('TriggerCreateScreen leave guard', () => {
   afterEach(() => {
+    for (const mounted of mountedScreens.splice(0)) {
+      mounted.unmount();
+    }
     vi.clearAllMocks();
     resetLeaveSettle();
     h.guard.enabled = false;
@@ -281,7 +293,7 @@ describe('TriggerCreateScreen leave guard', () => {
   });
 
   it('leaves a clean form without asking', async () => {
-    await renderWithProviders(<TriggerCreateScreen />);
+    await mount(<TriggerCreateScreen />);
 
     expect(h.guard.enabled).toBe(false);
     pressBack();
@@ -292,7 +304,7 @@ describe('TriggerCreateScreen leave guard', () => {
   });
 
   it('asks before leaving a draft, and Keep editing keeps the guard on', async () => {
-    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+    const { renderer } = await mount(<TriggerCreateScreen />);
 
     // The form is mocked; drive the draft change the form would report.
     editDraft(renderer, { name: 'probe-draft' });
@@ -317,7 +329,7 @@ describe('TriggerCreateScreen leave guard', () => {
   });
 
   it('Discard replays the leave, then re-arms the surviving screen', async () => {
-    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+    const { renderer } = await mount(<TriggerCreateScreen />);
 
     editDraft(renderer, { name: 'probe-draft' });
     pressBack();
@@ -345,7 +357,7 @@ describe('TriggerCreateScreen leave guard', () => {
   });
 
   it("keeps the disarm through a granted pop's drain", async () => {
-    const { renderer } = await renderWithProviders(<GuardHarness />);
+    const { renderer } = await mount(<GuardHarness />);
 
     editDraft(renderer, { name: 'probe-draft' });
     pressBack();
@@ -375,7 +387,7 @@ describe('TriggerCreateScreen leave guard', () => {
   });
 
   it('re-arms after a refused replay settles', async () => {
-    const { renderer } = await renderWithProviders(<GuardHarness />);
+    const { renderer } = await mount(<GuardHarness />);
 
     editDraft(renderer, { name: 'probe-draft' });
     pressBack();
@@ -400,7 +412,7 @@ describe('TriggerCreateScreen leave guard', () => {
 
   it('a create that succeeded leaves without asking about the saved draft', async () => {
     h.createMutation.mutateAsync.mockResolvedValue({ triggerId: 'trigger-new' });
-    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+    const { renderer } = await mount(<TriggerCreateScreen />);
 
     editDraft(renderer, {
       name: 'trigger-new',
@@ -427,7 +439,7 @@ describe('TriggerCreateScreen leave guard', () => {
     // The push-then-retire hand-off dropped the retire: the replace dispatched
     // but the navigator kept the create screen mounted and focused.
     h.createMutation.mutateAsync.mockResolvedValue({ triggerId: 'trigger-new' });
-    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+    const { renderer } = await mount(<TriggerCreateScreen />);
 
     editDraft(renderer, {
       name: 'trigger-new',
@@ -457,7 +469,7 @@ describe('TriggerCreateScreen leave guard', () => {
 
   it('re-arms a surviving screen on its first edit without an intervening Back', async () => {
     h.createMutation.mutateAsync.mockResolvedValue({ triggerId: 'trigger-new' });
-    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+    const { renderer } = await mount(<TriggerCreateScreen />);
 
     editDraft(renderer, {
       name: 'trigger-new',
@@ -483,7 +495,7 @@ describe('TriggerCreateScreen leave guard', () => {
     // trigger's values and its New button reads as valid. Submitting again
     // would post the trigger a second time, so the create stays done.
     h.createMutation.mutateAsync.mockResolvedValue({ triggerId: 'trigger-new' });
-    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+    const { renderer } = await mount(<TriggerCreateScreen />);
 
     editDraft(renderer, {
       name: 'trigger-new',
@@ -507,7 +519,7 @@ describe('TriggerCreateScreen leave guard', () => {
 
   it('an edit after a surviving create starts a new draft and re-enables the submit', async () => {
     h.createMutation.mutateAsync.mockResolvedValue({ triggerId: 'trigger-new' });
-    const { renderer } = await renderWithProviders(<TriggerCreateScreen />);
+    const { renderer } = await mount(<TriggerCreateScreen />);
 
     editDraft(renderer, {
       name: 'trigger-new',

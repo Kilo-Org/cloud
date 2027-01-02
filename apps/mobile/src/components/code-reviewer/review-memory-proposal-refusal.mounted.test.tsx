@@ -5,7 +5,7 @@
 // and no step.
 
 import { createElement, useState } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
 
@@ -146,15 +146,20 @@ function SheetHarness({ onClose }: Readonly<{ onClose: () => void }>) {
   });
 }
 
+type MountedSheet = Awaited<ReturnType<typeof renderWithProviders>>;
+const mountedSheets: MountedSheet[] = [];
+
 /** Mount the sheet with a close that records itself, so the order is asserted. */
-function renderSheet() {
-  return renderWithProviders(
+async function renderSheet() {
+  const mounted = await renderWithProviders(
     createElement(SheetHarness, {
       onClose: () => {
         h.events.push('close');
       },
     })
   );
+  mountedSheets.push(mounted);
+  return mounted;
 }
 
 async function pressButton(root: ReactTestInstance, label: string) {
@@ -204,6 +209,12 @@ async function refuseApprove() {
   await waitFor(() => statusMessage(mounted.renderer.root) !== null);
   return mounted;
 }
+
+afterEach(() => {
+  for (const mounted of mountedSheets.splice(0)) {
+    mounted.unmount();
+  }
+});
 
 beforeEach(() => {
   vi.clearAllMocks();

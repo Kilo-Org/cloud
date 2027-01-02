@@ -844,6 +844,57 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
     expect(config.refetch).toHaveBeenCalledTimes(1);
   });
 
+  it('aborts the browser recovery wait and ignores late callbacks on unmount', async () => {
+    config.data = makeConfig({
+      actionRequired: makeActionRequired('github_installation_required'),
+    });
+    let resolveLaunch: (() => void) | undefined = undefined;
+    launchBrowser.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveLaunch = resolve;
+        })
+    );
+
+    const renderer = await render();
+    const controls = recoveryControls(renderer, 'Update GitHub App');
+    expect(controls).toHaveLength(1);
+    const control = controls[0];
+    if (!control) {
+      throw new Error('missing recovery control');
+    }
+    await act(async () => {
+      void (control.props.onPress as () => Promise<void>)();
+      await flushPromises();
+    });
+
+    const handlers = launchBrowser.mock.calls[0]?.[1];
+    if (!handlers) {
+      throw new Error('missing launch handlers');
+    }
+    const signal = handlers.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
+
+    await act(() => {
+      renderer.unmount();
+    });
+    expect(signal?.aborted).toBe(true);
+
+    await act(async () => {
+      resolveLaunch?.();
+      await flushPromises();
+    });
+    await act(async () => {
+      await handlers.onReturn();
+      handlers.onOpenFailure();
+      await flushPromises();
+    });
+
+    expect(config.refetch).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it('re-reads the config when the browser reports completion late', async () => {
     config.data = makeConfig({
       actionRequired: makeActionRequired('github_installation_required'),

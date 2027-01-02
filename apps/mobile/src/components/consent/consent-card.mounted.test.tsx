@@ -140,6 +140,11 @@ function mountCard(mode: 'onboarding' | 'review' = 'onboarding'): R {
   if (!r) {
     throw new Error('renderer was not created');
   }
+  onTestFinished(() => {
+    act(() => {
+      r.unmount();
+    });
+  });
   return r;
 }
 
@@ -279,11 +284,8 @@ describe('ConsentCard', () => {
 
   it('scopes the account read with the canonical session flag', () => {
     authState.hasSession = false;
-    const renderer = mountCard('onboarding');
+    mountCard('onboarding');
     expect(mockedUseCurrentUserId).toHaveBeenCalledWith({ enabled: false });
-    act(() => {
-      renderer.unmount();
-    });
   });
 
   it('renders required rows grouped under "Required to use Kilo"', () => {

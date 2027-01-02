@@ -102,7 +102,11 @@ function escapeValue(value: unknown): string {
   if (isRecord(value)) {
     return JSON.stringify(value);
   }
-  return JSON.stringify(value);
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- decoded JSON has no scalar types left here; keep the fallback total for unusual callers
+  if (typeof value === 'symbol' || typeof value === 'bigint') {
+    return String(value);
+  }
+  return 'null';
 }
 
 function windowPair(before: string, after: string) {

@@ -204,6 +204,7 @@ describe('importCategoryViews', () => {
               [
                 { field: 'enabled', before: true, after: false },
                 { field: 'config', before: { model: 'old' }, after: { model: 'new' } },
+                { field: 'list', before: [1, 2], after: [1, 3] },
                 { field: 'count', before: 1, after: 2 },
                 { field: 'description', before: 'a\rb', after: 'a\nb' },
               ]
@@ -218,26 +219,53 @@ describe('importCategoryViews', () => {
       changes: [
         { field: 'enabled', before: 'true', after: 'false' },
         { field: 'config', before: '{"model":"old"}', after: '{"model":"new"}' },
+        { field: 'list', before: '[1,2]', after: '[1,3]' },
         { field: 'count', before: '1', after: '2' },
         { field: 'description', before: 'a\\rb', after: 'a\\nb' },
       ],
     });
   });
 
-  it('treats a non-record snapshot as not reactivated', () => {
+  it('treats non-record before snapshots as not reactivated', () => {
     const views = importCategoryViews(
       makePreview({
         commands: {
           added: [],
-          changed: [changed('cmd-explain', null as unknown as CommandItem, command('explain'), [])],
+          changed: [
+            changed('cmd-null', null as unknown as CommandItem, command('null'), []),
+            changed('cmd-array', [] as unknown as CommandItem, command('array'), []),
+            changed('cmd-scalar', 'before' as unknown as CommandItem, command('scalar'), []),
+          ],
         },
       })
     );
-    expect(views[0]?.items[0]).toMatchObject({
-      label: 'explain',
-      reactivates: false,
-      changes: [],
-    });
+    expect(views[0]?.items).toMatchObject([
+      { label: 'null', reactivates: false, changes: [] },
+      { label: 'array', reactivates: false, changes: [] },
+      { label: 'scalar', reactivates: false, changes: [] },
+    ]);
+  });
+
+  it('only reactivates when both snapshots carry the enabled transition', () => {
+    const disabledCommand = { ...command('disabled'), enabled: false };
+    const enabledCommand = command('enabled');
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-still-disabled', disabledCommand, disabledCommand, []),
+            changed('cmd-still-enabled', enabledCommand, enabledCommand, []),
+            changed('cmd-disabled-to-enabled', disabledCommand, enabledCommand, []),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items).toMatchObject([
+      { label: 'disabled', reactivates: false, changes: [] },
+      { label: 'enabled', reactivates: false, changes: [] },
+      { label: 'enabled', reactivates: true, changes: [] },
+    ]);
   });
 
   it('keeps an enabled field change when the item itself is not reactivated', () => {
@@ -434,6 +462,28 @@ describe('importCategoryViews', () => {
     expect(views[0]?.items[0]?.changes).toEqual([
       { field: 'nan', before: 'NaN', after: 'Infinity' },
       { field: 'neg', before: '-Infinity', after: '0' },
+    ]);
+  });
+
+  it('formats fallback field values that are neither scalars nor records', () => {
+    const views = importCategoryViews(
+      makePreview({
+        commands: {
+          added: [],
+          changed: [
+            changed('cmd-explain', command('explain'), command('explain'), [
+              { field: 'symbol', before: Symbol('old'), after: Symbol('new') },
+              { field: 'bigint', before: 12n, after: 34n },
+              { field: 'callable', before: () => 'old', after: () => 'new' },
+            ]),
+          ],
+        },
+      })
+    );
+    expect(views[0]?.items[0]?.changes).toEqual([
+      { field: 'symbol', before: 'Symbol(old)', after: 'Symbol(new)' },
+      { field: 'bigint', before: '12', after: '34' },
+      { field: 'callable', before: 'null', after: 'null' },
     ]);
   });
 

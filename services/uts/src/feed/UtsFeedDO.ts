@@ -71,6 +71,9 @@ export function feedAlarmIntervalMs(binding: IdentityStoreBinding): number {
   return binding.kind === 'unprovisioned' ? FEED_UNBOUND_ALARM_INTERVAL_MS : FEED_ALARM_INTERVAL_MS;
 }
 
+/** How long one cold-start load attempt owns the coalescing slot before a replacement may start. */
+export const FEED_LOAD_LEASE_MS = 5_000;
+
 /** A backfill gives up after this long, connecting included (design 3, "Revocation feed"). */
 export const FEED_BACKFILL_DEADLINE_MS = 10 * 1000;
 const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
@@ -145,6 +148,14 @@ type Phase =
 
 type Settled = Exclude<Phase, { status: 'unloaded' }>;
 
+/** Aborts a storage transaction whose load attempt was superseded by a newer attempt. */
+class SupersededLoadError extends Error {
+  constructor() {
+    super('feed load attempt was superseded');
+    this.name = 'SupersededLoadError';
+  }
+}
+
 const VERIFIED_TOKEN_CACHE_MAX_ENTRIES = 32;
 
 /** Per-instance bounded LRU of verified tokens, each scoped to its acceptance bucket. */
@@ -217,9 +228,15 @@ export class UtsFeedDO extends DurableObject<Env> {
   readonly #verifiedTokens = new VerifiedTokenCache();
   #authCacheGeneration = 0;
   #unboundLogged = false;
-  /** Whether a load attempt is in flight and the waiters coalesced into that one attempt. */
-  #loading = false;
-  #loadWaiters: Array<() => void> = [];
+  /** Monotone identity of the latest cold-start load attempt. */
+  #loadAttempt = 0;
+  /** The attempt currently owning the coalescing slot, and when its lease expires. */
+  #loadOwner: { attempt: number; leaseUntil: number } | null = null;
+  /** Callers coalesced into the active load attempt, each bounded by a cleared timer. */
+  #loadWaiters: Array<{
+    resolve: () => void;
+    timer: ReturnType<typeof setTimeout> | undefined;
+  }> = [];
   /**
    * When the backfill started on load began, or null before any load. Plain data, not a shared
    * promise: workerd ties promises and timers to the event that created them, so a waiter polls
@@ -250,9 +267,17 @@ export class UtsFeedDO extends DurableObject<Env> {
     auth?: string,
     deadlineAt?: number
   ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
-    const phase = await this.#ensureLoaded();
+    const boundedDeadlineAt =
+      deadlineAt !== undefined && Number.isFinite(deadlineAt) ? deadlineAt : undefined;
+    if (boundedDeadlineAt !== undefined && Date.now() >= boundedDeadlineAt) {
+      return { mode: 'unavailable' };
+    }
+    const phase = await this.#ensureLoaded(boundedDeadlineAt);
     if (phase.status === 'unloaded') return { mode: 'unavailable' };
     if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
+    if (boundedDeadlineAt !== undefined && Date.now() >= boundedDeadlineAt) {
+      return { mode: 'unavailable' };
+    }
     const startedAt = Date.now();
     const cacheKey = typeof auth === 'string' ? JSON.stringify([method, auth]) : null;
     if (cacheKey !== null && this.#verifiedTokens.has(cacheKey, startedAt)) {
@@ -266,7 +291,7 @@ export class UtsFeedDO extends DurableObject<Env> {
       { class: UTS_FEED_DO_CLASS, method, object: feedRpcIdentity(this.#config, phase.feed) },
       auth,
       startedAt,
-      deadlineAt
+      boundedDeadlineAt
     );
     if (
       result.mode === 'verified' &&
@@ -457,38 +482,143 @@ export class UtsFeedDO extends DurableObject<Env> {
   }
 
   /**
-   * Coalesces concurrent callers into one load attempt and gives each waiter its own resolver, so
-   * no request awaits an I/O promise created in another request. A transient failure resolves the
-   * waiters with the phase still unloaded; the next wave retries instead of amplifying retries now.
+   * Whether `attempt` has not been superseded by a newer attempt; an omitted attempt is not
+   * load-fenced. Expiring the coalescing lease only lets a replacement start: an un-superseded
+   * attempt may still finish its work, including latching a permanent failure.
    */
-  async #ensureLoaded(): Promise<Phase> {
+  #isActiveLoad(attempt: number | undefined): boolean {
+    return attempt === undefined || this.#loadAttempt === attempt;
+  }
+
+  /** Wakes every coalesced waiter with the current phase; callers manage the owner lease. */
+  #drainWaiters(): void {
+    const waiters = this.#loadWaiters;
+    this.#loadWaiters = [];
+    for (const waiter of waiters) waiter.resolve();
+  }
+
+  /** Expires the matching owner lease, releasing the slot for a possible replacement. */
+  #expireLoad(attempt: number): void {
+    if (this.#loadOwner?.attempt !== attempt) return;
+    this.#loadOwner = null;
+    console.error(JSON.stringify({ event: 'uts.feed.load_timed_out' }));
+    this.#drainWaiters();
+  }
+
+  /**
+   * Coalesces concurrent callers into one load attempt and gives each waiter its own resolver and
+   * deadline timer, so no request awaits an I/O promise created in another request and no caller
+   * can wait past its deadline or the owner lease. A transient failure resolves the waiters with
+   * the phase still unloaded; the next wave retries instead of amplifying retries now.
+   */
+  async #ensureLoaded(deadlineAt?: number): Promise<Phase> {
     if (this.#phase.status !== 'unloaded') return this.#phase;
-    if (this.#loading) {
-      const waiter = Promise.withResolvers<void>();
-      this.#loadWaiters.push(waiter.resolve);
-      await waiter.promise;
-      return this.#phase;
+    const now = Date.now();
+    if (deadlineAt !== undefined && now >= deadlineAt) return this.#phase;
+    const current = this.#loadOwner;
+    if (current !== null && now >= current.leaseUntil) this.#expireLoad(current.attempt);
+    if (this.#loadOwner !== null) return await this.#waitForLoad(this.#loadOwner, deadlineAt);
+    const attempt = ++this.#loadAttempt;
+    const leaseUntil = now + FEED_LOAD_LEASE_MS;
+    this.#loadOwner = { attempt, leaseUntil };
+    let leaseTimer: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    // The attempt releases its own lease when it settles; an initiating caller that leaves early
+    // at a shorter deadline only stops waiting, so keep the attempt (and its cleanup) alive in
+    // this event until it settles.
+    const load = this.#tryLoad(attempt).finally(() => {
+      if (leaseTimer !== undefined) clearTimeout(leaseTimer);
+      if (this.#loadOwner?.attempt === attempt) {
+        this.#loadOwner = null;
+        this.#drainWaiters();
+      }
+    });
+    this.ctx.waitUntil(load);
+    const lease = new Promise<void>(resolve => {
+      const arm = (): void => {
+        const remaining = leaseUntil - Date.now();
+        if (remaining > 0) {
+          leaseTimer = setTimeout(arm, remaining);
+          return;
+        }
+        this.#expireLoad(attempt);
+        resolve();
+      };
+      arm();
+    });
+    const waits: Promise<void>[] = [load, lease];
+    if (deadlineAt !== undefined && deadlineAt < leaseUntil) {
+      waits.push(
+        new Promise<void>(resolve => {
+          const arm = (): void => {
+            const remaining = deadlineAt - Date.now();
+            if (remaining > 0) {
+              deadlineTimer = setTimeout(arm, remaining);
+              return;
+            }
+            resolve();
+          };
+          arm();
+        })
+      );
     }
-    this.#loading = true;
     try {
-      await this.#tryLoad();
+      await Promise.race(waits);
     } finally {
-      this.#loading = false;
-      const waiters = this.#loadWaiters;
-      this.#loadWaiters = [];
-      for (const resolve of waiters) resolve();
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
     }
     return this.#phase;
+  }
+
+  /** Waits for the active load, bounded by both its owner lease and this caller's deadline. */
+  #waitForLoad(
+    owner: { attempt: number; leaseUntil: number },
+    deadlineAt?: number
+  ): Promise<Phase> {
+    const now = Date.now();
+    const expiresAt =
+      deadlineAt === undefined ? owner.leaseUntil : Math.min(owner.leaseUntil, deadlineAt);
+    if (expiresAt <= now) {
+      if (now >= owner.leaseUntil) this.#expireLoad(owner.attempt);
+      return Promise.resolve(this.#phase);
+    }
+    return new Promise<Phase>(resolve => {
+      const waiter: { resolve: () => void; timer: ReturnType<typeof setTimeout> | undefined } = {
+        resolve: () => {
+          if (waiter.timer !== undefined) clearTimeout(waiter.timer);
+          const index = this.#loadWaiters.indexOf(waiter);
+          if (index !== -1) this.#loadWaiters.splice(index, 1);
+          resolve(this.#phase);
+        },
+        timer: undefined,
+      };
+      const arm = (): void => {
+        const remaining = expiresAt - Date.now();
+        if (remaining > 0) {
+          waiter.timer = setTimeout(arm, remaining);
+          return;
+        }
+        if (this.#loadOwner?.attempt === owner.attempt && Date.now() >= owner.leaseUntil) {
+          this.#expireLoad(owner.attempt);
+          return;
+        }
+        waiter.resolve();
+      };
+      this.#loadWaiters.push(waiter);
+      arm();
+    });
   }
 
   /**
    * One load attempt. A transient storage error leaves the object unloaded for the next call or
    * alarm; permanent corrupt state and ownership refusals latch inside #load.
    */
-  async #tryLoad(): Promise<void> {
+  async #tryLoad(attempt: number): Promise<void> {
     try {
-      await this.#load();
+      await this.#load(attempt);
     } catch (error) {
+      if (!this.#isActiveLoad(attempt)) return;
+      if (error instanceof SupersededLoadError) return;
       console.error(JSON.stringify({ event: 'uts.feed.load_failed', error: String(error) }));
     }
   }
@@ -591,56 +721,78 @@ export class UtsFeedDO extends DurableObject<Env> {
     }
   }
 
-  async #load(): Promise<void> {
+  async #load(attempt: number): Promise<void> {
     const now = Date.now();
     const [values, alarm] = await Promise.all([
       this.ctx.storage.get([KEY_STATE, FORGOTTEN_KIDS_KEY]),
       this.ctx.storage.getAlarm(),
     ]);
+    if (!this.#isActiveLoad(attempt)) return;
     const stored: unknown = values.get(KEY_STATE);
     let loaded: Loaded;
     if (stored !== undefined) {
       // A stored object needs no name: an alarm or a raw id opens it without one.
       const persisted = SignerStateSchema.safeParse(stored);
       if (!persisted.success) {
-        this.#loadFailed(persisted.error);
+        this.#loadFailed(persisted.error, attempt);
         return;
       }
       const forgotten = ForgottenKidsSchema.safeParse(values.get(FORGOTTEN_KIDS_KEY) ?? []);
       if (!forgotten.success) {
-        this.#loadFailed(forgotten.error);
+        this.#loadFailed(forgotten.error, attempt);
         return;
       }
       const state: SignerState = { ...persisted.data, forgotten: forgotten.data };
       const owner = storedFeedCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
-        this.#refuse(owner);
+        this.#refuse(owner, attempt);
         return;
       }
       let signingKey: CryptoKey;
       try {
         signingKey = await importSigningKey(state.current.privateJwk);
       } catch (error) {
-        this.#loadFailed(error);
+        this.#loadFailed(error, attempt);
         return;
       }
+      if (!this.#isActiveLoad(attempt)) return;
       loaded = { feed: owner.index, state, signingKey };
     } else {
       const id = feedOfObjectId(this.#config, this.ctx.id);
       if (id.status === 'refused') {
-        this.#refuse(id);
+        this.#refuse(id, attempt);
         return;
       }
       const state = await bootstrapState(id.index, now, () => generateFeedKey(id.index));
-      loaded = await this.#persist(id.index, state);
+      if (!this.#isActiveLoad(attempt)) return;
+      const persisted = await this.#persist(id.index, state, attempt);
+      if (persisted === null) return;
+      loaded = persisted;
+      if (!this.#isActiveLoad(attempt)) return;
       this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
     // An alarm set an hour out while the store was unbound also moves into the regular interval,
     // so the deploy that binds the store does not wait for it. A transient error here leaves the
     // object unloaded, and the next attempt reads the persisted state instead of making new keys.
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
-    if (shouldReplaceAlarm(alarm, now + interval, now)) {
-      await this.ctx.storage.setAlarm(now + interval);
+    const alarmNow = Date.now();
+    if (shouldReplaceAlarm(alarm, alarmNow + interval, alarmNow)) {
+      // Fence the write like a state commit so a superseded attempt cannot overwrite a
+      // replacement attempt's newer alarm after its write resolves late.
+      try {
+        await this.ctx.storage.transaction(async txn => {
+          const assertActive = (): void => {
+            if (!this.#isActiveLoad(attempt)) throw new SupersededLoadError();
+          };
+          assertActive();
+          await txn.setAlarm(alarmNow + interval);
+          assertActive();
+        });
+      } catch (error) {
+        if (error instanceof SupersededLoadError) return;
+        throw error;
+      }
+      if (!this.#isActiveLoad(attempt)) return;
     }
     this.#phase = { status: 'ready', ...loaded };
     // Start the first backfill outside the load gate: a restarted object holds no ledger, and
@@ -658,18 +810,20 @@ export class UtsFeedDO extends DurableObject<Env> {
   }
 
   async #logBootstrap(feed: number, state: SignerState): Promise<void> {
+    const colo = this.#config.jurisdiction === 'none' ? null : await dataCenter();
     console.log(
       JSON.stringify({
         event: 'uts.feed.bootstrapped',
         feed,
         jurisdiction: this.#config.jurisdiction,
-        colo: this.#config.jurisdiction === 'none' ? null : await dataCenter(),
+        colo,
         kids: publishedKeys(state).map(key => key.kid),
       })
     );
   }
 
-  #refuse(refused: { status: 'refused'; reason: string }): void {
+  #refuse(refused: { status: 'refused'; reason: string }, attempt?: number): void {
+    if (!this.#isActiveLoad(attempt)) return;
     console.error(JSON.stringify({ event: 'uts.feed.refused', reason: refused.reason }));
     this.#authCacheGeneration += 1;
     this.#verifiedTokens.invalidate();
@@ -677,26 +831,45 @@ export class UtsFeedDO extends DurableObject<Env> {
   }
 
   /** Persisted state that cannot parse or whose signing key cannot import is permanently refused. */
-  #loadFailed(error: unknown): void {
+  #loadFailed(error: unknown, attempt?: number): void {
+    if (!this.#isActiveLoad(attempt)) return;
     console.error(JSON.stringify({ event: 'uts.feed.load_failed', error: String(error) }));
-    this.#refuse({ status: 'refused', reason: 'load failed' });
+    this.#refuse({ status: 'refused', reason: 'load failed' }, attempt);
   }
 
   /**
    * Persists the state and imports its signing key without caching a ready phase, so bootstrap
    * persistence followed by a transient alarm failure still loads the persisted keys on retry.
    */
-  async #persist(feed: number, state: SignerState): Promise<Loaded> {
+  async #persist(feed: number, state: SignerState, attempt?: number): Promise<Loaded | null> {
+    if (!this.#isActiveLoad(attempt)) return null;
     const previous = this.#phase;
     const signingKey =
       previous.status === 'ready' && previous.state.current.kid === state.current.kid
         ? previous.signingKey
         : await importSigningKey(state.current.privateJwk);
-    await this.ctx.storage.transaction(async txn => {
-      await txn.put(KEY_STATE, storedSignerState(state));
-      if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
-      else await txn.delete(FORGOTTEN_KIDS_KEY);
-    });
+    if (!this.#isActiveLoad(attempt)) return null;
+    try {
+      await this.ctx.storage.transaction(async txn => {
+        const assertActive = (): void => {
+          if (!this.#isActiveLoad(attempt)) throw new SupersededLoadError();
+        };
+        assertActive();
+        await txn.put(KEY_STATE, storedSignerState(state));
+        assertActive();
+        if (state.forgotten.length > 0) {
+          await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
+          assertActive();
+        } else {
+          await txn.delete(FORGOTTEN_KIDS_KEY);
+          assertActive();
+        }
+      });
+    } catch (error) {
+      if (error instanceof SupersededLoadError) return null;
+      throw error;
+    }
+    if (!this.#isActiveLoad(attempt)) return null;
     this.#authCacheGeneration += 1;
     this.#verifiedTokens.invalidate();
     return { feed, state, signingKey };
@@ -705,6 +878,7 @@ export class UtsFeedDO extends DurableObject<Env> {
   /** Persist first, cache second: memory never holds a key state storage does not. */
   async #commit(feed: number, state: SignerState): Promise<void> {
     const loaded = await this.#persist(feed, state);
+    if (loaded === null) return;
     this.#phase = { status: 'ready', ...loaded };
   }
 }

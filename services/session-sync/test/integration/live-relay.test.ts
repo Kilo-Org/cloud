@@ -26,6 +26,15 @@ import { getPresenceStub } from '../../src/dos/SessionPresenceDO';
 import { getRelayStub, SessionRelayDO } from '../../src/dos/SessionRelayDO';
 import type { Env } from '../../src/env';
 import { LIVE_LIMITS } from '../../src/live/protocol';
+import {
+  LIVE_AUTH_LEASE_MAX_ENTRIES,
+  LIVE_AUTH_LEASE_TTL_MS,
+  getLiveAuthLease,
+  invalidateAllLiveAuthLeases,
+  invalidateLiveAuthLease,
+  liveAuthLeaseCount,
+  rememberLiveAuthLease,
+} from '../../src/live/auth-lease';
 import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticket';
 import type { Principal } from '../../src/protocol';
 import { client, grant, member, newSessionID, personal, testEnv } from '../helpers';
@@ -2815,4 +2824,161 @@ it('runs the migrator when the relay schema is absent', async () => {
       statement => /create table/i.test(statement) && statement.includes('relay_state')
     )
   ).toBe(true);
+});
+
+it('bounds, expires, and invalidates live authorization leases deterministically', () => {
+  const env = {
+    SESSION_SYNC_DO: {} as Env['SESSION_SYNC_DO'],
+  } as Pick<Env, 'SESSION_SYNC_DO'>;
+  const principal = personal('lease-owner');
+  const now = 1_000;
+  const lease = rememberLiveAuthLease(
+    env,
+    { principal, sessionID: 'ses_lease_a', credentialExpiresAt: 1_000 },
+    now
+  );
+  expect(lease?.expiresAt).toBe(now + LIVE_AUTH_LEASE_TTL_MS);
+  expect(
+    getLiveAuthLease(env, { principal, sessionID: 'ses_lease_a' }, now + LIVE_AUTH_LEASE_TTL_MS - 1)
+  ).toBeDefined();
+  expect(
+    getLiveAuthLease(env, { principal, sessionID: 'ses_lease_a' }, now + LIVE_AUTH_LEASE_TTL_MS)
+  ).toBeUndefined();
+
+  const capped = rememberLiveAuthLease(
+    env,
+    { principal, sessionID: 'ses_lease_cap', credentialExpiresAt: 105 },
+    100_000
+  );
+  expect(capped?.expiresAt).toBe(105_000);
+  expect(
+    rememberLiveAuthLease(
+      env,
+      { principal, sessionID: 'ses_lease_expired', credentialExpiresAt: 99 },
+      100_000
+    )
+  ).toBeUndefined();
+
+  for (let index = 0; index < LIVE_AUTH_LEASE_MAX_ENTRIES + 10; index++) {
+    rememberLiveAuthLease(
+      env,
+      {
+        principal,
+        sessionID: `ses_lease_${String(index).padStart(32, '0')}`,
+        credentialExpiresAt: 2_000,
+      },
+      now
+    );
+  }
+  expect(liveAuthLeaseCount(env)).toBe(LIVE_AUTH_LEASE_MAX_ENTRIES);
+
+  rememberLiveAuthLease(
+    env,
+    { principal, sessionID: 'ses_lease_delete', credentialExpiresAt: 2_000 },
+    now
+  );
+  invalidateLiveAuthLease(env, {
+    tenant: principal.tenant,
+    sessionID: 'ses_lease_delete',
+    userID: principal.userID,
+  });
+  expect(getLiveAuthLease(env, { principal, sessionID: 'ses_lease_delete' }, now)).toBeUndefined();
+  invalidateAllLiveAuthLeases(env);
+  expect(liveAuthLeaseCount(env)).toBe(0);
+});
+
+it('reuses a bounded live authorization lease across command and status requests', async () => {
+  const principal = personal(`command-lease-${crypto.randomUUID()}`);
+  const sessionID = newSessionID();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.status).toBe(201);
+  await registered.arrayBuffer();
+
+  const syncNamespace = testEnv.SESSION_SYNC_DO;
+  const relayNamespace = testEnv.SESSION_RELAY_DO;
+  let syncGets = 0;
+  const relayInputs: Array<Record<string, unknown>> = [];
+  const env = {
+    ...testEnv,
+    SESSION_SYNC_DO: {
+      idFromName: (name: string) => syncNamespace.idFromName(name),
+      get: (id: DurableObjectId) => {
+        syncGets++;
+        return syncNamespace.get(id);
+      },
+    },
+    SESSION_RELAY_DO: {
+      idFromName: (name: string) => relayNamespace.idFromName(name),
+      get: (id: DurableObjectId) => {
+        const stub = relayNamespace.get(id) as unknown as {
+          command: (input: Record<string, unknown>, metadata?: unknown) => Promise<Response>;
+          commandStatus: (input: Record<string, unknown>, metadata?: unknown) => Promise<Response>;
+        };
+        return {
+          command: (input: Record<string, unknown>, metadata?: unknown) => {
+            relayInputs.push(input);
+            return stub.command(input, metadata);
+          },
+          commandStatus: (input: Record<string, unknown>, metadata?: unknown) => {
+            relayInputs.push(input);
+            return stub.commandStatus(input, metadata);
+          },
+        };
+      },
+    },
+  } as unknown as Env;
+  const sendCommand = async (commandID: string) => {
+    const response = await app.request(
+      `/v1/sessions/${sessionID}/commands`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await grant(principal)}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          channel: 'commands',
+          type: 'send_message',
+          commandID,
+          body: { prompt: 'hello' },
+        }),
+      },
+      env
+    );
+    await response.arrayBuffer();
+    return response;
+  };
+  const getStatus = async (commandID: string) => {
+    const response = await app.request(
+      `/v1/sessions/${sessionID}/commands/${commandID}`,
+      { headers: { authorization: `Bearer ${await grant(principal)}` } },
+      env
+    );
+    await response.arrayBuffer();
+    return response;
+  };
+
+  expect((await sendCommand('lease-command-1')).status).toBe(200);
+  expect((await sendCommand('lease-command-2')).status).toBe(200);
+  expect((await getStatus('lease-command-1')).status).toBe(200);
+  expect(syncGets).toBe(1);
+  expect(relayInputs).toHaveLength(3);
+  expect(typeof relayInputs[0]?.ticket).toBe('string');
+  expect(relayInputs[0]?.lease).toBeUndefined();
+  expect(relayInputs[1]?.ticket).toBeUndefined();
+  expect(relayInputs[1]?.lease).toMatchObject({
+    version: 1,
+    userID: principal.userID,
+    sessionID,
+    role: 'controller',
+  });
+  expect(relayInputs[2]?.ticket).toBeUndefined();
+  expect(relayInputs[2]?.lease).toMatchObject({ sessionID, role: 'controller' });
+
+  // A relay 404 invalidates the lease immediately, so the next request reauthorizes.
+  expect((await getStatus('missing-command')).status).toBe(404);
+  expect(syncGets).toBe(1);
+  expect((await sendCommand('lease-command-3')).status).toBe(200);
+  expect(syncGets).toBe(2);
+  expect(typeof relayInputs[4]?.ticket).toBe('string');
 });

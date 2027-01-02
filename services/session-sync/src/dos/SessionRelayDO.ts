@@ -31,13 +31,21 @@ import {
   liveCommandBodySchema,
   liveCommandSchema,
   liveCommandTypeSchema,
+  sessionIDSchema,
   tenantSchema,
+  userIDSchema,
   type Tenant,
 } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
 import { migrationsCurrent } from '@kilocode/worker-utils';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
 import { tracedRpc, type RpcTraceMetadata } from '../trace';
+import {
+  LIVE_AUTH_LEASE_TTL_MS,
+  invalidateAllLiveAuthLeases,
+  invalidateLiveAuthLease,
+  type LiveAuthLease,
+} from '../live/auth-lease';
 
 const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
@@ -60,6 +68,14 @@ const eventSchema = z.strictObject({
   body: liveCommandBodySchema,
 });
 const relayTicketSchema = ticketSchema.refine(ticket => ticket.aud === 'session-relay');
+const relayLeaseSchema = z.strictObject({
+  version: z.literal(1),
+  userID: userIDSchema,
+  tenant: tenantSchema,
+  sessionID: sessionIDSchema,
+  role: z.literal('controller'),
+  expiresAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+});
 const attachmentSchema = z.strictObject({
   ticket: relayTicketSchema,
   subscribed: z.boolean(),
@@ -71,6 +87,10 @@ type CommandRow = typeof relayCommands.$inferSelect;
 type CommandOutcome =
   | { ok: true; body: { commandID: string; status: CommandRow['status'] } }
   | { ok: false; error: { status: number; code: string; message: string } };
+type RelayCommandInput = ({ ticket: string } | { lease: LiveAuthLease }) & { command: unknown };
+type RelayCommandStatusInput = ({ ticket: string } | { lease: LiveAuthLease }) & {
+  commandID: string;
+};
 type EventEntry = { seq: number; at: number; encoded: string; bytes: number };
 type WatchSubject = { userID: string; tenant: Tenant; sessionID: string };
 /** One in-flight pass plus at most one coalesced follow-up pass per user. */
@@ -142,6 +162,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   // Highest event sequence handed to each socket. Memory only: after reconstruction the replay floor
   // already starts at the stored sequence ceiling, so a persisted value could never change replay.
   private delivered = new WeakMap<WebSocket, number>();
+  private identity: { tenant: Tenant; sessionID: string } | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -228,6 +249,9 @@ export class SessionRelayDO extends DurableObject<Env> {
   /** Permanent tombstone: even pre-delete tickets can never reopen this relay. */
   async purge(): Promise<void> {
     this.purged = true;
+    const identity = this.relayIdentity();
+    if (identity) invalidateLiveAuthLease(this.env, identity);
+    else invalidateAllLiveAuthLeases(this.env);
     this.ctx.storage.transactionSync(() => {
       this.db.update(relayState).set({ seq: 0, purged: true }).where(eq(relayState.id, 1)).run();
       this.db.delete(relayCommands).where(gte(relayCommands.ordinal, 0)).run();
@@ -292,21 +316,14 @@ export class SessionRelayDO extends DurableObject<Env> {
     }
   }
 
-  async command(
-    input: { ticket: string; command: unknown },
-    rpcMetadata?: RpcTraceMetadata
-  ): Promise<Response> {
+  async command(input: RelayCommandInput, rpcMetadata?: RpcTraceMetadata): Promise<Response> {
     return tracedRpc('command', rpcMetadata, () => this.commandImpl(input));
   }
 
-  private async commandImpl(input: { ticket: string; command: unknown }): Promise<Response> {
-    let ticket: Attachment['ticket'] | undefined;
-    try {
-      ticket = await this.authorize(input.ticket, 'command');
-    } catch (cause) {
-      if (!(cause instanceof LiveTicketError)) throw cause;
-      return error(cause.status, cause.code, cause.message);
-    }
+  private async commandImpl(input: RelayCommandInput): Promise<Response> {
+    const authorized = await this.resolveCommandAuthorization(input);
+    if (authorized instanceof Response) return authorized;
+    const ticket = authorized;
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
     this.sweep();
@@ -319,20 +336,16 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   async commandStatus(
-    input: { ticket: string; commandID: string },
+    input: RelayCommandStatusInput,
     rpcMetadata?: RpcTraceMetadata
   ): Promise<Response> {
     return tracedRpc('commandStatus', rpcMetadata, () => this.commandStatusImpl(input));
   }
 
-  private async commandStatusImpl(input: { ticket: string; commandID: string }): Promise<Response> {
-    let ticket: Attachment['ticket'] | undefined;
-    try {
-      ticket = await this.authorize(input.ticket, 'command');
-    } catch (cause) {
-      if (!(cause instanceof LiveTicketError)) throw cause;
-      return error(cause.status, cause.code, cause.message);
-    }
+  private async commandStatusImpl(input: RelayCommandStatusInput): Promise<Response> {
+    const authorized = await this.resolveCommandAuthorization(input);
+    if (authorized instanceof Response) return authorized;
+    const ticket = authorized;
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');
     this.sweep();
@@ -348,6 +361,23 @@ export class SessionRelayDO extends DurableObject<Env> {
       .get();
     if (!row) return error(404, 'not_found', 'Unknown or no longer retained command');
     return Response.json({ commandID: row.command_id, status: row.status });
+  }
+
+  private async resolveCommandAuthorization(
+    input: RelayCommandInput | RelayCommandStatusInput
+  ): Promise<Attachment['ticket'] | undefined | Response> {
+    const lease = 'lease' in input ? input.lease : undefined;
+    const ticket = 'ticket' in input ? input.ticket : undefined;
+    if ((lease !== undefined) === (ticket !== undefined))
+      return error(403, 'forbidden', 'A ticket is required');
+    if (lease !== undefined) return this.authorizeLease(lease);
+    if (ticket === undefined) return error(403, 'forbidden', 'A ticket is required');
+    try {
+      return await this.authorize(ticket, 'command');
+    } catch (cause) {
+      if (!(cause instanceof LiveTicketError)) throw cause;
+      return error(cause.status, cause.code, cause.message);
+    }
   }
 
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -522,7 +552,58 @@ export class SessionRelayDO extends DurableObject<Env> {
     const name = relayName(ticket.tenant, ticket.sessionID);
     if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
     const parsed = attachmentSchema.shape.ticket.safeParse(ticket);
-    return parsed.success ? parsed.data : undefined;
+    if (!parsed.success || !parsed.data.sessionID) return undefined;
+    this.identity = { tenant: parsed.data.tenant, sessionID: parsed.data.sessionID };
+    return parsed.data;
+  }
+
+  private authorizeLease(input: unknown): Attachment['ticket'] | undefined {
+    if (this.purged) return undefined;
+    const parsed = relayLeaseSchema.safeParse(input);
+    if (!parsed.success) return undefined;
+    const lease = parsed.data;
+    const now = Date.now();
+    if (lease.expiresAt <= now || lease.expiresAt > now + LIVE_AUTH_LEASE_TTL_MS) return undefined;
+    if (!this.env.ENVIRONMENT) return undefined;
+    const name = relayName(lease.tenant, lease.sessionID);
+    if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
+    const exp = Math.ceil(lease.expiresAt / 1000);
+    const ticket = attachmentSchema.shape.ticket.safeParse({
+      version: 1,
+      aud: 'session-relay',
+      env: this.env.ENVIRONMENT,
+      tenant: lease.tenant,
+      sessionID: lease.sessionID,
+      userID: lease.userID,
+      role: 'controller',
+      exp,
+      iat: exp - 1,
+    });
+    if (!ticket.success) return undefined;
+    this.identity = { tenant: ticket.data.tenant, sessionID: lease.sessionID };
+    return ticket.data;
+  }
+
+  private relayIdentity(): { tenant: Tenant; sessionID: string } | undefined {
+    if (this.identity) return this.identity;
+    const name = (this.ctx.id as { name?: string }).name;
+    if (!name) return undefined;
+    try {
+      const value: unknown = JSON.parse(name);
+      if (
+        Array.isArray(value) &&
+        value.length === 3 &&
+        typeof value[0] === 'string' &&
+        typeof value[1] === 'string' &&
+        typeof value[2] === 'string'
+      ) {
+        const tenant = tenantSchema.safeParse({ type: value[0], id: value[1] });
+        if (tenant.success) return { tenant: tenant.data, sessionID: value[2] };
+      }
+    } catch {
+      // Fall back to invalidating all leases for this binding.
+    }
+    return undefined;
   }
 
   private attachment(ws: WebSocket): Attachment | undefined {

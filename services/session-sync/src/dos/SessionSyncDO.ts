@@ -65,6 +65,7 @@ import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation 
 import * as notifications from './session-sync/notifications';
 import { publishNotification } from '../notifications/publish';
 import { tracedRpc, type RpcTraceMetadata } from '../trace';
+import { invalidateLiveAuthLease } from '../live/auth-lease';
 import type { SessionNotification } from '../notifications/protocol';
 
 const PURGE_RETRY_MS = 60_000;
@@ -1160,6 +1161,10 @@ export class SessionSyncDO extends DurableObject<Env> {
       const result = this.tx(() => erase.tombstone(this.db, principal, sessionID, Date.now()));
       if (result.ok) {
         tombstoned = result.value.meta;
+        invalidateLiveAuthLease(this.env, {
+          tenant: { type: result.value.meta.tenant_type, id: result.value.meta.tenant_id },
+          sessionID: result.value.meta.session_id,
+        });
         this.notify(principal.userID, result.value.notification);
       }
       return result.ok ? ok(null) : result;
@@ -1453,6 +1458,7 @@ export class SessionSyncDO extends DurableObject<Env> {
             )
           );
           if (!erased.ok) throw new Error(erased.error.message);
+          invalidateLiveAuthLease(this.env, { tenant, sessionID: meta.session_id });
           this.notify(meta.creator_id, erased.value.notification);
           await this.pushSummaryNow(erased.value.meta);
         }
@@ -1555,7 +1561,13 @@ export class SessionSyncDO extends DurableObject<Env> {
       });
       return authorized;
     });
-    if (erased.ok) this.notify(principal.userID, erased.value.notification);
+    if (erased.ok) {
+      invalidateLiveAuthLease(this.env, {
+        tenant: { type: erased.value.meta.tenant_type, id: erased.value.meta.tenant_id },
+        sessionID: erased.value.meta.session_id,
+      });
+      this.notify(principal.userID, erased.value.notification);
+    }
     return erased;
   }
 
@@ -1796,11 +1808,9 @@ export class SessionSyncDO extends DurableObject<Env> {
       if (!meta || meta.deleted_at === null || !this.relayUsed || this.relayPurged) return ok(null);
       if (Date.now() >= this.relayPurgeRetryAt) {
         try {
-          await getRelayStub(
-            this.env,
-            { type: meta.tenant_type, id: meta.tenant_id },
-            meta.session_id
-          ).purge();
+          const tenant = { type: meta.tenant_type, id: meta.tenant_id };
+          await getRelayStub(this.env, tenant, meta.session_id).purge();
+          invalidateLiveAuthLease(this.env, { tenant, sessionID: meta.session_id });
           await this.ctx.storage.put({ relayPurged: true, relayPurgeRetryAt: 0 });
           this.relayPurged = true;
           this.relayPurgeRetryAt = 0;

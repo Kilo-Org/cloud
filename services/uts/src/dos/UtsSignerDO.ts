@@ -207,7 +207,7 @@ class LoadKeyError extends Error {
   }
 }
 
-/** Aborts a storage transaction whose load attempt lost its coalescing lease mid-flight. */
+/** Aborts a storage transaction whose load attempt was superseded by a newer attempt. */
 class SupersededLoadError extends Error {
   constructor() {
     super('signer load attempt was superseded');
@@ -759,9 +759,13 @@ export class UtsSignerDO extends DurableObject<Env> {
     return this.#phase;
   }
 
-  /** Whether `attempt` still owns the coalescing slot; an omitted attempt is not load-fenced. */
+  /**
+   * Whether `attempt` has not been superseded by a newer attempt; an omitted attempt is not
+   * load-fenced. Expiring the coalescing lease only lets a replacement start: an un-superseded
+   * attempt may still finish its work, including latching a permanent failure.
+   */
   #isActiveLoad(attempt: number | undefined): boolean {
-    return attempt === undefined || this.#loadOwner?.attempt === attempt;
+    return attempt === undefined || this.#loadAttempt === attempt;
   }
 
   /** Wakes every coalesced waiter with the current phase; callers manage the owner lease. */
@@ -771,7 +775,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     for (const waiter of waiters) waiter.resolve();
   }
 
-  /** Expires the matching owner lease, if it is still the active attempt. */
+  /** Expires the matching owner lease, releasing the slot for a possible replacement. */
   #expireLoad(attempt: number): void {
     if (this.#loadOwner?.attempt !== attempt) return;
     this.#loadOwner = null;
@@ -797,7 +801,8 @@ export class UtsSignerDO extends DurableObject<Env> {
     let leaseTimer: ReturnType<typeof setTimeout> | undefined;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     // The attempt releases its own lease when it settles; an initiating caller that leaves early
-    // at a shorter deadline only stops waiting and leaves the lease (and this cleanup) in place.
+    // at a shorter deadline only stops waiting, so keep the attempt (and its cleanup) alive in
+    // this event until it settles.
     const load = this.#tryLoad(attempt).finally(() => {
       if (leaseTimer !== undefined) clearTimeout(leaseTimer);
       if (this.#loadOwner?.attempt === attempt) {
@@ -805,6 +810,7 @@ export class UtsSignerDO extends DurableObject<Env> {
         this.#drainWaiters();
       }
     });
+    this.ctx.waitUntil(load);
     const lease = new Promise<void>(resolve => {
       const arm = (): void => {
         const remaining = leaseUntil - Date.now();
@@ -1168,7 +1174,25 @@ export class UtsSignerDO extends DurableObject<Env> {
     const alarm = knownAlarm === undefined ? await this.ctx.storage.getAlarm() : knownAlarm;
     if (!this.#isActiveLoad(attempt)) return false;
     if (alarm !== at) {
-      await this.ctx.storage.setAlarm(at);
+      if (attempt === undefined) {
+        await this.ctx.storage.setAlarm(at);
+      } else {
+        // Fence the write like a state commit so a superseded attempt cannot overwrite a
+        // replacement attempt's newer alarm after its write resolves late.
+        try {
+          await this.ctx.storage.transaction(async txn => {
+            const assertActive = (): void => {
+              if (!this.#isActiveLoad(attempt)) throw new SupersededLoadError();
+            };
+            assertActive();
+            await txn.setAlarm(at);
+            assertActive();
+          });
+        } catch (error) {
+          if (error instanceof SupersededLoadError) return false;
+          throw error;
+        }
+      }
       if (!this.#isActiveLoad(attempt)) return false;
     }
     this.#alarmAt = at;

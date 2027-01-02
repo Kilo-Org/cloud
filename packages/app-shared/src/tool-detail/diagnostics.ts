@@ -31,19 +31,112 @@ function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;
 }
 
-function isCombiningMark(codePoint: number): boolean {
-  if (
+const ZERO_WIDTH_JOINER = 0x200d;
+const REGIONAL_INDICATOR_FIRST = 0x1f1e6;
+const REGIONAL_INDICATOR_LAST = 0x1f1ff;
+
+function isGraphemeExtend(codePoint: number): boolean {
+  return (
     (codePoint >= 0x0300 && codePoint <= 0x036f) ||
+    (codePoint >= 0x0900 && codePoint <= 0x0903) ||
+    (codePoint >= 0x093a && codePoint <= 0x094f) ||
+    (codePoint >= 0x0951 && codePoint <= 0x0957) ||
+    (codePoint >= 0x0962 && codePoint <= 0x0963) ||
     (codePoint >= 0x1ab0 && codePoint <= 0x1aff) ||
     (codePoint >= 0x1dc0 && codePoint <= 0x1dff) ||
+    codePoint === 0x200c ||
     (codePoint >= 0x20d0 && codePoint <= 0x20ff) ||
     (codePoint >= 0xfe20 && codePoint <= 0xfe2f) ||
     (codePoint >= 0xfe00 && codePoint <= 0xfe0f) ||
-    (codePoint >= 0xe0100 && codePoint <= 0xe01ef)
-  ) {
-    return true;
+    (codePoint >= 0xe0100 && codePoint <= 0xe01ef) ||
+    (codePoint >= 0x1f3fb && codePoint <= 0x1f3ff)
+  );
+}
+
+function isRegionalIndicator(codePoint: number): boolean {
+  return codePoint >= REGIONAL_INDICATOR_FIRST && codePoint <= REGIONAL_INDICATOR_LAST;
+}
+
+function isExtendedPictographic(codePoint: number): boolean {
+  return (
+    (codePoint >= 0x1f000 && codePoint <= 0x1faff) ||
+    (codePoint >= 0x2300 && codePoint <= 0x23ff) ||
+    (codePoint >= 0x2600 && codePoint <= 0x27bf) ||
+    (codePoint >= 0x2b00 && codePoint <= 0x2bff)
+  );
+}
+
+let cachedGraphemeSegmenter: Intl.Segmenter | undefined;
+
+/**
+ * A reusable grapheme segmenter when the runtime provides one. A missing one
+ * is not remembered: Hermes installs its polyfill after startup, so the next
+ * truncation must read the segmenter that is present then.
+ */
+function graphemeSegmenter(): Intl.Segmenter | null {
+  if (cachedGraphemeSegmenter) {
+    return cachedGraphemeSegmenter;
   }
-  return false;
+  const Segmenter = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+  if (!Segmenter) {
+    return null;
+  }
+  cachedGraphemeSegmenter = new Segmenter(undefined, { granularity: 'grapheme' });
+  return cachedGraphemeSegmenter;
+}
+
+/**
+ * Fallback cut for runtimes without `Intl.Segmenter`: walk the code points up
+ * to the cut and remember the last grapheme boundary, covering combining and
+ * spacing marks, emoji modifiers, ZWJ sequences, regional-indicator flags,
+ * and lone or paired surrogates.
+ */
+function fallbackPrefixOnGraphemeBoundary(value: string, maxCodeUnits: number): string {
+  let end = 0;
+  let index = 0;
+  let previousWasZwj = false;
+  let clusterHasPictographic = false;
+  let regionalIndicatorRun = 0;
+  while (index < value.length && index <= maxCodeUnits) {
+    const unit = value.charCodeAt(index);
+    const nextUnit = index + 1 < value.length ? value.charCodeAt(index + 1) : 0;
+    const isPair = isHighSurrogate(unit) && nextUnit >= 0xdc00 && nextUnit <= 0xdfff;
+    const codePoint = isPair ? (unit - 0xd800) * 0x400 + (nextUnit - 0xdc00) + 0x10000 : unit;
+    const isExtend = isGraphemeExtend(codePoint);
+    const isZwj = codePoint === ZERO_WIDTH_JOINER;
+    const isRegional = isRegionalIndicator(codePoint);
+    const isPictographic = isExtendedPictographic(codePoint);
+
+    let breaksBefore = index === 0;
+    if (index > 0) {
+      if (isExtend || isZwj) {
+        breaksBefore = false;
+      } else if (previousWasZwj && clusterHasPictographic && isPictographic) {
+        breaksBefore = false;
+      } else if (isRegional && regionalIndicatorRun % 2 === 1) {
+        breaksBefore = false;
+      } else {
+        breaksBefore = true;
+      }
+    }
+
+    if (breaksBefore) {
+      end = index;
+      regionalIndicatorRun = 0;
+      clusterHasPictographic = isPictographic;
+    } else if (isPictographic) {
+      clusterHasPictographic = true;
+    }
+
+    if (isRegional) {
+      regionalIndicatorRun += 1;
+    } else if (!isExtend && !isZwj) {
+      regionalIndicatorRun = 0;
+    }
+    previousWasZwj = isZwj;
+    index += isPair ? 2 : 1;
+  }
+  return value.slice(0, end);
 }
 
 /**
@@ -55,12 +148,11 @@ function prefixOnGraphemeBoundary(value: string, maxCodeUnits: number): string {
   if (value.length <= maxCodeUnits) {
     return value;
   }
-  const Segmenter = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
-  if (Segmenter) {
+  const segmenter = graphemeSegmenter();
+  if (segmenter) {
     const probeEnd = Math.min(value.length, maxCodeUnits + GRAPHEME_PROBE_EXTRA_UNITS);
     const probe = value.slice(0, probeEnd);
     const truncated = probeEnd < value.length;
-    const segmenter = new Segmenter(undefined, { granularity: 'grapheme' });
     let end = 0;
     for (const { index, segment } of segmenter.segment(probe)) {
       const next = index + segment.length;
@@ -77,30 +169,7 @@ function prefixOnGraphemeBoundary(value: string, maxCodeUnits: number): string {
     return value.slice(0, end);
   }
 
-  let end = maxCodeUnits;
-  if (end > 0 && isHighSurrogate(value.charCodeAt(end - 1))) {
-    end -= 1;
-  }
-  while (end > 0) {
-    const unit = value.charCodeAt(end - 1);
-    let codePoint = unit;
-    let units = 1;
-    if (unit >= 0xdc00 && unit <= 0xdfff && end >= 2) {
-      codePoint = value.codePointAt(end - 2) ?? unit;
-      units = 2;
-    }
-    if (isCombiningMark(codePoint)) {
-      end -= units;
-      continue;
-    }
-    const previous = end - units > 0 ? value.codePointAt(end - units - 1) : undefined;
-    if (previous === 0x200d) {
-      end -= units;
-      continue;
-    }
-    break;
-  }
-  return value.slice(0, end);
+  return fallbackPrefixOnGraphemeBoundary(value, maxCodeUnits);
 }
 
 function truncateDiagnosticMessage(message: string): string {
@@ -257,5 +326,7 @@ export function readToolPartDiagnostics(part: ToolPartTarget): ToolDiagnostic[] 
     return [];
   }
   const { metadata, filePath } = resolveTarget(part);
-  return readToolDiagnostics(metadata?.['diagnostics'], filePath);
+  const diagnostics =
+    metadata && hasOwn(metadata, 'diagnostics') ? metadata['diagnostics'] : undefined;
+  return readToolDiagnostics(diagnostics, filePath);
 }

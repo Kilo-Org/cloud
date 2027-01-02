@@ -159,6 +159,42 @@ describe('readToolDiagnostics', () => {
     expect(diagnostics).toEqual([{ severity: 1, message: `${'a'.repeat(399)}\u2026` }]);
   });
 
+  it('keeps grapheme clusters whole without Intl.Segmenter', async () => {
+    const nativeSegmenter = Intl.Segmenter;
+    Reflect.deleteProperty(Intl, 'Segmenter');
+    try {
+      vi.resetModules();
+      const fresh = await import('@kilocode/app-shared/tool-detail');
+      const truncate = (message: string) =>
+        fresh.readToolDiagnostics({ 'src/a.ts': [{ severity: 1, message }] }, 'src/a.ts')[0]
+          ?.message;
+
+      expect(truncate(`${'a'.repeat(399)}e\u0301`)).toBe(`${'a'.repeat(399)}\u2026`);
+      expect(truncate(`${'a'.repeat(398)}e\u0301${'b'.repeat(100)}`)).toBe(
+        `${'a'.repeat(398)}e\u0301\u2026`
+      );
+      expect(truncate(`${'a'.repeat(397)}\u{1F468}\u200D\u{1F469}`)).toBe(
+        `${'a'.repeat(397)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(399)}\uDC00${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(399)}\uDC00\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u{1F1E9}\u{1F1EA}${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u2026`
+      );
+      expect(truncate(`${'a'.repeat(398)}\u{1F44D}\u{1F3FD}${'b'.repeat(10)}`)).toBe(
+        `${'a'.repeat(398)}\u2026`
+      );
+    } finally {
+      Object.defineProperty(Intl, 'Segmenter', {
+        configurable: true,
+        value: nativeSegmenter,
+        writable: true,
+      });
+      vi.resetModules();
+    }
+  });
+
   it('rejects non-plain diagnostic entries and range objects', () => {
     const nonPlainEntry = Object.assign(new Map(), { severity: 1, message: 'not plain' });
     const nonPlainRange = Object.assign(new Map(), { start: { line: 0, character: 0 } });
@@ -271,6 +307,19 @@ describe('readToolPartDiagnostics', () => {
       );
 
       expect(readToolPartDiagnostics(part)).toEqual([{ severity: 1, message: 'input error' }]);
+    }
+  });
+
+  it('ignores inherited diagnostics on metadata', () => {
+    // oxlint-disable-next-line no-extend-native -- exercises prototype-safe metadata lookup on a plain object
+    Object.defineProperty(Object.prototype, 'diagnostics', {
+      configurable: true,
+      value: { 'src/a.ts': [{ severity: 1, message: 'inherited' }] },
+    });
+    try {
+      expect(readToolPartDiagnostics(makePart({}))).toEqual([]);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, 'diagnostics');
     }
   });
 

@@ -15,7 +15,7 @@ type SessionStorage = {
 
   // Parts (sorted by ID within their message)
   /**
-   * `authoritative` bypasses the tool lifecycle stale-update guard.
+   * `authoritative` skips the tool lifecycle stale-update guard.
    * `preserveOrderingEvidence` keeps the ordering evidence already stored for
    * an existing part instead of deriving it from this update, for
    * metadata-only rewrites.

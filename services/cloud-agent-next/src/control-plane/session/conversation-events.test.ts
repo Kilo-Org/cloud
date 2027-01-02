@@ -2130,6 +2130,57 @@ it('does not adopt omitted part text from a buffered part without a sessionID', 
   expect(payload.properties?.part?.text).not.toBe('unowned draft');
 });
 
+it('adopts omitted native part text from a buffered part in the same session', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_buffered_part_text_adopted';
+  const partId = 'prt_buffered_part_text_adopted';
+  const entityId = `part/${messageId}/${partId}`;
+  const part = {
+    id: partId,
+    messageID: messageId,
+    sessionID: kiloSessionId,
+    type: 'text' as const,
+    text: 'Stored text',
+  };
+  const rowId = queries.upsert({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: JSON.stringify({
+      type: 'message.part.updated',
+      event: 'message.part.updated',
+      properties: { part },
+    }),
+    timestamp: 1,
+    entityId,
+  });
+  partText.set(entityId, {
+    kind: 'part',
+    rowId,
+    sessionId,
+    timestamp: 1,
+    part,
+    text: 'Buffered text',
+  });
+
+  expect(
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: partId,
+          messageID: messageId,
+          sessionID: kiloSessionId,
+          type: 'text',
+        },
+      },
+    })
+  ).not.toBeNull();
+  expect(JSON.parse(queries.findByEntityId(entityId)?.payload ?? 'null')).toMatchObject({
+    properties: { part: { sessionID: kiloSessionId, text: 'Buffered text' } },
+  });
+});
+
 it('keeps a conversation message write scoped by an existing part session', async () => {
   const { queries, publish } = await fixture();
   const messageId = 'msg_conversation_part_scope';
@@ -2358,6 +2409,100 @@ it('checks the buffered parent session before appending to a buffered part', asy
   ).toBeNull();
   expect(partText.get(partEntityId, 'part')?.text).toBe('Draft');
   expect(queries.findByEntityId(partEntityId)).toBeNull();
+});
+
+it('checks the stored parent session before appending to a buffered part', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_buffered_part_stored_parent_scope';
+  const partId = 'prt_buffered_part_stored_parent_scope';
+  const partEntityId = `part/${messageId}/${partId}`;
+  publish({
+    type: 'message.updated',
+    properties: {
+      info: {
+        id: messageId,
+        sessionID: 'ses_other',
+        role: 'assistant',
+        time: { created: 1 },
+      },
+    },
+  });
+  partText.set(partEntityId, {
+    kind: 'part',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    part: {
+      id: partId,
+      messageID: messageId,
+      sessionID: kiloSessionId,
+      type: 'text',
+    },
+    text: 'Draft',
+  });
+
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: partId,
+        field: 'text',
+        delta: ' more',
+      },
+    })
+  ).toBeNull();
+  expect(partText.get(partEntityId, 'part')?.text).toBe('Draft');
+  expect(queries.findByEntityId(partEntityId)).toBeNull();
+});
+
+it('checks the stored part session before appending to a buffered part', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_buffered_part_stored_row_scope';
+  const partId = 'prt_buffered_part_stored_row_scope';
+  const partEntityId = `part/${messageId}/${partId}`;
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: partId,
+        messageID: messageId,
+        sessionID: 'ses_other',
+        type: 'text',
+        text: 'Stored',
+      },
+    },
+  });
+  const storedPayload = queries.findByEntityId(partEntityId)?.payload;
+  partText.set(partEntityId, {
+    kind: 'part',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    part: {
+      id: partId,
+      messageID: messageId,
+      sessionID: kiloSessionId,
+      type: 'text',
+    },
+    text: 'Draft',
+  });
+
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: partId,
+        field: 'text',
+        delta: ' more',
+      },
+    })
+  ).toBeNull();
+  expect(partText.get(partEntityId, 'part')?.text).toBe('Draft');
+  expect(queries.findByEntityId(partEntityId)?.payload).toBe(storedPayload);
 });
 
 it('allows a conversation message update scoped by its stored message session', async () => {
@@ -2816,6 +2961,177 @@ it('allows a native part update scoped by its stored part session', async () => 
   });
 });
 
+it('allows a native part delta when an owner scopes the message despite a foreign sibling', async () => {
+  const { queries, partText, publish } = await fixture();
+  const storeMessage = (messageId: string) =>
+    queries.upsertWithCursor({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({
+        type: 'message.updated',
+        event: 'message.updated',
+        properties: {
+          info: {
+            id: messageId,
+            sessionID: kiloSessionId,
+            role: 'assistant',
+            time: { created: 1 },
+          },
+        },
+      }),
+      timestamp: 1,
+      entityId: `message/${messageId}`,
+    });
+  const storePart = (messageId: string, partId: string, sessionID: string) =>
+    queries.upsertWithCursor({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({
+        type: 'message.part.updated',
+        event: 'message.part.updated',
+        properties: {
+          part: { id: partId, messageID: messageId, sessionID, type: 'text', text: 'Stored' },
+        },
+      }),
+      timestamp: 1,
+      entityId: `part/${messageId}/${partId}`,
+    });
+  const sendDelta = (messageId: string, partId: string) =>
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: partId,
+        field: 'text',
+        delta: ' more',
+      },
+    });
+
+  const storedParent = 'msg_delta_owner_stored_parent';
+  storeMessage(storedParent);
+  storePart(storedParent, 'prt_delta_owner_foreign_stored_parent', 'ses_other');
+  expect(sendDelta(storedParent, 'prt_delta_owner_new_stored_parent')).not.toBeNull();
+
+  const bufferedParent = 'msg_delta_owner_buffered_parent';
+  partText.set(`message/${bufferedParent}`, {
+    kind: 'message',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, version: 'v2' },
+      message: {
+        id: bufferedParent,
+        type: 'assistant',
+        time: { created: 1 },
+        content: [],
+      },
+    },
+  });
+  storePart(bufferedParent, 'prt_delta_owner_foreign_buffered_parent', 'ses_other');
+  expect(sendDelta(bufferedParent, 'prt_delta_owner_new_buffered_parent')).not.toBeNull();
+
+  const storedPart = 'msg_delta_owner_stored_part';
+  storePart(storedPart, 'prt_delta_owner_target', kiloSessionId);
+  storePart(storedPart, 'prt_delta_owner_foreign_stored_part', 'ses_other');
+  expect(sendDelta(storedPart, 'prt_delta_owner_target')).not.toBeNull();
+});
+
+it('allows a native part removal when an owner scopes the message despite a foreign sibling', async () => {
+  const { queries, partText, publish } = await fixture();
+  const storeMessage = (messageId: string) =>
+    queries.upsertWithCursor({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({
+        type: 'message.updated',
+        event: 'message.updated',
+        properties: {
+          info: {
+            id: messageId,
+            sessionID: kiloSessionId,
+            role: 'assistant',
+            time: { created: 1 },
+          },
+        },
+      }),
+      timestamp: 1,
+      entityId: `message/${messageId}`,
+    });
+  const storePart = (messageId: string, partId: string, sessionID: string) =>
+    queries.upsertWithCursor({
+      executionId: '',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({
+        type: 'message.part.updated',
+        event: 'message.part.updated',
+        properties: {
+          part: { id: partId, messageID: messageId, sessionID, type: 'text', text: 'Stored' },
+        },
+      }),
+      timestamp: 1,
+      entityId: `part/${messageId}/${partId}`,
+    });
+  const sendRemoval = (messageId: string, partId: string) =>
+    publish({
+      type: 'message.part.removed',
+      properties: { messageID: messageId, sessionID: kiloSessionId, partID: partId },
+    });
+
+  const storedParent = 'msg_removal_owner_stored_parent';
+  storeMessage(storedParent);
+  storePart(storedParent, 'prt_removal_owner_foreign_stored_parent', 'ses_other');
+  expect(sendRemoval(storedParent, 'prt_removal_owner_missing_stored_parent')).not.toBeNull();
+
+  const bufferedParent = 'msg_removal_owner_buffered_parent';
+  partText.set(`message/${bufferedParent}`, {
+    kind: 'message',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, version: 'v2' },
+      message: {
+        id: bufferedParent,
+        type: 'assistant',
+        time: { created: 1 },
+        content: [],
+      },
+    },
+  });
+  storePart(bufferedParent, 'prt_removal_owner_foreign_buffered_parent', 'ses_other');
+  expect(sendRemoval(bufferedParent, 'prt_removal_owner_missing_buffered_parent')).not.toBeNull();
+
+  const storedPart = 'msg_removal_owner_stored_part';
+  storePart(storedPart, 'prt_removal_owner_target', kiloSessionId);
+  storePart(storedPart, 'prt_removal_owner_foreign_stored_part', 'ses_other');
+  expect(sendRemoval(storedPart, 'prt_removal_owner_target')).not.toBeNull();
+
+  const bufferedPart = 'msg_removal_owner_buffered_part';
+  partText.set(`part/${bufferedPart}/prt_removal_owner_buffered_target`, {
+    kind: 'part',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    part: {
+      id: 'prt_removal_owner_buffered_target',
+      messageID: bufferedPart,
+      sessionID: kiloSessionId,
+      type: 'text',
+    },
+    text: 'Draft',
+  });
+  storePart(bufferedPart, 'prt_removal_owner_foreign_buffered_part', 'ses_other');
+  expect(sendRemoval(bufferedPart, 'prt_removal_owner_buffered_target')).not.toBeNull();
+});
+
 it('reads stored part session ids from payloads without an event name', async () => {
   const { queries, publish } = await fixture();
   const messageId = 'msg_type_only_part_scope';
@@ -2904,6 +3220,96 @@ it('ignores a native part delta when the buffered part belongs to another sessio
   ).toBeNull();
   expect(partText.get(partEntityId, 'part')?.text).toBe('Other draft');
   expect(queries.findByEntityId(partEntityId)).toBeNull();
+});
+
+it('allows a native part delta on a buffered part when a foreign sibling exists', async () => {
+  const { partText, publish } = await fixture();
+  const messageId = 'msg_native_delta_buffered_sibling_allowed';
+  const partId = 'prt_native_delta_buffered_sibling_allowed';
+  const partEntityId = `part/${messageId}/${partId}`;
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_native_delta_foreign_sibling',
+        messageID: messageId,
+        sessionID: 'ses_other',
+        type: 'text',
+        text: 'Foreign sibling',
+      },
+    },
+  });
+  partText.set(partEntityId, {
+    kind: 'part',
+    rowId: 1,
+    sessionId,
+    timestamp: 1,
+    part: {
+      id: partId,
+      messageID: messageId,
+      sessionID: kiloSessionId,
+      type: 'text',
+    },
+    text: 'Draft',
+  });
+
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: partId,
+        field: 'text',
+        delta: ' more',
+      },
+    })
+  ).not.toBeNull();
+  expect(partText.get(partEntityId, 'part')?.text).toBe('Draft more');
+});
+
+it('keeps a message update scoped by a stored removal owner', async () => {
+  const { queries, publish } = await fixture();
+  const messageId = 'msg_stored_removal_owner';
+  queries.upsert({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: JSON.stringify({
+      type: 'message.removed',
+      event: 'message.removed',
+      properties: { messageID: messageId, sessionID: 'ses_other' },
+    }),
+    timestamp: 1,
+    entityId: `message/${messageId}`,
+  });
+
+  expect(
+    publish({
+      type: 'message.updated',
+      properties: {
+        info: {
+          id: messageId,
+          sessionID: kiloSessionId,
+          role: 'assistant',
+          time: { created: 1 },
+        },
+      },
+    })
+  ).toBeNull();
+  expect(
+    publish({
+      type: 'message.updated',
+      properties: {
+        info: {
+          id: messageId,
+          sessionID: 'ses_other',
+          role: 'assistant',
+          time: { created: 1 },
+        },
+      },
+    })
+  ).not.toBeNull();
 });
 
 it('ignores message-level writes and new parts when only a part from another session exists', async () => {
@@ -3041,6 +3447,141 @@ it('ignores message-level writes and new parts when only a buffered part belongs
   expect(queries.findByEntityId(`message/${messageId}`)).toBeNull();
   expect(queries.findByEntityId(`part/${messageId}/prt_buffered_owner_new`)).toBeNull();
   expect(partText.get(`part/${messageId}/prt_buffered_foreign`, 'part')?.text).toBe('Draft');
+});
+
+it('ignores a native part removal when only a buffered sibling part belongs to another session', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_buffered_sibling_removal';
+  const bufferedEntityId = `part/${messageId}/prt_buffered_sibling_foreign`;
+  const foreignPart = {
+    id: 'prt_buffered_sibling_foreign',
+    messageID: messageId,
+    sessionID: 'ses_other',
+    type: 'text' as const,
+  };
+  const rowId = queries.upsert({
+    executionId: '',
+    sessionId,
+    streamEventType: 'kilocode',
+    payload: JSON.stringify({
+      type: 'message.part.updated',
+      event: 'message.part.updated',
+      properties: { part: foreignPart },
+    }),
+    timestamp: 1,
+    entityId: bufferedEntityId,
+  });
+  partText.set(bufferedEntityId, {
+    kind: 'part',
+    rowId,
+    sessionId,
+    timestamp: 1,
+    part: foreignPart,
+    text: 'Draft',
+  });
+
+  expect(
+    publish({
+      type: 'message.part.removed',
+      properties: {
+        messageID: messageId,
+        sessionID: kiloSessionId,
+        partID: 'prt_buffered_sibling_missing',
+      },
+    })
+  ).toBeNull();
+  expect(queries.findByEntityId(`part/${messageId}/prt_buffered_sibling_missing`)).toBeNull();
+  expect(partText.get(bufferedEntityId, 'part')?.text).toBe('Draft');
+});
+
+it('ignores message-level writes when only a warm buffered part belongs to another session', async () => {
+  const { queries, partText, publish } = await fixture();
+  const messageId = 'msg_warm_buffered_sibling_foreign';
+  const partId = 'prt_warm_buffered_sibling_foreign';
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: partId,
+        messageID: messageId,
+        sessionID: 'ses_other',
+        type: 'text',
+        text: 'Stored',
+      },
+    },
+  });
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: messageId,
+        sessionID: 'ses_other',
+        partID: partId,
+        field: 'text',
+        delta: ' more',
+      },
+    })
+  ).not.toBeNull();
+  partText.flush();
+  expect(partText.get(`part/${messageId}/${partId}`, 'part')?.text).toBe('Stored more');
+
+  expect(
+    publish({
+      type: 'message.updated',
+      properties: {
+        info: {
+          id: messageId,
+          sessionID: kiloSessionId,
+          role: 'assistant',
+          time: { created: 1 },
+        },
+      },
+    })
+  ).toBeNull();
+  expect(queries.findByEntityId(`message/${messageId}`)).toBeNull();
+});
+
+it('ignores buffered parts under another message when checking message ownership', async () => {
+  const { queries, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_other_owner',
+        messageID: 'msg_owner_scope_longer',
+        sessionID: 'ses_other',
+        type: 'text',
+        text: 'Other',
+      },
+    },
+  });
+  expect(
+    publish({
+      type: 'message.part.delta',
+      properties: {
+        messageID: 'msg_owner_scope_longer',
+        sessionID: 'ses_other',
+        partID: 'prt_other_owner',
+        field: 'text',
+        delta: ' draft',
+      },
+    })
+  ).not.toBeNull();
+
+  expect(
+    publish({
+      type: 'message.updated',
+      properties: {
+        info: {
+          id: 'msg_owner_scope',
+          sessionID: kiloSessionId,
+          role: 'assistant',
+          time: { created: 1 },
+        },
+      },
+    })
+  ).not.toBeNull();
+  expect(queries.findByEntityId('message/msg_owner_scope')).not.toBeNull();
 });
 
 it.each([

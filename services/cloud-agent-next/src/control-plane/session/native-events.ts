@@ -160,6 +160,27 @@ export function persistSessionEvent(input: {
     flushIfNotDelta();
     return stored(0, 0);
   };
+  const hasUnclaimedPartConflict = (
+    owners: readonly unknown[],
+    messageId: string,
+    sessionId: string
+  ): boolean =>
+    !owners.some(hasOwner) &&
+    hasConflictingMessagePartOwner(queries, input.partText, messageId, sessionId);
+  const readPartOwnerState = (messageId: string, partEntityId: string, sessionId: string) => {
+    const parentEntityId = getMessageItemIdentity(messageId);
+    const bufferedParent = input.partText.get(parentEntityId, 'message');
+    const bufferedParentOwner = bufferedParent?.properties.sessionID;
+    if (conflictsWithOwner(bufferedParentOwner, sessionId)) return null;
+    const parent = queries.findByEntityId(parentEntityId);
+    const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
+    if (conflictsWithOwner(parentOwner, sessionId)) return null;
+    const bufferedPart = input.partText.get(partEntityId, 'part');
+    const bufferedPartOwner =
+      bufferedPart === undefined ? undefined : partSessionId(bufferedPart.part);
+    if (conflictsWithOwner(bufferedPartOwner, sessionId)) return null;
+    return { bufferedParentOwner, parentOwner, bufferedPart, bufferedPartOwner };
+  };
 
   if (type === 'message.updated') {
     const parsed = infoSchema.safeParse(properties.info);
@@ -176,9 +197,11 @@ export function persistSessionEvent(input: {
       return null;
     }
     if (
-      !hasOwner(previousOwner) &&
-      !hasOwner(bufferedMessageOwner) &&
-      hasConflictingMessagePartOwner(queries, input.partText, parsed.data.id, parsed.data.sessionID)
+      hasUnclaimedPartConflict(
+        [previousOwner, bufferedMessageOwner],
+        parsed.data.id,
+        parsed.data.sessionID
+      )
     ) {
       return null;
     }
@@ -201,36 +224,17 @@ export function persistSessionEvent(input: {
     const parsed = partSchema.safeParse(properties.part);
     if (!parsed.success) return liveOnly();
     entityId = `part/${parsed.data.messageID}/${parsed.data.id}`;
-    const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
-    const bufferedParent = input.partText.get(parentEntityId, 'message');
-    const bufferedParentOwner = bufferedParent?.properties.sessionID;
-    if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
-      return null;
-    }
-    const parent = queries.findByEntityId(parentEntityId);
-    const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
-    if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {
-      return null;
-    }
-    const bufferedPart = input.partText.get(entityId, 'part');
-    const bufferedPartOwner =
-      bufferedPart === undefined ? undefined : partSessionId(bufferedPart.part);
-    if (conflictsWithOwner(bufferedPartOwner, parsed.data.sessionID)) {
-      return null;
-    }
+    const ownerState = readPartOwnerState(parsed.data.messageID, entityId, parsed.data.sessionID);
+    if (ownerState === null) return null;
+    const { bufferedParentOwner, parentOwner, bufferedPart, bufferedPartOwner } = ownerState;
     const previous = queries.findByEntityId(entityId);
     const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
     if (conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
       return null;
     }
     if (
-      !hasOwner(bufferedParentOwner) &&
-      !hasOwner(parentOwner) &&
-      !hasOwner(bufferedPartOwner) &&
-      !hasOwner(previousOwner) &&
-      hasConflictingMessagePartOwner(
-        queries,
-        input.partText,
+      hasUnclaimedPartConflict(
+        [bufferedParentOwner, parentOwner, bufferedPartOwner, previousOwner],
         parsed.data.messageID,
         parsed.data.sessionID
       )
@@ -270,18 +274,18 @@ export function persistSessionEvent(input: {
     if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
       return null;
     }
+    const parent = queries.findByEntityId(parentEntityId);
+    const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
+    if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {
+      return null;
+    }
+    const previous = queries.findByEntityId(entityId);
+    const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
+    if (conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
+      return null;
+    }
     let buffered = input.partText.get(entityId, 'part');
     if (buffered === undefined) {
-      const parent = queries.findByEntityId(parentEntityId);
-      const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
-      if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {
-        return null;
-      }
-      const previous = queries.findByEntityId(entityId);
-      const previousOwner = previous === null ? undefined : storedEventSessionId(previous.payload);
-      if (conflictsWithOwner(previousOwner, parsed.data.sessionID)) {
-        return null;
-      }
       const priorPayload = previous === null ? undefined : readNativeEventPayload(previous.payload);
       if (priorPayload?.type === 'message.part.removed') return null;
       const prior = partSchema.safeParse(priorPayload?.properties.part);
@@ -299,12 +303,8 @@ export function persistSessionEvent(input: {
       }
       if (
         buffered === undefined &&
-        !hasOwner(bufferedParentOwner) &&
-        !hasOwner(parentOwner) &&
-        !hasOwner(previousOwner) &&
-        hasConflictingMessagePartOwner(
-          queries,
-          input.partText,
+        hasUnclaimedPartConflict(
+          [bufferedParentOwner, parentOwner, previousOwner],
           parsed.data.messageID,
           parsed.data.sessionID
         )
@@ -356,31 +356,12 @@ export function persistSessionEvent(input: {
       return null;
     }
     if (type === 'message.part.removed') {
-      const parentEntityId = getMessageItemIdentity(parsed.data.messageID);
-      const bufferedParent = input.partText.get(parentEntityId, 'message');
-      const bufferedParentOwner = bufferedParent?.properties.sessionID;
-      if (conflictsWithOwner(bufferedParentOwner, parsed.data.sessionID)) {
-        return null;
-      }
-      const parent = queries.findByEntityId(parentEntityId);
-      const parentOwner = parent === null ? undefined : storedEventSessionId(parent.payload);
-      if (conflictsWithOwner(parentOwner, parsed.data.sessionID)) {
-        return null;
-      }
-      const bufferedPart = input.partText.get(entityId, 'part');
-      const bufferedPartOwner =
-        bufferedPart === undefined ? undefined : partSessionId(bufferedPart.part);
-      if (conflictsWithOwner(bufferedPartOwner, parsed.data.sessionID)) {
-        return null;
-      }
+      const ownerState = readPartOwnerState(parsed.data.messageID, entityId, parsed.data.sessionID);
+      if (ownerState === null) return null;
+      const { bufferedParentOwner, parentOwner, bufferedPartOwner } = ownerState;
       if (
-        !hasOwner(previousOwner) &&
-        !hasOwner(bufferedParentOwner) &&
-        !hasOwner(parentOwner) &&
-        !hasOwner(bufferedPartOwner) &&
-        hasConflictingMessagePartOwner(
-          queries,
-          input.partText,
+        hasUnclaimedPartConflict(
+          [previousOwner, bufferedParentOwner, parentOwner, bufferedPartOwner],
           parsed.data.messageID,
           parsed.data.sessionID
         )
@@ -394,11 +375,8 @@ export function persistSessionEvent(input: {
         return null;
       }
       if (
-        !hasOwner(previousOwner) &&
-        !hasOwner(bufferedMessageOwner) &&
-        hasConflictingMessagePartOwner(
-          queries,
-          input.partText,
+        hasUnclaimedPartConflict(
+          [previousOwner, bufferedMessageOwner],
           parsed.data.messageID,
           parsed.data.sessionID
         )

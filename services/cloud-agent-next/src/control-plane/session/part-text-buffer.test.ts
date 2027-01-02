@@ -878,4 +878,31 @@ describe('createPartTextBuffer', () => {
     expect(batches).toEqual([[1]]);
     buffer.clear();
   });
+
+  it('reports part session ids from dirty rows and the warm cache for one message', () => {
+    const buffer = createPartTextBuffer({
+      queries: { updateBufferedTextRows() {} },
+      onFlushError: error => {
+        throw error;
+      },
+    });
+    const ownedPart = (id: string, messageID: string, sessionID: string, rowId: number) => ({
+      kind: 'part' as const,
+      rowId,
+      sessionId: 'workspace_test',
+      timestamp: 1,
+      part: { id, messageID, sessionID, type: 'text' },
+      text: 'Draft',
+    });
+    buffer.set('part/msg_a/prt_warm', ownedPart('prt_warm', 'msg_a', 'ses_warm', 1));
+    buffer.flush();
+    buffer.set('part/msg_a/prt_dirty', ownedPart('prt_dirty', 'msg_a', 'ses_dirty', 2));
+    buffer.set(
+      'part/msg_a_longer/prt_other',
+      ownedPart('prt_other', 'msg_a_longer', 'ses_other', 3)
+    );
+
+    expect(buffer.partSessionIds('msg_a').sort()).toEqual(['ses_dirty', 'ses_warm']);
+    buffer.clear();
+  });
 });

@@ -3,6 +3,7 @@ import {
   storedConversationMessagePayloadSchema,
   storedConversationMessageSchema,
   storedEventEnvelopeSchema,
+  storedEventSessionId,
   storedMessageInfoSchema,
   storedMessageInfoWriteSchema,
   storedMessageUpdatedPayloadSchema,
@@ -185,5 +186,30 @@ describe('stored session event payload schemas', () => {
         partID: 42,
       }).success
     ).toBe(false);
+  });
+
+  it('extracts non-empty owning session ids from stored event data', () => {
+    const envelope = (event: string, properties: Record<string, unknown>) =>
+      JSON.stringify({ type: event, event, properties });
+    expect(
+      storedEventSessionId(envelope('conversation.message.updated', { sessionID: kiloSessionId }))
+    ).toBe(kiloSessionId);
+    expect(storedEventSessionId(envelope('message.removed', { sessionID: kiloSessionId }))).toBe(
+      kiloSessionId
+    );
+    expect(
+      storedEventSessionId(envelope('message.part.removed', { sessionID: kiloSessionId }))
+    ).toBe(kiloSessionId);
+    expect(
+      storedEventSessionId(envelope('message.updated', { info: { sessionID: kiloSessionId } }))
+    ).toBe(kiloSessionId);
+    expect(
+      storedEventSessionId(envelope('message.part.updated', { part: { sessionID: kiloSessionId } }))
+    ).toBe(kiloSessionId);
+    expect(storedEventSessionId(envelope('message.removed', { sessionID: '' }))).toBeUndefined();
+    expect(
+      storedEventSessionId(envelope('message.updated', { info: { sessionID: 42 } }))
+    ).toBeUndefined();
+    expect(storedEventSessionId('not json')).toBeUndefined();
   });
 });

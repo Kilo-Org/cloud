@@ -1781,6 +1781,58 @@ describe('turn resubmission', () => {
     ]);
   });
 
+  it('resubmits when a restart abort cause is a DOMException that is not an Error', async () => {
+    class NonErrorDOMException {
+      readonly name: string;
+      readonly message: string;
+      constructor(message: string, name: string) {
+        this.message = message;
+        this.name = name;
+      }
+    }
+    const originalDOMException = globalThis.DOMException;
+    Object.assign(globalThis, { DOMException: NonErrorDOMException });
+    try {
+      const h = createHarness();
+      const spec = routeSpec();
+      h.registerRoute(spec);
+      h.client(spec).setPromptImpl(
+        opts =>
+          new Promise<void>((_resolve, reject) => {
+            opts.signal?.addEventListener(
+              'abort',
+              () =>
+                reject(
+                  new Error('Async prompt failed', {
+                    cause: new NonErrorDOMException('The operation was aborted.', 'AbortError'),
+                  })
+                ),
+              { once: true }
+            );
+          })
+      );
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      h.retireClient(spec);
+      h.manager.onRuntimeRestart({ directory: DIRECTORY, reason: 'hang', key: DIRECTORY });
+      await settle();
+      expect(h.client(spec).prompts.map(call => call.messageId)).toEqual(['m1']);
+      expect(outcomeFrames(h.frames)).toEqual([]);
+      h.manager.observeKiloEvent(completedKiloTurn());
+      await settle();
+      expect(outcomeFrames(h.frames)).toEqual([
+        {
+          type: 'session.outcome',
+          sessionId: SESSION_ID,
+          status: 'completed',
+          lastMessageId: 'm1',
+        },
+      ]);
+    } finally {
+      Object.assign(globalThis, { DOMException: originalDOMException });
+    }
+  });
+
   it.each(['hang', 'credentials'] as const)(
     'does not spend recovery on the first dispatch of a prompt received during %s restart',
     async reason => {

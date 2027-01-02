@@ -356,8 +356,10 @@ function automaticPermissionReply(
 /** The client may wrap the fetch abort as the `cause` of its own error. */
 function isCancelledBy(error: unknown, signal: AbortSignal): boolean {
   let current: unknown = error;
-  for (let depth = 0; signal.aborted && depth < 5 && current instanceof Error; depth++) {
+  for (let depth = 0; signal.aborted && depth < 5; depth++) {
+    if (!(current instanceof Error || current instanceof DOMException)) return false;
     if (current === signal.reason || current.name === 'AbortError') return true;
+    if (!(current instanceof Error)) return false;
     current = current.cause;
   }
   return false;

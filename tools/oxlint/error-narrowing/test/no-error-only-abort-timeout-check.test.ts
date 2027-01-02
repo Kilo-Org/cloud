@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -8,48 +8,6 @@ import { fileURLToPath } from 'node:url';
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 const repositoryRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
 const oxlintBinary = path.join(repositoryRoot, 'node_modules', '.bin', 'oxlint');
-
-const stripJsonComments = (input: string): string => {
-  let output = '';
-  let inString = false;
-  let escaped = false;
-  for (let index = 0; index < input.length; index++) {
-    const char = input[index];
-    if (inString) {
-      output += char;
-      if (escaped) {
-        escaped = false;
-      } else if (char === '\\') {
-        escaped = true;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      output += char;
-      continue;
-    }
-    if (char === '/' && input[index + 1] === '/') {
-      while (index < input.length && input[index] !== '\n') {
-        index++;
-      }
-      output += '\n';
-      continue;
-    }
-    if (char === '/' && input[index + 1] === '*') {
-      index += 2;
-      while (index < input.length && !(input[index] === '*' && input[index + 1] === '/')) {
-        index++;
-      }
-      index++;
-      continue;
-    }
-    output += char;
-  }
-  return output;
-};
 
 type OxlintOutput = {
   readonly diagnostics: readonly {
@@ -113,29 +71,70 @@ test('accepts DOMException-aware checks, other names, and non-name properties', 
   assert.equal(exitCode, 0);
 });
 
-test('enables the rule across services and packages while excluding tests and fixtures', () => {
-  const config = JSON.parse(
-    stripJsonComments(readFileSync(path.join(repositoryRoot, '.oxlintrc.json'), 'utf8'))
-  ) as {
-    readonly overrides: readonly {
-      readonly files?: readonly string[];
-      readonly excludeFiles?: readonly string[];
-      readonly rules?: Readonly<Record<string, string>>;
-    }[];
+test('enforces the rule on services and packages through the repository config', async () => {
+  const runRootOxlint = (files: readonly string[]) => {
+    const { promise, resolve } = Promise.withResolvers<{
+      exitCode: number | undefined;
+      stdout: string;
+    }>();
+    execFile(
+      oxlintBinary,
+      ['--config', '.oxlintrc.json', '--format', 'json', ...files],
+      { cwd: repositoryRoot },
+      (error, stdout) => {
+        resolve({
+          exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
+          stdout,
+        });
+      }
+    );
+    return promise;
   };
-  const override = config.overrides.find(
-    candidate => candidate.rules?.['error-narrowing/no-error-only-abort-timeout-check'] === 'error'
-  );
+  const source = [
+    'declare const error: unknown;',
+    "export const timedOut = error instanceof Error && error.name === 'TimeoutError';",
+    '',
+  ].join('\n');
+  const directories = [
+    mkdtempSync(path.join(repositoryRoot, 'services', '.error-narrowing-probe-')),
+    mkdtempSync(path.join(repositoryRoot, 'packages', '.error-narrowing-probe-')),
+  ];
+  try {
+    const sourceProbes = directories.map(directory => path.join(directory, 'probe.ts'));
+    const ignoredProbes = directories.flatMap(directory => {
+      const fixtureDirectory = path.join(directory, 'fixtures');
+      mkdirSync(fixtureDirectory, { recursive: true });
+      return [path.join(directory, 'probe.test.ts'), path.join(fixtureDirectory, 'probe.ts')];
+    });
+    for (const probe of [...sourceProbes, ...ignoredProbes]) {
+      writeFileSync(probe, source);
+    }
+    const relativePaths = (files: readonly string[]) =>
+      files.map(file => path.relative(repositoryRoot, file));
 
-  assert.ok(override);
-  assert.deepEqual([...(override.files ?? [])].sort(), ['packages/**/*.ts', 'services/**/*.ts']);
-  for (const pattern of [
-    '**/*.test.ts',
-    '**/__tests__/**/*.ts',
-    '**/test/**/*.ts',
-    '**/tests/**/*.ts',
-    '**/fixtures/**/*.ts',
-  ]) {
-    assert.ok(override.excludeFiles?.includes(pattern), `missing exclusion: ${pattern}`);
+    const invalid = await runRootOxlint(relativePaths(sourceProbes));
+    const invalidReport = JSON.parse(invalid.stdout) as OxlintOutput;
+    const invalidCodes = invalidReport.diagnostics
+      .filter(diagnostic => diagnostic.code.startsWith('error-narrowing('))
+      .map(diagnostic => diagnostic.code);
+    assert.equal(invalidCodes.length, sourceProbes.length);
+    assert.ok(
+      invalidCodes.every(code => code === 'error-narrowing(no-error-only-abort-timeout-check)')
+    );
+    assert.equal(invalid.exitCode, 1);
+
+    const ignored = await runRootOxlint(relativePaths(ignoredProbes));
+    const ignoredReport = JSON.parse(ignored.stdout) as OxlintOutput;
+    assert.deepEqual(
+      ignoredReport.diagnostics.filter(diagnostic =>
+        diagnostic.code.startsWith('error-narrowing(')
+      ),
+      []
+    );
+    assert.equal(ignored.exitCode, 0);
+  } finally {
+    for (const directory of directories) {
+      rmSync(directory, { recursive: true, force: true });
+    }
   }
 });

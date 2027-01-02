@@ -24,7 +24,7 @@ import {
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
 } from './session-delete-serialization';
-import { removeWorkspaceSessionTabs } from './hosted-workspace-session';
+import { removeWorkspaceSessionTabsBatch } from './hosted-workspace-session';
 import { revokeSessionShareGenerations } from './session-share-token';
 import { lockSessionRetirement } from './session-row';
 import {
@@ -371,7 +371,7 @@ export function commitPersonalSessionErase(
       })
       .from(cli_sessions_v2)
       .where(owned);
-    await lockWorktreeManifests(
+    const lockedManifests = await lockWorktreeManifests(
       tx,
       worktrees.flatMap(row => (row.worktreeId == null ? [] : [row.worktreeId]))
     );
@@ -385,8 +385,8 @@ export function commitPersonalSessionErase(
       git_branch: cli_sessions_v2.git_branch,
       created_on_platform: cli_sessions_v2.created_on_platform,
     });
-    for (const row of rows) await removeWorkspaceSessionTabs(tx, kiloUserId, row);
-    await removeDeletedSessionsFromManifests(tx, rows);
+    await removeWorkspaceSessionTabsBatch(tx, kiloUserId, rows);
+    await removeDeletedSessionsFromManifests(tx, rows, lockedManifests);
     await tx.execute(sql`
       INSERT INTO ${cli_session_retirements}
         (kilo_user_id, session_id, erase_root_session_id, erase_after)

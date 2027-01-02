@@ -1,17 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
-import { Hono } from 'hono';
 import type { DeleteHostedWorkspaceSessionParams } from '@kilocode/session-ingest-contracts';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
-import { createDrizzleClient } from '@kilocode/db/client';
 import { formatSandboxV1OperationKey } from '@kilocode/db/operation-ledger';
 import {
   agent_environment_profiles,
   cli_sessions_v2,
   cloud_agent_environments,
   cloud_agent_worktrees,
-  kilocode_users,
   operation_ledgers,
   organization_memberships,
   organizations,
@@ -19,18 +16,22 @@ import {
 import type { WorkspaceSpecRecord } from '../../src/control-plane/sandbox/workspace-spec.js';
 import type * as ContainersProviderModule from '../../src/sandbox-control/cloudflare-containers-provider.js';
 import type * as DiagnosticsModule from '../../src/sandbox-control/diagnostics.js';
-import type { HonoContext } from '../../src/hono-context.js';
 import type { Env } from '../../src/types.js';
 import { resolvePlacement } from '../../src/v1/admission.js';
 import type * as Admission from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
 import { claimIdempotency, requestHash } from '../../src/v1/idempotency.js';
-import { registerV1Routes } from '../../src/v1/routes.js';
 import { sandboxInfoSchema } from '../../src/v1/schemas.js';
 import { loadChat, publicSandboxId, sandboxIdForWorktree } from '../../src/v1/workspaces.js';
-import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/workspace-peer.js';
+import type { V1WorkspaceControl } from '../../src/v1/workspace-peer.js';
 import { deleteHostedWorkspaceSessionRows } from '../../../session-ingest/src/services/hosted-workspace-session';
 import { registerCloudAgentWorkspace } from '../../../session-ingest/src/services/workspace-registration';
+import {
+  createV1BranchFetchMock,
+  createV1DatabaseFixture,
+  createV1Http,
+  createV1WorkspaceStubs,
+} from './v1-sandbox-harness.js';
 
 vi.mock('../../src/v1/auth.js', () => ({
   authenticateV1: async () => auth,
@@ -51,16 +52,8 @@ vi.mock('../../src/sandbox-control/diagnostics.js', async importOriginal => ({
   logControlDiagnostic: diagnostics.log,
 }));
 
-const connectionString = process.env.POSTGRES_URL;
-if (
-  !connectionString ||
-  !['localhost', '127.0.0.1', '[::1]'].includes(new URL(connectionString).hostname)
-) {
-  throw new Error('Sandbox admission tests require a migrated local test database');
-}
-const client = createDrizzleClient({ connectionString, ssl: false });
-const userId = `oauth/test-${randomUUID()}`;
-const orgId = randomUUID();
+const database = createV1DatabaseFixture();
+const { connectionString, client, userId, orgId } = database;
 const integrationId = randomUUID();
 let auth = { principal: { userId, orgId: null } } as V1Auth;
 const now = new Date().toISOString();
@@ -105,11 +98,10 @@ async function withFactoryGrant(test: (grantId: string) => Promise<void>) {
   }
 }
 
-const summaries = new Map<string, V1WorkspaceSummary>();
-const readSummary = vi.fn(
-  async (sandboxId: string): Promise<V1WorkspaceSummary> =>
-    summaries.get(sandboxId) ?? { workspace: null, status: 'unknown' as const }
-);
+const { summaries, readSummary, adopt, prepare } = createV1WorkspaceStubs({
+  adopted: { desiredState: 'stopped', status: 'sleeping' },
+  prepareMarksReady: true,
+});
 const establishFromWorkspace = vi.fn(async () => 'ready');
 const register = vi.fn((input: Parameters<typeof registerCloudAgentWorkspace>[1]) =>
   registerCloudAgentWorkspace(env as never, input)
@@ -140,33 +132,6 @@ const deleteSandboxControl = vi.fn(async () => ({
   deleted: true as const,
   cleanup: 'complete' as const,
 }));
-const adopt = vi.fn(
-  async (sandboxId: string, input: Pick<WorkspaceSpecRecord, 'workspaceId' | 'spec'>) => {
-    const workspace = {
-      ...input,
-      contract: 'sandbox_v1',
-      origin: 'sandbox-v1',
-      desiredState: 'stopped',
-      specRevision: 1,
-      lastError: null,
-    } as WorkspaceSpecRecord;
-    summaries.set(sandboxId, { workspace, status: 'sleeping' });
-    return { specRevision: workspace.specRevision, spec: workspace.spec };
-  }
-);
-const prepare = vi.fn(
-  async (
-    sandboxId: string,
-    _input?: Parameters<V1WorkspaceControl['prepareV1WorkspaceSandbox']>[0]
-  ): Promise<{ error?: { code: string; message: string; retryable: boolean } }> => {
-    const workspace = summaries.get(sandboxId)?.workspace;
-    if (workspace === undefined || workspace === null) throw new Error('Workspace missing');
-    workspace.desiredState = 'ready';
-    summaries.set(sandboxId, { workspace, status: 'active' });
-    return {};
-  }
-);
-
 // The generic lookup also accepts an installation a member owns personally.
 const freshGitCredential = vi.fn(async () => ({ success: true, token: 'fixture-git-value' }));
 // The exact-owner lookup the Sandbox DO also issues with.
@@ -268,24 +233,12 @@ const env = {
   },
 } as unknown as Env;
 
-const app = new Hono<HonoContext>();
-registerV1Routes(app);
-const ctx = { waitUntil() {}, passThroughOnException() {}, props: {} };
-function http(method: string, path: string, body?: unknown, key?: string, options?: HeadersInit) {
-  const headers = new Headers({ 'content-type': 'application/json' });
-  new Headers(options).forEach((value, name) => headers.set(name, value));
-  if (key !== undefined) headers.set('idempotency-key', key);
-  return app.request(
-    `https://example.test${path}`,
-    { method, headers, body: typeof body === 'string' ? body : JSON.stringify(body) },
-    env,
-    ctx
-  );
-}
+const http = createV1Http(env);
 
-let defaultBranchAnswer: { status: number; branch?: string } = { status: 200, branch: 'main' };
-let branchLookupUrls: string[] = [];
-const originalFetch = globalThis.fetch;
+const branchFetch = createV1BranchFetchMock({
+  allowedHosts: ['api.github.com', 'gitlab.com'],
+  defaultBranch: 'main',
+});
 
 const ledgers = () =>
   and(eq(operation_ledgers.kilo_user_id, userId), eq(operation_ledgers.domain, 'sandbox_v1'));
@@ -297,26 +250,8 @@ async function clearRows() {
 }
 
 beforeAll(async () => {
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-    );
-    if (url.hostname !== 'api.github.com' && url.hostname !== 'gitlab.com') {
-      throw new Error(`Unexpected outbound request ${url.toString()}`);
-    }
-    branchLookupUrls.push(url.toString());
-    return defaultBranchAnswer.status === 200
-      ? Response.json({ default_branch: defaultBranchAnswer.branch ?? 'main' })
-      : new Response('unavailable', { status: defaultBranchAnswer.status });
-  }) as typeof fetch;
-  await client.db.insert(kilocode_users).values({
-    id: userId,
-    google_user_email: `${randomUUID()}@example.test`,
-    google_user_name: 'Sandbox fixture',
-    google_user_image_url: '',
-    stripe_customer_id: '',
-  });
-  await client.db.insert(organizations).values({ id: orgId, name: 'Test tenant' });
+  branchFetch.install();
+  await database.seed();
 });
 
 beforeEach(async () => {
@@ -328,8 +263,7 @@ beforeEach(async () => {
   readSummary.mockReset();
   wake.mockReset();
   vi.mocked(resolvePlacement).mockResolvedValue(managed);
-  defaultBranchAnswer = { status: 200, branch: 'main' };
-  branchLookupUrls = [];
+  branchFetch.reset();
   env.ENVIRONMENT = 'development';
   env.SANDBOX_V1_ENABLED_IDS = userId;
 });
@@ -416,7 +350,8 @@ it.each(['workflow', 'pat'] as const)(
         repositoryAuthority: { integrationId, repositoryId: 42 },
         payer: { type: 'org', id: orgId },
       });
-      expect(adopted?.placement).toEqual({ provider: 'kilo-managed' });
+      expect(adopted?.provider).toBe('kilo-managed');
+      expect(adopted?.placement).toEqual({});
       expect(adopted?.factoryGrantId).toBe(credential === 'workflow' ? grantId : undefined);
       expect(prepare.mock.calls[0]?.[1]).toMatchObject({
         spec: { git: { url: 'https://github.com/O/R.git' } },
@@ -501,14 +436,15 @@ it('refuses missing or unproven controls and incorrect repositories before alloc
 });
 
 afterAll(async () => {
-  globalThis.fetch = originalFetch;
-  await clearRows();
-  await client.db
-    .delete(organization_memberships)
-    .where(eq(organization_memberships.organization_id, orgId));
-  await client.db.delete(organizations).where(eq(organizations.id, orgId));
-  await client.db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
-  await client.pool.end();
+  branchFetch.restore();
+  await database.teardown({
+    clearRows,
+    extraCleanup: async () => {
+      await client.db
+        .delete(organization_memberships)
+        .where(eq(organization_memberships.organization_id, orgId));
+    },
+  });
 });
 
 it('preserves a live claim past retention, then fences a takeover from a stale claimant', async () => {
@@ -731,12 +667,12 @@ it('resumes POST create from the adopted placement when a default changes within
 });
 
 it('resolves the repository default branch for a create without a branch', async () => {
-  defaultBranchAnswer = { status: 200, branch: 'trunk' };
+  branchFetch.answer = { status: 200, branch: 'trunk' };
   const created = await http('POST', '/v1/sandboxes', {
     repositories: [{ platform: 'github', fullName: 'o/r' }],
   });
   expect(created.status).toBe(201);
-  expect(branchLookupUrls).toEqual(['https://api.github.com/repos/o/r']);
+  expect(branchFetch.urls).toEqual(['https://api.github.com/repos/o/r']);
   const [row] = await client.db.select().from(cloud_agent_worktrees).where(worktrees());
   const sandboxId = await sandboxIdForWorktree(row.worktree_id);
   // The first chat carries the catalog branch, and the Sandbox DO refuses a chat whose branch
@@ -803,12 +739,12 @@ it('answers a retryable 503 when more than one GitHub installation is eligible',
   expect(await response.json()).toMatchObject({
     error: { code: 'git_credential_unavailable', retryable: true },
   });
-  expect(branchLookupUrls).toEqual([]);
+  expect(branchFetch.urls).toEqual([]);
   expect(register).not.toHaveBeenCalled();
 });
 
 it('answers a retryable 503 when the default branch lookup fails', async () => {
-  defaultBranchAnswer = { status: 503 };
+  branchFetch.answer = { status: 503 };
   const response = await http('POST', '/v1/sandboxes', {
     repositories: [{ platform: 'github', fullName: 'o/r' }],
   });

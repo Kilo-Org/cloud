@@ -84,7 +84,11 @@ async function readModelList(
   const { body } = response;
   const declared = Number(response.headers?.get('content-length') ?? 0);
   if (declared > MAX_MODEL_LIST_BYTES) {
-    await body?.cancel();
+    try {
+      await body?.cancel();
+    } catch {
+      // The oversized list is refused regardless of cleanup outcome.
+    }
     throw new BackendRequestError('invalidResponse');
   }
   if (!body) {
@@ -107,8 +111,12 @@ async function readModelList(
       }
       received += value.byteLength;
       if (received > MAX_MODEL_LIST_BYTES) {
-        // eslint-disable-next-line no-await-in-loop -- the loop ends here
-        await reader.cancel();
+        try {
+          // eslint-disable-next-line no-await-in-loop -- the loop ends here
+          await reader.cancel();
+        } catch {
+          // The oversized list is refused regardless of cleanup outcome.
+        }
         throw new BackendRequestError('invalidResponse');
       }
       text += decoder.decode(value, { stream: true });

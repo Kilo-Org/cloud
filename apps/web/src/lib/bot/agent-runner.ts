@@ -19,7 +19,7 @@ import {
   assertLinearBotLinkAuthorized,
   LinearBotLinkReconnectRequired,
 } from '@/lib/bot/linear-link-authorization';
-import { unlinkKiloUser, type PlatformIdentity } from '@/lib/bot-identity';
+import type { PlatformIdentity } from '@/lib/bot-identity';
 import { getBotState } from '@/lib/bot/state';
 import { isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import spawnCloudAgentSession, {
@@ -240,25 +240,12 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const assertLinearLinkAuthorized = async (): Promise<void> => {
     if (params.platformIntegration.platform !== 'linear') return;
     const state = getBotState();
-    try {
-      await assertLinearBotLinkAuthorized({
-        state,
-        ...(linearLinkIdentity ? { identity: linearLinkIdentity } : {}),
-        kiloUserId: params.user.id,
-        platformIntegration: params.platformIntegration,
-      });
-    } catch (error) {
-      if (
-        isLinearLinkReconnectRequired(error) &&
-        !(error as { linkUnlinked?: boolean }).linkUnlinked &&
-        linearLinkIdentity &&
-        state &&
-        typeof (state as { delete?: unknown }).delete === 'function'
-      ) {
-        await unlinkKiloUser(state, linearLinkIdentity);
-      }
-      throw error;
-    }
+    await assertLinearBotLinkAuthorized({
+      state,
+      ...(linearLinkIdentity ? { identity: linearLinkIdentity } : {}),
+      kiloUserId: params.user.id,
+      platformIntegration: params.platformIntegration,
+    });
   };
   let reconnectPromptPromise: Promise<boolean> | undefined;
   const promptReconnect = (): Promise<boolean> => {

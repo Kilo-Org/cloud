@@ -251,14 +251,7 @@ export class BenchRunnerContainer extends Container<Env> {
     }
     if (options.trackResponseStream === true) response = this.trackResponseStream(response);
     if (options.idleStopRequest !== undefined) {
-      try {
-        await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
-      } catch (error) {
-        // The caller will never receive this response, so release a tracked stream here
-        // instead of letting it pin the container to the old isolation scope forever.
-        await response.body?.cancel(error).catch(() => {});
-        throw error;
-      }
+      await this.schedulePostRequestIdleStopIfEligible(options.idleStopRequest, response);
     }
     return response;
   }

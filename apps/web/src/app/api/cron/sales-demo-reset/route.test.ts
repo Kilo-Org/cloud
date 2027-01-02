@@ -21,8 +21,6 @@ jest.setTimeout(30_000);
 
 import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
-  compute_usage_charge,
-  credit_transactions,
   exa_monthly_usage,
   exa_usage_log,
   kilocode_users,
@@ -30,10 +28,7 @@ import {
   organization_groups,
   organization_group_memberships,
   organization_memberships,
-  organization_user_limits,
-  organization_user_usage,
   organizations,
-  sales_demo_spend_ledger,
 } from '@kilocode/db/schema';
 import { eq, inArray, sql } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -42,50 +37,16 @@ import {
   restoreSalesDemoOrganization,
   salesDemoMemberId,
 } from '@/lib/organizations/sales-demo';
-import { deleteUsageRows } from '@kilocode/db/microdollar-usage-v2';
 import type { User } from '@kilocode/db/schema';
+import {
+  collectPlanNodes,
+  readCapturedQuery,
+  type CapturedQuery,
+} from '@/tests/helpers/pg-explain.helper';
+import { deleteAllSalesDemoOrgs } from '@/tests/helpers/sales-demo.helper';
 import { GET } from './route';
 
 const SALES_DEMO_INDEX = 'UQ_organizations_live_sales_demo_per_owner_v2';
-
-type CapturedQuery = { text: string; params: unknown[] };
-type PlanNode = {
-  'Node Type'?: string;
-  'Relation Name'?: string;
-  'Index Name'?: string;
-  Plans?: PlanNode[];
-};
-
-function readCapturedQuery(call: unknown[]): CapturedQuery {
-  const first = call[0];
-  let text = '';
-  if (typeof first === 'string') {
-    text = first;
-  } else if (first && typeof first === 'object' && 'text' in first) {
-    text = (first as { text?: string }).text ?? '';
-  }
-
-  const second = call[1];
-  if (second !== undefined) return { text, params: second as unknown[] };
-  if (first && typeof first === 'object' && 'values' in first) {
-    return { text, params: (first as { values?: unknown[] }).values ?? [] };
-  }
-  return { text, params: [] };
-}
-
-function collectPlanNodes(value: unknown, nodes: PlanNode[] = []): PlanNode[] {
-  if (Array.isArray(value)) {
-    for (const item of value) collectPlanNodes(item, nodes);
-    return nodes;
-  }
-  if (value === null || typeof value !== 'object') return nodes;
-  const record = value as Record<string, unknown>;
-  if (typeof record['Node Type'] === 'string') nodes.push(record as PlanNode);
-  for (const [key, child] of Object.entries(record)) {
-    if (key !== 'Node Type') collectPlanNodes(child, nodes);
-  }
-  return nodes;
-}
 
 async function captureSalesDemoDiscoveryQueries(): Promise<CapturedQuery[]> {
   const querySpy = jest.spyOn(pool, 'query');
@@ -111,33 +72,6 @@ async function captureSalesDemoDiscoveryQuery(): Promise<CapturedQuery> {
   const captured = queries.find(query => query.text.includes("->'is_sales_demo'"));
   if (!captured) throw new Error('route did not issue the index-compatible discovery query');
   return captured;
-}
-
-async function deleteAllSalesDemoOrgs() {
-  const rows = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(sql`${organizations.settings}->'is_sales_demo' = 'true'::jsonb`);
-  const ids = rows.map(row => row.id);
-  if (ids.length === 0) return;
-  await db.delete(credit_transactions).where(inArray(credit_transactions.organization_id, ids));
-  await deleteUsageRows(db, inArray(microdollar_usage.organization_id, ids));
-  await db
-    .delete(organization_user_usage)
-    .where(inArray(organization_user_usage.organization_id, ids));
-  await db
-    .delete(organization_user_limits)
-    .where(inArray(organization_user_limits.organization_id, ids));
-  await db.delete(exa_usage_log).where(inArray(exa_usage_log.organization_id, ids));
-  await db.delete(exa_monthly_usage).where(inArray(exa_monthly_usage.organization_id, ids));
-  await db.delete(compute_usage_charge).where(inArray(compute_usage_charge.organization_id, ids));
-  await db
-    .delete(organization_memberships)
-    .where(inArray(organization_memberships.organization_id, ids));
-  await db
-    .delete(sales_demo_spend_ledger)
-    .where(inArray(sales_demo_spend_ledger.organization_id, ids));
-  await db.delete(organizations).where(inArray(organizations.id, ids));
 }
 
 describe('GET /api/cron/sales-demo-reset', () => {

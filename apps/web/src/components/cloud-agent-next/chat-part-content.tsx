@@ -3,9 +3,16 @@
 import ReactMarkdown from 'react-markdown';
 import type { Components, Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { createContext, memo, useContext, useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { CopyMessageButton } from '@/components/shared/CopyMessageButton';
-import type { ComponentProps, ReactNode } from 'react';
+import type { ReactNode } from 'react';
+import {
+  InsideLinkContext,
+  SafeMarkdownLink,
+  createMarkdownComponents,
+  getMarkdownCodeBlockText,
+  safeMarkdownUrlTransform,
+} from '@/components/shared/SafeMarkdown';
 import { createMarkdownParseCachePlugin, useMarkdownParseCache } from './markdown-parse-cache';
 import { toSafeHttpUrl, toSafeImageSrc } from '@/lib/safe-http-url';
 import { parsePreviewLinkTarget, previewLinkUrl } from '@/lib/cloud-agent/preview-link';
@@ -18,9 +25,6 @@ function isAddressText(children: ReactNode, href: string): boolean {
   const text = Array.isArray(children) && children.length === 1 ? children[0] : children;
   return text === href;
 }
-
-/** True inside a markdown link, so a nested image stays plain text. */
-const InsideLinkContext = createContext(false);
 
 function LinkRenderer({ href, children }: { href?: string; children?: ReactNode }) {
   const previewLinks = usePreviewLinks();
@@ -52,36 +56,14 @@ function LinkRenderer({ href, children }: { href?: string; children?: ReactNode 
     );
   }
 
-  const safeHref = toSafeHttpUrl(href);
-  if (!safeHref) {
-    return <>{children}</>;
-  }
-  return (
-    <InsideLinkContext value={true}>
-      <a href={safeHref} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    </InsideLinkContext>
-  );
-}
-
-/** An image source renders as a link, or as its label when a surrounding link already wraps it. */
-function MarkdownImageRenderer({ src, alt }: ComponentProps<'img'>) {
-  const insideLink = useContext(InsideLinkContext);
-  const label = alt || 'Image';
-  if (insideLink) {
-    return <>{label}</>;
-  }
-  return <LinkRenderer href={typeof src === 'string' ? src : undefined}>{label}</LinkRenderer>;
+  return <SafeMarkdownLink href={href}>{children}</SafeMarkdownLink>;
 }
 
 const markdownComponents: Components = {
-  a: LinkRenderer,
-  img: MarkdownImageRenderer,
+  ...createMarkdownComponents(LinkRenderer),
   pre: ({ node, children }) => {
-    const code = node?.children[0];
-    if (code?.type !== 'element' || code.tagName !== 'code') return <pre>{children}</pre>;
-    const content = code.children.map(child => (child.type === 'text' ? child.value : '')).join('');
+    const content = getMarkdownCodeBlockText(node);
+    if (content === null) return <pre>{children}</pre>;
     return (
       <div className="group/code relative my-2 [&>pre]:my-0">
         <pre
@@ -114,7 +96,7 @@ const MarkdownContent = memo(function MarkdownContent({
     <ReactMarkdown
       remarkPlugins={plugins}
       components={markdownComponents}
-      urlTransform={toSafeHttpUrl}
+      urlTransform={safeMarkdownUrlTransform}
     >
       {text}
     </ReactMarkdown>

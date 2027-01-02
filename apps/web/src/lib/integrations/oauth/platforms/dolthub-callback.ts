@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { captureException, captureMessage } from '@sentry/nextjs';
+import { captureMessage } from '@sentry/nextjs';
 import {
   exchangeDoltHubOAuthCode,
   upsertDoltHubInstallation,
@@ -18,7 +18,7 @@ import {
   buildIntegrationOAuthRedirectPath,
   buildIntegrationOAuthRedirectPathFromState,
   buildInteractiveOrganizationSsoContext,
-  organizationAccessDenialErrorCode,
+  handleOAuthCallbackFailure,
   parseOAuthStateOwner,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
@@ -153,41 +153,6 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
   } catch (error) {
     console.error('Error handling DoltHub OAuth callback:', error);
 
-    const searchParams = request.nextUrl.searchParams;
-    const state = searchParams.get('state');
-
-    // An organization-role denial is an expected outcome, not an incident.
-    const denialCode = organizationAccessDenialErrorCode(error);
-    if (denialCode) {
-      return NextResponse.redirect(
-        new URL(
-          await buildIntegrationOAuthRedirectPathFromState(
-            PLATFORM.DOLTHUB,
-            state,
-            `error=${denialCode}`
-          ),
-          APP_URL
-        )
-      );
-    }
-
-    captureException(error, {
-      tags: {
-        endpoint: 'dolthub/callback',
-        source: 'dolthub_oauth',
-      },
-      extra: safeCallbackContext(searchParams),
-    });
-
-    return NextResponse.redirect(
-      new URL(
-        await buildIntegrationOAuthRedirectPathFromState(
-          PLATFORM.DOLTHUB,
-          state,
-          'error=installation_failed'
-        ),
-        APP_URL
-      )
-    );
+    return handleOAuthCallbackFailure(request, PLATFORM.DOLTHUB, error, 'dolthub_oauth');
   }
 }

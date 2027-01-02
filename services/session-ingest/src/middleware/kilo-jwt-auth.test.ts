@@ -1,5 +1,4 @@
 import { testSts } from '../sts-test-fixture';
-import { createHmac } from 'node:crypto';
 import { Hono } from 'hono';
 import { SignJWT, decodeProtectedHeader } from 'jose';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,6 +29,7 @@ import {
   resetUserAuthObservation,
 } from '@kilocode/worker-utils/user-auth-observation';
 
+import { signConnectionTicket } from '../dos/connection-ticket';
 import {
   kiloJwtAuthMiddleware,
   selectUtsActiveSessionsRoute,
@@ -147,7 +147,7 @@ type TicketStore = {
     expiresAt: number,
     session?: TicketSession | string,
     deviceSessionId?: string
-  ) => string;
+  ) => Promise<string>;
   namespace: {
     idFromString: (id: string) => string;
     get: (id: string) => {
@@ -162,24 +162,17 @@ type TicketStore = {
 };
 
 const OBJECT_ID_PATTERN = /^[0-9a-f]{64}$/;
-const TICKET_MAC_DOMAIN = 'session-ingest:connection-ticket:v1';
-
-function signTicketPrefix(objectId: string, expiresAt: number, secret = TEST_JWT_SECRET): string {
-  const input = `${TICKET_MAC_DOMAIN}\0${objectId}\0${expiresAt.toString(16)}\0full`;
-  const mac = createHmac('sha256', secret).update(input).digest('hex');
-  return `${objectId}_${expiresAt.toString(16)}_${mac}`;
-}
 
 function makeTicketStore(): TicketStore {
   const tickets = new Map<string, StoredTicket>();
   return {
     tickets,
-    mint(
+    async mint(
       userId: string,
       expiresAt: number,
       session?: TicketSession | string,
       deviceSessionId?: string
-    ): string {
+    ): Promise<string> {
       const objectId = crypto.randomUUID().replaceAll('-', '').repeat(2);
       const secret = crypto.randomUUID();
       const ticketSession = typeof session === 'string' ? undefined : session;
@@ -192,7 +185,7 @@ function makeTicketStore(): TicketStore {
         ...(ticketDeviceSessionId ? { deviceSessionId: ticketDeviceSessionId } : {}),
         ...(ticketSession ? { session: ticketSession } : {}),
       });
-      return `${signTicketPrefix(objectId, expiresAt)}.${secret}`;
+      return `${await signConnectionTicket(TEST_JWT_SECRET, objectId, expiresAt)}.${secret}`;
     },
     namespace: {
       idFromString: (id: string) => {
@@ -1423,7 +1416,7 @@ describe('kiloJwtAuthMiddleware', () => {
   it('forwards the device session from a web ticket to the request context', async () => {
     const ticketStore = makeTicketStore();
     const deviceSessionId = '22222222-2222-4222-8222-222222222222';
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, deviceSessionId);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000, deviceSessionId);
 
     const res = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
@@ -1441,7 +1434,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('logs a temporary device lookup failure as a retryable refusal', async () => {
     const tickets = makeTicketStore();
-    const ticket = tickets.mint(
+    const ticket = await tickets.mint(
       'usr_123',
       Date.now() + 60_000,
       '22222222-2222-4222-8222-222222222222'
@@ -1474,7 +1467,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('refuses and consumes a web ticket for an inactive device session', async () => {
     const tickets = makeTicketStore();
-    const ticket = tickets.mint(
+    const ticket = await tickets.mint(
       'usr_123',
       Date.now() + 60_000,
       '22222222-2222-4222-8222-222222222222'
@@ -1688,7 +1681,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('accepts a fresh ticket on a websocket upgrade to /api/user/web', async () => {
     const ticketStore = makeTicketStore();
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000);
 
     const res = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
@@ -1715,7 +1708,7 @@ describe('kiloJwtAuthMiddleware', () => {
       issuedAt: Math.floor(Date.now() / 1000) - 60,
       expiresAt: Math.floor(Date.now() / 1000) + 600,
     };
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, session);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000, session);
 
     const res = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
@@ -1766,7 +1759,7 @@ describe('kiloJwtAuthMiddleware', () => {
       issuedAt: Math.floor(Date.now() / 1000) - 60,
       expiresAt: Math.floor(Date.now() / 1000) + 600,
     };
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, session, deviceSessionId);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000, session, deviceSessionId);
 
     const res = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
@@ -1788,7 +1781,7 @@ describe('kiloJwtAuthMiddleware', () => {
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };
-    const ticket = ticketStore.mint(
+    const ticket = await ticketStore.mint(
       'usr_123',
       Date.now() + 60_000,
       {
@@ -1848,7 +1841,7 @@ describe('kiloJwtAuthMiddleware', () => {
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };
-    const ticket = ticketStore.mint(
+    const ticket = await ticketStore.mint(
       'usr_123',
       Date.now() + 60_000,
       {
@@ -1914,7 +1907,7 @@ describe('kiloJwtAuthMiddleware', () => {
       WORKER_ENV: 'development',
       UTS_FEED: fixture.feed,
     };
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000, {
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000, {
       sub: 'usr_123',
       sid: FIXTURE_REVOKED_SESSION,
       issuedAt: Math.floor(Date.now() / 1000) - 60,
@@ -1951,8 +1944,8 @@ describe('kiloJwtAuthMiddleware', () => {
       expiresAt: now + 60,
       kid,
     };
-    const redeem = () => {
-      const ticket = ticketStore.mint(session.sub, Date.now() + 60_000, session);
+    const redeem = async () => {
+      const ticket = await ticketStore.mint(session.sub, Date.now() + 60_000, session);
       return makeApp().fetch(
         new Request('http://local/api/user/web?ticket=' + ticket, {
           headers: { Upgrade: 'websocket' },
@@ -1983,7 +1976,7 @@ describe('kiloJwtAuthMiddleware', () => {
         throw new Error('a legacy ticket has no grant to recheck');
       },
     };
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000);
 
     const res = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
@@ -1997,7 +1990,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('rejects a replay of the same ticket on /api/user/web', async () => {
     const ticketStore = makeTicketStore();
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000);
 
     const first = await makeApp().fetch(
       new Request(`http://local/api/user/web?ticket=${ticket}`, {
@@ -2023,7 +2016,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('rejects an expired ticket on /api/user/web', async () => {
     const ticketStore = makeTicketStore();
-    const ticket = ticketStore.mint('usr_123', Date.now() - 1);
+    const ticket = await ticketStore.mint('usr_123', Date.now() - 1);
     const env = makeEnv(TEST_JWT_SECRET, ticketStore);
     env.STS = {
       getBundle: async () => {
@@ -2047,7 +2040,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('rejects a ticket with the wrong secret and burns it on /api/user/web', async () => {
     const ticketStore = makeTicketStore();
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000);
     const [prefix] = ticket.split('.');
 
     const forged = await makeApp().fetch(
@@ -2076,10 +2069,10 @@ describe('kiloJwtAuthMiddleware', () => {
 
     const res = await makeApp().fetch(
       new Request(
-        `http://local/api/user/web?ticket=${signTicketPrefix(
+        `http://local/api/user/web?ticket=${await signConnectionTicket(
+          'wrong-secret',
           'a'.repeat(64),
-          Date.now() + 60_000,
-          'wrong-secret'
+          Date.now() + 60_000
         )}.${crypto.randomUUID()}`,
         { headers: { Upgrade: 'websocket' } }
       ),
@@ -2115,7 +2108,7 @@ describe('kiloJwtAuthMiddleware', () => {
 
   it('answers retryable without touching the connection ticket object when the signing secret is unavailable', async () => {
     const ticketStore = makeTicketStore();
-    const ticket = ticketStore.mint('usr_123', Date.now() + 60_000);
+    const ticket = await ticketStore.mint('usr_123', Date.now() + 60_000);
     const idFromString = vi.fn(ticketStore.namespace.idFromString);
     const get = vi.spyOn(ticketStore.namespace, 'get');
     const env = makeEnv(TEST_JWT_SECRET, ticketStore);
@@ -2436,7 +2429,7 @@ describe('kiloJwtAuthMiddleware', () => {
     userRowByUserId.set('usr_123', { pepper: 'pepper-current', blockedReason: null });
     const jwt = await signAudienceToken(SESSION_INGEST_AUDIENCE);
     const tickets = makeTicketStore();
-    const ticket = tickets.mint('usr_123', Date.now() + 60_000);
+    const ticket = await tickets.mint('usr_123', Date.now() + 60_000);
 
     expect(
       (

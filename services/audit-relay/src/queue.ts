@@ -263,7 +263,7 @@ function batchPreflight(
   // An empty event list keeps `streamRefusal` O(1) (its per-event source checks stay with the
   // full parse below) while still refusing a stream this queue or deployment does not admit.
   const preflightRefusal = streamRefusal(
-    { stream: candidate.stream, events: [] } as unknown as AuditBatch,
+    { stream: candidate.stream, events: [] },
     queue,
     environment
   );

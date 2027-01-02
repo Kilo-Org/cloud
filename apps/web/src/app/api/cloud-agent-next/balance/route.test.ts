@@ -11,7 +11,10 @@ import { invalidateAllOrganizationSsoPolicyCache } from '@kilocode/web-shared/li
 const mockVerify = jest.fn();
 const mockResolveOrganizationSsoPolicy = jest.fn();
 const mockUtsEnvironmentTransport = jest.fn();
-jest.mock('@kilocode/verify', () => ({ createVerifier: () => ({ verify: mockVerify }) }));
+jest.mock('@kilocode/verify', () => ({
+  ...jest.requireActual('@kilocode/verify'),
+  createVerifier: () => ({ verify: mockVerify }),
+}));
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
   utsEnvironmentTransport: () => mockUtsEnvironmentTransport(),
 }));

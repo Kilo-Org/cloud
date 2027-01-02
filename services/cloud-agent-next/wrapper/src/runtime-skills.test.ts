@@ -504,13 +504,24 @@ describe('skills.sh container installation', () => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-skills-test-'));
     const previousCa = process.env.NODE_EXTRA_CA_CERTS;
     const previousToken = process.env.KILOCODE_TOKEN;
+    const previousNetwork = {
+      REQUESTS_CA_BUNDLE: process.env.REQUESTS_CA_BUNDLE,
+      SSL_CERT_DIR: process.env.SSL_CERT_DIR,
+      NODE_USE_ENV_PROXY: process.env.NODE_USE_ENV_PROXY,
+    };
     process.env.NODE_EXTRA_CA_CERTS = '/test/intercept-ca.pem';
+    process.env.REQUESTS_CA_BUNDLE = '/test/intercept-ca.pem';
+    process.env.SSL_CERT_DIR = '/test/certs';
+    process.env.NODE_USE_ENV_PROXY = '1';
     process.env.KILOCODE_TOKEN = 'must-not-reach-installer';
     try {
       await writeRuntimeSkills(home, [{ name: 'find-skills', source: 'vercel-labs/skills' }], {
         pnpmCacheDir: path.join(home, 'pnpm-cache'),
         run: async (_command, _args, options) => {
           expect(options?.env?.NODE_EXTRA_CA_CERTS).toBe('/test/intercept-ca.pem');
+          expect(options?.env?.REQUESTS_CA_BUNDLE).toBe('/test/intercept-ca.pem');
+          expect(options?.env?.SSL_CERT_DIR).toBe('/test/certs');
+          expect(options?.env?.NODE_USE_ENV_PROXY).toBe('1');
           expect(options?.env?.KILOCODE_TOKEN).toBeUndefined();
           await installFixture(options);
           return success;
@@ -519,6 +530,10 @@ describe('skills.sh container installation', () => {
     } finally {
       if (previousCa === undefined) delete process.env.NODE_EXTRA_CA_CERTS;
       else process.env.NODE_EXTRA_CA_CERTS = previousCa;
+      for (const [key, value] of Object.entries(previousNetwork)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
       if (previousToken === undefined) delete process.env.KILOCODE_TOKEN;
       else process.env.KILOCODE_TOKEN = previousToken;
       await fs.rm(home, { recursive: true, force: true });

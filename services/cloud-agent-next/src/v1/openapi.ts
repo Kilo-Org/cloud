@@ -75,6 +75,7 @@ import {
   environmentBuildStatusSchema,
   environmentBuildSummarySchema,
 } from '../shared/environment-build-status.js';
+import { sandboxFileListSchema } from '../shared/control-plane-protocol.js';
 
 type Success = {
   status: number;
@@ -289,21 +290,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'GET /v1/sandboxes/:id/files/list': {
     summary: 'List one workspace directory',
     query: fileListQuerySchema,
-    success: {
-      status: 200,
-      schema: z.strictObject({
-        entries: z.array(
-          z.strictObject({
-            name: z.string(),
-            path: z.string(),
-            type: z.enum(['file', 'directory', 'symlink', 'other']),
-            size: z.number().nullable(),
-            mtimeMs: z.number().nullable(),
-          })
-        ),
-        nextCursor: z.string().nullable(),
-      }),
-    },
+    success: { status: 200, schema: sandboxFileListSchema },
   },
   'POST /v1/sandboxes/:id/chats': {
     summary: 'Create a chat and queue its first turn',

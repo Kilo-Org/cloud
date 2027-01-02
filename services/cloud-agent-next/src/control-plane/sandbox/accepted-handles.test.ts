@@ -3,15 +3,20 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   ACCEPTED_HANDLES_CACHE_MAX_ENTRIES,
   ACCEPTED_HANDLES_CACHE_TTL_MS,
+  CANONICAL_HANDLES_KEY,
   addAcceptedHandleSync,
   invalidateAcceptedHandlesCache,
   listAcceptedHandlesForScopeIncludingExpired,
   loadAcceptedHandles,
   lookupAcceptedHandle,
+  readCanonicalHandle,
   retireAcceptedHandlesSync,
+  setCanonicalHandleSync,
+  validCanonicalHandlePointer,
   type AcceptedHandleFence,
   type AcceptedHandleStorage,
   type AcceptedRuntimeProxyHandle,
+  type CanonicalHandlePointer,
   type SyncAcceptedHandleStorage,
 } from './accepted-handles.js';
 
@@ -289,6 +294,79 @@ describe('accepted-handles cache', () => {
     expect(await view.lookup(handleString('a'), FENCE, 50_000)).toMatchObject({
       scopeGrantId: 'scope-1',
     });
+  });
+});
+
+describe('canonical handle pointer', () => {
+  const pointer = (
+    name: string,
+    overrides: Partial<CanonicalHandlePointer> = {}
+  ): CanonicalHandlePointer => ({
+    handle: handleString(name),
+    handleDigest: handleDigest(name),
+    exp: 100_000,
+    fence: FENCE,
+    ...overrides,
+  });
+
+  it('persists, caches, and invalidates the per-scope canonical pointer', async () => {
+    const state = fixture();
+    setCanonicalHandleSync(state.kv, 'scope-1', pointer('a'));
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-1')).toEqual(pointer('a'));
+    expect(state.kvStore.get(CANONICAL_HANDLES_KEY)).toEqual({ 'scope-1': pointer('a') });
+
+    setCanonicalHandleSync(state.kv, 'scope-1', pointer('b'));
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-1')).toEqual(pointer('b'));
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-2')).toBeNull();
+  });
+
+  it('requires matching fence, future expiry, and presence in accepted handles', () => {
+    const entry = handle('a');
+    const candidate = pointer('a');
+    expect(validCanonicalHandlePointer(candidate, FENCE, [entry], 50_000)).toEqual(candidate);
+    expect(
+      validCanonicalHandlePointer(
+        candidate,
+        { ...FENCE, wrapperInstanceId: 'wrapper-2' },
+        [entry],
+        50_000
+      )
+    ).toBeNull();
+    expect(validCanonicalHandlePointer(candidate, FENCE, [entry], 100_000)).toBeNull();
+    expect(validCanonicalHandlePointer(candidate, FENCE, [handle('b')], 50_000)).toBeNull();
+    expect(validCanonicalHandlePointer(null, FENCE, [entry], 50_000)).toBeNull();
+  });
+
+  it('retires canonical pointers synchronously with accepted handles', async () => {
+    const state = fixture();
+    addAcceptedHandleSync(state.kv, 'scope-1', handle('a'), 50_000);
+    addAcceptedHandleSync(state.kv, 'scope-2', handle('b', { scopeId: 'scope-2' }), 50_000);
+    setCanonicalHandleSync(state.kv, 'scope-1', pointer('a'));
+    setCanonicalHandleSync(state.kv, 'scope-2', pointer('b'));
+    await readCanonicalHandle(state.asyncStorage, 'scope-1');
+
+    retireAcceptedHandlesSync(state.kv, 'scope-1');
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-1')).toBeNull();
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-2')).toEqual(pointer('b'));
+
+    retireAcceptedHandlesSync(state.kv);
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-2')).toBeNull();
+    expect(state.kvStore.has(KEY)).toBe(false);
+    expect(state.kvStore.has(CANONICAL_HANDLES_KEY)).toBe(false);
+  });
+
+  it('replaces a malformed canonical store on write and removes it on retirement', async () => {
+    const state = fixture({ [CANONICAL_HANDLES_KEY]: { 'scope-1': 'malformed' } });
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-1')).toBeNull();
+
+    setCanonicalHandleSync(state.kv, 'scope-1', pointer('a'));
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-1')).toEqual(pointer('a'));
+
+    state.kvStore.set(CANONICAL_HANDLES_KEY, { 'scope-1': 'malformed' });
+    invalidateAcceptedHandlesCache(state.kv);
+    retireAcceptedHandlesSync(state.kv, 'scope-1');
+    expect(await readCanonicalHandle(state.asyncStorage, 'scope-1')).toBeNull();
+    expect(state.kvStore.has(CANONICAL_HANDLES_KEY)).toBe(false);
   });
 });
 

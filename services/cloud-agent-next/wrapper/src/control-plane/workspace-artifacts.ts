@@ -400,6 +400,7 @@ export function createWorkspaceArtifactSync(
   const stability = new Map<string, Stability>();
   const missingScans = new Map<string, number>();
   const reportedSkips = new Map<string, string>();
+  const reportedDeleteConflicts = new Map<string, string>();
   const skippedUntilChange = new Map<string, Signature>();
   const stopController = new AbortController();
 
@@ -852,6 +853,7 @@ export function createWorkspaceArtifactSync(
     };
     skippedUntilChange.delete(relativePath);
     reportedSkips.delete(relativePath);
+    reportedDeleteConflicts.delete(relativePath);
     transferSucceeded();
     markStateDirty();
     log(`workspace artifact published: ${relativePath}`);
@@ -886,13 +888,31 @@ export function createWorkspaceArtifactSync(
       log(`workspace artifact delete rejected: ${relativePath} status=${outcome.statusCode}`);
       return outcome.statusCode === 429 || outcome.statusCode >= 500 ? 'backoff' : 'retry';
     }
-    delete state.files[relativePath];
-    missingScans.delete(relativePath);
-    skippedUntilChange.delete(relativePath);
-    reportedSkips.delete(relativePath);
     transferSucceeded();
-    markStateDirty();
-    log(`workspace artifact removed: ${relativePath}`);
+    const responseStatus =
+      isRecord(outcome.body) && typeof outcome.body.status === 'string'
+        ? outcome.body.status
+        : undefined;
+    if (responseStatus === 'deleted' || responseStatus === 'absent') {
+      delete state.files[relativePath];
+      missingScans.delete(relativePath);
+      skippedUntilChange.delete(relativePath);
+      reportedSkips.delete(relativePath);
+      reportedDeleteConflicts.delete(relativePath);
+      markStateDirty();
+      log(`workspace artifact removed: ${relativePath}`);
+      return 'done';
+    }
+    // The delete fence stays in place on a conflict or an unrecognized response
+    // so a newer remote artifact is never adopted or removed, and a later scan
+    // can reconcile once the conflict is resolved.
+    const conflictKey = `${expectedHash}:${responseStatus ?? 'unrecognized_response'}`;
+    if (reportedDeleteConflicts.get(relativePath) !== conflictKey) {
+      reportedDeleteConflicts.set(relativePath, conflictKey);
+      diagnose(
+        `workspace artifact delete conflict: ${relativePath} (${responseStatus ?? 'unrecognized_response'})`
+      );
+    }
     return 'done';
   }
 

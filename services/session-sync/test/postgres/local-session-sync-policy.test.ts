@@ -176,6 +176,58 @@ async function authorizeRoute(token: string, localWrite: boolean, authEnv: AuthE
   return { status: result.status, code: body.error?.code };
 }
 
+function loadMigrationStatements(fileName: string) {
+  const migrationPath = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    `../../../../packages/db/src/migrations/${fileName}`
+  );
+  return readFileSync(migrationPath, 'utf8')
+    .split('--> statement-breakpoint')
+    .map(statement => statement.trim())
+    .filter(Boolean);
+}
+
+async function withScratchDatabase(
+  prefix: string,
+  statements: string[],
+  run: (scratch: DrizzleClient, applyMigration: () => Promise<void>) => Promise<void>
+) {
+  const scratchDb = `${prefix}_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+  const existingRole = await admin.db.execute(
+    sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
+  );
+  const createdRole = existingRole.rows.length === 0;
+  if (createdRole) {
+    await admin.db.execute(sql.raw('CREATE ROLE session_sync_reader NOLOGIN'));
+  }
+
+  await admin.db.execute(sql.raw(`CREATE DATABASE "${scratchDb}"`));
+  const scratchUrl = new URL(adminUrl);
+  scratchUrl.pathname = `/${scratchDb}`;
+  const scratch = createDrizzleClient({
+    connectionString: scratchUrl.toString(),
+    poolConfig: { max: 1 },
+    ssl: false,
+  });
+  try {
+    const applyMigration = async () => {
+      // Run the exact migration statements in a single transaction, as drizzle-kit migrate does.
+      await scratch.db.transaction(async tx => {
+        for (const statement of statements) {
+          await tx.execute(sql.raw(statement));
+        }
+      });
+    };
+    await run(scratch, applyMigration);
+  } finally {
+    await scratch.pool.end();
+    await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${scratchDb}"`));
+    if (createdRole) {
+      await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
+    }
+  }
+}
+
 describe('local session sync policy against the account database', () => {
   it('projects only the effective policy to the restricted reader', async () => {
     const user = await account();
@@ -218,34 +270,10 @@ describe('local session sync policy against the account database', () => {
   });
 
   it('grants SELECT on the policy view (and not organizations.settings) when migration 0474 runs with session_sync_reader present', async () => {
-    const migrationPath = resolve(
-      dirname(fileURLToPath(import.meta.url)),
-      '../../../../packages/db/src/migrations/0474_organization_local_session_sync_policy.sql'
-    );
-    const statements = readFileSync(migrationPath, 'utf8')
-      .split('--> statement-breakpoint')
-      .map(statement => statement.trim())
-      .filter(Boolean);
+    const statements = loadMigrationStatements('0474_organization_local_session_sync_policy.sql');
     expect(statements.length).toBeGreaterThanOrEqual(2);
 
-    const scratchDb = `session_sync_0474_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-    const existingRole = await admin.db.execute(
-      sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
-    );
-    const createdRole = existingRole.rows.length === 0;
-    if (createdRole) {
-      await admin.db.execute(sql.raw('CREATE ROLE session_sync_reader NOLOGIN'));
-    }
-
-    await admin.db.execute(sql.raw(`CREATE DATABASE "${scratchDb}"`));
-    const scratchUrl = new URL(adminUrl);
-    scratchUrl.pathname = `/${scratchDb}`;
-    const scratch = createDrizzleClient({
-      connectionString: scratchUrl.toString(),
-      poolConfig: { max: 1 },
-      ssl: false,
-    });
-    try {
+    await withScratchDatabase('session_sync_0474', statements, async (scratch, applyMigration) => {
       const orgId = randomUUID();
       await scratch.db.execute(sql`
         CREATE TABLE public.organizations (
@@ -258,12 +286,7 @@ describe('local session sync policy against the account database', () => {
         sql`INSERT INTO public.organizations (id, settings) VALUES (${orgId}, '{"localSessionSync":"deny"}'::jsonb)`
       );
 
-      // Run the exact migration statements in a single transaction, as drizzle-kit migrate does.
-      await scratch.db.transaction(async tx => {
-        for (const statement of statements) {
-          await tx.execute(sql.raw(statement));
-        }
-      });
+      await applyMigration();
 
       const privileges = await scratch.db.execute(sql`
         SELECT
@@ -286,44 +309,16 @@ describe('local session sync policy against the account database', () => {
           await tx.execute(sql`SELECT settings FROM public.organizations LIMIT 1`);
         })
       ).rejects.toThrow();
-    } finally {
-      await scratch.pool.end();
-      await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${scratchDb}"`));
-      if (createdRole) {
-        await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
-      }
-    }
+    });
   });
 
   it('grants the membership lookup columns on organization_service_accounts when migration 0566 runs with session_sync_reader present', async () => {
-    const migrationPath = resolve(
-      dirname(fileURLToPath(import.meta.url)),
-      '../../../../packages/db/src/migrations/0566_grant_session_sync_reader_service_accounts.sql'
+    const statements = loadMigrationStatements(
+      '0566_grant_session_sync_reader_service_accounts.sql'
     );
-    const statements = readFileSync(migrationPath, 'utf8')
-      .split('--> statement-breakpoint')
-      .map(statement => statement.trim())
-      .filter(Boolean);
     expect(statements).toHaveLength(1);
 
-    const scratchDb = `session_sync_0566_${randomUUID().replaceAll('-', '').slice(0, 12)}`;
-    const existingRole = await admin.db.execute(
-      sql`SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'session_sync_reader'`
-    );
-    const createdRole = existingRole.rows.length === 0;
-    if (createdRole) {
-      await admin.db.execute(sql.raw('CREATE ROLE session_sync_reader NOLOGIN'));
-    }
-
-    await admin.db.execute(sql.raw(`CREATE DATABASE "${scratchDb}"`));
-    const scratchUrl = new URL(adminUrl);
-    scratchUrl.pathname = `/${scratchDb}`;
-    const scratch = createDrizzleClient({
-      connectionString: scratchUrl.toString(),
-      poolConfig: { max: 1 },
-      ssl: false,
-    });
-    try {
+    await withScratchDatabase('session_sync_0566', statements, async (scratch, applyMigration) => {
       await scratch.db.execute(sql`
         CREATE TABLE public.organization_service_accounts (
           id uuid PRIMARY KEY,
@@ -335,11 +330,7 @@ describe('local session sync policy against the account database', () => {
         )
       `);
 
-      await scratch.db.transaction(async tx => {
-        for (const statement of statements) {
-          await tx.execute(sql.raw(statement));
-        }
-      });
+      await applyMigration();
 
       const privileges = await scratch.db.execute(sql`
         SELECT
@@ -369,13 +360,7 @@ describe('local session sync policy against the account database', () => {
           await tx.execute(sql`SELECT name FROM public.organization_service_accounts LIMIT 1`);
         })
       ).rejects.toThrow();
-    } finally {
-      await scratch.pool.end();
-      await admin.db.execute(sql.raw(`DROP DATABASE IF EXISTS "${scratchDb}"`));
-      if (createdRole) {
-        await admin.db.execute(sql.raw('DROP ROLE IF EXISTS session_sync_reader'));
-      }
-    }
+    });
   });
 
   it('stamps the policy into the exchanged grant and enforces writes without touching Postgres', async () => {

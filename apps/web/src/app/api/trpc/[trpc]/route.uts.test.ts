@@ -1,6 +1,5 @@
 const mockVerifierState = jest.fn();
 const mockHeaders = jest.fn<Promise<Headers>, []>();
-const mockGetServerSession = jest.fn<Promise<unknown>, []>();
 const mockBrowserSessionSetup = jest.fn();
 const mockReadBrowserSession = jest.fn();
 const mockSsoDecision = jest.fn();
@@ -280,8 +279,6 @@ beforeEach(() => {
     resource: UTS_FIXTURE_RESOURCE,
     prewarmFeedToken: () => {},
   });
-  mockGetServerSession.mockReset();
-  mockGetServerSession.mockResolvedValue(null);
   mockSessionIngestCredential.mockReset();
   mockSessionIngestCredential.mockResolvedValue('session-ingest-fixture-user');
   mockBrowserSessionSetup.mockReset();
@@ -1804,7 +1801,7 @@ describe('cliSessionsV2.delete with a rate-limited browser credential', () => {
   });
 });
 
-describe('/api/trpc with an MCP exchange token', () => {
+describe('/api/trpc with an MCP read token', () => {
   const paths = ['models.preferred', 'models.providerNames'];
 
   function mcpToken(user: User, claims: Record<string, unknown> = {}) {
@@ -1835,21 +1832,55 @@ describe('/api/trpc with an MCP exchange token', () => {
     await expect(response.json()).resolves.toMatchObject({ result: { data: expect.any(Array) } });
   });
 
-  test.each([
-    ['models.list', 403],
-    ['user.getMe', 403],
-  ])('%s refuses the MCP token', async (path, status) => {
-    const response = await query(path, await mcpToken(await insertTestUser()));
+  test('a batch of both reads answers', async () => {
+    const response = await trpcBatch(paths, await mcpToken(await insertTestUser()));
 
-    expect(response.status).toBe(status);
-    await expect(response.json()).resolves.toHaveProperty('error');
+    expect(response.status).toBe(200);
   });
 
-  test('batching alongside an allowed read does not grant another procedure access', async () => {
-    const response = await trpcBatch(
-      ['models.preferred', 'models.list'],
+  test.each(['models.list', 'user.getMe', 'debug.badInputError'])(
+    '%s refuses the MCP token',
+    async path => {
+      const response = await query(path, await mcpToken(await insertTestUser()));
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toHaveProperty('error');
+    }
+  );
+
+  test('an expired token on an unlisted procedure keeps its 401', async () => {
+    const iat = Math.floor(Date.now() / 1000) - 600;
+    const token = await mcpToken(await insertTestUser(), { iat, exp: iat + 300 });
+
+    expect((await query('models.selectorList', token)).status).toBe(401);
+  });
+
+  test('a first-party mutation refuses the MCP read token without running it', async () => {
+    const response = await trpcPostBatch(
+      ['agentProfiles.create'],
+      [{ name: `mcp-${crypto.randomUUID()}` }],
       await mcpToken(await insertTestUser())
     );
+
+    expect(response.status).toBe(403);
+  });
+
+  test('a mutation refuses the token without running it', async () => {
+    const user = await insertTestUser();
+    const response = await trpcPostBatch(
+      ['modelPreferences.setLastSelected'],
+      [{ model: 'anthropic/claude-sonnet-4' }],
+      await mcpToken(user)
+    );
+
+    expect(response.status).toBe(403);
+  });
+
+  test.each([
+    ['models.preferred', 'models.list'],
+    ['models.providerNames', 'user.getMe'],
+  ])('a batch of %s beside %s is refused whole', async (...batch) => {
+    const response = await trpcBatch(batch, await mcpToken(await insertTestUser()));
 
     expect(response.status).toBe(403);
   });
@@ -1866,6 +1897,7 @@ describe('/api/trpc with an MCP exchange token', () => {
     ],
     ['no actor', { act: undefined }],
     ['another requester', { req: 'another-workload' }],
+    ['no requester', { req: undefined }],
     ['another audience', { aud: 'kilo-mcp' }],
   ])('refuses %s', async (_label, claims) => {
     const response = await query(
@@ -2220,183 +2252,6 @@ describe('/api/trpc with an MCP invoke token', () => {
     expect(
       (await getSingle('user.getMe', await invokeToken(user, 'user.getMe', { org }))).status
     ).toBe(403);
-  });
-});
-
-describe('/api/trpc with a Kilo MCP read token', () => {
-  const paths = ['models.preferred', 'models.providerNames'];
-
-  function mcpToken(user: User, claims: Record<string, unknown> = {}) {
-    const iat = Math.floor(Date.now() / 1000);
-    return fixture.token({
-      sub: user.id,
-      client_id: 'https://mcp-client.example.com/client.json',
-      scope: KILO_API_MCP_READ_SCOPE,
-      act: { sub: UTS_TOKEN_EXCHANGE_ACTOR },
-      req: UTS_TOKEN_EXCHANGE_ACTOR,
-      sid: crypto.randomUUID(),
-      iat,
-      exp: iat + 300,
-      ...claims,
-    });
-  }
-
-  function query(path: string, token: string, organizationId?: string) {
-    const headers = new Headers({ authorization: `Bearer ${token}` });
-    if (organizationId !== undefined) headers.set(ORGANIZATION_ID_HEADER, organizationId);
-    return trpcGet(new Request(`http://localhost:3000/api/trpc/${path}`, { headers }));
-  }
-
-  test.each(paths)('%s answers the Kilo MCP actor', async path => {
-    const response = await query(path, await mcpToken(await insertTestUser()));
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ result: { data: expect.any(Array) } });
-  });
-
-  test('a batch of both reads answers', async () => {
-    const response = await trpcBatch(paths, await mcpToken(await insertTestUser()));
-
-    expect(response.status).toBe(200);
-  });
-
-  test.each(['models.list', 'user.getMe', 'debug.badInputError'])(
-    '%s refuses the token',
-    async path => {
-      const response = await query(path, await mcpToken(await insertTestUser()));
-
-      expect(response.status).toBe(403);
-    }
-  );
-
-  test('an expired token on an unlisted procedure keeps its 401', async () => {
-    const iat = Math.floor(Date.now() / 1000) - 600;
-    const token = await mcpToken(await insertTestUser(), { iat, exp: iat + 300 });
-
-    expect((await query('models.selectorList', token)).status).toBe(401);
-  });
-
-  test('a first-party mutation refuses the MCP read token without running it', async () => {
-    const response = await trpcPostBatch(
-      ['agentProfiles.create'],
-      [{ name: `mcp-${crypto.randomUUID()}` }],
-      await mcpToken(await insertTestUser())
-    );
-
-    expect(response.status).toBe(403);
-  });
-
-  test('a mutation refuses the token without running it', async () => {
-    const user = await insertTestUser();
-    const response = await trpcPostBatch(
-      ['modelPreferences.setLastSelected'],
-      [{ model: 'anthropic/claude-sonnet-4' }],
-      await mcpToken(user)
-    );
-
-    expect(response.status).toBe(403);
-  });
-
-  test.each([
-    ['models.preferred', 'models.list'],
-    ['models.providerNames', 'user.getMe'],
-  ])('a batch of %s beside %s is refused whole', async (...batch) => {
-    const response = await trpcBatch(batch, await mcpToken(await insertTestUser()));
-
-    expect(response.status).toBe(403);
-  });
-
-  test.each([
-    ['another actor', { act: { sub: 'another-workload' } }],
-    [
-      'a nested actor',
-      { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, act: { sub: 'another-workload' } } },
-    ],
-    ['an actor client', { act: { sub: UTS_TOKEN_EXCHANGE_ACTOR, client_id: 'other' } }],
-    ['no actor', { act: undefined }],
-    ['another requester', { req: 'another-workload' }],
-    ['no requester', { req: undefined }],
-    ['another audience', { aud: 'kilo-mcp' }],
-  ])('refuses %s', async (_label, claims) => {
-    const response = await query(
-      'models.preferred',
-      await mcpToken(await insertTestUser(), claims)
-    );
-
-    expect(response.status).toBe(403);
-  });
-
-  test('refuses a missing or revoked session and a subject revoked by the feed cutoff', async () => {
-    const user = await insertTestUser();
-    const sid = crypto.randomUUID();
-    feed.list.revoked_sids.push(sid);
-    const cutoffSubject = await insertTestUser();
-    const cutoff = Math.floor(Date.now() / 1000);
-    feed.list.revoked_before[cutoffSubject.id] = cutoff;
-
-    for (const token of await Promise.all([
-      mcpToken(user, { sid: undefined }),
-      mcpToken(user, { sid }),
-      mcpToken(cutoffSubject, { iat: cutoff }),
-    ])) {
-      expect((await query('models.preferred', token)).status).toBe(401);
-    }
-  });
-
-  test('uses only the signed organization and still requires membership', async () => {
-    const user = await insertTestUser();
-    const outsider = await insertTestUser();
-    const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
-    const bound = await mcpToken(user, { org: org.id });
-
-    expect((await query('models.preferred', bound, org.id)).status).toBe(200);
-    expect((await query('models.preferred', bound, crypto.randomUUID())).status).toBe(403);
-    expect((await query('models.preferred', await mcpToken(user), org.id)).status).toBe(403);
-    const denied = await query(
-      'models.preferred',
-      await mcpToken(outsider, { org: org.id }),
-      org.id
-    );
-    expect(denied.status).toBe(403);
-  });
-
-  test('a committed membership removal refuses the next request despite replica lag', async () => {
-    const user = await insertTestUser();
-    const org = await createTestOrganization(`mcp-${crypto.randomUUID()}`, user.id, 0);
-    const token = await mcpToken(user, { org: org.id });
-    const membership = { organizationId: org.id, kiloUserId: user.id };
-
-    expect((await query('models.preferred', token, org.id)).status).toBe(200);
-    await db.transaction(
-      async replica => {
-        expect(await hasEffectiveOrganizationAccess(replica, membership)).toBe(true);
-        await db
-          .delete(organization_memberships)
-          .where(directOrganizationMembershipCondition(membership));
-        expect(await hasEffectiveOrganizationAccess(replica, membership)).toBe(true);
-        mockReplicaSelect = replica.select.bind(replica);
-        try {
-          expect((await query('models.preferred', token, org.id)).status).toBe(403);
-        } finally {
-          mockReplicaSelect = undefined;
-        }
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' }
-    );
-  });
-
-  test('admits the token and leaves legacy responses unchanged', async () => {
-    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
-    const legacy = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
-    expect((await query('models.preferred', await mcpToken(user))).status).toBe(200);
-    const before = await Promise.all(paths.map(path => query(path, legacy)));
-    const after = await Promise.all(paths.map(path => query(path, legacy)));
-
-    expect(before.map(response => response.status)).toEqual([200, 200]);
-    expect(after.map(response => response.status)).toEqual([200, 200]);
-    expect(await Promise.all(after.map(response => response.text()))).toEqual(
-      await Promise.all(before.map(response => response.text()))
-    );
   });
 });
 
@@ -2934,8 +2789,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
   beforeEach(async () => {
     process.env.UTS_BROWSER_SESSIONS = 'on';
     user = await insertTestUser();
-    // A NextAuth session that would authenticate this browser if it were ever consulted.
-    mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
     mockBrowserSessionSetup.mockReturnValue({});
   });
 
@@ -2949,7 +2802,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
 
     expect(response.status).toBe(401);
     expect(await response.text()).not.toContain(user.id);
-    expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
   });
 
@@ -2972,9 +2824,8 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       expect(errors[0]?.data?.authRequired).toBeUndefined();
       expect(errors[0]?.data?.bearerRefusal).toBeUndefined();
       expect(text).not.toContain(user.id);
-      // One read, no NextAuth answer and no second context creation.
+      // One read and no second context creation.
       expect(mockReadBrowserSession).toHaveBeenCalledTimes(1);
-      expect(mockGetServerSession).not.toHaveBeenCalled();
       expect(mockVerifierState).not.toHaveBeenCalled();
     }
   );
@@ -2999,7 +2850,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       expect(errors[0]?.data?.accountBlocked).toBeUndefined();
       expect(text).not.toContain(user.id);
       expect(mockSsoDecision).toHaveBeenCalledTimes(1);
-      expect(mockGetServerSession).not.toHaveBeenCalled();
     }
   );
 
@@ -3017,7 +2867,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       expect(errors.map(error => error?.data?.code)).toEqual(['SERVICE_UNAVAILABLE']);
       expect(errors[0]?.data?.authRequired).toBeUndefined();
       expect(mockReadBrowserSession).not.toHaveBeenCalled();
-      expect(mockGetServerSession).not.toHaveBeenCalled();
     }
   );
 
@@ -3038,7 +2887,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       for (const leaked of ['Failed query', 'no_such_column', 'kilocode_users', subject]) {
         expect(text).not.toContain(leaked);
       }
-      expect(mockGetServerSession).not.toHaveBeenCalled();
     }
   );
 
@@ -3058,7 +2906,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       expect(errors[0]?.data?.authRequired).toBe(true);
       expect(text).not.toContain(user.id);
       expect(mockReadBrowserSession).toHaveBeenCalledTimes(1);
-      expect(mockGetServerSession).not.toHaveBeenCalled();
     }
   );
 
@@ -3080,7 +2927,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       expect(response.headers.get('cache-control')).toBe('no-store');
       const body: unknown = await response.json();
       expect(body).not.toHaveProperty('notifications');
-      expect(mockGetServerSession).not.toHaveBeenCalled();
     });
 
     test('an unchecked session keeps its 503 and Retry-After', async () => {
@@ -3095,7 +2941,6 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).toBe('7');
       expect(response.headers.get('cache-control')).toBe('no-store');
-      expect(mockGetServerSession).not.toHaveBeenCalled();
     });
   });
 });

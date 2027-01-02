@@ -22,7 +22,7 @@ export function isLikelySubscription(providerId: string, managedCodingPlan = fal
   );
 }
 
-export function isDelegatedBillingProvider(provider: ProviderType): boolean {
+export function isDelegatedBillingProvider(provider: string | null): boolean {
   return provider === OPENAI_CHATGPT_PROVIDER_ID || provider === CLAUDE_BILLING_PROVIDER_ID;
 }
 

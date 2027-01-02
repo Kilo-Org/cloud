@@ -1,0 +1,1 @@
+CREATE INDEX `idx_events_preparation_attempt_mutation_cursor` ON `events` (`stream_event_type`,`mutation_cursor`,`id`) WHERE "events"."stream_event_type" = 'preparing' AND "events"."entity_id" >= 'preparation/attempt/' AND "events"."entity_id" < 'preparation/attempt0';

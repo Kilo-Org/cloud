@@ -45,6 +45,13 @@ export type CallbackTarget = {
   securityCallback?: SecurityCallbackAttempt;
 };
 
+export const CallbackParentSessionSchema = z
+  .object({
+    userId: z.string().min(1),
+    messageId: z.string().refine(isCanonicalMessageId),
+  })
+  .passthrough();
+
 export type CallbackJob = {
   target: CallbackTarget;
   payload: ExecutionCallbackPayload;
@@ -59,13 +66,7 @@ export const CallbackJobSchema: z.ZodType<CallbackJob> = z
     payload: ExecutionCallbackPayloadSchema.passthrough(),
     webhookAuth: z.enum(['sts', 'legacy']).optional(),
     /** Server-owned routing context. Persisted once so queue retries reuse the same parent turn. */
-    parentSession: z
-      .object({
-        userId: z.string().min(1),
-        messageId: z.string().refine(isCanonicalMessageId),
-      })
-      .passthrough()
-      .optional(),
+    parentSession: CallbackParentSessionSchema.optional(),
   })
   .refine(job => !isWorkspaceCallbackTargetUrl(job.target.url) || job.parentSession !== undefined, {
     message: 'Workspace callback target requires valid parentSession routing context',
@@ -75,8 +76,8 @@ export const CallbackJobSchema: z.ZodType<CallbackJob> = z
 
 export const interactionCallbackJobSchema = z.object({
   type: z.literal('interaction'),
-  target: z.object({ url: z.string() }),
-  parentSession: z.object({ userId: z.string(), messageId: z.string() }),
+  target: CallbackTargetSchema.passthrough(),
+  parentSession: CallbackParentSessionSchema,
   payload: z.object({ cloudAgentSessionId: z.string(), question: ChildQuestionSchema }),
 });
 

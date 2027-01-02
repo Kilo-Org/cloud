@@ -56,6 +56,60 @@ export function validateUpstreamUrlHost(rawHostname: string): UpstreamUrlHostDec
   return { allowed: true, hostname, literalAddress: null };
 }
 
+export class UpstreamAddressUnverifiedError extends Error {
+  readonly code = 'ERR_UPSTREAM_ADDRESS_UNVERIFIED';
+
+  constructor(hostname: string, detail: string) {
+    super(`The upstream host ${hostname} was not verified: ${detail}.`);
+    this.name = 'UpstreamAddressUnverifiedError';
+  }
+}
+
+export function familyOfIp(address: string): 4 | 6 {
+  return address.includes(':') ? 6 : 4;
+}
+
+export function requestedAddressFamily(family: number | string | undefined): 4 | 6 | null {
+  if (family === 4 || family === 'IPv4') return 4;
+  if (family === 6 || family === 'IPv6') return 6;
+  return null;
+}
+
+export function validatePinnedUpstreamAddresses(
+  hostname: string,
+  addresses: readonly string[],
+  {
+    emptyDetail = 'no verified addresses',
+    isPublicAddress = isPublicIp,
+  }: {
+    emptyDetail?: string;
+    isPublicAddress?: (address: string) => boolean;
+  } = {}
+): void {
+  if (addresses.length === 0) {
+    throw new UpstreamAddressUnverifiedError(hostname, emptyDetail);
+  }
+  const nonPublic = addresses.find(address => !isPublicAddress(address));
+  if (nonPublic !== undefined) {
+    throw new UpstreamAddressUnverifiedError(hostname, `${nonPublic} is not a public address`);
+  }
+}
+
+export function selectPinnedUpstreamAddresses(
+  hostname: string,
+  addresses: readonly string[],
+  family: 4 | 6 | null,
+  {
+    missingDetail = family === null ? 'no verified address' : `no verified IPv${family} address`,
+  }: { missingDetail?: string } = {}
+): readonly string[] {
+  const usable = family ? addresses.filter(address => familyOfIp(address) === family) : addresses;
+  if (usable.length === 0) {
+    throw new UpstreamAddressUnverifiedError(hostname, missingDetail);
+  }
+  return usable;
+}
+
 function errorCode(error: unknown): string | undefined {
   return typeof error === 'object' && error !== null && 'code' in error
     ? String(error.code)
@@ -74,7 +128,7 @@ export function pickSystemResolverError(hostname: string, failures: readonly unk
   );
 }
 
-function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
     void promise.catch(() => {});
     return Promise.reject(signal.reason);

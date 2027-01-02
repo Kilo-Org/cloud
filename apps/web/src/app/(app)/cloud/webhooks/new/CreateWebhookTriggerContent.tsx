@@ -107,6 +107,7 @@ export function CreateWebhookTriggerContent({ organizationId }: CreateWebhookTri
   // Handle form submission
   const handleSubmit = useCallback(
     async (formData: TriggerFormData) => {
+      const webhookAuth = formData.webhookAuth;
       await createTrigger({
         triggerId: formData.triggerId,
         ...(formData.targetType === 'cloud_agent_chat'
@@ -131,10 +132,10 @@ export function CreateWebhookTriggerContent({ organizationId }: CreateWebhookTri
         autoCommit: formData.autoCommit,
         condenseOnComplete: formData.condenseOnComplete,
         skipIfRunning: formData.skipIfRunning,
-        webhookAuth: formData.webhookAuth.enabled
+        webhookAuth: webhookAuth?.enabled
           ? {
-              header: formData.webhookAuth.header ?? '',
-              secret: formData.webhookAuth.secret ?? '',
+              header: webhookAuth.header ?? '',
+              secret: webhookAuth.secret ?? '',
             }
           : undefined,
         organizationId: organizationId ?? undefined,

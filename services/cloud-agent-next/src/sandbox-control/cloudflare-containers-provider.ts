@@ -36,6 +36,7 @@ import { isolatedRepositoryWorkerOrigin } from './egress-policy.js';
 import { isolatedReadOnlyRepositorySchema } from '../shared/isolated-repository.js';
 import { selectStartup } from './startup-selection.js';
 import { loadFreshAllocationRelease } from './downloaded-startup.js';
+import { hasAnyCredentialContainment } from './credential-containment.js';
 import { supportsIsolatedRepositoryInference } from '../kilo/isolated-repository-gateway.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { localCredentialIssuer } from '../uts-local-credentials.js';
@@ -134,7 +135,7 @@ export function createCloudflareContainersProviderAdapter(deps: {
   const encodeIntentProviderRef = (intent: ProviderAllocationIntent): string =>
     encodeCloudflareProviderRef({
       sandboxId: intent.allocationName ?? deps.logicalSandboxId,
-      containment: Boolean(intent.containment?.kilocode || intent.containment?.github),
+      containment: hasAnyCredentialContainment(intent.containment),
       instanceId: intent.intentId,
     });
 

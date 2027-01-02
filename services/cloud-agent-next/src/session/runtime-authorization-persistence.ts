@@ -24,6 +24,34 @@ function runtimeAuthorizationId(value: unknown): string | null {
 }
 
 /**
+ * Unverified detection of the `runtimeAuthorization` claim. Decoding only
+ * selects the stricter fail-closed path; verification validates the claim.
+ */
+export function hasRuntimeAuthorizationClaim(claims: unknown): boolean {
+  return typeof claims === 'object' && claims !== null && 'runtimeAuthorization' in claims;
+}
+
+export function tokenHasRuntimeAuthorizationClaim(token: string | undefined): boolean {
+  return token ? hasRuntimeAuthorizationClaim(jwt.decode(token)) : false;
+}
+
+/**
+ * Value-bearing detection for admission predicates: a malformed claim must not
+ * authorize a runtime credential. Verification still validates the claim.
+ */
+export function hasRuntimeAuthorizationObjectClaim(claims: unknown): boolean {
+  if (typeof claims !== 'object' || claims === null || !('runtimeAuthorization' in claims)) {
+    return false;
+  }
+  const value = claims.runtimeAuthorization;
+  return typeof value === 'object' && value !== null;
+}
+
+export function tokenHasRuntimeAuthorizationObjectClaim(token: string | undefined): boolean {
+  return token ? hasRuntimeAuthorizationObjectClaim(jwt.decode(token)) : false;
+}
+
+/**
  * A permanent refusal: a caller without a destination asked for a runtime
  * token. Tokens are issued per destination, so no retry or other member of the
  * scope can serve it; the runtime credential proxy denies it.
@@ -87,17 +115,8 @@ export function runtimeTokenFitsDestination(
 }
 
 export function hasModernRuntimeAuthorization(metadata: SessionMetadata): boolean {
-  const token = metadata.auth.kilocodeToken;
   if (metadata.auth.botRuntime) return true;
-  if (!token) return false;
-  const decoded = jwt.decode(token);
-  return (
-    typeof decoded === 'object' &&
-    decoded !== null &&
-    'runtimeAuthorization' in decoded &&
-    typeof decoded.runtimeAuthorization === 'object' &&
-    decoded.runtimeAuthorization !== null
-  );
+  return tokenHasRuntimeAuthorizationClaim(metadata.auth.kilocodeToken);
 }
 
 export type RuntimeAuthorizationRecoveryState = {

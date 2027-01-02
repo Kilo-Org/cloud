@@ -23,6 +23,7 @@ import { ScreenFooter } from '@/components/ui/screen-footer';
 import { Text } from '@/components/ui/text';
 import { type SelectionState } from '@/lib/pr-review/diff-selection';
 import { type DiffViewMode } from '@/lib/pr-review/diff/pr-diff-list-items';
+import { formatLineRangeLabel } from '@/lib/pr-review/line-range-label';
 import { type ProviderPrRef, providerPrSheetHref } from '@/lib/pr-review/provider-pr-ref';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { usePendingReview } from '@/lib/pr-review/pending-review-provider';
@@ -158,9 +159,5 @@ export function PrDiffFloatingActions({
 }
 
 function selectionDescription(selection: SelectionState): string {
-  const range =
-    selection.startLine === selection.line
-      ? `L${selection.startLine}`
-      : `L${selection.startLine}–L${selection.line}`;
-  return `${selection.path} ${selection.side} ${range}`;
+  return `${selection.path} ${selection.side} ${formatLineRangeLabel(selection.line, selection.startLine)}`;
 }

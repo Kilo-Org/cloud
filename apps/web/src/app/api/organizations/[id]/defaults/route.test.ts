@@ -140,6 +140,7 @@ describe('GET /api/organizations/[id]/defaults', () => {
         access: { kind: 'member', role: 'owner' },
         organization: {
           ...organization,
+          plan: 'enterprise' as const,
           settings: {},
         },
         userBearerFamily: 'uts',
@@ -152,6 +153,13 @@ describe('GET /api/organizations/[id]/defaults', () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ defaultModel: PRIMARY_DEFAULT_MODEL });
+    expect(mockedGetOrganizationGroupPolicyContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: organization.id,
+        organization: expect.objectContaining({ id: organization.id }),
+        subject: expect.objectContaining({ type: 'member' }),
+      })
+    );
     expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
   });
 
@@ -295,7 +303,7 @@ describe('GET /api/organizations/[id]/defaults', () => {
       data: {
         user: { ...nonMemberAdmin, role: 'owner' },
         access: { kind: 'member', role: 'owner' },
-        organization: { ...organization, settings: {} },
+        organization: { ...organization, plan: 'enterprise' as const, settings: {} },
       },
     });
 
@@ -306,6 +314,17 @@ describe('GET /api/organizations/[id]/defaults', () => {
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(body.defaultModel).toBe(PRIMARY_DEFAULT_MODEL);
+    expect(mockedGetOrganizationGroupPolicyContext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organizationId: organization.id,
+        organization: expect.objectContaining({ id: organization.id }),
+        subject: expect.objectContaining({
+          type: 'member',
+          kiloUserId: nonMemberAdmin.id,
+          allowNonMember: true,
+        }),
+      })
+    );
   });
 
   test('non-enterprise organization skips group-policy context and returns global defaults', async () => {

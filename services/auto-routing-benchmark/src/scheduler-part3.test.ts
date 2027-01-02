@@ -1,9 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import type { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
+import { sqliteD1 } from '../test/sqlite-d1';
 import {
   beginPaidCase,
   clearUnbilledCase,
@@ -23,6 +20,7 @@ import {
   SCHEDULER_ACTIVE_LEASE_MS,
   SCHEDULER_INSERT_CHUNK_SQL,
   SCHEDULER_MATERIALIZED_LANES_SQL,
+  SCHEDULER_MATERIALIZE_BATCH,
   SCHEDULER_MAX_PLATFORM_ATTEMPTS,
   SCHEDULER_EXHAUSTED_PENDING_SWEEP_MS,
 } from './scheduler';
@@ -37,31 +35,16 @@ import {
   explainPlan,
   paidCase,
   independentEntries,
+  useSchedulerSqliteLifecycle,
 } from './scheduler.helpers';
 
 describe('scheduler (production migrations and real SQLite)', () => {
-  let directory: string;
-  let filename: string;
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    directory = mkdtempSync(join(tmpdir(), 'benchmark-scheduler-'));
-    filename = join(directory, 'scheduler.sqlite');
-    sqlite = new DatabaseSync(filename);
-    applyBenchmarkMigrations(sqlite);
-    sqlite
-      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
-      .run('1970-01-01T00:00:00.000Z');
-    db = sqliteD1(sqlite);
-  });
-
-  afterEach(() => {
-    sqlite.close();
-    rmSync(directory, { recursive: true, force: true });
-    vi.useRealTimers();
+  const lifecycle = useSchedulerSqliteLifecycle((nextSqlite, nextDb) => {
+    sqlite = nextSqlite;
+    db = nextDb;
   });
 
   it('does not spend a platform attempt on a wait that never reached the model', async () => {
@@ -119,9 +102,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
         prompt_revision: 2,
       },
     ]);
-    sqlite.close();
-    sqlite = new DatabaseSync(filename);
-    db = sqliteD1(sqlite);
+    lifecycle.reopen();
     expect(await beginPaidCase(db, key)).toBe(false);
     const recoveredAt = NOW + SCHEDULER_ACTIVE_LEASE_MS;
     vi.setSystemTime(recoveredAt);
@@ -491,9 +472,12 @@ describe('scheduler (production migrations and real SQLite)', () => {
     }
   });
 
-  it('folds setup reads and the run status read into materialization batches', async () => {
+  it('folds setup reads and the run status read into larger bounded materialization batches', async () => {
     insertRun(sqlite, 'batch-status');
-    const caseIds = Array.from({ length: 101 }, (_, index) => `case-${index}`);
+    const caseIds = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH * 2 + 1 },
+      (_, index) => `case-${index}`
+    );
     let roundTrips = 0;
     const counted = sqliteD1(sqlite, () => {
       roundTrips += 1;
@@ -506,13 +490,15 @@ describe('scheduler (production migrations and real SQLite)', () => {
       chunkSize: 1,
     });
     expect(scheduled).toBe(true);
-    expect(storedChunks(sqlite)).toHaveLength(101);
-    // One batched setup read (marker, materialized lanes) plus one round trip per batch (50, 50, 1).
+    expect(storedChunks(sqlite)).toHaveLength(caseIds.length);
+    // One batched setup read (marker, materialized lanes) plus one round trip per bounded
+    // batch (BATCH, BATCH, 1).
     expect(roundTrips).toBe(4);
 
     // An exact batch-size multiple commits its final batch with the scheduler_runs marker
     // without an extra empty trailing batch.
     insertRun(sqlite, 'batch-exact');
+    const exactCount = SCHEDULER_MATERIALIZE_BATCH * 2;
     let exactRoundTrips = 0;
     const countedExact = sqliteD1(sqlite, () => {
       exactRoundTrips += 1;
@@ -521,7 +507,7 @@ describe('scheduler (production migrations and real SQLite)', () => {
       runId: 'batch-exact',
       entries: [{ model: 'batch/model', variant: '' }],
       repetitions: 1,
-      caseIds: Array.from({ length: 100 }, (_, index) => `exact-${index}`),
+      caseIds: Array.from({ length: exactCount }, (_, index) => `exact-${index}`),
       chunkSize: 1,
     });
     expect(exactScheduled).toBe(true);
@@ -529,11 +515,11 @@ describe('scheduler (production migrations and real SQLite)', () => {
       sqlite
         .prepare("SELECT COUNT(*) AS n FROM scheduler_chunks WHERE run_id = 'batch-exact'")
         .get()
-    ).toEqual({ n: 100 });
+    ).toEqual({ n: exactCount });
     expect(
       sqlite.prepare("SELECT run_id FROM scheduler_runs WHERE run_id = 'batch-exact'").get()
     ).toEqual({ run_id: 'batch-exact' });
-    // One batched setup read plus two write batches (50, 50 + marker).
+    // One batched setup read plus two bounded write batches (BATCH, BATCH + marker).
     expect(exactRoundTrips).toBe(3);
   });
 
@@ -621,7 +607,10 @@ describe('scheduler (production migrations and real SQLite)', () => {
       .run();
     const block = { model: 'guard/model', variant: 'high' };
     const laneKey = JSON.stringify([block.model, block.variant, 0]);
-    const caseIds = Array.from({ length: 51 }, (_, index) => `replan-case-${index}`);
+    const caseIds = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH + 1 },
+      (_, index) => `replan-case-${index}`
+    );
     let batchCalls = 0;
     const racing = {
       prepare(sqlText: string) {
@@ -632,8 +621,8 @@ describe('scheduler (production migrations and real SQLite)', () => {
       },
       batch(list: D1PreparedStatement[]) {
         batchCalls += 1;
-        // The first non-final write batch would clear the old plan version and write its 50
-        // relocated chunks; transitioning out of `running` just before it commits must leave
+        // The first non-final write batch would clear the old plan version and write its
+        // bounded relocated batch; transitioning out of `running` just before it commits must leave
         // both the old fingerprint and the chunk table untouched.
         if (batchCalls >= 2) {
           sqlite

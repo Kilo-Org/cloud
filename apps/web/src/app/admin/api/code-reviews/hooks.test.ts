@@ -1,15 +1,8 @@
 import { useQuery } from '@tanstack/react-query';
 import {
-  useCodeReviewCancellationAnalysis,
-  useCodeReviewDailyStats,
   useCodeReviewDashboardStats,
-  useCodeReviewErrorAnalysis,
   useCodeReviewErrorSessions,
-  useCodeReviewOverviewStats,
-  useCodeReviewPerformanceStats,
   useCodeReviewQueueHealthStats,
-  useCodeReviewUserSegmentation,
-  useCodeReviewWaitTimeStats,
   useSearchOrganizations,
   useSearchUsers,
 } from './hooks';
@@ -74,13 +67,6 @@ describe('code review telemetry hooks', () => {
     const runs: Array<() => unknown> = [
       () => useCodeReviewDashboardStats(filterParams),
       () => useCodeReviewQueueHealthStats(filterParams),
-      () => useCodeReviewOverviewStats(filterParams),
-      () => useCodeReviewDailyStats(filterParams),
-      () => useCodeReviewPerformanceStats(filterParams),
-      () => useCodeReviewWaitTimeStats(filterParams),
-      () => useCodeReviewCancellationAnalysis(filterParams),
-      () => useCodeReviewErrorAnalysis(filterParams),
-      () => useCodeReviewUserSegmentation(filterParams),
       () => useCodeReviewErrorSessions({ ...filterParams, errorMessage: 'failed' }),
       () => useSearchUsers('alice'),
       () => useSearchOrganizations('acme'),

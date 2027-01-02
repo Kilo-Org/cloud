@@ -64,6 +64,9 @@ jest.mock('@/lib/integrations/platforms/gitlab/webhook-sync', () => ({
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@/lib/integrations/platforms/gitlab/reconcile-stored-webhooks'
+  ),
   reconcileStoredGitLabWebhooks: (...args: unknown[]) => mockReconcileStoredGitLabWebhooks(...args),
 }));
 

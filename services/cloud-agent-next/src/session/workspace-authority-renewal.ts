@@ -12,6 +12,7 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
+import { hasRuntimeAuthorizationClaim } from './runtime-authorization-persistence.js';
 import type { WorkspaceAuthorityDescription } from '../control-plane/workspace/workspace-do.js';
 
 type WorkspaceStatusCacheEntry = {
@@ -44,7 +45,7 @@ function workspaceCacheKey(ownerId: string, workspaceSessionId: string): string 
 }
 
 function workspaceStatusCacheTtlMs(env: Env): number {
-  const lifetimeMs = (runtimeAuthorizationLifetime(env) as { lifetimeMs?: number }).lifetimeMs;
+  const lifetimeMs = runtimeAuthorizationLifetime(env).lifetimeMs;
   return lifetimeMs === undefined
     ? WORKSPACE_STATUS_CACHE_TTL_MS
     : Math.min(WORKSPACE_STATUS_CACHE_TTL_MS, Math.floor(lifetimeMs / 2));
@@ -140,7 +141,7 @@ function isUserAdmission(claims: unknown): boolean {
   const admission: unknown = (claims as Record<string, unknown>).runtimeAdmission;
   return (
     !('cloudAgentAuthority' in claims) &&
-    !('runtimeAuthorization' in claims) &&
+    !hasRuntimeAuthorizationClaim(claims) &&
     typeof admission === 'object' &&
     admission !== null &&
     'source' in admission &&

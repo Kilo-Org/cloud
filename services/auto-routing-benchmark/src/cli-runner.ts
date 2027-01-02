@@ -11,7 +11,6 @@ import {
   exceedsUtf8ByteLimit,
   isBenchmarkCaseStopReason,
   resolveVariantIdentity,
-  type BenchmarkCaseStopReason,
   type BenchmarkInferenceApi,
 } from '@kilocode/auto-routing-contracts';
 import type { PaidExecutionKey } from './scheduler';
@@ -64,13 +63,6 @@ export const CliRunResultSchema = z.object({
 });
 
 export type CliRunResult = z.infer<typeof CliRunResultSchema>;
-
-export {
-  BENCHMARK_CASE_STOP_HEADER,
-  BENCHMARK_CASE_STOP_REASONS,
-  isBenchmarkCaseStopReason,
-  type BenchmarkCaseStopReason,
-};
 
 /**
  * The trusted stop a response carries, or null.
@@ -373,8 +365,6 @@ type ContainerRunRequest = {
   kiloApiUrl: string;
   orgId?: string | null;
   variant?: string | null;
-  /** @deprecated Prefer `variant`. Same value; kept for call-site compatibility. */
-  reasoningEffort?: string | null;
   inferenceProxy?: CaseInferenceProxy;
   resultCallback?: {
     url: string;
@@ -755,6 +745,9 @@ function parseCancelDeciderCaseResponse(body: string): CancelDeciderCaseResult {
   return { cancelled, state };
 }
 
+/** Upper bound for one container cancellation request, including its response body. */
+export const CANCEL_DECIDER_CASE_TIMEOUT_MS = 5_000;
+
 /**
  * Stops one paid case at its exact ledger generation (a payer pausing).
  *
@@ -775,25 +768,51 @@ function parseCancelDeciderCaseResponse(body: string): CancelDeciderCaseResult {
  */
 export async function cancelDeciderCase(
   env: Pick<Env, 'BENCH_RUNNER'>,
-  params: { instanceName: string; execution: PaidLaunchExecutionKey }
+  params: {
+    instanceName: string;
+    execution: PaidLaunchExecutionKey;
+    /** Override the default bounded cancellation request duration. */
+    timeoutMs?: number;
+  }
 ): Promise<CancelDeciderCaseResult> {
   const { instanceName, execution } = params;
   if (!Number.isInteger(execution.attemptStartedAt)) {
     throw new Error('cancelDeciderCase requires execution.attemptStartedAt');
   }
-  const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(instanceName));
-  const response = await stub.fetch(
-    new Request('http://container/cancel', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ execution }),
-    })
-  );
-  const body = await response.text().catch(() => '');
-  if (!response.ok) {
-    throw new Error(`container /cancel failed: HTTP ${response.status} ${body.slice(0, 500)}`);
+  const timeoutMs = params.timeoutMs ?? CANCEL_DECIDER_CASE_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`container /cancel timed out after ${timeoutMs}ms`));
+      controller.abort();
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([
+      (async () => {
+        const stub = env.BENCH_RUNNER.get(env.BENCH_RUNNER.idFromName(instanceName));
+        const response = await stub.fetch(
+          new Request('http://container/cancel', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ execution }),
+            signal: controller.signal,
+          })
+        );
+        const body = await response.text().catch(() => '');
+        if (!response.ok) {
+          throw new Error(
+            `container /cancel failed: HTTP ${response.status} ${body.slice(0, 500)}`
+          );
+        }
+        return parseCancelDeciderCaseResponse(body);
+      })(),
+      timeout,
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  return parseCancelDeciderCaseResponse(body);
 }
 
 /**

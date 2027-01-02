@@ -69,7 +69,6 @@ jest.mock('@kilocode/web-shared/lib/admin/admin-access-log', () => ({
   routeFromHeaders: () => null,
   emitAdminAccessEvent: jest.fn(),
 }));
-jest.mock('@/lib/user/sso', () => ({}));
 jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({}));
 
 const organizationId = '11111111-1111-4111-8111-111111111111';

@@ -1,5 +1,5 @@
 import {
-  apiRequestLogBlobKey as apiRequestLogBlobKeyForRow,
+  apiRequestLogBlobKey,
   apiRequestLogBlobSchema as sharedApiRequestLogBlobSchema,
 } from '@kilocode/db/schema-types';
 import type { UserDataExportSessionTranscriptRequest } from '@kilocode/worker-utils';
@@ -199,7 +199,6 @@ export type SourceAdapter = {
   pageSize?: number;
   readPage?: (input: {
     subject: ExportSubject;
-    snapshotAt: string;
     cursor: ExportCursor | null;
     limit: number;
   }) => Promise<SourcePage>;
@@ -2539,22 +2538,7 @@ const AGENT_BRIEFING_SNAPSHOT_PAGE_SIZE = 5;
  */
 const MICRODOLLAR_JOURNAL_PAGE_SIZE = 8_000;
 
-/** `YYYY/MM/DD/<id>.json`, using the UTC date of `created_at`. */
-export function apiRequestLogBlobKey(row: { id: string; created_at: string }): string;
-/** @deprecated Pass the row so callers share the canonical helper signature. */
-export function apiRequestLogBlobKey(createdAt: string, id: string): string;
-export function apiRequestLogBlobKey(
-  rowOrCreatedAt: { id: string; created_at: string } | string,
-  id?: string
-): string {
-  if (typeof rowOrCreatedAt === 'string') {
-    if (id === undefined) {
-      throw new TypeError('apiRequestLogBlobKey requires an id when given a timestamp');
-    }
-    return apiRequestLogBlobKeyForRow({ id, created_at: rowOrCreatedAt });
-  }
-  return apiRequestLogBlobKeyForRow(rowOrCreatedAt);
-}
+export { apiRequestLogBlobKey };
 
 /**
  * Older export blobs stored opaque Enkrypt entries before the shared Enkrypt request log schema

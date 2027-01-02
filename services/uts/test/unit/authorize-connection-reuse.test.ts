@@ -2,11 +2,15 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   TokenResponseSchema,
   UTS_ENDPOINTS,
+  UTS_ID_TOKEN_JWT_TYPE,
   UTS_OPENID_SCOPE,
+  tokenKid,
   utsScopeEntry,
   type UtsAccessTokenClaims,
+  type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -275,6 +279,183 @@ describe('/authorize identity-store connection reuse', () => {
     expect(clients.map(client => client.id)).toEqual([1, 2]);
     expect(queries.map(query => query.text)).toEqual(["SELECT 'handoff'", "SELECT 'grants'"]);
     expect(clients.every(client => client.ended)).toBe(true);
+  });
+
+  const signerKid = tokenKid(0, 'A'.repeat(43));
+
+  function thirdPartyDeps(
+    session: IdentityStoreSession,
+    grants: GrantsAccess,
+    handoff: AuthorizationHandoff,
+    signerKeys: OAuthDeps['signerKeys']
+  ): OAuthDeps {
+    return {
+      ...depsFor(session, grants, handoff),
+      clients: async () => {
+        await session.access(async identityStore => {
+          await probe(identityStore, 'client');
+        });
+        return {
+          kind: 'client',
+          client: {
+            clientId: CLIENT_ID,
+            name: 'Test OIDC client',
+            redirectUris: ['http://127.0.0.1:4100/callback'],
+            authorizationCode: true,
+            deviceGrant: false,
+          },
+        };
+      },
+      signerKeys,
+    };
+  }
+
+  async function idTokenHintUrl(hint: string): Promise<Request> {
+    const url = new URL(`${config.endpoints.issuer}/authorize`);
+    url.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: CLIENT_ID,
+      redirect_uri: 'http://127.0.0.1:4100/callback',
+      code_challenge: await s256Challenge(VERIFIER),
+      code_challenge_method: 'S256',
+      scope: 'openid',
+      state: 'state-1',
+      prompt: 'none',
+      id_token_hint: hint,
+    }).toString();
+    return new Request(url);
+  }
+
+  it('releases the store connection before a gated signer-key lookup that finds the key', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession(CONNECTION_STRING, context);
+    const grants: GrantsAccess = work =>
+      session.access(async identityStore => {
+        await probe(identityStore, 'grants');
+        const store = {
+          issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+        } as unknown as GrantStore;
+        return await work(store);
+      });
+    const handoff: AuthorizationHandoff = async () => {
+      await session.access(async identityStore => {
+        await probe(identityStore, 'handoff');
+      });
+      return {
+        status: 'approved',
+        approval: {
+          clientKind: 'third_party',
+          consentId: 'consent-1',
+          accountId: 'oauth/user',
+          browserSessionId: null,
+          authTime: new Date(),
+          amr: ['passkey'],
+          orgId: null,
+        },
+      };
+    };
+    const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+    const publicJwk: UtsPublicJwk = {
+      ...(await exportJWK(publicKey)),
+      alg: 'EdDSA',
+      kid: signerKid,
+      use: 'sig',
+    } as UtsPublicJwk;
+    const hint = await new SignJWT({
+      iss: config.endpoints.issuer,
+      aud: CLIENT_ID,
+      sub: 'oauth/user',
+    })
+      .setProtectedHeader({
+        alg: 'EdDSA',
+        typ: UTS_ID_TOKEN_JWT_TYPE,
+        kid: signerKid,
+      })
+      .sign(privateKey);
+    let openLookup!: () => void;
+    const lookupGate = new Promise<void>(resolve => {
+      openLookup = resolve;
+    });
+    let markLookupStarted!: () => void;
+    const lookupStarted = new Promise<void>(resolve => {
+      markLookupStarted = resolve;
+    });
+    const deps = thirdPartyDeps(session, grants, handoff, async kid => {
+      expect(kid).toBe(signerKid);
+      markLookupStarted();
+      await lookupGate;
+      return { status: 'found', key: publicJwk };
+    });
+    const pending = handleOAuthRequest(await idTokenHintUrl(hint), '/authorize', deps);
+    await lookupStarted;
+    const activeWhileStalled = clients.filter(client => !client.ended).length;
+    openLookup();
+    const response = await pending;
+    expect(activeWhileStalled).toBe(0);
+    expect(response?.status).toBe(302);
+    expect(response?.headers.get('Location')).toContain('code=');
+    await Promise.all(promises);
+    expect(clients.map(client => client.id)).toEqual([1, 2]);
+    expect(clients.every(client => client.ended)).toBe(true);
+    expect(queries.map(query => ({ id: query.clientId, text: query.text }))).toEqual([
+      { id: 1, text: "SELECT 'client'" },
+      { id: 2, text: "SELECT 'handoff'" },
+      { id: 2, text: "SELECT 'grants'" },
+    ]);
+  });
+
+  it('releases the store connection before a gated signer-key lookup that is unavailable', async () => {
+    const { context, promises } = waitUntilCollector();
+    const session = createIdentityStoreSession(CONNECTION_STRING, context);
+    const grants: GrantsAccess = work =>
+      session.access(async identityStore => {
+        await probe(identityStore, 'grants');
+        const store = {
+          issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+        } as unknown as GrantStore;
+        return await work(store);
+      });
+    const handoff: AuthorizationHandoff = async () => {
+      throw new Error('unexpected handoff during unavailable hint verification');
+    };
+    const encodedHeader = Buffer.from(
+      JSON.stringify({
+        alg: 'EdDSA',
+        typ: UTS_ID_TOKEN_JWT_TYPE,
+        kid: signerKid,
+      })
+    ).toString('base64url');
+    const encodedPayload = Buffer.from(JSON.stringify({ iss: config.endpoints.issuer })).toString(
+      'base64url'
+    );
+    const hint = `${encodedHeader}.${encodedPayload}.signature`;
+    let openLookup!: () => void;
+    const lookupGate = new Promise<void>(resolve => {
+      openLookup = resolve;
+    });
+    let markLookupStarted!: () => void;
+    const lookupStarted = new Promise<void>(resolve => {
+      markLookupStarted = resolve;
+    });
+    const deps = thirdPartyDeps(session, grants, handoff, async kid => {
+      expect(kid).toBe(signerKid);
+      markLookupStarted();
+      await lookupGate;
+      return { status: 'unavailable' };
+    });
+    const pending = handleOAuthRequest(await idTokenHintUrl(hint), '/authorize', deps);
+    await lookupStarted;
+    const activeWhileStalled = clients.filter(client => !client.ended).length;
+    openLookup();
+    const response = await pending;
+    expect(activeWhileStalled).toBe(0);
+    expect(response?.status).toBe(503);
+    await Promise.all(promises);
+    expect(clients.map(client => client.id)).toEqual([1]);
+    expect(clients.every(client => client.ended)).toBe(true);
+    expect(queries.map(query => ({ id: query.clientId, text: query.text }))).toEqual([
+      { id: 1, text: "SELECT 'client'" },
+    ]);
   });
 });
 

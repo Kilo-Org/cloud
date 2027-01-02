@@ -186,6 +186,44 @@ describe('org bot key verification', () => {
     });
   });
 
+  it.each(['legacy-bot-1', 'service:cloud-agent-next'])(
+    'refuses a cached bot key bound to blocked account %s without waiting for revalidation',
+    async botUserId => {
+      const botKeys = fakeBotKeys(() => ({
+        status: 'found',
+        record: record({ botUserId }),
+      }));
+      const h = await instance(botKeys);
+      const key = createBotKeyString();
+      h.feed.headIssuedAt = Date.now() - 2_000;
+      expect(await verify(h, key)).toMatchObject({ ok: true, credential: 'bot_key' });
+      expect(botKeys.hashes).toHaveLength(1);
+
+      h.feed.headIssuedAt = Date.now();
+      h.feed.list = { ...h.feed.list, blockedAccounts: new Set([botUserId]) };
+      expect(await verify(h, key, { feed: 'refresh' })).toMatchObject({
+        ok: false,
+        status: 401,
+        error: 'invalid_token',
+        reason: 'blocked_account',
+      });
+      expect(botKeys.hashes).toHaveLength(1);
+    }
+  );
+
+  it('accepts an unbound bot key when unrelated accounts are blocked', async () => {
+    for (const botUserId of [undefined, null]) {
+      const h = await instance(
+        fakeBotKeys(() => ({ status: 'found', record: record({ botUserId }) }))
+      );
+      h.feed.list = { ...h.feed.list, blockedAccounts: new Set(['some-other-account']) };
+      expect(await verify(h, createBotKeyString())).toMatchObject({
+        ok: true,
+        credential: 'bot_key',
+      });
+    }
+  });
+
   it('refuses an expired key', async () => {
     const h = await instance(
       fakeBotKeys(() => ({

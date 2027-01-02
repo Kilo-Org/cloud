@@ -50,9 +50,8 @@ const mockFetchMoreBilling = jest.fn(async () => ({
 }));
 const mockButtons: CapturedButton[] = [];
 const mockUsageProps: Array<{
-  subscriptionId: string;
   variant: string;
-  query?: unknown;
+  query: unknown;
 }> = [];
 let mockCursorPaginationOptions: CursorPaginationOptions | undefined;
 
@@ -136,7 +135,7 @@ jest.mock('@/components/subscriptions/coding-plans/CodingPlanProviderIcon', () =
 }));
 
 jest.mock('@/components/subscriptions/coding-plans/CodingPlanUsage', () => ({
-  CodingPlanUsage: (props: { subscriptionId: string; variant: string; query?: unknown }) => {
+  CodingPlanUsage: (props: { variant: string; query: unknown }) => {
     mockUsageProps.push(props);
     return null;
   },
@@ -389,7 +388,6 @@ describe('CodingPlanDetail billing history startup', () => {
     render();
 
     expect(mockUsageProps).toHaveLength(1);
-    expect(mockUsageProps[0]?.subscriptionId).toBe('sub-1');
     expect(mockUsageProps[0]?.variant).toBe('full');
     expect(mockUsageProps[0]?.query).toBe(usageState);
   });

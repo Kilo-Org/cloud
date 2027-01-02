@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 
 import { useUserWebConnection } from '@/components/agents/user-web-connection-provider';
 import { isHomeFixtureConnectionLost, subscribeHomeFixture } from '@/lib/home-fixture';
@@ -11,10 +11,11 @@ import { isHomeFixtureConnectionLost, subscribeHomeFixture } from '@/lib/home-fi
  */
 export function useUserWebConnectionState(): boolean {
   const connection = useUserWebConnection();
-  return useSyncExternalStore(
-    listener => connection.onConnectionChange(listener),
-    () => connection.isConnected()
+  const subscribe = useCallback(
+    (listener: () => void) => connection.onConnectionChange(listener),
+    [connection]
   );
+  return useSyncExternalStore(subscribe, () => connection.isConnected());
 }
 
 type UserWebConnectionHealth = {
@@ -30,13 +31,17 @@ type UserWebConnectionHealth = {
  */
 export function useUserWebConnectionHealth(): UserWebConnectionHealth {
   const connection = useUserWebConnection();
-  const isConnected = useSyncExternalStore(
-    listener => connection.onConnectionChange(listener),
-    () => connection.isConnected()
+  const subscribeConnection = useCallback(
+    (listener: () => void) => connection.onConnectionChange(listener),
+    [connection]
   );
-  const reconnectExhausted = useSyncExternalStore(
-    listener => connection.onReconnectExhaustionChange(listener),
-    () => connection.isReconnectExhausted()
+  const subscribeReconnectExhaustion = useCallback(
+    (listener: () => void) => connection.onReconnectExhaustionChange(listener),
+    [connection]
+  );
+  const isConnected = useSyncExternalStore(subscribeConnection, () => connection.isConnected());
+  const reconnectExhausted = useSyncExternalStore(subscribeReconnectExhaustion, () =>
+    connection.isReconnectExhausted()
   );
   // Dev-only `home-fixture/connection-lost` link (`home-fixture.ts`).
   const fixtureLost = useSyncExternalStore(subscribeHomeFixture, isHomeFixtureConnectionLost);

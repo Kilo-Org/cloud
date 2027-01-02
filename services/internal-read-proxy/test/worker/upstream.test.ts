@@ -1362,6 +1362,7 @@ describe('fetchWebEligibility', () => {
     doJurisdiction: 'eu',
     stsIssuer: 'https://sts.test',
     webOrigin: 'https://web.test',
+    r2GrantsV2Enabled: false,
   };
   const waitUntil = (_promise: Promise<unknown>): void => undefined;
 

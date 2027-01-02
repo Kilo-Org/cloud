@@ -47,7 +47,7 @@ export type SidebarWorktreeGroup = {
   stackLayers?: SidebarWorktreeGroup[];
   stackDepth?: number;
 };
-export type SidebarSessionItem = { type: 'session'; session: StoredSession } | SidebarWorktreeGroup;
+export type SidebarSessionItem = { type: 'session'; session: StoredSession };
 export type SidebarSessionDateGroup = { label: string; items: SidebarSessionItem[] };
 export type SidebarSortPins = ReadonlyMap<string, number>;
 export const SIDEBAR_RUNNING_BUMP_INTERVAL_MS = 60_000;
@@ -191,13 +191,8 @@ export function getSidebarWorktreeActivity(
   };
 }
 
-function itemActivityTime(item: SidebarSessionItem, pins: SidebarSortPins): number {
-  if (item.type === 'session')
-    return pins.get(item.session.sessionId) ?? getStoredSessionActivityTime(item.session);
-  return Math.max(
-    pins.get(item.worktreeId) ?? getStoredSessionActivityTime(item.latestSession),
-    ...(item.stackLayers ?? []).map(layer => itemActivityTime(layer, pins))
-  );
+function sessionActivityTime(session: StoredSession, pins: SidebarSortPins): number {
+  return pins.get(session.sessionId) ?? getStoredSessionActivityTime(session);
 }
 
 export function groupSidebarSessionsByDate(
@@ -205,24 +200,12 @@ export function groupSidebarSessionsByDate(
   now = new Date(),
   sortPins: SidebarSortPins = new Map()
 ): SidebarSessionDateGroup[] {
-  return groupSidebarItemsByDate(
-    sessions.map(session => ({ type: 'session', session })),
-    now,
-    sortPins
+  const buckets = new Map<string, { daysAgo: number; items: StoredSession[] }>();
+  const sorted = [...sessions].sort(
+    (a, b) => sessionActivityTime(b, sortPins) - sessionActivityTime(a, sortPins)
   );
-}
-
-export function groupSidebarItemsByDate(
-  items: readonly SidebarSessionItem[],
-  now = new Date(),
-  sortPins: SidebarSortPins = new Map()
-): SidebarSessionDateGroup[] {
-  const buckets = new Map<string, { daysAgo: number; items: SidebarSessionItem[] }>();
-  const sorted = [...items].sort(
-    (a, b) => itemActivityTime(b, sortPins) - itemActivityTime(a, sortPins)
-  );
-  for (const item of sorted) {
-    const date = new Date(itemActivityTime(item, sortPins));
+  for (const session of sorted) {
+    const date = new Date(sessionActivityTime(session, sortPins));
     const daysAgo = differenceInCalendarDays(startOfDay(now), startOfDay(date));
     const label = isSameDay(date, now)
       ? 'Today'
@@ -232,17 +215,25 @@ export function groupSidebarItemsByDate(
           ? format(date, 'EEEE')
           : 'Older';
     const bucket = buckets.get(label);
-    if (bucket) bucket.items.push(item);
-    else buckets.set(label, { daysAgo, items: [item] });
+    if (bucket) bucket.items.push(session);
+    else buckets.set(label, { daysAgo, items: [session] });
   }
   const groups: SidebarSessionDateGroup[] = [];
-  const older: SidebarSessionItem[] = [];
+  const older: StoredSession[] = [];
   let namedDays = 0;
   for (const [label, bucket] of [...buckets].sort((a, b) => a[1].daysAgo - b[1].daysAgo)) {
     if (label === 'Older' || (label !== 'Today' && label !== 'Yesterday' && namedDays++ >= 3))
       older.push(...bucket.items);
-    else groups.push({ label, items: bucket.items });
+    else
+      groups.push({
+        label,
+        items: bucket.items.map(session => ({ type: 'session', session })),
+      });
   }
-  if (older.length) groups.push({ label: 'Older', items: older });
+  if (older.length)
+    groups.push({
+      label: 'Older',
+      items: older.map(session => ({ type: 'session', session })),
+    });
   return groups;
 }

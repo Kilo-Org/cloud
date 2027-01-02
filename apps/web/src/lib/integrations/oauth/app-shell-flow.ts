@@ -1,6 +1,6 @@
 import 'server-only';
 import crypto from 'node:crypto';
-import type { NextRequest } from 'next/server';
+import type { NextRequest, NextResponse } from 'next/server';
 import { IS_DEVELOPMENT } from '@kilocode/web-shared/lib/constants';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 import { parseAppShellSession, type AppShellSession } from '@/lib/app-shell/session';
@@ -50,7 +50,7 @@ export async function createAppShellFlowToken(input: {
   });
 }
 
-export function appShellFlowCookieOptions(): {
+function appShellFlowCookieOptions(): {
   path: string;
   httpOnly: true;
   sameSite: 'lax';
@@ -64,6 +64,15 @@ export function appShellFlowCookieOptions(): {
     secure: !IS_DEVELOPMENT,
     maxAge: APP_SHELL_FLOW_TTL_SECONDS,
   };
+}
+
+/** Mints the flow token for a start attempt and attaches it to the response. */
+export async function attachAppShellFlowCookie(
+  response: NextResponse,
+  input: { session: AppShellSession; state: string }
+): Promise<void> {
+  const token = await createAppShellFlowToken(input);
+  response.cookies.set(APP_SHELL_FLOW_COOKIE, token, appShellFlowCookieOptions());
 }
 
 /**

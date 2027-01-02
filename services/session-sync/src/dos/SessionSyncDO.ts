@@ -60,7 +60,7 @@ import * as page from './session-sync/page';
 import * as session from './session-sync/session';
 import { initialSummaryFields, type SessionSummaryFields } from './session-sync/summary';
 import { leaseBytes } from './session-sync/lease';
-import { migrationsCurrent } from './migrations';
+import { migrationsCurrent } from '@kilocode/worker-utils';
 import { diagnostic, metricsEnabled, phase, syncPhase, type DiagnosticOperation } from '../metrics';
 import * as notifications from './session-sync/notifications';
 import { publishNotification } from '../notifications/publish';
@@ -200,6 +200,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     | undefined;
   private dataRateLimit = new DataRateLimit();
   private blobCount = new blob.BlobCountCache();
+  private titleCache = new session.TitleCache();
   private initialized: Promise<void> | undefined;
   private schemaReady = false;
   private pendingNotifications = 0;
@@ -616,6 +617,32 @@ export class SessionSyncDO extends DurableObject<Env> {
     return tracedRpc('authorizeLive', rpcMetadata, () => this.authorizeLiveImpl(input));
   }
 
+  /**
+   * Read-only liveness recheck for an already authorized live lease. It skips the admission
+   * queue, write transaction, and durable relay activation that `authorizeLive` requires.
+   */
+  async revalidateLive(
+    input: unknown,
+    rpcMetadata?: RpcTraceMetadata
+  ): Promise<Result<{ role: 'owner' }>> {
+    return tracedRpc('revalidateLive', rpcMetadata, async () => this.revalidateLiveImpl(input));
+  }
+
+  private revalidateLiveImpl(input: unknown): Result<{ role: 'owner' }> {
+    const parsed = parse(stateInput, input);
+    if (!parsed.ok) return parsed;
+    const { principal, sessionID } = parsed.value;
+    const missing = this.missingSession();
+    if (missing) return missing;
+    try {
+      session.live(this.db, principal, sessionID);
+      return ok({ role: 'owner' as const });
+    } catch (error) {
+      if (error instanceof session.SyncFailure) return { ok: false, error: error.error };
+      throw error;
+    }
+  }
+
   private async authorizeLiveImpl(input: unknown): Promise<Result<{ role: 'owner' }>> {
     const parsed = parse(stateInput, input);
     if (!parsed.ok) return parsed;
@@ -765,37 +792,52 @@ export class SessionSyncDO extends DurableObject<Env> {
         () => sha256Hex(body),
         principal.tenant.type
       );
-      const applied = await this.leased(principal, sessionID, 'applyBatch', () => {
-        // Queued writes never retain parsed trees across tenant RPC I/O.
-        const validationStarted = work ? performance.now() : 0;
-        const batch = parseBatch(body);
-        if (work) {
-          work.validationMs += performance.now() - validationStarted;
-          work.validationAttempts++;
-          if (!batch.ok) work.validationCode = batch.error.code;
-        }
-        if (!batch.ok) throw new session.SyncFailure(batch.error);
-        const { receipt, meta } = batches.apply(
-          this.db,
-          principal,
-          sessionID,
-          batch.value,
-          digest,
-          Date.now(),
-          work,
-          producer.value
-        );
-        return {
-          receipt,
-          meta,
-          // A native session entity carries the title, so its change must publish immediately
-          // even when the activity coalescing window would suppress the summary.
-          touchesSession: batch.value.changes.some(change => change.kind === 'session'),
-          notification: meta
-            ? notifications.snapshot(this.db, 'session.updated', receipt.committedAt, meta)
-            : undefined,
-        };
-      });
+      const applied = await this.leased(
+        principal,
+        sessionID,
+        'applyBatch',
+        () => {
+          // Queued writes never retain parsed trees across tenant RPC I/O.
+          const validationStarted = work ? performance.now() : 0;
+          const batch = parseBatch(body);
+          if (work) {
+            work.validationMs += performance.now() - validationStarted;
+            work.validationAttempts++;
+            if (!batch.ok) work.validationCode = batch.error.code;
+          }
+          if (!batch.ok) throw new session.SyncFailure(batch.error);
+          const touchesSession = batch.value.changes.some(change => change.kind === 'session');
+          if (touchesSession) this.titleCache.invalidate();
+          const { receipt, meta } = batches.apply(
+            this.db,
+            principal,
+            sessionID,
+            batch.value,
+            digest,
+            Date.now(),
+            work,
+            producer.value
+          );
+          return {
+            receipt,
+            meta,
+            // A native session entity carries the title, so its change must publish immediately
+            // even when the activity coalescing window would suppress the summary.
+            touchesSession,
+            notification: meta
+              ? notifications.snapshot(
+                  this.db,
+                  'session.updated',
+                  receipt.committedAt,
+                  meta,
+                  undefined,
+                  this.titleCache
+                )
+              : undefined,
+          };
+        },
+        () => this.titleCache.invalidate()
+      );
       if (!applied.ok) return applied;
       this.notify(principal.userID, applied.value.notification);
       let scheduled = false;
@@ -1136,6 +1178,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     if (!this.hasStoredSchema()) return ok(null);
     let tombstoned: session.Meta | undefined;
     const erased = await this.serial(async () => {
+      this.titleCache.invalidate();
       const meta = session.load(this.db);
       if (!meta) {
         return this.tenantCall(() =>
@@ -1199,6 +1242,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       const now = Date.now();
       const existing = session.load(this.db);
       if (existing) {
+        this.titleCache.invalidate();
         const verified = this.tx(() => {
           const meta = session.visible(this.db, principal, sessionID);
           if (meta.deleted_at !== null) {
@@ -1325,6 +1369,7 @@ export class SessionSyncDO extends DurableObject<Env> {
     const missing = this.missingSession();
     if (missing) return missing;
     return this.serial(async () => {
+      this.titleCache.invalidate();
       const updated = this.tx(() =>
         hosted.updateMetadata(this.db, request.principal, sessionID, request, Date.now())
       );
@@ -1422,6 +1467,7 @@ export class SessionSyncDO extends DurableObject<Env> {
         await this.ctx.storage.delete('pendingRegistration');
         this.pendingRegistration = undefined;
       }
+      this.titleCache.invalidate();
       const fenced = this.tx(() =>
         hosted.fenceMissingHostedSession(
           this.db,
@@ -1443,6 +1489,7 @@ export class SessionSyncDO extends DurableObject<Env> {
         const meta = session.load(this.db);
         const deadline = meta && meta.deleted_at === null ? this.retentionDeadline(meta) : null;
         if (meta && deadline !== null && Date.now() >= deadline) {
+          this.titleCache.invalidate();
           const tenant = { type: meta.tenant_type, id: meta.tenant_id };
           const erased = this.tx(() =>
             erase.tombstone(
@@ -1531,6 +1578,7 @@ export class SessionSyncDO extends DurableObject<Env> {
       // the recovery alarm depends on a new tombstone. A refused replay never reaches cleanup.
       // The binding and the tombstone share one transaction, so a native row can never be bound
       // without also being deleted, or deleted without the exact id an adoption would check.
+      this.titleCache.invalidate();
       const authorized = this.tx(() => {
         const meta = session.load(this.db);
         let resolvedKind = kind;
@@ -1796,11 +1844,8 @@ export class SessionSyncDO extends DurableObject<Env> {
       if (!meta || meta.deleted_at === null || !this.relayUsed || this.relayPurged) return ok(null);
       if (Date.now() >= this.relayPurgeRetryAt) {
         try {
-          await getRelayStub(
-            this.env,
-            { type: meta.tenant_type, id: meta.tenant_id },
-            meta.session_id
-          ).purge();
+          const tenant = { type: meta.tenant_type, id: meta.tenant_id };
+          await getRelayStub(this.env, tenant, meta.session_id).purge();
           await this.ctx.storage.put({ relayPurged: true, relayPurgeRetryAt: 0 });
           this.relayPurged = true;
           this.relayPurgeRetryAt = 0;

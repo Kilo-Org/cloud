@@ -74,13 +74,6 @@ const mockTrpc = {
       getCompact: { queryOptions: queryOptionsFor('getCompact', runningCompact) },
       getBySession: { queryOptions: queryOptionsFor('getBySession', completedRun) },
       getBySessionCompact: { queryOptions: queryOptionsFor('getBySessionCompact', runningCompact) },
-      listForEnvironment: { queryOptions: queryOptionsFor('listForEnvironment', []) },
-      listForEnvironmentCompact: {
-        queryOptions: queryOptionsFor('listForEnvironmentCompact', {
-          token: 'list-token-1',
-          runs: [runningCompact],
-        }),
-      },
       listOpen: { queryOptions: queryOptionsFor('listOpen', []) },
     },
   },
@@ -92,7 +85,6 @@ const {
   useEnvironmentSetupEnabled,
   useEnvironmentSetupRun,
   useEnvironmentSetupRunBySession,
-  useEnvironmentSetupRunsForEnvironment,
   useOpenEnvironmentSetupRuns,
   openSetupRunEnvironmentIds,
   setupRunFullQueryRefetchInterval,
@@ -219,24 +211,10 @@ describe('environment setup run read hooks', () => {
     expect(openSetupRunEnvironmentIds(undefined).size).toBe(0);
   });
 
-  it('starts useEnvironmentSetupRunsForEnvironment directly without an isEnabled preflight', async () => {
-    const runOptions = { organizationId: 'org-1' };
-    mount(() => {
-      useEnvironmentSetupRunsForEnvironment('environment-1', runOptions);
-    });
-    await flush();
-    expect(rpcCalls).toEqual(['listForEnvironment']);
-    expect(capturedOptions.listForEnvironmentCompact).toMatchObject({
-      staleTime: 5000,
-      initialData: { token: '', runs: [] },
-    });
-  });
-
   it('issues zero RPCs for null identifiers and does not call isEnabled', async () => {
     mount(() => {
       useEnvironmentSetupRun(null, { organizationId: 'org-1' });
       useEnvironmentSetupRunBySession(null, { organizationId: 'org-1', liveState: activeLive });
-      useEnvironmentSetupRunsForEnvironment(null, { organizationId: 'org-1' });
       useOpenEnvironmentSetupRuns({ organizationId: 'org-1', enabled: false });
     });
     await flush();
@@ -248,7 +226,6 @@ describe('environment setup run read hooks', () => {
     mount(() => {
       useEnvironmentSetupRun('run-1', disabled);
       useEnvironmentSetupRunBySession('session-1', { ...disabled, liveState: activeLive });
-      useEnvironmentSetupRunsForEnvironment('environment-1', disabled);
       useOpenEnvironmentSetupRuns(disabled);
     });
     await flush();
@@ -562,29 +539,6 @@ describe('environment setup run read hooks', () => {
     expect(displayed).toEqual(mockData.getBySession);
   });
 
-  it('falls back to the full list read when the compact list read fails', async () => {
-    mockData.listForEnvironment = [{ id: 'run-1', status: 'running', compactToken: 'token-1' }];
-    let displayed: unknown;
-    mount(() => {
-      displayed = useEnvironmentSetupRunsForEnvironment('environment-1', {
-        organizationId: 'org-1',
-      }).data;
-    });
-    await flush();
-    expect(rpcCalls).toEqual(['listForEnvironment']);
-    expect(displayed).toEqual(mockData.listForEnvironment);
-
-    mockQueryImpl.listForEnvironmentCompact = () =>
-      Promise.reject(new Error('synthetic compact list failure'));
-    rpcCalls.length = 0;
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ['listForEnvironmentCompact'] });
-    });
-    await flush();
-    expect(rpcCalls).toEqual(['listForEnvironmentCompact', 'listForEnvironment']);
-    expect(displayed).toEqual(mockData.listForEnvironment);
-  });
-
   it('stays stable while a compact-failure fallback full read is in flight', async () => {
     const initialRun = {
       id: 'run-1',
@@ -640,72 +594,20 @@ describe('environment setup run read hooks', () => {
     expect(displayed).toMatchObject({ id: 'run-1', status: 'verifying', compactToken: 'token-2' });
   });
 
-  it('stays stable while a compact-failure list fallback read is in flight', async () => {
-    const initialRun = { id: 'run-1', status: 'running', compactToken: 'token-1' };
-    let resolveFallback: ((value: unknown) => void) | undefined;
-    let fullCalls = 0;
-    mockQueryImpl.listForEnvironment = () => {
-      fullCalls += 1;
-      if (fullCalls === 1) return Promise.resolve([initialRun]);
-      return new Promise(resolve => {
-        resolveFallback = resolve;
-      });
-    };
-    mockQueryImpl.listForEnvironmentCompact = () =>
-      Promise.reject(new Error('synthetic compact list failure'));
-    let renders = 0;
-    let displayed: unknown;
-    mount(() => {
-      renders += 1;
-      displayed = useEnvironmentSetupRunsForEnvironment('environment-1', {
-        organizationId: 'org-1',
-      }).data;
-    });
-    await flush();
-    expect(rpcCalls).toEqual(['listForEnvironment']);
-    expect(displayed).toEqual([initialRun]);
-
-    rpcCalls.length = 0;
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ['listForEnvironmentCompact'] });
-    });
-    await flush();
-    expect(rpcCalls).toEqual(['listForEnvironmentCompact', 'listForEnvironment']);
-    expect(displayed).toEqual([initialRun]);
-    const settledRenders = renders;
-    await flush();
-    expect(renders).toBe(settledRenders);
-    expect(rpcCalls).toEqual(['listForEnvironmentCompact', 'listForEnvironment']);
-    expect(displayed).toEqual([initialRun]);
-
-    await act(async () => {
-      resolveFallback?.([{ ...initialRun, status: 'verifying', compactToken: 'token-2' }]);
-      await new Promise(resolve => setTimeout(resolve, 0));
-    });
-    await flush();
-    expect(displayed).toEqual([{ ...initialRun, status: 'verifying', compactToken: 'token-2' }]);
-  });
-
-  it('resolves refetch with unwrapped setup run and list data', async () => {
-    mockData.listForEnvironment = [{ id: 'run-1', status: 'running', compactToken: 'token-1' }];
+  it('resolves refetch with unwrapped setup run data', async () => {
     let single: ReturnType<typeof useEnvironmentSetupRunBySession> | undefined;
-    let list: ReturnType<typeof useEnvironmentSetupRunsForEnvironment> | undefined;
     mount(() => {
       single = useEnvironmentSetupRunBySession('session-1', {
         organizationId: 'org-1',
         liveState: activeLive,
       });
-      list = useEnvironmentSetupRunsForEnvironment('environment-1', { organizationId: 'org-1' });
     });
     await flush();
     let singleData: unknown;
-    let listData: unknown;
     await act(async () => {
       singleData = (await single?.refetch())?.data;
-      listData = (await list?.refetch())?.data;
     });
     expect(singleData).toEqual(completedRun);
-    expect(listData).toEqual([{ id: 'run-1', status: 'running', compactToken: 'token-1' }]);
   });
 
   it('maps promise and refetch promise results to unwrapped setup run data', async () => {
@@ -755,12 +657,8 @@ describe('environment setup run read hooks', () => {
       return { ...result, promise: Promise.resolve(result) };
     } as QueryObserverInstance['refetch'];
 
-    mockData.listForEnvironment = [{ id: 'run-1', status: 'running', compactToken: 'token-1' }];
     let single:
       | (ReturnType<typeof useEnvironmentSetupRunBySession> & PromiseBearingResult)
-      | undefined;
-    let list:
-      | (ReturnType<typeof useEnvironmentSetupRunsForEnvironment> & PromiseBearingResult)
       | undefined;
     try {
       mount(() => {
@@ -768,30 +666,19 @@ describe('environment setup run read hooks', () => {
           organizationId: 'org-1',
           liveState: activeLive,
         });
-        list = useEnvironmentSetupRunsForEnvironment('environment-1', { organizationId: 'org-1' });
       });
       await flush();
       let singleData: unknown;
-      let listData: unknown;
       let refetchedSingleData: unknown;
-      let refetchedListData: unknown;
       await act(async () => {
         for (const resolve of resolvePendingPromises.splice(0)) resolve();
         singleData = (await single?.promise)?.data;
-        listData = (await list?.promise)?.data;
         const refetchedSingle = (await single?.refetch()) as PromiseBearingResult | undefined;
         for (const resolve of resolvePendingPromises.splice(0)) resolve();
         refetchedSingleData = (await refetchedSingle?.promise)?.data;
-        const refetchedList = (await list?.refetch()) as PromiseBearingResult | undefined;
-        for (const resolve of resolvePendingPromises.splice(0)) resolve();
-        refetchedListData = (await refetchedList?.promise)?.data;
       });
       expect(singleData).toEqual(completedRun);
-      expect(listData).toEqual([{ id: 'run-1', status: 'running', compactToken: 'token-1' }]);
       expect(refetchedSingleData).toEqual(completedRun);
-      expect(refetchedListData).toEqual([
-        { id: 'run-1', status: 'running', compactToken: 'token-1' },
-      ]);
     } finally {
       QueryObserver.prototype.trackResult = originalTrackResult;
       QueryObserver.prototype.refetch = originalRefetch;
@@ -835,39 +722,6 @@ describe('environment setup run read hooks', () => {
     });
     await flush();
     expect(rpcCalls.filter(name => name === 'getBySession').length).toBeGreaterThanOrEqual(1);
-  });
-
-  it('refetches only the list when its compact token changes', async () => {
-    mockData.listForEnvironment = [{ id: 'run-1', status: 'running', compactToken: 'token-1' }];
-    let displayed: unknown;
-    mount(() => {
-      displayed = useEnvironmentSetupRunsForEnvironment('environment-1', {
-        organizationId: 'org-1',
-      }).data;
-    });
-    await flush();
-    expect(displayed).toEqual(mockData.listForEnvironment);
-    expect(rpcCalls).toEqual(['listForEnvironment']);
-
-    rpcCalls.length = 0;
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ['listForEnvironmentCompact'] });
-    });
-    await flush();
-    expect(rpcCalls).toEqual(['listForEnvironmentCompact']);
-
-    mockData.listForEnvironmentCompact = {
-      token: 'list-token-2',
-      runs: [{ ...runningCompact, token: 'token-2' }],
-    };
-    mockData.listForEnvironment = [{ id: 'run-1', status: 'verifying', compactToken: 'token-2' }];
-    rpcCalls.length = 0;
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ['listForEnvironmentCompact'] });
-    });
-    await flush();
-    expect(rpcCalls).toEqual(['listForEnvironmentCompact', 'listForEnvironment']);
-    expect(displayed).toEqual(mockData.listForEnvironment);
   });
 
   it('derives live setup state only when the stream establishes its semantics', () => {

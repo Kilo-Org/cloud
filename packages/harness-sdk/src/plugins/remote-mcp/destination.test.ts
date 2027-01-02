@@ -1,34 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { bounded, makeDeadline, type RemoteMcpAbort } from './http.js';
-import { loopbackOriginOf } from './url.js';
+import { bounded } from './http.js';
+import { assertAllowedResolvedDestination, loopbackOriginOf } from './url.js';
+import {
+  abortableReply,
+  abortSource,
+  attempt,
+  expireLater,
+  pinnedAbortableReply,
+  pinnedReply,
+} from './destination-fixture.js';
 
-const expireLater = (): ReturnType<typeof makeDeadline> => makeDeadline(1_000, { aborted: false });
-const abortSource = (): { readonly signal: RemoteMcpAbort; readonly abort: () => void } => {
-  const listeners = new Set<() => void>();
-  let aborted = false;
-  return {
-    signal: {
-      get aborted() {
-        return aborted;
-      },
-      addEventListener(_type, listener) {
-        listeners.add(listener);
-      },
-      removeEventListener(_type, listener) {
-        listeners.delete(listener);
-      },
-    },
-    abort: () => {
-      if (aborted) {
-        return;
-      }
-      aborted = true;
-      for (const listener of listeners) {
-        listener();
-      }
-    },
-  };
-};
 const localhostName = ['local', 'host'].join('');
 const addressOf = (octets: readonly number[]): string => octets.join('.');
 const publicAddress = addressOf([198, 51, 96, 10]);
@@ -41,44 +22,6 @@ const rejectedResolutions: readonly (readonly [string, readonly string[]])[] = [
   ['mapped loopback', ['::ffff:127.0.0.1']],
   ['empty', []],
 ];
-
-const attempt = async (
-  url: string | URL,
-  fields: {
-    readonly serverUrl?: string;
-    readonly resolveHostAddresses?: (hostname: string) => Promise<readonly string[]>;
-  } = {}
-): Promise<{
-  readonly allowed: boolean;
-  readonly called: number;
-  readonly seenUrl: string | URL | undefined;
-  readonly error: unknown;
-}> => {
-  let called = 0;
-  let seenUrl: string | URL | undefined = undefined;
-  const deadline = expireLater();
-  try {
-    await bounded(
-      {
-        fetch: async requested => {
-          called += 1;
-          seenUrl = requested;
-          return new Response('{}', { status: 200 });
-        },
-        ...(fields.resolveHostAddresses === undefined
-          ? {}
-          : { resolveHostAddresses: fields.resolveHostAddresses }),
-      },
-      deadline,
-      fields.serverUrl
-    )(url);
-    return { allowed: true, called, seenUrl, error: undefined };
-  } catch (error) {
-    return { allowed: false, called, seenUrl, error };
-  } finally {
-    deadline.stop();
-  }
-};
 
 describe('loopback destination recognition', () => {
   it.each([
@@ -95,14 +38,15 @@ describe('loopback destination recognition', () => {
 
   it('keeps the exemption on the exact configured origin', async () => {
     const configured = 'http://127.0.0.2:4010/mcp';
-    const otherPort = await attempt('http://127.0.0.2:4011/mcp', { serverUrl: configured });
-    expect(otherPort.allowed).toBeFalsy();
-    expect(otherPort.called).toBe(0);
-    const otherSuite = await attempt(`http://${localhostName}:4010/mcp`, {
-      serverUrl: configured,
-    });
-    expect(otherSuite.allowed).toBeFalsy();
-    expect(otherSuite.called).toBe(0);
+    const results = await Promise.all(
+      ['http://127.0.0.2:4011/mcp', `http://${localhostName}:4010/mcp`].map(candidate =>
+        attempt(candidate, { serverUrl: configured })
+      )
+    );
+    for (const result of results) {
+      expect(result.allowed).toBeFalsy();
+      expect(result.called).toBe(0);
+    }
   });
 
   it('does not exempt non-loopback hosts that resemble one', async () => {
@@ -114,27 +58,64 @@ describe('loopback destination recognition', () => {
 });
 
 describe('resolved destination addresses', () => {
-  it('allows a host when every resolved address is public', async () => {
+  it('allows a host when every resolved address is public and pins them', async () => {
     const resolved: string[] = [];
     const result = await attempt('https://example.test/mcp', {
       resolveHostAddresses: async hostname => {
         resolved.push(hostname);
         return [publicAddress, publicIpv6];
       },
+      fetchPinned: pinnedReply,
     });
     expect(result.allowed).toBe(true);
-    expect(result.called).toBe(1);
+    expect(result.called).toBe(0);
+    expect(result.pinnedCalled).toBe(1);
+    expect(result.seenUrl).toBe('https://example.test/mcp');
+    expect(result.seenAddresses).toEqual([publicAddress, publicIpv6]);
     expect(resolved).toEqual(['example.test']);
   });
 
+  it('refuses a resolved host when the host has no pinned fetch', async () => {
+    const result = await attempt('https://example.test/mcp', {
+      resolveHostAddresses: async () => [publicAddress],
+    });
+    expect(result.allowed).toBeFalsy();
+    expect(result.called).toBe(0);
+    expect(result.pinnedCalled).toBe(0);
+    expect(String(result.error)).toMatch(/pinned fetch/iu);
+  });
+
+  it('pins a snapshot of the validated addresses', async () => {
+    const resolved = [publicAddress];
+    const deadline = expireLater();
+    try {
+      const addresses = await assertAllowedResolvedDestination(
+        new URL('https://example.test/mcp'),
+        {
+          loopbackOrigin: undefined,
+          resolveHostAddresses: async () => resolved,
+          signal: deadline.signal,
+        }
+      );
+      resolved.push(publicIpv6);
+      expect(addresses).toEqual([publicAddress]);
+    } finally {
+      deadline.stop();
+    }
+  });
+});
+
+describe('resolved destinations that are refused', () => {
   it.each(rejectedResolutions)(
     'rejects a host resolving to %s before fetch',
     async (_label, addresses) => {
       const result = await attempt('https://example.test/mcp', {
         resolveHostAddresses: async () => addresses,
+        fetchPinned: pinnedReply,
       });
       expect(result.allowed).toBeFalsy();
       expect(result.called).toBe(0);
+      expect(result.pinnedCalled).toBe(0);
       expect(String(result.error)).toMatch(/not public/iu);
     }
   );
@@ -144,9 +125,21 @@ describe('resolved destination addresses', () => {
       resolveHostAddresses: async () => {
         throw new Error('name lookup failed');
       },
+      fetchPinned: pinnedReply,
     });
     expect(result.allowed).toBeFalsy();
     expect(result.called).toBe(0);
+    expect(result.pinnedCalled).toBe(0);
+  });
+
+  it('refuses a redirected reply from the pinned fetch', async () => {
+    const result = await attempt('https://example.test/mcp', {
+      resolveHostAddresses: async () => [publicAddress],
+      fetchPinned: async () => new Response('{}', { status: 302 }),
+    });
+    expect(result.allowed).toBeFalsy();
+    expect(result.pinnedCalled).toBe(1);
+    expect(String(result.error)).toMatch(/redirected/iu);
   });
 });
 
@@ -171,15 +164,19 @@ describe('addresses that skip resolution', () => {
   });
 });
 
-describe('host resolver receiver', () => {
-  it('calls the resolver with its host as receiver', async () => {
+describe('receiver of host methods', () => {
+  it('calls the resolver and pinned fetch with their host as receiver', async () => {
     const deadline = expireLater();
     const receivers: unknown[] = [];
     const host = {
-      fetch: async () => new Response('{}', { status: 200 }),
+      fetch: pinnedReply,
       resolveHostAddresses(this: unknown, _hostname: string) {
         receivers.push(this);
         return Promise.resolve([publicAddress]);
+      },
+      fetchPinned(this: unknown, _url: string | URL, _addresses: readonly string[]) {
+        receivers.push(this);
+        return pinnedReply();
       },
     };
     try {
@@ -187,7 +184,7 @@ describe('host resolver receiver', () => {
     } finally {
       deadline.stop();
     }
-    expect(receivers).toEqual([host]);
+    expect(receivers).toEqual([host, host]);
   });
 });
 
@@ -214,12 +211,7 @@ describe('request signal during resolution', () => {
     try {
       await bounded(
         {
-          fetch: async (_url, init) => {
-            if (init?.signal?.aborted === true) {
-              throw new Error('request aborted');
-            }
-            return new Response('{}', { status: 200 });
-          },
+          fetch: abortableReply,
           resolveHostAddresses: async (_hostname, signal) => {
             if (abortInside) {
               source.abort();
@@ -227,6 +219,7 @@ describe('request signal during resolution', () => {
             seenAborted = signal.aborted;
             return [publicAddress];
           },
+          fetchPinned: pinnedAbortableReply,
         },
         deadline
       )('https://example.test/mcp', { signal: source.signal });

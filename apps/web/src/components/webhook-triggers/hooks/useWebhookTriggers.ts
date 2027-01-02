@@ -4,15 +4,13 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
 import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
-
-type WebhookTriggerViewerScope = {
-  viewerId: string;
-  viewerSession: string | null;
-  identityReset: number;
-};
+import {
+  isWebhookTriggerListQueryKey,
+  scopeWebhookTriggerQueryKey,
+  type WebhookTriggerViewerScope,
+} from '@/lib/webhook-triggers/query-scope';
 
 function useWebhookTriggerViewer(clearListQueries = false) {
-  const trpc = useTRPC();
   const queryClient = useQueryClient();
   const uts = useUtsBrowserStatus();
   const viewerId = uts?.viewerUser?.id ?? '';
@@ -26,14 +24,21 @@ function useWebhookTriggerViewer(clearListQueries = false) {
     viewerId === '' ? null : `${viewerId}\u0000${viewerSession ?? ''}\u0000${identityReset}`;
   const identityKeyRef = useRef(identityKey);
   identityKeyRef.current = identityKey;
-  const [retiredIdentityKeys, setRetiredIdentityKeys] = useState<ReadonlySet<string>>(
-    () => new Set()
-  );
+  const [retiredIdentityKey, setRetiredIdentityKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRetiredIdentityKey(previous =>
+      previous !== null && previous !== identityKey ? null : previous
+    );
+  }, [identityKey]);
+
   const active =
-    uts?.status === 'authenticated' &&
-    uts.viewerRetained !== false &&
-    identityKey !== null &&
-    !retiredIdentityKeys.has(identityKey);
+    uts === null
+      ? true
+      : uts.status === 'authenticated' &&
+        uts.viewerRetained !== false &&
+        identityKey !== null &&
+        retiredIdentityKey !== identityKey;
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -41,21 +46,20 @@ function useWebhookTriggerViewer(clearListQueries = false) {
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
       const currentIdentityKey = identityKeyRef.current;
       if (currentIdentityKey !== null) {
-        setRetiredIdentityKeys(previous => {
-          if (previous.has(currentIdentityKey)) return previous;
-          const next = new Set(previous);
-          next.add(currentIdentityKey);
-          return next;
-        });
+        setRetiredIdentityKey(currentIdentityKey);
       }
       if (!clearListQueries) return;
-      const listQueryKey = trpc.webhookTriggers.list.queryKey();
-      void queryClient.cancelQueries({ queryKey: listQueryKey });
-      queryClient.removeQueries({ queryKey: listQueryKey });
+      const predicate = (query: { queryKey: readonly unknown[] }) =>
+        isWebhookTriggerListQueryKey(query.queryKey);
+      void queryClient.cancelQueries({ predicate });
+      for (const query of queryClient.getQueryCache().findAll({ predicate })) {
+        query.reset();
+      }
+      queryClient.removeQueries({ predicate });
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [clearListQueries, queryClient, trpc]);
+  }, [clearListQueries, queryClient]);
 
   return { active, identityScope, uts };
 }
@@ -75,7 +79,7 @@ export function useWebhookTriggers(organizationId?: string) {
   });
   const query = useQuery({
     ...listOptions,
-    queryKey: [...listOptions.queryKey, identityScope] as unknown as typeof listOptions.queryKey,
+    queryKey: scopeWebhookTriggerQueryKey(listOptions.queryKey, identityScope),
     enabled: active,
   });
 
@@ -104,12 +108,7 @@ export function useWebhookTriggers(organizationId?: string) {
     return query.refetch();
   }, [active, query.refetch]);
 
-  const identityResolving =
-    uts === null ||
-    uts.status === 'loading' ||
-    (uts.status === 'authenticated' &&
-      uts.viewerRetained !== false &&
-      identityScope.viewerId === '');
+  const identityResolving = uts !== null && uts.status !== 'unauthenticated' && !active;
 
   return {
     triggers: active ? (query.data ?? []) : [],

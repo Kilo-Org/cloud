@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { escapeUntrustedJson } from './security-finding-extraction';
 import {
   TRIAGE_CONFIDENCE_LEVELS,
   TRIAGE_SUGGESTED_ACTIONS,
@@ -106,9 +107,7 @@ export type TriageFindingInput = {
   raw_data?: unknown;
 };
 
-function escapeUntrustedJson(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
-}
+export { escapeUntrustedJson };
 
 const MAX_RAW_DATA_CHARS = 1000;
 

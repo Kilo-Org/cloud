@@ -31,8 +31,12 @@ import { readSecurityAutoAnalysisSecret } from './secrets';
 import {
   InsufficientCreditsError,
   startSecurityAnalysis,
+  type PrefetchedCreditAdmission,
   type StartSecurityAnalysisResult,
 } from './launch.js';
+import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { generateControlToken } from './token.js';
+import { readAnalysisCreditAdmission } from './credit-admission.js';
 import {
   AutoAnalysisOwnerMessageSchema,
   AUTO_ANALYSIS_MAX_ATTEMPTS,
@@ -642,6 +646,28 @@ async function processOwnerMessage(params: {
         return;
       }
 
+      const prefetchedCreditAdmission = (async (): Promise<
+        PrefetchedCreditAdmission | undefined
+      > => {
+        try {
+          const environment = resolveRuntimeEnvironment(params.env.ENVIRONMENT);
+          const controlToken = await generateControlToken(
+            actorResolution.user,
+            nextAuthSecret,
+            environment,
+            finding.owned_by_organization_id ?? undefined
+          );
+          const admission = await readAnalysisCreditAdmission({
+            env: params.env,
+            authToken: controlToken,
+            organizationId: finding.owned_by_organization_id ?? undefined,
+          });
+          return { controlToken, admission };
+        } catch {
+          return undefined;
+        }
+      })();
+
       let repository: FindingRepositoryResolution;
       try {
         repository = await resolveFindingRepository({
@@ -754,6 +780,7 @@ async function processOwnerMessage(params: {
         analysisMode: claim.config.analysis_mode,
         nextAuthSecret,
         callbackTokenSecret,
+        prefetchedCreditAdmission,
         lifecycleClaim: {
           source: 'scheduled',
           findingId: row.finding_id,

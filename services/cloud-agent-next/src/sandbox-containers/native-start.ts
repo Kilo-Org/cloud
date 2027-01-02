@@ -5,8 +5,6 @@ import {
 } from '../shared/container-intercept.js';
 import { CONTROL_PLANE_NATIVE_LOGS_ENV } from '../shared/control-diagnostics.js';
 import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
-import { type NativeMainProcess } from './main-process.js';
-
 import { containerInstanceStartValue, type ContainerInstanceSize } from './instance-size.js';
 
 export type { ContainerInstanceSize } from './instance-size.js';
@@ -27,7 +25,6 @@ export type NativeStartSnapshot = {
 export type NativeStartRequest = {
   image: string;
   instance: ContainerInstanceSize;
-  mainProcess: NativeMainProcess;
   env: Record<string, string>;
   /** Outbound interception is installed: the main process must trust the intercept CA. */
   interception: boolean;

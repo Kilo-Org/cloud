@@ -22,6 +22,7 @@ import {
   parseOrgAutoTopUpThresholdCents,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type { OrgAutoTopUpAmountCents } from '@kilocode/web-shared/lib/autoTopUpConstants';
+import type { DisputeCaseReader } from '@kilocode/web-shared/lib/autoTopUpDispute';
 import { createOrgAutoTopUpSetupCheckoutSession } from '@/lib/organizations/organization-auto-top-up';
 import { findOrganizationAcceptedDisputeReason } from '@/lib/organizations/organization-auto-top-up-dispute';
 import { getOrCreateStripeCustomerIdForOrganization } from '@/lib/organizations/organization-billing';
@@ -99,6 +100,22 @@ function assertValidSettings(amountCents: number, thresholdCents: number): void 
   }
 }
 
+async function assertNotDisputeDisabled(
+  organizationId: string,
+  disabledReason: string | null | undefined,
+  database?: DisputeCaseReader
+): Promise<void> {
+  const disputeReason = isAutoTopUpDisputeDisabled(disabledReason)
+    ? disabledReason
+    : await findOrganizationAcceptedDisputeReason(organizationId, database);
+  if (disputeReason) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
+    });
+  }
+}
+
 export async function getOrganizationAutoTopUpConfigRow(organizationId: string) {
   // Middleware already rejects soft-deleted organizations; keep the predicate so a direct
   // read of the query cannot return one either.
@@ -170,16 +187,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
           thresholdCents ?? parseOrgAutoTopUpThresholdCents(existingConfig?.threshold_cents);
         assertValidSettings(precheckAmount, precheckThreshold);
 
-        const existingDisabledReason = existingConfig?.disabled_reason;
-        const precheckDisputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
-          ? existingDisabledReason
-          : await findOrganizationAcceptedDisputeReason(organizationId);
-        if (precheckDisputeReason) {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-          });
-        }
+        await assertNotDisputeDisabled(organizationId, existingConfig?.disabled_reason);
 
         const payerFamily = await findOrganizationPayerFamily(db, organizationId);
 
@@ -212,16 +220,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
             .limit(1);
 
           // Re-check under the lock so a concurrent accepted dispute cannot be cleared.
-          const lockedDisabledReason = config?.disabled_reason;
-          const lockedDisputeReason = isAutoTopUpDisputeDisabled(lockedDisabledReason)
-            ? lockedDisabledReason
-            : await findOrganizationAcceptedDisputeReason(organizationId, tx);
-          if (lockedDisputeReason) {
-            throw new TRPCError({
-              code: 'FORBIDDEN',
-              message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-            });
-          }
+          await assertNotDisputeDisabled(organizationId, config?.disabled_reason, tx);
 
           const selectedAmount =
             amountCents ?? config?.amount_cents ?? DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS;
@@ -302,16 +301,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         thresholdCents ?? parseOrgAutoTopUpThresholdCents(config?.threshold_cents);
       assertValidSettings(selectedAmount, selectedThreshold);
 
-      const existingDisabledReason = config?.disabled_reason;
-      const disputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
-        ? existingDisabledReason
-        : await findOrganizationAcceptedDisputeReason(organizationId);
-      if (disputeReason) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-        });
-      }
+      await assertNotDisputeDisabled(organizationId, config?.disabled_reason);
 
       const payerFamily = await findOrganizationPayerFamily(db, organizationId);
 
@@ -416,16 +406,7 @@ export const organizationAutoTopUpRouter = createTRPCRouter({
         .for('update')
         .limit(1);
 
-      const existingDisabledReason = config?.disabled_reason;
-      const disputeReason = isAutoTopUpDisputeDisabled(existingDisabledReason)
-        ? existingDisabledReason
-        : await findOrganizationAcceptedDisputeReason(organizationId, tx);
-      if (disputeReason) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: AUTO_TOP_UP_DISPUTE_DISABLED_MESSAGE,
-        });
-      }
+      await assertNotDisputeDisabled(organizationId, config?.disabled_reason, tx);
 
       await tx
         .delete(auto_top_up_configs)

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mint = vi.hoisted(() => vi.fn());
 
@@ -24,7 +24,6 @@ const lifetime = () =>
   ({ waitUntil: vi.fn(), passThroughOnException: vi.fn(), props: {} }) as never;
 
 function serveHealthResponse(status: number, verdict: string | null) {
-  mint.mockReset();
   mint.mockResolvedValue('probe.token');
   const fetch = vi.fn(
     async () =>
@@ -39,6 +38,15 @@ function serveHealthResponse(status: number, verdict: string | null) {
 }
 
 describe('the models health probe', () => {
+  beforeEach(() => {
+    mint.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
   it.each([
     'https://staging-app.kilo.ai',
     'https://app.kilo.ai.evil.test',
@@ -100,7 +108,6 @@ describe('the models health probe', () => {
 
   it('preserves the mint failure cause and exception name', async () => {
     const error = new TypeError('mint failed');
-    mint.mockReset();
     mint.mockRejectedValue(error);
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
@@ -122,7 +129,6 @@ describe('the models health probe', () => {
 
   it('preserves the fetch failure cause and exception name', async () => {
     const error = new RangeError('fetch failed');
-    mint.mockReset();
     mint.mockResolvedValue('probe.token');
     const fetch = vi.fn(async () => {
       throw error;

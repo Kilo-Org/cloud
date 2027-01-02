@@ -118,4 +118,8 @@ void test('isolated Cloud Agent keeps dev bindings without production KMS, AI or
     name: 'cloud-agent-next-dev',
     r2_buckets: [{ binding: 'RUNTIME_RELEASE_BUCKET', bucket_name: 'cloud-agent-runtime-dev' }],
   });
+  assert.equal(
+    (config.vars as Record<string, unknown>).WORKER_URL,
+    `http://host.docker.internal:${plan.ports.cloudAgentNext}`
+  );
 });

@@ -44,23 +44,14 @@ import {
   taskRowSource,
 } from '@/lib/auto-routing-analytics/task-row-source';
 import { loadUsageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
-import {
-  dimensionColumn,
-  groupedUsageSql,
-  measureSumsSql,
-  metricSql,
-  splitAtBuiltEnd,
-  type UsageSource,
-} from '@/lib/usage-analytics/query';
+import { measureSumsSql, splitAtBuiltEnd, type UsageSource } from '@/lib/usage-analytics/query';
 import {
   authorizeAndPlan,
-  breakdownUserLabel,
   isOrgScope,
   isSalesDemoScope,
   queryUsage,
   resolveBreakdownUserLabels,
   scopeOrganizationIds,
-  stringValue,
   toSafeNumber,
   type UsagePlan,
 } from '@/lib/usage-analytics/read';
@@ -92,15 +83,22 @@ import {
   type UsageSelectionBucket,
   type UsageSelectionUserBucket,
 } from '@/routers/auto-routing-analytics-schemas';
-import { assertTimeseriesRowLimit, TIMESERIES_QUERY_LIMIT } from '@/routers/timeseries-limits';
+import {
+  buildBreakdownSql,
+  buildTableSql,
+  buildTimeseriesSql,
+  formatBreakdown,
+  mapBreakdownValues,
+  mapSummaryRow,
+  mapTableRows,
+  mapTimeseriesRows,
+  ratioSafe,
+} from '@/routers/analytics-query-helpers';
+import { assertTimeseriesRowLimit } from '@/routers/timeseries-limits';
 import {
   UsageAnalyticsFiltersSchema,
   type UsageAnalyticsFilters,
 } from '@/routers/usage-analytics-schemas';
-
-function ratioSafe(numerator: number, denominator: number): number {
-  return denominator === 0 ? 0 : numerator / denominator;
-}
 
 function selectionBucket(row: Record<string, unknown> | undefined): UsageSelectionBucket {
   const costMicrodollars = toSafeNumber(row?.cost);
@@ -137,42 +135,8 @@ function summaryFromRows(
     if (r !== row && isUsageSelection(r.selection)) bySelection.set(r.selection, r);
   }
 
-  const costMicrodollars = toSafeNumber(row?.cost);
-  const requestCount = toSafeNumber(row?.request_count);
-  const inputTokens = toSafeNumber(row?.input_tokens);
-  const outputTokens = toSafeNumber(row?.output_tokens);
-  const cacheWriteTokens = toSafeNumber(row?.cache_write_tokens);
-  const cacheHitTokens = toSafeNumber(row?.cache_hit_tokens);
-  const errorCount = toSafeNumber(row?.error_count);
-  const totalLatencyMs = toSafeNumber(row?.latency_ms_sum);
-  const latencyCount = toSafeNumber(row?.latency_count);
-  const totalGenerationTimeMs = toSafeNumber(row?.generation_time_ms_sum);
-  const generationTimeCount = toSafeNumber(row?.generation_time_count);
-  const totalTokens = inputTokens + outputTokens;
-
   return {
-    costMicrodollars,
-    requestCount,
-    inputTokens,
-    outputTokens,
-    cacheWriteTokens,
-    cacheHitTokens,
-    errorCount,
-    cancelledCount: toSafeNumber(row?.cancelled_count),
-    totalLatencyMs,
-    totalGenerationTimeMs,
-    latencyCount,
-    generationTimeCount,
-    totalTokens,
-    distinctUsers: toSafeNumber(row?.distinct_users),
-    errorRate: ratioSafe(errorCount, requestCount),
-    avgLatencyMs: ratioSafe(totalLatencyMs, latencyCount),
-    avgGenerationTimeMs: ratioSafe(totalGenerationTimeMs, generationTimeCount),
-    costPerRequest: ratioSafe(costMicrodollars, requestCount),
-    tokensPerRequest: ratioSafe(totalTokens, requestCount),
-    cacheHitRatio: ratioSafe(cacheHitTokens, inputTokens + cacheHitTokens),
-    outputInputRatio: ratioSafe(outputTokens, inputTokens),
-    effectiveGranularity: filters.granularity,
+    ...mapSummaryRow(row, filters),
     usageSelection: {
       auto: selectionUserBucket(bySelection.get('auto')),
       manual: selectionUserBucket(bySelection.get('manual')),
@@ -658,15 +622,13 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             groupsByHour: input.granularity === 'hour',
           },
           source =>
-            groupedUsageSql({
+            buildTimeseriesSql({
               source,
               costSource: input.costSource,
               granularity: input.granularity,
-              dimensions: splitBy ? [splitBy] : [],
+              metric: input.metric,
+              splitBy,
               registry: AUTO_ROUTING_DIMENSIONS,
-              select: sql`${metricSql(input.metric)} AS value`,
-              orderBy: splitBy ? sql`1, 2` : sql`1`,
-              limit: TIMESERIES_QUERY_LIMIT,
             })
         ),
         availability,
@@ -674,14 +636,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
       assertTimeseriesRowLimit(rows.length);
 
       return {
-        timeseries: rows.map(row => {
-          const label = splitBy ? row[dimensionColumn(splitBy)] : undefined;
-          return {
-            datetime: stringValue(row.bucket),
-            value: toSafeNumber(row.value),
-            label: typeof label === 'string' ? label : undefined,
-          };
-        }),
+        timeseries: mapTimeseriesRows(rows, splitBy),
         effectiveGranularity: input.granularity,
         ...labels,
       };
@@ -704,7 +659,6 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
         };
       }
 
-      const keyColumn = dimensionColumn(input.dimension);
       const [rows, labels] = await Promise.all([
         queryTaskUsage(
           {
@@ -717,25 +671,19 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             groupsByHour: false,
           },
           source =>
-            groupedUsageSql({
+            buildBreakdownSql({
               source,
               costSource: input.costSource,
-              granularity: null,
-              dimensions: [input.dimension],
-              registry: AUTO_ROUTING_DIMENSIONS,
-              select: sql`${metricSql(input.metric)} AS value`,
-              orderBy: sql`value DESC, 1`,
+              metric: input.metric,
+              dimension: input.dimension,
               limit: input.limit,
+              registry: AUTO_ROUTING_DIMENSIONS,
             })
         ),
         availability,
       ]);
 
-      const values = rows.map(row => {
-        return { key: stringValue(row[keyColumn]), value: toSafeNumber(row.value) };
-      });
-      // Percentages are relative to the *returned* rows (limited by input.limit).
-      const totalValue = values.reduce((s, r) => s + r.value, 0);
+      const { values, totalValue } = mapBreakdownValues(rows, input.dimension);
 
       // `authorizeAndPlan` already authorized the scope and decided whether
       // the caller is owner/billing_manager of it, so a user breakdown resolves
@@ -752,14 +700,7 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
           : undefined;
 
       return {
-        breakdown: values.map(r => ({
-          key: r.key,
-          label: breakdownUserLabel(r.key, userLabelsById),
-          value: r.value,
-          percentage: totalValue > 0 ? (r.value / totalValue) * 100 : 0,
-        })),
-        totalValue,
-        effectiveGranularity: input.granularity,
+        ...formatBreakdown(values, totalValue, input.granularity, userLabelsById),
         ...labels,
       };
     }),
@@ -789,45 +730,20 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
             groupsByHour: input.granularity === 'hour',
           },
           source =>
-            groupedUsageSql({
+            buildTableSql({
               source,
               costSource: input.costSource,
               granularity: input.granularity,
-              dimensions: groupBy,
-              registry: AUTO_ROUTING_DIMENSIONS,
-              select: sql`
-              COALESCE(SUM(agg.cost), 0)::float8 AS cost,
-              COALESCE(SUM(agg.request_count), 0)::float8 AS request_count,
-              COALESCE(SUM(agg.input_tokens), 0)::float8 AS input_tokens,
-              COALESCE(SUM(agg.output_tokens), 0)::float8 AS output_tokens,
-              COALESCE(SUM(agg.cache_write_tokens), 0)::float8 AS cache_write_tokens,
-              COALESCE(SUM(agg.cache_hit_tokens), 0)::float8 AS cache_hit_tokens,
-              COALESCE(SUM(agg.error_count), 0)::float8 AS error_count`,
-              orderBy: sql`1 DESC, cost DESC`,
+              groupBy,
               limit: input.limit,
+              registry: AUTO_ROUTING_DIMENSIONS,
             })
         ),
         availability,
       ]);
 
       return {
-        rows: rows.map(row => {
-          const dimensions: Record<string, string> = {};
-          for (const dimension of groupBy) {
-            dimensions[dimension] = stringValue(row[dimensionColumn(dimension)]);
-          }
-          return {
-            datetime: stringValue(row.bucket),
-            dimensions,
-            costMicrodollars: toSafeNumber(row.cost),
-            requestCount: toSafeNumber(row.request_count),
-            inputTokens: toSafeNumber(row.input_tokens),
-            outputTokens: toSafeNumber(row.output_tokens),
-            cacheWriteTokens: toSafeNumber(row.cache_write_tokens),
-            cacheHitTokens: toSafeNumber(row.cache_hit_tokens),
-            errorCount: toSafeNumber(row.error_count),
-          };
-        }),
+        rows: mapTableRows(rows, groupBy),
         effectiveGranularity: input.granularity,
         ...labels,
       };

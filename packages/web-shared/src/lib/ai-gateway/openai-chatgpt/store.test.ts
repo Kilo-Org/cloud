@@ -395,6 +395,14 @@ describe('openai-chatgpt connection store', () => {
       expect(readOpenAiChatGptLiveConnectionCache(key, 1_000 + 30_000)).toBeNull();
     });
 
+    it('ignores writes from a stale generation', () => {
+      const key = 'stale:personal';
+      const staleGeneration = openAiChatGptLiveConnectionCacheGeneration();
+      invalidateOpenAiChatGptLiveConnectionCache(key);
+      writeOpenAiChatGptLiveConnectionCache(key, true, staleGeneration, 1_000);
+      expect(readOpenAiChatGptLiveConnectionCache(key, 1_000)).toBeNull();
+    });
+
     it('bounds the cache with LRU eviction', () => {
       const generation = openAiChatGptLiveConnectionCacheGeneration();
       const ownerKeys = Array.from(

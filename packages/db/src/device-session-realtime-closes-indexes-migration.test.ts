@@ -6,9 +6,14 @@
  */
 import { describe, expect, it } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
-import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
-import * as fs from 'fs';
-import * as path from 'path';
+import { PgDialect, getTableConfig } from 'drizzle-orm/pg-core';
+import {
+  detailedIndexDefinitions,
+  indexDefinitions,
+  readMigrationJournal,
+  readMigrationSql,
+  readSnapshot,
+} from './__tests__/migration-test-helpers';
 import {
   DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS,
   claimDueDeviceSessionRealtimeCloses,
@@ -19,35 +24,6 @@ import type { LedgerDatabase } from './operation-ledger';
 import * as schema from './schema';
 
 const MIGRATION_TAG = '0486_device_session_realtime_closes_partial_indexes';
-const MIGRATION_FILE = `${MIGRATION_TAG}.sql`;
-
-type WhereQuery = { sql: string; params: unknown[] };
-
-function indexDefinitions(table: PgTable) {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  return new Map(
-    config.indexes.map(index => {
-      const where = index.config.where;
-      return [
-        index.config.name,
-        {
-          columns: index.config.columns.map(column => {
-            const name = (column as { name?: unknown }).name;
-            return typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql;
-          }),
-          unique: index.config.unique,
-          concurrently: index.config.concurrently,
-          where: where ? (dialect.sqlToQuery(where) as WhereQuery) : null,
-        },
-      ];
-    })
-  );
-}
-
-function readMigrationSql(): string {
-  return fs.readFileSync(path.join(__dirname, 'migrations', MIGRATION_FILE), 'utf-8');
-}
 
 describe('device_session_realtime_closes partial indexes', () => {
   it('declares all four partial indexes as concurrent in the schema', () => {
@@ -143,10 +119,7 @@ describe('device_session_realtime_closes partial indexes', () => {
   });
 
   it('links the generated snapshot to the previous migration and preserves table shape', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -154,25 +127,8 @@ describe('device_session_realtime_closes partial indexes', () => {
     if (!previous) throw new Error('missing previous journal entry');
     expect(entry.when).toBeGreaterThan(previous.when);
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
-      prevId: string;
-      tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    const previousSnapshot = readSnapshot(previous.idx);
+    const currentSnapshot = readSnapshot<Record<string, unknown>>(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(
       Object.keys(
@@ -189,15 +145,12 @@ describe('device_session_realtime_closes partial indexes', () => {
   });
 
   it('records the migration in the migration journal', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; tag: string }[] };
+    const journal = readMigrationJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
   });
 
   it('breaks out retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = readMigrationSql();
+    const sql = readMigrationSql(MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',
@@ -329,50 +282,16 @@ describe('device_session_realtime_closes partial indexes', () => {
 });
 
 const LOOKUP_MIGRATION_TAG = '0494_device_session_realtime_closes_lookup_indexes';
-const LOOKUP_MIGRATION_FILE = `${LOOKUP_MIGRATION_TAG}.sql`;
 const KILO_USER_INDEX = 'IDX_device_session_realtime_closes_kilo_user_id';
 const DEVICE_SESSION_LATEST_INDEX = 'IDX_device_session_realtime_closes_device_session_latest';
 
-type ColumnIndexConfig = { order?: string; nulls?: string };
-
-function lookupIndexDefinitions(table: PgTable) {
-  const config = getTableConfig(table);
-  const dialect = new PgDialect();
-  return new Map(
-    config.indexes.map(index => {
-      const where = index.config.where;
-      return [
-        index.config.name,
-        {
-          columns: index.config.columns.map(column => {
-            const name = (column as { name?: unknown }).name;
-            const indexConfig = (column as { indexConfig?: ColumnIndexConfig }).indexConfig;
-            return {
-              name: typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql,
-              order: indexConfig?.order ?? 'asc',
-              nulls: indexConfig?.nulls ?? 'last',
-            };
-          }),
-          unique: index.config.unique,
-          concurrently: index.config.concurrently,
-          where: where ? dialect.sqlToQuery(where) : null,
-        },
-      ];
-    })
-  );
-}
-
 const PENDING_CLOSE_MIGRATION_TAG = '0550_device_session_realtime_closes_pending_unique_index';
-const PENDING_CLOSE_MIGRATION_FILE = `${PENDING_CLOSE_MIGRATION_TAG}.sql`;
 const PENDING_CLOSE_INDEX = 'UQ_device_session_realtime_closes_pending_close';
 const ACTIVE_CLOSE_INDEX = 'UQ_device_session_realtime_closes_active_close';
 
 describe('device_session_realtime_closes pending close unique index', () => {
   it('creates the pending close index concurrently before dropping the active close index', () => {
-    const sql = fs.readFileSync(
-      path.join(__dirname, 'migrations', PENDING_CLOSE_MIGRATION_FILE),
-      'utf-8'
-    );
+    const sql = readMigrationSql(PENDING_CLOSE_MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',
@@ -396,10 +315,7 @@ describe('device_session_realtime_closes pending close unique index', () => {
   });
 
   it('links the pending close snapshot to the previous migration', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === PENDING_CLOSE_MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -407,25 +323,8 @@ describe('device_session_realtime_closes pending close unique index', () => {
     if (!previous) throw new Error('missing previous journal entry');
     expect(entry.when).toBeGreaterThan(previous.when);
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
-      prevId: string;
-      tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    const previousSnapshot = readSnapshot(previous.idx);
+    const currentSnapshot = readSnapshot<Record<string, unknown>>(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     const indexes = currentSnapshot.tables['public.device_session_realtime_closes']?.indexes ?? {};
     expect(indexes[PENDING_CLOSE_INDEX]).toMatchObject({
@@ -440,7 +339,7 @@ describe('device_session_realtime_closes pending close unique index', () => {
 
 describe('device_session_realtime_closes lookup indexes', () => {
   it('declares concurrent user erasure and latest-status indexes in the schema', () => {
-    const indexes = lookupIndexDefinitions(schema.device_session_realtime_closes);
+    const indexes = detailedIndexDefinitions(schema.device_session_realtime_closes);
 
     expect(indexes.get(KILO_USER_INDEX)).toEqual({
       columns: [{ name: 'kilo_user_id', order: 'asc', nulls: 'last' }],
@@ -466,7 +365,7 @@ describe('device_session_realtime_closes lookup indexes', () => {
   });
 
   it('breaks out both retry-safe concurrent index builds with no blocking DDL', () => {
-    const sql = fs.readFileSync(path.join(__dirname, 'migrations', LOOKUP_MIGRATION_FILE), 'utf-8');
+    const sql = readMigrationSql(LOOKUP_MIGRATION_TAG);
     const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
     expect(tokens).toEqual([
       'COMMIT;',
@@ -492,10 +391,7 @@ describe('device_session_realtime_closes lookup indexes', () => {
   });
 
   it('links the lookup snapshot to the previous migration and keeps the prior indexes', () => {
-    const migrationsDir = path.join(__dirname, 'migrations');
-    const journal = JSON.parse(
-      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
-    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const journal = readMigrationJournal();
     const entry = journal.entries.find(candidate => candidate.tag === LOOKUP_MIGRATION_TAG);
     expect(entry).toBeDefined();
     if (!entry) throw new Error('missing journal entry');
@@ -504,25 +400,8 @@ describe('device_session_realtime_closes lookup indexes', () => {
     expect(entry.when).toBeGreaterThan(previous.when);
     expect(previous.tag).toBe('0493_device_auth_requests_pending_ip_expires_at_index');
 
-    const previousSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(
-          migrationsDir,
-          'meta',
-          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
-        ),
-        'utf-8'
-      )
-    ) as { id: string };
-    const currentSnapshot = JSON.parse(
-      fs.readFileSync(
-        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
-        'utf-8'
-      )
-    ) as {
-      prevId: string;
-      tables: Record<string, { indexes: Record<string, unknown> }>;
-    };
+    const previousSnapshot = readSnapshot(previous.idx);
+    const currentSnapshot = readSnapshot<Record<string, unknown>>(entry.idx);
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(
       Object.keys(

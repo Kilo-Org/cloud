@@ -940,7 +940,6 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   secondaryField,
   rules,
   order,
-  ruleIdentities,
   children,
   filter,
   matchesRule,
@@ -962,7 +961,6 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   secondaryField?: PermissionRuleSecondaryField<RuleType>;
   rules: PermissionPatternRow<RuleType>[];
   order: RuleType[];
-  ruleIdentities?: WeakMap<RuleType, RuleType>;
   children: ReactNode;
   filter: PermissionScope;
   matchesRule?: (rule: RuleType) => boolean;
@@ -992,31 +990,28 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   osMenuRef.current = osMenu;
 
   const positions = useMemo(
-    () => new Map(order.map((rule, index) => [ruleIdentities?.get(rule) ?? rule, index] as const)),
-    [order, ruleIdentities]
+    () => new Map(order.map((rule, index) => [rule, index] as const)),
+    [order]
   );
   const rulesByOs = useMemo(() => Map.groupBy(rules, row => row.os), [rules]);
   const rows = useMemo(() => {
-    const identity = (rule: RuleType) => ruleIdentities?.get(rule) ?? rule;
     const byRule = new Map<RuleType, PermissionPatternRow<RuleType>[]>();
     for (const row of rules) {
-      const key = identity(row.rule);
-      const bucket = byRule.get(key);
+      const bucket = byRule.get(row.rule);
       if (bucket) bucket.push(row);
-      else byRule.set(key, [row]);
+      else byRule.set(row.rule, [row]);
     }
     const ordered: PermissionPatternRow<RuleType>[] = [];
     const matched = new Set<PermissionPatternRow<RuleType>>();
     const seen = new Set<RuleType>();
     let orderedAll = true;
     for (const rule of order) {
-      const key = identity(rule);
-      if (seen.has(key)) {
+      if (seen.has(rule)) {
         orderedAll = false;
         break;
       }
-      seen.add(key);
-      const bucket = byRule.get(key);
+      seen.add(rule);
+      const bucket = byRule.get(rule);
       if (!bucket) continue;
       if (bucket.length !== 1) {
         orderedAll = false;
@@ -1033,8 +1028,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       ordered.push(
         ...rules.toSorted(
           (a, b) =>
-            (positions.get(identity(a.rule)) ?? order.length) -
-            (positions.get(identity(b.rule)) ?? order.length)
+            (positions.get(a.rule) ?? order.length) - (positions.get(b.rule) ?? order.length)
         )
       );
     } else {
@@ -1048,7 +1042,7 @@ export function PermissionPatternRulesTable<RuleType extends PatternRule>({
       nextIndexByOs.set(row.os, index + 1);
       return rulesByOs.get(row.os)?.[index] ?? row;
     });
-  }, [rules, order, ruleIdentities, positions, rulesByOs]);
+  }, [rules, order, positions, rulesByOs]);
   const scopedRows = useMemo(
     () =>
       rows

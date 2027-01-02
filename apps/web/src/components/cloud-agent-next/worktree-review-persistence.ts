@@ -19,6 +19,7 @@ import {
   type StoredWorktreeReviewDraft,
 } from './worktree-review-persistence-contract';
 import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
+import { withWorktreeReviewPersistenceTimeout } from './worktree-review-persistence-timeout';
 
 export const WORKTREE_REVIEW_DRAFT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const WORKTREE_REVIEW_MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -38,7 +39,7 @@ export type WorktreeReviewMaintenanceStorage = Pick<Storage, 'getItem' | 'setIte
 
 export type WorktreeReviewPersistenceOptions = {
   timeoutMs?: number;
-  createDb?: () => MiniDb<PersistedWorktreeReviewDraft>;
+  createDb?: () => MiniDb<StoredWorktreeReviewDraft>;
   store?: ReturnType<typeof createStore>;
   now?: () => number;
   storage?: WorktreeReviewMaintenanceStorage | null;
@@ -135,30 +136,6 @@ function createNoopPersistence(): WorktreeReviewPersistence {
   };
 }
 
-function withTimeout<T>(operation: () => PromiseLike<T> | T, timeoutMs: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Worktree review persistence timed out.')),
-      timeoutMs
-    );
-    try {
-      Promise.resolve(operation()).then(
-        value => {
-          clearTimeout(timer);
-          resolve(value);
-        },
-        error => {
-          clearTimeout(timer);
-          reject(error);
-        }
-      );
-    } catch (error) {
-      clearTimeout(timer);
-      reject(error);
-    }
-  });
-}
-
 type WorktreeReviewPersistenceInternal = {
   persistence: WorktreeReviewPersistence;
   ready: Promise<boolean>;
@@ -202,11 +179,11 @@ function createPersistenceInternal(
     logFailure();
     invalidate();
   };
-  let database: MiniDb<PersistedWorktreeReviewDraft>;
+  let database: MiniDb<StoredWorktreeReviewDraft>;
   try {
     database =
       options.createDb?.() ??
-      new MiniDb<PersistedWorktreeReviewDraft>({ name: 'kilocode-worktree-review-drafts' });
+      new MiniDb<StoredWorktreeReviewDraft>({ name: 'kilocode-worktree-review-drafts' });
   } catch {
     fail();
     return {
@@ -217,7 +194,7 @@ function createPersistenceInternal(
     };
   }
 
-  const initialized = withTimeout(
+  const initialized = withWorktreeReviewPersistenceTimeout(
     () =>
       new Promise<void>((resolve, reject) => {
         let unsubscribe = () => {};
@@ -287,23 +264,29 @@ function createPersistenceInternal(
         try {
           const parsed = persistedWorktreeReviewDraftSchema.safeParse(value);
           if (!parsed.success || !validateStoredDraft(key, parsed.data)) {
-            await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
+            await withWorktreeReviewPersistenceTimeout(
+              () => atomStore.set(database.delete, key),
+              timeoutMs
+            );
             continue;
           }
           let savedAt = parsed.data.savedAt;
           if (savedAt === undefined) {
-            await withTimeout(
+            await withWorktreeReviewPersistenceTimeout(
               () =>
                 atomStore.set(database.set, key, {
                   ...parsed.data,
                   savedAt: nowMs,
-                } as StoredWorktreeReviewDraft),
+                }),
               timeoutMs
             );
             savedAt = nowMs;
           }
           if (nowMs - savedAt >= WORKTREE_REVIEW_DRAFT_RETENTION_MS) {
-            await withTimeout(() => atomStore.set(database.delete, key), timeoutMs);
+            await withWorktreeReviewPersistenceTimeout(
+              () => atomStore.set(database.delete, key),
+              timeoutMs
+            );
             continue;
           }
           recordSurvivingDraft(savedAt);
@@ -336,7 +319,7 @@ function createPersistenceInternal(
   async function run<T>(operation: () => PromiseLike<T> | T): Promise<T | undefined> {
     if (failed || !(await ready)) return undefined;
     try {
-      return await withTimeout(operation, timeoutMs);
+      return await withWorktreeReviewPersistenceTimeout(operation, timeoutMs);
     } catch {
       fail();
       return undefined;
@@ -367,9 +350,7 @@ function createPersistenceInternal(
       return normalized;
     },
     async save(key, value) {
-      await run(() =>
-        atomStore.set(database.set, key, { ...value, savedAt: now() } as StoredWorktreeReviewDraft)
-      );
+      await run(() => atomStore.set(database.set, key, { ...value, savedAt: now() }));
     },
     async clear(key) {
       await run(() => atomStore.set(database.delete, key));

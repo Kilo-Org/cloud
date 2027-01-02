@@ -3,12 +3,6 @@ import type { ModelOption } from './model-option';
 
 export type { ModelOption };
 
-export type ModelOptionGroup = {
-  id: string;
-  heading: string;
-  models: ModelOption[];
-};
-
 export const NO_FAVORITES: ReadonlySet<string> = new Set();
 
 export const MODEL_OPTION_ROW_HEIGHT = 56;
@@ -71,91 +65,6 @@ export type VirtualWindowRange = {
   end: number;
 };
 
-type Partition<T> = {
-  id: string;
-  heading: string;
-  items: T[];
-};
-
-function partitionModelOptions<T>(
-  items: T[],
-  getModel: (item: T) => ModelOption,
-  isFavorite: (item: T) => boolean,
-  preferredModels: ReadonlyArray<string>
-): Partition<T>[] {
-  const groups: Partition<T>[] = [];
-  const favorites: T[] = [];
-  const rest: T[] = [];
-  for (const item of items) {
-    if (isFavorite(item)) favorites.push(item);
-    else rest.push(item);
-  }
-  if (favorites.length > 0) {
-    groups.push({ id: 'favorites', heading: 'Favorites', items: favorites });
-  }
-
-  const groupIndexes = new Map<string, number>();
-  const ungrouped: T[] = [];
-
-  for (const item of rest) {
-    const model = getModel(item);
-    if (!model.providerGroup) {
-      ungrouped.push(item);
-      continue;
-    }
-
-    const groupId = `provider:${model.providerGroup.id}`;
-    const existingIndex = groupIndexes.get(groupId);
-    if (existingIndex !== undefined) {
-      groups[existingIndex].items.push(item);
-      continue;
-    }
-
-    groupIndexes.set(groupId, groups.length);
-    groups.push({ id: groupId, heading: model.providerGroup.label, items: [item] });
-  }
-
-  if (ungrouped.length === 0) return groups;
-
-  const preferred: T[] = [];
-  const others: T[] = [];
-  for (const item of ungrouped) {
-    if (preferredModels.includes(getModel(item).id)) preferred.push(item);
-    else others.push(item);
-  }
-  preferred.sort(
-    (left, right) =>
-      preferredModels.indexOf(getModel(left).id) - preferredModels.indexOf(getModel(right).id)
-  );
-  others.sort((left, right) => getModel(left).name.localeCompare(getModel(right).name));
-
-  if (preferred.length > 0) {
-    groups.push({ id: 'recommended', heading: 'Recommended', items: preferred });
-  }
-  if (others.length > 0) {
-    groups.push({ id: 'all-models', heading: 'All Models', items: others });
-  }
-  return groups;
-}
-
-export function buildModelOptionGroups(
-  models: ModelOption[],
-  preferredModels: ReadonlyArray<string>,
-  favoriteIds: ReadonlySet<string> = NO_FAVORITES
-): ModelOptionGroup[] {
-  const groups = partitionModelOptions(
-    models,
-    model => model,
-    model => isFavoriteOption(model, favoriteIds),
-    preferredModels
-  );
-  return groups.map(group => ({
-    id: group.id,
-    heading: group.heading,
-    models: group.items,
-  }));
-}
-
 export function getModelOptionKeywords(model: ModelOption): string[] {
   return Array.from(
     new Set(
@@ -193,11 +102,11 @@ type SearchableModelEntry = {
   normalizedSearchText?: string;
 };
 
-function normalizeSearchText(value: string): string {
+export function normalizeSearchText(value: string): string {
   return value.replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
-function isSubsequence(haystack: string, needle: string): boolean {
+export function isSubsequence(haystack: string, needle: string): boolean {
   let position = 0;
   for (const character of needle) {
     const match = haystack.indexOf(character, position);

@@ -207,7 +207,7 @@ async function resolveContent(pageElement: React.ReactNode): Promise<React.React
   return (child.type as unknown as AsyncContent)(child.props);
 }
 
-async function loadPageElement(search: Record<string, string> = {}) {
+async function loadPageElement(search: Record<string, string | string[]> = {}) {
   const Page = (await import('./page')).default;
   return await Page({
     params: Promise.resolve({ id: ORG_ID }),
@@ -215,7 +215,7 @@ async function loadPageElement(search: Record<string, string> = {}) {
   });
 }
 
-async function renderPage(search: Record<string, string> = {}) {
+async function renderPage(search: Record<string, string | string[]> = {}) {
   const pageElement = await loadPageElement(search);
   const content = await resolveContent(pageElement);
   return { pageElement, rendered: renderLayout(pageElement), content };
@@ -350,6 +350,24 @@ describe('Organization review agent page prefetch', () => {
       expect(findClientProps(content)).toMatchObject({ initialPlatform: platform });
     }
   );
+
+  it('uses the first value for repeated query parameters', async () => {
+    const { content } = await renderPage({
+      platform: ['gitlab', 'github'],
+      tab: ['analytics', 'config'],
+      returnTo: ['/dashboard', '/settings'],
+      success: ['first success', 'second success'],
+      error: ['first error', 'second error'],
+    });
+
+    expect(findClientProps(content)).toMatchObject({
+      initialPlatform: 'gitlab',
+      initialTab: 'analytics',
+      returnTo: '/dashboard',
+      successMessage: 'first success',
+      errorMessage: 'first error',
+    });
+  });
 
   it('hydrates the exact keys so fresh client queries reuse seeded data and refetch after invalidation', async () => {
     const { content } = await renderPage({ platform: 'bitbucket' });

@@ -74,6 +74,8 @@ describe('DataExportsPage', () => {
     expect(html).toContain('Export controls');
     expect(html).toContain('Deletion support');
     expect(html).toContain('data-export-ui-enabled="true"');
+    expect(html).not.toContain('Viewing your account data');
+    expect(html).not.toContain('support form');
     expect(mockIsCloudDataExportUIEnabled).toHaveBeenCalledWith('user-1');
     expect(mockIsCloudDataExportUIEnabled).not.toHaveBeenCalledWith('export-user@example.com');
   });
@@ -104,11 +106,25 @@ describe('DataExportsPage', () => {
 
       const html = renderToStaticMarkup(await DataExportsPage());
 
-      expect(html).toContain('<h1>Data deletion</h1>');
+      expect(html).toContain('<h1>Account data and exports</h1>');
+      expect(html).toContain(
+        'Review your account data, request an export, or request deletion of your Kilo account and its data.'
+      );
       expect(html).toContain('Deletion support');
       expect(html).toContain('data-export-ui-enabled="false"');
       expect(html).not.toContain('Export controls');
       expect(html).not.toContain('Request and download a copy');
+      expect(html).toContain('Viewing your account data');
+      expect(html).toContain('href="/profile"');
+      expect(html).toContain('href="/connected-accounts"');
+      expect(html).toContain('href="/account/sessions"');
+      expect(html).toContain('href="/usage"');
+      expect(html).toContain('href="/billing"');
+      expect(html).toContain(
+        'Data exports are handled by our support team. Request an export from the'
+      );
+      expect(html).toContain('target="_blank"');
+      expect(html).toContain('rel="noopener noreferrer"');
     }
   );
 
@@ -143,5 +159,6 @@ describe('DataExportsPage', () => {
     expect(html).toContain('Deletion support');
     expect(html).toContain('data-export-ui-enabled="false"');
     expect(html).not.toContain('Export controls');
+    expect(html).toContain('Viewing your account data');
   });
 });

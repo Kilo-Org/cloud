@@ -436,52 +436,56 @@ describe('probe transcript lazy construction', () => {
     expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
   });
 
-  it('caches by id, expires after the TTL, and clears explicit invalidation', async () => {
+  it('caches by id indefinitely across simulated time and clears on explicit invalidation', async () => {
     vi.resetModules();
     const fresh = await import('./probe-transcripts');
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
     try {
       const first = fresh.getProbeTranscript('cont-agent-tool-invoice-rollup');
       expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
-      expect(fresh.getProbeTranscript('cont-agent-tool-invoice-rollup')).toBe(first);
-      expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
 
-      now.mockReturnValue(1_000 + fresh.PROBE_TRANSCRIPT_CACHE_TTL_MS - 1);
-      expect(fresh.getProbeTranscript('cont-agent-tool-invoice-rollup')).toBe(first);
-      expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
-
-      now.mockReturnValue(1_000 + fresh.PROBE_TRANSCRIPT_CACHE_TTL_MS);
-      const rebuilt = fresh.getProbeTranscript('cont-agent-tool-invoice-rollup');
-      expect(rebuilt).not.toBe(first);
-      expect(fresh.getProbeTranscriptBuildCount()).toBe(2);
+      for (const elapsed of [5 * 60 * 1000 - 1, 5 * 60 * 1000, 24 * 60 * 60 * 1000]) {
+        now.mockReturnValue(1_000 + elapsed);
+        expect(fresh.getProbeTranscript('cont-agent-tool-invoice-rollup')).toBe(first);
+        expect(fresh.getProbeTranscriptBuildCount()).toBe(1);
+      }
 
       fresh.clearProbeTranscriptCache();
       const cleared = fresh.getProbeTranscript('cont-agent-tool-invoice-rollup');
-      expect(cleared).not.toBe(rebuilt);
-      expect(fresh.getProbeTranscriptBuildCount()).toBe(3);
+      expect(cleared).not.toBe(first);
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(2);
     } finally {
       now.mockRestore();
     }
   });
 
-  it('evicts every expired entry when any transcript is accessed', async () => {
+  it('does not evict cached entries when time advances and another transcript is accessed', async () => {
     vi.resetModules();
     const fresh = await import('./probe-transcripts');
     const [firstEntry, secondEntry] = fresh.PROBE_TRANSCRIPT_METADATA;
     if (!firstEntry || !secondEntry) throw new Error('expected at least two probe transcripts');
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000);
-    const deletes = vi.spyOn(Map.prototype, 'delete');
     try {
-      fresh.getProbeTranscript(firstEntry.id);
-      fresh.getProbeTranscript(secondEntry.id);
-      deletes.mockClear();
-      now.mockReturnValue(1_000 + fresh.PROBE_TRANSCRIPT_CACHE_TTL_MS);
-      fresh.getProbeTranscript(firstEntry.id);
-      expect(deletes).toHaveBeenCalledWith(secondEntry.id);
+      const first = fresh.getProbeTranscript(firstEntry.id);
+      const second = fresh.getProbeTranscript(secondEntry.id);
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(2);
+
+      now.mockReturnValue(1_000 + 24 * 60 * 60 * 1000);
+      expect(fresh.getProbeTranscript(firstEntry.id)).toBe(first);
+      expect(fresh.getProbeTranscript(secondEntry.id)).toBe(second);
+      expect(fresh.getProbeTranscriptBuildCount()).toBe(2);
     } finally {
-      deletes.mockRestore();
       now.mockRestore();
     }
+  });
+
+  it('throws for unknown transcript ids without building anything', async () => {
+    vi.resetModules();
+    const fresh = await import('./probe-transcripts');
+    expect(() => fresh.getProbeTranscript('cont-agent-missing')).toThrow(
+      'unknown probe transcript: cont-agent-missing'
+    );
+    expect(fresh.getProbeTranscriptBuildCount()).toBe(0);
   });
 
   it('fits every transcript in the cache so a warm dataset read builds nothing', async () => {

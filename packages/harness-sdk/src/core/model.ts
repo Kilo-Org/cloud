@@ -134,6 +134,22 @@ const zeroUsage: ModelUsage = {
   cacheWriteTokens: 0,
 };
 
+/**
+ * The cost of two parts together. A part that reported none adds nothing, and
+ * the sum stays absent only when neither reported one: a caller has to be able
+ * to tell a session nobody priced from a session that cost nothing.
+ */
+const costOf = (held: number | undefined, part: number | undefined): { readonly cost?: number } =>
+  held === undefined && part === undefined ? {} : { cost: (held ?? 0) + (part ?? 0) };
+
+const addUsage = (held: ModelUsage, part: ModelUsage): ModelUsage => ({
+  inputTokens: held.inputTokens + part.inputTokens,
+  outputTokens: held.outputTokens + part.outputTokens,
+  cacheReadTokens: held.cacheReadTokens + part.cacheReadTokens,
+  cacheWriteTokens: held.cacheWriteTokens + part.cacheWriteTokens,
+  ...costOf(held.cost, part.cost),
+});
+
 /** One catalog answer, success or failure, for a question. */
 type FactsOutcome =
   | { readonly ok: true; readonly facts: ModelFacts }
@@ -191,6 +207,7 @@ export type {
   StopReason,
 };
 export {
+  addUsage,
   completionTokenFields,
   defaultCompletionTokenField,
   EFFORTS,

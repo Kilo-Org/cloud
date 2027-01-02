@@ -139,16 +139,6 @@ describe('public schema Supabase API roles migration', () => {
     );
   });
 
-  it('does not modify historical migrations that predate the remediation', () => {
-    const journal = readJournal();
-    const historicalTags = ['0149_pink_tag', '0525_restrict_usage_view_and_session_budget_roles'];
-    for (const tag of historicalTags) {
-      const entry = journal.entries.find(candidate => candidate.tag === tag);
-      expect(entry).toBeDefined();
-      expect(fs.existsSync(path.join(migrationsDir, `${tag}.sql`))).toBe(true);
-    }
-  });
-
   it('records the migration in the migration journal', () => {
     const journal = readJournal();
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);

@@ -54,8 +54,11 @@ on:
     - cron: '17 3 * * *'
   workflow_dispatch:
 concurrency:
+  # Queue every main run instead of letting a newer push or scheduled tick
+  # replace a pending one; publish is create-only and ordered by run id.
   group: publish-ci-pnpm-seed
   cancel-in-progress: false
+  queue: max
 permissions:
   contents: read
 jobs:
@@ -67,10 +70,12 @@ jobs:
         vars.KWF_CI_SEED_PUBLISH == '1'
       }}
     # Linux x64 runner: RUNNER_MEDIUM_LABEL points at ARM64 in production.
-    runs-on: ${{ vars.RUNNER_X64_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_X64_LABEL || 'blacksmith-4vcpu-ubuntu-2404' }}
     timeout-minutes: 60
     permissions:
       contents: read
+    env:
+      TTSC_SEED_BUILD_IMAGE: node:24.24.0-trixie-slim@sha256:b44e0a7ec392495ac86efbc9de372f1924e45c4921257ff8692af039930cd2bb
     outputs:
       artifact_name: ${{ steps.artifact_name.outputs.name }}
     steps:
@@ -98,6 +103,14 @@ jobs:
           test "$(uname -s)" = 'Linux'
           test "$(uname -m)" = 'x86_64'
           node -e "if (!process.report.getReport().header.glibcVersionRuntime) process.exit(1)"
+
+      - name: Prepare offline pnpm corepack cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/corepack"
+          COREPACK_HOME="$RUNNER_TEMP/corepack" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+            corepack prepare pnpm@11.1.2 --activate
+          chmod -R a+rX "$RUNNER_TEMP/corepack"
 
       - name: Fetch clean pnpm store
         run: |
@@ -147,11 +160,27 @@ jobs:
           node scripts/ci/ttsc-seed.mjs check-toolchain --repo-root "$GITHUB_WORKSPACE"
 
       - name: Build compiled ttsc compiler plugins
-        env:
-          pnpm_config_verify_deps_before_run: 'false'
         run: |
           set -euo pipefail
-          pnpm --filter @kilocode/harness-sdk run build
+          docker run --rm --init --name kwf-ttsc-seed-build \
+            --user "$(id -u):$(id -g)" \
+            --cap-drop=ALL --security-opt=no-new-privileges:true \
+            --tmpfs=/tmp:rw,exec,nosuid,nodev,mode=1777,size=6g \
+            -v "$GITHUB_WORKSPACE:/work" \
+            -v "$RUNNER_TEMP/corepack:/opt/corepack:ro" \
+            -v /etc/ssl/certs:/etc/ssl/certs:ro \
+            --workdir /work \
+            -e HOME=/tmp \
+            -e TMPDIR=/tmp \
+            -e CI=true \
+            -e GOCACHE=/tmp/go-build \
+            -e CGO_ENABLED=0 \
+            -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+            -e COREPACK_ENABLE_STRICT=0 \
+            -e COREPACK_HOME=/opt/corepack \
+            -e pnpm_config_verify_deps_before_run=false \
+            --entrypoint bash "$TTSC_SEED_BUILD_IMAGE" -c \
+            'set -euo pipefail; corepack pnpm --filter @kilocode/harness-sdk run build'
 
       - name: Pack ttsc compiler plugin seed and manifest
         run: |
@@ -165,6 +194,19 @@ jobs:
             --archive-out "$out/ttsc-archive.tar.zst" \
             --manifest-out "$out/ttsc-manifest.json"
           (cd "$out" && sha256sum archive.tar.zst manifest.json ttsc-archive.tar.zst ttsc-manifest.json > SHA256SUMS)
+
+      - name: Verify cold-consumer replay of ttsc compiler plugin seed
+        run: |
+          set -euo pipefail
+          node scripts/ci/ttsc-seed.mjs replay \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --source-sha "$GITHUB_SHA" \
+            --archive "$RUNNER_TEMP/seed/ttsc-archive.tar.zst" \
+            --manifest "$RUNNER_TEMP/seed/ttsc-manifest.json" \
+            --store "$RUNNER_TEMP/seed-store" \
+            --corepack "$RUNNER_TEMP/corepack" \
+            --scratch "$RUNNER_TEMP/ttsc-replay" \
+            --image "$TTSC_SEED_BUILD_IMAGE"
 
       - name: Name seed artifact
         id: artifact_name
@@ -187,7 +229,7 @@ jobs:
         github.ref == 'refs/heads/main' &&
         vars.KWF_CI_SEED_PUBLISH == '1'
       }}
-    runs-on: ${{ (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.repository == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_WARM_RUNNER_LABEL)) || (github.event_name == 'pull_request' && github.repository == 'Kilo-Org/cloud' && github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud' && ((startsWith(vars.KWF_PR_FAST_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_FAST_RUNNER_LABEL) || (startsWith(vars.KWF_PR_WARM_RUNNER_LABEL, 'kwf-') && vars.KWF_PR_WARM_RUNNER_LABEL))) || (vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest') }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404-arm' }}
     timeout-minutes: 30
     permissions:
       contents: read

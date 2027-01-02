@@ -730,6 +730,22 @@ describe('mcp-catalog catalog', () => {
       expect(properties).toEqual(expect.arrayContaining(['organizationId', 'name', 'color']));
     });
 
+    it('publishes the exactly-one-target preview options contract', () => {
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        { inputSchema?: { anyOf?: Array<Record<string, unknown>> } } | undefined
+      >;
+      const branches = catalog['cloudAgentNext.getPreviewOptions']?.inputSchema?.anyOf;
+      expect(Array.isArray(branches)).toBe(true);
+      expect(branches).toHaveLength(2);
+      expect(branches?.map(branch => branch['required'])).toEqual(
+        expect.arrayContaining([['worktreeId'], ['cloudAgentSessionId']])
+      );
+      for (const branch of branches ?? []) {
+        expect(branch['additionalProperties']).toBe(false);
+      }
+    });
+
     it('publishes the bounded activeSessions.list sessionId contract', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,
@@ -775,6 +791,37 @@ describe('mcp-catalog catalog', () => {
       expect(row?.inputSchema?.required ?? []).not.toContain('profileId');
       expect(row?.tags).toContain('profileid');
       expect(row?.searchBlob).toContain('profileId');
+    });
+
+    it('publishes the optional expectedPolicyRevision for organizations.groups.updateDetails', () => {
+      type Schema = {
+        properties?: Record<string, unknown>;
+        required?: string[];
+        allOf?: Schema[];
+      };
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: Schema;
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const row = catalog['organizations.groups.updateDetails'];
+      const branches = row?.inputSchema?.allOf ?? (row?.inputSchema ? [row.inputSchema] : []);
+      const property = branches
+        .map(branch => branch.properties?.['expectedPolicyRevision'])
+        .find(value => value !== undefined);
+      expect(property).toMatchObject({
+        type: 'integer',
+        minimum: 0,
+      });
+      expect(branches.flatMap(branch => branch.required ?? [])).not.toContain(
+        'expectedPolicyRevision'
+      );
+      expect(row?.tags).toContain('expectedpolicyrevision');
+      expect(row?.searchBlob).toContain('expectedPolicyRevision');
     });
 
     it('publishes the bounded excludePushTypes notification-history contract', () => {

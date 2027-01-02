@@ -130,9 +130,9 @@ describe('existing Cloud Agent chat delivery', () => {
       cloudAgentSessionId: null as string | null,
     };
     const stub = {
-      getRequest: async () => ({ ...request }),
-      getConfig: async () =>
-        makeTriggerConfig({
+      getDeliveryContext: vi.fn(async () => ({
+        request: { ...request },
+        config: makeTriggerConfig({
           targetType: 'cloud_agent_chat',
           cloudAgentSessionId: chatId,
           mode: 'code',
@@ -140,6 +140,7 @@ describe('existing Cloud Agent chat delivery', () => {
           variant: 'high',
           promptTemplate: '{{method}} {{body}} {{scheduledTime}}',
         }),
+      })),
       updateRequest: vi.fn(async (_id: string, patch: Record<string, unknown>) => {
         if (typeof patch.process_status === 'string') request.processStatus = patch.process_status;
         if (typeof patch.cloud_agent_session_id === 'string')
@@ -339,11 +340,13 @@ describe('creator Cloud Agent dispatch', () => {
       profileId,
     });
     const stub = {
-      getRequest: vi.fn(async () => ({
-        ...makeRequest(processStatus, { method }),
-        cloudAgentSessionId,
+      getDeliveryContext: vi.fn(async () => ({
+        request: {
+          ...makeRequest(processStatus, { method }),
+          cloudAgentSessionId,
+        },
+        config,
       })),
-      getConfig: vi.fn(async () => config),
       updateRequest: vi.fn(async () => ({ success: true })),
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       settleExecutionCallback: vi.fn(async () => 'settled'),
@@ -912,17 +915,17 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     const ack = vi.fn();
     const retry = vi.fn();
     const stub = {
-      getRequest: vi.fn(async () => makeRequest()),
-      getConfig: vi.fn(async () =>
-        makeTriggerConfig({
+      getDeliveryContext: vi.fn(async () => ({
+        request: makeRequest(),
+        config: makeTriggerConfig({
           targetType: 'cloud_agent',
           mode: 'code',
           model: 'model-1',
           variant: 'high',
           githubRepo: 'owner/repo',
           profileId: 'profile-1',
-        })
-      ),
+        }),
+      })),
       updateRequest: vi.fn(async () => ({ success: true })),
       claimDispatch: vi.fn(
         async (_requestId: string, _claim: DispatchClaim): Promise<DispatchClaimResult> => ({
@@ -1006,6 +1009,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     expect(stub.updateRequest).not.toHaveBeenCalled();
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
+    expect(stub.getDeliveryContext).toHaveBeenCalledTimes(1);
   });
 
   it('uses the organization-scoped cache key for shared resource tokens', async () => {
@@ -1013,9 +1017,9 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
     const prepareRequests: Request[] = [];
     const getCachedToken = vi.fn(async () => 'api-token');
     const stub = {
-      getRequest: vi.fn(async () => makeRequest()),
-      getConfig: vi.fn(async () =>
-        makeTriggerConfig({
+      getDeliveryContext: vi.fn(async () => ({
+        request: makeRequest(),
+        config: makeTriggerConfig({
           userId: null,
           orgId: organizationId,
           targetType: 'cloud_agent',
@@ -1023,8 +1027,8 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
           model: 'model-1',
           githubRepo: 'owner/repo',
           profileId: 'profile-1',
-        })
-      ),
+        }),
+      })),
       updateRequest: vi.fn(async () => ({ success: true })),
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
     };
@@ -1093,11 +1097,11 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       const initiateRequests: Request[] = [];
       const webhook = makeWebhook();
       const stub = {
-        getRequest: vi.fn(async () =>
-          makeRequest('captured', { method: triggerSource === 'scheduled' ? 'SCHEDULED' : 'POST' })
-        ),
-        getConfig: vi.fn(async () =>
-          makeTriggerConfig({
+        getDeliveryContext: vi.fn(async () => ({
+          request: makeRequest('captured', {
+            method: triggerSource === 'scheduled' ? 'SCHEDULED' : 'POST',
+          }),
+          config: makeTriggerConfig({
             targetType: 'cloud_agent',
             mode: 'code',
             model: 'model-1',
@@ -1106,8 +1110,8 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
             activationMode: triggerSource,
             ...(variant !== undefined ? { variant } : {}),
             ...(sandboxAllocation !== undefined ? { sandboxAllocation } : {}),
-          })
-        ),
+          }),
+        })),
         updateRequest: vi.fn(async () => ({ success: true })),
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
@@ -1149,7 +1153,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
 
       await handleWebhookDeliveryBatch(batch, env);
 
-      expect(stub.getConfig).toHaveBeenCalledTimes(1);
+      expect(stub.getDeliveryContext).toHaveBeenCalledTimes(1);
       expect(prepareRequests).toHaveLength(1);
       expect(initiateRequests).toHaveLength(1);
       const prepareBody = await prepareRequests[0].json<{
@@ -1191,16 +1195,16 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       const initiateRequests: Request[] = [];
       const webhook = makeWebhook();
       const stub = {
-        getRequest: vi.fn(async () => makeRequest()),
-        getConfig: vi.fn(async () =>
-          makeTriggerConfig({
+        getDeliveryContext: vi.fn(async () => ({
+          request: makeRequest(),
+          config: makeTriggerConfig({
             targetType: 'cloud_agent',
             mode: 'code',
             model: 'model-1',
             githubRepo: 'owner/repo',
             ...(environmentId !== undefined ? { environmentId } : {}),
-          })
-        ),
+          }),
+        })),
         updateRequest: vi.fn(async () => ({ success: true })),
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
@@ -1270,10 +1274,12 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         conversationCreated: true,
       });
       const stub = {
-        getRequest: vi.fn(async () =>
-          makeRequest('captured', { method: activationMode === 'scheduled' ? 'SCHEDULED' : 'POST' })
-        ),
-        getConfig: vi.fn(async () => makeTriggerConfig({ activationMode })),
+        getDeliveryContext: vi.fn(async () => ({
+          request: makeRequest('captured', {
+            method: activationMode === 'scheduled' ? 'SCHEDULED' : 'POST',
+          }),
+          config: makeTriggerConfig({ activationMode }),
+        })),
         updateRequest: vi.fn(async () => ({ success: true })),
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
@@ -1349,23 +1355,30 @@ describe('Cloud Agent dispatch claim', () => {
     { environment = 'development' }: { environment?: string } = {}
   ) {
     const state = { row, claimFailures: [] as ('before' | 'after')[] };
+    const getRequest = vi.fn(async () =>
+      state.row === null
+        ? null
+        : {
+            ...makeRequest(state.row.processStatus),
+            cloudAgentSessionId: state.row.cloudAgentSessionId,
+          }
+    );
+    const getConfig = vi.fn(async (): Promise<TriggerConfig | null> =>
+      makeTriggerConfig({
+        targetType: 'cloud_agent',
+        mode: 'code',
+        model: 'model-1',
+        githubRepo: 'owner/repo',
+      })
+    );
+    const getDeliveryContext = vi.fn(async () => ({
+      request: await getRequest(),
+      config: await getConfig(),
+    }));
     const stub = {
-      getRequest: vi.fn(async () =>
-        state.row === null
-          ? null
-          : {
-              ...makeRequest(state.row.processStatus),
-              cloudAgentSessionId: state.row.cloudAgentSessionId,
-            }
-      ),
-      getConfig: vi.fn(async (): Promise<TriggerConfig | null> =>
-        makeTriggerConfig({
-          targetType: 'cloud_agent',
-          mode: 'code',
-          model: 'model-1',
-          githubRepo: 'owner/repo',
-        })
-      ),
+      getRequest,
+      getConfig,
+      getDeliveryContext,
       updateRequest: vi.fn(async (_id: string, patch: { process_status?: ProcessStatus }) => {
         if (state.row && patch.process_status !== undefined) {
           state.row.processStatus = patch.process_status;
@@ -1750,8 +1763,10 @@ describe('queue consumer secrets source', () => {
       cloudAgentSessionId: null as string | null,
     };
     const stub = {
-      getRequest: vi.fn(async () => ({ ...request })),
-      getConfig: vi.fn(async () => config),
+      getDeliveryContext: vi.fn(async () => ({
+        request: { ...request },
+        config,
+      })),
       updateRequest: vi.fn(async () => ({ success: true })),
       claimExistingChatDelivery: vi.fn(
         async (_id: string, claim: { cloudAgentSessionId: string }) => {

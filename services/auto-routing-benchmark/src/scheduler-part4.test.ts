@@ -1,9 +1,6 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
-import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { applyBenchmarkMigrations, sqliteD1 } from '../test/sqlite-d1';
+import type { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it, vi } from 'vitest';
+import { sqliteD1 } from '../test/sqlite-d1';
 import { markStaleRunsFailed } from './db';
 import {
   beginPaidCase,
@@ -19,6 +16,7 @@ import {
   SCHEDULER_ACTIVE_LEASE_MS,
   SCHEDULER_MAX_PLATFORM_ATTEMPTS,
   SCHEDULER_MATERIALIZED_PAGE_SIZE,
+  SCHEDULER_MATERIALIZE_BATCH,
   SCHEDULER_INIT_BUDGET_MS,
   SCHEDULER_PRUNE_CHUNKS_SQL,
   SCHEDULER_PRUNE_EXECUTIONS_SQL,
@@ -36,31 +34,16 @@ import {
   explainPlan,
   paidCase,
   independentEntries,
+  useSchedulerSqliteLifecycle,
 } from './scheduler.helpers';
 
 describe('scheduler (production migrations and real SQLite)', () => {
-  let directory: string;
-  let filename: string;
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    directory = mkdtempSync(join(tmpdir(), 'benchmark-scheduler-'));
-    filename = join(directory, 'scheduler.sqlite');
-    sqlite = new DatabaseSync(filename);
-    applyBenchmarkMigrations(sqlite);
-    sqlite
-      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
-      .run('1970-01-01T00:00:00.000Z');
-    db = sqliteD1(sqlite);
-  });
-
-  afterEach(() => {
-    sqlite.close();
-    rmSync(directory, { recursive: true, force: true });
-    vi.useRealTimers();
+  useSchedulerSqliteLifecycle((nextSqlite, nextDb) => {
+    sqlite = nextSqlite;
+    db = nextDb;
   });
 
   it('prunes day-old terminal scheduler state without deleting reusable measurements or outputs', async () => {
@@ -222,11 +205,47 @@ describe('scheduler (production migrations and real SQLite)', () => {
     ]);
   });
 
+  it('continues past recorded failed lanes and keeps the 250-row recovery bound', () => {
+    insertRun(sqlite, 'recorded-run');
+    insertRun(sqlite, 'unrecorded-run');
+    const insertChunk = sqlite.prepare(`
+      INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids, status)
+      VALUES (?, ?, ?, ?, '[]', 0, ?, '["case"]', 'failed')`);
+    for (let model = 0; model < 3; model += 1) {
+      insertChunk.run(
+        JSON.stringify(['recorded-run', `lane/${model}`, '', 0, 0]),
+        'recorded-run',
+        `lane/${model}`,
+        '',
+        0
+      );
+    }
+    sqlite
+      .prepare(`INSERT INTO run_lane_failures (run_id, model, variant, rep, chunk, shard, failed_at)
+        SELECT 'recorded-run', model, variant, rep, 0, 0, ? FROM scheduler_chunks
+        WHERE run_id = 'recorded-run' GROUP BY model, variant, rep`)
+      .run(new Date(NOW).toISOString());
+    for (let chunk = 0; chunk < 300; chunk += 1) {
+      insertChunk.run(
+        JSON.stringify(['unrecorded-run', 'lane/unrecorded', '', 0, chunk]),
+        'unrecorded-run',
+        'lane/unrecorded',
+        '',
+        chunk
+      );
+    }
+    const rows = sqlite.prepare(SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL).all() as Array<{
+      id: string;
+    }>;
+    expect(rows).toHaveLength(250);
+    expect(rows.every(row => row.id.includes('unrecorded-run'))).toBe(true);
+  });
+
   it('filters recorded failed lanes before joining their chunks', () => {
     const plan = explainPlan(sqlite, SCHEDULER_UNRECORDED_FAILED_CHUNKS_SQL);
-    expect(plan).toContain('MATERIALIZE unrecorded_lane');
+    expect(plan).not.toContain('MATERIALIZE unrecorded');
     // The lane walk must not probe run_lane_failures inside the recursive step; it filters
-    // the materialized lane list once per lane, before joining chunks.
+    // each streamed lane once, before joining its chunks, so recorded lanes are not expanded.
     const recursiveStep = plan.indexOf('RECURSIVE STEP');
     const failureProbe = plan.indexOf('SEARCH failure USING');
     const chunkJoin = plan.indexOf('SEARCH chunk USING');
@@ -346,13 +365,13 @@ describe('scheduler (production migrations and real SQLite)', () => {
 
     const recorded: string[] = [];
     const wrapped = recordingD1(db, recorded);
-    const started = performance.now();
     const unsettled = await hasUnsettledChunks(wrapped, 'settle');
-    const elapsed = performance.now() - started;
     expect(unsettled).toBe(true);
     expect(recorded).toHaveLength(1);
     expect(recorded.filter(sql => /case_results/i.test(sql))).toEqual([]);
-    expect(elapsed).toBeLessThan(50);
+    expect(explainPlan(sqlite, SCHEDULER_UNSETTLED_SQL)).toContain(
+      'SEARCH chunk USING COVERING INDEX IX_scheduler_chunks_lane'
+    );
 
     sqlite.prepare("UPDATE scheduler_chunks SET status = 'completed'").run();
     expect(await hasUnsettledChunks(db, 'settle')).toBe(false);
@@ -463,27 +482,13 @@ describe('scheduler (production migrations and real SQLite)', () => {
  * re-created. These tests replay every path that could break that.
  */
 describe('platform attempt cap — a block can never be re-chunked with a fresh counter', () => {
-  let directory: string;
   let sqlite: DatabaseSync;
   let db: D1Database;
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(NOW);
-    directory = mkdtempSync(join(tmpdir(), 'benchmark-retry-cap-'));
-    sqlite = new DatabaseSync(join(directory, 'scheduler.sqlite'));
-    applyBenchmarkMigrations(sqlite);
-    sqlite
-      .prepare('INSERT INTO benchmark_cutover (id, cutover_at) VALUES (1, ?)')
-      .run('1970-01-01T00:00:00.000Z');
-    db = sqliteD1(sqlite);
-  });
-
-  afterEach(() => {
-    sqlite.close();
-    rmSync(directory, { recursive: true, force: true });
-    vi.useRealTimers();
-  });
+  useSchedulerSqliteLifecycle((nextSqlite, nextDb) => {
+    sqlite = nextSqlite;
+    db = nextDb;
+  }, 'benchmark-retry-cap-');
 
   /** Drives one platform block to its failed terminal state and returns its chunk id. */
   async function exhaustOneBlock(runId: string, caseId: string): Promise<string> {
@@ -761,7 +766,10 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
     insertRun(sqlite, 'resume-prefix', { purpose: 'user' });
     const block = { model: 'cap/model', variant: '' };
     const laneKey = JSON.stringify([block.model, block.variant, 0]);
-    const caseIds = Array.from({ length: 60 }, (_, index) => `case-${index}`);
+    const caseIds = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH + 10 },
+      (_, index) => `case-${index}`
+    );
     const reads = { chunkRows: 0 };
     let interrupt = true;
     const counted = {
@@ -790,7 +798,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
         laneCaseIds: new Map([[laneKey, caseIds]]),
       })
     ).toBe(false);
-    expect(storedChunks(sqlite)).toHaveLength(50);
+    expect(storedChunks(sqlite)).toHaveLength(SCHEDULER_MATERIALIZE_BATCH);
     expect(
       sqlite.prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'resume-prefix'").get()
     ).toMatchObject({ plan_fingerprint: expect.any(String) });
@@ -812,20 +820,23 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
       })
     ).toBe(true);
     expect(reads.chunkRows).toBe(before);
-    expect(storedChunks(sqlite)).toHaveLength(60);
+    expect(storedChunks(sqlite)).toHaveLength(caseIds.length);
     expect(
       sqlite.prepare("SELECT run_id FROM scheduler_runs WHERE run_id = 'resume-prefix'").get()
     ).toEqual({ run_id: 'resume-prefix' });
   });
 
   it('keeps the cap when a deadline-interrupted pass resumes into a re-plan', async () => {
-    // The first pass records its plan version with the first 50-row batch, then stops at its
-    // deadline. A re-plan hashes differently, so the resumed pass still reads every row and
-    // guards each case by id instead of trusting a moved position.
+    // The first pass records its plan version with its first bounded batch, then stops at
+    // its deadline. A re-plan hashes differently, so the resumed pass still reads every row
+    // and guards each case by id instead of trusting a moved position.
     insertRun(sqlite, 'interrupted', { purpose: 'user' });
     const block = { model: 'cap/model', variant: '' };
     const laneKey = JSON.stringify([block.model, block.variant, 0]);
-    const caseIds = Array.from({ length: 51 }, (_, index) => `case-${index}`);
+    const caseIds = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH + 10 },
+      (_, index) => `case-${index}`
+    );
     // The initializer checks its deadline after each committed batch. Moving the clock past
     // it once the first batch lands is the real interruption the production path sees.
     const advancing = {
@@ -849,7 +860,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
     vi.setSystemTime(NOW);
 
     const partial = storedChunks(sqlite);
-    expect(partial).toHaveLength(50);
+    expect(partial).toHaveLength(SCHEDULER_MATERIALIZE_BATCH);
     expect(
       sqlite.prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'interrupted'").get()
     ).toMatchObject({ plan_fingerprint: expect.any(String) });
@@ -885,14 +896,17 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
   });
 
   it('keeps case dedup and counters across an interrupted prepended re-plan', async () => {
-    // The first plan writes 50 rows (of 60) and records its version. A re-plan prepends 51 new
-    // eligible cases, so every new chunk lands above the old last index; after its first
-    // 50 inserts the pass stops. The re-plan must not record its version early: the resumed
-    // pass has to rescan and keep each case in exactly one row.
+    // The first plan writes one bounded batch and records its version. A re-plan prepends
+    // more than one batch of new eligible cases, so every new chunk lands above the old last
+    // index; after its first bounded batch the pass stops. The re-plan must not record its
+    // version early: the resumed pass has to rescan and keep each case in exactly one row.
     insertRun(sqlite, 'prepend-replan', { purpose: 'user' });
     const block = { model: 'cap/model', variant: '' };
     const laneKey = JSON.stringify([block.model, block.variant, 0]);
-    const original = Array.from({ length: 60 }, (_, index) => `case-${index}`);
+    const original = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH + 30 },
+      (_, index) => `case-${index}`
+    );
     let interrupt = true;
     const advancing = {
       prepare: db.prepare.bind(db),
@@ -915,7 +929,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
         laneCaseIds: new Map([[laneKey, original]]),
       })
     ).toBe(false);
-    expect(storedChunks(sqlite)).toHaveLength(50);
+    expect(storedChunks(sqlite)).toHaveLength(SCHEDULER_MATERIALIZE_BATCH);
     const originalFingerprint = (
       sqlite
         .prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'prepend-replan'")
@@ -927,7 +941,10 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
       .prepare("UPDATE scheduler_chunks SET status = 'failed', attempts = 1 WHERE id = ?")
       .run(failed.id);
 
-    const prepended = Array.from({ length: 51 }, (_, index) => `new-${index}`);
+    const prepended = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH + 1 },
+      (_, index) => `new-${index}`
+    );
     const replanned = [...prepended, ...original];
     interrupt = true;
     expect(
@@ -940,7 +957,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
         laneCaseIds: new Map([[laneKey, replanned]]),
       })
     ).toBe(false);
-    expect(storedChunks(sqlite)).toHaveLength(100);
+    expect(storedChunks(sqlite)).toHaveLength(SCHEDULER_MATERIALIZE_BATCH * 2);
     // The interrupted re-plan cleared the old version before relocating rows, so neither the
     // resume nor a revert to the previous plan can trust a moved position as a prefix.
     expect(
@@ -963,7 +980,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
       })
     ).toBe(true);
     const scheduled = storedChunks(sqlite).flatMap(row => JSON.parse(row.case_ids) as string[]);
-    expect(scheduled).toHaveLength(111);
+    expect(scheduled).toHaveLength(original.length + prepended.length);
     expect(new Set(scheduled).size).toBe(scheduled.length);
     expect(scheduled.sort()).toEqual([...original, ...prepended].sort());
     expect(
@@ -983,12 +1000,15 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
     insertRun(sqlite, 'upgrade-replan', { purpose: 'user' });
     const block = { model: 'cap/model', variant: '' };
     const laneKey = JSON.stringify([block.model, block.variant, 0]);
-    const original = Array.from({ length: 60 }, (_, index) => `case-${index}`);
+    const original = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH + 30 },
+      (_, index) => `case-${index}`
+    );
     const insertOldChunk = sqlite.prepare(`
       INSERT INTO scheduler_chunks (id, run_id, model, variant, providers, rep, chunk, case_ids,
         status, attempts)
       VALUES (?, 'upgrade-replan', 'cap/model', '', '[]', 0, ?, ?, ?, ?)`);
-    for (let chunk = 0; chunk < 50; chunk++) {
+    for (let chunk = 0; chunk < SCHEDULER_MATERIALIZE_BATCH; chunk++) {
       const caseId = `case-${chunk}`;
       insertOldChunk.run(
         JSON.stringify(['upgrade-replan', block.model, '', 0, chunk]),
@@ -1004,7 +1024,10 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
         .get()
     ).toEqual({ plan_fingerprint: null });
 
-    const prepended = Array.from({ length: 51 }, (_, index) => `new-${index}`);
+    const prepended = Array.from(
+      { length: SCHEDULER_MATERIALIZE_BATCH + 1 },
+      (_, index) => `new-${index}`
+    );
     const replanned = [...prepended, ...original];
     let interrupt = true;
     const advancing = {
@@ -1028,7 +1051,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
         laneCaseIds: new Map([[laneKey, replanned]]),
       })
     ).toBe(false);
-    expect(storedChunks(sqlite)).toHaveLength(100);
+    expect(storedChunks(sqlite)).toHaveLength(SCHEDULER_MATERIALIZE_BATCH * 2);
     expect(
       sqlite
         .prepare("SELECT plan_fingerprint FROM benchmark_runs WHERE id = 'upgrade-replan'")
@@ -1049,7 +1072,7 @@ describe('platform attempt cap — a block can never be re-chunked with a fresh 
       })
     ).toBe(true);
     const scheduled = storedChunks(sqlite).flatMap(row => JSON.parse(row.case_ids) as string[]);
-    expect(scheduled).toHaveLength(111);
+    expect(scheduled).toHaveLength(original.length + prepended.length);
     expect(new Set(scheduled).size).toBe(scheduled.length);
     expect(scheduled.sort()).toEqual([...original, ...prepended].sort());
     expect(

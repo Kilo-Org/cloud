@@ -15,10 +15,24 @@ import { type RemoteMcpCallAnswered } from '@kilocode/harness-sdk/plugins/remote
 const MAX_ANSWERS = 50;
 const MAX_CHARS = 1_000_000;
 
-const kept = new Map<
-  string,
-  { readonly answered: RemoteMcpCallAnswered; readonly chars: number }
->();
+type CallResultOrigin = {
+  readonly serverId: string;
+  readonly config: string;
+};
+
+type CallResultExpected = {
+  readonly serverId: string;
+  readonly serverToolName: string;
+  readonly config: string;
+};
+
+type KeptAnswer = {
+  readonly answered: RemoteMcpCallAnswered;
+  readonly chars: number;
+  readonly origin?: CallResultOrigin;
+};
+
+const kept = new Map<string, KeptAnswer>();
 let keptChars = 0;
 
 const OVERSIZED = new Error('oversized');
@@ -235,13 +249,19 @@ function forget(callId: string): void {
  * keeps a server's payload out of the app's memory, and one payload larger than
  * all the others is exactly what it is for.
  */
-export function rememberCallResult(answered: RemoteMcpCallAnswered): void {
+export function rememberCallResult(
+  answered: RemoteMcpCallAnswered,
+  origin?: CallResultOrigin
+): void {
   forget(answered.callId);
   const chars = charsOf(answered);
   if (chars > MAX_CHARS) {
     return;
   }
-  kept.set(answered.callId, { answered, chars });
+  kept.set(
+    answered.callId,
+    origin === undefined ? { answered, chars } : { answered, chars, origin }
+  );
   keptChars += chars;
   for (const callId of kept.keys()) {
     const fits = kept.size <= MAX_ANSWERS && keptChars <= MAX_CHARS;
@@ -254,9 +274,38 @@ export function rememberCallResult(answered: RemoteMcpCallAnswered): void {
   }
 }
 
-/** What a call answered, for the view that renders it; the text alone when it is gone. */
-export function mcpCallResultOf(callId: string): RemoteMcpCallAnswered | undefined {
-  return kept.get(callId)?.answered;
+/**
+ * What a call answered, for the view that renders it; the text alone when it is
+ * gone. When the caller names the server it draws for, an answer recorded for
+ * another server, config or tool is not delivered.
+ */
+export function mcpCallResultOf(
+  callId: string,
+  expected?: CallResultExpected
+): RemoteMcpCallAnswered | undefined {
+  const held = kept.get(callId);
+  if (held === undefined) {
+    return undefined;
+  }
+  if (
+    expected !== undefined &&
+    (held.origin === undefined ||
+      held.origin.serverId !== expected.serverId ||
+      held.origin.config !== expected.config ||
+      held.answered.tool !== expected.serverToolName)
+  ) {
+    return undefined;
+  }
+  return held.answered;
+}
+
+/** Drops one server's retained answers, as a config change or deletion does. */
+export function forgetCallResultsFor(serverId: string): void {
+  for (const [callId, held] of kept) {
+    if (held.origin?.serverId === serverId) {
+      forget(callId);
+    }
+  }
 }
 
 /** Drops every answer, as a sign-out or a changed server list does. */

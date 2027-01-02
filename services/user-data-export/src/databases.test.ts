@@ -229,11 +229,10 @@ it('shares one bounded retry-backoff expression across all retry updates', async
 
   await state.releaseOutboxClaim({ id: 'outbox-id', version: 'fixture-version' });
   await state.releaseOutboxClaims([{ id: 'outbox-id', version: 'fixture-version' }]);
-  await state.recordObjectDeletionFailure('exports/a/file.gz');
   await state.recordObjectDeletionFailures(['exports/a/file.gz']);
 
   const dialect = new PgDialect();
-  expect(execute).toHaveBeenCalledTimes(4);
+  expect(execute).toHaveBeenCalledTimes(3);
   for (const [statement] of execute.mock.calls) {
     const normalized = dialect.sqlToQuery(statement as SQL).sql.replace(/\s+/g, ' ');
     expect(normalized).toContain(

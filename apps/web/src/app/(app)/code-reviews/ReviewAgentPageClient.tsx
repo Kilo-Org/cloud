@@ -216,8 +216,6 @@ function PreInstallSettings({
 }
 
 type ReviewAgentPageClientProps = {
-  userId: string;
-  userName: string;
   successMessage?: string;
   errorMessage?: string;
   localCodeReviewDevelopmentEnabled?: boolean;

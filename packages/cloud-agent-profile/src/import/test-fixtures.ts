@@ -105,6 +105,10 @@ export type StoredZipEntry = {
   declaredOriginalSize?: number;
   /** Adversarial override so several members can reference one stored payload. */
   declaredOffset?: number;
+  /** ZIP host OS and version byte recorded in the central directory. */
+  versionMadeBy?: number;
+  /** ZIP external file attributes recorded in the central directory. */
+  externalFileAttributes?: number;
 };
 
 /**
@@ -146,7 +150,7 @@ export function buildStoredZip(entries: StoredZipEntry[]): Uint8Array {
     const central = new Uint8Array(46 + nameBytes.length);
     const centralView = new DataView(central.buffer);
     centralView.setUint32(0, 0x02014b50, true);
-    centralView.setUint16(4, 20, true);
+    centralView.setUint16(4, entry.versionMadeBy ?? 20, true);
     centralView.setUint16(6, 20, true);
     centralView.setUint16(8, 0, true);
     centralView.setUint16(10, 0, true);
@@ -160,7 +164,7 @@ export function buildStoredZip(entries: StoredZipEntry[]): Uint8Array {
     centralView.setUint16(32, 0, true);
     centralView.setUint16(34, 0, true);
     centralView.setUint16(36, 0, true);
-    centralView.setUint32(38, 0, true);
+    centralView.setUint32(38, entry.externalFileAttributes ?? 0, true);
     centralView.setUint32(42, entry.declaredOffset ?? offset, true);
     central.set(nameBytes, 46);
     centralChunks.push(central);

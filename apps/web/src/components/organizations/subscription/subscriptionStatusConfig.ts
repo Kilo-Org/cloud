@@ -111,20 +111,3 @@ export function getSubscriptionStatusConfig(status: string): StatusConfig {
   }
   return toneConfig[getSubscriptionStatusTone(status)];
 }
-
-export function formatBillingInterval(interval: string | null | undefined): string {
-  if (!interval) return 'N/A';
-
-  switch (interval.toLowerCase()) {
-    case 'day':
-      return 'Daily';
-    case 'week':
-      return 'Weekly';
-    case 'month':
-      return 'Monthly';
-    case 'year':
-      return 'Yearly';
-    default:
-      return interval;
-  }
-}

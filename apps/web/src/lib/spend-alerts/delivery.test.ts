@@ -463,6 +463,20 @@ describe('drainPendingSpendAlertDeliveries', () => {
     const unknownScopeId = await insertDelivery({ scope_key: 'not-a-scope' });
     const unknownKindId = await insertDelivery({ kind: null });
     const missingPayloadId = await insertDelivery({ payload: null });
+    const missingWindowPayloadId = await insertDelivery({
+      payload: {
+        valueMicrodollars: DELIVERY_PAYLOAD.valueMicrodollars,
+        thresholdMicrodollars: DELIVERY_PAYLOAD.thresholdMicrodollars,
+        multiplierBasisPoints: null,
+        baselineHourlyMicrodollars: null,
+      } as unknown as typeof DELIVERY_PAYLOAD,
+    });
+    const invalidNullablePayloadId = await insertDelivery({
+      payload: {
+        ...DELIVERY_PAYLOAD,
+        windowHours: '24',
+      } as unknown as typeof DELIVERY_PAYLOAD,
+    });
     const unknownChannelId = await insertDelivery({
       // The column is a plain `text` with a TypeScript-only union, so a legacy
       // or out-of-band row can hold a channel the drain does not know.
@@ -478,6 +492,10 @@ describe('drainPendingSpendAlertDeliveries', () => {
     expect(errors).toContain('spend_alert_delivery_unknown_scope');
     expect(errors).toContain('spend_alert_delivery_unknown_kind');
     expect(errors).toContain('spend_alert_delivery_missing_payload');
+    expect(
+      summary.failed.filter(failure => failure.error === 'spend_alert_delivery_missing_payload')
+        .length
+    ).toBeGreaterThanOrEqual(3);
     expect(errors).toContain('spend_alert_delivery_unknown_channel');
 
     // A malformed row leaves the queue: only a transient failure is rescheduled,
@@ -486,6 +504,8 @@ describe('drainPendingSpendAlertDeliveries', () => {
       [unknownScopeId, 'spend_alert_delivery_unknown_scope'],
       [unknownKindId, 'spend_alert_delivery_unknown_kind'],
       [missingPayloadId, 'spend_alert_delivery_missing_payload'],
+      [missingWindowPayloadId, 'spend_alert_delivery_missing_payload'],
+      [invalidNullablePayloadId, 'spend_alert_delivery_missing_payload'],
       [unknownChannelId, 'spend_alert_delivery_unknown_channel'],
     ] as const;
     for (const [id, token] of cases) {
@@ -493,6 +513,40 @@ describe('drainPendingSpendAlertDeliveries', () => {
       expect(row?.status).toBe('failed');
       expect(row?.last_error_redacted).toBe(token);
     }
+  });
+
+  it('ignores non-string recipient entries when sending', async () => {
+    const emailId = await insertDelivery({
+      channel: 'email',
+      recipients: {
+        userIds: [123],
+        emails: ['owner@example.com', 456, null],
+      } as unknown as { userIds: string[]; emails: string[] },
+    });
+    const pushId = await insertDelivery({
+      channel: 'push',
+      recipients: {
+        userIds: [OWNER_USER_ID, 789],
+        emails: [],
+      } as unknown as { userIds: string[]; emails: string[] },
+    });
+    const { deps, emails, pushes } = recordingDeps();
+
+    const summary = await drainPendingSpendAlertDeliveries(db, deps, { limit: 20 });
+
+    expect(
+      summary.failed.some(
+        failure => failure.deliveryId === emailId || failure.deliveryId === pushId
+      )
+    ).toBe(false);
+    expect(emails.find(input => input.scopeId === OWNER_USER_ID)?.to).toEqual([
+      'owner@example.com',
+    ]);
+    expect(
+      pushes.find(input => input.recipientUserIds.includes(OWNER_USER_ID))?.recipientUserIds
+    ).toEqual([OWNER_USER_ID]);
+    expect((await readDelivery(emailId))?.status).toBe('sent');
+    expect((await readDelivery(pushId))?.status).toBe('sent');
   });
 
   it('claims due rows in the pending index order so the claim needs no sort', async () => {

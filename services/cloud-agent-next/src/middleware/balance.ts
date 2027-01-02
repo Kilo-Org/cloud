@@ -17,6 +17,7 @@ import {
   extractProcedureName,
   extractProcedureNames,
   extractBalanceRequestScope,
+  isBatchTrpcRequest,
   readTrpcCalls,
   BALANCE_REQUIRED_MUTATIONS,
   type BalanceOnlyResult,
@@ -103,7 +104,7 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     // The bot handlers check the live grant and exact payer with Web before admission.
     if (c.get('botWorkGrant')) return next();
     const url = new URL(c.req.url);
-    const isBatch = url.searchParams.get('batch') === '1';
+    const isBatch = isBatchTrpcRequest(url);
     const procedures = extractProcedureNames(url.pathname, isBatch);
 
     if (procedures === null) {

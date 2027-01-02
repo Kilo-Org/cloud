@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
 import Link from 'next/link';
@@ -20,6 +20,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { sidebarUpdatedSince, sidebarUserQueryKey } from './hooks/sidebar-queries';
 import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { SetPageTitle } from '@/components/SetPageTitle';
@@ -182,13 +184,15 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const initialComposerFocusedRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const draftRetiredRef = useRef(false);
   const commandListRef = useRef<HTMLDivElement>(null);
   const commandListId = useId();
   const creationGuardRef = useRef<FirstChatCreationGuard | null>(null);
   if (creationGuardRef.current === null) {
     creationGuardRef.current = createFirstChatCreationGuard();
   }
-  const { createLocalSession, discardedPrompt, clearDiscardedPrompt } = useLocalSessions();
+  const { restored, createLocalSession, discardedPrompt, clearDiscardedPrompt } =
+    useLocalSessions();
   const [isGitHubIdentityHintDismissed, setIsGitHubIdentityHintDismissed] = useState<
     boolean | null
   >(null);
@@ -246,6 +250,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   }, [allModelOptions, hasLimitedAccess]);
 
   const [prompt, setPrompt] = useState(() => discardedPrompt ?? '');
+  const [draftRetired, setDraftRetired] = useState(false);
   useEffect(() => {
     if (discardedPrompt !== null) clearDiscardedPrompt();
   }, [clearDiscardedPrompt, discardedPrompt]);
@@ -370,6 +375,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const [selectedProfileId, setSelectedProfileId] = useAtom(selectedProfileIdAtom);
   const resetSessionForm = useSetAtom(resetSessionFormAtom);
+  const handleProfileSelect = useCallback(
+    (id: string | null) => {
+      if (draftRetiredRef.current) return;
+      setSelectedProfileId(id);
+    },
+    [setSelectedProfileId]
+  );
 
   useEffect(() => {
     safeLocalStorage.removeItem('cloud-agent:devcontainer-enabled');
@@ -391,6 +403,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const availableVariants = modelOptions.find(m => m.id === model)?.variants ?? [];
 
   useEffect(() => {
+    if (draftRetiredRef.current) return;
     if (modelOptions.length === 0) {
       if (model) {
         setModel('');
@@ -434,8 +447,14 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     serverLastSelected,
   ]);
 
+  const handleModeChange = useCallback((nextMode: AgentMode) => {
+    if (draftRetiredRef.current) return;
+    setMode(nextMode);
+  }, []);
+
   const handleModelChange = useCallback(
     (newModel: string) => {
+      if (draftRetiredRef.current) return;
       setModel(newModel);
       setIsModelUserSelected(true);
       const serverVariant =
@@ -457,6 +476,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const handleVariantChange = useCallback(
     (newVariant: string) => {
+      if (draftRetiredRef.current) return;
       setVariant(newVariant);
       if (model) {
         persistServerLastSelected({
@@ -613,7 +633,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     repository: environmentRepository,
   });
   const repositoryEnvironment = sessionEnvironment.environment;
-  const { requestedEnvironment } = sessionEnvironment;
+  const { requestedEnvironment, resetEnvironment } = sessionEnvironment;
   const startValidationMessage =
     startValidation?.field === 'repository'
       ? !selectedRepo && !hasPublicRepo
@@ -745,6 +765,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const handleRepoSelect = useCallback(
     (repo: RepositoryOption, userInitiated = true) => {
+      if (draftRetiredRef.current) return;
       setPickedRepo(repo.fullName);
       setPickedGitHubIntegrationId(
         repo.platform === 'github' ? repo.platformIntegrationId : undefined
@@ -763,7 +784,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   );
 
   const commitStackedSelection = useCallback(() => {
-    if (!stackedTarget || !stackedSource) return;
+    if (draftRetiredRef.current || !stackedTarget || !stackedSource) return;
     setPickedRepo(selectedRepo);
     setPickedPlatform(selectedPlatform);
     setPickedGitHubIntegrationId(selectedGitHubIntegrationId);
@@ -836,7 +857,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   // Auto-select repo from saved preference, recent session, or the only
   // available repository, in that priority order.
   useEffect(() => {
-    if (!initialPreferredRepo) return;
+    if (draftRetiredRef.current || !initialPreferredRepo) return;
     handleRepoSelect(initialPreferredRepo, false);
   }, [initialPreferredRepo, handleRepoSelect]);
 
@@ -847,7 +868,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   const promptGitUrls = useMemo(() => findAllGitPlatformUrls(prompt), [prompt]);
 
   useEffect(() => {
-    if (isRepoUserSelected) return;
+    if (draftRetiredRef.current || isRepoUserSelected) return;
 
     for (const url of promptGitUrls) {
       const repoName = extractRepoFromGitUrl(url);
@@ -1196,6 +1217,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
   }, [profileKiloCommands]);
 
   const handleSelectCommand = useCallback((command: SlashCommand, autoSend = false) => {
+    if (draftRetiredRef.current) return;
     if (autoSend) {
       setPrompt(`/${command.trigger}`);
     } else {
@@ -1283,6 +1305,8 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     attachmentUpload.attachments,
   ]);
   const isFormValid =
+    restored &&
+    !draftRetired &&
     prompt.trim().length > 0 &&
     sessionEnvironment.selection.status !== 'loading' &&
     !isPromptTooLong &&
@@ -1296,6 +1320,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     !attachmentUpload.hasUploadingAttachments;
 
   const handleStartSession = useCallback(() => {
+    if (!restored || draftRetiredRef.current) return;
     const guard = creationGuardRef.current;
     if (!guard || !guard.tryBegin()) return;
 
@@ -1402,13 +1427,6 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 : { githubRepo: selectedRepo }),
           },
         };
-    if (!hasAgentModelOverride) {
-      persistServerLastSelected({
-        model,
-        ...(variant ? { variant } : {}),
-      });
-    }
-
     // The chat opens at once from local data; the store owns the request, so it
     // continues after this panel unmounts and the chat page shows its outcome.
     const kiloSessionId = createLocalSession({
@@ -1428,6 +1446,16 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         attachmentNames: attachmentUpload.attachments.map(a => a.file.name),
       },
     });
+    if (!kiloSessionId) {
+      guard.end();
+      return;
+    }
+    if (!hasAgentModelOverride) {
+      persistServerLastSelected({
+        model,
+        ...(variant ? { variant } : {}),
+      });
+    }
     // The local session owns these uploads now; clearing would delete them before prepare links them.
     // The lock stays held: the panel unmounts with this navigation, and a second
     // submit before then would create a second session.
@@ -1445,6 +1473,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     variant,
     organizationId,
     prompt,
+    restored,
     router,
     selectedPlatform,
     selectedRepo,
@@ -1470,6 +1499,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const handlePromptChange = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+      if (draftRetiredRef.current) return;
       setPrompt(e.target.value);
       resizeTextarea();
     },
@@ -1478,6 +1508,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const handlePaste = useCallback(
     (e: React.ClipboardEvent) => {
+      if (draftRetiredRef.current) return;
       const files = Array.from(e.clipboardData.items)
         .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
         .map(item => item.getAsFile())
@@ -1491,6 +1522,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      if (draftRetiredRef.current) return;
       if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
 
       if (handleAutocompleteKeyDown(e)) return;
@@ -1504,6 +1536,54 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
     },
     [handleAutocompleteKeyDown, isFormValid, handleStartSession]
   );
+
+  const retireDrafts = useCallback(() => {
+    draftRetiredRef.current = true;
+    setDraftRetired(true);
+    setPrompt('');
+    clearDiscardedPrompt();
+    setMode('code');
+    setModel('');
+    setVariant(undefined);
+    setIsModelUserSelected(false);
+    setIsRepoUserSelected(false);
+    setPickedPlatform('github');
+    setPickedRepo('');
+    setPickedGitHubIntegrationId(undefined);
+    setPickedPublicRepoUrl('');
+    setRepoPopoverOpen(false);
+    setStackedWorkspaceTarget(null);
+    setShowAutocomplete(false);
+    setSelectedIndex(0);
+    setStartValidation(null);
+    resetSessionForm();
+    resetEnvironment();
+    attachmentUpload.discardAttachments();
+  }, [
+    attachmentUpload,
+    clearDiscardedPrompt,
+    resetEnvironment,
+    resetSessionForm,
+    setSelectedIndex,
+    setShowAutocomplete,
+    setStackedWorkspaceTarget,
+  ]);
+  useRetireSecretDrafts(retireDrafts, { skipInitial: true });
+
+  const viewer = useBrowserViewer();
+  const initialViewerIdentityCheckedRef = useRef(false);
+  useLayoutEffect(() => {
+    if (initialViewerIdentityCheckedRef.current || !userId) return;
+    if (viewer.status === 'loading') return;
+    if (viewer.status === 'authenticated' && viewer.kiloUserId === undefined) return;
+    initialViewerIdentityCheckedRef.current = true;
+    if (
+      viewer.status === 'unauthenticated' ||
+      (viewer.kiloUserId !== undefined && viewer.kiloUserId !== userId)
+    ) {
+      retireDrafts();
+    }
+  }, [retireDrafts, userId, viewer.kiloUserId, viewer.status]);
 
   const githubIdentityHint = getGitHubIdentityHint({
     selectedRepo,
@@ -1576,11 +1656,11 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
         <div
           className={cn(
             'relative overflow-hidden bg-muted/30 focus-within:ring-ring rounded-lg border focus-within:ring-2',
-            attachmentUpload.isDragging && 'border-transparent focus-within:ring-0'
+            !draftRetired && attachmentUpload.isDragging && 'border-transparent focus-within:ring-0'
           )}
-          {...attachmentUpload.dragHandlers}
+          {...(draftRetired ? {} : attachmentUpload.dragHandlers)}
         >
-          {attachmentUpload.isDragging && (
+          {!draftRetired && attachmentUpload.isDragging && (
             <div
               className={cn(
                 'absolute inset-0 z-10 flex items-center justify-center rounded-lg border-2 border-dashed backdrop-blur-[2px]',
@@ -1607,8 +1687,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
             type="file"
             accept="image/png,image/jpeg,image/webp,image/gif,application/pdf,.txt,.md,.csv"
             multiple
+            disabled={draftRetired}
             className="hidden"
             onChange={e => {
+              if (draftRetiredRef.current) return;
               if (e.target.files) {
                 attachmentUpload.addFiles(e.target.files);
                 e.target.value = '';
@@ -1616,7 +1698,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
             }}
           />
           <Popover
-            open={showAutocomplete}
+            open={!draftRetired && showAutocomplete}
             onOpenChange={open => {
               if (!open) setShowAutocomplete(false);
             }}
@@ -1628,6 +1710,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 placeholder="What would you like to do?"
                 rows={5}
                 value={prompt}
+                disabled={draftRetired}
                 onChange={handlePromptChange}
                 onKeyDown={handleKeyDown}
                 onPaste={handlePaste}
@@ -1703,7 +1786,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
             {/* Mobile: single trigger that opens Mode + Model + Variant */}
             <MobileToolbarPopover
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={handleModeChange}
               model={displayModel}
               modelOptions={modelOptions}
               onModelChange={handleModelChange}
@@ -1711,6 +1794,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               variant={displayVariant}
               availableVariants={displayVariants}
               onVariantChange={handleVariantChange}
+              disabled={draftRetired}
               modelPickerDisabled={hasAgentModelOverride}
               modelPickerTooltip={
                 hasAgentModelOverride ? `Locked by agent "${pinnedAgent.agentName}"` : undefined
@@ -1727,8 +1811,9 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
             <div className="hidden md:contents">
               <CloudAgentModeCombobox
                 value={mode}
-                onValueChange={setMode}
+                onValueChange={handleModeChange}
                 customOptions={customModeOptions}
+                disabled={draftRetired}
                 variant="compact"
                 className="min-w-0"
               />
@@ -1751,6 +1836,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                   models={modelOptions}
                   value={model}
                   onValueChange={handleModelChange}
+                  disabled={draftRetired}
                   isLoading={!modelsData}
                   variant="compact"
                   className="min-w-0"
@@ -1777,12 +1863,13 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                       variants={availableVariants}
                       value={variant}
                       onValueChange={handleVariantChange}
+                      disabled={draftRetired}
                       className="min-w-0"
                     />
                   )}
             </div>
 
-            {slashCommands.length > 0 && (
+            {!draftRetired && slashCommands.length > 0 && (
               <div className="hidden xl:block">
                 <BrowseCommandsDialog commands={slashCommands} />
               </div>
@@ -1794,7 +1881,10 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
               type="button"
               variant="ghost"
               size="icon"
-              onClick={() => fileInputRef.current?.click()}
+              disabled={draftRetired}
+              onClick={() => {
+                if (!draftRetiredRef.current) fileInputRef.current?.click();
+              }}
               className="relative h-8 w-8 rounded-lg before:absolute before:-inset-1.5"
               title="Attach files"
               aria-label="Attach files"
@@ -1813,7 +1903,9 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                   variant="primary"
                   size="icon"
                   onClick={() => void handleStartSession()}
-                  disabled={!isFormValid || attachmentUpload.hasUploadingAttachments}
+                  disabled={
+                    draftRetired || !isFormValid || attachmentUpload.hasUploadingAttachments
+                  }
                   className="relative h-8 w-8 rounded-lg before:absolute before:-inset-1.5"
                   aria-describedby={
                     startValidationMessage ? 'new-session-start-validation' : undefined
@@ -1869,14 +1961,22 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                   </SegmentText>
                 </span>
               ) : (
-                <Popover open={repoPopoverOpen} onOpenChange={setRepoPopoverOpen}>
+                <Popover
+                  open={!draftRetired && repoPopoverOpen}
+                  onOpenChange={open => {
+                    if (open && draftRetiredRef.current) return;
+                    setRepoPopoverOpen(open);
+                  }}
+                >
                   <PopoverTrigger asChild>
                     <button
                       type="button"
+                      disabled={draftRetired}
                       className={cn(
                         contextSegmentClassName,
                         interactiveContextSegmentClassName,
-                        selectedRepo && 'text-foreground'
+                        selectedRepo && 'text-foreground',
+                        draftRetired && 'cursor-not-allowed opacity-50'
                       )}
                     >
                       <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
@@ -1905,7 +2005,9 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                           autoComplete="off"
                           placeholder="https://github.com/owner/repo.git"
                           value={publicRepoUrl}
+                          disabled={draftRetired}
                           onChange={event => {
+                            if (draftRetiredRef.current) return;
                             setPickedPublicRepoUrl(event.target.value);
                             setStartValidation(null);
                           }}
@@ -2017,6 +2119,7 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                     stackedSource ? 'ready' : stackedSourceQuery.isError ? 'missing' : 'loading'
                   }
                   onRemove={() => {
+                    if (draftRetiredRef.current) return;
                     commitStackedSelection();
                     setStackedWorkspaceTarget(null);
                   }}
@@ -2032,19 +2135,22 @@ export function NewSessionPanel({ organizationId, userId }: NewSessionPanelProps
                 environments={sessionEnvironment.matches}
                 environment={repositoryEnvironment}
                 onChooseEnvironment={environmentId => {
+                  if (draftRetiredRef.current) return;
                   setStartValidation(null);
                   sessionEnvironment.chooseEnvironment(environmentId);
                 }}
                 selectedProfileId={selectedProfileId}
+                disabled={draftRetired}
               />
               <ProfilePickerPopover
                 organizationId={organizationId}
                 currentUserId={userId}
                 selectedOverrideProfileId={selectedProfileId}
-                onOverrideProfileSelect={setSelectedProfileId}
+                onOverrideProfileSelect={handleProfileSelect}
                 repoFullName={selectedRepo || undefined}
                 platform={profileBindingPlatform}
                 environment={repositoryEnvironment}
+                disabled={draftRetired}
               />
             </div>
           </div>

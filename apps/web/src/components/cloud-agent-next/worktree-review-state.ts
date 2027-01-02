@@ -2,14 +2,10 @@ import type { QueryFunction, QueryKey, skipToken } from '@tanstack/react-query';
 import { z } from 'zod';
 import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
 import { resolveSendSelection } from './session-config';
-import type {
-  GetWorktreeChangesOutput,
-  WorktreeChangesSnapshot,
-} from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import type { GetWorktreeChangesOutput } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { preserveNewerWorktreeChanges, validateWorktreeChangesOutput } from './worktree-changes';
 import {
   addWorktreeReviewComment,
-  createWorktreeReviewCapture,
   removeWorktreeReviewComment,
   sameWorktreeReviewCapture,
   sameWorktreeReviewScope,
@@ -27,6 +23,7 @@ import {
   type PersistedWorktreeReviewDraft,
 } from './worktree-review-persistence-contract';
 import { WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS } from './worktree-review-persistence-constants';
+import { withWorktreeReviewPersistenceTimeout } from './worktree-review-persistence-timeout';
 import type {
   WorktreeReviewConfiguration,
   WorktreeReviewSendResult,
@@ -112,28 +109,6 @@ export function getWorktreeReviewSourceSessionIds(draft: WorktreeReviewDraft | n
       ...(draft?.editor ? [draft.editor.anchor.capture.sourceCloudAgentSessionId] : []),
     ]),
   ];
-}
-
-export function currentWorktreeReviewCapture(
-  scope: WorktreeReviewScope,
-  sourceCloudAgentSessionId: string,
-  snapshot: WorktreeChangesSnapshot | null | undefined,
-  file?: { path: string; scope?: WorktreeReviewCapture['scope'] }
-): WorktreeReviewCapture | null {
-  if (!snapshot) return null;
-  if (!file) {
-    return createWorktreeReviewCapture({ scope, sourceCloudAgentSessionId, snapshot });
-  }
-  const listed = snapshot.files.find(
-    entry => entry.path === file.path && entry.scope === file.scope
-  );
-  if (!listed) return null;
-  return createWorktreeReviewCapture({
-    scope,
-    sourceCloudAgentSessionId,
-    snapshot,
-    file: { revision: listed.revision, scope: file.scope },
-  });
 }
 
 export function worktreeReviewSavedReadOptions<TQueryKey extends QueryKey>(
@@ -266,13 +241,13 @@ function samePersistedWorktreeReviewDraft(
   left: WorktreeReviewDraft,
   right: WorktreeReviewDraft
 ): boolean {
-  const leftValues = left as unknown as Record<string, unknown>;
-  const rightValues = right as unknown as Record<string, unknown>;
-  return PERSISTED_WORKTREE_REVIEW_DRAFT_KEYS.every(key => {
-    if (key === 'comments') return sameReviewComments(left.comments, right.comments);
-    if (key === 'editor') return sameReviewEditor(left.editor, right.editor);
-    return leftValues[key] === rightValues[key];
-  });
+  return (
+    sameReviewComments(left.comments, right.comments) &&
+    sameReviewEditor(left.editor, right.editor) &&
+    left.overall === right.overall &&
+    left.destinationKiloSessionId === right.destinationKiloSessionId &&
+    left.allowOlderCapture === right.allowOlderCapture
+  );
 }
 
 function persistedDraft(draft: WorktreeReviewDraft): PersistedWorktreeReviewDraft {
@@ -294,28 +269,6 @@ function draftFromPersisted(
 ): WorktreeReviewDraft {
   const { version: _version, ...content } = persisted;
   return { ...content, scope, delivery: { phase: 'idle' } };
-}
-
-function withTimeout<T>(
-  promise: PromiseLike<T>,
-  timeoutMs = WORKTREE_REVIEW_PERSISTENCE_TIMEOUT_MS
-) {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error('Worktree review persistence timed out.')),
-      timeoutMs
-    );
-    Promise.resolve(promise).then(
-      value => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      error => {
-        clearTimeout(timer);
-        reject(error);
-      }
-    );
-  });
 }
 
 export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistence) {
@@ -375,7 +328,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
       () => settlePersistOperation(key, generation),
       () => settlePersistOperation(key, generation)
     );
-    return withTimeout(tracked).then(
+    return withWorktreeReviewPersistenceTimeout(() => tracked).then(
       () => undefined,
       () => undefined
     );
@@ -549,7 +502,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
     if (!persistence) return;
     let restored: PersistedWorktreeReviewDraft | null;
     try {
-      restored = await withTimeout(persistence.load(key));
+      restored = await withWorktreeReviewPersistenceTimeout(() => persistence.load(key));
     } catch {
       failHydration(key, generation);
       return;
@@ -806,7 +759,7 @@ export function createWorktreeReviewStore(persistence?: WorktreeReviewPersistenc
           const active = persistLoops.get(key);
           if (active) {
             try {
-              await withTimeout(active.promise);
+              await withWorktreeReviewPersistenceTimeout(() => active.promise);
             } catch {
               // An IDB failure must not block an accepted review or leave its memory state locked.
             }

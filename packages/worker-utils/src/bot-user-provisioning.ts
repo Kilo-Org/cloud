@@ -1,7 +1,14 @@
 import { isBlockedAccount } from '@kilocode/app-shared/auth';
 import type { WorkerDb } from '@kilocode/db/client';
+import { isUniqueViolation } from '@kilocode/db/postgres-error';
 import { kilocode_users, organization_memberships, type User } from '@kilocode/db/schema';
 import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import {
+  OPENROUTER_PROVIDER_HASH_PEPPER,
+  openRouterUpstreamSafetyIdentifierInput,
+  providerSpecificHashInput,
+  VERCEL_PROVIDER_HASH_PEPPER,
+} from '../../db/src/provider-safety-identifier';
 import { normalizeEmail } from '../../uts-contracts/src/email-address';
 
 /**
@@ -11,11 +18,6 @@ import { normalizeEmail } from '../../uts-contracts/src/email-address';
 
 export const BOT_AVATAR_PLACEHOLDER =
   'data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDgiIGhlaWdodD0iNDgiIHZpZXdCb3g9IjAgMCA0OCA0OCIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48Y2lyY2xlIGN4PSIyNCIgY3k9IjI0IiByPSIyNCIgZmlsbD0iIzY2NjY2NiIvPjwvc3ZnPg==';
-
-const MAX_CAUSE_DEPTH = 5;
-const PROVIDER_HASH_PREFIX = 'd20250815';
-const OPENROUTER_TAG = 'henk is a boss';
-const VERCEL_TAG = 'vercel';
 
 export type BotUserRow = User;
 export type BotUserIdentity = {
@@ -98,8 +100,8 @@ async function sha256Bytes(value: string): Promise<Uint8Array> {
   return new Uint8Array(digest);
 }
 
-async function providerSpecificHash(tag: string, value: string): Promise<string> {
-  return bytesToBase64(await sha256Bytes(PROVIDER_HASH_PREFIX + tag + value));
+async function providerSpecificHash(pepper: string, value: string): Promise<string> {
+  return bytesToBase64(await sha256Bytes(providerSpecificHashInput(value, pepper)));
 }
 
 async function openRouterUpstreamSafetyIdentifier(
@@ -107,8 +109,8 @@ async function openRouterUpstreamSafetyIdentifier(
   userId: string
 ): Promise<string | null> {
   if (!orgId) return null;
-  const userHash = await providerSpecificHash(OPENROUTER_TAG, userId);
-  return bytesToHex(await sha256Bytes(`${orgId}-${userHash}-${userHash}`));
+  const userHash = await providerSpecificHash(OPENROUTER_PROVIDER_HASH_PEPPER, userId);
+  return bytesToHex(await sha256Bytes(openRouterUpstreamSafetyIdentifierInput(orgId, userHash)));
 }
 
 export async function generateBotUserSafetyIdentifiers(
@@ -121,8 +123,8 @@ export async function generateBotUserSafetyIdentifiers(
 }> {
   const [upstream, downstream, vercel] = await Promise.all([
     openRouterUpstreamSafetyIdentifier(openRouterOrgId, userId),
-    providerSpecificHash(OPENROUTER_TAG, userId),
-    providerSpecificHash(VERCEL_TAG, userId),
+    providerSpecificHash(OPENROUTER_PROVIDER_HASH_PEPPER, userId),
+    providerSpecificHash(VERCEL_PROVIDER_HASH_PEPPER, userId),
   ]);
   return {
     openrouter_upstream_safety_identifier: upstream,
@@ -153,17 +155,6 @@ export async function buildBotUserInsertValues(
     auto_top_up_enabled: false,
     ...safetyIdentifiers,
   };
-}
-
-function isUniqueViolation(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth++) {
-    if (current === null || typeof current !== 'object') return false;
-    const candidate = current as { code?: unknown; cause?: unknown };
-    if (candidate.code === '23505') return true;
-    current = candidate.cause;
-  }
-  return false;
 }
 
 /**

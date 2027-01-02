@@ -253,19 +253,28 @@ const profileNameSchema = z.string().min(1).max(100);
 const profileDescriptionSchema = z.string().max(500);
 
 const profileVarInputSchema = z.strictObject({
-  key: z.string().min(1).max(256),
-  value: z.string().max(10000),
+  key: z.string().min(1).max(ENVIRONMENT_LIMITS.MAX_KEY_LENGTH),
+  value: z.string().max(ENVIRONMENT_LIMITS.MAX_SECRET_VALUE_LENGTH),
   isSecret: z.boolean(),
   networkSecret: networkSecretPolicySchema.optional(),
 });
 
-/** The service drops whitespace-only rows before applying the cap; the schema counts those rows. */
+/**
+ * The service drops whitespace-only rows before applying the cap; the schema uses the same filter.
+ * The raw array is still bounded so blank rows cannot pad it without limit: at most one full set
+ * of blank rows may accompany the writable commands.
+ */
 const profileCommandsInputSchema = z
   .array(z.string().max(MAX_PROFILE_COMMAND_LENGTH))
-  .max(MAX_PROFILE_COMMANDS + 1)
+  .max(MAX_PROFILE_COMMANDS * 2)
   .refine(
-    commands =>
-      commands.filter(command => command.trim().length > 0).length <= MAX_PROFILE_COMMANDS,
+    commands => {
+      const writableCount = commands.filter(command => command.trim().length > 0).length;
+      return (
+        writableCount <= MAX_PROFILE_COMMANDS &&
+        commands.length - writableCount <= MAX_PROFILE_COMMANDS
+      );
+    },
     { message: `Profiles are limited to ${MAX_PROFILE_COMMANDS} setup commands` }
   );
 

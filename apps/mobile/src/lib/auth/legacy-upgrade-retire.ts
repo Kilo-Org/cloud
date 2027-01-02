@@ -10,7 +10,7 @@ import {
 } from '@/lib/auth/logout-cleanup';
 import { fenceLegacyUpgradeCleanup } from '@/lib/auth/logout-reconciliation';
 import { WEB_BASE_URL } from '@/lib/config';
-import { emitNotificationTokenUpdated, getDevicePushTokenOutcome } from '@/lib/notifications';
+import { emitNotificationTokenUpdated, getDevicePushTokenForCleanup } from '@/lib/notifications';
 import { AUTH_TOKEN_KEY } from '@/lib/storage-keys';
 import * as z from 'zod';
 
@@ -151,7 +151,7 @@ async function runLegacyUpgradePushRetirement(userId: string | null): Promise<bo
   let pushToken: string | null = null;
   let pushLookupFailed = false;
   try {
-    const outcome = await getDevicePushTokenOutcome();
+    const outcome = await getDevicePushTokenForCleanup();
     if (outcome.kind === 'token') {
       pushToken = outcome.token;
     } else if (outcome.kind === 'lookup-failed') {

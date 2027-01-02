@@ -8,6 +8,7 @@ import {
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import { createUtsUserGate } from '@kilocode/worker-uts-auth';
 import {
+  CLOUD_AGENT_NEXT_AUDIENCE,
   isPersonalRuntimeControlAdmitted,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   type PersonalRuntimeControl,
@@ -29,7 +30,7 @@ export const personalRuntimeControlRoutes = Object.fromEntries(
   ])
 );
 const gate = createUtsUserGate({
-  audience: 'cloud-agent-next',
+  audience: CLOUD_AGENT_NEXT_AUDIENCE,
   routes: personalRuntimeControlRoutes,
 });
 

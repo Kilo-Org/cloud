@@ -9,7 +9,23 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { observeUserAuth } from '@kilocode/worker-utils/user-auth-observation';
 import {
+  CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_AUDIENCE,
+  CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+  CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+  CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+  CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE,
   CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE,
+  CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
+  KILO_API_AUDIENCE,
+  KILO_API_CLOUD_AGENT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSION_HISTORY_HYDRATE_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE,
+  KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_UTS_SCOPES,
@@ -92,7 +108,10 @@ export function clearScopedAdmissionCaches() {
   scopedAdmissionSsoCache.clear();
 }
 
-function operationRoute(scope: string, org: 'forbidden' | 'required'): UtsUserRoute {
+function operationRoute<const Scope extends string, const Org extends 'forbidden' | 'required'>(
+  scope: Scope,
+  org: Org
+): { readonly scope: Scope; readonly requiresSession: true; readonly org: Org } {
   return { scope, requiresSession: true, org };
 }
 
@@ -111,7 +130,7 @@ function operationRouteName(
  */
 const cloudAgentOperationRoutes = {
   'sessions.read': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'forbidden'),
-  'sessions.delete': operationRoute('cloud-agent-next:sessions.delete', 'forbidden'),
+  'sessions.delete': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_DELETE_SCOPE, 'forbidden'),
   'sessions.read.org': operationRoute(CLOUD_AGENT_NEXT_SESSIONS_READ_SCOPE, 'required'),
 } as const satisfies Record<string, UtsUserRoute>;
 
@@ -122,23 +141,23 @@ const cloudAgentOperationRoutes = {
 const kiloApiOperationRoutes = {
   'allocation-offers.org': operationRoute(KILO_API_UTS_SCOPES.cloudAgentSessionsRead, 'required'),
   'review-offers.org': operationRoute(KILO_API_UTS_SCOPES.codeReviewsWrite, 'required'),
-  'sessions.read': operationRoute('kilo-api:cloud-agent.sessions.read', 'forbidden'),
-  'sessions.write': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  'sessions.read': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE, 'forbidden'),
+  'sessions.write': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
   // Preparation is the one write with no session yet; it carries the same write grant and the
   // Worker records the credential for the session it creates.
-  'sessions.prepare': operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
-  'sessions.read.org': operationRoute('kilo-api:cloud-agent.sessions.read', 'required'),
-  'sessions.write.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
-  'sessions.prepare.org': operationRoute('kilo-api:cloud-agent.sessions.write', 'required'),
+  'sessions.prepare': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
+  'sessions.read.org': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_READ_SCOPE, 'required'),
+  'sessions.write.org': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'required'),
+  'sessions.prepare.org': operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'required'),
   // The effectful personal hydrator. Its own authority, never the passive read scope.
   'sessions.history.hydrate': operationRoute(
-    'kilo-api:cloud-agent.session-history.hydrate',
+    KILO_API_CLOUD_AGENT_SESSION_HISTORY_HYDRATE_SCOPE,
     'forbidden'
   ),
   // Organization-bound history hydration stays separate from passive reads and personal
   // hydration; the route takes the token's organization and the request organization together.
   'sessions.history.hydrate.org': operationRoute(
-    'kilo-api:cloud-agent.org-session-history.hydrate',
+    KILO_API_CLOUD_AGENT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
     'required'
   ),
 } as const satisfies Record<string, UtsUserRoute>;
@@ -175,63 +194,51 @@ function readRoutingClaims(token: string) {
   }
 }
 
-const pendingInteractionsRead = {
-  scope: 'cloud-agent-next:pending-interactions.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const pendingInteractionsRead = operationRoute(
+  CLOUD_AGENT_NEXT_PENDING_INTERACTIONS_READ_SCOPE,
+  'forbidden'
+);
 
-const previewOptionsRead = {
-  scope: 'cloud-agent-next:preview-options.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const previewOptionsRead = operationRoute(CLOUD_AGENT_NEXT_PREVIEW_OPTIONS_READ_SCOPE, 'forbidden');
 
-const orgMessageResultRead = {
-  scope: 'cloud-agent-next:org-message-result.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
+const orgMessageResultRead = operationRoute(
+  CLOUD_AGENT_NEXT_ORG_MESSAGE_RESULT_READ_SCOPE,
+  'required'
+);
 
-const allocationOffersRead = {
-  scope: 'cloud-agent-next:allocation-offers.read',
-  requiresSession: true,
-  org: 'required',
-} as const;
+const allocationOffersRead = operationRoute(
+  CLOUD_AGENT_NEXT_ALLOCATION_OFFERS_READ_SCOPE,
+  'required'
+);
 
-const personalMessageResultRead = {
-  scope: 'cloud-agent-next:message-result.read',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const personalMessageResultRead = operationRoute(
+  CLOUD_AGENT_NEXT_MESSAGE_RESULT_READ_SCOPE,
+  'forbidden'
+);
 
 /** Effectful: a first page imports the session's stored history before it is read. */
-const personalSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:session-history.hydrate',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const personalSessionHistoryHydrate = operationRoute(
+  CLOUD_AGENT_NEXT_SESSION_HISTORY_HYDRATE_SCOPE,
+  'forbidden'
+);
 
 /** Effectful organization history hydration: the credential, request and session agree on org. */
-const organizationSessionHistoryHydrate = {
-  scope: 'cloud-agent-next:org-session-history.hydrate',
-  requiresSession: true,
-  org: 'required',
-} as const;
+const organizationSessionHistoryHydrate = operationRoute(
+  CLOUD_AGENT_NEXT_ORG_SESSION_HISTORY_HYDRATE_SCOPE,
+  'required'
+);
 
-const soleWorktreeDelete = {
-  scope: 'cloud-agent-next:worktrees.delete-sole-session',
-  requiresSession: true,
-  org: 'forbidden',
-} as const;
+const soleWorktreeDelete = operationRoute(
+  CLOUD_AGENT_NEXT_WORKTREES_DELETE_SOLE_SESSION_SCOPE,
+  'forbidden'
+);
 
 const personalDeleteRoutes = {
   deleteSession: cloudAgentOperationRoutes['sessions.delete'],
-  deleteHostedWorkspaceSession: {
-    scope: 'cloud-agent-next:hosted-workspace-sessions.delete-personal',
-    requiresSession: true,
-    org: 'forbidden',
-  },
+  deleteHostedWorkspaceSession: operationRoute(
+    CLOUD_AGENT_NEXT_HOSTED_WORKSPACE_SESSIONS_DELETE_PERSONAL_SCOPE,
+    'forbidden'
+  ),
 } as const satisfies Record<string, UtsUserRoute>;
 
 /**
@@ -240,9 +247,12 @@ const personalDeleteRoutes = {
  * `org: 'forbidden'` routes keep organization-bound deletes on the `cloud-agent-next` gate.
  */
 const kiloApiPersonalDeleteRoutes = {
-  deleteSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
-  deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
-  deleteWorktree: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
+  deleteSession: operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
+  deleteHostedWorkspaceSession: operationRoute(
+    KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE,
+    'forbidden'
+  ),
+  deleteWorktree: operationRoute(KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE, 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
 
 const personalEnvironmentBuildRead = {
@@ -313,7 +323,7 @@ const worktreeChatCreateRoutes = {
  * for the personal read and `getMessageResult.org` for the organization-bound one).
  */
 const cloudAgentGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
+  audience: CLOUD_AGENT_NEXT_AUDIENCE,
   routes: {
     ...cloudAgentOperationRoutes,
     ...personalDeleteRoutes,
@@ -333,7 +343,7 @@ const cloudAgentGate = createUtsUserGate({
 });
 
 const kiloApiGate = createUtsUserGate({
-  audience: 'kilo-api',
+  audience: KILO_API_AUDIENCE,
   routes: {
     ...kiloApiOperationRoutes,
     ...orgPendingInteractionsRoutes,
@@ -701,7 +711,7 @@ function resolveScopedRoute(input: {
   const kiloApiBaseRoute: 'sessions.read' | 'sessions.write' | 'sessions.prepare' | null =
     kiloApiGrantOperation === 'sessions.read' &&
     pathname === '/trpc/getSession' &&
-    kiloApiClaims?.scope === 'kilo-api:cloud-agent.sessions.write'
+    kiloApiClaims?.scope === KILO_API_CLOUD_AGENT_SESSIONS_WRITE_SCOPE
       ? 'sessions.write'
       : kiloApiGrantOperation === 'sessions.read' ||
           kiloApiGrantOperation === 'sessions.write' ||

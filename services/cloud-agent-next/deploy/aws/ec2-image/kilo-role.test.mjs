@@ -81,6 +81,7 @@ test('the stack proxy writes its settings from the v2 template user data', async
     Artifacts: 'kilo-artifacts-example',
     'StackKey.Arn': 'arn:aws:kms:us-east-1:123456789012:key/00000000-0000-4000-8000-000000000002',
     ResolvedEgressAllocationId: 'eipalloc-0123456789abcdef0',
+    ProxyReleaseParameter: '/kilo/00000000-0000-4000-8000-000000000001/proxy-release',
     'AWS::StackName': 'kilo-00000000000000000000000000000001',
     PublicSubnet: 'subnet-0123456789abcdef0',
   };

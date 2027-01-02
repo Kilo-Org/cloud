@@ -30,6 +30,7 @@ import {
 import {
   CLOUD_WEB_SEARCH_DISABLED_ENV,
   CLOUD_WEB_SEARCH_PROVIDER_ENV,
+  MAX_KILO_CONFIG_BYTES,
   buildSystemGitConfigEnv,
   isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
@@ -62,7 +63,6 @@ export type WorktreeKiloRuntime = {
   readonly kiloClient: WrapperKiloClient;
   readonly signal: AbortSignal;
 };
-const MAX_KILO_CONFIG_BYTES = 96 * 1024;
 const PROXY_ENV_NAME = /^(?:https?|all)_proxy$/i;
 const BITBUCKET_METADATA_ENV_VARS = new Set([
   KILO_BITBUCKET_WORKSPACE_SLUG_ENV,

@@ -87,11 +87,16 @@ function expandEmbeddedIpv4(value: string): string | null {
   return `${value.slice(0, lastColon + 1)}${high}:${low}`;
 }
 
-function parseIpv6(address: string): number[] | null {
+function parseIpv6(address: string, allowEmbeddedIpv4 = false): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
   if (!normalized.includes(':')) return null;
-  const expanded = expandEmbeddedIpv4(normalized);
-  if (expanded === null) return null;
+  let expanded = normalized;
+  if (normalized.includes('.')) {
+    if (!allowEmbeddedIpv4) return null;
+    const embedded = expandEmbeddedIpv4(normalized);
+    if (embedded === null) return null;
+    expanded = embedded;
+  }
   const parts = expanded.split('::');
   if (parts.length > 2) return null;
   const left = parseIpv6Parts(parts[0] ?? '');
@@ -233,7 +238,7 @@ export function isLocalNetworkHost(hostname: string): boolean {
   if (ipv4 !== null) {
     return isLocalIpv4(ipv4);
   }
-  const ipv6 = parseIpv6(address);
+  const ipv6 = parseIpv6(address, true);
   if (ipv6 === null) return false;
   const mapped = ipv4MappedAddress(ipv6);
   if (mapped !== null) {

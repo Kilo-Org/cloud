@@ -2134,7 +2134,7 @@ describe('paired CLI state', () => {
 
     const writeStarted = Promise.withResolvers<void>();
     const releaseWrite = Promise.withResolvers<void>();
-    const setItem = harness.storage.setItem;
+    const baseStorage: LocalAgentStorageArea = { ...harness.storage };
     let holdEndpointWrite = true;
     harness.storage.setItem = async (key, value) => {
       if (holdEndpointWrite && key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
@@ -2143,7 +2143,7 @@ describe('paired CLI state', () => {
         await releaseWrite.promise;
       }
 
-      return setItem(key, value);
+      return baseStorage.setItem(key, value);
     };
 
     harness.clock.now = 9000;

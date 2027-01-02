@@ -61,26 +61,25 @@ describe('endpoint storage', () => {
     const storage = createStorage();
     const writeStarted = Promise.withResolvers<void>();
     const releaseWrite = Promise.withResolvers<void>();
-    const setItem = storage.setItem;
-    let holdWrite = true;
+    const baseStorage: LocalAgentStorageArea = { ...storage };
 
     storage.setItem = async (key, value) => {
-      if (holdWrite && key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
-        holdWrite = false;
-        writeStarted.resolve();
-        await releaseWrite.promise;
-      }
+      storage.setItem = (nextKey, nextValue) => baseStorage.setItem(nextKey, nextValue);
+      writeStarted.resolve();
+      await releaseWrite.promise;
 
-      return setItem(key, value);
+      return baseStorage.setItem(key, value);
     };
 
     const saved = saveLocalAgentEndpoint(storage, { hubId: HUB_A, key: KEY, ws: WS_A }, 10);
     await writeStarted.promise;
     const loaded = loadLocalAgentEndpoints(storage);
     let settled = false;
-    void loaded.then(() => {
+    const observeLoaded = async () => {
+      await loaded;
       settled = true;
-    });
+    };
+    void observeLoaded();
     await Promise.resolve();
     await Promise.resolve();
     expect(settled).toBe(false);

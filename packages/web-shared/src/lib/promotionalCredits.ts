@@ -463,8 +463,20 @@ export async function grantBulkPersonalCreditsForCategoryConfig(
 
   const grantOne = async (user: BulkPromoGrantUser): Promise<GrantCreditResult> => {
     try {
+      const [fullUser] = await db
+        .select()
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id))
+        .limit(1);
+      if (!fullUser) {
+        return {
+          success: false,
+          message: `User ${user.id} not found`,
+          errorCode: 'user_not_found',
+        };
+      }
       return await grantCreditForCategoryConfig(
-        { user: user as User, organization: null },
+        { user: fullUser, organization: null },
         options,
         promotion
       );

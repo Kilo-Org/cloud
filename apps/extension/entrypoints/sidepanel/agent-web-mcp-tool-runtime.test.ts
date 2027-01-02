@@ -1,6 +1,7 @@
 /* eslint-disable max-lines -- WebMCP runtime tests cover transport delegation, execution serialization, and discovery validation */
 import { describe, expect, it, vi } from 'vitest';
 import { createWebMcpToolCall } from '@/src/shared/agent-conversation';
+import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type { EvalTabResult } from '@/src/shared/tab-debugger';
 import {
   CLAIM_TAB_MESSAGE,
@@ -8,6 +9,12 @@ import {
   WEB_MCP_DISCOVER_MESSAGE,
   WEB_MCP_EXECUTE_MESSAGE,
 } from '@/src/shared/tab-debugger';
+import {
+  answerTabTakeOver,
+  currentTabTakeOver,
+  subscribeTabTakeOver,
+} from './browser-tab-takeover';
+import type { TabTakeOverPrompt } from './browser-tab-takeover';
 
 const mocks = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -41,6 +48,35 @@ const getFailedError = (result: EvalTabResult): string => {
 };
 
 const definitionSignature = '["double","Double","D","https://example.com",{}]';
+const testCaller: BrowserCaller = {
+  conversationId: 'conversation-1',
+  kind: 'panel',
+  panelId: 'panel-1',
+};
+const takeOverAsked = {
+  ok: true,
+  takeOver: {
+    holderKind: 'agent',
+    sessionTitle: 'Kilo CLI session Price check',
+    tabId: 7,
+  },
+  type: WEB_MCP_EXECUTE_MESSAGE,
+};
+
+/** Resolves with the card the next take-over request shows. */
+const nextCard = (): Promise<TabTakeOverPrompt> => {
+  const { promise, resolve } = Promise.withResolvers<TabTakeOverPrompt>();
+  const unsubscribe = subscribeTabTakeOver(() => {
+    const shown = currentTabTakeOver();
+
+    if (shown !== undefined) {
+      unsubscribe();
+      resolve(shown);
+    }
+  });
+
+  return promise;
+};
 
 describe('sidepanel tab debugger transport', () => {
   const request = {
@@ -60,7 +96,7 @@ describe('sidepanel tab debugger transport', () => {
     });
     mocks.sendTabDebuggerMessage.mockClear();
 
-    await executeWebMcpToolCall(createEvent());
+    await executeWebMcpToolCall(createEvent(), testCaller);
 
     expect(mocks.sendTabDebuggerMessage).toHaveBeenCalledWith(
       expect.objectContaining({ type: WEB_MCP_EXECUTE_MESSAGE }),
@@ -147,7 +183,7 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       ok: true,
       value: { doubled: 42 },
     });
@@ -161,7 +197,7 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       ok: true,
       value: 'plain text result',
     });
@@ -175,7 +211,7 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       ok: true,
       value: null,
     });
@@ -188,7 +224,7 @@ describe('webmcp tool executor', () => {
       ok: false,
     });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       error: 'tab closed',
       ok: false,
     });
@@ -198,7 +234,7 @@ describe('webmcp tool executor', () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({ unexpected: true });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       error: 'Extension background returned an invalid response.',
       ok: false,
     });
@@ -212,7 +248,7 @@ describe('webmcp tool executor', () => {
       type: CLAIM_TAB_MESSAGE,
     });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       error: 'Extension background returned the wrong response.',
       ok: false,
     });
@@ -222,7 +258,7 @@ describe('webmcp tool executor', () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockRejectedValueOnce(new Error('background disconnected'));
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       error: 'background disconnected',
       ok: false,
     });
@@ -237,7 +273,7 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       ok: true,
       value: {
         truncated: true,
@@ -255,7 +291,7 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+    await expect(executeWebMcpToolCall(createEvent(), testCaller)).resolves.toStrictEqual({
       ok: true,
       value: {
         truncated: true,
@@ -272,16 +308,84 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    await executeWebMcpToolCall(createEvent());
+    await executeWebMcpToolCall(createEvent(), testCaller);
 
     expect(mocks.sendMessage).toHaveBeenCalledWith({
       arguments: '{"value":21}',
+      caller: testCaller,
       definitionSignature,
       documentId: 'doc-1',
       tabId: 7,
+      takeOver: false,
       toolName: 'double',
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
+  });
+
+  it('re-sends with takeOver after the panel confirms and returns the result', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce(takeOverAsked).mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: '{"doubled":42}' },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    const card = nextCard();
+
+    const call = executeWebMcpToolCall(createEvent(), testCaller);
+    const shown = await card;
+
+    expect(shown).toMatchObject({ sessionTitle: 'Kilo CLI session Price check', tabId: 7 });
+    answerTabTakeOver(shown.requestId, true);
+
+    await expect(call).resolves.toStrictEqual({ ok: true, value: { doubled: 42 } });
+    expect(mocks.sendMessage).toHaveBeenLastCalledWith({
+      arguments: '{"value":21}',
+      caller: testCaller,
+      definitionSignature,
+      documentId: 'doc-1',
+      tabId: 7,
+      takeOver: true,
+      toolName: 'double',
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+  });
+
+  it('does not take the tab when the panel cancels the confirmation', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce(takeOverAsked);
+    const card = nextCard();
+
+    const call = executeWebMcpToolCall(createEvent(), testCaller);
+    const shown = await card;
+
+    answerTabTakeOver(shown.requestId, false);
+
+    await expect(call).resolves.toStrictEqual({
+      error:
+        'The tab stays with Kilo CLI session Price check. Ask the user to stop that session or choose another tab.',
+      ok: false,
+    });
+    expect(mocks.sendMessage.mock.calls.at(1)).toBeUndefined();
+  });
+
+  it('ends the wait on the card when the turn stops', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce(takeOverAsked);
+    const stop = new AbortController();
+    const card = nextCard();
+
+    const call = executeWebMcpToolCall(createEvent(), testCaller, stop.signal);
+    const shown = await card;
+
+    stop.abort();
+
+    await expect(call).resolves.toStrictEqual({
+      error: 'Stopped before the tab was taken over.',
+      ok: false,
+    });
+    answerTabTakeOver(shown.requestId, true);
+    await Promise.resolve();
+    expect(mocks.sendMessage.mock.calls.at(1)).toBeUndefined();
   });
 
   it('returns an error result when the tool arguments cannot be serialized', async () => {
@@ -297,7 +401,8 @@ describe('webmcp tool executor', () => {
         name: 'double',
         tabId: 7,
         webMcpOrigin: 'https://example.com',
-      })
+      }),
+      testCaller
     );
 
     const error = getFailedError(result);
@@ -314,7 +419,7 @@ describe('webmcp tool executor', () => {
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
 
-    const result = await executeWebMcpToolCall(createEvent());
+    const result = await executeWebMcpToolCall(createEvent(), testCaller);
 
     const error = getFailedError(result);
     expect(error).toBeTypeOf('string');

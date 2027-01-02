@@ -104,7 +104,7 @@ import type {
 } from './browser-tool-session';
 import { AGENT_TAB_WAIT_MS } from './browser-tab-leases';
 import type { TabLeaseRegistry, TabSessionOwner } from './browser-tab-leases';
-import { getInspectableTab, isInspectablePageUrl } from './tab-debugger';
+import { executeWebMcpToolInTab, getInspectableTab, isInspectablePageUrl } from './tab-debugger';
 import type {
   BrowserScriptingApi,
   BrowserTabsApi,
@@ -185,6 +185,20 @@ export interface BrowserEvalRunInput {
   readonly tabId: number;
   readonly timeoutMs?: number;
 }
+
+export interface BrowserWebMcpExecuteInput {
+  readonly arguments: string;
+  readonly caller: BrowserCaller;
+  readonly definitionSignature: string;
+  readonly documentId: string;
+  readonly tabId: number;
+  readonly takeOver?: boolean;
+  readonly toolName: string;
+}
+
+export type BrowserWebMcpExecuteOutcome =
+  | { readonly kind: 'needs_take_over'; readonly owner: TabSessionOwner }
+  | { readonly kind: 'result'; readonly result: EvalTabResult };
 
 /** One tab a session opens for itself, after the gate allowed the call that needed it. */
 export interface BrowserSessionTabInput {
@@ -330,6 +344,10 @@ export interface BrowserRuntime {
   readonly disposeTab: (tabId: number) => Promise<void>;
   /** Runs workflow `page` scripts through the tab's one attachment. */
   readonly evalInTab: (input: BrowserEvalRunInput) => Promise<EvalTabResult>;
+  /** Runs a page WebMCP tool under the caller's tab lease and the tab's serial chain. */
+  readonly executeWebMcpTool: (
+    input: BrowserWebMcpExecuteInput
+  ) => Promise<BrowserWebMcpExecuteOutcome>;
   /** The sessions the group controller knows, for the settings UI. */
   readonly listSessions: () => BrowserTabGroupSessionSummary[];
   /** Creates the session's group `Kilo · <title>` (or tracks tabs without one). */
@@ -4966,6 +4984,113 @@ export const createBrowserRuntime = ({
     return lease.kind === 'granted';
   };
 
+  const executeWebMcpTool = async ({
+    arguments: argumentsText,
+    caller,
+    definitionSignature,
+    documentId,
+    tabId,
+    takeOver,
+    toolName,
+  }: BrowserWebMcpExecuteInput): Promise<BrowserWebMcpExecuteOutcome> => {
+    const webMcpScriptingApi = scriptingApi;
+
+    if (webMcpScriptingApi === undefined) {
+      return {
+        kind: 'result',
+        result: { error: 'WebMCP execution API is unavailable.', ok: false },
+      };
+    }
+
+    await restoreSessions();
+
+    const sessionAllowed = (): boolean =>
+      caller.kind !== 'agent' ||
+      (!closedSessions.has(caller.sessionHandle) &&
+        groups.isTabAllowed(caller.sessionHandle, tabId));
+    const closedOutcome = (): BrowserWebMcpExecuteOutcome => ({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    const outsideGroupOutcome = (): BrowserWebMcpExecuteOutcome => ({
+      kind: 'result',
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+    });
+
+    if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
+      return closedOutcome();
+    }
+
+    if (!sessionAllowed()) {
+      return outsideGroupOutcome();
+    }
+
+    const lease = await leases.acquire(tabId, caller, {
+      currentOwner: () => liveSessionOwner(tabId),
+      ...(takeOver === undefined ? {} : { takeOver }),
+    });
+
+    if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
+      if (lease.kind === 'granted') {
+        leases.release(tabId, caller);
+      }
+
+      return closedOutcome();
+    }
+
+    if (!sessionAllowed()) {
+      if (lease.kind === 'granted') {
+        leases.release(tabId, caller);
+      }
+
+      return outsideGroupOutcome();
+    }
+
+    if (lease.kind === 'needs_take_over') {
+      return { kind: 'needs_take_over', owner: lease.owner };
+    }
+
+    if (lease.kind === 'busy') {
+      return { kind: 'result', result: { error: TAB_BUSY_ERROR, ok: false } };
+    }
+
+    if (lease.kind === 'taken') {
+      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+    }
+
+    // Only a confirmed take-over ends the agent's in-flight call; a holder re-entering its own lease ends nothing.
+    if (lease.takeover !== undefined) {
+      inFlight.get(tabId)?.();
+    }
+
+    return runExclusive(tabId, async () => {
+      if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
+        return closedOutcome();
+      }
+
+      if (!sessionAllowed()) {
+        leases.release(tabId, caller);
+        return outsideGroupOutcome();
+      }
+
+      if (leases.holder(tabId)?.key !== browserCallerKey(caller)) {
+        return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+      }
+
+      return {
+        kind: 'result',
+        result: await executeWebMcpToolInTab({
+          arguments: argumentsText,
+          definitionSignature,
+          documentId,
+          scriptingApi: webMcpScriptingApi,
+          tabId,
+          toolName,
+        }),
+      };
+    });
+  };
+
   const runTool = async ({
     agent,
     arguments: toolArguments,
@@ -7309,6 +7434,7 @@ export const createBrowserRuntime = ({
     disposeCaller,
     disposeTab,
     evalInTab,
+    executeWebMcpTool,
     listSessions: () => groups.listSessions(),
     noteTabCreated,
     noteTabGroupRemoved,

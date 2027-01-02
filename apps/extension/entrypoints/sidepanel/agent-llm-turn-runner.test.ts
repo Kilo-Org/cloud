@@ -564,6 +564,11 @@ describe('safe turn runner workflow wiring', () => {
       );
       expect(result.ok).toBe(true);
       expect(executeWebMcpToolCall).toHaveBeenCalledOnce();
+      expect(executeWebMcpToolCall).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'double', type: 'tool-call' }),
+        { conversationId: 'conversation-1', kind: 'panel', panelId: 'panel-1' },
+        options.signal
+      );
 
       const secondPrepared = await options.prepareTools!();
       expect(secondPrepared.at(-1)!.function.name).toBe('triple');

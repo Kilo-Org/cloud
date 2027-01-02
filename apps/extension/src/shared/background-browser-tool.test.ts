@@ -7,7 +7,11 @@ import {
   EVAL_TAB_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
   WEB_MCP_DISCOVER_MESSAGE,
+  WEB_MCP_EXECUTE_MESSAGE,
 } from '@/src/shared/tab-debugger';
+import { AGENT_TAB_OUTSIDE_GROUP_ERROR } from '@/src/shared/browser-agent-checks';
+import { TAB_BUSY_ERROR } from '@/src/shared/browser-caller';
+import type { BrowserCaller } from '@/src/shared/browser-caller';
 import type {
   BrowserScriptingApi,
   BrowserTabInfo,
@@ -236,6 +240,16 @@ const createFakeTabsApi = (
 };
 
 /** One browser tool message: the call the model made, and the panel's mode when it has one. */
+const webMcpExecuteRequest = (caller: BrowserCaller, tabId: number): TabDebuggerRequest => ({
+  arguments: '{}',
+  caller,
+  definitionSignature: '["double","Double","D","https://example.com",{}]',
+  documentId: 'doc-1',
+  tabId,
+  toolName: 'double',
+  type: WEB_MCP_EXECUTE_MESSAGE,
+});
+
 const toolRequest = (call: {
   readonly args?: Record<string, unknown>;
   readonly safeMode?: boolean;
@@ -265,6 +279,121 @@ const modalTextOf = (response: unknown): string => {
 };
 
 describe('background browser tool branch', () => {
+  const webMcpScriptingApi = (calls: unknown[]): BrowserScriptingApi => ({
+    executeScript: async options => {
+      calls.push(options);
+
+      return [{ result: { ok: true, value: 'done' } }];
+    },
+  });
+
+  it('runs WebMCP execution under a lease for a legitimate caller', async () => {
+    const tabs = new Map([[70, { id: 70, title: 'Example', url: 'https://example.com/page' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const calls: unknown[] = [];
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: webMcpExecuteRequest({ kind: 'workflow', runId: 'webmcp-run' }, 70),
+      scriptingApi: webMcpScriptingApi(calls),
+      tabsApi,
+    });
+
+    expect(response).toStrictEqual({
+      ok: true,
+      result: { ok: true, value: 'done' },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('refuses WebMCP execution when the tab lease API is unavailable', async () => {
+    const calls: unknown[] = [];
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: webMcpExecuteRequest({ kind: 'workflow', runId: 'webmcp-run' }, 70),
+      scriptingApi: webMcpScriptingApi(calls),
+      tabsApi: undefined,
+    });
+
+    expect(response).toStrictEqual({ error: 'Tab lease API is unavailable.', ok: false });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('enforces agent session membership and leases on WebMCP execution', async () => {
+    const tabs = new Map([[71, { id: 71, title: 'Example', url: 'https://example.com/page' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const { api: debuggerApi } = createFakeDebuggerApi();
+    const calls: unknown[] = [];
+    const scriptingApi = webMcpScriptingApi(calls);
+    const runtime = getBrowserRuntime({ debuggerApi, scriptingApi, tabsApi });
+    const agentCaller: BrowserCaller = {
+      controllerId: 'webmcp-controller',
+      kind: 'agent',
+      sessionHandle: 'webmcp-session',
+    };
+
+    await runtime.openSession({
+      controllerId: 'webmcp-controller',
+      sessionHandle: 'webmcp-session',
+      title: 'WebMCP Work',
+    });
+
+    const outsideGroup = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: webMcpExecuteRequest(agentCaller, 71),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(outsideGroup).toStrictEqual({
+      ok: true,
+      result: { error: AGENT_TAB_OUTSIDE_GROUP_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    await runtime.shareActiveTab({ sessionHandle: 'webmcp-session', tabId: 71 });
+
+    const busy = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: webMcpExecuteRequest({ kind: 'workflow', runId: 'webmcp-competing-run' }, 71),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(busy).toStrictEqual({
+      ok: true,
+      result: { error: TAB_BUSY_ERROR, ok: false },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+
+    const takeOver = await handleTabDebuggerRequest({
+      debuggerApi,
+      request: webMcpExecuteRequest(
+        {
+          conversationId: 'webmcp-conversation',
+          kind: 'panel',
+          panelId: 'webmcp-panel',
+        },
+        71
+      ),
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(takeOver).toStrictEqual({
+      ok: true,
+      takeOver: {
+        holderKind: 'agent',
+        sessionTitle: 'WebMCP Work',
+        tabId: 71,
+      },
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    });
+    expect(calls).toHaveLength(0);
+  });
+
   it('forwards the tab origin when handling WebMCP discovery', async () => {
     const tabs = new Map([[41, { id: 41, title: 'Example', url: 'https://example.com/page' }]]);
     const { api: tabsApi } = createFakeTabsApi(tabs);

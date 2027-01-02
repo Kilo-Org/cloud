@@ -1386,13 +1386,34 @@ describe('tab debugger helpers', () => {
     expect(
       isTabDebuggerRequest({
         arguments: '{}',
+        caller: { kind: 'workflow', runId: 'run-1' },
         definitionSignature: '["double","Double","D","https://example.com",{}]',
         documentId: 'doc-1',
         tabId: 7,
+        takeOver: true,
         toolName: 'double',
         type: WEB_MCP_EXECUTE_MESSAGE,
       })
     ).toBe(true);
+  });
+
+  it('requires a valid caller on WebMCP execute requests', () => {
+    const request = {
+      arguments: '{}',
+      definitionSignature: '["double","Double","D","https://example.com",{}]',
+      documentId: 'doc-1',
+      tabId: 7,
+      toolName: 'double',
+      type: WEB_MCP_EXECUTE_MESSAGE,
+    };
+
+    expect(isTabDebuggerRequest(request)).toBe(false);
+    expect(isTabDebuggerRequest({ ...request, caller: { kind: 'workflow', runId: '' } })).toBe(
+      false
+    );
+    expect(isTabDebuggerRequest({ ...request, caller: { kind: 'workflow', runId: 'run-1' } })).toBe(
+      true
+    );
   });
 
   it('accepts the WebMCP discover and execute response shapes', () => {
@@ -1407,6 +1428,17 @@ describe('tab debugger helpers', () => {
       isTabDebuggerResponse({
         ok: true,
         result: { ok: true, value: '{"doubled":42}' },
+        type: WEB_MCP_EXECUTE_MESSAGE,
+      })
+    ).toBe(true);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        takeOver: {
+          holderKind: 'agent',
+          sessionTitle: 'Kilo CLI session',
+          tabId: 7,
+        },
         type: WEB_MCP_EXECUTE_MESSAGE,
       })
     ).toBe(true);

@@ -75,6 +75,20 @@ function identityColumns(identity: ClientProfileIdentity) {
   };
 }
 
+function identityWhere(columns: ReturnType<typeof identityColumns>) {
+  return and(
+    eq(clientProfiles.owner_type, columns.owner_type),
+    eq(clientProfiles.owner_id, columns.owner_id),
+    eq(clientProfiles.router, columns.router),
+    eq(clientProfiles.entry_kind, columns.entry_kind),
+    eq(clientProfiles.provider, columns.provider),
+    eq(clientProfiles.model, columns.model),
+    eq(clientProfiles.variant, columns.variant),
+    eq(clientProfiles.engine_identity, columns.engine_identity),
+    eq(clientProfiles.repetitions, columns.repetitions)
+  );
+}
+
 // A materialized non-empty rollup always stores `p50_latency_ms` and results, while uploads
 // and deletes clear `p50_latency_ms`. A profile is dirty while its rollup looks empty and it
 // has stored cases or a stale non-empty rollup; a materialized empty profile stores zero
@@ -217,34 +231,17 @@ export function groupClientProfilesByPair(
   return byPair;
 }
 
-export async function ensureClientProfile(
+/**
+ * Insert a profile or return the existing row when a concurrent upload created it first.
+ * Callers that already know the profile is absent can avoid the extra existence read.
+ */
+export async function createClientProfile(
   db: D1Database,
   identity: ClientProfileIdentity,
   nowIso: string
 ): Promise<ClientProfileRow> {
   const orm = drizzle(db);
   const columns = identityColumns(identity);
-  // Select first so the common existing-profile path is a single read: an upsert would
-  // write a row (even when it sets updated_at to itself) on every eval result upload.
-  const [existing] = await orm
-    .select()
-    .from(clientProfiles)
-    .where(
-      and(
-        eq(clientProfiles.owner_type, columns.owner_type),
-        eq(clientProfiles.owner_id, columns.owner_id),
-        eq(clientProfiles.router, columns.router),
-        eq(clientProfiles.entry_kind, columns.entry_kind),
-        eq(clientProfiles.provider, columns.provider),
-        eq(clientProfiles.model, columns.model),
-        eq(clientProfiles.variant, columns.variant),
-        eq(clientProfiles.engine_identity, columns.engine_identity),
-        eq(clientProfiles.repetitions, columns.repetitions)
-      )
-    )
-    .limit(1);
-  if (existing) return existing;
-  // A concurrent insert between the read and this write is resolved by the upsert.
   const [row] = await orm
     .insert(clientProfiles)
     .values({
@@ -271,6 +268,21 @@ export async function ensureClientProfile(
     .returning();
   if (!row) throw new Error('client profile was not persisted');
   return row;
+}
+
+export async function ensureClientProfile(
+  db: D1Database,
+  identity: ClientProfileIdentity,
+  nowIso: string
+): Promise<ClientProfileRow> {
+  const orm = drizzle(db);
+  const columns = identityColumns(identity);
+  // Select first so the common existing-profile path is a single read: an upsert would
+  // write a row (even when it sets updated_at to itself) on every eval result upload.
+  const [existing] = await orm.select().from(clientProfiles).where(identityWhere(columns)).limit(1);
+  if (existing) return existing;
+  // A concurrent insert between the read and this write is resolved by the upsert.
+  return createClientProfile(db, identity, nowIso);
 }
 
 type ClientCaseSuccessInput = {
@@ -317,15 +329,33 @@ export const clientCaseRanSql = sql`(${sql.join(
   sql` AND `
 )})`;
 
-export async function getClientCase(
-  db: D1Database,
-  key: { profileId: string; caseId: string; rep: number }
-): Promise<{
+export type StoredClientCase = {
   score: number;
   ran: boolean;
   revision: number;
   pendingGraderUsage: string | null;
-} | null> {
+};
+
+function storedClientCase(row: {
+  score: number | null;
+  ran: boolean;
+  revision: number | null;
+  pendingGraderUsage: string | null;
+}): StoredClientCase | null {
+  return row.revision === null
+    ? null
+    : {
+        score: row.score ?? 0,
+        ran: row.ran,
+        revision: row.revision,
+        pendingGraderUsage: row.pendingGraderUsage,
+      };
+}
+
+export async function getClientCase(
+  db: D1Database,
+  key: { profileId: string; caseId: string; rep: number }
+): Promise<StoredClientCase | null> {
   const [row] = await drizzle(db)
     .select({
       score: clientCaseResults.score,
@@ -341,12 +371,47 @@ export async function getClientCase(
         eq(clientCaseResults.rep, key.rep)
       )
     );
+  return row ? storedClientCase(row) : null;
+}
+
+/**
+ * Read an existing profile and its requested case in one D1 call. The complete identity is
+ * matched so a miss is never mistaken for another owner, engine, variant, or repetition.
+ */
+export async function findClientProfileAndCase(
+  db: D1Database,
+  identity: ClientProfileIdentity,
+  key: { caseId: string; rep: number }
+): Promise<{ profile: ClientProfileRow; stored: StoredClientCase | null } | null> {
+  const columns = identityColumns(identity);
+  const [row] = await drizzle(db)
+    .select({
+      profile: clientProfiles,
+      score: clientCaseResults.score,
+      ran: sql`${clientCaseRanSql}`.mapWith(Boolean),
+      revision: clientCaseResults.revision,
+      pendingGraderUsage: clientCaseResults.pending_grader_usage,
+    })
+    .from(clientProfiles)
+    .leftJoin(
+      clientCaseResults,
+      and(
+        eq(clientCaseResults.profile_id, clientProfiles.id),
+        eq(clientCaseResults.case_id, key.caseId),
+        eq(clientCaseResults.rep, key.rep)
+      )
+    )
+    .where(identityWhere(columns))
+    .limit(1);
   return row
     ? {
-        score: row.score,
-        ran: row.ran,
-        revision: row.revision,
-        pendingGraderUsage: row.pendingGraderUsage,
+        profile: row.profile,
+        stored: storedClientCase({
+          score: row.score,
+          ran: row.ran,
+          revision: row.revision,
+          pendingGraderUsage: row.pendingGraderUsage,
+        }),
       }
     : null;
 }
@@ -488,13 +553,14 @@ export async function claimClientCaseGrading(
   return { status: 'busy' };
 }
 
-/** Remove the grading claim after a successful grading; another holder's claim stays untouched. */
-export async function releaseClientCaseGrading(
-  db: D1Database,
+type ClientUploadKey = { profileId: string; caseId: string; rep: number; revision: number };
+
+function gradingClaimDeleteStatement(
+  orm: ReturnType<typeof drizzle>,
   key: ClientCaseGradingKey,
   token: string
-): Promise<void> {
-  await drizzle(db)
+) {
+  return orm
     .delete(clientCaseGradingClaims)
     .where(
       and(
@@ -506,16 +572,12 @@ export async function releaseClientCaseGrading(
     );
 }
 
-/**
- * Release only the active lease after a failed or unbilled grading, keeping the row so its
- * attempt count survives the retry. Another holder's claim stays untouched.
- */
-export async function releaseClientCaseGradingLease(
-  db: D1Database,
+function gradingClaimLeaseReleaseStatement(
+  orm: ReturnType<typeof drizzle>,
   key: ClientCaseGradingKey,
   token: string
-): Promise<void> {
-  await drizzle(db)
+) {
+  return orm
     .update(clientCaseGradingClaims)
     .set({ lease_until: 0 })
     .where(
@@ -528,41 +590,87 @@ export async function releaseClientCaseGradingLease(
     );
 }
 
-/** Remove one upload, matched by its revision, after its grading could not be billed. */
-export async function deleteClientCaseUpload(
-  db: D1Database,
-  key: { profileId: string; caseId: string; rep: number; revision: number }
-): Promise<void> {
-  const orm = drizzle(db);
-  // Clear the rollup freshness marker only when this revision is actually deleted, so a
-  // losing delete cannot invalidate a rollup of the stored upload.
-  const matchingUpload = sql`EXISTS (SELECT 1 FROM ${clientCaseResults} WHERE ${clientCaseResults.profile_id} = ${key.profileId} AND ${clientCaseResults.case_id} = ${key.caseId} AND ${clientCaseResults.rep} = ${key.rep} AND ${clientCaseResults.revision} = ${key.revision})`;
-  await orm.batch([
-    orm
-      .update(clientProfiles)
-      .set({ p50_latency_ms: null })
-      .where(and(eq(clientProfiles.id, key.profileId), matchingUpload)),
-    orm.delete(clientCaseResults).where(clientCaseUploadWhere(key)),
-  ]);
-}
-
-/** Mark one upload's grader usage as acknowledged by the usage writer. */
-export async function clearPendingGraderUsage(
-  db: D1Database,
-  key: { profileId: string; caseId: string; rep: number; revision: number }
-): Promise<void> {
-  await drizzle(db)
+function clearPendingGraderUsageStatement(orm: ReturnType<typeof drizzle>, key: ClientUploadKey) {
+  return orm
     .update(clientCaseResults)
     .set({ pending_grader_usage: null })
     .where(clientCaseUploadWhere(key));
 }
 
-function clientCaseUploadWhere(key: {
-  profileId: string;
-  caseId: string;
-  rep: number;
-  revision: number;
-}) {
+function deleteClientCaseUploadStatements(orm: ReturnType<typeof drizzle>, key: ClientUploadKey) {
+  // Clear the rollup freshness marker only when this revision is actually deleted, so a
+  // losing delete cannot invalidate a rollup of the stored upload.
+  const matchingUpload = sql`EXISTS (SELECT 1 FROM ${clientCaseResults} WHERE ${clientCaseResults.profile_id} = ${key.profileId} AND ${clientCaseResults.case_id} = ${key.caseId} AND ${clientCaseResults.rep} = ${key.rep} AND ${clientCaseResults.revision} = ${key.revision})`;
+  return [
+    orm
+      .update(clientProfiles)
+      .set({ p50_latency_ms: null })
+      .where(and(eq(clientProfiles.id, key.profileId), matchingUpload)),
+    orm.delete(clientCaseResults).where(clientCaseUploadWhere(key)),
+  ] as const;
+}
+
+/** Remove the grading claim after a successful grading; another holder's claim stays untouched. */
+export async function releaseClientCaseGrading(
+  db: D1Database,
+  key: ClientCaseGradingKey,
+  token: string
+): Promise<void> {
+  await gradingClaimDeleteStatement(drizzle(db), key, token);
+}
+
+/**
+ * Release only the active lease after a failed or unbilled grading, keeping the row so its
+ * attempt count survives the retry. Another holder's claim stays untouched.
+ */
+export async function releaseClientCaseGradingLease(
+  db: D1Database,
+  key: ClientCaseGradingKey,
+  token: string
+): Promise<void> {
+  await gradingClaimLeaseReleaseStatement(drizzle(db), key, token);
+}
+
+/** Remove one upload, matched by its revision, after its grading could not be billed. */
+export async function deleteClientCaseUpload(db: D1Database, key: ClientUploadKey): Promise<void> {
+  const orm = drizzle(db);
+  await orm.batch(deleteClientCaseUploadStatements(orm, key));
+}
+
+/** Mark one upload's grader usage as acknowledged by the usage writer. */
+export async function clearPendingGraderUsage(db: D1Database, key: ClientUploadKey): Promise<void> {
+  await clearPendingGraderUsageStatement(drizzle(db), key);
+}
+
+/** Acknowledge billed usage and remove the finished grading claim in one D1 batch. */
+export async function acknowledgeGraderUsageAndReleaseGrading(
+  db: D1Database,
+  uploadKey: ClientUploadKey,
+  grading: { key: ClientCaseGradingKey; token: string }
+): Promise<void> {
+  const orm = drizzle(db);
+  const statements = [
+    clearPendingGraderUsageStatement(orm, uploadKey),
+    gradingClaimDeleteStatement(orm, grading.key, grading.token),
+  ];
+  await orm.batch(statements as [(typeof statements)[number], ...(typeof statements)[number][]]);
+}
+
+/** Remove a failed upload and release its grading lease in one D1 batch. */
+export async function deleteClientCaseUploadAndReleaseGradingLease(
+  db: D1Database,
+  uploadKey: ClientUploadKey,
+  grading: { key: ClientCaseGradingKey; token: string }
+): Promise<void> {
+  const orm = drizzle(db);
+  const statements = [
+    ...deleteClientCaseUploadStatements(orm, uploadKey),
+    gradingClaimLeaseReleaseStatement(orm, grading.key, grading.token),
+  ];
+  await orm.batch(statements as [(typeof statements)[number], ...(typeof statements)[number][]]);
+}
+
+function clientCaseUploadWhere(key: ClientUploadKey) {
   return and(
     eq(clientCaseResults.profile_id, key.profileId),
     eq(clientCaseResults.case_id, key.caseId),

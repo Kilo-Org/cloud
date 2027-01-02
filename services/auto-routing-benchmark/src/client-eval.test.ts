@@ -769,6 +769,10 @@ describe('client eval (real SQLite)', () => {
       gradeClientEvalResult(failingRelease, CONFIG, upload({ caseId: judgedCase.id }), deps)
     ).resolves.toEqual({ score: 0.75 });
     expect(writeUsage).toHaveBeenCalledOnce();
+    expect(
+      sqlite.prepare('SELECT pending_grader_usage AS pending FROM client_case_results').get()
+    ).toEqual({ pending: null });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 1 });
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
   });
@@ -1216,6 +1220,9 @@ describe('client eval (real SQLite)', () => {
       .prepare('SELECT pending_grader_usage AS pending FROM client_case_results')
       .get() as { pending: string };
     expect(JSON.parse(stored.pending)).toEqual(toUsageRecordWireBody(writeUsage.mock.calls[0][0]));
+    expect(
+      sqlite.prepare('SELECT attempts, lease_until FROM client_case_grading_claims').get()
+    ).toEqual({ attempts: 1, lease_until: 0 });
 
     expect(await gradeClientEvalResult(db, CONFIG, upload(judged), deps)).toEqual({ score: 0.75 });
     expect(await gradeClientEvalResult(db, CONFIG, upload(judged), deps)).toEqual({ score: 0.75 });
@@ -1226,6 +1233,256 @@ describe('client eval (real SQLite)', () => {
     expect(
       sqlite.prepare('SELECT pending_grader_usage AS pending FROM client_case_results').get()
     ).toEqual({ pending: null });
+  });
+
+  it('uses one D1 read for an existing profile and stored case on retry', async () => {
+    expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
+    let roundTrips = 0;
+    const counted = sqliteD1(sqlite, () => {
+      roundTrips++;
+    });
+    const changesBefore = sqlite.prepare('SELECT total_changes() AS changes').get();
+
+    expect(await gradeClientEvalResult(counted, CONFIG, upload(), deps)).toEqual({ score: 1 });
+    expect(roundTrips).toBe(1);
+    expect(sqlite.prepare('SELECT total_changes() AS changes').get()).toEqual(changesBefore);
+  });
+
+  it('batches final cleanup and uses one lookup for duplicate uploads and retries', async () => {
+    let roundTrips = 0;
+    const tracked = countingDb(
+      sqliteD1(sqlite, () => {
+        roundTrips++;
+      })
+    );
+
+    expect(
+      await gradeClientEvalResult(tracked.db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+    ).toEqual({ score: 0.75 });
+    expect(roundTrips).toBe(7);
+    expect(tracked.batchSizes()).toEqual([2, 2]);
+    expect(
+      sqlite.prepare('SELECT pending_grader_usage AS pending FROM client_case_results').get()
+    ).toEqual({ pending: null });
+
+    roundTrips = 0;
+    tracked.reset();
+    const changesBefore = sqlite.prepare('SELECT total_changes() AS changes').get();
+    expect(
+      await gradeClientEvalResult(tracked.db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+    ).toEqual({ score: 0.75 });
+    expect(roundTrips).toBe(1);
+    expect(tracked.batchSizes()).toEqual([]);
+    expect(sqlite.prepare('SELECT total_changes() AS changes').get()).toEqual(changesBefore);
+    expect(writeUsage).toHaveBeenCalledOnce();
+    expect(judge).toHaveBeenCalledOnce();
+  });
+
+  it('batches failed-upload cleanup with the lease release and retries cleanly', async () => {
+    let roundTrips = 0;
+    const tracked = countingDb(
+      sqliteD1(sqlite, () => {
+        roundTrips++;
+      })
+    );
+    writeUsage.mockResolvedValueOnce({ kind: 'unavailable', reason: 'http_error' });
+
+    await expect(
+      gradeClientEvalResult(tracked.db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+    ).rejects.toMatchObject({ code: 'internal_error' });
+    expect(roundTrips).toBe(7);
+    expect(tracked.batchSizes()).toEqual([2, 3]);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 0 });
+    expect(
+      sqlite.prepare('SELECT attempts, lease_until FROM client_case_grading_claims').get()
+    ).toEqual({ attempts: 1, lease_until: 0 });
+
+    roundTrips = 0;
+    tracked.reset();
+    expect(
+      await gradeClientEvalResult(tracked.db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+    ).toEqual({ score: 0.75 });
+    expect(roundTrips).toBe(5);
+    expect(tracked.batchSizes()).toEqual([2, 2]);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+  });
+
+  it('overlaps the profile/case lookup with entry resolution', async () => {
+    const entries = [{ ...localModel, measuredAs: 'vendor/platform' }];
+    const resolutionStarted = Promise.withResolvers<void>();
+    const releaseResolution = Promise.withResolvers<void>();
+    let lookupStarted = false;
+
+    const overlapping = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            const statement = target.prepare(query);
+            if (/left join "client_case_results"/i.test(query)) {
+              lookupStarted = true;
+              return statement;
+            }
+            if (/from "benchmark_profiles"/i.test(query)) {
+              const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+                new Proxy(stmt, {
+                  get(stmtTarget, stmtProperty) {
+                    if (stmtProperty === 'bind') {
+                      return (...values: unknown[]) =>
+                        wrap(stmtTarget.bind(...(values as never[])));
+                    }
+                    if (stmtProperty === 'all') {
+                      return async () => {
+                        resolutionStarted.resolve();
+                        await releaseResolution.promise;
+                        return stmtTarget.all();
+                      };
+                    }
+                    if (stmtProperty === 'raw') {
+                      return async (...args: unknown[]) => {
+                        resolutionStarted.resolve();
+                        await releaseResolution.promise;
+                        return (stmtTarget.raw as (...a: unknown[]) => Promise<unknown>)(...args);
+                      };
+                    }
+                    const value = Reflect.get(stmtTarget, stmtProperty);
+                    return typeof value === 'function' ? value.bind(stmtTarget) : value;
+                  },
+                });
+              return wrap(statement);
+            }
+            return statement;
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const pending = gradeClientEvalResult(
+      overlapping,
+      CONFIG,
+      upload({ entries, variant: 'high' }),
+      deps
+    );
+    await resolutionStarted.promise;
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(lookupStarted).toBe(true);
+    releaseResolution.resolve();
+    await expect(pending).resolves.toEqual({ score: 1 });
+  });
+
+  it('creates one profile when concurrent uploads miss the initial lookup', async () => {
+    const lookupBarrier = Promise.withResolvers<void>();
+    let lookupCalls = 0;
+    const racing = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            const statement = target.prepare(query);
+            if (!/left join "client_case_results"/i.test(query)) return statement;
+            const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+              new Proxy(stmt, {
+                get(stmtTarget, stmtProperty) {
+                  if (stmtProperty === 'bind') {
+                    return (...values: unknown[]) => wrap(stmtTarget.bind(...(values as never[])));
+                  }
+                  if (stmtProperty === 'all') {
+                    return async () => {
+                      lookupCalls++;
+                      if (lookupCalls === 2) lookupBarrier.resolve();
+                      await lookupBarrier.promise;
+                      return stmtTarget.all();
+                    };
+                  }
+                  if (stmtProperty === 'raw') {
+                    return async (...args: unknown[]) => {
+                      lookupCalls++;
+                      if (lookupCalls === 2) lookupBarrier.resolve();
+                      await lookupBarrier.promise;
+                      return (stmtTarget.raw as (...a: unknown[]) => Promise<unknown>)(...args);
+                    };
+                  }
+                  const value = Reflect.get(stmtTarget, stmtProperty);
+                  return typeof value === 'function' ? value.bind(stmtTarget) : value;
+                },
+              });
+            return wrap(statement);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const [first, second] = await Promise.all([
+      gradeClientEvalResult(racing, CONFIG, upload({ rep: 0 }), deps),
+      gradeClientEvalResult(racing, CONFIG, upload({ rep: 1 }), deps),
+    ]);
+    expect(first).toEqual({ score: 1 });
+    expect(second).toEqual({ score: 1 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_profiles').get()).toEqual({ n: 1 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 2 });
+  });
+
+  it('re-reads the case after conflict-safe profile insertion', async () => {
+    expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
+    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    if (!profile) throw new Error('profile missing');
+    let missed = false;
+    const staleLookup = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            const statement = target.prepare(query);
+            if (!missed && /left join "client_case_results"/i.test(query)) {
+              missed = true;
+              const wrap = (stmt: D1PreparedStatement): D1PreparedStatement =>
+                new Proxy(stmt, {
+                  get(stmtTarget, stmtProperty) {
+                    if (stmtProperty === 'bind') {
+                      return (...values: unknown[]) =>
+                        wrap(stmtTarget.bind(...(values as never[])));
+                    }
+                    if (stmtProperty === 'all') {
+                      return async () => {
+                        await stmtTarget.all();
+                        return {
+                          success: true,
+                          results: [],
+                          meta: { changes: 0, last_row_id: 0 },
+                        };
+                      };
+                    }
+                    if (stmtProperty === 'raw') {
+                      return async (...args: unknown[]) => {
+                        await (stmtTarget.raw as (...a: unknown[]) => Promise<unknown>)(...args);
+                        return [];
+                      };
+                    }
+                    const value = Reflect.get(stmtTarget, stmtProperty);
+                    return typeof value === 'function' ? value.bind(stmtTarget) : value;
+                  },
+                });
+              return wrap(statement);
+            }
+            return statement;
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    expect(await gradeClientEvalResult(staleLookup, CONFIG, upload(), deps)).toEqual({ score: 1 });
+    expect(missed).toBe(true);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_profiles').get()).toEqual({ n: 1 });
+    expect(sqlite.prepare('SELECT upload_seq FROM client_profiles').get()).toEqual({
+      upload_seq: 1,
+    });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 1 });
+    expect(profile.id).toBeTruthy();
   });
 
   it('drops a result whose pending grader usage is unreadable so a retry grades it again', async () => {

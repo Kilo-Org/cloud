@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import { GITHUB_REVIEW_CAPABILITIES } from '@kilocode/app-shared/provider-review';
-
 import {
   selectGitHubReviewEvents,
   selectPartialSubmitMessage,
@@ -33,7 +31,7 @@ describe('selectReviewEventOptions', () => {
 
   it('replays an N-1 GitHub capability payload through the HEAD selector', () => {
     const nMinusOnePayload = {
-      reviewEvents: GITHUB_REVIEW_CAPABILITIES.reviewEvents,
+      reviewEvents: ['approve', 'request_changes', 'comment'],
     } as const;
     expect(
       selectReviewEventOptions(nMinusOnePayload.reviewEvents).map(option => option.event)

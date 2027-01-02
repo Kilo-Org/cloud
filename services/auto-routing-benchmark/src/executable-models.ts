@@ -10,6 +10,95 @@ import {
 import { BenchmarkModelCatalogSchema, catalogModelIsBenchmarkEligible } from './platform-models';
 import { currentTraceContext, withTraceRequestInit } from './trace';
 
+export const EXECUTABLE_CATALOG_CACHE_TTL_MS = 30_000;
+export const EXECUTABLE_CATALOG_CACHE_MAX_ENTRIES = 32;
+
+type ExecutableCatalogCacheEntry = {
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>;
+  expiresAt: number;
+};
+
+let executableCatalogCacheGeneration = 0;
+let executableCatalogCaches = new WeakMap<typeof fetch, Map<string, ExecutableCatalogCacheEntry>>();
+const credentialContextIds = new WeakMap<object, number>();
+let nextCredentialContextId = 1;
+
+function credentialContextId(value: object | undefined): number {
+  if (value === undefined) return 0;
+  let id = credentialContextIds.get(value);
+  if (id === undefined) {
+    id = nextCredentialContextId;
+    nextCredentialContextId += 1;
+    credentialContextIds.set(value, id);
+  }
+  return id;
+}
+
+function credentialFingerprint(value: string | undefined): string {
+  if (!value) return '';
+  let first = 0x811c9dc5;
+  let second = 0x9e3779b9;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 0x01000193);
+    second = Math.imul(second ^ code, 0x85ebca6b);
+  }
+  return `${(first >>> 0).toString(16)}:${(second >>> 0).toString(16)}`;
+}
+
+/** Drops every cached executable catalog and fences in-flight fills from restoring old data. */
+export function invalidateExecutableBenchmarkModelCatalogCache(): void {
+  executableCatalogCacheGeneration += 1;
+  executableCatalogCaches = new WeakMap();
+}
+
+function executableCatalogCacheBucket(
+  fetchImpl: typeof fetch
+): Map<string, ExecutableCatalogCacheEntry> {
+  let bucket = executableCatalogCaches.get(fetchImpl);
+  if (bucket === undefined) {
+    bucket = new Map();
+    executableCatalogCaches.set(fetchImpl, bucket);
+  }
+  return bucket;
+}
+
+function touchExecutableCatalogCacheEntry(
+  bucket: Map<string, ExecutableCatalogCacheEntry>,
+  key: string,
+  entry: ExecutableCatalogCacheEntry
+): void {
+  bucket.delete(key);
+  bucket.set(key, entry);
+}
+
+function executableCatalogCacheKey(
+  env: BenchmarkBotTokenEnv,
+  identity: BenchmarkIdentity,
+  mintedApiToken: string | undefined,
+  ctx: SecretsExecutionContext | undefined
+): string {
+  return JSON.stringify([
+    env.KILO_CLI_API_URL,
+    identity.benchmarkUserId,
+    identity.benchmarkOrgId,
+    credentialContextId(env.STS),
+    credentialContextId(ctx),
+    env.STS_ENVIRONMENT ?? '',
+    credentialFingerprint(env.STS_BROKER_CALLER_HMAC_KEY),
+    credentialFingerprint(mintedApiToken),
+  ]);
+}
+
+export type FetchExecutableBenchmarkCatalogOptions = {
+  /** Reuse a bounded, short-lived parsed catalog for the scheduler drain and probe paths. */
+  cache?: boolean;
+  /** Bypass a cached catalog before a decision and replace it with the fresh result. */
+  refresh?: boolean;
+  /** Reports whether the returned catalog came from the cache or a fresh fetch. */
+  onSource?: (source: 'cache' | 'fresh') => void;
+};
+
 // The organization catalog verifies the `kilo-api` audience, so it gets only a `kilo-api`
 // token, never the gateway token the CLI container holds.
 export async function fetchExecutableBenchmarkModelCatalog(
@@ -18,8 +107,23 @@ export async function fetchExecutableBenchmarkModelCatalog(
   fetchImpl: typeof fetch = fetch,
   /** A `kilo-api` token the caller already minted, so one queue message mints it once. */
   mintedApiToken?: string,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  options: FetchExecutableBenchmarkCatalogOptions = {}
 ): Promise<z.infer<typeof BenchmarkModelCatalogSchema>> {
+  const bucket = options.cache === true ? executableCatalogCacheBucket(fetchImpl) : null;
+  const cacheKey = bucket ? executableCatalogCacheKey(env, identity, mintedApiToken, ctx) : '';
+  if (bucket && !options.refresh) {
+    const cached = bucket.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > Date.now()) {
+        touchExecutableCatalogCacheEntry(bucket, cacheKey, cached);
+        options.onSource?.('cache');
+        return cached.catalog;
+      }
+      bucket.delete(cacheKey);
+    }
+  }
+  const generation = executableCatalogCacheGeneration;
   const { benchmarkUserId, benchmarkOrgId } = identity;
   const token =
     mintedApiToken ??
@@ -50,6 +154,23 @@ export async function fetchExecutableBenchmarkModelCatalog(
     if (response.status === 401) invalidateBenchmarkBotTokenCache();
     throw new Error(`benchmark executable model catalog failed: HTTP ${response.status}`);
   }
-  const catalog = BenchmarkModelCatalogSchema.parse(await response.json());
-  return { data: catalog.data.filter(catalogModelIsBenchmarkEligible) };
+  const parsed = BenchmarkModelCatalogSchema.parse(await response.json());
+  const catalog = { data: parsed.data.filter(catalogModelIsBenchmarkEligible) };
+  if (
+    bucket &&
+    generation === executableCatalogCacheGeneration &&
+    executableCatalogCaches.get(fetchImpl) === bucket
+  ) {
+    touchExecutableCatalogCacheEntry(bucket, cacheKey, {
+      catalog,
+      expiresAt: Date.now() + EXECUTABLE_CATALOG_CACHE_TTL_MS,
+    });
+    while (bucket.size > EXECUTABLE_CATALOG_CACHE_MAX_ENTRIES) {
+      const oldest = bucket.keys().next().value;
+      if (oldest === undefined) break;
+      bucket.delete(oldest);
+    }
+  }
+  options.onSource?.('fresh');
+  return catalog;
 }

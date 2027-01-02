@@ -127,6 +127,48 @@ export async function getSchedulerOverrides(db: D1Database): Promise<StoredSched
   };
 }
 
+export const SCHEDULER_SETTINGS_CACHE_TTL_MS = 10_000;
+export const SCHEDULER_SETTINGS_CACHE_MAX_ENTRIES = 32;
+type SchedulerSettingsCacheEntry = {
+  value: StoredSchedulerOverrides;
+  expiresAt: number;
+};
+const schedulerSettingsCache = new Map<D1Database, SchedulerSettingsCacheEntry>();
+let schedulerSettingsCacheGeneration = 0;
+
+/** Drops cached scheduler settings for one binding, or all bindings when omitted. */
+export function invalidateSchedulerOverridesCache(db?: D1Database): void {
+  schedulerSettingsCacheGeneration += 1;
+  if (db) schedulerSettingsCache.delete(db);
+  else schedulerSettingsCache.clear();
+}
+
+export async function getCachedSchedulerOverrides(
+  db: D1Database
+): Promise<StoredSchedulerOverrides> {
+  const cached = schedulerSettingsCache.get(db);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) return cached.value;
+    schedulerSettingsCache.delete(db);
+  }
+  const generation = schedulerSettingsCacheGeneration;
+  const value = await getSchedulerOverrides(db);
+  if (generation === schedulerSettingsCacheGeneration) {
+    if (
+      !schedulerSettingsCache.has(db) &&
+      schedulerSettingsCache.size >= SCHEDULER_SETTINGS_CACHE_MAX_ENTRIES
+    ) {
+      const oldest = schedulerSettingsCache.keys().next().value;
+      if (oldest !== undefined) schedulerSettingsCache.delete(oldest);
+    }
+    schedulerSettingsCache.set(db, {
+      value,
+      expiresAt: Date.now() + SCHEDULER_SETTINGS_CACHE_TTL_MS,
+    });
+  }
+  return value;
+}
+
 export async function saveSchedulerOverrides(
   db: D1Database,
   overrides: BenchmarkSchedulerOverrides,
@@ -142,6 +184,7 @@ export async function saveSchedulerOverrides(
   `)
     .bind(overrides.slots, overrides.modelConcurrency, updatedAt, updatedBy)
     .run();
+  invalidateSchedulerOverridesCache(db);
   return { overrides, updatedAt, updatedBy };
 }
 

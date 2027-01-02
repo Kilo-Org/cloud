@@ -1,4 +1,5 @@
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
+import { readTrpcErrorTopLevelCode } from '@kilocode/app-shared/control-plane';
 import type { KiloSessionId } from './types';
 
 export const SPAWNED_NOT_FOUND_MAX_ATTEMPTS = 8;
@@ -6,17 +7,7 @@ export const FETCH_SESSION_NOT_FOUND_RETRY_DELAY_MS = 1000;
 
 /** Read `data.code`, then `shape.data.code`, then string `shape.code`, then top-level `code`. */
 export function readFetchSessionErrorCode(error: unknown): string | undefined {
-  const sharedCode = readCloudAgentErrorFields(error).code;
-  if (sharedCode !== undefined) {
-    return sharedCode;
-  }
-  if (typeof error === 'object' && error !== null) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === 'string') {
-      return code;
-    }
-  }
-  return undefined;
+  return readCloudAgentErrorFields(error).code ?? readTrpcErrorTopLevelCode(error);
 }
 
 async function defaultFetchSessionSleep(ms: number): Promise<void> {

@@ -57,8 +57,12 @@ const STANDARD_ERRORS = new Map<object, string>([
 ]);
 
 export function classifyError(error: unknown): string {
-  if (!(error instanceof Error)) return 'NonError';
-  return STANDARD_ERRORS.get(error.constructor) ?? 'UnknownError';
+  try {
+    if (!(error instanceof Error)) return 'NonError';
+    return STANDARD_ERRORS.get(error.constructor) ?? 'UnknownError';
+  } catch {
+    return 'UnknownError';
+  }
 }
 
 export const MAX_STS_MINT_BODY_BYTES = GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES;

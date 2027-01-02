@@ -2171,7 +2171,8 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
   it('does not log a failure for a 2xx revocation even when body cancellation rejects', async () => {
     const leakedToken = ['ghs', 'revoke_ok_cancel_synthetic_11'].join('_');
     const revokeFailures: RelayRevokeFailureLog[] = [];
-    const { relay, background } = setup(
+    let cancelCalled = false;
+    const { relay, upstream, background } = setup(
       async (_url, init) => {
         if (init.method === 'DELETE') {
           return new Response(
@@ -2180,6 +2181,7 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
                 controller.enqueue(new TextEncoder().encode('partial'));
               },
               cancel() {
+                cancelCalled = true;
                 throw new Error('simulated revoke stream reset');
               },
             }),
@@ -2208,6 +2210,8 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     );
     await Promise.all(background);
     expect(response.status).toBe(502);
+    expect(upstream.filter(call => call.init.method === 'DELETE')).toHaveLength(1);
+    expect(cancelCalled).toBe(true);
     expect(revokeFailures).toEqual([]);
   });
 
@@ -2313,10 +2317,10 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     }
   });
 
-  it('logs background_error when the revocation promise rejects unexpectedly', async () => {
-    const leakedToken = ['ghs', 'revoke_background_synthetic_14'].join('_');
+  it('logs UnknownError when the revocation error constructor getter throws', async () => {
+    const leakedToken = ['ghs', 'revoke_constructor_synthetic_14'].join('_');
     const revokeFailures: RelayRevokeFailureLog[] = [];
-    const unexpected = new Error(`unexpected ${leakedToken}`);
+    const unexpected = new TypeError(`unexpected ${leakedToken}`);
     Object.defineProperty(unexpected, 'constructor', {
       get() {
         throw new Error('unexpected constructor access');
@@ -2351,12 +2355,61 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       {
         event: 'github_app_relay_revoke_failed',
         route: 'sts-access-tokens',
+        reason: 'transport_error',
+        status: null,
+        errorName: 'UnknownError',
+        ms: 0,
+      },
+    ]);
+    expect(JSON.stringify(revokeFailures)).not.toContain(leakedToken);
+  });
+
+  it('logs background_error when the revocation promise rejects unexpectedly', async () => {
+    const leakedToken = ['ghs', 'revoke_background_synthetic_14'].join('_');
+    const revokeFailures: RelayRevokeFailureLog[] = [];
+    let nowCalls = 0;
+    const { relay, background } = setup(
+      async (_url, init) => {
+        if (init.method === 'DELETE') return new Response(null, { status: 500 });
+        return Response.json(overScopedReply(leakedToken), { status: 201 });
+      },
+      {
+        now: () => {
+          nowCalls += 1;
+          // Relay start, assertion validation, reply validation, then revocation's start:
+          // throwing there rejects the compensation promise before its internal try block.
+          if (nowCalls === 4) throw new Error('unexpected revocation clock failure');
+          return STS_NOW;
+        },
+        onRevokeFailure: line => revokeFailures.push({ ...line }),
+      }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    await Promise.all(background);
+    expect(response.status).toBe(502);
+    expect(revokeFailures).toEqual([
+      {
+        event: 'github_app_relay_revoke_failed',
+        route: 'sts-access-tokens',
         reason: 'background_error',
         status: null,
         errorName: 'Error',
         ms: 0,
       },
     ]);
+    expect(revokeFailures).toHaveLength(1);
     expect(JSON.stringify(revokeFailures)).not.toContain(leakedToken);
   });
 
@@ -2368,14 +2421,18 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     };
     process.on('unhandledRejection', onUnhandled);
     let calls = 0;
+    const rawBackground: Promise<unknown>[] = [];
     try {
-      const { relay, background } = setup(
+      const { relay } = setup(
         async (_url, init) => {
           if (init.method === 'DELETE') return new Response(null, { status: 500 });
           return Response.json(overScopedReply(leakedToken), { status: 201 });
         },
         {
           now: () => STS_NOW,
+          waitUntil: promise => {
+            rawBackground.push(promise);
+          },
           onRevokeFailure: () => {
             calls += 1;
             throw new Error('sink failure');
@@ -2395,10 +2452,13 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
           }
         )
       );
-      await Promise.all(background);
       await new Promise(resolve => setImmediate(resolve));
       expect(response.status).toBe(502);
       expect(calls).toBe(1);
+      expect(rawBackground).toHaveLength(1);
+      await expect(Promise.allSettled(rawBackground)).resolves.toEqual([
+        { status: 'fulfilled', value: undefined },
+      ]);
       expect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandled);

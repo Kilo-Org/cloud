@@ -180,4 +180,79 @@ function resolveTurns(
   return turns;
 }
 
-export { orderMessageIds };
+/**
+ * Whether replacing `previous` with `next` can change transcript order.
+ *
+ * Only the fields `orderMessageIds` reads for placement and turn grouping
+ * matter: a row's role, creation time, parent, session, synthetic flag, and
+ * server queue time. Metadata-only updates such as model, cost, error,
+ * status, or `time.completed` leave the transcript order untouched.
+ */
+function messageOrderingChanged(previous: MessageInfo, next: MessageInfo): boolean {
+  const previousParentID = 'parentID' in previous ? previous.parentID : undefined;
+  const nextParentID = 'parentID' in next ? next.parentID : undefined;
+  const previousSynthetic = 'synthetic' in previous ? previous.synthetic : undefined;
+  const nextSynthetic = 'synthetic' in next ? next.synthetic : undefined;
+  const previousQueuedAt = 'queuedAt' in previous ? previous.queuedAt : undefined;
+  const nextQueuedAt = 'queuedAt' in next ? next.queuedAt : undefined;
+  return (
+    previous.role !== next.role ||
+    previous.time?.created !== next.time?.created ||
+    previousParentID !== nextParentID ||
+    previous.sessionID !== next.sessionID ||
+    previousSynthetic !== nextSynthetic ||
+    previousQueuedAt !== nextQueuedAt
+  );
+}
+
+const ORDERED_MESSAGE_IDS_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * Bounded single-entry memo for the transcript order. The result is keyed by
+ * the active storage identity, the message id list reference, and the ordering
+ * revision, and expires after a TTL so a cache entry never outlives the
+ * session state it was derived from.
+ */
+function createOrderedMessageIdsCache(options?: {
+  now?: () => number;
+  ttlMs?: number;
+}): (
+  storage: object | null,
+  messageIds: readonly string[] | null,
+  messages: ReadonlyMap<string, MessageInfo> | null,
+  orderingRevision: number
+) => readonly string[] {
+  const now = options?.now ?? Date.now;
+  const ttlMs = options?.ttlMs ?? ORDERED_MESSAGE_IDS_CACHE_TTL_MS;
+  let cachedStorage: object | null | undefined;
+  let cachedMessageIds: readonly string[] | null = null;
+  let cachedOrderingRevision = -1;
+  let cachedAt = -Infinity;
+  let previous: readonly string[] = [];
+
+  return (storage, messageIds, messages, orderingRevision) => {
+    if (
+      cachedStorage === storage &&
+      cachedMessageIds === messageIds &&
+      cachedOrderingRevision === orderingRevision &&
+      now() - cachedAt <= ttlMs
+    ) {
+      return previous;
+    }
+    const next =
+      storage !== null && messageIds !== null && messages !== null
+        ? orderMessageIds(messageIds, messages)
+        : [];
+    cachedStorage = storage;
+    cachedMessageIds = messageIds;
+    cachedOrderingRevision = orderingRevision;
+    cachedAt = now();
+    if (next.length === previous.length && next.every((id, index) => id === previous[index])) {
+      return previous;
+    }
+    previous = next;
+    return previous;
+  };
+}
+
+export { createOrderedMessageIdsCache, messageOrderingChanged, orderMessageIds };

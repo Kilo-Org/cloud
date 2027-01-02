@@ -777,7 +777,11 @@ export {
   readPartsSnapshot,
   upsertPartDroppingStaleSyntheticParts,
 };
-export { orderMessageIds } from './message-order';
+export {
+  createOrderedMessageIdsCache,
+  messageOrderingChanged,
+  orderMessageIds,
+} from './message-order';
 export type {
   PartOrderingEvidence,
   PartViewCache,

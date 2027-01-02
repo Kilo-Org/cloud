@@ -56,7 +56,7 @@ import type { SessionSnapshotFailure, SessionSnapshotFailureKind } from './snaps
 import { createJotaiStorage } from './storage/jotai';
 import type { JotaiSessionStorage, JotaiStore } from './storage/jotai';
 import type { SessionStorage } from './storage/types';
-import { orderMessageIds } from './storage/helpers';
+import { createOrderedMessageIdsCache } from './storage/helpers';
 import type { CloudAgentApi, CloudAgentStreamTicketResult } from './transport';
 import type { ConnectionLifecycleHooks, WebSocketHeaders } from './base-connection';
 import type {
@@ -1456,24 +1456,22 @@ function createSessionManager(config: CreateSessionManagerConfig): SessionManage
     return true;
   }
 
-  let previousOrderedMessageIds: readonly string[] = [];
-  // The messages map is a stable reference now: a row upsert rewrites it in
-  // place and republishes through `messagesRevision`, so every derivation that
-  // reads a row must subscribe to the revision too.
+  // Ordering is memoized behind the ordering-only revision token, the id-list
+  // reference, and the active storage identity. Metadata-only row updates bump
+  // `messagesRevision` but not `orderingRevision`, so they reuse this cached
+  // order instead of rerunning `orderMessageIds`.
+  const orderMessageIdsMemo = createOrderedMessageIdsCache();
   const orderedMessageIdsAtom = atom(get => {
     const storage = get(sessionStorageAtom);
-    if (storage) get(storage.atoms.messagesRevision);
-    const next = storage
-      ? orderMessageIds(get(storage.atoms.messageIds), get(storage.atoms.messages))
-      : [];
-    if (
-      next.length === previousOrderedMessageIds.length &&
-      next.every((id, index) => id === previousOrderedMessageIds[index])
-    ) {
-      return previousOrderedMessageIds;
+    if (!storage) {
+      return orderMessageIdsMemo(null, null, null, 0);
     }
-    previousOrderedMessageIds = next;
-    return next;
+    return orderMessageIdsMemo(
+      storage,
+      get(storage.atoms.messageIds),
+      get(storage.atoms.messages),
+      get(storage.atoms.orderingRevision)
+    );
   });
   let previousMessagesList: StoredMessage[] | null = null;
   let messagesListChangeBase: StoredMessage[] | null = null;

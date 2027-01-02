@@ -149,6 +149,38 @@ describe('private descriptor references', () => {
     expect(f.heads).toEqual([]);
   });
 
+  it('rejects a reported-oversized descriptor without waiting on stream cancellation', async () => {
+    const f = await fixture();
+    let cancels = 0;
+    const reader: RuntimeArtifactReader = {
+      ...f.reader,
+      async get() {
+        return {
+          size: RUNTIME_DESCRIPTOR_MAX_BYTES + 1,
+          body: new ReadableStream<Uint8Array>({
+            cancel() {
+              cancels += 1;
+              return new Promise<void>(() => {});
+            },
+          }),
+        };
+      },
+    };
+    const outcome = await Promise.race([
+      loadRuntimeRelease(f.hash, reader).then(
+        () => 'resolved',
+        error => error
+      ),
+      new Promise<'blocked'>(resolve => {
+        setImmediate(() => resolve('blocked'));
+      }),
+    ]);
+    expect(outcome).toMatchObject({ permanentReason: 'invalid_configuration' });
+    expect(cancels).toBe(1);
+    expect(f.reads).toEqual([]);
+    expect(f.heads).toEqual([]);
+  });
+
   it('accepts an inline descriptor without a release read', async () => {
     const f = await fixture();
     await expect(
@@ -331,6 +363,23 @@ describe('private descriptor references', () => {
       loadRuntimeRelease(f.hash, f.reader, { signal: abort.signal })
     ).rejects.toHaveProperty('name', 'AbortError');
     expect(f.reads).toEqual([runtimeArtifactReleaseKey(f.hash)]);
+  });
+
+  it('rejects an expired preflight deadline before returning a cached descriptor', async () => {
+    const f = await fixture();
+    await expect(loadRuntimeRelease(f.hash, f.reader)).resolves.toEqual(f.packaged.descriptor);
+    const readsAfterWarmup = f.reads.length;
+    const headsAfterWarmup = f.heads.length;
+    const expired = Date.now() - 1;
+    await expect(
+      loadRuntimeRelease(f.hash, f.reader, { deadlineAt: expired })
+    ).rejects.toMatchObject({
+      name: 'RuntimeReleaseStorageError',
+      step: 'runtime_release_read',
+      transient: true,
+    });
+    expect(f.reads).toHaveLength(readsAfterWarmup);
+    expect(f.heads).toHaveLength(headsAfterWarmup);
   });
 
   it('cancels the descriptor reader when a read fails', async () => {

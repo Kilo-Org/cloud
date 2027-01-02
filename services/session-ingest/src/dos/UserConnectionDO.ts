@@ -84,6 +84,8 @@ import {
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
 const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
+const MAX_RELAY_QUEUE_FRAMES = MAX_RELAY_BATCH_FRAMES * 2;
+const MAX_RELAY_QUEUE_BYTES = MAX_RELAY_BATCH_BYTES * 2;
 const oversizedInteractionIdentity = z.object({ id: z.string().min(1).max(256) });
 const RELAY_BATCH_DELAY_MS = 5;
 /**
@@ -95,16 +97,18 @@ const RELAY_BATCH_DELAY_MS = 5;
  */
 const PERSONAL_LINEAGE_READ_ATTEMPTS = 2;
 type CliRelaySender = { ws: WebSocket; attachment: CliAttachment };
-type CliRelayBatch = {
-  frames: {
-    frame: CliRelayFrame;
-    sender: CliRelaySender;
-    personalLineage?: PersonalRelayLineage;
-  }[];
+type CliRelayQueueItem = {
+  frame: CliRelayFrame;
+  sender: CliRelaySender;
+  personalLineage?: PersonalRelayLineage;
   wireBytes: number;
   done: PromiseWithResolvers<void>;
 };
-type CliRelay = { generation: number; pending?: CliRelayBatch };
+type CliRelay = {
+  generation: number;
+  queue: CliRelayQueueItem[];
+  queueBytes: number;
+};
 type SocketTag = 'cli' | 'uts-cli' | 'web';
 
 /**
@@ -1004,6 +1008,10 @@ export class UserConnectionDO extends DurableObject<Env> {
   private readonly personalLineageReadsInFlight = new Map<
     string,
     Promise<ReadonlyMap<string, PersonalLineage> | undefined>
+  >();
+  private readonly personalEventLineageReadsInFlight = new Map<
+    string,
+    { generation: number; promise: Promise<PersonalRelayLineage | undefined> }
   >();
   private readonly personalLineageCache = new PersonalRelayLineageCache();
 
@@ -2218,42 +2226,48 @@ export class UserConnectionDO extends DurableObject<Env> {
         return;
       }
     }
-    const relay: CliRelay = this.cliRelay ?? { generation: 0 };
-    const batch = (relay.pending ??= {
-      frames: [],
-      wireBytes: 0,
-      done: Promise.withResolvers<void>(),
-    });
+    const relay: CliRelay = this.cliRelay ?? { generation: 0, queue: [], queueBytes: 0 };
     if (
-      batch.frames.length >= MAX_RELAY_BATCH_FRAMES ||
-      batch.wireBytes + wireBytes > MAX_RELAY_BATCH_BYTES
+      relay.queue.length >= MAX_RELAY_QUEUE_FRAMES ||
+      relay.queueBytes + wireBytes > MAX_RELAY_QUEUE_BYTES
     ) {
-      // Keep each release bounded; wait for the current batch to drain and
-      // enqueue this frame in the next one instead of coalescing an oversized
-      // release or forcing viewers to resync.
-      return batch.done.promise.then(async () => {
-        await this.queueCliEvent(sender, frame, raw, binaryByteCount, personalLineage);
-      });
+      this.resyncCliViewers();
+      return;
     }
-    batch.frames.push({ frame, sender, personalLineage });
-    batch.wireBytes += wireBytes;
+    const done = Promise.withResolvers<void>();
+    relay.queue.push({ frame, sender, personalLineage, wireBytes, done });
+    relay.queueBytes += wireBytes;
     if (this.cliRelay !== relay) {
       this.cliRelay = relay;
       this.ctx.waitUntil(this.drainCliEvents(relay, kiloUserId));
     }
-    return batch.done.promise;
+    return done.promise;
   }
 
   private async drainCliEvents(relay: CliRelay, kiloUserId: string): Promise<void> {
     try {
-      while (relay.pending) {
+      while (relay.queue.length > 0) {
         await scheduler.wait(RELAY_BATCH_DELAY_MS);
-        if (!relay.pending) break;
-        const batch = relay.pending;
-        relay.pending = undefined;
+        if (relay.queue.length === 0) break;
+        const batch: CliRelayQueueItem[] = [];
+        let batchBytes = 0;
+        while (relay.queue.length > 0) {
+          const next = relay.queue[0];
+          if (!next) break;
+          if (
+            batch.length >= MAX_RELAY_BATCH_FRAMES ||
+            (batch.length > 0 && batchBytes + next.wireBytes > MAX_RELAY_BATCH_BYTES)
+          ) {
+            break;
+          }
+          relay.queue.shift();
+          relay.queueBytes -= next.wireBytes;
+          batch.push(next);
+          batchBytes += next.wireBytes;
+        }
         const generation = relay.generation;
         try {
-          let prepared = batch.frames.map(({ frame, sender, personalLineage }) => ({
+          let prepared = batch.map(({ frame, sender, personalLineage }) => ({
             frame,
             sender,
             serialized: JSON.stringify(frame),
@@ -2266,17 +2280,21 @@ export class UserConnectionDO extends DurableObject<Env> {
               ids.add(frame.sessionId);
               if (frame.parentSessionId) ids.add(frame.parentSessionId);
             }
-            const witnesses = new Map<string, PersonalRelayLineage>();
-            for (const item of prepared) {
-              if (item.personalLineage && !witnesses.has(item.frame.sessionId)) {
-                witnesses.set(item.frame.sessionId, item.personalLineage);
-              }
-            }
             let staleSessionIds: ReadonlySet<string> | undefined;
-            const witnessRecords = [...witnesses].map(([sessionId, lineage]) => ({
-              sessionId,
-              witness: lineage.witness,
-            }));
+            const witnessRecords: {
+              sessionId: string;
+              witness: PersonalRelayLineage['witness'];
+            }[] = [];
+            const seenLineages = new Set<PersonalRelayLineage>();
+            for (const item of prepared) {
+              const lineage = item.personalLineage;
+              if (!lineage || seenLineages.has(lineage)) continue;
+              seenLineages.add(lineage);
+              witnessRecords.push({
+                sessionId: item.frame.sessionId,
+                witness: lineage.witness,
+              });
+            }
             await sendWithSessionRetirementFence(
               getWorkerDb(this.env.HYPERDRIVE.connectionString, {
                 connectionTimeoutMillis: 2_000,
@@ -2344,11 +2362,11 @@ export class UserConnectionDO extends DurableObject<Env> {
           );
           if (relay.generation === generation) this.resyncCliViewers();
         } finally {
-          batch.done.resolve();
+          for (const item of batch) item.done.resolve();
         }
       }
     } finally {
-      this.cliRelay = undefined;
+      if (this.cliRelay === relay) this.cliRelay = undefined;
     }
   }
 
@@ -2367,8 +2385,9 @@ export class UserConnectionDO extends DurableObject<Env> {
   private resyncCliViewers(): void {
     if (this.cliRelay) {
       this.cliRelay.generation++;
-      this.cliRelay.pending?.done.resolve();
-      this.cliRelay.pending = undefined;
+      for (const item of this.cliRelay.queue) item.done.resolve();
+      this.cliRelay.queue = [];
+      this.cliRelay.queueBytes = 0;
     }
     for (const ws of this.ctx.getWebSockets('cli')) {
       for (const sessionId of this.webSubscriptions.keys()) {
@@ -4505,10 +4524,31 @@ export class UserConnectionDO extends DurableObject<Env> {
       this.personalLineageCache.evict(kiloUserId, sessionId);
     }
     const generation = this.personalLineageCache.generationFor(kiloUserId);
-    const lineages = await this.readPersonalRelaySessionsWithWitnesses(kiloUserId, [sessionId]);
-    const lineage = lineages?.get(sessionId);
+    const key = `${kiloUserId}\u0000${sessionId}`;
+    let inFlight = this.personalEventLineageReadsInFlight.get(key);
+    if (inFlight && inFlight.generation !== generation) inFlight = undefined;
+    if (!inFlight) {
+      const promise = this.readPersonalRelaySessionsWithWitnesses(kiloUserId, [sessionId]).then(
+        lineages => {
+          const lineage = lineages?.get(sessionId);
+          if (lineage) {
+            this.personalLineageCache.setIfCurrent(kiloUserId, sessionId, lineage, generation);
+          }
+          return lineage;
+        }
+      );
+      const entry = { generation, promise };
+      this.personalEventLineageReadsInFlight.set(key, entry);
+      const clear = () => {
+        if (this.personalEventLineageReadsInFlight.get(key) === entry) {
+          this.personalEventLineageReadsInFlight.delete(key);
+        }
+      };
+      void promise.then(clear, clear);
+      inFlight = entry;
+    }
+    const lineage = await inFlight.promise;
     if (!lineage) return undefined;
-    this.personalLineageCache.setIfCurrent(kiloUserId, sessionId, lineage, generation);
     return lineage.root === expectedRoot ? lineage : undefined;
   }
 

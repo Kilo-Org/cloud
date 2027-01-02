@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
 import {
   PersonalRelayLineageCache,
   PERSONAL_LINEAGE_CACHE_TTL_MS,
+  PERSONAL_RELAY_LINEAGE_MAX_DEPTH,
   readPersonalRelayLineageWithWitnesses,
   validatePersonalLineageWitness,
   type PersonalLineageWitnessRow,
@@ -223,5 +226,17 @@ describe('personal relay lineage witness validation', () => {
         witnessRows([{ id: 'leaf', parent: 'missing-root' }])
       )
     ).toBe(false);
+  });
+
+  it('bounds recursive ancestry walks in SQL and aggregates the path only at the end', async () => {
+    const execute = vi.fn(async (_query: unknown) => ({ rows: [] }));
+    await readPersonalRelayLineageWithWitnesses({ execute } as never, user, ['leaf']);
+    const query = execute.mock.calls[0]?.[0] as SQL;
+    const compiled = new PgDialect().sqlToQuery(query);
+
+    expect(compiled.sql).not.toContain('array_append');
+    expect(compiled.sql).toContain('lineage.depth <');
+    expect(compiled.sql).toContain('array_agg(ancestor ORDER BY depth)');
+    expect(compiled.params).toContain(PERSONAL_RELAY_LINEAGE_MAX_DEPTH);
   });
 });

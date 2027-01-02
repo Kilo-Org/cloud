@@ -1442,6 +1442,30 @@ describe('applyMetadataChanges', () => {
     expect(connectionInvalidate).toHaveBeenCalledTimes(1);
   });
 
+  it('invalidates personal relay lineage before a failing workspace checkout write', async () => {
+    const db = createApplyMetadataDb({
+      parentExists: true,
+      cloudAgentWorktreeId: 'worktree_1',
+      initialGitUrl: 'https://github.com/acme/widgets',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    vi.mocked(recordWorkspaceCheckout).mockRejectedValueOnce(new Error('checkout write failed'));
+
+    await expect(
+      applyMetadataChanges(
+        env,
+        'usr_1',
+        'ses_1',
+        new Map([
+          ['parentId', 'ses_parent'],
+          ['gitBranch', 'kilo/feature'],
+        ])
+      )
+    ).rejects.toThrow('checkout write failed');
+
+    expect(connectionInvalidate).toHaveBeenCalledTimes(1);
+  });
+
   it('returns the persisted row from combined main and parent UPDATEs without a read-back SELECT', async () => {
     const db = createApplyMetadataDb({ initialTitle: null, parentExists: true });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);

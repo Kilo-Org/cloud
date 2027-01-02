@@ -10,6 +10,10 @@ vi.mock('cloudflare:workers', () => ({
 }));
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+const connectionInvalidate = vi.hoisted(() => vi.fn(async () => undefined));
+vi.mock('../dos/UserConnectionDO', () => ({
+  getUserConnectionDO: vi.fn(() => ({ invalidatePersonalRelayLineage: connectionInvalidate })),
+}));
 vi.mock('../dos/SessionAccessCacheDO', () => ({ getSessionAccessCacheDO: vi.fn() }));
 vi.mock('../dos/SessionIngestDO', () => ({
   getSessionIngestDO: vi.fn(() => ({ isRetired: vi.fn(async () => false) })),
@@ -47,6 +51,7 @@ import {
   cloudAgentSessionScopeV2Headers,
 } from '@kilocode/session-ingest-contracts';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
+import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import {
   resolveScopedChildSession,
@@ -188,6 +193,9 @@ describe('Cloud Agent session scope routes', () => {
     vi.resetAllMocks();
     workerUtils.hasOrganizationAccess.mockResolvedValue(true);
     vi.mocked(canCreateCliSessionForUser).mockResolvedValue(true);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      invalidatePersonalRelayLineage: connectionInvalidate,
+    } as never);
   });
 
   it('rejects a blocked or missing user before locking the root or inserting a child', async () => {
@@ -400,6 +408,7 @@ describe('Cloud Agent session scope routes', () => {
         },
         4
       );
+      expect(connectionInvalidate).toHaveBeenCalledTimes(1);
     }
   );
 

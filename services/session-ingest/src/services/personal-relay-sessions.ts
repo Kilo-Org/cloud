@@ -25,6 +25,8 @@ export const PERSONAL_LINEAGE_CACHE_MAX_ENTRIES = 256;
 export const PERSONAL_LINEAGE_CACHE_MAX_TOTAL_WITNESS_NODES = 4_096;
 /** A lineage with more nodes than this is resolved fresh but never cached. */
 export const PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES = 128;
+/** Maximum ancestry nodes walked in SQL, matching the supported witness depth. */
+export const PERSONAL_RELAY_LINEAGE_MAX_DEPTH = PERSONAL_LINEAGE_CACHE_MAX_ENTRY_WITNESS_NODES;
 
 const emptyLineage: ReadonlyMap<string, PersonalLineage> = new Map();
 const emptyWitnessLineage: ReadonlyMap<string, PersonalRelayLineage> = new Map();
@@ -74,20 +76,24 @@ async function readPersonalRelayLineageRows(
 ): Promise<ReadonlyMap<string, PersonalRelayLineage>> {
   if (sessionIds.length === 0) return emptyWitnessLineage;
   const { rows } = await db.execute<LineageRow>(sql`
-    WITH RECURSIVE lineage(id, parent, ancestor, ancestor_parent, path) AS (
-      SELECT session_id, parent_session_id, session_id, parent_session_id,
-             ARRAY[session_id::text]
+    WITH RECURSIVE lineage(id, parent, ancestor, ancestor_parent, depth) AS (
+      SELECT session_id, parent_session_id, session_id, parent_session_id, 1
       FROM ${cli_sessions_v2}
       WHERE ${inArray(cli_sessions_v2.session_id, sessionIds)}
         AND kilo_user_id = ${kiloUserId} AND organization_id IS NULL
       UNION
       SELECT lineage.id, lineage.parent, p.session_id, p.parent_session_id,
-             array_append(lineage.path, p.session_id::text)
+             lineage.depth + 1
       FROM lineage JOIN ${cli_sessions_v2} AS p ON p.session_id = lineage.ancestor_parent
       WHERE p.kilo_user_id = ${kiloUserId} AND p.organization_id IS NULL
-        AND NOT (p.session_id::text = ANY(lineage.path))
+        AND lineage.depth < ${PERSONAL_RELAY_LINEAGE_MAX_DEPTH}
     )
-    SELECT id, parent, ancestor AS root, path FROM lineage WHERE ancestor_parent IS NULL
+    SELECT id, parent,
+           (array_agg(ancestor ORDER BY depth DESC))[1] AS root,
+           array_agg(ancestor ORDER BY depth) AS path
+    FROM lineage
+    GROUP BY id, parent
+    HAVING bool_or(ancestor_parent IS NULL)
   `);
   const rowsById = new Map(rows.map(row => [row.id, row]));
   const result = new Map<string, PersonalRelayLineage>();

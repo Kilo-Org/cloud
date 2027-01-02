@@ -375,4 +375,34 @@ describe('sendWithSessionRetirementFence personal lineage witness validation', (
       expect(stale).toHaveBeenCalledWith(new Set([session]));
     }
   });
+
+  it('validates every distinct witness for one session before releasing the batch', async () => {
+    const otherRoot = 'new-root-session';
+    const otherWitness = [
+      { id: session, parent: otherRoot },
+      { id: otherRoot, parent: null },
+    ];
+    const transaction = vi.fn(async (run: (tx: unknown) => Promise<void>) => {
+      await run(
+        witnessTransaction([
+          lockedRow(session, root),
+          lockedRow(root, null),
+          lockedRow(otherRoot, null),
+        ])
+      );
+    });
+    const send = vi.fn();
+    const stale = vi.fn();
+
+    await sendWithSessionRetirementFence({ transaction } as never, user, [session], send, {
+      personalLineageWitnesses: [
+        { sessionId: session, witness },
+        { sessionId: session, witness: otherWitness },
+      ],
+      onStalePersonalLineage: stale,
+    });
+
+    expect(send).not.toHaveBeenCalled();
+    expect(stale).toHaveBeenCalledWith(new Set([session]));
+  });
 });

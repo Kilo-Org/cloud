@@ -854,12 +854,6 @@ export async function applyMetadataChanges(
     };
   });
 
-  if (workspaceCheckout) {
-    // After commit: worktree deletion locks the worktree before its sessions,
-    // so writing it while holding the session row lock could deadlock.
-    await recordWorkspaceCheckout(db, kiloUserId, workspaceCheckout);
-  }
-
   if (organizationIdWriteApplied) {
     try {
       await getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId);
@@ -885,6 +879,12 @@ export async function applyMetadataChanges(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  if (workspaceCheckout) {
+    // After commit: worktree deletion locks the worktree before its sessions,
+    // so writing it while holding the session row lock could deadlock.
+    await recordWorkspaceCheckout(db, kiloUserId, workspaceCheckout);
   }
 
   // The session card reads the summary from the row. A status change refreshes the cards below;

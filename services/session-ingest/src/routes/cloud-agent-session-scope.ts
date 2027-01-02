@@ -24,6 +24,7 @@ import {
 } from '@kilocode/worker-utils';
 
 import { getSessionAccessCacheDO, type CachedScopedChildAccess } from '../dos/SessionAccessCacheDO';
+import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import {
@@ -341,6 +342,21 @@ async function handleV1Create(
     }
     return { status: 'existing', row: existing } as const;
   });
+
+  if (result.status === 'adopted') {
+    try {
+      const connection = getUserConnectionDO(c.env, { kiloUserId });
+      if (typeof connection.invalidatePersonalRelayLineage === 'function') {
+        await connection.invalidatePersonalRelayLineage();
+      }
+    } catch (error) {
+      console.error('Failed to invalidate personal relay lineage after scoped adoption', {
+        kiloUserId,
+        sessionId: body.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
 
   return respondToV1Create(c, assertion, body.sessionId, result, cacheEpoch);
 }

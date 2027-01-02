@@ -216,3 +216,49 @@ export async function wrappedFetchWithinBudgetRead(
   const response = await fetchWithinBudget(url);
   return untilAborted(response.json(), signal); // reported
 }
+
+export async function allSettledDestructuredFetchRead(url: string): Promise<unknown> {
+  const [settledFetch] = await Promise.allSettled([fetch(url)]);
+  const response = settledFetch.value;
+  await response.json(); // reported
+  return response.text(); // reported
+}
+
+export async function allSettledDestructuredTimedFetchReads(url: string): Promise<unknown> {
+  const [timeoutResult, budgetResult] = await Promise.allSettled([
+    fetchWithTimeout(fetch, url, {}, 1_000),
+    fetchWithinBudget(url),
+  ]);
+  await timeoutResult.value.text(); // reported
+  return budgetResult.value.arrayBuffer(); // reported
+}
+
+export async function allSettledDestructuredBindingReads(url: string): Promise<unknown> {
+  const [bindingResult, helperResult] = await Promise.allSettled([
+    binding.fetch(url),
+    fetchFromBinding(url),
+  ]);
+  await bindingResult.value.blob(); // reported
+  return helperResult.value.bytes(); // reported
+}
+
+export async function promiseAllDestructuredFetchReads(url: string): Promise<unknown> {
+  const [globalRes, timeoutRes, budgetRes, bindingRes, helperRes] = await Promise.all([
+    fetch(url),
+    fetchWithTimeout(fetch, url, {}, 1_000),
+    fetchWithinBudget(url),
+    binding.fetch(url),
+    fetchFromBinding(url),
+  ]);
+  await globalRes.json(); // reported
+  await timeoutRes.text(); // reported
+  await budgetRes.arrayBuffer(); // reported
+  await bindingRes.blob(); // reported
+  return helperRes.formData(); // reported
+}
+
+export async function indexedSettledValueRead(url: string): Promise<unknown> {
+  const settledResults = await Promise.allSettled([fetch(url), binding.fetch(url)]);
+  await settledResults[0].value.json(); // reported
+  return settledResults[1].value.text(); // reported
+}

@@ -9,6 +9,7 @@ import {
   PlatformGatewayTokenResponseSchema,
   PlatformStatusResponseSchema,
 } from '@kilocode/worker-utils';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { PlatformCredentialError, kiloclawPlatformCredential } from './platform-auth';
 import { parseQueueTraceContext, traceHeaders, traceLogFields, type TraceContext } from './trace';
 import type { AppEnv, GmailPushQueueMessage } from './types';
@@ -16,6 +17,7 @@ import type { AppEnv, GmailPushQueueMessage } from './types';
 const MAX_RETRIES = 6;
 const BASE_DELAY_SECONDS = 60;
 const CONTROLLER_FETCH_TIMEOUT_MS = 10_000;
+const MAX_PLATFORM_RESPONSE_BYTES = 64 * 1024;
 
 /** Schema for the base64-decoded Pub/Sub message data from Gmail. */
 const GmailPubSubDataSchema = z.looseObject({
@@ -116,6 +118,17 @@ async function lookupGatewayToken(
       { headers: { [credential.header]: credential.value, ...traceHeaders(trace) } }
     )
   );
+}
+
+async function readBoundedJsonResponse(response: Response): Promise<unknown> {
+  if (response.body === null) {
+    throw new SyntaxError('Response body is missing');
+  }
+  const read = await readBoundedStream(response.body, MAX_PLATFORM_RESPONSE_BYTES);
+  if (!read.ok) {
+    throw new Error(`Response body exceeds ${MAX_PLATFORM_RESPONSE_BYTES} bytes`);
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(read.bytes));
 }
 
 /**
@@ -249,7 +262,7 @@ async function processMessage(
 
     let statusJson: unknown;
     try {
-      statusJson = await statusRes.json();
+      statusJson = await readBoundedJsonResponse(statusRes);
     } catch (error) {
       discardTokenResponse();
       throw error;
@@ -307,7 +320,7 @@ async function processMessage(
 
     let tokenJson: unknown;
     try {
-      tokenJson = await tokenRes.json();
+      tokenJson = await readBoundedJsonResponse(tokenRes);
     } catch {
       console.error(
         `[gmail-push] Failed to parse gateway token response for user ${userId}`,

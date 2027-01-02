@@ -24,7 +24,7 @@ import {
   controlPlaneCloudAgentMcpUrlSchema,
 } from './shared/control-plane-protocol.js';
 import { environmentReferenceSchema } from './environment-build/reference.js';
-import { canonicalOrganizationIdSchema } from './shared/organization-id.js';
+import { PrepareSessionSharedFields, clientProvenanceSchema } from './router/schemas.js';
 import { SessionProfileBundleSchema } from './persistence/schemas.js';
 import {
   isLegacySharedSandboxWorkspace,
@@ -413,20 +413,20 @@ export function deriveWorkspaceRuntimeAuthorization(
 
 const workerPreparationMetadataSchema = z
   .object({
-    platform: z.enum(['github', 'gitlab', 'bitbucket']).optional(),
-    gitUrl: z.url({ protocol: /^https$/ }).optional(),
-    bitbucketWorkspaceUuid: z.uuid().optional(),
-    bitbucketRepositoryUuid: z.uuid().optional(),
+    platform: PrepareSessionSharedFields.platform,
+    gitUrl: PrepareSessionSharedFields.gitUrl,
+    bitbucketWorkspaceUuid: PrepareSessionSharedFields.bitbucketWorkspaceUuid,
+    bitbucketRepositoryUuid: PrepareSessionSharedFields.bitbucketRepositoryUuid,
     createdOnPlatform: z.enum(['cloud-agent', 'cloud-agent-web']).optional(),
-    githubAccessPurpose: z.enum(['agent', 'workflow']).optional(),
-    clientProvenance: z.enum(['browser', 'mobile']).optional(),
-    kilocodeOrganizationId: canonicalOrganizationIdSchema.optional(),
-    githubIntegrationId: z.uuid().optional(),
+    githubAccessPurpose: PrepareSessionSharedFields.githubAccessPurpose,
+    clientProvenance: clientProvenanceSchema.extract(['browser', 'mobile']).optional(),
+    kilocodeOrganizationId: PrepareSessionSharedFields.kilocodeOrganizationId,
+    githubIntegrationId: PrepareSessionSharedFields.githubIntegrationId,
     // These fields are resolved by the web app, not accepted by the scoped MCP tool.
     stackOnWorktreeId: z.never().optional(),
-    baseBranch: z.string().min(1).max(contracts.MAX_GIT_BRANCH_LENGTH).optional(),
-    baseSha: contracts.fullCommitShaCaseInsensitiveSchema.optional(),
-    parentWorktreeId: contracts.cloudAgentWorktreeIdSchema.optional(),
+    baseBranch: PrepareSessionSharedFields.baseBranch,
+    baseSha: PrepareSessionSharedFields.baseSha,
+    parentWorktreeId: PrepareSessionSharedFields.parentWorktreeId,
   })
   .passthrough();
 

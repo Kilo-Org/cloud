@@ -116,6 +116,10 @@
     {
       "name": "test-hygiene",
       "specifier": "./tools/oxlint/test-hygiene/index.ts"
+    },
+    {
+      "name": "own-property-lookup",
+      "specifier": "./tools/oxlint/own-property-lookup/index.ts"
     }
   ],
   "options": {
@@ -1078,6 +1082,20 @@
         "@typescript-eslint/no-unsafe-member-access": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // Model and alias metadata are plain-object dictionaries keyed by upstream
+      // model ids, so dynamic reads must prove the key is an own property.
+      "files": [
+        "packages/web-shared/src/lib/ai-gateway/byok/index.ts",
+        "packages/web-shared/src/lib/ai-gateway/byok/availability.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/gateway-model-metadata.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/model-settings.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/latest-alias-targets.ts"
+      ],
+      "rules": {
+        "own-property-lookup/require-own-property-guard": "error"
       }
     },
     {

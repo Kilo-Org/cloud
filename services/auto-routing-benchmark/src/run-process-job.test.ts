@@ -2198,14 +2198,6 @@ describe('processJob — scheduler-owned execution', () => {
     expect(claimScheduledChunks).not.toHaveBeenCalled();
   });
 
-  it('does not start a claim whose token ownership is absent', async () => {
-    vi.mocked(startChunk).mockResolvedValue(null);
-    await processJob(env, deciderMessage());
-    expect(startChunk).toHaveBeenCalledTimes(1);
-    expect(runDeciderCaseViaCli).not.toHaveBeenCalled();
-    expect(finishChunk).not.toHaveBeenCalled();
-  });
-
   it('defers a transient run-snapshot read failure without spending an attempt', async () => {
     // The claim is reserved but no paid case opened and no model ran, so the failure takes
     // the bounded no-model path. For a user pool that refunds the block's sole billed

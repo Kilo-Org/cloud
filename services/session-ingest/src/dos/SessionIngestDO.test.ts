@@ -4293,7 +4293,20 @@ describe('SessionIngestDO clone primitives', () => {
 
     const deleteObject = vi.fn(async () => {});
     const deleteAlarm = vi.fn(async () => {});
-    const clearSqlite = vi.fn((fn: () => unknown) => fn());
+    const clearSqlite = vi.fn((fn: () => unknown) => {
+      const itemSnapshot = items.map(row => ({ ...row }));
+      const metaSnapshot = new Map(meta);
+      const nextIdSnapshot = nextId;
+      try {
+        return fn();
+      } catch (error) {
+        items.splice(0, items.length, ...itemSnapshot);
+        meta.clear();
+        for (const [key, value] of metaSnapshot) meta.set(key, value);
+        nextId = nextIdSnapshot;
+        throw error;
+      }
+    });
     const state = {
       ...(doName === undefined ? {} : { id: { name: doName } }),
       storage: {
@@ -4500,6 +4513,48 @@ describe('SessionIngestDO clone primitives', () => {
       })
     ).toMatchObject({ status: 'complete' });
     expect(harness.items).toHaveLength(2);
+  });
+
+  it('rolls back staged rows and metadata when a batch insert fails partway', async () => {
+    const harness = makeCloneHarness();
+    const failingRow = {
+      itemId: 'message/b',
+      itemType: 'message' as const,
+      get itemData(): string {
+        throw new Error('insert failed');
+      },
+      itemDataR2Key: null,
+      ingestedAt: 2,
+    };
+
+    await expect(
+      harness.durableObject.stageCloneBatch('usr_test', {
+        sourceSessionId: 'src',
+        destinationSessionId: 'dst',
+        rows: [
+          {
+            itemId: 'message/a',
+            itemType: 'message' as const,
+            itemData: '{}',
+            itemDataR2Key: null,
+            ingestedAt: 1,
+          },
+          failingRow,
+        ],
+        nextCursor: { ingestedAt: 2, id: 2 },
+        rollingDigest: 'digest-failed',
+        copiedItemCount: 2,
+      })
+    ).rejects.toThrow('insert failed');
+
+    expect(harness.items).toEqual([]);
+    expect(harness.meta.size).toBe(0);
+    expect(
+      harness.durableObject.inspectCloneStage({
+        sourceSessionId: 'src',
+        destinationSessionId: 'dst',
+      })
+    ).toEqual({ status: 'empty' });
   });
 
   it('drops a destination running cost when staged rows are written', async () => {

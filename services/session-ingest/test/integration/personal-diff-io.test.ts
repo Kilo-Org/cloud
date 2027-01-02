@@ -786,7 +786,7 @@ it('caches a verified inline personal diff across reads and expires it after the
   });
 });
 
-it('invalidates the cached personal diff on replacement, including a same-timestamp diff', async () => {
+it('does not serve a stale cached personal diff on replacement, including a same-timestamp diff', async () => {
   const id = sessionId('cache-replace');
   const stub = env.SESSION_INGEST_DO.getByName(`${kiloUserId}/${id}`);
   const next = { ...file, file: 'next.ts' };
@@ -836,6 +836,24 @@ it('does not serve a cached personal diff after the organization fence or proof 
     true
   );
   expect(await stub.readPersonalSessionDiff()).toEqual({ kind: 'value', files: [file] });
-  await stub.fencePersonalDiffForOrganization();
-  expect(await stub.readPersonalSessionDiff()).toBeNull();
+  await runInDurableObject(stub, async (instance, state) => {
+    state.storage.sql.exec(
+      "UPDATE ingest_meta SET value = ? WHERE key = 'provenPersonalDiffVersion'",
+      'changed-proof'
+    );
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      // The changed proof reaches readProvenPersonalDiff and misses the cached verification.
+      expect(await instance.readPersonalSessionDiff()).toBeNull();
+      expect(digest).toHaveBeenCalledTimes(1);
+    } finally {
+      digest.mockRestore();
+    }
+    const cache = (instance as unknown as { personalDiffCache: { currentEpoch(): number } })
+      .personalDiffCache;
+    const epochBeforeFence = cache.currentEpoch();
+    await instance.fencePersonalDiffForOrganization();
+    expect(cache.currentEpoch()).toBe(epochBeforeFence + 1);
+    expect(await instance.readPersonalSessionDiff()).toBeNull();
+  });
 });

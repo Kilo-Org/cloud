@@ -4074,56 +4074,60 @@ export class SessionIngestDO extends DurableObject<Env> {
       };
     }
 
-    for (const row of params.rows) {
-      // A copied message row keeps the same contribution rule the ingest path stores, so a
-      // replacement in the destination never reads the copied body either.
-      const costUsd =
-        row.itemType === 'message'
-          ? storedAssistantMessageCostUsd({
-              item_data: row.itemData,
-              item_data_r2_key: row.itemDataR2Key,
-            })
-          : null;
-      this.db
-        .insert(ingestItems)
-        .values({
-          item_id: row.itemId,
-          item_type: row.itemType,
-          item_data: row.itemData,
-          item_data_r2_key: row.itemDataR2Key,
-          ingested_at: row.ingestedAt,
-          cost_usd: costUsd,
-        })
-        .onConflictDoUpdate({
-          target: ingestItems.item_id,
-          set: {
+    // The rows and stage metadata commit together so a failed insert cannot leave partial
+    // cloned rows visible under an unchanged mutation generation.
+    this.ctx.storage.transactionSync(() => {
+      for (const row of params.rows) {
+        // A copied message row keeps the same contribution rule the ingest path stores, so a
+        // replacement in the destination never reads the copied body either.
+        const costUsd =
+          row.itemType === 'message'
+            ? storedAssistantMessageCostUsd({
+                item_data: row.itemData,
+                item_data_r2_key: row.itemDataR2Key,
+              })
+            : null;
+        this.db
+          .insert(ingestItems)
+          .values({
+            item_id: row.itemId,
             item_type: row.itemType,
             item_data: row.itemData,
             item_data_r2_key: row.itemDataR2Key,
             ingested_at: row.ingestedAt,
             cost_usd: costUsd,
-          },
-        })
-        .run();
-    }
+          })
+          .onConflictDoUpdate({
+            target: ingestItems.item_id,
+            set: {
+              item_type: row.itemType,
+              item_data: row.itemData,
+              item_data_r2_key: row.itemDataR2Key,
+              ingested_at: row.ingestedAt,
+              cost_usd: costUsd,
+            },
+          })
+          .run();
+      }
 
+      writeCloneMeta(this.db, 'cloneSourceSessionId', params.sourceSessionId);
+      writeCloneMeta(this.db, 'cloneDestinationSessionId', params.destinationSessionId);
+      // Staged rows are written here, outside the ingest loop, so the running cost no longer
+      // describes them: drop it and let the destination seed from its copied rows once.
+      this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
+      // Keep "no cut key <=> full clone" true on every write, without relying on
+      // resets wiping the whole meta table.
+      if (params.upToMessageId !== undefined) {
+        writeCloneMeta(this.db, 'cloneUpToMessageId', params.upToMessageId);
+      } else {
+        this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'cloneUpToMessageId')).run();
+      }
+      writeCloneMeta(this.db, 'cloneNextCursor', JSON.stringify(params.nextCursor));
+      writeCloneMeta(this.db, 'cloneRollingDigest', params.rollingDigest);
+      writeCloneMeta(this.db, 'cloneCopiedItemCount', String(params.copiedItemCount));
+    });
     this.bumpMutationGeneration();
     this.invalidatePersonalDiffCache();
-    writeCloneMeta(this.db, 'cloneSourceSessionId', params.sourceSessionId);
-    writeCloneMeta(this.db, 'cloneDestinationSessionId', params.destinationSessionId);
-    // Staged rows are written here, outside the ingest loop, so the running cost no longer
-    // describes them: drop it and let the destination seed from its copied rows once.
-    this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
-    // Keep "no cut key <=> full clone" true on every write, without relying on
-    // resets wiping the whole meta table.
-    if (params.upToMessageId !== undefined) {
-      writeCloneMeta(this.db, 'cloneUpToMessageId', params.upToMessageId);
-    } else {
-      this.db.delete(ingestMeta).where(eq(ingestMeta.key, 'cloneUpToMessageId')).run();
-    }
-    writeCloneMeta(this.db, 'cloneNextCursor', JSON.stringify(params.nextCursor));
-    writeCloneMeta(this.db, 'cloneRollingDigest', params.rollingDigest);
-    writeCloneMeta(this.db, 'cloneCopiedItemCount', String(params.copiedItemCount));
 
     return {
       status: 'staged',

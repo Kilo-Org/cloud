@@ -394,7 +394,9 @@ export async function readKiloSdkMessages(
           budget
         );
         if (prefetch !== undefined) {
-          for (const source of upcoming.sources.values()) source.bufferedBeforeAwait = true;
+          for (const source of upcoming.sources.values()) {
+            source.prefetchAwaitBoundary = source.nextFetchSequence;
+          }
         }
       }
     }
@@ -1215,15 +1217,17 @@ type PartHydrationRow = PartStorageRow & {
   compact_item_data: string | null;
   selected_r2_item_data: string | null;
   selection_generation: number;
+  fetchSequence: number;
 };
 
 type PartRowSource = {
   buffered: PartHydrationRow[];
   bufferedOffset: number;
-  bufferedBeforeAwait: boolean;
   compactInlineEligible: boolean;
   fromLookahead: boolean;
   selectionGeneration?: number;
+  nextFetchSequence: number;
+  prefetchAwaitBoundary: number | undefined;
   iterator: Iterator<PartHydrationRow>;
 };
 
@@ -1237,9 +1241,10 @@ function createPartRowSource(
   const source: PartRowSource = {
     buffered: [],
     bufferedOffset: 0,
-    bufferedBeforeAwait: false,
     compactInlineEligible,
     fromLookahead: false,
+    nextFetchSequence: 0,
+    prefetchAwaitBoundary: undefined,
     iterator: undefined as unknown as Iterator<PartHydrationRow>,
   };
   source.iterator = streamMessagePartRows<PartHydrationRow>({
@@ -1272,7 +1277,9 @@ function createPartRowSource(
         .limit(limit)
         .all();
       const generation = getMutationGeneration?.() ?? 0;
-      return rows.map(row => ({ ...row, selection_generation: generation }));
+      const fetchSequence = source.nextFetchSequence;
+      source.nextFetchSequence += 1;
+      return rows.map(row => ({ ...row, selection_generation: generation, fetchSequence }));
     },
   });
   return source;
@@ -1325,8 +1332,7 @@ async function hydrateKiloSdkMessageParts(
     );
   if (
     source.fromLookahead &&
-    mutationGeneration !== undefined &&
-    source.selectionGeneration !== mutationGeneration()
+    (mutationGeneration === undefined || source.selectionGeneration !== mutationGeneration())
   ) {
     // A write interleaved with lookahead prefetch: restart the message's part read so
     // inserted, removed, or replaced rows are reflected in the hydrated page.
@@ -1388,10 +1394,11 @@ async function hydrateKiloSdkMessageParts(
         const currentGeneration = mutationGeneration?.();
         const generationChanged =
           mutationGeneration !== undefined && partRowId.selection_generation !== currentGeneration;
-        let rowCompactInlineEligible = compactInlineEligible && !generationChanged;
-        if (entry.fromBuffer && source.bufferedBeforeAwait) {
-          rowCompactInlineEligible = false;
-        }
+        const fetchedBeforeAwait =
+          source.prefetchAwaitBoundary !== undefined &&
+          partRowId.fetchSequence < source.prefetchAwaitBoundary;
+        const rowCompactInlineEligible =
+          compactInlineEligible && !generationChanged && !fetchedBeforeAwait;
         const { materialized, awaitedExternalIo } =
           await readKiloSdkHistoryCandidateWithCompactInline(
             db,
@@ -1722,9 +1729,9 @@ function collectUpcomingPartRowSources(
       const next = source.iterator.next();
       if (next.done) break;
       source.buffered.push(next.value);
+      remainingUpperBound -= KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES;
       const key = next.value.item_data_r2_key;
       if (key === null) continue;
-      remainingUpperBound -= KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES;
       if (maximumBytesByKey.has(key)) continue;
       maximumBytesByKey.set(key, Math.max(0, remainingUpperBound));
       keys.push(key);
@@ -1998,7 +2005,8 @@ export async function readKiloSdkHistoryCandidate(
     if (
       selectedItemUsable &&
       selectedItem !== undefined &&
-      (mutationGeneration === undefined || mutationGeneration() === selectedItem.generation) &&
+      mutationGeneration !== undefined &&
+      mutationGeneration() === selectedItem.generation &&
       !selectedPrefetchMissingOrFailed()
     ) {
       return selectedItem.item;

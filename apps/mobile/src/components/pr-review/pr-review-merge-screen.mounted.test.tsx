@@ -43,6 +43,7 @@ type MockState = {
   params: Record<string, string | string[]>;
   scope: ProviderPrScope | null;
   queryOptions: CapturedQueryOptions[];
+  sheetMounts: number;
 };
 
 const mock = vi.hoisted((): MockState => ({
@@ -50,6 +51,7 @@ const mock = vi.hoisted((): MockState => ({
   params: {},
   scope: null,
   queryOptions: [],
+  sheetMounts: 0,
 }));
 
 function mockResult(overrides: Partial<MockQueryResult> = {}): MockQueryResult {
@@ -97,9 +99,16 @@ vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'Activ
 vi.mock('@/components/pr-review/pr-form-sheet-chrome', () => ({
   PrFormSheetHeader: 'PrFormSheetHeader',
 }));
-vi.mock('@/components/pr-review/merge/pr-merge-sheet', () => ({
-  PrMergeSheet: 'PrMergeSheet',
-}));
+vi.mock('@/components/pr-review/merge/pr-merge-sheet', async () => {
+  const React = await import('react');
+  function MockPrMergeSheet(props: Record<string, unknown>) {
+    React.useEffect(() => {
+      mock.sheetMounts += 1;
+    }, []);
+    return React.createElement('PrMergeSheet', props);
+  }
+  return { PrMergeSheet: MockPrMergeSheet };
+});
 vi.mock('@/lib/hooks/use-theme-colors', () => ({ useThemeColors: () => ({}) }));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {},
@@ -198,6 +207,7 @@ function oneError(renderer: ReactTestRenderer): ReactTestInstance {
 beforeEach(() => {
   vi.clearAllMocks();
   mock.queryOptions = [];
+  mock.sheetMounts = 0;
   mock.results = {
     overview: mockResult({ data: overviewData }),
     mergeState: mockResult({ data: gitlabMergeState }),
@@ -341,6 +351,33 @@ describe('PrReviewMergeScreen provider-read gating', () => {
     expect(header.props.eyebrow).toBe('org/repo#42');
     const overview = mock.queryOptions.findLast(options => options.queryKey[0] === 'overview');
     expect(overview?.enabled).toBe(true);
+    unmount();
+  });
+
+  it('matches an uppercase expectedHeadSha against the lowercase overview head', async () => {
+    gitlabMergeParams();
+    mock.params = { ...mock.params, expectedHeadSha: overviewData.headSha.toUpperCase() };
+    const { renderer, unmount } = await renderScreen();
+    const sheet = oneSheet(renderer);
+    expect(sheet.props.headSha).toBe(overviewData.headSha);
+    expect(sheet.props.reviewedHeadSha).toBe(overviewData.headSha);
+    unmount();
+  });
+
+  it('remounts the sheet when the reviewed head changes', async () => {
+    gitlabMergeParams();
+    mock.params = { ...mock.params, expectedHeadSha: 'abc123' };
+    const { renderer, unmount } = await renderScreen();
+    expect(oneSheet(renderer).props.reviewedHeadSha).toBe('abc123');
+    expect(mock.sheetMounts).toBe(1);
+
+    mock.params = { ...mock.params, expectedHeadSha: 'def456' };
+    mock.results.overview = mockResult({ data: { ...overviewData, headSha: 'def456' } });
+    act(() => {
+      renderer.update(<PrReviewMergeScreen />);
+    });
+    expect(oneSheet(renderer).props.reviewedHeadSha).toBe('def456');
+    expect(mock.sheetMounts).toBe(2);
     unmount();
   });
 

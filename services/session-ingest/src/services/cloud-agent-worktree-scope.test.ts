@@ -1,13 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type * as WorkerUtils from '@kilocode/worker-utils';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-
-const workerUtils = vi.hoisted(() => ({ hasOrganizationAccess: vi.fn() }));
-vi.mock('@kilocode/worker-utils', async importOriginal => ({
-  ...(await importOriginal<typeof WorkerUtils>()),
-  hasOrganizationAccess: workerUtils.hasOrganizationAccess,
-}));
 
 import type { CloudAgentSessionScopeV2 } from '@kilocode/session-ingest-contracts';
 import {
@@ -37,16 +30,16 @@ const scope: CloudAgentSessionScopeV2 = {
   memberRootKiloSessionIds: [memberRootId],
 };
 
-function node(overrides: Partial<AncestryNode> & Pick<AncestryNode, 'sessionId'>): AncestryNode {
-  return {
-    parentSessionId: null,
-    cloudAgentSessionId: null,
-    cloudAgentSessionScopeId: null,
-    ...overrides,
-  };
-}
+type TargetFields = {
+  sessionId: string;
+  parentSessionId: string | null;
+  organizationId: string | null;
+  cloudAgentSessionId: string | null;
+  cloudAgentSessionScopeId: string | null;
+  cloudAgentWorktreeId: string | null;
+};
 
-function childRow(overrides: Record<string, unknown> = {}) {
+function targetRow(overrides: Partial<TargetFields> = {}): TargetFields {
   return {
     sessionId: childId,
     parentSessionId: memberRootId,
@@ -58,38 +51,56 @@ function childRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeScopeDb() {
-  const selectConditions: SQL[] = [];
-  const selectResults: unknown[][] = [];
-  const ancestryQueries: SQL[] = [];
-
-  function makeSelect() {
-    const chain = {
-      from: () => chain,
-      where: (condition: SQL) => {
-        selectConditions.push(condition);
-        return chain;
-      },
-      limit: () => chain,
-      for: () => chain,
-      orderBy: () => chain,
-      then: (resolve: (rows: unknown[]) => unknown) => resolve(selectResults.shift() ?? []),
-    };
-    return chain;
+function combinedRow(
+  target: TargetFields | null,
+  root: Partial<AncestryNode> & Pick<AncestryNode, 'sessionId'> = {
+    sessionId: memberRootId,
   }
-
+): Record<string, unknown> {
+  if (!target) {
+    return {
+      targetSessionId: null,
+      targetParentSessionId: null,
+      targetOrganizationId: null,
+      targetCloudAgentSessionId: null,
+      targetCloudAgentSessionScopeId: null,
+      targetCloudAgentWorktreeId: null,
+      rootSessionId: null,
+      rootParentSessionId: null,
+      rootCloudAgentSessionId: null,
+      rootCloudAgentSessionScopeId: null,
+    };
+  }
   return {
-    db: {
-      select: vi.fn(makeSelect),
-      execute: vi.fn(async (query: SQL) => {
-        ancestryQueries.push(query);
-        return { rows: selectResults.shift() ?? [] };
-      }),
-    } as never,
-    selectConditions,
-    ancestryQueries,
-    pushRow: (row: unknown | null) => selectResults.push(row === null ? [] : [row]),
-    pushRows: (...rows: unknown[]) => selectResults.push(rows),
+    targetSessionId: target.sessionId,
+    targetParentSessionId: target.parentSessionId,
+    targetOrganizationId: target.organizationId,
+    targetCloudAgentSessionId: target.cloudAgentSessionId,
+    targetCloudAgentSessionScopeId: target.cloudAgentSessionScopeId,
+    targetCloudAgentWorktreeId: target.cloudAgentWorktreeId,
+    rootSessionId: root.sessionId,
+    rootParentSessionId: root.parentSessionId ?? null,
+    rootCloudAgentSessionId: root.cloudAgentSessionId ?? null,
+    rootCloudAgentSessionScopeId: root.cloudAgentSessionScopeId ?? null,
+  };
+}
+
+function makeScopeDb() {
+  const executeQueries: SQL[] = [];
+  const rows: unknown[][] = [];
+  const select = vi.fn(() => {
+    throw new Error('scoped resolution must not execute a separate select');
+  });
+  const execute = vi.fn(async (query: SQL) => {
+    executeQueries.push(query);
+    return { rows: rows.shift() ?? [] };
+  });
+  return {
+    db: { select, execute } as never,
+    select,
+    execute,
+    executeQueries,
+    pushRow: (row: unknown | null) => rows.push(row === null ? [] : [row]),
   };
 }
 
@@ -97,31 +108,64 @@ function queryOf(condition: SQL) {
   return new PgDialect().sqlToQuery(condition);
 }
 
-function expectedScopedLookupSql(organizationId: string | null): string {
-  return organizationId === null
-    ? `("cli_sessions_v2"."session_id" = $1 and ("cli_sessions_v2"."kilo_user_id" = $2 and "cli_sessions_v2"."organization_id" is null and "cli_sessions_v2"."cloud_agent_worktree_id" = $3))`
-    : `("cli_sessions_v2"."session_id" = $1 and ("cli_sessions_v2"."kilo_user_id" = $2 and "cli_sessions_v2"."organization_id" = $3 and "cli_sessions_v2"."cloud_agent_worktree_id" = $4))`;
+function expectSingleStatement(fake: ReturnType<typeof makeScopeDb>) {
+  expect(fake.execute).toHaveBeenCalledTimes(1);
+  expect(fake.select).not.toHaveBeenCalled();
 }
 
 describe('resolveScopedChildSession', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    workerUtils.hasOrganizationAccess.mockResolvedValue(true);
   });
 
-  it('scopes the target lookup by owner, asserted organization, and worktree', async () => {
+  it('resolves the target and ancestry root in one scoped statement', async () => {
+    const fake = makeScopeDb();
+    fake.pushRow(
+      combinedRow(targetRow({ cloudAgentSessionScopeId: 'workspace_root' }), {
+        sessionId: memberRootId,
+        cloudAgentSessionId: 'workspace_root',
+      })
+    );
+
+    const result = await resolveScopedChildSession(fake.db, {
+      kiloUserId: userId,
+      sessionId: childId,
+      scope,
+    });
+
+    expect(result).toEqual({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
+    });
+    expectSingleStatement(fake);
+  });
+
+  it('parameterizes owner, organization, worktree, and membership values in one query', async () => {
     const fake = makeScopeDb();
     fake.pushRow(null);
 
     await resolveScopedChildSession(fake.db, { kiloUserId: userId, sessionId: childId, scope });
 
-    expect(fake.selectConditions).toHaveLength(1);
-    const query = queryOf(fake.selectConditions[0]);
-    expect(query.sql).toBe(expectedScopedLookupSql(organizationId));
-    expect(query.params).toEqual([childId, userId, organizationId, worktreeId]);
+    expectSingleStatement(fake);
+    const query = queryOf(fake.executeQueries[0]);
+    expect(query.sql).toContain('WITH RECURSIVE');
+    expect(query.sql).toContain('scoped_target');
+    expect(query.sql).toContain('"organization_memberships"');
+    expect(query.sql).toContain('"organizations"."deleted_at" is null');
+    expect(query.sql).toContain('"organization_service_accounts"."status" <>');
+    expect(query.sql).toContain('parent.kilo_user_id =');
+    expect(query.sql).toContain('parent.organization_id =');
+    expect(query.sql).toContain('parent.cloud_agent_worktree_id =');
+    expect(query.sql).toContain('NOT (parent.session_id = ANY(ancestry.path))');
+    expect(query.params).toContain(userId);
+    expect(query.params).toContain(organizationId);
+    expect(query.params).toContain(worktreeId);
+    expect(query.params).toContain(childId);
+    expect(query.params).toContain(CLOUD_AGENT_SCOPE_MAX_ANCESTRY_DEPTH);
   });
 
-  it('encodes a personal asserted organization as IS NULL, not any organization', async () => {
+  it('uses IS NULL for personal scope and skips organization membership', async () => {
     const fake = makeScopeDb();
     fake.pushRow(null);
 
@@ -131,224 +175,279 @@ describe('resolveScopedChildSession', () => {
       scope: { ...scope, organizationId: null },
     });
 
-    const query = queryOf(fake.selectConditions[0]);
-    expect(query.sql).toBe(expectedScopedLookupSql(null));
-    expect(query.params).toEqual([childId, userId, worktreeId]);
+    expectSingleStatement(fake);
+    const query = queryOf(fake.executeQueries[0]);
+    expect(query.sql).toContain('"cli_sessions_v2"."organization_id" is null');
+    expect(query.sql).toContain('parent.organization_id IS NULL');
+    expect(query.sql).not.toContain('organization_memberships');
+    expect(query.params).not.toContain(organizationId);
   });
 
-  it('denies a root row on the scoped path without walking ancestry', async () => {
+  it('denies when the target row is absent without issuing a second statement', async () => {
     const fake = makeScopeDb();
-    fake.pushRow(childRow({ parentSessionId: null }));
+    fake.pushRow(null);
+
     const result = await resolveScopedChildSession(fake.db, {
       kiloUserId: userId,
       sessionId: childId,
       scope,
     });
-    expect(result.kind).toBe('denied');
-    expect(fake.selectConditions).toHaveLength(1);
+
+    expect(result).toEqual({ kind: 'denied' });
+    expectSingleStatement(fake);
   });
 
-  it('denies before reading the row when the asserted organization has no current membership', async () => {
-    workerUtils.hasOrganizationAccess.mockResolvedValue(false);
+  it('denies a root target', async () => {
     const fake = makeScopeDb();
+    fake.pushRow(combinedRow(targetRow({ parentSessionId: null }), { sessionId: memberRootId }));
+
+    const result = await resolveScopedChildSession(fake.db, {
+      kiloUserId: userId,
+      sessionId: memberRootId,
+      scope,
+    });
+
+    expect(result).toEqual({ kind: 'denied' });
+    expectSingleStatement(fake);
+  });
+
+  it('denies when no terminal ancestor root was reached', async () => {
+    const fake = makeScopeDb();
+    const row = combinedRow(targetRow());
+    row.rootSessionId = null;
+    row.rootCloudAgentSessionId = null;
+    row.rootCloudAgentSessionScopeId = null;
+    fake.pushRow(row);
+
     const result = await resolveScopedChildSession(fake.db, {
       kiloUserId: userId,
       sessionId: childId,
       scope,
     });
-    expect(result.kind).toBe('denied');
-    expect(fake.selectConditions).toHaveLength(0);
+
+    expect(result).toEqual({ kind: 'denied' });
+    expectSingleStatement(fake);
   });
 
-  it('authorizes a child whose bounded walk reaches an asserted member root', async () => {
+  it('denies a child without a scope id', async () => {
     const fake = makeScopeDb();
-    fake.pushRow(childRow({ cloudAgentSessionScopeId: 'workspace_root' }));
     fake.pushRow(
-      node({
+      combinedRow(targetRow({ cloudAgentSessionScopeId: null }), {
+        sessionId: memberRootId,
+        cloudAgentSessionId: 'workspace_root',
+      })
+    );
+
+    const result = await resolveScopedChildSession(fake.db, {
+      kiloUserId: userId,
+      sessionId: childId,
+      scope,
+    });
+
+    expect(result).toEqual({ kind: 'denied' });
+  });
+
+  it('falls back to the root cloud agent session id only when the root scope id is null', async () => {
+    const fake = makeScopeDb();
+    fake.pushRow(
+      combinedRow(targetRow({ cloudAgentSessionScopeId: 'workspace_root' }), {
         sessionId: memberRootId,
         cloudAgentSessionId: 'workspace_root',
         cloudAgentSessionScopeId: null,
       })
     );
+
     const result = await resolveScopedChildSession(fake.db, {
       kiloUserId: userId,
       sessionId: childId,
       scope,
     });
-    expect(result.kind).toBe('ok');
-    if (result.kind !== 'ok') return;
-    expect(result.rootScopeId).toBe('workspace_root');
-    expect(result.memberRootSessionId).toBe(memberRootId);
-    expect(fake.selectConditions).toHaveLength(1);
-    expect(fake.ancestryQueries).toHaveLength(1);
+
+    expect(result).toEqual({
+      kind: 'ok',
+      rootScopeId: 'workspace_root',
+      memberRootSessionId: memberRootId,
+    });
   });
 
-  it('authorizes a grandchild through an intermediate child', async () => {
+  it('denies when the walk reaches a root that is not an asserted member', async () => {
     const fake = makeScopeDb();
     fake.pushRow(
-      childRow({
-        sessionId: grandchildId,
-        parentSessionId: childId,
-        cloudAgentSessionScopeId: 'workspace_scope',
+      combinedRow(targetRow(), {
+        sessionId: otherRootId,
+        cloudAgentSessionId: 'workspace_other',
       })
     );
-    fake.pushRow(
-      node({
-        sessionId: memberRootId,
-        cloudAgentSessionId: 'workspace_scope',
-        cloudAgentSessionScopeId: 'workspace_scope',
-      })
-    );
+
     const result = await resolveScopedChildSession(fake.db, {
       kiloUserId: userId,
       sessionId: grandchildId,
       scope,
     });
-    expect(result.kind).toBe('ok');
-  });
 
-  it('denies when the walk reaches a root that is not an asserted member', async () => {
-    const fake = makeScopeDb();
-    fake.pushRow(childRow());
-    fake.pushRow(node({ sessionId: otherRootId, cloudAgentSessionId: 'workspace_other' }));
-    const result = await resolveScopedChildSession(fake.db, {
-      kiloUserId: userId,
-      sessionId: childId,
-      scope,
-    });
-    expect(result.kind).toBe('denied');
+    expect(result).toEqual({ kind: 'denied' });
   });
 
   it('denies when the child scope id does not match the reached member root scope', async () => {
     const fake = makeScopeDb();
-    fake.pushRow(childRow({ cloudAgentSessionScopeId: 'workspace_stale' }));
     fake.pushRow(
-      node({
+      combinedRow(targetRow({ cloudAgentSessionScopeId: 'workspace_stale' }), {
         sessionId: memberRootId,
         cloudAgentSessionId: 'workspace_root',
         cloudAgentSessionScopeId: 'workspace_root',
       })
     );
+
     const result = await resolveScopedChildSession(fake.db, {
       kiloUserId: userId,
       sessionId: childId,
       scope,
     });
-    expect(result.kind).toBe('denied');
+
+    expect(result).toEqual({ kind: 'denied' });
   });
 });
 
 describe('resolveScopedCreateParent', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    workerUtils.hasOrganizationAccess.mockResolvedValue(true);
   });
 
-  it('resolves a member-root parent and uses the root cloud agent session id as scope', async () => {
+  it('resolves a member-root parent and uses its cloud agent session id as scope', async () => {
     const fake = makeScopeDb();
-    fake.pushRow(
-      childRow({
-        sessionId: memberRootId,
-        parentSessionId: null,
-        cloudAgentSessionId: 'workspace_root',
-        cloudAgentSessionScopeId: null,
-      })
-    );
+    const target = targetRow({
+      sessionId: memberRootId,
+      parentSessionId: null,
+      cloudAgentSessionId: 'workspace_root',
+      cloudAgentSessionScopeId: null,
+    });
+    const row = combinedRow(target, { sessionId: memberRootId });
+    row.rootSessionId = null;
+    row.rootCloudAgentSessionId = null;
+    row.rootCloudAgentSessionScopeId = null;
+    fake.pushRow(row);
+
     const result = await resolveScopedCreateParent(fake.db, {
       kiloUserId: userId,
       parentSessionId: memberRootId,
       scope,
     });
-    expect(result.kind).toBe('ok');
-    if (result.kind !== 'ok') return;
-    expect(result.memberRootScopeId).toBe('workspace_root');
-    expect(result.parent.cloudAgentSessionScopeId).toBeNull();
+
+    expect(result).toEqual({
+      kind: 'ok',
+      parent: target,
+      memberRoot: target,
+      memberRootScopeId: 'workspace_root',
+    });
+    expectSingleStatement(fake);
+  });
+
+  it('permits a null parent scope and rejects a mismatching non-null parent scope', async () => {
+    const rootFake = makeScopeDb();
+    rootFake.pushRow(
+      combinedRow(
+        targetRow({
+          sessionId: memberRootId,
+          parentSessionId: null,
+          cloudAgentSessionId: 'workspace_root',
+          cloudAgentSessionScopeId: null,
+        }),
+        { sessionId: memberRootId }
+      )
+    );
+    await expect(
+      resolveScopedCreateParent(rootFake.db, {
+        kiloUserId: userId,
+        parentSessionId: memberRootId,
+        scope,
+      })
+    ).resolves.toMatchObject({ kind: 'ok', memberRootScopeId: 'workspace_root' });
+
+    const mismatchFake = makeScopeDb();
+    mismatchFake.pushRow(
+      combinedRow(
+        targetRow({
+          sessionId: childId,
+          parentSessionId: memberRootId,
+          cloudAgentSessionScopeId: 'workspace_other',
+        }),
+        {
+          sessionId: memberRootId,
+          cloudAgentSessionId: 'workspace_root',
+          cloudAgentSessionScopeId: 'workspace_root',
+        }
+      )
+    );
+    await expect(
+      resolveScopedCreateParent(mismatchFake.db, {
+        kiloUserId: userId,
+        parentSessionId: childId,
+        scope,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
   });
 
   it('resolves a child parent only when its walk reaches an asserted member root', async () => {
     const fake = makeScopeDb();
-    fake.pushRow(childRow({ sessionId: childId, cloudAgentSessionScopeId: 'workspace_scope' }));
     fake.pushRow(
-      node({
+      combinedRow(targetRow({ sessionId: childId, cloudAgentSessionScopeId: 'workspace_scope' }), {
         sessionId: memberRootId,
         cloudAgentSessionId: 'workspace_scope',
         cloudAgentSessionScopeId: 'workspace_scope',
       })
     );
+
     const result = await resolveScopedCreateParent(fake.db, {
       kiloUserId: userId,
       parentSessionId: childId,
       scope,
     });
-    expect(result.kind).toBe('ok');
-    if (result.kind !== 'ok') return;
-    expect(result.memberRoot.sessionId).toBe(memberRootId);
+
+    expect(result).toMatchObject({
+      kind: 'ok',
+      parent: { sessionId: childId },
+      memberRoot: { sessionId: memberRootId },
+      memberRootScopeId: 'workspace_scope',
+    });
+    expectSingleStatement(fake);
   });
 
   it('denies a root parent that is not an asserted member root', async () => {
     const fake = makeScopeDb();
-    fake.pushRow(
-      childRow({
+    const row = combinedRow(
+      targetRow({
         sessionId: otherRootId,
         parentSessionId: null,
         cloudAgentSessionId: 'workspace_other',
-      })
+      }),
+      { sessionId: otherRootId }
     );
+    row.rootSessionId = null;
+    row.rootCloudAgentSessionId = null;
+    row.rootCloudAgentSessionScopeId = null;
+    fake.pushRow(row);
+
     const result = await resolveScopedCreateParent(fake.db, {
       kiloUserId: userId,
       parentSessionId: otherRootId,
       scope,
     });
-    expect(result.kind).toBe('denied');
+
+    expect(result).toEqual({ kind: 'denied' });
   });
 
-  it('denies when the scoped parent lookup returns no owned row (cross-worktree, org, or user)', async () => {
+  it('denies a missing owned row with one statement', async () => {
     const fake = makeScopeDb();
     fake.pushRow(null);
+
     const result = await resolveScopedCreateParent(fake.db, {
       kiloUserId: userId,
       parentSessionId: childId,
       scope,
     });
-    expect(result.kind).toBe('denied');
-    const query = queryOf(fake.selectConditions[0]);
-    expect(query.sql).toBe(expectedScopedLookupSql(organizationId));
-    expect(query.params).toEqual([childId, userId, organizationId, worktreeId]);
-  });
 
-  it('scopes every ancestry hop by owner, asserted organization, and worktree', async () => {
-    const fake = makeScopeDb();
-    fake.pushRow(childRow({ sessionId: grandchildId, parentSessionId: childId }));
-    fake.pushRow(
-      node({
-        sessionId: memberRootId,
-        cloudAgentSessionId: 'workspace_scope',
-        cloudAgentSessionScopeId: 'workspace_scope',
-      })
-    );
-    await resolveScopedCreateParent(fake.db, {
-      kiloUserId: userId,
-      parentSessionId: grandchildId,
-      scope,
-    });
-    expect(fake.selectConditions).toHaveLength(1);
-    expect(fake.ancestryQueries).toHaveLength(1);
-    const query = queryOf(fake.ancestryQueries[0]);
-    expect(query.sql).toContain('WITH RECURSIVE ancestry');
-    expect(query.sql).toContain('parent.kilo_user_id =');
-    expect(query.sql).toContain('parent.organization_id =');
-    expect(query.sql).toContain('parent.cloud_agent_worktree_id =');
-    expect(query.sql).toContain('NOT (parent.session_id = ANY(ancestry.path))');
-    expect(query.params).toEqual([
-      childId,
-      userId,
-      organizationId,
-      worktreeId,
-      userId,
-      organizationId,
-      worktreeId,
-      CLOUD_AGENT_SCOPE_MAX_ANCESTRY_DEPTH,
-    ]);
+    expect(result).toEqual({ kind: 'denied' });
+    expectSingleStatement(fake);
   });
 });
 

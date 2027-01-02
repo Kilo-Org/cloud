@@ -15,6 +15,7 @@ import { getOwnershipConditions } from '@/lib/integrations/core/owner';
 const DOLTHUB_TOKEN_URL = 'https://www.dolthub.com/api/oauth/access_token';
 const DOLTHUB_AUTHORIZE_URL = 'https://www.dolthub.com/oauth/authorize';
 const DOLTHUB_API_BASE = 'https://www.dolthub.com/api/v1alpha1';
+const DOLTHUB_REQUEST_TIMEOUT_MS = 10_000;
 
 export const DOLTHUB_SCOPES = ['api_read_write'];
 
@@ -87,6 +88,7 @@ export async function exchangeDoltHubOAuthCode(code: string): Promise<DoltHubTok
       Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`,
     },
     body: body.toString(),
+    signal: AbortSignal.timeout(DOLTHUB_REQUEST_TIMEOUT_MS),
   }).catch(() => {
     throw new Error('DoltHub token exchange request failed');
   });
@@ -115,6 +117,7 @@ export async function refreshDoltHubAccessToken(
       Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`,
     },
     body: body.toString(),
+    signal: AbortSignal.timeout(DOLTHUB_REQUEST_TIMEOUT_MS),
   }).catch(() => {
     throw new Error('DoltHub token refresh request failed');
   });
@@ -325,6 +328,7 @@ export async function getDoltHubUser(
   try {
     response = await fetch(`${DOLTHUB_API_BASE}/user`, {
       headers: { authorization: `token ${token}` },
+      signal: AbortSignal.timeout(DOLTHUB_REQUEST_TIMEOUT_MS),
     });
   } catch {
     // Transport-level failure — DoltHub down, DNS issue, etc. Surface to
@@ -406,6 +410,7 @@ function buildProbeUrl(upstream: string, branch?: string): string {
 async function runProbe(url: string, token: string | null) {
   const response = await fetch(url, {
     headers: token ? { authorization: `token ${token}` } : {},
+    signal: AbortSignal.timeout(DOLTHUB_REQUEST_TIMEOUT_MS),
   }).catch(() => {
     throw new Error('DoltHub repository probe request failed');
   });

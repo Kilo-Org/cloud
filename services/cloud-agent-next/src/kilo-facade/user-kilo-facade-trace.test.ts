@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ModelPreflightModule from '../session/model-preflight.js';
 
 const { buildPayloadMock, metadataMock, preflightExistingPromptModelMock } = vi.hoisted(() => ({
   buildPayloadMock: vi.fn(),
@@ -10,10 +11,14 @@ vi.mock('../db/pg.js', () => ({
   getPgDb: vi.fn(),
 }));
 
-vi.mock('../session/model-preflight.js', () => ({
-  preflightSessionRuntime: vi.fn().mockResolvedValue(undefined),
-  preflightExistingPromptModel: preflightExistingPromptModelMock,
-}));
+vi.mock('../session/model-preflight.js', async importOriginal => {
+  const actual = await importOriginal<typeof ModelPreflightModule>();
+  return {
+    ...actual,
+    preflightSessionRuntime: vi.fn().mockResolvedValue(undefined),
+    preflightExistingPromptModel: preflightExistingPromptModelMock,
+  };
+});
 
 vi.mock('../session/metadata.js', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),

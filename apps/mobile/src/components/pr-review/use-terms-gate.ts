@@ -6,8 +6,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ensureTermsAcceptedOutcome } from '@/components/pr-review/discussion/reply-input';
 import { type PrInlineFailure } from '@/lib/pr-review/inline-failure';
+import { ensureTermsAcceptedOutcome } from '@/lib/pr-review/ugc-terms-gate';
 import { type SurfaceAttempt } from '@/lib/surface-feedback';
 
 export type TermsGate = Readonly<{

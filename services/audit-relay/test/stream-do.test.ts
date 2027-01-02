@@ -462,8 +462,11 @@ describe('StreamDO legacy drain', () => {
     const http = recordingFetch(request => axiomOk(request));
     vi.stubGlobal('fetch', http.impl);
     const stream = uniqueStream('legacy-resume');
-    const stub = getStreamDOStub(env, stream);
+    let stub = getStreamDOStub(env, stream);
     await seedPending(stub, [auditBatch(3, 3, stream)], false);
+    await abortAllDurableObjects();
+    stub = getStreamDOStub(env, stream);
+    await runInDurableObject(stub, async (_instance, state) => state.storage.deleteAlarm());
     expect((await storageView(stub)).alarm).toBeNull();
 
     await stub.resumeLegacyDrain();
@@ -479,8 +482,10 @@ describe('StreamDO legacy drain', () => {
 
   it('resumeLegacyDrain replaces a stale past alarm instead of keeping it armed', async () => {
     const stream = uniqueStream('legacy-resume-stale');
-    const stub = getStreamDOStub(env, stream);
+    let stub = getStreamDOStub(env, stream);
     await seedPending(stub, [auditBatch(3, 3, stream)], false);
+    await abortAllDurableObjects();
+    stub = getStreamDOStub(env, stream);
     const stale = Date.now() - STALE_ALARM_GRACE_MS - 1_000;
     await runInDurableObject(stub, (_instance, state) => state.storage.setAlarm(stale));
 
@@ -495,8 +500,10 @@ describe('StreamDO legacy drain', () => {
     const http = recordingFetch(() => new Response('down', { status: 503 }));
     vi.stubGlobal('fetch', http.impl);
     const stream = uniqueStream('legacy-lost-wake-reply');
-    const stub = getStreamDOStub(env, stream);
+    let stub = getStreamDOStub(env, stream);
     await seedPending(stub, [auditBatch(3, 3, stream)], false);
+    await abortAllDurableObjects();
+    stub = getStreamDOStub(env, stream);
 
     await stub.resumeLegacyDrain(stream);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
@@ -515,8 +522,10 @@ describe('StreamDO legacy drain', () => {
 
   it('serialises resumeLegacyDrain alarm arming with backup state writes', async () => {
     const stream = uniqueStream('legacy-resume-alarm-lock');
-    const stub = getStreamDOStub(env, stream);
+    let stub = getStreamDOStub(env, stream);
     await seedPending(stub, [auditBatch(3, 3, stream)], false);
+    await abortAllDurableObjects();
+    stub = getStreamDOStub(env, stream);
 
     await runInDurableObject(stub, async (instance, state) => {
       // Register the stream once so the measured resume path reaches the alarm write directly.
@@ -635,6 +644,187 @@ describe('StreamDO legacy drain', () => {
 
     await abortAllDurableObjects();
     expect((await storageView(getStreamDOStub(env, stream))).alarm).not.toBeNull();
+  });
+
+  it('lists each wake planning prefix once across a cold start and immediate resume', async () => {
+    const stream = uniqueStream('legacy-wake-work-count');
+    const stub = getStreamDOStub(env, stream);
+    const admittedAt = Date.now() - 30_000;
+    const counts = new Map<string, number>();
+    let restore: (() => void) | undefined;
+    try {
+      await runInDurableObject(stub, async (_instance, state) => {
+        await Promise.all([
+          state.storage.put('pending_parked:000000000001', {
+            fromSeq: 1,
+            toSeq: 1,
+            stream,
+            digest: '0'.repeat(64),
+            envelope: new Uint8Array([1, 2, 3]),
+            admittedAt,
+          }),
+          state.storage.put('dead_letter_backup:row-1', { heldAt: admittedAt }),
+          state.storage.put('dead_letter_backup_conflict:row-1', { heldAt: admittedAt }),
+        ]);
+
+        const storage = state.storage;
+        const originalList = storage.list as unknown as (
+          this: unknown,
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        let owner: object = storage;
+        while (!Object.prototype.hasOwnProperty.call(owner, 'list')) {
+          const parent = Object.getPrototypeOf(owner) as object | null;
+          if (parent === null) break;
+          owner = parent;
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(owner, 'list');
+        Object.defineProperty(owner, 'list', {
+          configurable: true,
+          value: function (this: unknown, ...args: unknown[]) {
+            const prefix = (args[0] as { prefix?: string } | undefined)?.prefix ?? '';
+            counts.set(prefix, (counts.get(prefix) ?? 0) + 1);
+            return originalList.apply(this, args);
+          },
+        });
+        restore = () => {
+          if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
+          else Object.defineProperty(owner, 'list', descriptor);
+        };
+      });
+
+      await abortAllDurableObjects();
+      const restarted = getStreamDOStub(env, stream);
+      await restarted.resumeLegacyDrain(stream);
+    } finally {
+      restore?.();
+    }
+
+    expect(counts.get('pending:')).toBe(1);
+    expect(counts.get('hot_copy:')).toBe(1);
+    expect(counts.get('pending_parked:')).toBe(1);
+    expect(counts.get('dead_letter_backup:')).toBe(1);
+    expect(counts.get('dead_letter_backup_conflict:')).toBe(1);
+    expect(counts.get('dead_letter_backup_expiry:')).toBe(1);
+  });
+
+  it('does not reuse a negative cold-wake snapshot after parked rows arrive', async () => {
+    const stream = uniqueStream('legacy-wake-negative-snapshot');
+    const stub = getStreamDOStub(env, stream);
+    const admittedAt = Date.now() - 30_000;
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_parked:000000000001', {
+        fromSeq: 1,
+        toSeq: 1,
+        stream,
+        digest: '0'.repeat(64),
+        envelope: new Uint8Array([1, 2, 3]),
+        admittedAt,
+      });
+    });
+
+    await stub.resumeLegacyDrain(stream);
+
+    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+      admittedAt + ARCHIVE_RETENTION_MS
+    );
+  });
+
+  it('surfaces a failed wake probe through the awaited path and recovers afterwards', async () => {
+    const stream = uniqueStream('legacy-wake-probe-failure');
+    const stub = getStreamDOStub(env, stream);
+    await runInDurableObject(stub, async (instance, state) => {
+      // Detach the constructor's successful snapshot before installing the failing list.
+      await instance.resumeLegacyDrain(stream);
+      let owner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(owner, 'list')) {
+        const parent = Object.getPrototypeOf(owner) as object | null;
+        if (parent === null) break;
+        owner = parent;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(owner, 'list');
+      Object.defineProperty(owner, 'list', {
+        configurable: true,
+        value: () => Promise.reject(new Error('storage list failed')),
+      });
+      try {
+        await expect(instance.resumeLegacyDrain(stream)).rejects.toThrow('storage list failed');
+      } finally {
+        if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
+        else Object.defineProperty(owner, 'list', descriptor);
+      }
+      await expect(instance.resumeLegacyDrain(stream)).resolves.toBeUndefined();
+    });
+  });
+
+  it('discards a stale wake snapshot when a concurrent hold adds legacy work during resume', async () => {
+    const stream = uniqueStream('legacy-wake-concurrent-hold');
+    const stub = getStreamDOStub(env, stream);
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    await abortAllDurableObjects();
+    const restarted = getStreamDOStub(env, stream);
+
+    await runInDurableObject(restarted, async (instance, state) => {
+      const blockerEntered = deferred<void>();
+      const releaseBlocker = deferred<void>();
+      let armed = false;
+      let blockedOnce = false;
+      let getOwner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(getOwner, 'get')) {
+        const parent = Object.getPrototypeOf(getOwner) as object | null;
+        if (parent === null) break;
+        getOwner = parent;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(getOwner, 'get');
+      const originalGet = state.storage.get as unknown as (
+        this: unknown,
+        ...args: unknown[]
+      ) => Promise<unknown>;
+      Object.defineProperty(getOwner, 'get', {
+        configurable: true,
+        value: async function (this: unknown, ...args: unknown[]) {
+          if (armed && !blockedOnce && args[0] === 'legacy_stream') {
+            blockedOnce = true;
+            blockerEntered.resolve();
+            await releaseBlocker.promise;
+          }
+          return originalGet.apply(this, args);
+        },
+      });
+      try {
+        armed = true;
+        const resumed = instance.resumeLegacyDrain(stream);
+        await blockerEntered.promise;
+        const enqueuedAt = Date.now();
+        await instance.holdDeadLetterBackup({
+          key: deadLetterKey(stream, new Date(enqueuedAt), 'concurrent'),
+          owner: stream,
+          enqueuedAt,
+          messageId: 'concurrent',
+          queue: 'audit-relay-dlq',
+          bytes: new Uint8Array([1, 2, 3]),
+          disposition: {
+            fate: 'waiting',
+            reason: 'test',
+            attempts: 1,
+            final: false,
+            stream,
+            fromSeq: null,
+            toSeq: null,
+          },
+        });
+        releaseBlocker.resolve();
+        await resumed;
+      } finally {
+        releaseBlocker.resolve();
+        if (descriptor === undefined) Reflect.deleteProperty(getOwner, 'get');
+        else Object.defineProperty(getOwner, 'get', descriptor);
+      }
+
+      expect(await state.storage.get('legacy_drained')).toBeUndefined();
+      expect(await state.storage.get('dead_letter_backup_counters')).toBeDefined();
+      expect(await state.storage.getAlarm()).not.toBeNull();
+    });
   });
 
   it('a full slice of rejected pending rows never starves the healthy row behind them', async () => {
@@ -873,11 +1063,14 @@ describe('StreamDO legacy drain', () => {
         admittedAt,
       });
     });
+    await abortAllDurableObjects();
+    const restarted = getStreamDOStub(env, stream);
+    await runInDurableObject(restarted, async (_instance, state) => state.storage.deleteAlarm());
 
-    await stub.resumeLegacyDrain(stream);
-    expect((await storageView(stub)).alarm).toBe(expected);
+    await restarted.resumeLegacyDrain(stream);
+    expect((await storageView(restarted)).alarm).toBe(expected);
 
-    await runInDurableObject(stub, async (_instance, state) => state.storage.deleteAlarm());
+    await runInDurableObject(restarted, async (_instance, state) => state.storage.deleteAlarm());
     await abortAllDurableObjects();
     expect((await storageView(getStreamDOStub(env, stream))).alarm).toBe(expected);
   });

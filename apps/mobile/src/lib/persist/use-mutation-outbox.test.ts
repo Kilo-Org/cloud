@@ -949,23 +949,23 @@ describe('useMutationOutbox concurrent store operations', () => {
     expect(next.isRetired()).toBe(true);
   });
 
-  it('retires a headless store when its last lease is released', async () => {
+  it('retires a headless store when its last pin is released', async () => {
     const store = getMutationOutboxStore('headless-user');
-    store.retain();
+    const unpin = store.pin();
     store.syncIdentity(false);
     await Promise.resolve();
 
     expect(store.isRetired()).toBe(false);
-    store.release();
+    unpin();
     expect(store.isRetired()).toBe(true);
 
     const next = getMutationOutboxStore('headless-user');
     expect(next).toBe(store);
   });
 
-  it('keeps a store retained before syncIdentity alive across the creation microtask', async () => {
+  it('keeps a store pinned before syncIdentity alive across the creation microtask', async () => {
     const store = getMutationOutboxStore('retained-before-sync-user');
-    store.retain();
+    const unpin = store.pin();
     await Promise.resolve();
 
     expect(store.isRetired()).toBe(false);
@@ -975,18 +975,18 @@ describe('useMutationOutbox concurrent store operations', () => {
     await Promise.resolve();
     expect(store.isRetired()).toBe(false);
 
-    store.release();
+    unpin();
     expect(store.isRetired()).toBe(true);
   });
 
-  it('keeps a leased store alive while a subscriber is attached and until both release', async () => {
+  it('keeps a pinned store alive while a subscriber is attached and until both release', async () => {
     const store = getMutationOutboxStore('shared-user');
     const stop = store.subscribe(() => undefined);
-    store.retain();
+    const unpin = store.pin();
     store.syncIdentity(false);
     await Promise.resolve();
 
-    store.release();
+    unpin();
     expect(store.isRetired()).toBe(false);
     stop();
     expect(store.isRetired()).toBe(true);
@@ -996,27 +996,27 @@ describe('useMutationOutbox concurrent store operations', () => {
     const load = deferred<OutboxRow[]>();
     listOutboxRowsMock.mockImplementationOnce(async () => load.promise);
     const store = getMutationOutboxStore('waiter-user');
-    store.retain();
+    const unpin = store.pin();
     store.syncIdentity(false);
     const waiter = store.waitUntilLoaded();
 
-    store.release();
+    unpin();
     load.resolve([safeRetryRow()]);
     await waiter;
     expect(store.isRetired()).toBe(true);
     expect(getMutationOutboxStore('waiter-user')).toBe(store);
   });
 
-  it('keeps a subscribed store alive while a headless lease is held', async () => {
+  it('keeps a subscribed store alive while a headless pin is held', async () => {
     const store = getMutationOutboxStore('mixed-user');
-    store.retain();
+    const unpin = store.pin();
     const stop = store.subscribe(() => undefined);
     store.syncIdentity(false);
     await Promise.resolve();
 
     stop();
     expect(store.isRetired()).toBe(false);
-    store.release();
+    unpin();
     expect(store.isRetired()).toBe(true);
   });
 });

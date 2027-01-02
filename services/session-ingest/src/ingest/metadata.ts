@@ -16,6 +16,7 @@ import {
 
 import type { Env } from '../env';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
+import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { isNeedsInputStatus } from '../dos/session-ingest-attention';
 import {
   mapSessionEventRow,
@@ -240,6 +241,8 @@ export async function applyMetadataChanges(
     : undefined;
   /** True only when an organization_id write was actually applied (authorized claim or explicit null clear). */
   let organizationIdWriteApplied = false;
+  /** True only when a parent_session_id write was actually applied (including a clear or reparent). */
+  let parentSessionIdWriteApplied = false;
 
   /** True only when a title write was actually applied: an agent-generated title over the placeholder, or a native rename. */
   let titleWriteApplied = false;
@@ -695,7 +698,6 @@ export async function applyMetadataChanges(
       };
     }
 
-    let parentSessionIdWriteApplied = false;
     const currentParentSessionId = currentRow.parentSessionId ?? null;
     if (parentSessionId !== undefined) {
       if (currentRow.cloudAgentSessionId != null) {
@@ -852,12 +854,6 @@ export async function applyMetadataChanges(
     };
   });
 
-  if (workspaceCheckout) {
-    // After commit: worktree deletion locks the worktree before its sessions,
-    // so writing it while holding the session row lock could deadlock.
-    await recordWorkspaceCheckout(db, kiloUserId, workspaceCheckout);
-  }
-
   if (organizationIdWriteApplied) {
     try {
       await getSessionAccessCacheDO(env, { kiloUserId }).remove(sessionId);
@@ -868,6 +864,27 @@ export async function applyMetadataChanges(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  if (organizationIdWriteApplied || parentSessionIdWriteApplied) {
+    try {
+      const connection = getUserConnectionDO(env, { kiloUserId });
+      if (typeof connection.invalidatePersonalRelayLineage === 'function') {
+        await connection.invalidatePersonalRelayLineage();
+      }
+    } catch (error) {
+      console.error('Failed to invalidate personal relay lineage after ancestry change', {
+        kiloUserId,
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (workspaceCheckout) {
+    // After commit: worktree deletion locks the worktree before its sessions,
+    // so writing it while holding the session row lock could deadlock.
+    await recordWorkspaceCheckout(db, kiloUserId, workspaceCheckout);
   }
 
   // The session card reads the summary from the row. A status change refreshes the cards below;

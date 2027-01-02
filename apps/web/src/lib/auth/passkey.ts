@@ -700,10 +700,7 @@ export async function verifyAuthentication(
 
 /**
  * Verify the owner for an existing Web session, without issuing a sign-in
- * ticket, and name the credential that verified. A caller that parks the
- * result (a browser continuation) stores the credential id beside the owner
- * and rechecks {@link passkeyCredentialExists} before it finishes, so a
- * passkey deleted after verification cannot complete the parked flow.
+ * ticket, and name the credential that verified.
  */
 export async function verifyAuthenticationOwnerCredential(
   challengeId: string,
@@ -735,24 +732,6 @@ export async function verifyAuthenticationOwner(
     onCredentialOwner
   );
   return userId;
-}
-
-/** Whether the named credential still belongs to the user. */
-export async function passkeyCredentialExists(
-  kiloUserId: string,
-  credentialId: string
-): Promise<boolean> {
-  const [row] = await db
-    .select({ id: passkey_credentials.id })
-    .from(passkey_credentials)
-    .where(
-      and(
-        eq(passkey_credentials.kilo_user_id, kiloUserId),
-        eq(passkey_credentials.credential_id, credentialId)
-      )
-    )
-    .limit(1);
-  return row !== undefined;
 }
 
 /**

@@ -8,7 +8,6 @@ import {
 import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
-  validateControlLogUploadGrant,
   validateSandboxTransferAuthorization,
 } from './sandbox-transfer-grant.js';
 
@@ -94,12 +93,20 @@ describe('sandbox transfer grants', () => {
     expect(validateSandboxTransferAuthorization(`Bearer ${minted.grant}`, secret)).toBeDefined();
   });
 
-  it('validates legacy control log grants only through the legacy validator', () => {
+  it('validates legacy control log grants only when explicitly opted in', () => {
     const legacy = mintControlLogUploadGrant(identity, secret);
     const payload = jwt.decode(legacy) as Record<string, unknown>;
     expect(payload).toMatchObject({ type: 'control_log_upload', identity });
     expect(Number(payload.exp) - Number(payload.iat)).toBe(CONTROL_LOG_GRANT_SECONDS);
-    expect(validateControlLogUploadGrant(`Bearer ${legacy}`, secret)).toEqual(identity);
     expect(validateSandboxTransferAuthorization(`Bearer ${legacy}`, secret)).toBeUndefined();
+    expect(
+      validateSandboxTransferAuthorization(`Bearer ${legacy}`, secret, {
+        allowLegacyControlLogGrant: true,
+      })
+    ).toEqual({
+      identity,
+      scopes: ['logs'],
+      expiresAt: Number(payload.exp) * 1000,
+    });
   });
 });

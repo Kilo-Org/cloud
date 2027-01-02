@@ -1,13 +1,17 @@
 import 'server-only';
 
+import type Stripe from 'stripe';
+
 import {
   ServiceFeeAssessmentWriteConflictError,
   sanitizeServiceFeeAssessmentMetadata,
   type ServiceFeeAssessmentRecord,
   type ServiceFeeAssessmentStore,
 } from '@kilocode/web-shared/lib/service-fees/assessments';
+import type { ServiceFeeCheckoutDependencies } from '@kilocode/web-shared/lib/service-fees/checkout';
 import {
   acquireOrganizationServiceFeeExemptionLock,
+  getEffectiveOrganizationServiceFeeExemption,
   type ActiveOrganizationRef,
   type OrganizationServiceFeeExemptionRecord,
   type OrganizationServiceFeeExemptionStore,
@@ -292,6 +296,35 @@ export function createServiceFeeStores(dbOrTx: ServiceFeeDbOrTx = db): {
   return {
     assessments: createServiceFeeAssessmentStore(dbOrTx),
     exemptions: createOrganizationServiceFeeExemptionStore(dbOrTx),
+  };
+}
+
+export function createTopUpServiceFeeDependencies(client: Stripe): ServiceFeeCheckoutDependencies {
+  const stores = createServiceFeeStores();
+  return {
+    store: stores.assessments,
+    findEffectiveExemption: async (organizationId, at) =>
+      getEffectiveOrganizationServiceFeeExemption({
+        store: stores.exemptions,
+        organizationId,
+        at,
+      }),
+    stripe: client,
+    listCheckoutLineItems: (sessionId, params) =>
+      client.checkout.sessions.listLineItems(sessionId, params),
+    expireCheckoutSession: sessionId => client.checkout.sessions.expire(sessionId),
+    createInvoiceItem: itemParams => client.invoiceItems.create(itemParams),
+    retrieveCheckoutSessionCreated: async paymentIntentId => {
+      try {
+        const listed = await client.checkout.sessions.list({
+          payment_intent: paymentIntentId,
+          limit: 1,
+        });
+        return listed.data[0]?.created ?? null;
+      } catch {
+        return null;
+      }
+    },
   };
 }
 

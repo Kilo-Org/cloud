@@ -17,12 +17,14 @@ import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
   createWorkspaceTeardownState,
   deleteWorktree,
+  canScheduleRetainedWorkspaceDeletion,
   reconcileRetainedWorkspaceRelease,
+  readRetainedWorkspaceTarget,
+  recordRetainedWorkspaceDeletion,
   resumeWorkspaceTeardown,
   retryRetainedWorkspaceReleaseSchedule,
   sameRetainedAllocation,
   retainedWorkspaceReleaseBlockerFor,
-  scheduleRetainedWorkspaceDeletion,
   scheduleRetainedWorkspaceDeletionCleanup,
   scheduleRetainedWorkspaceRelease,
   workspaceDeletionRetryAt,
@@ -1197,9 +1199,11 @@ describe('retained workspace provider timeout recovery', () => {
       provider: { adapter: vi.fn(() => adapter) },
     } as never;
 
-    await expect(
-      settlesWithin(scheduleRetainedWorkspaceDeletion(owners, allocation, 25))
-    ).rejects.toThrow('Retained workspace target read timed out');
+    const platform = createPlatform(allocation, { providerStopAttemptMs: 25 });
+
+    await expect(settlesWithin(readRetainedWorkspaceTarget(platform, owners))).rejects.toThrow(
+      'Retained workspace target read timed out'
+    );
     expect(teardown.retained()).toBeUndefined();
   });
 
@@ -1389,7 +1393,10 @@ describe('retained workspace lifecycle state', () => {
     } as never;
     const platform = createPlatform(allocation);
 
-    await scheduleRetainedWorkspaceDeletion(owners, allocation);
+    expect(canScheduleRetainedWorkspaceDeletion(owners)).toBe(true);
+    const disk = await readRetainedWorkspaceTarget(platform, owners);
+    expect(disk).toBeDefined();
+    expect(recordRetainedWorkspaceDeletion(owners, disk!)).toBe(true);
     expect(target).toHaveBeenCalledTimes(1);
     expect(teardown.retained()).toMatchObject({
       generation: GENERATION,
@@ -1421,7 +1428,10 @@ describe('retained workspace lifecycle state', () => {
 
     const started = { ...releaseRecord, startedAt: 500 };
     teardown.putRelease(started);
-    await scheduleRetainedWorkspaceDeletion(owners, allocation);
+    if (canScheduleRetainedWorkspaceDeletion(owners)) {
+      const disk = await readRetainedWorkspaceTarget(createPlatform(allocation), owners);
+      if (disk) recordRetainedWorkspaceDeletion(owners, disk);
+    }
     expect(target).not.toHaveBeenCalled();
     expect(teardown.release()).toEqual(started);
     expect(teardown.retained()).toBeUndefined();
@@ -1442,11 +1452,13 @@ describe('retained workspace lifecycle state', () => {
       provider: { adapter: vi.fn(() => deferredAdapter) },
     } as never;
 
-    const scheduling = scheduleRetainedWorkspaceDeletion(racingOwners, allocation);
+    expect(canScheduleRetainedWorkspaceDeletion(racingOwners)).toBe(true);
+    const reading = readRetainedWorkspaceTarget(createPlatform(allocation), racingOwners);
     await diskCalled.promise;
     teardown.putRelease(started);
     disk.resolve({ generation: GENERATION, allocationId: ALLOCATION_ID, retained: true });
-    await scheduling;
+    const diskTarget = await reading;
+    expect(recordRetainedWorkspaceDeletion(racingOwners, diskTarget!)).toBe(false);
     expect(teardown.release()).toEqual(started);
     expect(teardown.retained()).toBeUndefined();
   });

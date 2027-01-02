@@ -1,5 +1,6 @@
 import { createElement, type ReactElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
+import { booleanHandler, findAll, findOne, voidHandler } from '@/test/mounted-tree.test-helpers';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SessionPageSheet } from './session-page-sheet';
@@ -75,29 +76,6 @@ async function mountSheet(
   return renderer;
 }
 
-/** The sheet's dismissal request answers whether it may close. */
-function booleanHandler(value: unknown): () => boolean {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => boolean;
-}
-
-/** A host stub keeps the component's own props untyped; these suites call one handler each. */
-function voidHandler(value: unknown): () => void {
-  if (typeof value !== 'function') {
-    throw new TypeError('expected a handler prop');
-  }
-  return value as () => void;
-}
-
-function findByType(
-  root: TestRenderer.ReactTestInstance,
-  type: string
-): TestRenderer.ReactTestInstance[] {
-  return root.findAll(node => typeof node.type === 'string' && (node.type as string) === type);
-}
-
 function findByTestID(
   root: TestRenderer.ReactTestInstance,
   testID: string
@@ -115,11 +93,7 @@ function hostParent(node: TestRenderer.ReactTestInstance): TestRenderer.ReactTes
 }
 
 function sheet(root: TestRenderer.ReactTestInstance): TestRenderer.ReactTestInstance {
-  const found = findByType(root, 'BottomSheet');
-  if (!found[0]) {
-    throw new Error('BottomSheet not found');
-  }
-  return found[0];
+  return findOne(root, 'BottomSheet');
 }
 
 function press(instance: TestRenderer.ReactTestInstance, key: string): void {
@@ -167,8 +141,8 @@ describe('SessionPageSheet mounted', () => {
       const renderer = await mountSheet({
         children: createElement('SheetHeader', { title: 'Details' }),
       });
-      const surfaces = findByType(renderer.root, 'StateSurface');
-      const frames = findByType(renderer.root, 'View');
+      const surfaces = findAll(renderer.root, 'StateSurface');
+      const frames = findAll(renderer.root, 'View');
       expect(surfaces).toHaveLength(1);
       expect(frames).toHaveLength(1);
       expect(surfaces[0] && hostParent(surfaces[0])).toBe(frames[0]);
@@ -177,7 +151,7 @@ describe('SessionPageSheet mounted', () => {
       expect(frames[0]?.props.className).toBeUndefined();
       expect(frames[0]?.props.style).toEqual({ flexGrow: 1 });
       expect(surfaces[0]?.props.className).toBe('flex-1 bg-background');
-      expect(findByType(renderer.root, 'SheetHeader')[0]?.parent).toBe(surfaces[0]);
+      expect(findAll(renderer.root, 'SheetHeader')[0]?.parent).toBe(surfaces[0]);
       act(() => {
         renderer.unmount();
       });
@@ -304,7 +278,7 @@ describe('SessionPageSheet mounted', () => {
     const firstVisible = ordered.find(type => type !== '' && type !== 'SheetFocusSink');
     expect(firstVisible).toBe('SheetHeader');
 
-    const header = findByType(renderer.root, 'SheetHeader')[0];
+    const header = findAll(renderer.root, 'SheetHeader')[0];
     if (!header) {
       throw new Error('header not found');
     }

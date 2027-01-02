@@ -1,6 +1,7 @@
 import { formatGitUrlProject } from '@kilocode/app-shared/git-url-project';
 
 import { type AgentMode, normalizeAgentMode } from '@/components/agents/mode-normalize';
+import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
 import { getNewAgentSessionPath } from '@/components/agents/session-list-routes';
 import { i18n } from '@/i18n';
 import {
@@ -37,20 +38,6 @@ function isValidOwnerRepo(value: string): boolean {
   return segments.length === 2;
 }
 
-function isGitHubUrl(gitUrl: string): boolean {
-  // SCP-style: git@github.com:owner/repo.git (case-insensitive host)
-  if (/^git@github\.com:/i.test(gitUrl)) {
-    return true;
-  }
-  // HTTPS-style: https://github.com/owner/repo.git
-  try {
-    const url = new URL(gitUrl);
-    return url.hostname.toLowerCase() === 'github.com';
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Build query-param prefill values from a session's displayed targets.
  * Each field is included only when non-empty; repo is included only when
@@ -66,7 +53,7 @@ export function buildContinuePrefillParams(input: {
 
   if (input.gitUrl) {
     const project = formatGitUrlProject(input.gitUrl);
-    if (isGitHubUrl(input.gitUrl) && isValidOwnerRepo(project)) {
+    if (detectRepositoryPlatform(input.gitUrl) === 'github' && isValidOwnerRepo(project)) {
       params.repo = project;
     }
   }
@@ -349,9 +336,9 @@ export function shouldAbandonRepoSeed(input: {
 
 /**
  * Resolve a prefill repository to a platform-qualified picker key
- * `platform:fullName`. Continuation prefill is GitHub-only (see
- * `buildContinuePrefillParams` + `isGitHubUrl`), so only a GitHub row may
- * satisfy it: a same-named GitLab/Bitbucket row must never be selected.
+ * `platform:fullName`. A provider-qualified URL resolves against its own
+ * provider; a bare `owner/repo` remains GitHub-only so a same-named
+ * GitLab/Bitbucket row is never selected for it.
  */
 export function resolvePrefillRepoSelection(
   repositories: { platform: string; fullName: string }[],
@@ -361,12 +348,15 @@ export function resolvePrefillRepoSelection(
     return null;
   }
 
-  const targetKey = toRepositoryLookupKey({ platform: 'github', fullName: prefill.repo });
+  const detected = detectRepositoryPlatform(prefill.repo);
+  const platform = detected ?? 'github';
+  const fullName = detected ? formatGitUrlProject(prefill.repo) : prefill.repo;
+  const targetKey = toRepositoryLookupKey({ platform, fullName });
   const match = repositories.find(
     repository =>
-      repository.platform === 'github' && toRepositoryLookupKey(repository) === targetKey
+      repository.platform === platform && toRepositoryLookupKey(repository) === targetKey
   );
-  return match ? toRepositorySelectionKey({ platform: 'github', fullName: match.fullName }) : null;
+  return match ? toRepositorySelectionKey({ platform, fullName: match.fullName }) : null;
 }
 
 /**
@@ -425,8 +415,10 @@ export function describePrefillFallback(input: {
   if (repoDropped && modelDropped) {
     return i18n.t('agentChat.newSession.prefillRepoAndModelUnavailable');
   }
-  if (repoDropped) {
-    return i18n.t('agentChat.newSession.prefillRepoUnavailable', { repo: prefill.repo });
+  if (repoDropped && prefill.repo) {
+    return i18n.t('agentChat.newSession.prefillRepoUnavailable', {
+      repo: formatGitUrlProject(prefill.repo),
+    });
   }
   if (modelDropped) {
     return i18n.t('agentChat.newSession.prefillModelUnavailable', { model: prefill.model });

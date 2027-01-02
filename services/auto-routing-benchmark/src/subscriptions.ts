@@ -306,7 +306,8 @@ async function resolveSnapshotEntries(
         resolveBenchmarkIdentity(config),
         options.fetchImpl,
         undefined,
-        options.ctx
+        options.ctx,
+        { requiredModelIds: models.map(model => model.model) }
       )))
     : null;
   return resolveSubscriptionSnapshot(models, old, catalog, options.daily, options.retryUnresolved);

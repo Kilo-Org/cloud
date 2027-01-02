@@ -1,13 +1,10 @@
 /* eslint-disable import/no-nodejs-modules -- vitest-only guard, reads and compiles Swift sources under Node, never bundled into the app */
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath, URL } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
-import { swiftToolchain, type SwiftToolchain } from '../../src/test/swift-toolchain';
+import { runSwiftChecks, swiftToolchain } from '../../src/test/swift-toolchain';
 
 const iosViewSource = readFileSync(
   new URL('ios/Terminal/ReactNativeSshTerminalView.swift', import.meta.url),
@@ -29,24 +26,6 @@ const androidModuleSource = readFileSync(
 );
 
 const toolchain = swiftToolchain();
-
-function runSwiftChecks([command, ...compilerArgs]: SwiftToolchain): void {
-  const directory = mkdtempSync(join(tmpdir(), 'ssh-terminal-paste-'));
-  const binary = join(directory, 'terminal-paste-tests');
-  try {
-    execFileSync(command, [
-      ...compilerArgs,
-      '-parse-as-library',
-      fileURLToPath(new URL('ios/Terminal/TerminalPaste.swift', import.meta.url)),
-      fileURLToPath(new URL('tests/TerminalPasteTests.swift', import.meta.url)),
-      '-o',
-      binary,
-    ]);
-    expect(execFileSync(binary, { encoding: 'utf8' })).toContain('all checks passed');
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
 
 function iosPasteMethod(): string {
   const start = iosViewSource.indexOf('func paste(text: String)');
@@ -80,7 +59,14 @@ describe('terminal paste bridge contract', () => {
 
   if (toolchain !== undefined) {
     it('executes the native iOS TerminalPaste checks', () => {
-      runSwiftChecks(toolchain);
+      runSwiftChecks(toolchain, {
+        prefix: 'ssh-terminal-paste-',
+        binaryName: 'terminal-paste-tests',
+        sources: [
+          new URL('ios/Terminal/TerminalPaste.swift', import.meta.url),
+          new URL('tests/TerminalPasteTests.swift', import.meta.url),
+        ],
+      });
     });
   }
 });

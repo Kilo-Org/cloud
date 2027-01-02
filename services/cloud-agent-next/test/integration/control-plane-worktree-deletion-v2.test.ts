@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject } from 'cloudflare:test';
+import { reset, runInDurableObject } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import { generateSandboxId, hashToSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
-import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
+import { createMessageId } from '../../src/session/message-id.js';
 import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { createFakeProvider, type FakeProvider } from './helpers/fake-provider.js';
 import type { FakeWrapper } from './helpers/fake-wrapper.js';
@@ -21,33 +21,19 @@ import {
   installSandbox,
   patchAllocation,
 } from './helpers/sandbox-fixture.js';
+import {
+  kiloSessionId,
+  newSessionId,
+  promptPayload,
+  sessions,
+  worktreeId,
+} from './control-plane-session-v2.test-helpers.js';
 import { waitFor } from './wait-for.js';
-
-type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
 
 const USER_ID = 'user_b10_delete';
 const ORG_ID = 'org_b10_delete';
 const OTHER_USER_ID = 'user_b10_delete_other';
 const WRAPPER_ID = 'wr_delete';
-
-function newSessionId(): string {
-  return `workspace_${crypto.randomUUID()}`;
-}
-
-function kiloSessionId(): string {
-  return `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
-}
-
-function messageId(): string {
-  const hex = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
-  const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 14);
-  return `msg_${hex}${suffix}`;
-}
-
-function worktreeId(): string {
-  return `worktree_${crypto.randomUUID()}`;
-}
 
 /** The request-derived checkout directory deletion now uses (Fix 1). */
 function worktreePath(worktree: string): string {
@@ -84,14 +70,6 @@ function metadata(input: {
   });
 }
 
-function promptPayload(id: string): ControlPlanePromptPayload {
-  return {
-    messageId: id,
-    turn: { type: 'prompt', prompt: 'hello' },
-    agent: { mode: 'code', model: 'test/model' },
-  };
-}
-
 async function createWorktreeSession(input: {
   sessionId: string;
   sandboxId: string;
@@ -102,7 +80,7 @@ async function createWorktreeSession(input: {
   const stub = sessions.getByName(sessionDoName(USER_ID, input.sessionId));
   await stub.createSessionWithInitialAdmission({
     metadata: metadata(input),
-    message: promptPayload(messageId()),
+    message: promptPayload(createMessageId()),
     sandboxSelection: {
       provider: 'cloudflare-containers',
       ...(input.sandboxKind === undefined ? {} : { sandboxKind: input.sandboxKind }),

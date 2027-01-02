@@ -6,6 +6,16 @@ import type {
   StackFrame,
 } from '@sentry/core';
 
+import {
+  boundedName,
+  causeChain,
+  constructorName,
+  errorClassName,
+  ownName,
+  readProperty,
+  sqlStateFromError,
+} from './error-shape.js';
+
 export type CloudAgentSentryIdentity = {
   userId?: string;
   orgId?: string;
@@ -181,10 +191,7 @@ export type SentryErrorFacts = {
   rpcOp?: unknown;
 };
 
-const ERROR_CLASS_NAME = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
-const SQLSTATE = /^[0-9A-Z]{5}$/;
 const OPERATION = /^[A-Za-z0-9_-]{1,64}$/;
-const CAUSE_DEPTH = 3;
 
 // Mirrors tRPC's `TRPC_ERROR_CODES_BY_KEY`. A literal set keeps @trpc/server out
 // of the Bun wrapper bundle, which shares this module.
@@ -290,74 +297,6 @@ type DerivedErrorFacts = {
   fingerprint: string[];
 };
 
-// Every read below is guarded: an unreadable getter or proxy must not drop the
-// sanitized event that already exists.
-function readProperty(value: object, key: string): unknown {
-  try {
-    return Reflect.get(value, key);
-  } catch {
-    return undefined;
-  }
-}
-
-function hasOwnProperty(value: object, key: string): boolean {
-  try {
-    return Object.hasOwn(value, key);
-  } catch {
-    return false;
-  }
-}
-
-function asObject(value: unknown): object | undefined {
-  return typeof value === 'object' && value !== null ? value : undefined;
-}
-
-function boundedName(value: unknown): string | undefined {
-  return typeof value === 'string' && ERROR_CLASS_NAME.test(value) ? value : undefined;
-}
-
-function ownName(value: object): string | undefined {
-  return hasOwnProperty(value, 'name') ? boundedName(readProperty(value, 'name')) : undefined;
-}
-
-function constructorName(value: object): string | undefined {
-  const constructor = readProperty(value, 'constructor');
-  if (typeof constructor !== 'function') return undefined;
-  return boundedName(readProperty(constructor, 'name'));
-}
-
-/**
- * An own `name` survives minification as a literal; `constructor.name` covers
- * the standard and unminified classes.
- */
-function errorClassName(value: object): string | undefined {
-  const name = ownName(value);
-  const constructor = constructorName(value);
-  // `pg-protocol` sets `name` to the wire message type, so Pg's error carries the
-  // lowercase label `error` and not a class name. Read the constructor only when
-  // that Pg provenance is present; every other own name stays authoritative.
-  if (name === 'error' && constructor === 'DatabaseError') return constructor;
-  return name ?? constructor;
-}
-
-function isPgDatabaseError(value: object): boolean {
-  return constructorName(value) === 'DatabaseError' || ownName(value) === 'DatabaseError';
-}
-
-function causeChain(exception: unknown): object[] {
-  const chain: object[] = [];
-  const seen = new Set<object>();
-  let current: unknown = exception;
-  while (chain.length <= CAUSE_DEPTH) {
-    const value = asObject(current);
-    if (!value || seen.has(value)) break;
-    seen.add(value);
-    chain.push(value);
-    current = readProperty(value, 'cause');
-  }
-  return chain;
-}
-
 function cloudflareKind(message: string): CloudflareErrorKind | undefined {
   for (const [exact, kind] of CLOUDFLARE_ERROR_EXACT) {
     if (message === exact) return kind;
@@ -443,10 +382,8 @@ function deriveErrorFacts(
         trpcCode = code;
       }
     }
-    if (!isPgDatabaseError(entry) || !hasOwnProperty(entry, 'code')) continue;
-    const code = readProperty(entry, 'code');
-    if (sqlState === undefined && typeof code === 'string' && SQLSTATE.test(code)) {
-      sqlState = code;
+    if (sqlState === undefined) {
+      sqlState = sqlStateFromError(entry);
     }
   }
 

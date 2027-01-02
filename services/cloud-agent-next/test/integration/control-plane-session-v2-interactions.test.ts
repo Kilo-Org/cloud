@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject } from 'cloudflare:test';
+import { reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
@@ -11,38 +11,25 @@ import { parseSessionMetadata } from '../../src/persistence/session-metadata.js'
 import {
   controlPlaneAdmitAnswerPayloadSchema,
   type ControlPlaneAnswerReply,
-  type ControlPlanePromptPayload,
 } from '../../src/shared/control-plane-protocol.js';
 import type { ControlPlaneWrapperFrame } from '../../src/shared/control-plane-protocol.js';
-import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import type { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createFakeProvider } from './helpers/fake-provider.js';
 import { connectAndHello, installSandbox, startWrapperPump } from './helpers/sandbox-fixture.js';
+import {
+  installPeer,
+  kiloSessionId,
+  messageStatus,
+  NATIVE_KILO_TOKEN,
+  newSessionId,
+  promptPayload,
+  sessions,
+} from './control-plane-session-v2.test-helpers.js';
 import { waitFor } from './wait-for.js';
 
-type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
-const sessions = (env as unknown as { SANDBOX_SESSION: SessionNamespace }).SANDBOX_SESSION;
-
-const NATIVE_KILO_TOKEN = FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN;
 const USER_ID = 'user_123';
 const ORG_ID = 'org_123';
-
-function newSessionId(): string {
-  return `workspace_${crypto.randomUUID()}`;
-}
-
-function kiloSessionId(): string {
-  // `containedKiloSessionIdSchema` requires exactly 26 alphanumerics.
-  return `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
-}
-
-function messageId(): string {
-  // `MessageIdSchema`: `msg_` + 12 lowercase hex + 14 base62.
-  const hex = crypto.randomUUID().replaceAll('-', '').slice(0, 12);
-  const suffix = crypto.randomUUID().replaceAll('-', '').slice(0, 14);
-  return `msg_${hex}${suffix}`;
-}
 
 function metadata(input: {
   sessionId: string;
@@ -71,14 +58,6 @@ function metadata(input: {
     },
     lifecycle: { version: 1, timestamp: 1 },
   });
-}
-
-function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptPayload {
-  return {
-    messageId,
-    turn: { type: 'prompt', prompt },
-    agent: { mode: 'code', model: 'test/model' },
-  };
 }
 
 type PromptFrame = Extract<ControlPlaneWrapperFrame, { type: 'session.prompt' }>;
@@ -141,7 +120,7 @@ async function setupSiblingPair(): Promise<{
   const sandboxStub = await installSandbox(sandboxId, provider);
 
   const stubA = sessions.getByName(sessionDoName(USER_ID, sessionA));
-  const messageA = messageId();
+  const messageA = createMessageId();
   await stubA.createSessionWithInitialAdmission({
     metadata: metadata({
       sessionId: sessionA,
@@ -165,7 +144,7 @@ async function setupSiblingPair(): Promise<{
     }),
     sandboxSelection: { provider: 'cloudflare-containers' },
   });
-  const messageB = messageId();
+  const messageB = createMessageId();
   await stubB.send(promptPayload(messageB, 'second'));
 
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
@@ -182,14 +161,6 @@ async function setupSiblingPair(): Promise<{
   });
 
   return { sandboxStub, sessionA, sessionB, stubA, stubB, messageA, messageB, recording, stopPump };
-}
-
-async function messageStatus(
-  stub: DurableObjectStub<SandboxSessionV2>,
-  messageId: string
-): Promise<string | null> {
-  const result = await stub.getMessageResult(messageId);
-  return result.type === 'found' ? result.result.status : null;
 }
 
 /** Every primitive value of a logged field object, including nested values. */
@@ -209,9 +180,7 @@ async function registerOnlySession(): Promise<{
   const sandboxId = await generateSandboxId(sessionId);
   const stub = sessions.getByName(sessionId);
   const peer = new FakeSandboxPeer();
-  await runInDurableObject(stub, instance => {
-    instance.sandboxPeerFor = () => peer;
-  });
+  await installPeer(stub, peer);
   await stub.registerSessionFromMetadata({
     metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
     sandboxSelection: { provider: 'cloudflare-containers' },
@@ -282,7 +251,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
       });
 
       // And the sibling stays usable: a new message is delivered on its route.
-      const followUp = messageId();
+      const followUp = createMessageId();
       await pair.stubB.send(promptPayload(followUp, 'still working'));
       await waitFor(() =>
         expect(pair.recording.prompts.some(frame => frame.payload.messageId === followUp)).toBe(
@@ -388,7 +357,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     async reply => {
       const { sessionId, stub, peer } = await registerOnlySession();
       peer.prepareView = peer.view('ready');
-      const initialMessageId = messageId();
+      const initialMessageId = createMessageId();
       await stub.send(promptPayload(initialMessageId));
       expect(await messageStatus(stub, initialMessageId)).toBe('running');
       const permission = reply.action === 'permission';
@@ -437,7 +406,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
   ])('rejects $type without pausing an unattended message', async ({ type, reply }) => {
     const { sessionId, stub, peer } = await registerOnlySession();
     peer.prepareView = peer.view('ready');
-    const id = messageId();
+    const id = createMessageId();
     await stub.send({ ...promptPayload(id), unattendedMode: 'fail' });
     expect(await messageStatus(stub, id)).toBe('running');
 
@@ -453,8 +422,8 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
   it('interrupts the running message and keeps a queued message', async () => {
     const { sessionId, stub, peer } = await registerOnlySession();
     peer.prepareView = peer.view('ready');
-    const running = messageId();
-    const waiting = messageId();
+    const running = createMessageId();
+    const waiting = createMessageId();
     await stub.send(promptPayload(running));
     expect(await messageStatus(stub, running)).toBe('running');
     peer.deliverResult = 'not_ready';
@@ -471,7 +440,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
   it('retains a live pending interaction when delivery fails, then resolves only the successful retry', async () => {
     const { sessionId, stub, peer } = await registerOnlySession();
     peer.prepareView = peer.view('ready');
-    await stub.send(promptPayload(messageId()));
+    await stub.send(promptPayload(createMessageId()));
     await stub.onEvents({
       events: [{ type: 'permission.asked', properties: { id: 'p_1' } }],
     });
@@ -515,7 +484,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
   it('refuses replies to interactions already resolved by runtime events while a turn is accepted', async () => {
     const { sessionId, stub, peer } = await registerOnlySession();
     peer.prepareView = peer.view('ready');
-    await stub.send(promptPayload(messageId()));
+    await stub.send(promptPayload(createMessageId()));
     await stub.onEvents({
       events: [
         { type: 'question.asked', properties: { id: 'q_1' } },
@@ -606,7 +575,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     // No sandbox route goes ready, so an admitted answer stays queued and the
     // turn stays settled for every attempt below.
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     const before = await stub.getSession();
     const beforeCount = before.type === 'found' ? before.messages.length : -1;
 
@@ -656,7 +625,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('reports a settled answer that carries no text as its own non-terminal refusal', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const before = await stub.getSession();
     if (before.type !== 'found') throw new Error('session disappeared');
@@ -690,7 +659,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     // No sandbox route goes ready, so every prompt stays queued and fills the bound.
     const { sessionId, stub } = await registerOnlySession();
     for (let index = 0; index < QUEUED_MESSAGE_LIMIT; index += 1) {
-      await stub.send(promptPayload(messageId(), `start ${index}`));
+      await stub.send(promptPayload(createMessageId(), `start ${index}`));
     }
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
 
@@ -708,7 +677,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('refuses the preflighted continuation when the queue filled after the preflight', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
@@ -716,7 +685,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
     // The queue fills after the preflight, so admission refuses the turn.
     for (let index = 0; index < QUEUED_MESSAGE_LIMIT - 1; index += 1) {
-      await stub.send(promptPayload(messageId(), `later ${index}`));
+      await stub.send(promptPayload(createMessageId(), `later ${index}`));
     }
     await expect(
       stub.admitAnswerContinuation({ sessionId, reply, intent: continuation.intent })
@@ -733,7 +702,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('reports retry when the session moved on after the preflight', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
@@ -744,7 +713,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
     // the admit, so the continuation this session produces is no longer the one
     // that was preflighted.
     await stub.send({
-      messageId: messageId(),
+      messageId: createMessageId(),
       turn: { type: 'prompt', prompt: 'start elsewhere' },
       agent: { mode: 'code', model: 'other/model' },
     });
@@ -769,14 +738,14 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('admits the retried reply once the caller preflights it again', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
     if (typeof continuation === 'string') throw new Error('expected a continuation');
 
     await stub.send({
-      messageId: messageId(),
+      messageId: createMessageId(),
       turn: { type: 'prompt', prompt: 'start elsewhere' },
       agent: { mode: 'code', model: 'other/model' },
     });
@@ -809,7 +778,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('reports retry when a live turn did not take the reply and nothing resolved it', async () => {
     const { sessionId, stub, peer } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
@@ -817,7 +786,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
     // The queued turn becomes live, then the peer refuses the handoff.
     peer.prepareView = peer.view('ready');
-    await stub.send(promptPayload(messageId(), 'second'));
+    await stub.send(promptPayload(createMessageId(), 'second'));
     const answer = peer.answer.bind(peer);
     await runInDurableObject(stub, () => {
       Object.assign(peer, { answer: async () => 'not_connected' });
@@ -898,7 +867,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('keeps a settled answer pending until its preflighted intent is admitted', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
 
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
@@ -927,7 +896,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('refuses an admit whose intent the session no longer produces', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
@@ -961,7 +930,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('forwards a settled continuation to the live turn that took it over', async () => {
     const { sessionId, stub, peer } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
@@ -969,7 +938,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
     // The route goes ready and the queued turn becomes the live one.
     peer.prepareView = peer.view('ready');
-    await stub.send(promptPayload(messageId(), 'second'));
+    await stub.send(promptPayload(createMessageId(), 'second'));
     await expect(
       stub.admitAnswerContinuation({ sessionId, reply, intent: continuation.intent })
     ).resolves.toBe('sent');
@@ -984,7 +953,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('refuses a continuation that carries a model or text the session does not produce', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
@@ -1022,7 +991,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('admits the preflighted continuation once and refuses a replay for another interaction', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({
       events: [
         { type: 'question.asked', properties: { id: 'q_1' } },
@@ -1105,7 +1074,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
       }),
       sandboxSelection: { provider: 'cloudflare-containers' },
     });
-    await stub.send(promptPayload(messageId(), 'start'));
+    await stub.send(promptPayload(createMessageId(), 'start'));
     await stub.onEvents({ events: [{ type: 'question.asked', properties: { id: 'q_1' } }] });
     const reply = { action: 'answer' as const, questionId: 'q_1', answers: [['yes']] };
     const continuation = await stub.answer({ sessionId, reply });
@@ -1192,7 +1161,7 @@ describe('SandboxSessionV2 Stop, answers and permissions', () => {
 
   it('uses the metadata model when the settled turn is a model-less command', async () => {
     const { sessionId, stub } = await registerOnlySession();
-    const commandId = messageId();
+    const commandId = createMessageId();
     await stub.send({
       messageId: commandId,
       turn: { type: 'command', command: 'init', arguments: '' },

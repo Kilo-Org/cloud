@@ -1,6 +1,8 @@
 import { env, runInDurableObject, SELF } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import type { CallbackJob } from '../../src/callbacks/types.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import {
   routes as routesTable,
@@ -48,6 +50,9 @@ export function isolatedSandboxId(): string {
 }
 export function newSessionId(): string {
   return `workspace_${crypto.randomUUID()}`;
+}
+export function worktreeId(): string {
+  return `worktree_${crypto.randomUUID()}`;
 }
 
 export function kiloSessionId(): string {
@@ -102,11 +107,37 @@ export function promptPayload(messageId: string, prompt = 'hello'): ControlPlane
 
 export async function installPeer(
   stub: DurableObjectStub<SandboxSessionV2>,
-  peer: FakeSandboxPeer
+  peer: FakeSandboxPeer,
+  options?: { workerUrl?: string }
 ) {
   await runInDurableObject(stub, instance => {
+    if (options?.workerUrl !== undefined) {
+      instance.env.WORKER_URL = options.workerUrl;
+    }
     instance.sandboxPeerFor = () => peer;
   });
+}
+
+export type CapturedQueues = { reports: CloudAgentQueueReport[]; callbacks: CallbackJob[] };
+
+/** Replaces both outbound queues with captures the DO reads lazily. */
+export async function installCapturedQueues(
+  stub: DurableObjectStub<SandboxSessionV2>
+): Promise<CapturedQueues> {
+  const captured: CapturedQueues = { reports: [], callbacks: [] };
+  await runInDurableObject(stub, instance => {
+    instance.env.CLOUD_AGENT_REPORT_QUEUE = {
+      send: async (report: CloudAgentQueueReport) => {
+        captured.reports.push(report);
+      },
+    } as never;
+    instance.env.CALLBACK_QUEUE = {
+      send: async (job: CallbackJob) => {
+        captured.callbacks.push(job);
+      },
+    } as never;
+  });
+  return captured;
 }
 
 export async function readAlarm(stub: DurableObjectStub<SandboxSessionV2>): Promise<number | null> {

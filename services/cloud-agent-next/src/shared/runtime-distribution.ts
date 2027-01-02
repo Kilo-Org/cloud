@@ -64,6 +64,12 @@ export type WrapperBundle = {
 
 export const WRAPPER_BUNDLES: readonly WrapperBundle[] = [
   {
+    entry: 'src/review-executor.ts',
+    distName: 'kilo-review-executor',
+    installName: 'kilo-review-executor',
+    executable: true,
+  },
+  {
     entry: 'src/restore-session.ts',
     distName: 'restore-session.js',
     installName: 'kilo-restore-session.js',

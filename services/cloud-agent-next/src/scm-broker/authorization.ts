@@ -7,6 +7,7 @@ import {
   ACCEPTED_CAPABILITY_PREFIXES,
   CAPABILITY_FAMILY_PATTERN_SOURCE,
 } from '@kilocode/worker-utils/scm-capability-contract';
+import { CONTROL_GIT_CREDENTIAL_USERNAMES } from '../shared/runtime-environment.js';
 
 const CAPABILITY_FAMILY = new RegExp(`^${CAPABILITY_FAMILY_PATTERN_SOURCE}`);
 
@@ -83,13 +84,7 @@ export function extractGitCapability(authorization: string | null): Authorizatio
   if (!git.canonical) return NO_AUTHORIZATION_CAPABILITY;
   const extraction = classifyCapability(git.password);
   if (extraction.type !== 'capability') return extraction;
-  if (git.username === 'x-access-token' && extraction.value.provider === 'github') {
-    return extraction;
-  }
-  if (git.username === 'oauth2' && extraction.value.provider === 'gitlab') {
-    return extraction;
-  }
-  if (git.username === 'x-token-auth' && extraction.value.provider === 'bitbucket') {
+  if (git.username === CONTROL_GIT_CREDENTIAL_USERNAMES[extraction.value.provider]) {
     return extraction;
   }
   return { type: 'unsupported_capability' };

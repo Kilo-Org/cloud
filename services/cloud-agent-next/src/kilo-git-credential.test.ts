@@ -4,6 +4,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  CONTROL_GIT_CREDENTIAL_RECORD_PATH,
+  CONTROL_GIT_CREDENTIAL_USERNAMES,
+} from './shared/runtime-environment.js';
+import {
+  GIT_CREDENTIAL_CONTRACT_BEGIN,
+  GIT_CREDENTIAL_CONTRACT_END,
+  renderGitCredentialContractBlock,
+  syncKiloGitCredentialSource,
+} from '../scripts/sync-kilo-git-credential.js';
 
 const scriptPath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -43,14 +53,7 @@ function createHelperHome(): string {
 }
 
 function writeCredentialRecord(home: string, credential: StoredCredential): string {
-  const credentialFile = path.join(
-    home,
-    '.local',
-    'share',
-    'kilo',
-    'cloud-agent',
-    'git-credentials'
-  );
+  const credentialFile = path.join(home, CONTROL_GIT_CREDENTIAL_RECORD_PATH);
   fs.mkdirSync(path.dirname(credentialFile), { recursive: true });
   fs.writeFileSync(
     credentialFile,
@@ -73,14 +76,7 @@ function writeCredentialRecords(
   home: string,
   records: ReadonlyArray<Record<string, string>>
 ): string {
-  const credentialFile = path.join(
-    home,
-    '.local',
-    'share',
-    'kilo',
-    'cloud-agent',
-    'git-credentials'
-  );
+  const credentialFile = path.join(home, CONTROL_GIT_CREDENTIAL_RECORD_PATH);
   fs.mkdirSync(path.dirname(credentialFile), { recursive: true });
   fs.writeFileSync(
     credentialFile,
@@ -746,5 +742,51 @@ describe('kilo-git-credential', () => {
       expect(result.status).toBe(0);
       expectPassword(parseCredential(result.stdout).password, 'kbb1.environment');
     });
+  });
+});
+
+describe('git credential contract', () => {
+  const readScript = () => fs.readFileSync(scriptPath, 'utf8');
+  const withoutGeneratedBlock = (): string => {
+    const source = readScript();
+    const begin = source.indexOf(GIT_CREDENTIAL_CONTRACT_BEGIN);
+    const end = source.indexOf(GIT_CREDENTIAL_CONTRACT_END);
+    expect(begin).toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(begin);
+    return source.slice(0, begin) + source.slice(end + GIT_CREDENTIAL_CONTRACT_END.length);
+  };
+
+  it('keeps the standalone helper synchronized with the canonical contract', () => {
+    const source = readScript();
+    expect(source).toContain(renderGitCredentialContractBlock());
+    expect(syncKiloGitCredentialSource(source)).toBe(source);
+  });
+
+  it('derives the record path and provider usernames solely from the generated block', () => {
+    const outside = withoutGeneratedBlock();
+    expect(outside).not.toContain(CONTROL_GIT_CREDENTIAL_RECORD_PATH);
+    for (const username of Object.values(CONTROL_GIT_CREDENTIAL_USERNAMES)) {
+      expect(outside).not.toContain(username);
+    }
+  });
+
+  it('repairs drifted contract variables', () => {
+    const source = readScript();
+    const drifted = source.replace(
+      /credential_record_relpath='[^']*'/,
+      "credential_record_relpath='stale'"
+    );
+    expect(drifted).not.toBe(source);
+    expect(syncKiloGitCredentialSource(drifted)).toBe(source);
+  });
+
+  it('rejects missing or duplicate contract markers', () => {
+    const source = readScript();
+    expect(() =>
+      syncKiloGitCredentialSource(source.replace(GIT_CREDENTIAL_CONTRACT_BEGIN, ''))
+    ).toThrow();
+    expect(() =>
+      syncKiloGitCredentialSource(`${source}\n${renderGitCredentialContractBlock()}\n`)
+    ).toThrow();
   });
 });

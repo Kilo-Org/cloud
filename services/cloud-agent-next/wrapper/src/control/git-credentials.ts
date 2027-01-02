@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { CONTROL_GIT_CREDENTIAL_RECORD_PATH } from '../../../src/shared/runtime-environment.js';
+import {
+  CONTROL_GIT_CREDENTIAL_PATH_SUFFIX,
+  CONTROL_GIT_CREDENTIAL_PROTOCOL,
+  CONTROL_GIT_CREDENTIAL_RECORD_FIELDS,
+  CONTROL_GIT_CREDENTIAL_RECORD_PATH,
+  gitCredentialUsername,
+  type GitCredentialPlatform,
+} from '../../../src/shared/runtime-environment.js';
 import {
   closePinnedDescriptor,
   ensureTrustedChildDirectory,
@@ -15,8 +22,7 @@ import {
 } from '../control-plane/sandbox-files.js';
 import type { ExecResult } from '../utils.js';
 
-/** Managed Git providers the platform can address a repository URL for. */
-export type GitCredentialPlatform = 'github' | 'gitlab' | 'bitbucket';
+export { gitCredentialUsername, type GitCredentialPlatform };
 
 /** Everything a credential record needs, minus the home it belongs to. */
 type RepositoryCredential = {
@@ -56,18 +62,6 @@ export function gitUrlCarriesCredential(gitUrl: string): boolean {
   }
 }
 
-export function gitCredentialUsername(platform: GitCredentialPlatform | undefined): string {
-  switch (platform) {
-    case 'gitlab':
-      return 'oauth2';
-    case 'bitbucket':
-      return 'x-token-auth';
-    case 'github':
-    case undefined:
-      return 'x-access-token';
-  }
-}
-
 /**
  * Where the image's read-only credential helper reads a per-session record:
  * `scripts/kilo-git-credential` resolves `$SESSION_HOME`, else `$HOME`, and matches
@@ -76,29 +70,6 @@ export function gitCredentialUsername(platform: GitCredentialPlatform | undefine
  */
 export function gitCredentialRecordPath(home: string): string {
   return path.join(home, CONTROL_GIT_CREDENTIAL_RECORD_PATH);
-}
-
-/**
- * The helper record for one repository host. A credential only travels over HTTPS,
- * so any other remote is rejected here rather than written somewhere git could
- * send it as userinfo.
- */
-function repositoryCredentialRecord(credential: RepositoryCredential & { token: string }): string {
-  let repositoryUrl: URL;
-  try {
-    repositoryUrl = new URL(credential.url);
-  } catch {
-    throw new Error('Repository Git credentials require a valid URL');
-  }
-  if (repositoryUrl.protocol !== 'https:' || !repositoryUrl.host) {
-    throw new Error('Repository Git credentials require an HTTPS URL');
-  }
-  const username = gitCredentialUsername(credential.platform);
-  const values = [credential.token, username, repositoryUrl.host];
-  if (values.some(value => value.includes('\r') || value.includes('\n') || value.includes('\0'))) {
-    throw new Error('Repository Git credentials contain invalid characters');
-  }
-  return `protocol=https\nhost=${repositoryUrl.host}\nusername=${username}\npassword=${credential.token}\n`;
 }
 
 /**
@@ -116,24 +87,52 @@ export type GitCredentialSetEntry = {
   platform: GitCredentialPlatform | undefined;
 };
 
-function credentialSetRecord(entry: GitCredentialSetEntry): string {
+/**
+ * The helper record for one repository. A credential only travels over HTTPS,
+ * so any other remote is rejected here rather than written somewhere git could
+ * send it as userinfo. A path-qualified record is written for V2 repository
+ * sets and matched only when Git sends the same path.
+ */
+function formatCredentialRecord(input: {
+  url: string;
+  token: string;
+  platform: GitCredentialPlatform | undefined;
+  qualifiedPath: boolean;
+}): string {
   let repositoryUrl: URL;
   try {
-    repositoryUrl = new URL(entry.url);
+    repositoryUrl = new URL(input.url);
   } catch {
     throw new Error('Repository Git credentials require a valid URL');
   }
-  if (repositoryUrl.protocol !== 'https:' || !repositoryUrl.host) {
+  if (repositoryUrl.protocol !== `${CONTROL_GIT_CREDENTIAL_PROTOCOL}:` || !repositoryUrl.host) {
     throw new Error('Repository Git credentials require an HTTPS URL');
   }
-  const username = gitCredentialUsername(entry.platform);
-  const recordPath = repositoryUrl.pathname.replace(/^\/+/, '').replace(/\.git$/, '');
+  const username = gitCredentialUsername(input.platform);
+  const rawPath = repositoryUrl.pathname.replace(/^\/+/, '');
+  const recordPath = input.qualifiedPath
+    ? CONTROL_GIT_CREDENTIAL_PATH_SUFFIX.length > 0 &&
+      rawPath.endsWith(CONTROL_GIT_CREDENTIAL_PATH_SUFFIX)
+      ? rawPath.slice(0, -CONTROL_GIT_CREDENTIAL_PATH_SUFFIX.length)
+      : rawPath
+    : undefined;
   if (recordPath === '') throw new Error('Repository Git credentials require a repository path');
-  const values = [entry.token, username, repositoryUrl.host, recordPath];
+  const values =
+    recordPath === undefined
+      ? [input.token, username, repositoryUrl.host]
+      : [input.token, username, repositoryUrl.host, recordPath];
   if (values.some(value => value.includes('\r') || value.includes('\n') || value.includes('\0'))) {
     throw new Error('Repository Git credentials contain invalid characters');
   }
-  return `protocol=https\nhost=${repositoryUrl.host}\npath=${recordPath}\nusername=${username}\npassword=${entry.token}\n`;
+  const fields = CONTROL_GIT_CREDENTIAL_RECORD_FIELDS;
+  const lines = [
+    `${fields.protocol}=${CONTROL_GIT_CREDENTIAL_PROTOCOL}`,
+    `${fields.host}=${repositoryUrl.host}`,
+    ...(recordPath === undefined ? [] : [`${fields.path}=${recordPath}`]),
+    `${fields.username}=${username}`,
+    `${fields.password}=${input.token}`,
+  ];
+  return `${lines.join('\n')}\n`;
 }
 
 const CREDENTIAL_RECORD_SEGMENTS = path
@@ -334,7 +333,9 @@ export async function writeGitCredentialRecords(input: {
   for (const credential of input.credentials) {
     if (!credential.token) continue;
     try {
-      records.push(repositoryCredentialRecord({ ...credential, token: credential.token }));
+      records.push(
+        formatCredentialRecord({ ...credential, token: credential.token, qualifiedPath: false })
+      );
     } catch {
       // A non-HTTPS remote has no record.
     }
@@ -384,7 +385,7 @@ export async function requireGitCredentialRecord(
   }
   await replaceCredentialRecord(
     input.home,
-    repositoryCredentialRecord({ ...input, token: input.token })
+    formatCredentialRecord({ ...input, token: input.token, qualifiedPath: false })
   );
 }
 
@@ -402,7 +403,9 @@ export async function writeGitCredentialRecordSet(input: {
     await clearGitCredentialRecord(input.home);
     return;
   }
-  const records = input.entries.map(credentialSetRecord);
+  const records = input.entries.map(entry =>
+    formatCredentialRecord({ ...entry, qualifiedPath: true })
+  );
   await replaceCredentialRecord(input.home, records.join('\n'));
 }
 

@@ -663,7 +663,7 @@ for (const caseDef of CASES) {
       .filter(Boolean);
 
     const policyChanged = changedFiles.some(file =>
-      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
+      /^(?:\.github\/(?:actions\/.+|workflows\/(?:ci|kilo-app-ci|extension-ci|kilo-mcp-catalog|publish-ci-pnpm-seed|uts-production-migrations)\.ya?ml)|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
         file
       )
     );
@@ -1810,6 +1810,8 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
   const { dir, base, git } = fixture;
   const policyPaths = [
     '.github/actions/pnpm-store/action.yml',
+    '.github/workflows/ci.yml',
+    '.github/workflows/extension-ci.yml',
     'scripts/typecheck-all.sh',
     'scripts/lint-all.sh',
     'services/uts/scripts/ci-postgres.ts',
@@ -1854,6 +1856,59 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
         `${rel} triggers full web shards`
       );
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('non-CI workflow changes do not force hosted extension e2e planning', () => {
+  const { dir, base, git } = fixture;
+  const workflowPaths = [
+    '.github/workflows/deploy-production.yml',
+    '.github/workflows/deploy-workers.yml',
+  ];
+  try {
+    for (const rel of workflowPaths) {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, '// touched deploy workflow\n');
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', `touch ${rel}`]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      const plan = buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 1,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] }, rel);
+      const suites = normalizeSuites(plan);
+      assert.equal(
+        suites['extension-ci'].disposition,
+        'not_applicable',
+        `${rel} does not select the hosted extension e2e suite`
+      );
+      assert.deepEqual(
+        suites['extension-ci'].obligations,
+        [],
+        `${rel} has no extension obligations`
+      );
+      assert.equal(
+        plan.tasks.some(task => task.suite === 'extension-ci'),
+        false,
+        `${rel} emits no extension tasks`
+      );
+      assert.equal(suites.ci.disposition, 'execute', `${rel} keeps native CI executable`);
     }
   } finally {
     git(['reset', '--quiet', '--hard', base]);

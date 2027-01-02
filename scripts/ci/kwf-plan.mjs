@@ -50,8 +50,13 @@ const PROFILE_VALUES = new Set(['fast', 'normal', 'postgres', 'isolated', 'hoste
 const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
+// Only workflows that select or call a native CI suite are planner policy
+// inputs. Deployment and release workflows do not gate extension or mobile
+// obligations, and treating every workflow as policy forces hosted Chrome e2e
+// shards into unrelated pull requests whose native extension suite then cannot
+// execute.
 const POLICY_FILE_RE =
-  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+  /^(?:\.github\/(?:actions\/.+|workflows\/(?:ci|kilo-app-ci|extension-ci|kilo-mcp-catalog|publish-ci-pnpm-seed|uts-production-migrations)\.ya?ml)|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([

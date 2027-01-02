@@ -1,4 +1,5 @@
 import type { HonoEnv } from './paid-benchmark-test-harness';
+import { reconcilePaidPayerReceipts } from './paid-benchmark';
 import { describe, it, expect, vi } from 'vitest';
 import {
   LOCAL_STS_ISSUER,
@@ -1294,6 +1295,159 @@ describe('receipt reconciliation', () => {
     expect(countRows('SELECT COUNT(*) AS count FROM paid_attempt_usage')).toBe(
       countRows('SELECT COUNT(DISTINCT usage_id) AS count FROM paid_attempt_usage')
     );
+  });
+
+  it('fast-path retains recorded mixed receipts, retries only unresolved ids, and batches the inspection clock', async () => {
+    const projectId = benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID });
+    const usageIds = [
+      '00000000-0000-4000-8000-000000000001',
+      '00000000-0000-4000-8000-000000000002',
+      '00000000-0000-4000-8000-000000000003',
+      '00000000-0000-4000-8000-000000000004',
+      '00000000-0000-4000-8000-000000000005',
+    ];
+    for (let index = 0; index < usageIds.length; index += 1) {
+      seedAdmitted({
+        id: `mix-${index}`,
+        usageId: usageIds[index]!,
+        assignmentId: `00000000-0000-4000-8000-00000000001${index}`,
+        model: 'vendor/alpha',
+        projectId,
+        updatedAt: `2026-01-01T00:00:0${index}.000Z`,
+      });
+    }
+    const requested: string[][] = [];
+    let reads = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (!request.url.includes(RECEIPT_PATH)) return new Response('{}', { status: 200 });
+      const body = BenchmarkUsageReceiptRequestSchema.parse(await request.json());
+      requested.push(body.usageIds);
+      reads += 1;
+      if (reads > 1) return new Response('unavailable', { status: 503 });
+      return new Response(
+        JSON.stringify({
+          receipts: [
+            { ...receipt(usageIds[0]!, 'vendor/alpha'), microdollars: 0 },
+            receipt(usageIds[1]!, 'vendor/alpha'),
+            {
+              ...receipt(usageIds[2]!, 'vendor/alpha'),
+              status: 'pending',
+              microdollars: null,
+              payerType: null,
+              payerId: null,
+              projectId: null,
+              requestedModel: null,
+              model: null,
+              createdAt: null,
+            },
+            { ...receipt(usageIds[4]!, 'vendor/alpha'), payerId: 'user-2' },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+    const batchSizes: number[] = [];
+    const traced = new Proxy(db, {
+      get(target, property) {
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batchSizes.push(statements.length);
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const now = 1_767_000_000_000;
+    const summary = await reconcilePaidUsageReceipts(paidBindings(traced), {
+      fetchImpl,
+      now,
+      pollDelaysMs: [0, 0],
+    });
+    expect(summary).toEqual({ recorded: 2, pending: 2, mismatched: 1 });
+    // The later failed read only asks for ids that were still pending or omitted.
+    expect(requested).toEqual([usageIds, [usageIds[2], usageIds[3]]]);
+    // Two receipt inserts (2 statements each) and the inspection clock share one batch.
+    expect(batchSizes).toEqual([5]);
+    expect(
+      sqlite
+        .prepare('SELECT usage_id, microdollars FROM paid_attempt_usage ORDER BY usage_id')
+        .all()
+    ).toEqual([
+      { usage_id: usageIds[0], microdollars: 0 },
+      { usage_id: usageIds[1], microdollars: 1234 },
+    ]);
+    expect(
+      sqlite
+        .prepare("SELECT COUNT(*) AS c FROM paid_model_requests WHERE state = 'completed'")
+        .get()
+    ).toEqual({ c: 2 });
+    expect(
+      sqlite
+        .prepare(
+          `SELECT COUNT(*) AS c FROM paid_model_requests
+          WHERE state = 'admitted' AND updated_at = ?`
+        )
+        .get(new Date(now).toISOString())
+    ).toEqual({ c: 3 });
+  });
+
+  it('fast-path payer reconciliation selects admitted rows once and batches the clock', async () => {
+    const projectId = benchmarkProjectId({ scope: 'user', slug: 'pool-one', routerId: ROUTER_ID });
+    const usageId = '00000000-0000-4000-8000-000000000021';
+    seedAdmitted({
+      id: 'payer-fast-1',
+      usageId,
+      assignmentId: '00000000-0000-4000-8000-000000000022',
+      model: 'vendor/alpha',
+      projectId,
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    });
+    const sqls: string[] = [];
+    const batchSizes: number[] = [];
+    const traced = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            sqls.push(sql);
+            return target.prepare(sql);
+          };
+        if (property === 'batch')
+          return async (statements: D1PreparedStatement[]) => {
+            batchSizes.push(statements.length);
+            return target.batch(statements);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const body = BenchmarkUsageReceiptRequestSchema.parse(await request.json());
+      return new Response(
+        JSON.stringify({ receipts: body.usageIds.map(id => receipt(id, 'vendor/alpha')) }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    };
+    const summary = await reconcilePaidPayerReceipts(paidBindings(traced), {
+      ownerType: 'user',
+      ownerId: 'user-1',
+      fetchImpl,
+      now: 1_767_000_000_000,
+    });
+    expect(summary).toEqual({ recorded: 1, pending: 0, mismatched: 0 });
+    const admissionReads = sqls.filter(
+      sql =>
+        sql.includes('FROM paid_model_requests') &&
+        sql.includes("state = 'admitted'") &&
+        sql.includes('owner_type = ?')
+    );
+    expect(admissionReads).toHaveLength(1);
+    expect(admissionReads[0]).toContain('SELECT * FROM paid_model_requests');
+    expect(sqls.some(sql => /SELECT id FROM paid_model_requests/i.test(sql))).toBe(false);
+    // The receipt insert/transition group and the inspection clock share one batch.
+    expect(batchSizes).toEqual([3]);
   });
 
   it('keeps 1+3 polling for direct reads but reads once per background tick', async () => {

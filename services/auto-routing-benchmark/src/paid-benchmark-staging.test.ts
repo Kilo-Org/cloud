@@ -14,7 +14,6 @@ import {
   enqueuePaidCaseBatchStatements,
   planSlotAt,
   planSlotCount,
-  paidRunIdForRequest,
   CATALOG,
   ENGINE,
   CASES,
@@ -36,6 +35,7 @@ import {
   countRows,
   paidRequestRow,
   setCatalog,
+  setDb,
   setupPaidBenchmarkHarness,
 } from './paid-benchmark-test-harness';
 
@@ -477,7 +477,6 @@ describe('paid request staging liveness', () => {
     const at = new Date().toISOString();
     for (let index = 0; index < 3; index += 1) {
       const requestId = crypto.randomUUID();
-      const runId = paidRunIdForRequest('efficient', requestId);
       sqlite
         .prepare(
           `INSERT INTO paid_benchmark_requests
@@ -507,16 +506,8 @@ describe('paid request staging liveness', () => {
           VALUES (?, ?, 'vendor/alpha', 'high', 0, 'case-a', 'running', 0, 0, NULL, ?)`
         )
         .run(requestId, ENGINE, at);
-      sqlite
-        .prepare(
-          `INSERT INTO benchmark_runs
-            (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
-              max_concurrency, repetitions, engine_identity, benchmark_user_id,
-              benchmark_org_id, admission_marker)
-          VALUES (?, 'efficient', 'decider', 'platform', 'running', ?, 0.7, 1, 0, 3, ?,
-            'bot-internal-1', 'bench-org', ?)`
-        )
-        .run(runId, at, ENGINE, crypto.randomUUID());
+      // No benchmark_runs row exists: the prefetched status proves the run is missing, so
+      // the launch-repair path still performs one bounded per-request read.
     }
 
     const captured: string[] = [];
@@ -734,6 +725,96 @@ describe('paid request staging liveness', () => {
       .prepare('UPDATE paid_benchmark_requests SET plan_cases = ? WHERE id = ?')
       .run(planSlotCount(plan), requestId);
   }
+
+  it('fast-path caches preparing plans, expires them, and invalidates on termination', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    replaceSeededPlan(requestId!, singleWidePlan());
+    const captured: string[] = [];
+    const traced = recordingDb(captured);
+    const env = paidBindings(traced);
+    const planReads = () =>
+      captured.filter(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes')).length;
+    const now = Date.now();
+
+    const first = await reconcilePaidBenchmarkRequests(env, { now });
+    expect(first.closed).toEqual([]);
+    expect(requestState(requestId!).status).toBe('preparing');
+    expect(planReads()).toBe(1);
+
+    // A second tick reuses the decoded plan without touching the quote blob.
+    const second = await reconcilePaidBenchmarkRequests(env, { now: now + MINUTE_MS });
+    expect(second.closed).toEqual([]);
+    expect(planReads()).toBe(1);
+
+    // Past the cache TTL the next tick revalidates from durable storage.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 11 * MINUTE_MS);
+    try {
+      await reconcilePaidBenchmarkRequests(env, { now: now + 2 * MINUTE_MS });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(planReads()).toBe(2);
+
+    // Observing the abandoned request terminate drops its cached plan; if the same row is
+    // observed preparing again it must re-read the quote rather than reuse the old entry.
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET last_staged_at = ? WHERE id = ?')
+      .run(new Date(now - 2 * 60 * MINUTE_MS).toISOString(), requestId!);
+    const closed = await reconcilePaidBenchmarkRequests(env, { now: now + 3 * MINUTE_MS });
+    expect(closed.closed).toEqual([requestId]);
+    expect(requestState(requestId!).status).toBe('failed');
+    sqlite
+      .prepare(
+        `UPDATE paid_benchmark_requests SET status = 'preparing', last_staged_at = ?,
+          plan_cases = ? WHERE id = ?`
+      )
+      .run(new Date(now).toISOString(), WIDE_SLOTS, requestId!);
+    await reconcilePaidBenchmarkRequests(env, { now: now + 4 * MINUTE_MS });
+    expect(planReads()).toBe(3);
+  }, 120_000);
+
+  it('fast-path scopes cached plans to the D1 identity and never caches invalid plans', async () => {
+    const [requestId] = seedPreparingRequests(1);
+    replaceSeededPlan(requestId!, singleWidePlan());
+    const capturedOne: string[] = [];
+    const capturedTwo: string[] = [];
+    const envOne = paidBindings(recordingDb(capturedOne));
+    const envTwo = paidBindings(recordingDb(capturedTwo));
+    const reads = (captured: string[]) =>
+      captured.filter(sql => sql.includes('SELECT id, plan FROM paid_benchmark_quotes')).length;
+    const now = Date.now();
+    await reconcilePaidBenchmarkRequests(envOne, { now });
+    await reconcilePaidBenchmarkRequests(envOne, { now: now + MINUTE_MS });
+    expect(reads(capturedOne)).toBe(1);
+    // A different D1 binding must not observe the first binding's cached entry.
+    await reconcilePaidBenchmarkRequests(envTwo, { now: now + 2 * MINUTE_MS });
+    expect(reads(capturedTwo)).toBe(1);
+
+    // A malformed stored plan is reported as empty on every poll and never cached.
+    const [brokenId] = seedPreparingRequests(1);
+    const brokenQuote = paidRequestRow(brokenId!).quote_id;
+    sqlite
+      .prepare('UPDATE paid_benchmark_quotes SET plan = ? WHERE id = ?')
+      .run('{not json', brokenQuote);
+    const capturedBroken: string[] = [];
+    setDb(recordingDb(capturedBroken));
+    const brokenRow = paidRequestRow(brokenId!);
+    const poll = () =>
+      post({
+        action: 'progress',
+        ownerType: 'user',
+        ownerId: brokenRow.owner_id,
+        routerId: brokenRow.router_id,
+        requestId: brokenId!,
+      });
+    expect((await progressBody(await poll())).status).toBe('empty');
+    expect((await progressBody(await poll())).status).toBe('empty');
+    expect(
+      capturedBroken.filter(
+        sql => sql.includes('FROM paid_benchmark_quotes') && sql.includes('WHERE id = ?')
+      )
+    ).toHaveLength(2);
+  }, 120_000);
 
   it('reconciles preparing plans without a length(plan) pre-read', async () => {
     const [requestId] = seedPreparingRequests(1);

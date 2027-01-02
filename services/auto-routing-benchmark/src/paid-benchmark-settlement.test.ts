@@ -397,6 +397,150 @@ describe('terminal paid run', () => {
     ).toBe(SLOTS);
   });
 
+  it('fast-path skips the launcher when prefetched run status proves the run exists', async () => {
+    const { requestId } = await startStagedRequest();
+    const planJson = (
+      sqlite
+        .prepare('SELECT plan FROM paid_benchmark_quotes WHERE id = ?')
+        .get(paidRequestRow(requestId).quote_id) as { plan: string }
+    ).plan;
+    const siblingId = 'fast-path-sibling';
+    const siblingQuote = 'fast-path-sibling-quote';
+    const at = '2026-01-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES (?, 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, '{}', ?, 100, 100, 0,
+          '2027-01-01T00:00:00.000Z', ?, ?, ?)`
+      )
+      .run(
+        siblingQuote,
+        '22222222-2222-4222-8222-222222222222',
+        ENGINE,
+        planJson,
+        siblingId,
+        at,
+        at
+      );
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+            context, created_at, updated_at, activated_at)
+        VALUES (?, 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, 'active', ?, 100, 100,
+          0, 1, 1, NULL, 'user-2', '{}', ?, ?, ?)`
+      )
+      .run(siblingId, '22222222-2222-4222-8222-222222222222', ENGINE, siblingQuote, at, at, at);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, ?, 'vendor/alpha', 'high', 0, 'case-a', 'running', 0, 0, NULL, ?)`
+      )
+      .run(siblingId, ENGINE, at);
+    const siblingRunId = paidRunIdForRequest('efficient', siblingId);
+    sqlite
+      .prepare(
+        `INSERT INTO benchmark_runs
+          (id, router, kind, purpose, status, started_at, min_accuracy, switch_cost_factor,
+            max_concurrency, repetitions, engine_identity, benchmark_user_id, benchmark_org_id,
+            admission_marker)
+        VALUES (?, 'efficient', 'decider', 'platform', 'running', ?, 0.7, 1, 0, 3, ?,
+          'bot-internal-1', 'bench-org', ?)`
+      )
+      .run(siblingRunId, at, ENGINE, crypto.randomUUID());
+
+    const captured: string[] = [];
+    const traced = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(traced));
+    expect(summary.failed).toEqual([]);
+    expect(summary.staged).toBe(2);
+    expect(
+      captured.filter(
+        sql => sql.includes('SELECT id, status FROM benchmark_runs') && sql.includes('json_each')
+      )
+    ).toHaveLength(1);
+    // Neither request re-entered the launcher's authoritative plan/config probes.
+    expect(
+      captured.some(
+        sql =>
+          sql.includes('SELECT * FROM paid_benchmark_requests WHERE id = ?') ||
+          sql.includes('SELECT plan FROM paid_benchmark_quotes WHERE id = ?') ||
+          sql.includes('FROM benchmark_config')
+      )
+    ).toBe(false);
+  });
+
+  it('fast-path retains the launch repair path when the run is missing', async () => {
+    const siblingId = 'fast-path-missing-run';
+    const siblingQuote = 'fast-path-missing-run-quote';
+    const at = '2026-01-01T00:00:00.000Z';
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_quotes
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, context, plan, estimate_microdollars, maximum_microdollars,
+            plan_cases, expires_at, started_request_id, created_at, updated_at)
+        VALUES (?, 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, '{}', '{}', 0, 0, 0,
+          '2027-01-01T00:00:00.000Z', ?, ?, ?)`
+      )
+      .run(siblingQuote, '22222222-2222-4222-8222-222222222222', ENGINE, siblingId, at, at);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests
+          (id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, plan_cases, staged_cases, pause_reason, actor_user_id,
+            context, created_at, updated_at, activated_at)
+        VALUES (?, 'user', 'user-2', NULL, 'efficient', ?, 'pool-v1', ?, 'active', ?, 0, 0,
+          0, 1, 1, NULL, 'user-2', '{}', ?, ?, ?)`
+      )
+      .run(siblingId, '22222222-2222-4222-8222-222222222222', ENGINE, siblingQuote, at, at, at);
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases
+          (request_id, engine_identity, model, variant, rep, case_id, status, covered_by_kilo,
+            charged_microdollars, reason, updated_at)
+        VALUES (?, ?, 'vendor/alpha', 'high', 0, 'case-a', 'running', 0, 0, NULL, ?)`
+      )
+      .run(siblingId, ENGINE, at);
+    const captured: string[] = [];
+    const traced = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+    // A single active request does not batch-prefetch; with no run row the launcher must
+    // still run its repair path (its request read proves it was not skipped).
+    const summary = await reconcilePaidBenchmarkRequests(paidBindings(traced));
+    expect(summary.failed).toEqual([]);
+    expect(
+      captured.some(sql => sql.includes('SELECT * FROM paid_benchmark_requests WHERE id = ?'))
+    ).toBe(true);
+  });
+
   it('completes a request whose final case settles while its run completes', async () => {
     // The count that gates the close observes live rows; the settle and the run completion
     // commit after that count and before the guarded close executes. The close's in-batch sync

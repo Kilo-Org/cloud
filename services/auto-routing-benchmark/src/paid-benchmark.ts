@@ -175,6 +175,8 @@ const STAGE_ABANDON_MS = 60 * 60 * 1000;
 const STAGE_ACTIVATION_GRACE_MS = 2 * STAGE_ABANDON_MS;
 /** A deferred native usage row lags its response by a moment; poll briefly, then disclose. */
 const RECEIPT_POLL_DELAYS_MS = [250, 500, 1_000];
+/** Admission tries one immediate bounded reread before falling back to delayed retries. */
+export const PAID_RECEIPT_ADMISSION_POLL_DELAYS_MS = [0, ...RECEIPT_POLL_DELAYS_MS] as const;
 /**
  * Usage receipt rows per D1 batch: each admitted row contributes three statements, so this
  * keeps a batch well inside D1's statement limits while replacing one round trip per row.
@@ -205,6 +207,25 @@ type PaidBenchmarkEnv = HonoEnv['Bindings'];
 /** The bindings a receipt read needs; a caller can pass its own narrower Worker env. */
 type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'STS'> &
   WebInternalAuthEnv & { KILO_WEB_API_BASE_URL: string; STS_ENVIRONMENT?: string } & StsBrokerEnv;
+
+/** One admitted model request considered by receipt reconciliation. */
+type AdmittedReceiptRow = {
+  id: string;
+  engine_identity: string;
+  model: string;
+  variant: string;
+  rep: number;
+  case_id: string;
+  generation: number;
+  pool_request_id: string | null;
+  owner_type: BenchmarkPayerType | null;
+  owner_id: string | null;
+  platform_covered: number;
+  usage_id: string;
+  assignment_id: string | null;
+  project_id: string | null;
+  platform_organization_id: string | null;
+};
 
 /** The most recent request for one saved pool, which is what a progress read without an id means. */
 async function readLatestRequest(
@@ -256,6 +277,103 @@ function decodePlan(plan: string): PaidBenchmarkPlan | null {
   }
   const parsed = PaidBenchmarkPlanSchema.safeParse(raw);
   return parsed.success ? parsed.data : null;
+}
+
+/**
+ * Bounded per-isolate cache of confirmed preparing plans, keyed by D1 binding identity and
+ * quote id. Plans are frozen for the life of a quote, so a decoded plan can serve repeated
+ * progress polls and reconcile ticks without re-reading the blob or re-running Zod validation.
+ * Entries also expire so an observed request transition that missed an explicit invalidation
+ * cannot keep a plan alive forever, and oversize plans bypass the cache entirely.
+ */
+const PAID_PLAN_CACHE_MAX_ENTRIES = 64;
+const PAID_PLAN_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+const PAID_PLAN_CACHE_TTL_MS = 10 * 60 * 1000;
+
+type PaidPlanCacheEntry = {
+  plan: PaidBenchmarkPlan;
+  bytes: number;
+  expiresAt: number;
+};
+
+const paidPlanCache = new Map<string, PaidPlanCacheEntry>();
+let paidPlanCacheBytes = 0;
+let nextPaidPlanCacheDbId = 1;
+const paidPlanCacheDbIds = new WeakMap<D1Database, number>();
+
+function paidPlanCacheKey(db: D1Database, quoteId: string): string {
+  let dbId = paidPlanCacheDbIds.get(db);
+  if (dbId === undefined) {
+    dbId = nextPaidPlanCacheDbId;
+    nextPaidPlanCacheDbId += 1;
+    paidPlanCacheDbIds.set(db, dbId);
+  }
+  return `${dbId}\u0000${quoteId}`;
+}
+
+function invalidateCachedPlan(db: D1Database, quoteId: string): void {
+  const key = paidPlanCacheKey(db, quoteId);
+  const entry = paidPlanCache.get(key);
+  if (!entry) return;
+  paidPlanCache.delete(key);
+  paidPlanCacheBytes -= entry.bytes;
+}
+
+function getCachedPlan(db: D1Database, quoteId: string): PaidBenchmarkPlan | null {
+  const key = paidPlanCacheKey(db, quoteId);
+  const entry = paidPlanCache.get(key);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    paidPlanCache.delete(key);
+    paidPlanCacheBytes -= entry.bytes;
+    return null;
+  }
+  // Touch on hit so the byte/entry caps evict least-recently-used plans first.
+  paidPlanCache.delete(key);
+  paidPlanCache.set(key, entry);
+  return entry.plan;
+}
+
+function storeCachedPlan(
+  db: D1Database,
+  quoteId: string,
+  plan: PaidBenchmarkPlan,
+  planText: string
+): void {
+  // UTF-16 code units overestimate ASCII JSON bytes slightly, which is the conservative bound.
+  const bytes = Math.max(1, planText.length * 2);
+  if (bytes > PAID_PLAN_CACHE_MAX_BYTES) return;
+  const key = paidPlanCacheKey(db, quoteId);
+  const previous = paidPlanCache.get(key);
+  if (previous) {
+    paidPlanCache.delete(key);
+    paidPlanCacheBytes -= previous.bytes;
+  }
+  paidPlanCache.set(key, { plan, bytes, expiresAt: Date.now() + PAID_PLAN_CACHE_TTL_MS });
+  paidPlanCacheBytes += bytes;
+  while (
+    paidPlanCache.size > PAID_PLAN_CACHE_MAX_ENTRIES ||
+    paidPlanCacheBytes > PAID_PLAN_CACHE_MAX_BYTES
+  ) {
+    const oldest = paidPlanCache.keys().next().value;
+    if (oldest === undefined) break;
+    const entry = paidPlanCache.get(oldest);
+    paidPlanCache.delete(oldest);
+    if (entry) paidPlanCacheBytes -= entry.bytes;
+  }
+}
+
+function decodeAndCachePlan(
+  db: D1Database,
+  quoteId: string,
+  planText: string
+): PaidBenchmarkPlan | null {
+  const cached = getCachedPlan(db, quoteId);
+  if (cached) return cached;
+  const plan = decodePlan(planText);
+  if (!plan) return null;
+  storeCachedPlan(db, quoteId, plan, planText);
+  return plan;
 }
 
 function requestOwnedBy(
@@ -740,7 +858,11 @@ async function activateIfFullyStaged(
     activatePaidBenchmarkRequestStatements(env.BENCH_DB, { requestId: request.id, now })
   );
   const activated = (await readPaidBenchmarkRequest(env.BENCH_DB, request.id)) ?? request;
-  if (activated.status !== 'active') return activated;
+  if (activated.status !== 'active') {
+    if (activated.status !== 'preparing') invalidateCachedPlan(env.BENCH_DB, request.quote_id);
+    return activated;
+  }
+  invalidateCachedPlan(env.BENCH_DB, request.quote_id);
   // Activation is what admits the pre-planned work: the paid run measures exactly the staged
   // slots of this explicitly confirmed request. Idempotent by its deterministic run id, so a
   // retryable failure is retried by the next reconcile instead of starting anything twice.
@@ -904,7 +1026,10 @@ async function settleActiveRequestFromLiveness(
       })
     );
     const closed = await readPaidBenchmarkRequest(env.BENCH_DB, request.id);
-    if (closed?.status === 'failed') return closed;
+    if (closed?.status === 'failed') {
+      invalidateCachedPlan(env.BENCH_DB, request.quote_id);
+      return closed;
+    }
     // The guard deferred (a live successor or a recoverable pending output), or the in-batch
     // sync settled the remaining rows. Only the latter may fall through to completion.
     const settled = await readActiveRequestLiveness(env.BENCH_DB, request.id);
@@ -925,6 +1050,7 @@ async function finishTerminalPaidRequest(
   usable: boolean,
   options: { now?: number }
 ): Promise<PaidBenchmarkRequestRow | null> {
+  invalidateCachedPlan(env.BENCH_DB, request.quote_id);
   if (usable) {
     await env.BENCH_DB.batch([
       ...completePaidBenchmarkRequestStatements(env.BENCH_DB, {
@@ -966,6 +1092,7 @@ async function stageAndActivatePreparingRequest(
     now: options.now,
   });
   if (staged.status === 'aborted') {
+    invalidateCachedPlan(env.BENCH_DB, request.quote_id);
     await env.BENCH_DB.batch(
       failPaidBenchmarkRequestStatements(env.BENCH_DB, {
         requestId: request.id,
@@ -1275,6 +1402,7 @@ async function pausePaidBenchmark(
   // Nothing live to pause: the caller's fence is satisfied ("pause either paused it or
   // there was nothing active") and no D1 plan or case row is touched.
   if (!isPaidBenchmarkActiveRequestStatus(request.status)) return { status: 'empty' };
+  invalidateCachedPlan(env.BENCH_DB, request.quote_id);
   await env.BENCH_DB.batch(
     pausePaidBenchmarkRequestStatements(env.BENCH_DB, {
       requestId: request.id,
@@ -1337,23 +1465,6 @@ export async function reconcilePaidUsageReceipts(
   // is least-recently-checked first with a stable id tie-break. Continued new work cannot
   // starve an older unresolved receipt, and every inspected row — booked, pending,
   // mismatched or outage-skipped — moves to the back of the queue exactly once per pass.
-  type AdmittedRow = {
-    id: string;
-    engine_identity: string;
-    model: string;
-    variant: string;
-    rep: number;
-    case_id: string;
-    generation: number;
-    pool_request_id: string | null;
-    owner_type: BenchmarkPayerType | null;
-    owner_id: string | null;
-    platform_covered: number;
-    usage_id: string;
-    assignment_id: string | null;
-    project_id: string | null;
-    platform_organization_id: string | null;
-  };
   const scopedIds = options.modelRequestIds;
   const admitted = scopedIds
     ? await db
@@ -1364,7 +1475,7 @@ export async function reconcilePaidUsageReceipts(
           ORDER BY updated_at, id LIMIT ?`
         )
         .bind(...scopedIds, limit)
-        .all<AdmittedRow>()
+        .all<AdmittedReceiptRow>()
     : await db
         .prepare(
           `SELECT * FROM paid_model_requests
@@ -1372,55 +1483,113 @@ export async function reconcilePaidUsageReceipts(
           ORDER BY updated_at, id LIMIT ?`
         )
         .bind(limit)
-        .all<AdmittedRow>();
+        .all<AdmittedReceiptRow>();
+  return reconcileAdmittedUsageReceipts(env, admitted.results, {
+    fetchImpl: options.fetchImpl,
+    now: options.now,
+    pollDelaysMs: options.pollDelaysMs,
+    signal: options.signal,
+    deadline: options.deadline,
+    ctx: options.ctx,
+  });
+}
+
+async function reconcileAdmittedUsageReceipts(
+  env: UsageReceiptsEnv,
+  admittedRows: readonly AdmittedReceiptRow[],
+  options: {
+    fetchImpl?: typeof fetch;
+    now?: number;
+    pollDelaysMs?: readonly number[];
+    signal?: AbortSignal;
+    deadline?: number;
+    ctx?: SecretsExecutionContext;
+  }
+): Promise<{ recorded: number; pending: number; mismatched: number }> {
+  const db = env.BENCH_DB;
   const summary = { recorded: 0, pending: 0, mismatched: 0 };
-  if (admitted.results.length === 0) return summary;
+  if (admittedRows.length === 0) return summary;
   // The native writer commits the usage row in a deferred task after the response body
   // closes, so a first miss is `pending`, not free. Poll a bounded few times — bounded by the
   // caller's abort and budget too, so this never outlives the request that asked for it and
-  // never sleeps past its deadline.
-  const usageIds = admitted.results.map(row => row.usage_id);
+  // never sleeps past its deadline. Recorded receipts are accumulated across reads and only
+  // the still-unresolved usage ids are requested again, so a later partial response or
+  // outage can never discard a receipt an earlier read already confirmed.
+  const usageIds = [...new Set(admittedRows.map(row => row.usage_id))];
   const fetchImpl = options.fetchImpl ?? fetch;
   const readOptions = { signal: options.signal, deadline: options.deadline };
   const remainingMs = () => (options.deadline ?? Number.POSITIVE_INFINITY) - Date.now();
   const spent = () => options.signal?.aborted === true || remainingMs() <= 0;
-  let receipts = await readUsageReceipts(env, usageIds, fetchImpl, readOptions, options.ctx);
-  for (const delayMs of options.pollDelaysMs ?? RECEIPT_POLL_DELAYS_MS) {
-    if (receipts === null) break;
-    if (receipts.every(receipt => receipt.status === 'recorded')) break;
-    if (spent()) break;
-    const slept = Promise.withResolvers<void>();
-    setTimeout(slept.resolve, Math.min(delayMs, Math.max(1, remainingMs())));
-    await slept.promise;
-    if (spent()) break;
-    receipts = await readUsageReceipts(env, usageIds, fetchImpl, readOptions, options.ctx);
+  const recordedByUsageId = new Map<string, BenchmarkUsageReceipt>();
+  const unresolvedUsageIds = () => usageIds.filter(usageId => !recordedByUsageId.has(usageId));
+  const absorb = (receipts: readonly BenchmarkUsageReceipt[]) => {
+    for (const receipt of receipts) {
+      // A recorded receipt with `microdollars: 0` is real: the gateway writes exactly that for
+      // an admitted call the provider answered with a definitive error, and booking it is what
+      // clears the payer's outstanding permit. Only a missing/pending row stays unresolved.
+      if (receipt.status === 'recorded' && receipt.microdollars !== null)
+        recordedByUsageId.set(receipt.usageId, receipt);
+    }
+  };
+  let everRead = false;
+  let readFailed = false;
+  const first = await readUsageReceipts(env, usageIds, fetchImpl, readOptions, options.ctx);
+  if (first === null) readFailed = true;
+  else {
+    everRead = true;
+    absorb(first);
   }
-  if (receipts === null) {
-    // The receipt read is unavailable: nothing is booked and nothing is free, but every row
-    // this pass looked at is still advanced so an outage cannot pin the scan to one window.
-    await db
+  for (const delayMs of options.pollDelaysMs ?? RECEIPT_POLL_DELAYS_MS) {
+    if (readFailed) break;
+    if (spent()) break;
+    const pendingUsageIds = unresolvedUsageIds();
+    if (pendingUsageIds.length === 0) break;
+    if (delayMs > 0) {
+      const slept = Promise.withResolvers<void>();
+      setTimeout(slept.resolve, Math.min(delayMs, Math.max(1, remainingMs())));
+      await slept.promise;
+      if (spent()) break;
+    }
+    const reread = await readUsageReceipts(
+      env,
+      pendingUsageIds,
+      fetchImpl,
+      readOptions,
+      options.ctx
+    );
+    if (reread === null) {
+      // Keep every recorded receipt already accumulated; stop retrying this pass.
+      readFailed = true;
+      break;
+    }
+    everRead = true;
+    absorb(reread);
+  }
+  const inspectedIds = admittedRows.map(row => row.id);
+  const inspectionClockStatement = () =>
+    db
       .prepare(
         `UPDATE paid_model_requests SET updated_at = ?
-        WHERE id IN (${admitted.results.map(() => '?').join(', ')}) AND state = 'admitted'`
+        WHERE id IN (${inspectedIds.map(() => '?').join(', ')}) AND state = 'admitted'`
       )
-      .bind(new Date(options.now ?? Date.now()).toISOString(), ...admitted.results.map(r => r.id))
-      .run();
-    return summary;
-  }
-  const byUsageId = new Map(receipts.map(receipt => [receipt.usageId, receipt]));
-  // Every inspected row is advanced exactly once at the end of this pass, whatever its
-  // outcome, so the next pass starts with the rows this one did not reach. Only the
-  // inspection clock moves; the row's lifecycle state and the store's own `updated_at`
-  // ordering for settlement are untouched (receipt writes set their own timestamp).
-  const inspected: string[] = [];
+      .bind(new Date(options.now ?? Date.now()).toISOString(), ...inspectedIds);
   let pendingReceiptWrites: D1PreparedStatement[][] = [];
-  const flushReceiptWrites = async () => {
-    if (pendingReceiptWrites.length === 0) return;
+  const flushReceiptWrites = async (includeInspectionClock: boolean) => {
+    if (pendingReceiptWrites.length === 0 && !includeInspectionClock) return;
     const statements: D1PreparedStatement[] = [];
     const insertOffsets: number[] = [];
     for (const group of pendingReceiptWrites) {
       insertOffsets.push(statements.length);
       statements.push(...group);
+    }
+    // Every inspected row is advanced exactly once at the end of this pass, whatever its
+    // outcome, so the next pass starts with the rows this one did not reach. Only the
+    // inspection clock moves; the row's lifecycle state and the store's own `updated_at`
+    // ordering for settlement are untouched (receipt writes set their own timestamp).
+    if (includeInspectionClock) statements.push(inspectionClockStatement());
+    if (statements.length === 0) {
+      pendingReceiptWrites = [];
+      return;
     }
     const results = await db.batch(statements);
     // Each statement group starts with its idempotent INSERT; count only a receipt the store
@@ -1431,12 +1600,16 @@ export async function reconcilePaidUsageReceipts(
     }
     pendingReceiptWrites = [];
   };
-  for (const row of admitted.results) {
-    inspected.push(row.id);
+  if (!everRead) {
+    // The receipt read is unavailable: nothing is booked and nothing is free, but every row
+    // this pass looked at is still advanced so an outage cannot pin the scan to one window.
+    await flushReceiptWrites(true);
+    return summary;
+  }
+  const byUsageId = recordedByUsageId;
+  for (const row of admittedRows) {
     const receipt = byUsageId.get(row.usage_id);
-    // A recorded receipt with `microdollars: 0` is real: the gateway writes exactly that for
-    // an admitted call the provider answered with a definitive error, and booking it is what
-    // clears the payer's outstanding permit. Only a missing/pending row (null) stays pending.
+    // A recorded receipt with `microdollars: 0` is real; a missing/pending row is not free.
     if (!receipt || receipt.status !== 'recorded' || receipt.microdollars === null) {
       // Not a payment refusal and not free: the row stays admitted and its receipt is never
       // written, so a late native write still books later and the case is never charged twice
@@ -1487,6 +1660,7 @@ export async function reconcilePaidUsageReceipts(
       summary.mismatched += 1;
       continue;
     }
+    if (pendingReceiptWrites.length >= USAGE_RECEIPT_BATCH_ROWS) await flushReceiptWrites(false);
     pendingReceiptWrites.push(
       acceptPaidAttemptUsageStatements(db, {
         // The store keys receipts by the gateway assignment id, not the model request id.
@@ -1510,17 +1684,8 @@ export async function reconcilePaidUsageReceipts(
         now: options.now,
       })
     );
-    if (pendingReceiptWrites.length >= USAGE_RECEIPT_BATCH_ROWS) await flushReceiptWrites();
   }
-  await flushReceiptWrites();
-  if (inspected.length > 0)
-    await db
-      .prepare(
-        `UPDATE paid_model_requests SET updated_at = ?
-        WHERE id IN (${inspected.map(() => '?').join(', ')}) AND state = 'admitted'`
-      )
-      .bind(new Date(options.now ?? Date.now()).toISOString(), ...inspected)
-      .run();
+  await flushReceiptWrites(true);
   return summary;
 }
 
@@ -1552,20 +1717,19 @@ export async function reconcilePaidPayerReceipts(
   }
 ): Promise<{ recorded: number; pending: number; mismatched: number }> {
   const limit = Math.min(Math.max(input.limit ?? 5, 1), 20);
-  const ids = await env.BENCH_DB.prepare(
-    `SELECT id FROM paid_model_requests
+  const admitted = await env.BENCH_DB.prepare(
+    `SELECT * FROM paid_model_requests
     WHERE state = 'admitted' AND usage_id IS NOT NULL AND assignment_id IS NOT NULL
       AND owner_type = ? AND owner_id = ?
     ORDER BY updated_at, id LIMIT ?`
   )
     .bind(input.ownerType, input.ownerId, limit)
-    .all<{ id: string }>();
-  if (ids.results.length === 0) return { recorded: 0, pending: 0, mismatched: 0 };
-  return reconcilePaidUsageReceipts(env, {
-    limit,
+    .all<AdmittedReceiptRow>();
+  if (admitted.results.length === 0) return { recorded: 0, pending: 0, mismatched: 0 };
+  return reconcileAdmittedUsageReceipts(env, admitted.results, {
     fetchImpl: input.fetchImpl,
     now: input.now,
-    modelRequestIds: ids.results.map(row => row.id),
+    pollDelaysMs: PAID_RECEIPT_ADMISSION_POLL_DELAYS_MS,
     signal: input.signal,
     deadline: input.deadline,
     ctx: input.ctx,
@@ -1791,12 +1955,18 @@ export async function reconcilePaidBenchmarkRequests(
   // Only preceding requests need their frozen plan JSON. Active requests settle from
   // stored plan_cases and O(1) status probes, so their quote blobs are never read/decoded.
   const served = preparingRows.results;
+  const cachedPlans = new Map<string, PaidBenchmarkPlan | null>();
+  for (const request of served)
+    if (!cachedPlans.has(request.quote_id))
+      cachedPlans.set(request.quote_id, getCachedPlan(db, request.quote_id));
   let chunks: PaidBenchmarkRequestRow[][];
   try {
     const estimates = new Map<string, number>();
-    for (const request of served)
+    for (const request of served) {
+      if (cachedPlans.get(request.quote_id)) continue;
       if (!estimates.has(request.quote_id))
         estimates.set(request.quote_id, estimatePlanBytes(request));
+    }
     chunks = planReadChunks(served, estimates);
   } catch (error) {
     console.error(
@@ -1842,22 +2012,33 @@ export async function reconcilePaidBenchmarkRequests(
     }
   };
   for (const chunk of chunks) {
-    let plans: Map<string, string>;
-    try {
-      plans = await readPlans(db, chunk);
-    } catch (error) {
-      console.error(
-        JSON.stringify({
-          event: 'benchmark_paid_plan_read_failed',
-          requests: chunk.map(request => request.id),
-          error: formatError(error).error,
-        })
-      );
-      continue;
+    const uncached = chunk.filter(request => !cachedPlans.get(request.quote_id));
+    let plans = new Map<string, string>();
+    if (uncached.length > 0) {
+      try {
+        plans = await readPlans(db, uncached);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'benchmark_paid_plan_read_failed',
+            requests: chunk.map(request => request.id),
+            error: formatError(error).error,
+          })
+        );
+        continue;
+      }
     }
-    const decoded = new Map(
-      chunk.map(request => [request.id, decodePlan(plans.get(request.quote_id) ?? '')])
-    );
+    const decoded = new Map<string, PaidBenchmarkPlan | null>();
+    for (const request of chunk) {
+      const cached = cachedPlans.get(request.quote_id);
+      if (cached) {
+        decoded.set(request.id, cached);
+        continue;
+      }
+      const planJson = plans.get(request.quote_id);
+      if (planJson === undefined) decoded.set(request.id, null);
+      else decoded.set(request.id, decodeAndCachePlan(db, request.quote_id, planJson));
+    }
     await forEachBounded(chunk, RECONCILE_CONCURRENCY, request =>
       reconcileSafely(request, decoded.get(request.id) ?? null, offered)
     );
@@ -2054,6 +2235,8 @@ async function reconcileOnePaidRequest(
   const plan = input.plan;
   let current = request;
   if (current.status === 'active') {
+    // Active requests have left the preparing stage, so any cached plan is no longer needed.
+    invalidateCachedPlan(db, current.quote_id);
     // An active request must have its (deterministic, idempotent) paid run. A crash between
     // activation and run creation, or a lost run, is repaired here; a paused or failed
     // request never reaches this branch, so nothing auto-resumes a user or credit pause.
@@ -2075,6 +2258,13 @@ async function reconcileOnePaidRequest(
       summary.failed.push(request.id);
       return;
     }
+    // A prefetched non-null run status proves this request's exact deterministic run already
+    // exists, so the launcher would only rediscover `run_exists`. Missing prefetch (`undefined`)
+    // or a proven-absent run (`null`) still takes the launch-repair path.
+    if (input.activeRunStatus !== undefined && input.activeRunStatus !== null) {
+      summary.staged += 1;
+      return;
+    }
     const launch = await launchPaidRun(env, current.id);
     summary.staged += 1;
     // A launch that created a run, attached live measurement, or reconciled pairs can have
@@ -2083,6 +2273,7 @@ async function reconcileOnePaidRequest(
     // a duplicate scan of every staged row to every tick. The refusal itself is the one
     // terminal outcome the settle would have reported, so record it here.
     if (launch === 'failed') {
+      invalidateCachedPlan(db, current.quote_id);
       summary.failed.push(request.id);
       return;
     }
@@ -2101,6 +2292,7 @@ async function reconcileOnePaidRequest(
       // waiting tick can fix. Leaving it `preparing` would hold the pool's single live request
       // slot forever and block the owner from starting again, so it closes here — with a
       // retryable reason, carrying no charge — and the pass moves on to other requests.
+      invalidateCachedPlan(db, request.quote_id);
       await db.batch(
         failPaidBenchmarkRequestStatements(db, {
           requestId: request.id,
@@ -2127,6 +2319,7 @@ async function reconcileOnePaidRequest(
     // so a tick that skipped it for rotation must still activate it here rather than defer it.
     if (current.staged_cases >= planSlotCount(plan)) {
       if (now - lastProgress > STAGE_ACTIVATION_GRACE_MS) {
+        invalidateCachedPlan(db, current.quote_id);
         await db.batch(
           failPaidBenchmarkRequestStatements(db, {
             requestId: current.id,
@@ -2146,6 +2339,7 @@ async function reconcileOnePaidRequest(
       // request receives `offered` under either order. Taking nothing for a request that is
       // being closed simply keeps the shared counter honest.
       if (now - lastProgress > STAGE_ABANDON_MS) {
+        invalidateCachedPlan(db, current.quote_id);
         await db.batch(
           failPaidBenchmarkRequestStatements(db, {
             requestId: current.id,
@@ -2166,6 +2360,7 @@ async function reconcileOnePaidRequest(
         now,
       });
       if (staged.status === 'aborted') {
+        invalidateCachedPlan(db, current.quote_id);
         await db.batch(
           failPaidBenchmarkRequestStatements(db, {
             requestId: current.id,
@@ -2292,16 +2487,25 @@ export function registerPaidBenchmarkRoutes(app: Hono<HonoEnv>): void {
         // from stored plan_cases and status probes, so they never read or parse quote JSON.
         let plan: PaidBenchmarkPlan | null = null;
         if (stored.status === 'preparing') {
-          const quote = await readPaidBenchmarkQuote(env.BENCH_DB, stored.quote_id);
-          plan = quote ? decodePlan(quote.plan) : null;
+          // Authorization and current state above always came from D1. The plan is immutable
+          // for the life of the quote and confirmed by this preparing row, so a cached decode
+          // can skip the quote blob read and Zod validation on repeated polls.
+          plan = getCachedPlan(env.BENCH_DB, stored.quote_id);
+          if (!plan) {
+            const quote = await readPaidBenchmarkQuote(env.BENCH_DB, stored.quote_id);
+            plan = quote ? decodeAndCachePlan(env.BENCH_DB, stored.quote_id, quote.plan) : null;
+          }
           if (!plan) return c.json({ status: 'empty' } satisfies PaidBenchmarkProgress);
+        } else {
+          invalidateCachedPlan(env.BENCH_DB, stored.quote_id);
         }
-        return c.json(
-          await progressFor(env, stored, plan, {
-            cursor: request.cursor,
-            budgetSlots: STAGE_BUDGET_SLOTS,
-          })
-        );
+        const progress = await progressFor(env, stored, plan, {
+          cursor: request.cursor,
+          budgetSlots: STAGE_BUDGET_SLOTS,
+        });
+        if (stored.status === 'preparing' && progress.status !== 'preparing')
+          invalidateCachedPlan(env.BENCH_DB, stored.quote_id);
+        return c.json(progress);
       }
       case 'pause':
         return c.json(

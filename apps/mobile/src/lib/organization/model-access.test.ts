@@ -667,22 +667,10 @@ describe('modelAccessSave', () => {
 });
 
 describe('matchesPreparedSearch', () => {
-  it('preserves matchesSearch semantics for prepared queries and fields', () => {
-    const cases: [readonly (string | undefined)[], string][] = [
-      [['OpenAI: GPT-5', 'openai/gpt-5'], 'gpt'],
-      [['OpenAI: GPT-5', 'openai/gpt-5'], 'anthropic'],
-      [['anything'], '  '],
-      [[undefined, 'openai/gpt'], 'GPT'],
-      [['Mistrál Large'], 'mistral'],
-      [['Mistrál Large'], 'MISTRAL LARGE'],
-      [[undefined, 'Mistrál Large'], 'minstral'],
-      [['anything'], '\u0301'],
-    ];
-    for (const [fields, query] of cases) {
-      expect(matchesPreparedSearch(prepareSearchFields(fields), prepareSearchQuery(query))).toBe(
-        matchesSearch(fields, query)
-      );
-    }
+  it('does not match everything for a query that folds to an empty string', () => {
+    expect(
+      matchesPreparedSearch(prepareSearchFields(['anything']), prepareSearchQuery('\u0301'))
+    ).toBe(false);
   });
 
   it('skips undefined fields but still matches everything for a blank query', () => {

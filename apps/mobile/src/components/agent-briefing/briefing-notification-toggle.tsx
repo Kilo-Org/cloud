@@ -79,10 +79,6 @@ function useBriefingNotificationSwitch() {
       }
       update.mutate({
         notificationsEnabled,
-        timezone: current.timezone,
-        nightStart: current.nightStart,
-        morningStart: current.morningStart,
-        morningEnd: current.morningEnd,
         language: locale,
       });
     },

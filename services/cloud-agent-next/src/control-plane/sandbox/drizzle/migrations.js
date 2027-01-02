@@ -15,6 +15,7 @@ import m0012 from './0012_flawless_bloodstorm.sql';
 import m0013 from './0013_thankful_mole_man.sql';
 import m0014 from './0014_sandbox_process_and_orphan_indexes.sql';
 import m0015 from './0015_orphan_size_bytes.sql';
+import m0016 from './0016_orphan_reservation_expires_at.sql';
 
 export default {
   journal,
@@ -35,5 +36,6 @@ export default {
     m0013,
     m0014,
     m0015,
+    m0016,
   },
 };

@@ -77,16 +77,14 @@ async function expireReservation(
   objectKey: string
 ): Promise<void> {
   await runInDurableObject(stub, (_instance, state) => {
-    const key = `workspace_artifact_reservation:${objectKey}`;
-    const reservation = state.storage.kv.get<Record<string, unknown>>(key);
-    if (reservation !== undefined) {
-      state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
-    }
-    // The orphan queue time backs the reservation TTL, so the sweep only claims it once both
-    // the KV reservation and its queued_at have aged past the TTL.
     const db = drizzle(state.storage, { logger: false });
+    // The orphan queue time backs the reservation TTL, so the sweep only claims it once both
+    // the reservation expiry and its queued_at have aged past the TTL.
     db.update(workspaceArtifactOrphans)
-      .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+      .set({
+        reservation_expires_at: Date.now() - 1,
+        queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1,
+      })
       .where(eq(workspaceArtifactOrphans.object_key, objectKey))
       .run();
   });
@@ -96,11 +94,15 @@ async function reservationExists(
   stub: DurableObjectStub<SandboxControlV2>,
   objectKey: string
 ): Promise<boolean> {
-  return runInDurableObject(
-    stub,
-    (_instance, state) =>
-      state.storage.kv.get(`workspace_artifact_reservation:${objectKey}`) !== undefined
-  );
+  return runInDurableObject(stub, (_instance, state) => {
+    const db = drizzle(state.storage, { logger: false });
+    const row = db
+      .select({ reservationExpiresAt: workspaceArtifactOrphans.reservation_expires_at })
+      .from(workspaceArtifactOrphans)
+      .where(eq(workspaceArtifactOrphans.object_key, objectKey))
+      .get();
+    return row?.reservationExpiresAt !== null && row?.reservationExpiresAt !== undefined;
+  });
 }
 
 afterEach(async () => {
@@ -241,6 +243,7 @@ describe('workspace artifact index', () => {
         [...state.storage.kv.list({ prefix: 'workspace_artifact_reservation:' })].length
     );
     expect(reservationKeys).toBe(0);
+    expect((await rows(stub)).orphans).toEqual([]);
 
     const sizeMismatch = await stub.reserveWorkspaceArtifactUpload(who, {
       relativePath: 'reports/summary.pdf',
@@ -693,7 +696,11 @@ describe('workspace artifact index', () => {
     });
     if (reserved.status !== 'ok') throw new Error('reserve failed');
     await runInDurableObject(stub, async (_instance, state) => {
-      state.storage.kv.delete(`workspace_artifact_reservation:${reserved.objectKey}`);
+      const db = drizzle(state.storage, { logger: false });
+      db.update(workspaceArtifactOrphans)
+        .set({ reservation_expires_at: null })
+        .where(eq(workspaceArtifactOrphans.object_key, reserved.objectKey))
+        .run();
     });
 
     expect(
@@ -843,13 +850,11 @@ describe('workspace artifact index', () => {
           firstKey = reserved.objectKey;
           continue;
         }
-        const key = `workspace_artifact_reservation:${reserved.objectKey}`;
-        const reservation = state.storage.kv.get<Record<string, unknown>>(key);
-        if (reservation !== undefined) {
-          state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
-        }
         db.update(workspaceArtifactOrphans)
-          .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+          .set({
+            reservation_expires_at: Date.now() - 1,
+            queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1,
+          })
           .where(eq(workspaceArtifactOrphans.object_key, reserved.objectKey))
           .run();
       }
@@ -868,13 +873,11 @@ describe('workspace artifact index', () => {
     expect(stored.orphans).toHaveLength(WORKSPACE_ARTIFACT_MAX_FILES);
     const reservationCount = await runInDurableObject(stub, (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
-      const keys = db
-        .select({ objectKey: workspaceArtifactOrphans.object_key })
+      return db
+        .select({ value: count() })
         .from(workspaceArtifactOrphans)
-        .all();
-      return keys.filter(
-        row => state.storage.kv.get(`workspace_artifact_reservation:${row.objectKey}`) !== undefined
-      ).length;
+        .where(isNotNull(workspaceArtifactOrphans.reservation_expires_at))
+        .get()?.value;
     });
     expect(reservationCount).toBe(WORKSPACE_ARTIFACT_MAX_FILES);
 
@@ -910,18 +913,11 @@ describe('workspace artifact index', () => {
 
     await runInDurableObject(stub, (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
-      for (const row of db
-        .select({ objectKey: workspaceArtifactOrphans.object_key })
-        .from(workspaceArtifactOrphans)
-        .all()) {
-        const key = `workspace_artifact_reservation:${row.objectKey}`;
-        const reservation = state.storage.kv.get<{ sandboxId: string; expiresAt: number }>(key);
-        if (reservation !== undefined) {
-          state.storage.kv.put(key, { ...reservation, expiresAt: Date.now() - 1 });
-        }
-      }
       db.update(workspaceArtifactOrphans)
-        .set({ queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1 })
+        .set({
+          reservation_expires_at: Date.now() - 1,
+          queued_at: Date.now() - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS - 1,
+        })
         .where(isNotNull(workspaceArtifactOrphans.object_key))
         .run();
     });

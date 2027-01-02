@@ -1123,9 +1123,25 @@ describe('ProfileVariablesScreen network secrets', () => {
     expect(findPressable(renderer.root, 'Delete network secret NPM_TOKEN')).toBeDefined();
     const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
     expect(texts).toContain('NPM_TOKEN');
-    expect(texts).toContain('registry.npmjs.org');
+    expect(texts).toContain(isolateLtrBidiText('registry.npmjs.org'));
     expect(texts).toContain(SECRET_MASK);
     expect(texts).not.toContain('***');
+
+    unmount();
+  });
+
+  it('joins multiple allowed domains with commas in one LTR-isolated run', async () => {
+    h.query.data = varsWithNetwork([
+      {
+        ...NETWORK_SECRET,
+        key: 'SENTRY_AUTH_TOKEN',
+        allowedHosts: ['sentry.io', 'us.sentry.io'],
+      },
+    ]);
+    const { renderer, unmount } = await mountScreen();
+
+    const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).toContain(isolateLtrBidiText('sentry.io, us.sentry.io'));
 
     unmount();
   });

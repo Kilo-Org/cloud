@@ -190,7 +190,11 @@ function FormField({
             'dark:bg-[#FFFFFF0A]',
             'focus:border-ring',
             displayedError && 'border-destructive',
-            disabled && 'opacity-50',
+            // A disabled field keeps its value readable: fading the whole input
+            // made the stored value dimmer than a placeholder and failed
+            // contrast in dark mode. The muted surface and ink carry the state
+            // instead, as DESIGN.md asks disabled copy to stay legible.
+            disabled && 'border-border bg-muted text-muted-foreground dark:bg-muted',
             className
           )}
         />

@@ -8,6 +8,8 @@
  * edit applies.
  */
 
+import { isReservedEnvironmentKey } from '@kilocode/app-shared/agent-profile';
+
 import {
   cleanVariableKey,
   isReservedVariableKey,
@@ -141,6 +143,13 @@ function isValidNetworkSecretHost(host: string): boolean {
   if (labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) {
     return false;
   }
+  try {
+    if (new URL(`https://${host}`).hostname !== host) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
   return !/^\d+\.\d+\.\d+\.\d+$/.test(host);
 }
 
@@ -157,6 +166,7 @@ export type NetworkSecretInputError =
   | 'key-empty'
   | 'key-too-long'
   | 'key-invalid'
+  | 'key-reserved'
   | 'key-scm'
   | 'duplicate'
   | 'value-empty'
@@ -188,6 +198,9 @@ export function validateNetworkSecretInput(
   }
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
     return 'key-invalid';
+  }
+  if (isReservedEnvironmentKey(key)) {
+    return 'key-reserved';
   }
   if (MANAGED_SCM_KEYS.has(key)) {
     return 'key-scm';

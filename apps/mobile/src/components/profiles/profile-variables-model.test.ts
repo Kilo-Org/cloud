@@ -218,6 +218,14 @@ describe('validateNetworkSecretInput', () => {
     expect(validateNetworkSecretInput({ ...valid, key: 'API-KEY' })).toBe('key-invalid');
   });
 
+  it('rejects reserved runtime keys case-sensitively', () => {
+    for (const key of ['PATH', 'LD_PRELOAD', 'KILO_API_KEY', 'BASH_ENV']) {
+      expect(validateNetworkSecretInput({ ...valid, key })).toBe('key-reserved');
+    }
+    // The server's reserved-key check is case-sensitive.
+    expect(validateNetworkSecretInput({ ...valid, key: 'path' })).toBeNull();
+  });
+
   it('rejects keys owned by managed SCM', () => {
     for (const key of [
       'GH_TOKEN',
@@ -277,6 +285,9 @@ describe('validateNetworkSecretInput', () => {
       'https://example.com',
       '*.example.com',
       '127.0.0.1',
+      '1.2.3',
+      '0x7f.0.0.1',
+      'example.123',
       'example',
       'bad host.example.com',
     ]) {

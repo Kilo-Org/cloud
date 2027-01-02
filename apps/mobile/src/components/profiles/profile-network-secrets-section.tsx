@@ -58,6 +58,9 @@ function networkSecretErrorMessage(t: TFunction, error: NetworkSecretInputError)
     case 'key-invalid': {
       return t('profiles.networkSecrets.keyInvalid');
     }
+    case 'key-reserved': {
+      return t('profiles.keyReserved');
+    }
     case 'key-scm': {
       return t('profiles.networkSecrets.keyScm');
     }
@@ -110,8 +113,8 @@ function NetworkSecretRowView({
   const { t } = useTranslation();
   const colors = useThemeColors();
   return (
-    <View className="gap-2 px-4 py-3">
-      <View className="flex-row items-center gap-2">
+    <View className="gap-2 py-3 pl-4 pr-1">
+      <View className="flex-row items-center gap-2 pr-3">
         <Text
           className="min-w-0 grow font-mono text-sm text-foreground"
           numberOfLines={1}
@@ -129,17 +132,15 @@ function NetworkSecretRowView({
           </Text>
         </View>
       </View>
-      <View className="flex-row flex-wrap gap-1">
-        {row.allowedHosts.map(host => (
-          <Text key={host} variant="muted" className="text-xs">
-            {host}
-          </Text>
-        ))}
-      </View>
+      {row.allowedHosts.length === 0 ? null : (
+        <Text variant="muted" className="pr-3 text-xs">
+          {isolateLtrBidiText(row.allowedHosts.join(', '))}
+        </Text>
+      )}
       {onReplace !== undefined && onDelete !== undefined ? (
         <View className="flex-row items-center gap-1">
           <Pressable
-            className={cn(ROW_TARGET_CLASS, 'flex-row items-center px-2 active:opacity-70')}
+            className={cn(ROW_TARGET_CLASS, 'flex-1 flex-row items-center active:opacity-70')}
             accessibilityRole="button"
             accessibilityLabel={t('profiles.networkSecrets.edit', { key: row.key })}
             disabled={isDisabled}

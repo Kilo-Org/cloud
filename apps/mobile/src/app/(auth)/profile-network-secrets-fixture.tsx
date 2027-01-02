@@ -2,6 +2,7 @@
 import { Redirect, useLocalSearchParams } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { DetailScreenScrollView } from '@/components/detail-screen';
 import {
@@ -52,6 +53,7 @@ const remove = () => Promise.resolve(true);
 export default function ProfileNetworkSecretsFixtureRoute() {
   const { state } = useLocalSearchParams<{ state?: string }>();
   const { t } = useTranslation();
+  const insets = useSafeAreaInsets();
 
   if (!__DEV__) {
     return <Redirect href="/(auth)/login" />;
@@ -66,7 +68,7 @@ export default function ProfileNetworkSecretsFixtureRoute() {
   }
 
   return (
-    <View className="flex-1 bg-background">
+    <View className="flex-1 bg-background" style={{ paddingBottom: insets.bottom }}>
       <ScreenHeader title={t('profiles.networkSecrets.title')} />
       <DetailScreenScrollView
         className="flex-1"

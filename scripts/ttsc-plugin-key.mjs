@@ -19,6 +19,12 @@
 import { buildKeyInput } from './build-key-inputs.mjs';
 
 const plugins = ['ttsc', 'typia', '@ttsc/unplugin', 'typescript'];
+// Rotation policy for the compiled plugin environment. This script is hashed
+// by buildKeyInput below and by other cache-key consumers, so bumping the
+// version (or editing this file) rotates every consumer key and keeps stale
+// `.ready` entries produced in a different build environment from being reused
+// as plugin seeds.
+export const POLICY_VERSION = 'container-nocgo-v1';
 // The action holds the cache steps, and this script decides the inputs: a
 // change to either must not reuse plugins restored the old way.
 export const files = [

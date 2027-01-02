@@ -11,7 +11,6 @@ import {
   briefingMaxDurationSecondsSchema,
   briefingScorecardSchema,
   briefingSourceSchema,
-  type BriefingSummary,
   briefingSummarySchema,
   briefingTimezoneSchema,
   briefingTimesRefusal,
@@ -335,9 +334,10 @@ describe('scheduled briefing contracts', () => {
     }
     expect(isBriefingSummaryInProgress(undefined)).toBe(false);
     expect(isBriefingSummaryTerminal(undefined)).toBe(false);
-    const unknown = 'unknown' as BriefingSummary['status'];
-    expect(isBriefingSummaryInProgress(unknown)).toBe(false);
-    expect(isBriefingSummaryTerminal(unknown)).toBe(false);
+    for (const unknown of ['unknown', 'toString']) {
+      expect(isBriefingSummaryInProgress(unknown), unknown).toBe(false);
+      expect(isBriefingSummaryTerminal(unknown), unknown).toBe(false);
+    }
   });
 });
 

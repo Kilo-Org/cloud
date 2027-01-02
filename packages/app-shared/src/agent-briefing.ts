@@ -263,16 +263,26 @@ const BRIEFING_SUMMARY_IN_PROGRESS: Record<BriefingSummary['status'], boolean> =
   unavailable: false,
 };
 
+function isKnownBriefingSummaryStatus(status: string): status is BriefingSummary['status'] {
+  return Object.hasOwn(BRIEFING_SUMMARY_IN_PROGRESS, status);
+}
+
 /** Whether a briefing summary is still generating and should be polled. */
-export function isBriefingSummaryInProgress(
-  status: BriefingSummary['status'] | undefined
-): boolean {
-  return status !== undefined && BRIEFING_SUMMARY_IN_PROGRESS[status] === true;
+export function isBriefingSummaryInProgress(status: string | undefined): boolean {
+  return (
+    status !== undefined &&
+    isKnownBriefingSummaryStatus(status) &&
+    BRIEFING_SUMMARY_IN_PROGRESS[status]
+  );
 }
 
 /** Whether a briefing summary has reached a final state and stops polling. */
-export function isBriefingSummaryTerminal(status: BriefingSummary['status'] | undefined): boolean {
-  return status !== undefined && BRIEFING_SUMMARY_IN_PROGRESS[status] === false;
+export function isBriefingSummaryTerminal(status: string | undefined): boolean {
+  return (
+    status !== undefined &&
+    isKnownBriefingSummaryStatus(status) &&
+    !BRIEFING_SUMMARY_IN_PROGRESS[status]
+  );
 }
 
 export type BriefingScorecard = z.infer<typeof briefingScorecardSchema>;

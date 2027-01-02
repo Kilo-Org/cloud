@@ -313,21 +313,66 @@ async function publishWithRealTool(mock: MockGitHub): Promise<string> {
       GH_TOKEN: 'synthetic-fixture-token',
     },
   });
-  const pending = new Map<number, (message: { result?: unknown; error?: unknown }) => void>();
+  const pending = new Map<
+    number,
+    {
+      resolve: (message: { result?: unknown; error?: unknown }) => void;
+      reject: (error: Error) => void;
+    }
+  >();
+  let stderr = '';
+  let failure: Error | null = null;
+  const withStderr = (message: string) => {
+    const detail = stderr.trim();
+    return detail.length > 0 ? `${message}: ${detail}` : message;
+  };
+  const fail = (error: Error) => {
+    if (failure !== null) return;
+    failure = error;
+    for (const waiter of pending.values()) waiter.reject(error);
+    pending.clear();
+  };
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk: string) => {
+    stderr += chunk;
+  });
+  child.on('error', error => {
+    fail(new Error(withStderr(`publisher spawn error: ${error.message}`), { cause: error }));
+  });
+  child.stdin.on('error', error => {
+    fail(new Error(withStderr(`publisher stdin error: ${error.message}`), { cause: error }));
+  });
+  child.on('close', (code, signal) => {
+    fail(new Error(withStderr(`publisher exited (code=${code}, signal=${signal})`)));
+  });
   const reader = createInterface({ input: child.stdout });
   reader.on('line', line => {
     const trimmed = line.trim();
     if (trimmed.length === 0) return;
-    const message = JSON.parse(trimmed) as { id?: number; result?: unknown; error?: unknown };
+    let message: { id?: number; result?: unknown; error?: unknown };
+    try {
+      message = JSON.parse(trimmed) as { id?: number; result?: unknown; error?: unknown };
+    } catch (error) {
+      fail(
+        new Error(withStderr(`publisher emitted invalid JSON: ${trimmed}`), {
+          cause: error,
+        })
+      );
+      return;
+    }
     if (message.id === undefined) return;
-    pending.get(message.id)?.(message);
+    const waiter = pending.get(message.id);
+    if (waiter === undefined) return;
     pending.delete(message.id);
+    waiter.resolve(message);
   });
-  const request = (id: number, method: string, params?: unknown) =>
-    new Promise<{ result?: unknown; error?: unknown }>(resolve => {
-      pending.set(id, resolve);
+  const request = (id: number, method: string, params?: unknown) => {
+    if (failure !== null) return Promise.reject(failure);
+    return new Promise<{ result?: unknown; error?: unknown }>((resolve, reject) => {
+      pending.set(id, { resolve, reject });
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
     });
+  };
   try {
     const initialized = await request(1, 'initialize', { protocolVersion: '2024-11-05' });
     if (initialized.error !== undefined) throw new Error('publisher initialize failed');
@@ -345,8 +390,11 @@ async function publishWithRealTool(mock: MockGitHub): Promise<string> {
     }
     return called.content?.[0]?.text ?? '';
   } finally {
+    reader.close();
     child.stdin.end();
-    child.kill('SIGTERM');
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGTERM');
+    }
   }
 }
 

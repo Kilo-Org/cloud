@@ -5,6 +5,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 
 import {
+  getAdminCreditTransactionsForOrganization,
   getCreditTransactionsSummaryByUserId,
   summarizeUserPayments,
 } from '@kilocode/web-shared/lib/creditTransactions';
@@ -315,6 +316,50 @@ describe('Credit Transactions', () => {
 
       expect(summary.payments_count).toBe(1);
       expect(summary.payments_total_microdollars).toBe(5000000);
+    });
+  });
+
+  describe('getAdminCreditTransactionsForOrganization', () => {
+    test('tracks expiry editability for unspent promotional grants', async () => {
+      const user = await insertTestUser();
+      const organization = await createTestOrganization(
+        `Admin credit expiry ${crypto.randomUUID()}`,
+        user.id,
+        0
+      );
+      const dayInMs = 24 * 60 * 60 * 1000;
+      const futureExpiry = new Date(Date.now() + dayInMs).toISOString();
+      const pastExpiry = new Date(Date.now() - dayInMs).toISOString();
+      const baseGrant = {
+        organization_id: organization.id,
+        kilo_user_id: user.id,
+        amount_microdollars: 1_000_000,
+        is_free: true,
+        credit_source: 'promotion',
+        credit_category: 'organization_custom',
+        original_baseline_microdollars_used: 0,
+        expiration_baseline_microdollars_used: 0,
+      };
+
+      const [noExpiryGrant, futureExpiryGrant, pastExpiryGrant] = await db
+        .insert(credit_transactions)
+        .values([
+          { ...baseGrant, description: 'No expiry', expiry_date: null },
+          { ...baseGrant, description: 'Future expiry', expiry_date: futureExpiry },
+          { ...baseGrant, description: 'Past expiry', expiry_date: pastExpiry },
+        ])
+        .returning({ id: credit_transactions.id });
+
+      if (!noExpiryGrant || !futureExpiryGrant || !pastExpiryGrant) {
+        throw new Error('Failed to create promotional grants');
+      }
+
+      const result = await getAdminCreditTransactionsForOrganization(organization.id);
+      const byId = new Map(result.transactions.map(tx => [tx.id, tx]));
+
+      expect(byId.get(noExpiryGrant.id)?.can_edit_expiry).toBe(true);
+      expect(byId.get(futureExpiryGrant.id)?.can_edit_expiry).toBe(true);
+      expect(byId.get(pastExpiryGrant.id)?.can_edit_expiry).toBe(false);
     });
   });
 

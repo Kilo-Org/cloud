@@ -633,14 +633,17 @@ function parseRetryAfter(header: string | null, wallNowMs: number): ParsedRetryA
   return { kind: 'none' };
 }
 
-function sleepUnref(ms: number): Promise<void> {
+/**
+ * Ref'd on purpose: a compensating revocation sleeping between attempts must keep the event loop
+ * alive so graceful-shutdown drain can wait for the bounded retry instead of exiting early.
+ */
+function sleep(ms: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   return new Promise<void>(resolveSleep => {
     timer = setTimeout(() => {
       timer = undefined;
       resolveSleep();
     }, ms);
-    timer.unref();
   }).finally(() => {
     if (timer !== undefined) clearTimeout(timer);
   });
@@ -719,7 +722,7 @@ async function revokeUnverifiedToken(
         fail('revocation_deadline_exceeded', null);
         return;
       }
-      await sleepUnref(backoff);
+      await sleep(backoff);
       continue;
     }
 
@@ -759,7 +762,7 @@ async function revokeUnverifiedToken(
         return;
       }
     }
-    await sleepUnref(waitMs);
+    await sleep(waitMs);
   }
 }
 

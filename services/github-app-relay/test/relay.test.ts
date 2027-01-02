@@ -15,7 +15,7 @@ import {
 import { generateKeyPair, jwtVerify } from 'jose';
 import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { signAppJwt } from '../../sts/src/github/app-jwt';
 import { GithubAppTokens } from '../../sts/src/github/app-tokens';
 import {
@@ -1852,6 +1852,44 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
     await Promise.all(scenario.background);
     expect(scenario.revokes()).toBe(2);
     expect(scenario.failures).toEqual([]);
+  });
+
+  it('keeps the revocation retry backoff timer ref-ed so shutdown drain can await it', async () => {
+    const originalSetTimeout = globalThis.setTimeout;
+    let backoffTimer: NodeJS.Timeout | undefined;
+    const backoffScheduled = Promise.withResolvers<void>();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      handler: unknown,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
+      const timer = (
+        originalSetTimeout as (
+          handler: unknown,
+          timeout?: number,
+          ...args: unknown[]
+        ) => NodeJS.Timeout
+      )(handler, timeout, ...args);
+      if (timeout === 100) {
+        backoffTimer = timer;
+        backoffScheduled.resolve();
+      }
+      return timer;
+    }) as typeof setTimeout);
+    try {
+      const scenario = await triggerRevocation(call =>
+        call === 1 ? new Response(null, { status: 503 }) : new Response(null, { status: 204 })
+      );
+      expect(scenario.response.status).toBe(502);
+      await backoffScheduled.promise;
+      // Read after the scheduling call returns so a subsequent unref() cannot be missed.
+      expect(backoffTimer?.hasRef()).toBe(true);
+      await Promise.all(scenario.background);
+      expect(scenario.revokes()).toBe(2);
+      expect(scenario.failures).toEqual([]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
   });
 
   it('retries compensating revocation after transient 503, transport error, and idempotent 401', async () => {

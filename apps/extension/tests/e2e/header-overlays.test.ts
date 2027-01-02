@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { mockKiloApi } from './kilo-api-fixture';
+import { withFixtureCleanups } from './fixture-cleanup';
 import {
   openSettings,
   launchExtensionContext,
@@ -13,10 +14,18 @@ import {
 const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
 
 test('header panels fill the side panel and enabled controls use pointer cursor', async () => {
-  const fixture = await startFixtureServer();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
+  await withFixtureCleanups(async cleanups => {
+    const fixture = await startFixtureServer();
+    cleanups.push(() => fixture.close());
+    const { context, extensionId, userDataDir } = await launchExtensionContext();
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
 
-  try {
     await mockKiloApi(context);
 
     const page = await context.newPage();
@@ -52,18 +61,22 @@ test('header panels fill the side panel and enabled controls use pointer cursor'
     await expect(historyPanel).toBeVisible();
     await expect(historyPanel).toHaveJSProperty('clientWidth', 320);
     await expect(historyPanel).toHaveJSProperty('clientHeight', 520);
-  } finally {
-    await context.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });
 
 test('add-to-memory overlay stacks above the open context-usage popover', async () => {
-  const fixture = await startFixtureServer();
-  const { context, extensionId, userDataDir } = await launchExtensionContext();
+  await withFixtureCleanups(async cleanups => {
+    const fixture = await startFixtureServer();
+    cleanups.push(() => fixture.close());
+    const { context, extensionId, userDataDir } = await launchExtensionContext();
+    cleanups.push(async () => {
+      try {
+        await context.close();
+      } finally {
+        await rm(userDataDir, { force: true, recursive: true });
+      }
+    });
 
-  try {
     await mockKiloApi(context);
 
     const page = await context.newPage();
@@ -141,9 +154,5 @@ test('add-to-memory overlay stacks above the open context-usage popover', async 
     await expect(card.getByRole('button', { name: 'Cancel' })).toBeVisible();
     await card.getByRole('button', { name: 'Cancel' }).click();
     await expect(card).toBeHidden();
-  } finally {
-    await context.close();
-    await fixture.close();
-    await rm(userDataDir, { force: true, recursive: true });
-  }
+  });
 });

@@ -49,3 +49,16 @@ export const flaggedWindowOpens = [
   globalThis.window.open('https://example.com', '_blank'), // reported
   window['open']('https://example.com', '_blank', 'noopener'), // reported
 ];
+
+export function flagsOpenWithoutNeutralizingOpener() {
+  const opened = window.open('https://example.com', '_blank'); // reported
+  return opened;
+}
+
+export function flagsOpenNeutralizingOpenerAfterAnotherStatement() {
+  const opened = window.open('https://example.com', '_blank'); // reported
+  if (!opened) return null;
+  void opened;
+  opened.opener = null;
+  return opened;
+}

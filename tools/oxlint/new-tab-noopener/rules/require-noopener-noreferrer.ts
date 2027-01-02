@@ -123,6 +123,74 @@ function isWindowOpenCallee(callee: ESTree.Expression): boolean {
   return isGlobalWindowReference(target.object as ESTree.Expression);
 }
 
+function isNullLiteral(expression: ESTree.Expression): boolean {
+  const target = unwrap(expression);
+  return target.type === 'Literal' && target.value === null;
+}
+
+function isOpenerNullAssignment(statement: ESTree.Statement, variableName: string): boolean {
+  if (statement.type !== 'ExpressionStatement') return false;
+  const expression = unwrap(statement.expression);
+  if (expression.type !== 'AssignmentExpression' || expression.operator !== '=') return false;
+  const left = unwrap(expression.left as ESTree.Expression);
+  if (
+    left.type !== 'MemberExpression' ||
+    left.computed ||
+    left.object.type !== 'Identifier' ||
+    left.object.name !== variableName ||
+    left.property.type !== 'Identifier' ||
+    left.property.name !== 'opener'
+  ) {
+    return false;
+  }
+  return isNullLiteral(expression.right);
+}
+
+function isMissingOpenedGuard(statement: ESTree.Statement, variableName: string): boolean {
+  if (statement.type !== 'IfStatement' || statement.alternate !== null) return false;
+  const test = unwrap(statement.test);
+  if (test.type !== 'UnaryExpression' || test.operator !== '!') return false;
+  const argument = unwrap(test.argument);
+  if (argument.type !== 'Identifier' || argument.name !== variableName) return false;
+  return (
+    statement.consequent.type === 'ReturnStatement' ||
+    statement.consequent.type === 'ThrowStatement'
+  );
+}
+
+function assignsOpenedOpenerToNull(node: ESTree.CallExpression): boolean {
+  const declarator = node.parent;
+  if (
+    declarator?.type !== 'VariableDeclarator' ||
+    declarator.id.type !== 'Identifier' ||
+    declarator.init !== node
+  ) {
+    return false;
+  }
+  const declaration = declarator.parent;
+  if (declaration?.type !== 'VariableDeclaration' || declaration.declarations.length !== 1) {
+    return false;
+  }
+  const container = declaration.parent;
+  if (container?.type !== 'BlockStatement' && container?.type !== 'Program') return false;
+  const statements = container.body;
+  const declarationIndex = statements.indexOf(declaration as ESTree.Statement);
+  if (declarationIndex === -1) return false;
+  const variableName = declarator.id.name;
+  let sawGuard = false;
+  for (let index = declarationIndex + 1; index < statements.length; index++) {
+    const statement = statements[index] as ESTree.Statement | undefined;
+    if (statement === undefined) continue;
+    if (isOpenerNullAssignment(statement, variableName)) return true;
+    if (!sawGuard && isMissingOpenedGuard(statement, variableName)) {
+      sawGuard = true;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
 /**
  * Require new-tab links and window.open calls to keep noopener and noreferrer
  * so the opened page cannot reach window.opener or the referrer.
@@ -175,6 +243,9 @@ export const requireNoopenerNoreferrerRule = defineRule({
         ) {
           return;
         }
+        // A manually severed opener is just as safe, and preserves the
+        // WindowProxy return value needed to detect blocked popups.
+        if (assignsOpenedOpenerToNull(node)) return;
         context.report({ node, messageId: 'missingWindowFeatures' });
       },
     };

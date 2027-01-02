@@ -73,3 +73,10 @@ export const acceptedWindowOpens = [
   custom.window.open('https://example.com', '_blank'),
   someWindow.open('https://example.com', '_blank'),
 ];
+
+export function opensWithManualOpenerNeutralization() {
+  const opened = window.open('https://example.com', '_blank');
+  if (!opened) return false;
+  opened.opener = null;
+  return true;
+}

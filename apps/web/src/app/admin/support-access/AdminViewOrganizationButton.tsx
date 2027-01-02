@@ -16,7 +16,9 @@ import { SupportAccessRequestDialog } from '@/components/organizations/SupportAc
 import { useTRPC } from '@/lib/trpc/utils';
 
 function openOrganization(href: string): boolean {
-  window.open(href, '_blank', 'noopener,noreferrer');
+  const opened = window.open(href, '_blank');
+  if (!opened) return false;
+  opened.opener = null;
   return true;
 }
 

@@ -21,7 +21,7 @@ import {
 } from './types.js';
 
 export function sandboxCleanup(transport: Transport, sandboxId: string) {
-  const params = { sandboxId };
+  const params = { id: sandboxId };
   return {
     stop(options: WriteOptions = {}) {
       return within(options, op =>
@@ -42,7 +42,7 @@ export function sandboxCleanup(transport: Transport, sandboxId: string) {
 
 export function sandboxHandle(transport: Transport, initial: SandboxInfo) {
   const sandboxId = initial.id;
-  const params = { sandboxId };
+  const params = { id: sandboxId };
   let info = initial;
 
   const readiness = sandboxReadiness(transport, sandboxId, current => {

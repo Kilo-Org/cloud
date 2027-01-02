@@ -25,7 +25,7 @@ import {
 } from './types.js';
 
 export function chatCleanup(transport: Transport, chatId: string) {
-  const params = { chatId };
+  const params = { id: chatId };
   return {
     interrupt(options: RequestOptions = {}) {
       return within(options, op =>
@@ -49,7 +49,7 @@ export function chatCleanup(transport: Transport, chatId: string) {
     rejectInteraction: (interactionId: string, options: RequestOptions = {}) =>
       within(options, op =>
         transport.json(op, routes.interactionReject, wire.action, {
-          params: { ...params, interactionId },
+          params: { ...params, iid: interactionId },
           json: {},
         })
       ),
@@ -58,7 +58,7 @@ export function chatCleanup(transport: Transport, chatId: string) {
 
 export function chatHandle(transport: Transport, initial: ChatInfo) {
   const chatId = initial.id;
-  const params = { chatId };
+  const params = { id: chatId };
   const { rejectInteraction, ...cleanup } = chatCleanup(transport, chatId);
   let info = initial;
 
@@ -180,7 +180,7 @@ export function chatHandle(transport: Transport, initial: ChatInfo) {
       reply(interactionId: string, body: InteractionReply, options: RequestOptions = {}) {
         return within(options, op =>
           transport.json(op, routes.interactionReply, wire.action, {
-            params: { ...params, interactionId },
+            params: { ...params, iid: interactionId },
             json: validateInput(input.interactionReply, body),
           })
         );
@@ -197,7 +197,7 @@ export function chatCollection(
   sandboxId: string,
   ready: <T>(op: Operation, action: () => Promise<T>) => Promise<T>
 ) {
-  const params = { sandboxId };
+  const params = { id: sandboxId };
   return {
     async create(body: CreateChatInput, options: WriteOptions = {}) {
       const json = validateInput(input.message, body);

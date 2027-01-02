@@ -290,7 +290,7 @@ async function runWaitFlight(
   map: Map<string, WaitFlight>,
   flight: WaitFlight
 ) {
-  const params = { sandboxId };
+  const params = { id: sandboxId };
   try {
     for (;;) {
       if (flight.finished || flight.waiters.length === 0) return;
@@ -393,7 +393,7 @@ async function runStartFlight(
       let lifecycle: Lifecycle;
       try {
         lifecycle = await transport.json(leader.op, routes.start, wire.lifecycle, {
-          params: { sandboxId },
+          params: { id: sandboxId },
           acceptsDeferred: true,
         });
       } catch (error) {
@@ -418,7 +418,7 @@ export function sandboxReadiness(
   sandboxId: string,
   updateInfo?: (info: SandboxInfo) => void
 ) {
-  const params = { sandboxId };
+  const params = { id: sandboxId };
 
   async function refresh(op: Operation, scope?: typeof sandboxScopes.use) {
     const info = await transport.json(op, routes.sandbox, wire.sandbox, { params, scope });

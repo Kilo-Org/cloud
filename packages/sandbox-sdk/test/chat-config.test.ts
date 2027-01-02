@@ -154,7 +154,7 @@ void test('chat events resume from the last fully consumed page after a caller a
   }
 });
 
-void test('strict config and async chat validation reject locally before sending requests', async () => {
+void test('config and async chat validation match the canonical contracts before sending requests', async () => {
   const { client, calls } = mock(call =>
     Response.json(call.url.pathname === chatPath ? chat : sandbox)
   );
@@ -164,7 +164,8 @@ void test('strict config and async chat validation reject locally before sending
   const secrets = Object.fromEntries(
     Array.from({ length: 51 }, (_, index) => [`KEY_${index}`, 'fixture'])
   );
-  await assert.rejects(client.environments.create(extra), { code: 'invalid_option' });
+  assert.deepEqual(configInput.environment.parse(extra), { name: 'fixture' });
+  assert.equal(configInput.environment.safeParse({ ...extra, egressAudit: true }).success, false);
   await assert.rejects(client.environments.create({ name: 'fixture', secrets }), {
     code: 'invalid_option',
   });

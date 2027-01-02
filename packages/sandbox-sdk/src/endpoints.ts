@@ -25,14 +25,14 @@ const create = (path: string, scope: SandboxV1Scope = use): Endpoint => ({
   idempotency: true,
 });
 
-const sandbox = '/v1/sandboxes/:sandboxId';
+const sandbox = '/v1/sandboxes/:id';
 const process = `${sandbox}/processes/:pid`;
-const chat = '/v1/chats/:chatId';
+const chat = '/v1/chats/:id';
 const turn = `${chat}/turns/:messageId`;
-const interaction = `${chat}/interactions/:interactionId`;
-const env = '/v1/environments/:environmentId';
+const interaction = `${chat}/interactions/:iid`;
+const env = '/v1/environments/:id';
 const builds = `${env}/builds`;
-const profile = '/v1/profiles/:profileId';
+const profile = '/v1/profiles/:id';
 
 export const routes = {
   me: get('/v1/me', discovery),
@@ -42,7 +42,7 @@ export const routes = {
   sandboxCreate: create('/v1/sandboxes'),
   sandbox: get(sandbox),
   sandboxUpdate: write('PATCH', sandbox),
-  sandboxDelete: write('DELETE', sandbox),
+  sandboxDelete: { ...write('DELETE', sandbox), idempotency: true as const },
   start: write('POST', `${sandbox}/start`),
   stop: create(`${sandbox}/stop`),
   preview: write('POST', `${sandbox}/previews`),
@@ -60,8 +60,8 @@ export const routes = {
   processSignal: write('POST', `${process}/signal`),
   exec: create(`${sandbox}/exec`),
   terminalCreate: create(`${sandbox}/terminals`),
-  terminalConnect: get(`${sandbox}/terminals/:terminalId/connect`, [use]),
-  terminalDelete: write('DELETE', `${sandbox}/terminals/:terminalId`),
+  terminalConnect: get(`${sandbox}/terminals/:tid/connect`, [use]),
+  terminalDelete: write('DELETE', `${sandbox}/terminals/:tid`),
   sandboxChats: get(`${sandbox}/chats`),
   chatCreate: create(`${sandbox}/chats`),
   chats: get('/v1/chats'),
@@ -73,10 +73,10 @@ export const routes = {
   tool: get(`${chat}/tools/:ref`, [use]),
   events: get(`${chat}/events`),
   interrupt: write('POST', `${chat}/interrupt`),
-  chatStop: write('POST', `${chat}/stop`),
+  chatStop: { ...write('POST', `${chat}/stop`), idempotency: true as const },
   interactions: get(`${chat}/interactions`),
-  interactionReply: write('POST', `${interaction}/reply`),
-  interactionReject: write('POST', `${interaction}/reject`),
+  interactionReply: { ...write('POST', `${interaction}/reply`), idempotency: true as const },
+  interactionReject: { ...write('POST', `${interaction}/reject`), idempotency: true as const },
   environments: get('/v1/environments', discovery),
   environment: get(env, discovery),
   environmentCreate: create('/v1/environments', config),

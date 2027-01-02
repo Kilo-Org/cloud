@@ -38,7 +38,7 @@ export function processCollection(
   sandboxId: string,
   ready: <T>(op: Operation, action: () => Promise<T>) => Promise<T>
 ) {
-  const params = { sandboxId };
+  const params = { id: sandboxId };
   return {
     async create(body: ProcessInput, options: WriteOptions = {}) {
       const json = validateInput(input.process, body);
@@ -108,7 +108,7 @@ export function processHandle(
           const interval = pollInterval(options.pollIntervalMs);
           for (;;) {
             const info = await transport.json(op, routes.process, wire.process, {
-              params: { sandboxId, pid },
+              params: { id: sandboxId, pid },
             });
             if (isTerminal(info)) return info;
             await op.sleep(interval);
@@ -471,7 +471,7 @@ export async function execute(
       for (let attempt = 0; pid === undefined && attempt < 3; attempt++) {
         const response = await ready(op, () =>
           transport.request(op, routes.exec, {
-            params: { sandboxId },
+            params: { id: sandboxId },
             json: body,
             idempotencyKey,
             accept: ndjson,
@@ -496,7 +496,7 @@ export async function execute(
       }
 
       const processId = pid;
-      const params = { sandboxId, pid: processId };
+      const params = { id: sandboxId, pid: processId };
       async function outputPage(from: number) {
         const page = await transport.json(op, routes.processOutput, wire.processOutput, {
           params,

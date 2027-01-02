@@ -67,7 +67,7 @@ export function fileCollection(
   sandboxId: string,
   ready: <T>(op: Operation, action: () => Promise<T>) => Promise<T>
 ) {
-  const params = { sandboxId };
+  const params = { id: sandboxId };
   function read(path: string, options: RequestOptions, format: 'text'): Promise<string>;
   function read(
     path: string,

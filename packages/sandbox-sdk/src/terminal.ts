@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { routes } from './endpoints.js';
 import {
+  SANDBOX_TERMINAL_CLOSE,
+  SANDBOX_TERMINAL_LIMITS,
+  sandboxTerminalExitMessageSchema,
+  sandboxTerminalSizeSchema,
+} from './terminal-protocol.js';
+import {
   SandboxError,
   validateInput,
   within,
@@ -9,14 +15,11 @@ import {
 } from './transport.js';
 import type { RequestOptions, WebSocketLike, WriteOptions } from './types.js';
 
-const size = { cols: z.number().int().min(1).max(1000), rows: z.number().int().min(1).max(500) };
-const terminalInput = z.object({ ...size, cwd: z.string().min(1).max(1024).optional() });
-const terminalInfo = z.object({ terminalId: z.uuid(), connectPath: z.string() });
-const exitFrame = z.object({
-  type: z.literal('exit'),
-  exitCode: z.number().int().nullable(),
-  signal: z.string().nullable(),
+const terminalInput = z.object({
+  ...sandboxTerminalSizeSchema.shape,
+  cwd: z.string().min(1).max(1024).optional(),
 });
+const terminalInfo = z.object({ terminalId: z.uuid(), connectPath: z.string() });
 
 export type TerminalInput = z.input<typeof terminalInput>;
 export type TerminalExit = { exitCode: number | null; signal: string | null };
@@ -47,8 +50,6 @@ export type ConnectOptions = RequestOptions & {
 };
 
 const encoder = new TextEncoder();
-/** The server relay closes a socket with 1009 when one frame exceeds this size. */
-const MAX_FRAME_BYTES = 256 * 1024;
 
 function bytesOf(data: unknown): Uint8Array | null {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
@@ -59,9 +60,9 @@ function bytesOf(data: unknown): Uint8Array | null {
 
 function closedAs(code: number, reason: string, exit: TerminalExit | null): TerminalClosed {
   if (exit !== null) return { kind: 'exited', exit };
-  if (code === 4000) return { kind: 'replaced' };
-  if (code === 4001) return { kind: 'reauthenticate' };
-  if (code === 4004) return { kind: 'not_found' };
+  if (code === SANDBOX_TERMINAL_CLOSE.replaced) return { kind: 'replaced' };
+  if (code === SANDBOX_TERMINAL_CLOSE.reauthenticate) return { kind: 'reauthenticate' };
+  if (code === SANDBOX_TERMINAL_CLOSE.notFound) return { kind: 'not_found' };
   return { kind: 'disconnected', code, reason };
 }
 
@@ -101,7 +102,7 @@ function attach(socket: WebSocketLike, op: Operation, onData: ConnectOptions['on
     }
     if (typeof event.data !== 'string') return;
     try {
-      const frame = exitFrame.safeParse(JSON.parse(event.data));
+      const frame = sandboxTerminalExitMessageSchema.safeParse(JSON.parse(event.data));
       if (frame.success) exit = { exitCode: frame.data.exitCode, signal: frame.data.signal };
     } catch {
       // Not a control frame.
@@ -114,12 +115,13 @@ function attach(socket: WebSocketLike, op: Operation, onData: ConnectOptions['on
     write(data) {
       if (socket.readyState !== 1) return;
       const bytes = typeof data === 'string' ? encoder.encode(data) : data;
-      for (let offset = 0; offset < bytes.byteLength; offset += MAX_FRAME_BYTES) {
-        socket.send(bytes.subarray(offset, Math.min(offset + MAX_FRAME_BYTES, bytes.byteLength)));
+      const maxFrameBytes = SANDBOX_TERMINAL_LIMITS.frameBytes;
+      for (let offset = 0; offset < bytes.byteLength; offset += maxFrameBytes) {
+        socket.send(bytes.subarray(offset, Math.min(offset + maxFrameBytes, bytes.byteLength)));
       }
     },
     resize(cols, rows) {
-      const parsed = z.object(size).safeParse({ cols, rows });
+      const parsed = sandboxTerminalSizeSchema.safeParse({ cols, rows });
       if (!parsed.success || socket.readyState !== 1) return;
       socket.send(JSON.stringify({ type: 'resize', ...parsed.data }));
     },
@@ -132,7 +134,7 @@ function attach(socket: WebSocketLike, op: Operation, onData: ConnectOptions['on
 }
 
 export function terminalHandle(transport: Transport, sandboxId: string, terminalId: string) {
-  const params = { sandboxId, terminalId };
+  const params = { id: sandboxId, tid: terminalId };
   return {
     id: terminalId,
     /** Attaches to the terminal. A newer connection replaces this one. */
@@ -179,7 +181,7 @@ export function terminalCollection(
       const created = await within(options, op =>
         ready(op, () =>
           transport.json(op, routes.terminalCreate, terminalInfo, {
-            params: { sandboxId },
+            params: { id: sandboxId },
             json,
             idempotencyKey,
           })

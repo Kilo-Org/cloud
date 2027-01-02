@@ -60,7 +60,7 @@ export function createClient(options: ClientOptions) {
         return within(options, async op =>
           sandboxHandle(
             transport,
-            await transport.json(op, routes.sandbox, wire.sandbox, { params: { sandboxId } })
+            await transport.json(op, routes.sandbox, wire.sandbox, { params: { id: sandboxId } })
           )
         );
       },
@@ -86,7 +86,7 @@ export function createClient(options: ClientOptions) {
         return within(options, async op =>
           chatHandle(
             transport,
-            await transport.json(op, routes.chat, wire.chat, { params: { chatId } })
+            await transport.json(op, routes.chat, wire.chat, { params: { id: chatId } })
           )
         );
       },

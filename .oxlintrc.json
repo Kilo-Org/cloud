@@ -567,8 +567,7 @@
     {
       // An Error-only instanceof guard misses DOMException timeout and abort errors
       // where DOMException is not an Error subclass, so name checks must accept both.
-      // The end-of-life kilo-chat internal client is excluded because repository
-      // tooling may not edit it.
+      // The end-of-life kilo-chat internal client keeps its existing behavior.
       "files": ["apps/**/*.{ts,tsx}", "services/**/*.ts", "packages/**/*.ts"],
       "excludeFiles": [
         "apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts",
@@ -577,9 +576,13 @@
         "**/__tests__/**/*.ts",
         "**/__tests__/**/*.tsx",
         "**/test/**/*.ts",
+        "**/test/**/*.tsx",
         "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
       ],
       "rules": {
         "error-narrowing/no-error-only-abort-timeout-check": "error"

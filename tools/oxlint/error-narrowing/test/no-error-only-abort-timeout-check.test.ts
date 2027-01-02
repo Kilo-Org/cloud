@@ -100,112 +100,89 @@ test('accepts DOMException-aware checks, other names, and non-name properties', 
   );
 });
 
-test('enforces the rule on apps, services, and packages through the repository config', async () => {
-  const source = [
-    'declare const error: unknown;',
-    "export const timedOut = error instanceof Error && error.name === 'TimeoutError';",
-    '',
-  ].join('\n');
-  const directories = ['apps', 'services', 'packages'].map(area =>
-    mkdtempSync(path.join(repositoryRoot, area, '.error-narrowing-probe-'))
-  );
-  try {
-    const sourceProbes = directories.map(directory => path.join(directory, 'probe.ts'));
-    const ignoredProbes = directories.flatMap(directory => {
-      const nestedDirectories = ['__tests__', 'test', 'tests', 'fixtures'].map(name => {
-        const nested = path.join(directory, name);
-        mkdirSync(nested, { recursive: true });
-        return nested;
-      });
-      const testsDirectory = nestedDirectories[0];
-      return [
-        path.join(directory, 'probe.test.ts'),
-        path.join(directory, 'probe.test.tsx'),
-        path.join(directory, 'probe-fixture.ts'),
-        ...(testsDirectory === undefined ? [] : [path.join(testsDirectory, 'probe.tsx')]),
-        ...nestedDirectories.map(nested => path.join(nested, 'probe.ts')),
-      ];
-    });
-    for (const probe of [...sourceProbes, ...ignoredProbes]) {
-      writeFileSync(probe, source);
-    }
-    const relativePaths = (files: readonly string[]) =>
-      files.map(file => path.relative(repositoryRoot, file));
+const probeSource = [
+  'declare const error: unknown;',
+  "export const timedOut = error instanceof Error && error.name === 'TimeoutError';",
+  '',
+].join('\n');
 
-    const result = await runRepositoryOxlint(
-      '.oxlintrc.json',
-      relativePaths([...sourceProbes, ...ignoredProbes])
-    );
-    const report = JSON.parse(result.stdout) as OxlintOutput;
-    const ruleDiagnostics = report.diagnostics.filter(diagnostic =>
-      diagnostic.code.startsWith('error-narrowing(')
-    );
-    assert.deepEqual(
-      ruleDiagnostics.map(diagnostic => [diagnostic.filename, diagnostic.code]).sort(),
-      relativePaths(sourceProbes)
-        .map(probe => [probe, 'error-narrowing(no-error-only-abort-timeout-check)'])
-        .sort()
-    );
-    assert.equal(result.exitCode, 1);
-  } finally {
-    for (const directory of directories) {
-      rmSync(directory, { recursive: true, force: true });
-    }
+const relativePaths = (files: readonly string[]) =>
+  files.map(file => path.relative(repositoryRoot, file));
+
+const prepareProbes = (directories: readonly string[], sourceProbes: readonly string[]) => {
+  const ignoredProbes = directories.flatMap(directory => {
+    const nestedDirectories = ['__tests__', 'test', 'tests', 'fixtures'].map(name => {
+      const nested = path.join(directory, name);
+      mkdirSync(nested, { recursive: true });
+      return nested;
+    });
+    return [
+      path.join(directory, 'probe.test.ts'),
+      path.join(directory, 'probe.test.tsx'),
+      path.join(directory, 'probe-fixture.ts'),
+      path.join(directory, 'probe-fixture.tsx'),
+      ...nestedDirectories.flatMap(nested => [
+        path.join(nested, 'probe.ts'),
+        path.join(nested, 'probe.tsx'),
+      ]),
+    ];
+  });
+  for (const probe of [...sourceProbes, ...ignoredProbes]) {
+    writeFileSync(probe, probeSource);
   }
-});
+  return ignoredProbes;
+};
 
-test('enforces the rule on extension sources through the extension config', async () => {
-  const source = [
-    'declare const error: unknown;',
-    "export const timedOut = error instanceof Error && error.name === 'TimeoutError';",
-    '',
-  ].join('\n');
-  const directories = ['apps/extension/src', 'apps/extension/entrypoints'].map(area =>
+const assertRuleEnforcement = (
+  result: { readonly exitCode: number | undefined; readonly stdout: string },
+  sourceProbes: readonly string[]
+) => {
+  const report = JSON.parse(result.stdout) as OxlintOutput;
+  const ruleDiagnostics = report.diagnostics.filter(diagnostic =>
+    diagnostic.code.startsWith('error-narrowing(')
+  );
+  assert.deepEqual(
+    ruleDiagnostics.map(diagnostic => [diagnostic.filename, diagnostic.code]).sort(),
+    relativePaths(sourceProbes)
+      .map(probe => [probe, 'error-narrowing(no-error-only-abort-timeout-check)'])
+      .sort()
+  );
+  assert.equal(result.exitCode, 1);
+};
+
+test('enforces the rule through the repository and extension configs', async () => {
+  const repositoryDirectories = ['apps', 'services', 'packages'].map(area =>
+    mkdtempSync(path.join(repositoryRoot, area, '.error-narrowing-probe-'))
+  );
+  const extensionDirectories = ['apps/extension/src', 'apps/extension/entrypoints'].map(area =>
     mkdtempSync(path.join(repositoryRoot, area, '.error-narrowing-probe-'))
   );
   try {
-    const sourceProbes = directories.map((directory, index) =>
-      path.join(directory, `probe.${index === 0 ? 'ts' : 'tsx'}`)
-    );
-    const ignoredProbes = directories.slice(0, 1).flatMap(directory => {
-      const nestedDirectories = ['__tests__', 'test', 'tests', 'fixtures'].map(name => {
-        const nested = path.join(directory, name);
-        mkdirSync(nested, { recursive: true });
-        return nested;
-      });
-      const testsDirectory = nestedDirectories[0];
-      return [
-        path.join(directory, 'probe.test.ts'),
-        path.join(directory, 'probe.test.tsx'),
-        path.join(directory, 'probe-fixture.ts'),
-        path.join(directory, 'probe-fixture.tsx'),
-        ...(testsDirectory === undefined ? [] : [path.join(testsDirectory, 'probe.tsx')]),
-        ...nestedDirectories.map(nested => path.join(nested, 'probe.ts')),
-      ];
-    });
-    for (const probe of [...sourceProbes, ...ignoredProbes]) {
-      writeFileSync(probe, source);
-    }
-    const relativePaths = (files: readonly string[]) =>
-      files.map(file => path.relative(repositoryRoot, file));
-
-    const result = await runRepositoryOxlint(
-      'apps/extension/.oxlintrc.json',
-      relativePaths([...sourceProbes, ...ignoredProbes])
-    );
-    const report = JSON.parse(result.stdout) as OxlintOutput;
-    const ruleDiagnostics = report.diagnostics.filter(diagnostic =>
-      diagnostic.code.startsWith('error-narrowing(')
-    );
-    assert.deepEqual(
-      ruleDiagnostics.map(diagnostic => [diagnostic.filename, diagnostic.code]).sort(),
-      relativePaths(sourceProbes)
-        .map(probe => [probe, 'error-narrowing(no-error-only-abort-timeout-check)'])
-        .sort()
-    );
-    assert.equal(result.exitCode, 1);
+    const repositorySourceProbes = [
+      path.join(repositoryDirectories[0] ?? '', 'probe.ts'),
+      path.join(repositoryDirectories[0] ?? '', 'probe.tsx'),
+      ...repositoryDirectories.slice(1).map(directory => path.join(directory, 'probe.ts')),
+    ];
+    const repositoryIgnoredProbes = prepareProbes(repositoryDirectories, repositorySourceProbes);
+    const extensionSourceProbes = extensionDirectories.flatMap(directory => [
+      path.join(directory, 'probe.ts'),
+      path.join(directory, 'probe.tsx'),
+    ]);
+    const extensionIgnoredProbes = prepareProbes(extensionDirectories, extensionSourceProbes);
+    const [repositoryResult, extensionResult] = await Promise.all([
+      runRepositoryOxlint(
+        '.oxlintrc.json',
+        relativePaths([...repositorySourceProbes, ...repositoryIgnoredProbes])
+      ),
+      runRepositoryOxlint(
+        'apps/extension/.oxlintrc.json',
+        relativePaths([...extensionSourceProbes, ...extensionIgnoredProbes])
+      ),
+    ]);
+    assertRuleEnforcement(repositoryResult, repositorySourceProbes);
+    assertRuleEnforcement(extensionResult, extensionSourceProbes);
   } finally {
-    for (const directory of directories) {
+    for (const directory of [...repositoryDirectories, ...extensionDirectories]) {
       rmSync(directory, { recursive: true, force: true });
     }
   }

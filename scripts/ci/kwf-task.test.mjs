@@ -397,8 +397,8 @@ test('every emitted plan task input resolves through the fixed dispatcher allowl
       member => member.name === 'cloudflare-uts' && member.suite?.startsWith('repo-script-')
     )
   );
-  assert.equal(utsRepoTasks.length, 4, 'full plan includes all cloudflare-uts repo-script shards');
-  for (let shard = 1; shard <= 4; shard++) {
+  assert.equal(utsRepoTasks.length, 8, 'full plan includes all cloudflare-uts repo-script shards');
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const task = utsRepoTasks.find(entry =>
       entry.input.members.some(member => member.name === 'cloudflare-uts' && member.suite === suite)
@@ -2050,6 +2050,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
   assert.equal(agentEnv.GITHUB_WORKSPACE, '/workspace/repo');
   assert.equal(agentEnv.RUNNER_TEMP, '/tmp');
   assert.equal(agentEnv.POSTGRES_URL, baseUrl);
+  const workerAgent = resolveTaskCommand(
+    task({
+      input: { kind: 'cloud-agent-row', row: 'workers-1', targetedFiles: [] },
+    }),
+    options
+  );
+  assert.equal(workerAgent.steps.at(-1).env.CLOUD_AGENT_WORKERS_SHARD_COUNT, '96');
   assert.ok(cloudAgentRunner.includes('$RUNNER_TEMP/wrapper-build'));
   assert.ok(cloudAgentRunner.includes('$GITHUB_WORKSPACE/services/cloud-agent-next'));
 
@@ -3380,7 +3387,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     '4',
     'normal parallel member uses packedWorkerCap'
   );
-  for (let shard = 1; shard <= 4; shard++) {
+  for (let shard = 1; shard <= 8; shard++) {
     const suite = `repo-script-${shard}`;
     const repoScript = resolveTaskCommand(
       {
@@ -3398,7 +3405,7 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
     );
     const repoScriptStep = repoScript.steps
       .slice(1)
-      .find(entry => entry.args.includes(`--shard=${shard}/4`));
+      .find(entry => entry.args.includes(`--shard=${shard}/8`));
     assert.ok(repoScriptStep, `cloudflare-uts ${suite} step is emitted`);
     assert.ok(repoScriptStep.args.includes('vitest.node.config.ts'));
     assert.equal(

@@ -2246,6 +2246,47 @@ describe('getAuthorizedOrgContext', () => {
       });
     });
 
+    test('bypasses the cache and preserves payerFamily when requested', async () => {
+      const user = await insertTestUser({ is_admin: false });
+      await addTestMember(testOrganizationId, user.id);
+      await db
+        .update(organizations)
+        .set({ microdollars_used: 12, total_microdollars_acquired: 50 })
+        .where(eq(organizations.id, testOrganizationId));
+      const auth = cachedServerAuth(user);
+
+      await withinServerRender(async () => {
+        const base = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          surface: 'server-component',
+          resolvedAuth: auth,
+        });
+        const withPayerFamily = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          surface: 'server-component',
+          resolvedAuth: auth,
+          includePayerFamily: true,
+        });
+        const withPayerFamilyAgain = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+          surface: 'server-component',
+          resolvedAuth: auth,
+          includePayerFamily: true,
+        });
+
+        expect(base.success).toBe(true);
+        if (base.success) expect(base.data.payerFamily).toBeUndefined();
+
+        expect(withPayerFamily.success).toBe(true);
+        if (withPayerFamily.success) {
+          expect(withPayerFamily.data.payerFamily).toMatchObject({
+            payerRootOrganizationId: testOrganizationId,
+            payerMicrodollarsUsed: 12,
+            payerTotalMicrodollarsAcquired: 50,
+          });
+        }
+        expect(withPayerFamily).not.toBe(base);
+        expect(withPayerFamilyAgain).not.toBe(withPayerFamily);
+      });
+    });
+
     test('bypasses the cache when options cannot be shared across the request', async () => {
       const user = await insertTestUser({ is_admin: false });
       await addTestMember(testOrganizationId, user.id);

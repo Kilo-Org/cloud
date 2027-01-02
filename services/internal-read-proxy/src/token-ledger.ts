@@ -282,7 +282,10 @@ function readStoredR2Binding(row: TokenRow): StoredR2Binding | undefined {
  * longer allowed (matching `auth`'s all-or-nothing binding check and keeping every
  * emitted summary strictly valid under `InternalReadProxyTokenSummarySchema`).
  */
-function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
+function toSummary(
+  row: TokenRow,
+  includeAllowedGrants: boolean
+): InternalReadProxyTokenSummary | null {
   const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);
   if (!service.success) return null;
   const binding = readStoredR2Binding(row);
@@ -299,7 +302,9 @@ function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
     lastUsedAt: row.lastUsedAt === null ? null : new Date(row.lastUsedAt).toISOString(),
     revokedAt: row.revokedAt === null ? null : new Date(row.revokedAt).toISOString(),
     ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
-    ...(binding !== undefined && binding.version === 2 ? { allowedGrants: binding.grants } : {}),
+    ...(binding !== undefined && binding.version === 2 && includeAllowedGrants
+      ? { allowedGrants: binding.grants }
+      : {}),
   };
 }
 
@@ -363,6 +368,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       (input.service === 'r2') !== hasBinding
     ) {
       return { status: 'invalid_request', message: 'invalid R2 bucket binding' };
+    }
+    if (grantsBinding.data !== undefined && !this.#config.r2GrantsV2Enabled) {
+      return { status: 'forbidden', reason: 'r2_grants_v2_disabled' };
     }
     const grants: InternalReadProxyR2Grant[] | undefined =
       grantsBinding.data ??
@@ -539,7 +547,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       .orderBy(desc(t.createdAt))
       .all();
     const activeSummaries = activeRows.flatMap(row => {
-      const summary = toSummary(row);
+      const summary = toSummary(row, this.#config.r2GrantsV2Enabled);
       return summary === null ? [] : [summary];
     });
     const tokens = activeSummaries.slice(0, limit);
@@ -567,7 +575,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       scanned += historyRows.length;
       for (const row of historyRows) {
         if (tokens.length >= limit) break;
-        const summary = toSummary(row);
+        const summary = toSummary(row, this.#config.r2GrantsV2Enabled);
         if (summary !== null) tokens.push(summary);
       }
       const last = historyRows[historyRows.length - 1];

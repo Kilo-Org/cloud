@@ -8,7 +8,7 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const EXPECTED_EVENT = 'push';
 const EXPECTED_REF = 'refs/heads/main';
 const EXPECTED_REPOSITORY = 'Kilo-Org/cloud';
-const EXPECTED_JOB_NAME = 'uts-migrations / migrate';
+export const MIGRATION_RECEIPT_JOB_NAMES = ['uts-migrations / migrate', 'uts-migrations / noop'];
 const EXPECTED_WORKFLOW_PATH = '.github/workflows/ci.yml';
 const WORKFLOW_FILE = 'ci.yml';
 const PER_PAGE = 100;
@@ -241,7 +241,7 @@ function indexRecentRuns(gh, repository, workflowId) {
   return bySha;
 }
 
-function migrateJobSucceeded(gh, repository, run, sha, budget) {
+function migrationReceiptSucceeded(gh, repository, run, sha, budget) {
   if (budget.jobLookups >= MAX_JOB_LOOKUPS) {
     throw new IndeterminateEvidence('Job lookup budget exhausted');
   }
@@ -264,10 +264,22 @@ function migrateJobSucceeded(gh, repository, run, sha, budget) {
       throw new IndeterminateEvidence('Unknown job conclusion');
     }
   }
-  const migrateJobs = jobs.filter(([name]) => name === EXPECTED_JOB_NAME);
-  if (migrateJobs.length !== 1) return false;
-  const [, conclusion, status, headSha] = migrateJobs[0];
-  return conclusion === 'success' && status === 'completed' && headSha === sha;
+  const receiptJobs = jobs.filter(([name]) => MIGRATION_RECEIPT_JOB_NAMES.includes(name));
+  if (receiptJobs.length === 0) return false;
+  if (new Set(receiptJobs.map(([name]) => name)).size !== receiptJobs.length) return false;
+  const successful = receiptJobs.filter(
+    ([, conclusion, status]) => status === 'completed' && conclusion === 'success'
+  );
+  if (successful.length !== 1) return false;
+  if (
+    !receiptJobs.every(
+      ([, conclusion, status]) =>
+        status === 'completed' && (conclusion === 'success' || conclusion === 'skipped')
+    )
+  ) {
+    return false;
+  }
+  return successful[0][3] === sha;
 }
 
 function firstParentAncestors(git, headSha, cwd) {
@@ -329,7 +341,7 @@ function findMigratedBase({ git, gh, now, repository, headSha, cwd }) {
       if (checked.has(sha)) continue;
       checked.add(sha);
       for (const run of runsBySha.get(sha) ?? []) {
-        if (migrateJobSucceeded(boundedGh, repository, run, sha, budget)) {
+        if (migrationReceiptSucceeded(boundedGh, repository, run, sha, budget)) {
           if (now() >= deadline) {
             throw new IndeterminateEvidence('Evidence lookup deadline exceeded');
           }
@@ -352,8 +364,9 @@ function findMigratedBase({ git, gh, now, repository, headSha, cwd }) {
  * Decide whether the production migration job must run.
  *
  * The examined range starts at the newest strict first-parent ancestor whose
- * canonical main-push CI run completed the migrate job successfully, and it
- * covers the union of paths changed by every commit of that range, so a
+ * canonical main-push CI run completed a successful migration receipt job
+ * (`uts-migrations / migrate` or `uts-migrations / noop`), and it covers the
+ * union of paths changed by every commit of that range, so a
  * migration added and reverted inside the range still runs the launcher.
  * Fails closed: any error, ambiguity, or unexpected input returns
  * runMigrate=true, and an indeterminate evidence lookup never falls back to

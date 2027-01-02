@@ -1,11 +1,12 @@
 import { skipIfRunningUnsupported } from '@kilocode/worker-utils/webhook-trigger-target';
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
 import type { HonoContext } from '../index';
 import { logger } from '../util/logger';
 import { resError, resSuccess } from '@kilocode/worker-utils';
 import { internalApiMiddleware } from '../util/auth';
-import { clampRequestLimit } from '../util/constants';
+import { MAX_PAYLOAD_SIZE, clampRequestLimit } from '../util/constants';
 import { decodeUserIdFromPath, encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import {
   TriggerConfigInput,
@@ -34,10 +35,11 @@ const TriggerExecutionIdentitiesInput = z.object({
 });
 
 const api = new Hono<HonoContext>();
+const jsonBodyLimit = bodyLimit({ maxSize: MAX_PAYLOAD_SIZE });
 
 api.use('*', internalApiMiddleware);
 
-api.post('/triggers/user/:userId/:triggerId', async c => {
+api.post('/triggers/user/:userId/:triggerId', jsonBodyLimit, async c => {
   const { triggerId } = c.req.param();
   const userId = decodeUserIdFromPath(c.req.param('userId'));
   const namespace = `user/${userId}`;
@@ -76,7 +78,7 @@ api.get('/triggers/user/:userId/:triggerId', async c => {
   return handleGetTrigger(c, namespace, triggerId);
 });
 
-api.put('/triggers/user/:userId/:triggerId', async c => {
+api.put('/triggers/user/:userId/:triggerId', jsonBodyLimit, async c => {
   const { triggerId } = c.req.param();
   const userId = decodeUserIdFromPath(c.req.param('userId'));
   const namespace = `user/${userId}`;
@@ -92,7 +94,7 @@ api.delete('/triggers/user/:userId/:triggerId', async c => {
   return handleDeleteTrigger(c, namespace, triggerId);
 });
 
-api.post('/triggers/org/:orgId/:triggerId', async c => {
+api.post('/triggers/org/:orgId/:triggerId', jsonBodyLimit, async c => {
   const { orgId, triggerId } = c.req.param();
   const namespace = `org/${orgId}`;
   const doKey = buildTriggerDOKey(namespace, triggerId);
@@ -126,7 +128,7 @@ api.get('/triggers/org/:orgId/:triggerId', async c => {
   return handleGetTrigger(c, namespace, triggerId);
 });
 
-api.put('/triggers/org/:orgId/:triggerId', async c => {
+api.put('/triggers/org/:orgId/:triggerId', jsonBodyLimit, async c => {
   const { orgId, triggerId } = c.req.param();
   const namespace = `org/${orgId}`;
 
@@ -140,7 +142,7 @@ api.delete('/triggers/org/:orgId/:triggerId', async c => {
   return handleDeleteTrigger(c, namespace, triggerId);
 });
 
-api.post('/org/:orgId/triggers/execution-identities', async c => {
+api.post('/org/:orgId/triggers/execution-identities', jsonBodyLimit, async c => {
   const { orgId } = c.req.param();
   const namespace = `org/${orgId}`;
   let body: unknown;

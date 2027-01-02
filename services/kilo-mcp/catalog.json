@@ -582,11 +582,11 @@
               "key": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 256
+                "maxLength": 128
               },
               "value": {
                 "type": "string",
-                "maxLength": 10000
+                "maxLength": 8192
               },
               "isSecret": {
                 "type": "boolean"
@@ -630,7 +630,7 @@
           }
         },
         "commands": {
-          "maxItems": 21,
+          "maxItems": 40,
           "type": "array",
           "items": {
             "type": "string",
@@ -2474,7 +2474,7 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "commands": {
-          "maxItems": 21,
+          "maxItems": 40,
           "type": "array",
           "items": {
             "type": "string",
@@ -2689,11 +2689,11 @@
         "key": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256
+          "maxLength": 128
         },
         "value": {
           "type": "string",
-          "maxLength": 10000
+          "maxLength": 8192
         },
         "isSecret": {
           "type": "boolean"
@@ -14122,53 +14122,55 @@
         {
           "type": "object",
           "properties": {
-            "organizationId": {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            },
             "worktreeId": {
               "type": "string",
               "pattern": "^worktree_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "cloudAgentSessionId": {
               "not": {}
-            }
-          },
-          "required": [
-            "worktreeId"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
+            },
             "organizationId": {
               "type": "string",
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            },
+            }
+          },
+          "required": [
+            "worktreeId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "cloudAgentSessionId": {
               "type": "string",
               "pattern": "^workspace_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
             },
             "worktreeId": {
               "not": {}
+            },
+            "organizationId": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
             }
           },
           "required": [
             "cloudAgentSessionId"
-          ]
+          ],
+          "additionalProperties": false
         }
       ]
     },
     "tags": [
       "cloudagentnext",
       "getpreviewoptions",
-      "organizationid",
       "worktreeid",
-      "cloudagentsessionid"
+      "cloudagentsessionid",
+      "organizationid"
     ],
-    "searchBlob": "cloudAgentNext.getPreviewOptions Check whether live previews are enabled for a Cloud Agent session and get the preview URL template to use, given the session and organization. cloudagentnext getpreviewoptions organizationid worktreeid cloudagentsessionid organizationId worktreeId cloudAgentSessionId"
+    "searchBlob": "cloudAgentNext.getPreviewOptions Check whether live previews are enabled for a Cloud Agent session and get the preview URL template to use, given the session and organization. cloudagentnext getpreviewoptions worktreeid cloudagentsessionid organizationid worktreeId cloudAgentSessionId organizationId"
   },
   "cloudAgentNext.getSandboxSelectionOptions": {
     "path": "cloudAgentNext.getSandboxSelectionOptions",
@@ -36606,6 +36608,11 @@
                   }
                 ]
               }
+            },
+            "expectedPolicyRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -36629,9 +36636,10 @@
       "userids",
       "modelpolicy",
       "namedpolicyassignments",
-      "namedpolicydrafts"
+      "namedpolicydrafts",
+      "expectedpolicyrevision"
     ],
-    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts"
+    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts expectedpolicyrevision organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts expectedPolicyRevision"
   },
   "organizations.groups.updateMetadata": {
     "path": "organizations.groups.updateMetadata",

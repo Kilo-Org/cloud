@@ -118,4 +118,90 @@ describe('runner envelope codec', () => {
     expect(codec.verify(signed, signingInput)).toMatchObject({ credential: 'abc' });
     expect(codec.verify(mintRunnerCredential(claims, signingInput), signingInput)).toBeNull();
   });
+
+  it('rejects runner envelopes with malformed UUID identifiers', () => {
+    for (const field of ['environmentId', 'buildId', 'allocationId'] as const) {
+      for (const value of ['', 'not-a-uuid', claims[field].slice(0, -1)]) {
+        const malformed = { ...claims, [field]: value };
+        const signed = jwt.sign(
+          {
+            ...malformed,
+            type: 'environment_build_runner',
+            aud: 'cloud-agent-environment-build-runner',
+          },
+          signingInput,
+          { algorithm: 'HS384', noTimestamp: true }
+        );
+        expect(verifyRunnerCredential(signed, signingInput)).toBeNull();
+        expect(() => mintRunnerCredential(malformed, signingInput)).toThrow();
+      }
+    }
+  });
+
+  it('rejects runner envelopes with malformed hex credentials', () => {
+    for (const credential of [
+      'a'.repeat(63),
+      'a'.repeat(65),
+      'A'.repeat(64),
+      'g'.repeat(64),
+      '',
+      `${material}\n`,
+    ]) {
+      const malformed = { ...claims, credential };
+      const signed = jwt.sign(
+        {
+          ...malformed,
+          type: 'environment_build_runner',
+          aud: 'cloud-agent-environment-build-runner',
+        },
+        signingInput,
+        { algorithm: 'HS384', noTimestamp: true }
+      );
+      expect(verifyRunnerCredential(signed, signingInput)).toBeNull();
+      expect(() => mintRunnerCredential(malformed, signingInput)).toThrow();
+    }
+  });
+
+  it('rejects launch envelopes with malformed allocation IDs and credentials', () => {
+    const validLaunch = {
+      sandboxId: '00000000-0000-4000-8000-000000000004',
+      allocationId: claims.allocationId,
+      credential: material,
+    };
+    for (const allocationId of ['', 'not-a-uuid', claims.allocationId.slice(0, -1)]) {
+      const malformed = { ...validLaunch, allocationId };
+      const signed = jwt.sign(
+        {
+          ...malformed,
+          type: 'control_wrapper_launch',
+          aud: 'cloud-agent-control-wrapper-launch',
+        },
+        signingInput,
+        { algorithm: 'HS384', noTimestamp: true }
+      );
+      expect(verifySandboxLaunchCredential(signed, signingInput)).toBeNull();
+      expect(() => mintSandboxLaunchCredential(malformed, signingInput)).toThrow();
+    }
+    for (const credential of [
+      'a'.repeat(63),
+      'a'.repeat(65),
+      'A'.repeat(64),
+      'g'.repeat(64),
+      '',
+      `${material}\n`,
+    ]) {
+      const malformed = { ...validLaunch, credential };
+      const signed = jwt.sign(
+        {
+          ...malformed,
+          type: 'control_wrapper_launch',
+          aud: 'cloud-agent-control-wrapper-launch',
+        },
+        signingInput,
+        { algorithm: 'HS384', noTimestamp: true }
+      );
+      expect(verifySandboxLaunchCredential(signed, signingInput)).toBeNull();
+      expect(() => mintSandboxLaunchCredential(malformed, signingInput)).toThrow();
+    }
+  });
 });

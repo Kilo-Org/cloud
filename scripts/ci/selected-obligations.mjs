@@ -36,8 +36,12 @@ import {
   DB_SUITES,
   EXTENSION_IDENTITIES,
   MOBILE_IDENTITIES,
+  MOBILE_RELATED_MAX_FILES,
+  MOBILE_RELATED_MAX_GUARD_FILES,
+  MOBILE_RELATED_SHARD_COUNT,
   SCRIPT_SHARDS,
 } from './full-inventory.mjs';
+import { isMobileRelatedGuardFile, isMobileRelatedSourceFile } from './mobile-related-input.mjs';
 import {
   FULL_WEB_SHARDS,
   WEB_SOURCE_GUARD_TESTS,
@@ -323,6 +327,41 @@ function validateMobile(value) {
   if (mobile.typesChanged !== undefined) {
     requireBoolean(mobile.typesChanged, 'mobile.typesChanged');
   }
+  if (mobile.testMode !== undefined) {
+    if (mobile.testMode !== 'related') {
+      fail('mobile.testMode must be "related" when supplied');
+    }
+    if (
+      !Array.isArray(mobile.testFiles) ||
+      mobile.testFiles.length === 0 ||
+      mobile.testFiles.length > MOBILE_RELATED_MAX_FILES
+    ) {
+      fail(`mobile.testFiles must hold 1..${MOBILE_RELATED_MAX_FILES} files`);
+    }
+    for (const [index, file] of mobile.testFiles.entries()) {
+      if (!isMobileRelatedSourceFile(file)) {
+        fail(`mobile.testFiles[${index}] must be a safe source file under apps/mobile/src`);
+      }
+    }
+    if (mobile.testGuardFiles === undefined) {
+      fail('mobile.testGuardFiles is required when mobile.testMode="related"');
+    }
+    if (
+      !Array.isArray(mobile.testGuardFiles) ||
+      mobile.testGuardFiles.length > MOBILE_RELATED_MAX_GUARD_FILES
+    ) {
+      fail(`mobile.testGuardFiles must hold 0..${MOBILE_RELATED_MAX_GUARD_FILES} test files`);
+    }
+    for (const [index, file] of mobile.testGuardFiles.entries()) {
+      if (!isMobileRelatedGuardFile(file)) {
+        fail(`mobile.testGuardFiles[${index}] must be a safe test file under apps/mobile`);
+      }
+    }
+  } else if (mobile.testFiles !== undefined) {
+    fail('mobile.testFiles requires mobile.testMode="related"');
+  } else if (mobile.testGuardFiles !== undefined) {
+    fail('mobile.testGuardFiles requires mobile.testMode="related"');
+  }
   return mobile;
 }
 
@@ -537,7 +576,7 @@ function dbSuitesFor(affected, filters, testScriptsDb) {
   const session = packages.includes('cloudflare-session-ingest');
   return [
     ...(meter ? ['container-usage'] : []),
-    ...(session ? ['session-ingest-do', 'session-ingest-pg'] : []),
+    ...(session ? ['session-ingest-do-1', 'session-ingest-do-2', 'session-ingest-pg'] : []),
     ...(meter || session ? ['worker-utils'] : []),
   ];
 }
@@ -607,25 +646,32 @@ function dedicatedRows({
   return rows;
 }
 
-function mobileRows({ mobile, full }) {
+function mobileRows({ mobile, broad }) {
   if (mobile == null) return [];
   const selected = mobile.mobile === true;
+  const forceFull = mobile.forceFull === true;
   const rows = [];
   const add = id =>
-    rows.push(makeRow('mobile', `mobile/${id}`, full ? 'broad-fallback' : 'dependent'));
-  if (!selected && !mobile.forceFull && !mobile.catalogs) return rows;
+    rows.push(makeRow('mobile', `mobile/${id}`, broad ? 'broad-fallback' : 'dependent'));
+  if (!selected && !forceFull && !mobile.catalogs) return rows;
   if (selected) {
     if (!mobile.lintOnly) add('mobile-typecheck');
     add('mobile-lint');
     if (!mobile.trpcOnly) add('i18n-leftover');
     add('check-unused');
     if (!mobile.lintOnly && !mobile.trpcOnly) {
-      for (const identity of MOBILE_IDENTITIES) {
-        if (identity.startsWith('mobile-test-')) add(identity);
+      if (!broad && !forceFull && mobile.testMode === 'related') {
+        for (let shard = 1; shard <= MOBILE_RELATED_SHARD_COUNT; shard += 1) {
+          add(`mobile-test-related-${shard}/${MOBILE_RELATED_SHARD_COUNT}`);
+        }
+      } else {
+        for (const identity of MOBILE_IDENTITIES) {
+          if (identity.startsWith('mobile-test-')) add(identity);
+        }
       }
     }
   }
-  if (mobile.forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
+  if (forceFull || (mobile.catalogs && (!selected || mobile.trpcOnly))) add('i18n-catalogs');
   return rows;
 }
 
@@ -820,7 +866,7 @@ export function buildSelectedObligations(input = {}) {
     );
   }
 
-  // Web tests. Full mode fans out to the 72 shards; related modes name the
+  // Web tests. Full mode fans out to the 96 shards; related modes name the
   // related files (plus the source guards Jest cannot discover) before the
   // shard packing Jest --shard performs.
   const webFromTestOnly =
@@ -981,7 +1027,7 @@ export function buildSelectedObligations(input = {}) {
       );
     }
   } else {
-    for (const row of mobileRows({ mobile: mobileInput, full: broad })) add(row);
+    for (const row of mobileRows({ mobile: mobileInput, broad })) add(row);
   }
   if (extensionInput == null || full) {
     for (const id of EXTENSION_IDENTITIES) {
@@ -1005,7 +1051,7 @@ export function buildSelectedObligations(input = {}) {
   // A row with a file list survives only when one of its files still
   // differs from the base. A row without one survives only when one of
   // the prior document's changed files still differs. A broad document
-  // replaces earlier rows outright, and a full 72-shard web selection
+  // replaces earlier rows outright, and a full 96-shard web selection
   // replaces earlier web file rows. File lists merged from earlier rows
   // keep only files that still differ from the base.
   const changedSet = new Set(changedFiles);
@@ -1057,6 +1103,12 @@ export function buildSelectedObligations(input = {}) {
   }
   if (CLOUD_AGENT_FULL_PARTS.every(part => present.has(`cloud-agent-next/${part}`))) {
     for (const part of CLOUD_AGENT_TARGETED_PARTS) byId.delete(`cloud-agent-next/${part}`);
+  }
+  const fullMobileIdentities = MOBILE_IDENTITIES.filter(id => id.startsWith('mobile-test-'));
+  if (fullMobileIdentities.every(id => present.has(`mobile/${id}`))) {
+    for (const id of [...present]) {
+      if (id.startsWith('mobile/mobile-test-related-')) byId.delete(id);
+    }
   }
   const merged = [...byId.values()].sort((a, b) =>
     a.family === b.family

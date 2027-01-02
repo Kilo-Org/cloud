@@ -13,7 +13,7 @@ export function AnimatedLogo() {
   useEffect(() => {
     if (videoRef.current) {
       if (isHovered) {
-        void videoRef.current.play();
+        void videoRef.current.play().catch(() => {});
       } else {
         videoRef.current.pause();
         videoRef.current.currentTime = 0; // Reset to first frame

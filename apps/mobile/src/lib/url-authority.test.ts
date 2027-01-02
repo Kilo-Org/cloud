@@ -234,6 +234,18 @@ describe('isSameOriginPathUrl', () => {
       'an authority backslash',
       `https://app.kilo.ai${String.fromCodePoint(92)}@evil.example/passkey-approval`,
     ],
+    [
+      'an ideographic full stop host separator',
+      'https://app\u3002kilo\u3002ai/passkey-approval?request=1',
+    ],
+    [
+      'a fullwidth full stop host separator',
+      'https://app\uFF0Ekilo\uFF0Eai/passkey-approval?request=1',
+    ],
+    [
+      'a halfwidth ideographic full stop host separator',
+      'https://app\uFF61kilo\uFF61ai/passkey-approval?request=1',
+    ],
     ['an unrelated path', 'https://app.kilo.ai/other'],
     ['a subpath', 'https://app.kilo.ai/passkey-approval/extra'],
     ['a trailing slash', 'https://app.kilo.ai/passkey-approval/'],
@@ -264,6 +276,14 @@ describe('isSameOriginPathUrl', () => {
     expect(isSameOriginPathUrl(`${ORIGIN}${PATH}`, `https://user@${ORIGIN_HOST}`, PATH)).toBe(
       false
     );
+  });
+
+  it.each([
+    ['an ideographic full stop', 'https://app\u3002kilo\u3002ai'],
+    ['a fullwidth full stop', 'https://app\uFF0Ekilo\uFF0Eai'],
+    ['a halfwidth ideographic full stop', 'https://app\uFF61kilo\uFF61ai'],
+  ])('refuses an expected origin using %s against an ASCII URL', (_label, expectedOrigin) => {
+    expect(isSameOriginPathUrl(`${ORIGIN}${PATH}`, expectedOrigin, PATH)).toBe(false);
   });
 });
 

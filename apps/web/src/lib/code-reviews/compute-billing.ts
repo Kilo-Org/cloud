@@ -39,13 +39,6 @@ export async function readCodeReviewComputeBilling(
   return codeReviewBillingStatusSchema.parse(data);
 }
 
-export async function isCodeReviewComputeBillingEnabled(
-  owner: BillingOwner,
-  allocation?: string | null
-): Promise<boolean> {
-  return (await readCodeReviewComputeBilling(owner, allocation)).enabled;
-}
-
 export async function readCodeReviewContainerCost(
   database: typeof defaultDb,
   owner: BillingOwner,

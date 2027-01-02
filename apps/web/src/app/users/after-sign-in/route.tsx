@@ -8,7 +8,6 @@ import {
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
-import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { recordAffiliateAttributionAndQueueParentEvent } from '@/lib/impact/affiliate-events';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
@@ -148,7 +147,6 @@ export async function GET(request: NextRequest) {
       } else {
         responsePath = await getProfileRedirectPath(user);
       }
-      responsePath = maybeInterceptWithSurvey(user, responsePath);
     }
   }
 

@@ -14,6 +14,7 @@ import {
   sealCodingPlanInventoryCredential,
 } from '@/lib/coding-plans/inventory-credential-encryption';
 import { type CodingPlanId } from '@/lib/coding-plans/pricing';
+import { getUniqueViolationConstraint } from '@/lib/db-errors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { coding_plan_key_inventory, coding_plan_subscriptions } from '@kilocode/db/schema';
@@ -35,17 +36,6 @@ export class ManualCredentialReplacementError extends Error {
 
 function replacementError(message: string): ManualCredentialReplacementError {
   return new ManualCredentialReplacementError(message);
-}
-
-function databaseConstraint(error: unknown): string | null {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
-    if ('constraint' in current && typeof current.constraint === 'string') {
-      return current.constraint;
-    }
-    current = 'cause' in current ? current.cause : null;
-  }
-  return null;
 }
 
 export async function listManualCredentialRevocations(input: {
@@ -189,7 +179,7 @@ export async function replaceManualCredentialRevocation(
         )
       );
   } catch (error) {
-    if (databaseConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
+    if (getUniqueViolationConstraint(error) === 'UQ_coding_plan_key_inv_provider_usage_id') {
       throw replacementError('The resolved BytePlus seat is already attached to inventory.');
     }
     throw replacementError('Unable to replace the credential due to a database error.');

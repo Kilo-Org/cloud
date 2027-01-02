@@ -144,5 +144,9 @@ export async function stripGitCredentials(input: {
  */
 export async function truncateWrapperLog(logPath: string | undefined): Promise<void> {
   if (logPath === undefined || logPath.length === 0) return;
-  await fs.truncate(logPath, 0).catch(() => undefined);
+  try {
+    await fs.truncate(logPath, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
 }

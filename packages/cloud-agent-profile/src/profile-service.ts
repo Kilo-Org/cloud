@@ -752,37 +752,6 @@ export function resolveEffectiveDefaultProfileId(
   return personal ?? input.organizationDefaultProfileId ?? null;
 }
 
-/**
- * Get the effective default profile ID for a user in org context.
- * Personal default takes precedence over org default — a user-specific
- * preference overrides the org-wide baseline. Organization-scoped credentials
- * pass `includePersonalDefault: false` so only the organization default applies.
- */
-export async function getEffectiveDefaultProfileId(
-  db: WorkerDb,
-  userId: string,
-  organizationId: string,
-  options?: { includePersonalDefault?: boolean }
-): Promise<string | null> {
-  // One ownership-filtered read: the partial unique indexes on (owner,
-  // is_default) guarantee at most one default per owner, and the shared lookup
-  // orders the personal default ahead of the organization default.
-  const lookup = buildEffectiveDefaultLookup({
-    owner: { type: 'organization', id: organizationId },
-    personalUserId: userId,
-    includePersonalDefault: options?.includePersonalDefault,
-  });
-  const query = db
-    .select({ id: agent_environment_profiles.id })
-    .from(agent_environment_profiles)
-    .where(lookup.condition);
-  const [defaultProfile] = lookup.orderBy
-    ? await query.orderBy(lookup.orderBy).limit(1)
-    : await query.limit(1);
-
-  return defaultProfile?.id ?? null;
-}
-
 export type SessionProfileSelection = {
   explicitProfileId: string | null;
   repoBindingProfileId: string | null;

@@ -1,4 +1,5 @@
 import { getUniqueViolationConstraint } from '@/lib/db-errors';
+import { RELEASE_REDIS_LEASE_SCRIPT, RENEW_REDIS_LEASE_SCRIPT } from '@/lib/redis-lease';
 import { NextResponse } from 'next/server';
 import { addBreadcrumb, captureException } from '@sentry/nextjs';
 import { runAfterResponse } from '@/lib/after-response';
@@ -136,10 +137,6 @@ const GITLAB_RECOVERY_CLAIM_MS = 60_000;
 const GITLAB_RECOVERY_RENEW_MS = 20_000;
 const GITLAB_RECOVERY_ACQUIRE_ATTEMPTS = 20;
 const GITLAB_RECOVERY_ACQUIRE_DELAY_MS = 250;
-const RENEW_CLAIM_SCRIPT =
-  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("pexpire", KEYS[1], ARGV[2]) else return 0 end';
-const RELEASE_CLAIM_SCRIPT =
-  'if redis.call("get", KEYS[1]) == ARGV[1] then return redis.call("del", KEYS[1]) else return 0 end';
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -180,7 +177,7 @@ async function withGitLabProjectRecoveryLock<T>(
   let leaseLost = false;
   const heartbeat = setInterval(() => {
     void redis
-      .eval(RENEW_CLAIM_SCRIPT, [key], [owner, String(GITLAB_RECOVERY_CLAIM_MS)])
+      .eval(RENEW_REDIS_LEASE_SCRIPT, [key], [owner, String(GITLAB_RECOVERY_CLAIM_MS)])
       .then(renewed => {
         // A zero answer means another holder owns the key: this recovery no longer holds it.
         if (renewed === 0) leaseLost = true;
@@ -202,7 +199,7 @@ async function withGitLabProjectRecoveryLock<T>(
   } finally {
     clearInterval(heartbeat);
     try {
-      await redis.eval(RELEASE_CLAIM_SCRIPT, [key], [owner]);
+      await redis.eval(RELEASE_REDIS_LEASE_SCRIPT, [key], [owner]);
     } catch {
       // The claim expires on its own.
     }

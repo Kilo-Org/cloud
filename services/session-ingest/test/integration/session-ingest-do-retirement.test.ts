@@ -361,7 +361,7 @@ it('replays an oversized pending approval as a non-actionable notice without dis
       }),
     ]);
     try {
-      const overflow = Array.from({ length: 65 }, (_, i) => emit('beta', `frame-${i}`));
+      const overflow = Array.from({ length: 129 }, (_, i) => emit('beta', `frame-${i}`));
       await Promise.all(overflow);
       expect(await close).toBe(1012);
     } finally {

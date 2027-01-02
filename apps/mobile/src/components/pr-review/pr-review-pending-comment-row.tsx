@@ -13,6 +13,7 @@ import { useFormSheetKeyboardVisible } from '@/components/pr-review/pr-form-shee
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { formatLineLocation } from '@/lib/pr-review/line-range-label';
 import { type PendingReviewItem } from '@/lib/pr-review/pending-review-provider';
 import { cn } from '@/lib/utils';
 
@@ -34,7 +35,7 @@ export function PrReviewPendingCommentRow({
 }: PrReviewPendingCommentRowProps) {
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const location = pendingCommentLocationLabel(item);
+  const location = formatLineLocation(item.path, item.line, item.startLine);
 
   return (
     <View className="flex-row items-center gap-2 border-t border-hair-soft pt-2">
@@ -98,18 +99,6 @@ export function focusAfterPendingCommentRemoval(
   }
   announceForA11y(i18n.t('prReview.pendingComment.deletedAnnouncement'));
   requestA11yFocus(inputRef);
-}
-
-/** Mono location label matching the composer range format (en dash). */
-function pendingCommentLocationLabel(item: {
-  path: string;
-  line: number;
-  startLine?: number;
-}): string {
-  if (item.startLine !== undefined && item.startLine !== item.line) {
-    return `${item.path}:L${item.startLine}–L${item.line}`;
-  }
-  return `${item.path}:L${item.line}`;
 }
 
 export function PendingQueueHint({

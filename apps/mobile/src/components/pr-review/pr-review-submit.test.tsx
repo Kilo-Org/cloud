@@ -40,7 +40,7 @@ vi.mock('@/lib/hooks/use-pr-review-footer-preference', () => ({
   usePrReviewFooterPreference: () => footerPreferenceMock,
 }));
 
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: vi.fn(async () => ({ kind: 'accepted' as const })),
 }));
 

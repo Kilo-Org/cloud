@@ -1,6 +1,7 @@
 import { printParseErrorCode, visit, type JSONVisitor, type ParseError } from 'jsonc-parser';
 import { CONFIG_ARCHIVE_FILE_NAME } from '@kilocode/app-shared/agent-profile';
 import type { ArchiveEntry } from './archive';
+import { AGENT_DIRECTORY_NAMES, COMMAND_DIRECTORY_NAMES } from './directory-names';
 import {
   MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
   MAX_IMPORT_CONFIG_NESTING_DEPTH,
@@ -20,9 +21,6 @@ export type ConfigSections = {
 /** Config file names that mark a real config root, so a bare config file is not treated as a wrapper. */
 export const CONFIG_FILE_NAMES = new Set([CONFIG_ARCHIVE_FILE_NAME, 'kilo.jsonc']);
 
-const AGENT_SECTION_KEYS = ['agent', 'agents'] as const;
-const COMMAND_SECTION_KEYS = ['command', 'commands'] as const;
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -30,8 +28,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 type DuplicateProperty = { path: string; firstOffset: number; secondOffset: number };
 
 const IMPORTABLE_SECTION_KEYS = new Set<string>([
-  ...AGENT_SECTION_KEYS,
-  ...COMMAND_SECTION_KEYS,
+  ...AGENT_DIRECTORY_NAMES,
+  ...COMMAND_DIRECTORY_NAMES,
   'instructions',
 ]);
 
@@ -150,7 +148,7 @@ function reportMalformedSection(
 
 /** One definition family read from a config file, with only its wording and target differing. */
 type EntrySectionFamily = {
-  keys: readonly string[];
+  keys: ReadonlySet<string>;
   category: 'agents' | 'commands';
   noun: 'Agent' | 'Command';
   expected: string;
@@ -204,7 +202,7 @@ function readEntrySection(
         'config-entries-exceeded',
         'config',
         configEntry.path,
-        keys[0] ?? null,
+        keys.values().next().value ?? null,
         `Only the first ${MAX_IMPORT_CONFIG_SECTION_ENTRIES} ${noun.toLowerCase()} entries are read; the other ${omitted} are ignored`
       )
     );
@@ -496,14 +494,14 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
   }
 
   readEntrySection(parsed, state, configEntry, {
-    keys: AGENT_SECTION_KEYS,
+    keys: AGENT_DIRECTORY_NAMES,
     category: 'agents',
     noun: 'Agent',
     expected: 'an object of agent definitions',
     target: sections.agentEntries,
   });
   readEntrySection(parsed, state, configEntry, {
-    keys: COMMAND_SECTION_KEYS,
+    keys: COMMAND_DIRECTORY_NAMES,
     category: 'commands',
     noun: 'Command',
     expected: 'an object of command definitions',

@@ -110,17 +110,6 @@ export function setCustomToolsPolicy(
   return setCategoryPolicy(document, scope, 'custom_tools', policy);
 }
 
-export function moveCategoryRule<Rule>(rules: readonly Rule[], from: number, to: number): Rule[] {
-  if (from === to || from < 0 || to < 0 || from >= rules.length || to >= rules.length) {
-    return [...rules];
-  }
-  const next = [...rules];
-  const moved = next.splice(from, 1)[0];
-  if (moved === undefined) return next;
-  next.splice(to, 0, moved);
-  return next;
-}
-
 const constraintHelp = (
   <p className="text-muted-foreground">
     If the constraint doesn't match, this rule is skipped. The last matching rule still applies,

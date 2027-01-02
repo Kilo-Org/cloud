@@ -25,6 +25,8 @@ export type ProcessEntry = {
   argv: string[];
   exe?: string;
   startTime?: string;
+  /** True when only `/proc/<pid>/stat` fields were read. Never a verified full entry. */
+  statOnly?: true;
 };
 
 /** Maximum number of /proc entries read concurrently to bound open descriptors. */
@@ -32,6 +34,8 @@ export const PROC_READ_CONCURRENCY = 16;
 
 export type ProcessReadOptions = {
   concurrency?: number;
+  /** Read only stat fields (pid, ppid, startTime) and skip cmdline/exe. */
+  statOnly?: boolean;
   readFile?: (path: string) => Promise<string>;
   readLink?: (path: string) => Promise<string>;
   readDirectory?: (path: string) => Promise<string[]>;
@@ -60,6 +64,10 @@ async function readProcessEntry(
     const ppid = parseInt(fields[1], 10);
     if (isNaN(ppid)) return undefined;
     const startTime = fields[19];
+    const validStartTime = startTime !== undefined && /^\d+$/.test(startTime) ? { startTime } : {};
+    if (options.statOnly) {
+      return { pid, ppid, argv: [], statOnly: true, ...validStartTime };
+    }
     const cmdline = await read(join(procRoot, String(pid), 'cmdline'));
     check?.();
     let exe: string | undefined;
@@ -75,7 +83,7 @@ async function readProcessEntry(
       ppid,
       argv: cmdline.split('\0').filter(Boolean),
       ...(exe === undefined ? {} : { exe }),
-      ...(startTime !== undefined && /^\d+$/.test(startTime) ? { startTime } : {}),
+      ...validStartTime,
     };
   } catch {
     check?.();
@@ -128,6 +136,24 @@ export async function readProcessTable(
   return readProcessEntries(procRoot, pids, options);
 }
 
+export type TcpListenerSocket = { inode: number; port: number };
+/** Parses listening TCP sockets from one `/proc/net/tcp{,6}` table. */
+export function parseTcpListeners(text: string): TcpListenerSocket[] {
+  const listeners: TcpListenerSocket[] = [];
+  for (const line of text.split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length < 10 || fields[3] !== '0A') continue;
+    const local = fields[1] ?? '';
+    const separator = local.lastIndexOf(':');
+    if (separator === -1) continue;
+    const port = Number.parseInt(local.slice(separator + 1), 16);
+    const inode = Number(fields[9]);
+    if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) continue;
+    if (Number.isSafeInteger(inode) && inode > 0) listeners.push({ inode, port });
+  }
+  return listeners;
+}
+
 /** Socket inodes listening on `port` in this proc root's TCP tables. */
 export async function readListeningSocketInodes(
   procRoot: string,
@@ -142,16 +168,8 @@ export async function readListeningSocketInodes(
     } catch {
       continue;
     }
-    for (const line of text.split('\n')) {
-      const fields = line.trim().split(/\s+/);
-      if (fields.length < 10 || fields[3] !== '0A') continue;
-      const local = fields[1] ?? '';
-      const separator = local.lastIndexOf(':');
-      if (separator === -1) continue;
-      const localPort = Number.parseInt(local.slice(separator + 1), 16);
-      if (!Number.isSafeInteger(localPort) || localPort !== port) continue;
-      const inode = Number(fields[9]);
-      if (Number.isSafeInteger(inode) && inode > 0) inodes.add(inode);
+    for (const listener of parseTcpListeners(text)) {
+      if (listener.port === port) inodes.add(listener.inode);
     }
   }
   return inodes;
@@ -320,6 +338,7 @@ export function isKiloServerProcess(argv: string[], exe: string | undefined): bo
  * its correct slice by the next sweep anyway.
  */
 export async function pidStillMatches(procRoot: string, snapshot: ProcessEntry): Promise<boolean> {
+  if (snapshot.statOnly) return false;
   const fresh = await readProcessEntry(procRoot, snapshot.pid);
   return (
     fresh !== undefined &&

@@ -54,8 +54,11 @@ on:
     - cron: '17 3 * * *'
   workflow_dispatch:
 concurrency:
+  # Queue every main run instead of letting a newer push or scheduled tick
+  # replace a pending one; publish is create-only and ordered by run id.
   group: publish-ci-pnpm-seed
   cancel-in-progress: false
+  queue: max
 permissions:
   contents: read
 jobs:

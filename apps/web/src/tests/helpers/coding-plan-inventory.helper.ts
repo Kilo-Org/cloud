@@ -1,6 +1,6 @@
 import { coding_plan_key_inventory } from '@kilocode/db/schema';
 import type { ByokDataKey } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { Client, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   TEST_BYOK_DATA_KEY,
   isFakeByokKmsRequest,
@@ -10,6 +10,12 @@ import {
   sealCodingPlanInventoryCredential,
   type CodingPlanInventoryCredentialColumns,
 } from '@/lib/coding-plans/inventory-credential-encryption';
+import {
+  collectPlanNodes,
+  readCapturedQuery,
+  type CapturedQuery,
+  type PlanNode,
+} from '@/tests/helpers/pg-explain.helper';
 
 /** The data key the fake BYOK KMS service issues and returns. */
 export const TEST_INVENTORY_DATA_KEY: ByokDataKey = {
@@ -84,6 +90,54 @@ export function gateDecryptForDataKeyRefusal() {
       global.fetch = kmsFetch;
     },
   };
+}
+
+/** Records every SQL statement sent to a PostgreSQL client, including transaction queries. */
+export function captureQueries() {
+  const queries: CapturedQuery[] = [];
+  const original = Client.prototype.query as unknown as (
+    this: InstanceType<typeof Client>,
+    ...args: unknown[]
+  ) => unknown;
+  const recordingQuery = function (this: InstanceType<typeof Client>, ...args: unknown[]): unknown {
+    queries.push(readCapturedQuery(args));
+    return original.apply(this, args);
+  };
+  const spy = jest
+    .spyOn(Client.prototype, 'query')
+    .mockImplementation(recordingQuery as unknown as typeof Client.prototype.query);
+  return { queries, restore: () => spy.mockRestore() };
+}
+
+export async function explainQueryNodes(
+  query: CapturedQuery,
+  options: { analyze?: boolean } = {}
+): Promise<PlanNode[]> {
+  const explainQuery = `EXPLAIN (${options.analyze ? 'ANALYZE, ' : ''}FORMAT JSON) ${query.text}`;
+  let result: { rows: unknown[] };
+  if (options.analyze) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('SET LOCAL enable_seqscan = off');
+      await client.query('SET LOCAL enable_bitmapscan = off');
+      result = await client.query({
+        text: explainQuery,
+        values: query.params,
+      });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  } else {
+    result = await pool.query({
+      text: explainQuery,
+      values: query.params,
+    });
+  }
+  const raw = (result.rows[0] as Record<string, unknown> | undefined)?.['QUERY PLAN'];
+  const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  return collectPlanNodes(parsed);
 }
 
 export async function insertInventoryRow(

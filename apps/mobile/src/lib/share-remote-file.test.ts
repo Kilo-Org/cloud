@@ -611,6 +611,18 @@ describe('downloadRemoteFile', () => {
     expect((failure as ShareRemoteFileError).cause).toBeUndefined();
     expect(survivingRecords()).toEqual([]);
   });
+  it('keeps the HTTP status when releasing a failed response body rejects', async () => {
+    const cancel = vi.fn(() => Promise.reject(new Error('stream closed')));
+    expoFetchMock.mockResolvedValue({ ok: false, status: 404, body: { cancel } });
+
+    const failure = await transferFailure(downloadRemoteFile(downloadInput()));
+
+    expect(failure).toBeInstanceOf(ShareRemoteFileError);
+    expect(failure).toMatchObject({ reason: 'download-http-status', httpStatus: 404 });
+    expect((failure as ShareRemoteFileError).cause).toBeUndefined();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(survivingRecords()).toEqual([]);
+  });
 
   it('classifies a rejected fetch as download-network and keeps the cause', async () => {
     const networkError = new Error('network down');
@@ -731,6 +743,25 @@ describe('downloadRemoteFile', () => {
     expect(survivingAttempts()).toEqual([]);
   });
 
+  it('keeps download-too-large when releasing an oversized body rejects', async () => {
+    const cancel = vi.fn(() => Promise.reject(new Error('stream closed')));
+    expoFetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-length': String(SHARE_DOWNLOAD_MAX_BYTES + 1),
+      }),
+      body: { cancel },
+    });
+
+    const failure = await transferFailure(downloadRemoteFile(downloadInput()));
+
+    expect(failure).toMatchObject({ reason: 'download-too-large' });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(survivingAttempts()).toEqual([]);
+    expect(survivingRecords()).toEqual([]);
+  });
+
   it('rejects a Content-Length above the default cap and releases the body', async () => {
     const cancel = vi.fn();
     expoFetchMock.mockResolvedValue({
@@ -830,6 +861,29 @@ describe('downloadRemoteFile', () => {
     expect(expoFetchMock).toHaveBeenCalledTimes(1);
     const [, init] = expoFetchMock.mock.calls[0] as [string, { redirect?: string }];
     expect(init.redirect).toBe('manual');
+    expect(survivingRecords()).toEqual([]);
+  });
+
+  it('blocks a redirect even when releasing its body rejects', async () => {
+    const r2Url = `${R2_URL}/attachments/a.pdf`;
+    const cancel = vi.fn(() => Promise.reject(new Error('stream closed')));
+    expoFetchMock.mockResolvedValue({
+      ok: false,
+      status: 302,
+      headers: new Headers({ location: 'https://outside.example/steal' }),
+      body: { cancel },
+    });
+
+    const failure = await transferFailure(
+      downloadRemoteFile({
+        ...downloadInput(),
+        url: r2Url,
+        isAllowedUrl: isAllowedArtifactUrl,
+      })
+    );
+
+    expect(failure).toMatchObject({ reason: 'download-url-blocked' });
+    expect(cancel).toHaveBeenCalledTimes(1);
     expect(survivingRecords()).toEqual([]);
   });
 

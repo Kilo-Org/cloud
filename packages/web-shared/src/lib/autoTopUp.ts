@@ -50,30 +50,13 @@ import {
   attachPreparedAutoTopUpInvoiceFee,
   mergeServiceFeeCommercialMetadata,
   prepareAutoTopUpInvoiceFee,
-  type ServiceFeeCheckoutDependencies,
 } from '@kilocode/web-shared/lib/service-fees/checkout';
-import { createServiceFeeStores } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
-import { getEffectiveOrganizationServiceFeeExemption } from '@kilocode/web-shared/lib/service-fees/organization-exemptions';
+import { createTopUpServiceFeeDependencies } from '@kilocode/web-shared/lib/service-fees/drizzle-store';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
 import {
   findAcceptedDisputeDisabledReason,
   type AutoTopUpDisputeOwner,
 } from '@kilocode/web-shared/lib/autoTopUpDispute';
-
-function createAutoTopUpFeeDeps(client: Stripe): ServiceFeeCheckoutDependencies {
-  const stores = createServiceFeeStores();
-  return {
-    store: stores.assessments,
-    findEffectiveExemption: async (organizationId, at) =>
-      getEffectiveOrganizationServiceFeeExemption({
-        store: stores.exemptions,
-        organizationId,
-        at,
-      }),
-    stripe: client,
-    createInvoiceItem: params => client.invoiceItems.create(params),
-  };
-}
 
 type AutoTopUpResult = Result<{ stripe_id: string }, string>;
 
@@ -457,7 +440,7 @@ async function performAutoTopUpForEntity(
         description: 'Kilo automatic top up',
       });
 
-      const feeDeps = createAutoTopUpFeeDeps(client);
+      const feeDeps = createTopUpServiceFeeDependencies(client);
       const preparedFee = await prepareAutoTopUpInvoiceFee({
         flow,
         invoiceId: invoice.id,

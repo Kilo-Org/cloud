@@ -79,7 +79,7 @@ describe('extension manifest', () => {
 
       expect(STOP_ALL_LOCAL_AGENTS_COMMAND).toBe('stop-all-local-agents');
       expect(Object.keys(manifest.commands ?? {})).toContain(STOP_ALL_LOCAL_AGENTS_COMMAND);
-      expect(manifest.optional_permissions).toEqual([...LOCAL_AGENT_OPTIONAL_PERMISSIONS]);
+      expect(manifest.optional_permissions).toStrictEqual([...LOCAL_AGENT_OPTIONAL_PERMISSIONS]);
       expect(manifest.optional_permissions).toContain(WEB_NAVIGATION_PERMISSION);
     }
   });

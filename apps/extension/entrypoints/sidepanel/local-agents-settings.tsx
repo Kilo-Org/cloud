@@ -207,7 +207,7 @@ export const LocalAgentsSettings = (): JSX.Element => {
       }
     };
     const onPermissionChanged = (change: { permissions?: string[] }): void => {
-      if (change.permissions?.includes('webNavigation') === true) {
+      if (change.permissions?.includes(WEB_NAVIGATION_PERMISSION) === true) {
         void refreshPairingPermission();
       }
     };

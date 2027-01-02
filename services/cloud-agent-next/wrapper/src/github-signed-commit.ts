@@ -67,6 +67,16 @@ const RefResponseSchema = z.object({
   message: z.string().optional(),
 });
 
+const CommitVerificationSchema = z.object({
+  commit: z.object({
+    verification: z
+      .object({
+        verified: z.boolean(),
+      })
+      .nullish(),
+  }),
+});
+
 export type GitHubRepository = { owner: string; repo: string };
 
 export type GitHubSignedCommitOptions = {
@@ -325,7 +335,8 @@ async function readResponseText(response: Response, signal: AbortSignal): Promis
 async function requestGitHub(input: {
   path: string;
   token: string;
-  body: unknown;
+  body?: unknown;
+  method?: 'GET' | 'POST';
   signal?: AbortSignal;
   fetchImpl: typeof fetch;
 }): Promise<ApiResult> {
@@ -339,15 +350,15 @@ async function requestGitHub(input: {
     : controller.signal;
   try {
     const response = await input.fetchImpl(`${GITHUB_API_BASE}${input.path}`, {
-      method: 'POST',
+      method: input.method ?? 'POST',
       headers: {
         Authorization: `Bearer ${input.token}`,
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': GITHUB_API_VERSION,
-        'Content-Type': 'application/json',
+        ...(input.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         'User-Agent': 'kilocode-cloud-agent',
       },
-      body: JSON.stringify(input.body),
+      ...(input.body === undefined ? {} : { body: JSON.stringify(input.body) }),
       signal,
     });
     let text: string;
@@ -923,6 +934,116 @@ export async function publishSignedCommit(
       return unavailable('the signed commit request exceeds the 6 MiB API payload limit');
     }
 
+    const sameMessage = (left: ParsedMessage | null, right: ParsedMessage): boolean =>
+      left !== null && left.headline === right.headline && left.body === right.body;
+    const isCancelled = (): boolean => signal?.aborted === true;
+
+    const verifyPublishedCommit = async (oid: string): Promise<boolean> => {
+      if (isCancelled()) return false;
+      const localTree = await treeOf(localHead);
+      if (localTree === undefined) return false;
+      const publishedTree = await treeOf(oid);
+      if (publishedTree !== localTree) return false;
+      const raw = await local(['cat-file', 'commit', oid], {
+        maxOutputBytes: MAX_SIGNED_COMMIT_MESSAGE_BYTES + 64 * 1024,
+      });
+      if (
+        raw.exitCode !== 0 ||
+        raw.terminationReason !== undefined ||
+        raw.stdoutTruncated === true ||
+        !raw.stdoutBytes
+      )
+        return false;
+      const bytes = raw.stdoutBytes;
+      const separator = bytes.indexOf('\n\n');
+      if (separator < 0) return false;
+      const publishedMessage = parseCommitMessage(bytes.subarray(separator + 2));
+      if (!sameMessage(publishedMessage, message)) return false;
+      const headers = Buffer.from(bytes.subarray(0, separator)).toString('utf8').split('\n');
+      const parents = headers
+        .filter(line => line.startsWith('parent '))
+        .map(line => line.slice('parent '.length).trim());
+      if (parents.length > 1) return false;
+      if (parents.length === 1) {
+        if (!FULL_COMMIT_HASH.test(parents[0]) || parents[0] !== expectedHeadOid) return false;
+      } else {
+        const publishedParent = await localOid(`${oid}^^{commit}`);
+        if (publishedParent !== expectedHeadOid) return false;
+      }
+      const fullHeaders =
+        headers.some(line => line.startsWith('author ')) &&
+        headers.some(line => line.startsWith('committer '));
+      const hasSignature = headers.some(
+        line => line.startsWith('gpgsig ') || line.startsWith('gpgsig-sha256 ')
+      );
+      if (!fullHeaders || !hasSignature) return false;
+      if (isCancelled()) return false;
+      // Verify through GitHub, not a local `git verify-commit`: repository-local
+      // GPG configuration can both execute programs and forge a trusted result.
+      const verification = await requestGitHub({
+        path: `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/commits/${encodeURIComponent(oid)}`,
+        token,
+        method: 'GET',
+        ...(signal === undefined ? {} : { signal }),
+        fetchImpl,
+      });
+      if ('error' in verification) return false;
+      if (!isSuccessStatus(verification.status)) return false;
+      const parsedVerification = CommitVerificationSchema.safeParse(verification.body);
+      return (
+        parsedVerification.success && parsedVerification.data.commit.verification?.verified === true
+      );
+    };
+
+    const reconcileMutation = async (
+      baseFailure: GitHubSignedCommitOutcome
+    ): Promise<GitHubSignedCommitOutcome> => {
+      if (baseFailure.kind !== 'failed' || !baseFailure.unknown) return baseFailure;
+      if (isCancelled()) return baseFailure;
+      try {
+        const remoteProbe = await run(
+          ['ls-remote', '--heads', remoteUrl, `refs/heads/${branch}`],
+          GITHUB_NETWORK_TIMEOUT_MS
+        );
+        if (
+          remoteProbe.exitCode !== 0 ||
+          remoteProbe.terminationReason !== undefined ||
+          isCancelled()
+        )
+          return baseFailure;
+        const remoteHead = parseRemoteHead(remoteProbe.stdout, branch);
+        if (remoteHead === undefined || remoteHead === expectedHeadOid) return baseFailure;
+        const fetched = await run(
+          ['fetch', '--no-tags', remoteUrl, remoteHead],
+          GITHUB_NETWORK_TIMEOUT_MS
+        );
+        if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined || isCancelled())
+          return baseFailure;
+        if (!(await verifyPublishedCommit(remoteHead))) return baseFailure;
+        const localSync = await syncLocal({
+          run,
+          log,
+          remoteUrl,
+          branch,
+          trackingUpstream,
+          commitOid: remoteHead,
+          localHead,
+        });
+        log(`auto-commit: reconciled published signed commit ${remoteHead}`);
+        return {
+          kind: 'committed',
+          commitOid: remoteHead,
+          commitMessage:
+            message.body === undefined
+              ? message.headline
+              : `${message.headline}\n\n${message.body}`,
+          localSync,
+        };
+      } catch {
+        return baseFailure;
+      }
+    };
+
     if (createBranch) {
       const created = await requestGitHub({
         path: `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}/git/refs`,
@@ -961,29 +1082,43 @@ export async function publishSignedCommit(
       ...(signal === undefined ? {} : { signal }),
       fetchImpl,
     });
-    if ('error' in mutation) return failed(mutation.error, { unknown: mutation.unknown });
+    if ('error' in mutation) {
+      const baseFailure = failed(mutation.error, { unknown: mutation.unknown });
+      return mutation.unknown ? reconcileMutation(baseFailure) : baseFailure;
+    }
     const parsed = CommitMutationSchema.safeParse(mutation.body);
-    if (!parsed.success)
-      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
-        unknown: isUncertainStatus(mutation.status),
-      });
+    if (!parsed.success) {
+      const uncertain = isUncertainStatus(mutation.status);
+      const baseFailure = failed(
+        `GitHub API returned an unexpected response (HTTP ${mutation.status})`,
+        { unknown: uncertain }
+      );
+      return uncertain ? reconcileMutation(baseFailure) : baseFailure;
+    }
     const failure = mutationError(parsed.data, mutation.status);
     const oid = parsed.data.data?.createCommitOnBranch?.commit.oid;
     if (mutation.status < 200 || mutation.status >= 300) {
       const uncertain = isUncertainStatus(mutation.status);
-      return failed(failure.reason, {
+      const baseFailure = failed(failure.reason, {
         unknown: uncertain,
         remoteBranchChanged: !uncertain && failure.stale,
       });
+      return uncertain ? reconcileMutation(baseFailure) : baseFailure;
     }
     if ((parsed.data.errors ?? []).length > 0)
       return failed(failure.reason, { remoteBranchChanged: failure.stale });
-    if (oid === undefined)
-      return failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
-        unknown: true,
-      });
-    if (!FULL_COMMIT_HASH.test(oid))
-      return failed('GitHub returned an invalid commit object', { unknown: true });
+    if (oid === undefined) {
+      return reconcileMutation(
+        failed(`GitHub API returned an unexpected response (HTTP ${mutation.status})`, {
+          unknown: true,
+        })
+      );
+    }
+    if (!FULL_COMMIT_HASH.test(oid)) {
+      return reconcileMutation(
+        failed('GitHub returned an invalid commit object', { unknown: true })
+      );
+    }
 
     log(`auto-commit: GitHub created signed commit ${oid}`);
     const localSync = await syncLocal({
@@ -1063,10 +1198,14 @@ async function syncLocal(input: {
     input.log('auto-commit: the local branch could not be moved onto the signed commit');
     return 'deferred';
   }
-  await input.run(
+  const tracking = await input.run(
     ['update-ref', `refs/remotes/origin/${input.branch}`, input.commitOid],
     GITHUB_LOCAL_TIMEOUT_MS
   );
+  if (tracking.exitCode !== 0 || tracking.terminationReason !== undefined) {
+    input.log('auto-commit: the remote-tracking branch could not be synchronized');
+    return 'deferred';
+  }
   if (!input.trackingUpstream) {
     await input.run(
       ['branch', `--set-upstream-to=origin/${input.branch}`],

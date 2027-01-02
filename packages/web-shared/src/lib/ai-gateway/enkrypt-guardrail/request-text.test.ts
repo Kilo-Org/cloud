@@ -332,7 +332,46 @@ describe('extractRequestParts', () => {
           seg('assistant', 'model text'),
           seg('tool result', 'mcp server output'),
           seg('web fetch result', 'fetched page'),
-          seg('user search result', 'Doc', 'search hit')
+          seg('user search result', 'Doc', 'https://example.com/doc', 'search hit')
+        )
+      );
+    });
+
+    it('scans search result sources in top-level and nested blocks', () => {
+      expect(
+        render(
+          request('messages', {
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  {
+                    type: 'search_result',
+                    source: 'https://example.com/top-level',
+                    title: 'Top',
+                    content: [{ type: 'text', text: 'top hit' }],
+                  },
+                  {
+                    type: 'tool_result',
+                    tool_use_id: 'toolu_1',
+                    content: [
+                      {
+                        type: 'search_result',
+                        source: 'https://example.com/nested',
+                        title: 'Nested',
+                        content: [{ type: 'text', text: 'nested hit' }],
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          })
+        ).conversation
+      ).toBe(
+        lines(
+          seg('user search result', 'Top', 'https://example.com/top-level', 'top hit'),
+          seg('tool result search result', 'Nested', 'https://example.com/nested', 'nested hit')
         )
       );
     });
@@ -1975,7 +2014,7 @@ describe('large request arrays', () => {
         source: 'https://example.com',
         content: entries.map(text => ({ type: 'text', text })),
       },
-      segment: seg('user search result', 'title', expected),
+      segment: seg('user search result', 'title', 'https://example.com', expected),
     },
     {
       name: 'text-editor lines',

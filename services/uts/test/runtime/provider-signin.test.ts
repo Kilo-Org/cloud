@@ -16,7 +16,11 @@ import {
 } from '../../src/signin/device/continuation';
 import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
-import { CLEARED_MAILBOX_PROOF, issueMailboxProof } from '../../src/signin/email/recovery';
+import {
+  CLEARED_MAILBOX_PROOF,
+  issueMailboxProof,
+  issueMailboxRecovery,
+} from '../../src/signin/email/recovery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import {
@@ -445,6 +449,12 @@ function methodsWith(
     readRecoveryDeadline: record('readRecoveryDeadline', implementation.readRecoveryDeadline),
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
+    consumeEmailChallenge: async (id, method) => {
+      calls.push({ method: 'consumeEmailChallenge', input: { id, method } });
+      if (implementation.consumeEmailChallenge === undefined)
+        throw new Error('unexpected consumeEmailChallenge call');
+      return await implementation.consumeEmailChallenge(id, method);
+    },
     readEmailLink: record('readEmailLink', implementation.readEmailLink),
     beginSignUp: record('beginSignUp', implementation.beginSignUp),
     readSignUp: async (id, cookieHash) => {
@@ -7041,5 +7051,303 @@ describe('existing-method step-up', () => {
     const html = await response.text();
     expect(html).toContain('An account with this email address already exists.');
     expect(html).not.toContain('email-recovery-form');
+  });
+});
+
+describe('deferred email proof retries under seeded transient failures', () => {
+  const CHALLENGE_ID = '00000000-0000-4000-8000-000000000001';
+  const ACCOUNT_ID = 'web-account';
+  const EMAIL = 'person@example.com';
+  const RETURN_TO = '/signin/done';
+
+  let posted = 0;
+  function postRequest(path: string, fields: Record<string, string>, cookie?: string) {
+    const headers: Record<string, string> = {
+      Origin: ISSUER,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'CF-Connecting-IP': `198.20.${Math.floor(++posted / 256)}.${posted % 256}`,
+    };
+    if (cookie !== undefined) headers.Cookie = cookie;
+    return new Request(`${ISSUER}${path}`, {
+      method: 'POST',
+      headers,
+      body: new URLSearchParams(fields),
+    });
+  }
+
+  async function cookieNameFor(token: string) {
+    const linkHash = await sha256(token);
+    const hex = [...linkHash.slice(0, 8)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    return `__Host-uts_email_${hex}`;
+  }
+
+  function signedIn() {
+    return {
+      sessionId: crypto.randomUUID(),
+      accountId: ACCOUNT_ID,
+      accountCreated: false,
+      methodLinked: false,
+      authTime: new Date(),
+      amr: ['oauth'] as const,
+    };
+  }
+
+  function pendingProofStore(row: {
+    open: boolean;
+    kind: 'email_code' | 'email_link';
+    mailboxRecovery?: string;
+  }) {
+    const proof = () => ({
+      outcome: 'redeemed_email' as const,
+      email: EMAIL,
+      returnTo: RETURN_TO,
+      turnstilePassed: false,
+      bound: true,
+      ...(row.mailboxRecovery === undefined ? {} : { mailboxRecovery: row.mailboxRecovery }),
+    });
+    const redeemProof = (deferConsume: boolean | undefined) => {
+      if (!row.open) return null;
+      if (deferConsume === true) return { ...proof(), challengeId: CHALLENGE_ID };
+      row.open = false;
+      return proof();
+    };
+    const consume = async (id: string, method: string) => {
+      if (id !== CHALLENGE_ID || method !== row.kind || !row.open) return false;
+      row.open = false;
+      return true;
+    };
+    return {
+      verifyEmailCode: async (input: { deferConsume?: boolean }) => {
+        const redeemed = redeemProof(input.deferConsume);
+        return (
+          redeemed ?? {
+            outcome: 'invalid_code' as const,
+            entriesLeft: 0,
+            returnTo: null,
+            bound: false,
+          }
+        );
+      },
+      completeEmailLink: async (input: { deferConsume?: boolean }) => {
+        const redeemed = redeemProof(input.deferConsume);
+        return redeemed ?? { outcome: 'invalid_link' as const };
+      },
+      consumeEmailChallenge: consume,
+      finishResolvedEmail: async (input: {
+        proof: { challengeId?: string };
+        method: string;
+        expectedAccount?: string;
+      }) => {
+        if (input.expectedAccount === undefined)
+          return { outcome: 'account_missing' as const, returnTo: RETURN_TO };
+        if (
+          input.proof.challengeId !== undefined &&
+          !(await consume(input.proof.challengeId, input.method))
+        )
+          return {
+            outcome:
+              input.method === 'email_code' ? ('invalid_code' as const) : ('invalid_link' as const),
+          };
+        if (input.expectedAccount !== ACCOUNT_ID)
+          return { outcome: 'account_missing' as const, returnTo: RETURN_TO };
+        return { outcome: 'signed_in' as const, returnTo: RETURN_TO, signedIn: signedIn() };
+      },
+      beginSignUp: async () => null,
+      readEmailLink: async () => null,
+      localSignInOwner: async () => undefined,
+      readRecoveryDeadline: async () => undefined,
+    };
+  }
+
+  const transientFailures = [
+    {
+      name: 'retry outcome',
+      fail: async () => ({ outcome: 'retry' as const }),
+    },
+    {
+      name: 'thrown retryable store error',
+      fail: async (): Promise<never> => {
+        throw storeFailure('retryable');
+      },
+    },
+  ];
+
+  it.each(transientFailures)('browser email code retries once: $name', async ({ fail }) => {
+    const row = { open: true, kind: 'email_code' as const };
+    const fixture = pendingProofStore(row);
+    const { methods } = methodsWith(fixture);
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockImplementationOnce(fail)
+      .mockResolvedValueOnce({ outcome: 'ready', accountId: ACCOUNT_ID });
+    const fields = { email: EMAIL, code: '123456' };
+
+    const first = await handleEmailRequest(
+      postRequest('/signin/email/code', fields),
+      '/signin/email/code',
+      { ...methods, resolve }
+    );
+    expect(first?.status).toBe(503);
+    expect(first?.headers.get('Retry-After')).toBe('2');
+    expect(row.open).toBe(true);
+
+    const second = await handleEmailRequest(
+      postRequest('/signin/email/code', fields),
+      '/signin/email/code',
+      { ...methods, resolve }
+    );
+    expect(second?.status).toBe(303);
+    expect(second?.headers.get('Location')).toBe(RETURN_TO);
+    expect(row.open).toBe(false);
+
+    const replay = await handleEmailRequest(
+      postRequest('/signin/email/code', fields),
+      '/signin/email/code',
+      { ...methods, resolve }
+    );
+    expect(replay?.status).toBe(400);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(transientFailures)('same-browser link review retries once: $name', async ({ fail }) => {
+    const row = { open: true, kind: 'email_link' as const };
+    const fixture = pendingProofStore(row);
+    const { methods } = methodsWith(fixture);
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockImplementationOnce(fail)
+      .mockResolvedValueOnce({ outcome: 'ready', accountId: ACCOUNT_ID });
+    const token = 'P'.repeat(43);
+    const binder = 'Q'.repeat(43);
+    const cookie = `${await cookieNameFor(token)}=${binder}`;
+    const fields = { step: 'review', token };
+
+    const first = await handleEmailRequest(
+      postRequest('/signin/email/link', fields, cookie),
+      '/signin/email/link',
+      { ...methods, resolve }
+    );
+    expect(first?.status).toBe(503);
+    expect(first?.headers.get('Retry-After')).toBe('2');
+    const firstHtml = (await first?.text()) ?? '';
+    expect(firstHtml).toContain('id="email-link-retry-form"');
+    expect(firstHtml).toContain(`name="token" value="${token}"`);
+    expect(first?.headers.get('Set-Cookie')).toBeNull();
+    expect(row.open).toBe(true);
+
+    const second = await handleEmailRequest(
+      postRequest('/signin/email/link', fields, cookie),
+      '/signin/email/link',
+      { ...methods, resolve }
+    );
+    expect(second?.status).toBe(200);
+    expect(await second?.text()).toContain('Signing you in.');
+    expect(setCookies(second ?? new Response())).toContain(
+      `${cookie.split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
+    expect(row.open).toBe(false);
+
+    const replay = await handleEmailRequest(
+      postRequest('/signin/email/link', fields, cookie),
+      '/signin/email/link',
+      { ...methods, resolve }
+    );
+    expect(replay?.status).toBe(400);
+    expect(resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(transientFailures)(
+    'link confirmation retries once and keeps its binder: $name',
+    async ({ fail }) => {
+      const row = { open: true, kind: 'email_link' as const };
+      const fixture = pendingProofStore(row);
+      const { methods } = methodsWith(fixture);
+      const resolve = vi
+        .fn<NonNullable<SignInMethods['resolve']>>()
+        .mockImplementationOnce(fail)
+        .mockResolvedValueOnce({ outcome: 'ready', accountId: ACCOUNT_ID });
+      const token = 'R'.repeat(43);
+      const binder = 'S'.repeat(43);
+      const cookie = `${await cookieNameFor(token)}=${binder}`;
+      const fields = { step: 'confirm', token };
+
+      const first = await handleEmailRequest(
+        postRequest('/signin/email/link', fields, cookie),
+        '/signin/email/link',
+        { ...methods, resolve }
+      );
+      expect(first?.status).toBe(503);
+      expect(first?.headers.get('Retry-After')).toBe('2');
+      expect(first?.headers.get('Set-Cookie')).toBeNull();
+      expect(row.open).toBe(true);
+
+      const second = await handleEmailRequest(
+        postRequest('/signin/email/link', fields, cookie),
+        '/signin/email/link',
+        { ...methods, resolve }
+      );
+      expect(second?.status).toBe(303);
+      expect(second?.headers.get('Location')).toBe(RETURN_TO);
+      expect(setCookies(second ?? new Response())).toContain(
+        `${cookie.split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+      );
+      expect(row.open).toBe(false);
+
+      const replay = await handleEmailRequest(
+        postRequest('/signin/email/link', fields, cookie),
+        '/signin/email/link',
+        { ...methods, resolve }
+      );
+      expect(replay?.status).toBe(400);
+      expect(resolve).toHaveBeenCalledTimes(2);
+    }
+  );
+
+  it('mailbox recovery retries once after a transient resolver failure', async () => {
+    const issued = await issueMailboxRecovery(new Uint8Array(32), {
+      accountId: ACCOUNT_ID,
+      provider: 'google',
+      subject: 'google-subject',
+      observedAt: new Date().toISOString(),
+      stateHash: new Uint8Array(32),
+      binderHash: new Uint8Array(32),
+      returnTo: RETURN_TO,
+    });
+    if (issued === null) throw new Error('fixture recovery did not seal');
+    const sealed = issued.cookie.split(';')[0].split('=')[1];
+    const row = { open: true, kind: 'email_code' as const, mailboxRecovery: sealed };
+    const fixture = pendingProofStore(row);
+    const { methods } = methodsWith(fixture);
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockResolvedValueOnce({ outcome: 'retry' })
+      .mockResolvedValueOnce({ outcome: 'ready', accountId: ACCOUNT_ID, mailboxRecovery: true });
+    const fields = { email: EMAIL, code: '123456' };
+
+    const first = await handleEmailRequest(
+      postRequest('/signin/email/recovery/code', fields),
+      '/signin/email/recovery/code',
+      { ...methods, resolve }
+    );
+    expect(first?.status).toBe(503);
+    expect(first?.headers.get('Retry-After')).toBe('2');
+    expect(row.open).toBe(true);
+
+    const second = await handleEmailRequest(
+      postRequest('/signin/email/recovery/code', fields),
+      '/signin/email/recovery/code',
+      { ...methods, resolve }
+    );
+    expect(second?.status).toBe(303);
+    expect(second?.headers.get('Location')).toBe(RETURN_TO);
+    expect(row.open).toBe(false);
+    expect(resolve).toHaveBeenCalledTimes(2);
+
+    const replay = await handleEmailRequest(
+      postRequest('/signin/email/recovery/code', fields),
+      '/signin/email/recovery/code',
+      { ...methods, resolve }
+    );
+    expect(replay?.status).toBe(400);
   });
 });

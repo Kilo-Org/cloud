@@ -25,6 +25,7 @@ import type { CliOrgSsoBinding } from '../cli-org-continuation';
 import type { ReplacedSession } from '../session';
 import {
   completeEmailLink,
+  consumeEmailChallenge,
   finishEmailSignIn,
   readEmailLink,
   readRecoveryDeadline,
@@ -311,6 +312,8 @@ export type RedeemedEmail = {
   /** Whether the browser that redeemed the challenge is the one that started it. */
   bound: boolean;
   mailboxRecovery?: string;
+  /** The still-open challenge a deferred browser redemption must consume at settlement. */
+  challengeId?: string;
 };
 
 export type ResolvedEmailSignIn = Pick<
@@ -348,6 +351,8 @@ export type VerifyCodeInput = ReplacedSession & {
    */
   unboundReturnTo: string;
   redeemOnly?: boolean;
+  /** Leaves the proof pending until the caller's settlement consumes it. */
+  deferConsume?: boolean;
 };
 
 export type RecoveryDeadlineInput = Pick<VerifyCodeInput, 'emailHash' | 'binderHashes'>;
@@ -387,6 +392,8 @@ export type EmailLinkInput = ReplacedSession & {
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
   redeemOnly?: boolean;
+  /** Leaves the proof pending until the caller's settlement consumes it. */
+  deferConsume?: boolean;
 };
 
 export type EmailLinkResult =
@@ -436,6 +443,8 @@ export type BeginSignUpInput = {
   flowStartedAt?: string;
   /** When the provider authenticated the user; absent when it could have answered silently. */
   provenAuthTime?: Date;
+  /** The deferred email challenge consumed atomically with the pending sign-up. */
+  emailChallenge?: { id: string; method: (typeof EMAIL_SIGN_IN_METHODS)[number] };
 };
 
 /** The pending sign-up a card reads: the identity, the one admission id and the return path. */
@@ -557,7 +566,16 @@ export type ProviderSignInStore = {
   completeEmailLink(input: EmailLinkInput): Promise<EmailLinkResult>;
   finishResolvedEmail(
     input: ResolvedEmailSignIn
-  ): Promise<Extract<VerifyCodeResult, { outcome: 'signed_in' | AccountRefusal }>>;
+  ): Promise<
+    | Extract<VerifyCodeResult, { outcome: 'signed_in' | AccountRefusal }>
+    | { outcome: 'invalid_code' }
+    | { outcome: 'invalid_link' }
+  >;
+  /** Consumes a deferred browser email challenge atomically; false when already spent or expired. */
+  consumeEmailChallenge?(
+    id: string,
+    method: (typeof EMAIL_SIGN_IN_METHODS)[number]
+  ): Promise<boolean>;
   readEmailLink(linkHash: Uint8Array): Promise<EmailLinkRead>;
   /** Null when the provider logged this sign-in out while its callback ran. */
   beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string } | null>;
@@ -938,22 +956,43 @@ export function identityStoreProviderSignIn(
       // first: nothing can be settled, so skip opening a write transaction.
       if (input.expectedAccount === undefined && decision.checkedAccountId === null)
         return { outcome: 'account_missing', returnTo: input.proof.returnTo };
-      return await store.transaction(async tx => {
-        await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
-        return await finishEmailSignIn(
-          tx,
-          input,
-          input.proof,
-          input.method,
-          input.expectedAccount,
-          decision
-        );
-      });
+      const rollback = {};
+      try {
+        return await store.transaction(async tx => {
+          await lockReplacedSession(tx, input.replacedSessionTokenHash, decision);
+          let deferred = false;
+          if (input.proof.challengeId !== undefined) {
+            deferred = await consumeEmailChallenge(tx, input.proof.challengeId, input.method);
+            if (!deferred)
+              return input.method === 'email_code'
+                ? ({ outcome: 'invalid_code' } as const)
+                : ({ outcome: 'invalid_link' } as const);
+          }
+          const settled = await finishEmailSignIn(
+            tx,
+            input,
+            input.proof,
+            input.method,
+            input.expectedAccount,
+            decision
+          );
+          // A concurrent account delete must not spend the deferred proof: roll back the
+          // transaction so the caller can resolve the account externally and retry.
+          if (deferred && settled.outcome === 'account_missing') throw rollback;
+          return settled;
+        });
+      } catch (error) {
+        if (error === rollback)
+          return { outcome: 'account_missing', returnTo: input.proof.returnTo };
+        throw error;
+      }
     },
+    consumeEmailChallenge: (id, method) =>
+      store.drizzle(db => consumeEmailChallenge(db, id, method)),
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
     // Only OpenAI's sign-up has more than one statement: it checks for a logout under a lock.
     beginSignUp: input =>
-      input.provider === 'openai'
+      input.provider === 'openai' || input.emailChallenge !== undefined
         ? store.transaction(tx => beginSignUp(tx, input))
         : store.drizzle(db => beginSignUp(db, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),

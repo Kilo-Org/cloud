@@ -1702,7 +1702,11 @@ export async function finishFlow(
               if (signedIn.outcome !== 'signed_in')
                 return refusedWith(
                   refusalPage(
-                    signedIn.outcome === 'account_missing' ? 'link_required' : signedIn.outcome,
+                    signedIn.outcome === 'account_missing'
+                      ? 'link_required'
+                      : signedIn.outcome === 'invalid_code' || signedIn.outcome === 'invalid_link'
+                        ? 'invalid_link'
+                        : signedIn.outcome,
                     await pageBack(storedReturnTo),
                     await deviceRecovery()
                   )

@@ -84,7 +84,7 @@ export function updateLatestAliasTargets(params: {
     const targetForAlias = (id: string) => (suffix ? normalizeModelId(id) + suffix : id);
     const isListed = (id: string) =>
       Object.hasOwn(models, id) && !isLatestAliasId(id) && targetForAlias(id) === id;
-    const slug = models[alias]?.alias_target?.slug;
+    const slug = Object.hasOwn(models, alias) ? models[alias]?.alias_target?.slug : undefined;
     const liveTarget = slug && targetForAlias(slug);
     const stored = previous.get(alias);
     if (!liveTarget || !isListed(liveTarget)) {

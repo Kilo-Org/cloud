@@ -1,4 +1,5 @@
 import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithinBudget } from '../../../../apps/web/src/lib/bounded-service-fetch';
 import { postWeb } from '../../../../services/uts/src/web-internal';
 
 declare const binding: { fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> };
@@ -185,4 +186,33 @@ export async function inlineFallbackInjectedFetch(
 ): Promise<unknown> {
   const response = await (input.fetchImpl ?? fetch)(url);
   return response.blob(); // reported
+}
+
+async function fetchWithinBudgetHelper(url: string): Promise<Response> {
+  return fetchWithinBudget(url);
+}
+
+declare function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T>;
+
+export async function directFetchWithinBudgetRead(url: string): Promise<unknown> {
+  const response = await fetchWithinBudget(url);
+  return response.json(); // reported
+}
+
+export async function helperReturnedFetchWithinBudget(url: string): Promise<unknown> {
+  const response = await fetchWithinBudgetHelper(url);
+  return response.text(); // reported
+}
+
+export async function clonedFetchWithinBudgetRead(url: string): Promise<unknown> {
+  const response = await fetchWithinBudget(url);
+  return response.clone().json(); // reported
+}
+
+export async function wrappedFetchWithinBudgetRead(
+  url: string,
+  signal: AbortSignal
+): Promise<unknown> {
+  const response = await fetchWithinBudget(url);
+  return untilAborted(response.json(), signal); // reported
 }

@@ -1,4 +1,8 @@
-import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { readBoundedBody, readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import {
+  readJsonWithinBudget,
+  readTextWithinBudget,
+} from '../../../../apps/web/src/lib/bounded-service-fetch';
 import {
   readBoundedBytes,
   readBoundedJsonBody,
@@ -72,6 +76,22 @@ async function locallyDefinedFetchWithTimeout(): Promise<unknown> {
   return fetched.json();
 }
 
+const fetchWithinBudget = async (_url: string) => ({
+  json: async () => ({ local: true }),
+});
+
+async function locallyDefinedFetchWithinBudget(): Promise<unknown> {
+  const fetched = await fetchWithinBudget('https://example.invalid/');
+  return fetched.json();
+}
+
+async function fetchWithinBudgetBoundedReads(response: Response): Promise<unknown> {
+  const bounded = await readBoundedBody(response.body!, 64 * 1024);
+  const parsed = await readJsonWithinBudget(response, 5_000, 64 * 1024);
+  const text = await readTextWithinBudget(response, 5_000, 64 * 1024);
+  return { bounded, parsed, text };
+}
+
 const options = {
   fetch: async (_key: string) => ({ json: async () => ({ local: true }) }),
 };
@@ -142,8 +162,10 @@ async function unDefaultedFetcherParameter(url: string, fetcher: typeof fetch): 
 export {
   boundedReads,
   cancellationAndStreams,
+  fetchWithinBudgetBoundedReads,
   locallyConstructedResponse,
   locallyDefinedFetchWithTimeout,
+  locallyDefinedFetchWithinBudget,
   locallyDefinedPostWeb,
   nonFetchObjects,
   providedResponse,

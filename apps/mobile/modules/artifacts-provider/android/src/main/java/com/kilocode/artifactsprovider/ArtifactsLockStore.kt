@@ -2,6 +2,9 @@ package com.kilocode.artifactsprovider
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.SystemClock
+import android.provider.Settings
 import java.util.concurrent.Executors
 
 /**
@@ -22,6 +25,9 @@ object ArtifactsLockStore {
   private const val PREFERENCES_NAME = "artifacts-provider-lock"
   private const val KEY_LOCK_ENABLED = "lock_enabled"
   private const val KEY_LOCK_INTERVAL_MS = "lock_interval_ms"
+  private const val KEY_BACKGROUNDED_AT_ELAPSED_MS = "backgrounded_at_elapsed_ms"
+  private const val KEY_BACKGROUNDED_BOOT_COUNT = "backgrounded_boot_count"
+  /** Legacy wall-clock window key; treated as withheld until cleared. */
   private const val KEY_BACKGROUNDED_AT_MS = "backgrounded_at_ms"
   private const val WRITE_ATTEMPTS = 2
 
@@ -36,13 +42,16 @@ object ArtifactsLockStore {
   /** Persisted switch, or `null` until this install has received settled terms. */
   private var lockEnabled: Boolean? = null
   private var lockIntervalMs = 0L
-  private var backgroundedAtMs: Long? = null
+  private var backgroundedAtElapsedMs: Long? = null
+  private var backgroundedBootCount: Int? = null
+  private var legacyBackgroundedWindow = false
   private var persistenceFailed = false
 
   private data class LockSnapshot(
     val enabled: Boolean?,
     val intervalMs: Long,
-    val backgroundedAtMs: Long?,
+    val backgroundedAtElapsedMs: Long?,
+    val backgroundedBootCount: Int?,
   )
 
   fun setLock(context: Context, enabled: Boolean, intervalMs: Long) {
@@ -52,15 +61,17 @@ object ArtifactsLockStore {
       lockEnabled = enabled
       lockIntervalMs = normalized
       when {
-        !enabled -> backgroundedAtMs = null
+        !enabled -> clearBackgroundWindowLocked()
         // The app left the foreground while the lock was still off or its
         // terms were unsettled. Enabling it now must still close the window
         // once the interval has passed.
-        !foreground -> if (backgroundedAtMs == null) {
-          backgroundedAtMs = System.currentTimeMillis()
+        !foreground -> if (!hasBackgroundWindowLocked()) {
+          backgroundedAtElapsedMs = SystemClock.elapsedRealtime()
+          backgroundedBootCount = readBootCount(context)
+          legacyBackgroundedWindow = false
         }
         // In the foreground no background window is running.
-        else -> backgroundedAtMs = null
+        else -> clearBackgroundWindowLocked()
       }
       persistLocked(context)
     }
@@ -76,8 +87,8 @@ object ArtifactsLockStore {
     synchronized(stateLock) {
       ensureLoadedLocked(context)
       this.visible = visible
-      if (visible && foreground && backgroundedAtMs != null) {
-        backgroundedAtMs = null
+      if (visible && foreground && hasBackgroundWindowLocked()) {
+        clearBackgroundWindowLocked()
         if (lockEnabled == true) {
           persistLocked(context)
         }
@@ -85,14 +96,21 @@ object ArtifactsLockStore {
     }
   }
 
-  fun recordBackgrounded(context: Context, now: Long = System.currentTimeMillis()) {
+  fun recordBackgrounded(
+    context: Context,
+    now: Long = SystemClock.elapsedRealtime(),
+    bootCount: Int? = null,
+  ) {
+    val effectiveBootCount = bootCount ?: readBootCount(context)
     synchronized(stateLock) {
       ensureLoadedLocked(context)
       foreground = false
       // Remember the transition even while the lock is off or unsettled: if
       // the lock is enabled later during this background stay, the window
       // still starts from here.
-      backgroundedAtMs = now
+      backgroundedAtElapsedMs = now
+      backgroundedBootCount = effectiveBootCount
+      legacyBackgroundedWindow = false
       if (lockEnabled == true) {
         persistLocked(context)
       }
@@ -107,16 +125,21 @@ object ArtifactsLockStore {
   fun onForeground(context: Context) {
     synchronized(stateLock) {
       ensureLoadedLocked(context)
-      val hadWindow = backgroundedAtMs != null
+      val hadWindow = hasBackgroundWindowLocked()
       foreground = true
-      backgroundedAtMs = null
+      clearBackgroundWindowLocked()
       if (hadWindow && lockEnabled == true) {
         persistLocked(context)
       }
     }
   }
 
-  fun isWithheld(context: Context, now: Long = System.currentTimeMillis()): Boolean {
+  fun isWithheld(
+    context: Context,
+    now: Long = SystemClock.elapsedRealtime(),
+    bootCount: Int? = null,
+  ): Boolean {
+    val effectiveBootCount = bootCount ?: readBootCount(context)
     synchronized(stateLock) {
       ensureLoadedLocked(context)
       if (persistenceFailed) {
@@ -127,10 +150,24 @@ object ArtifactsLockStore {
       if (!enabled) {
         return false
       }
+      // A legacy wall-clock-only window cannot be evaluated against a
+      // monotonic clock, so it stays withheld until foreground unlock clears it.
+      if (legacyBackgroundedWindow) {
+        return true
+      }
       if (!visible) {
         return true
       }
-      val backgroundedAt = backgroundedAtMs ?: return false
+      val backgroundedAt = backgroundedAtElapsedMs ?: return false
+      // The monotonic clock resets on reboot, so a window only belongs to the
+      // boot that recorded it. Fail closed when the boot count is missing or
+      // has changed.
+      if (requiresBootCount() &&
+        (backgroundedBootCount == null || effectiveBootCount == null ||
+          backgroundedBootCount != effectiveBootCount)
+      ) {
+        return true
+      }
       val elapsed = now - backgroundedAt
       return elapsed < 0 || elapsed >= lockIntervalMs
     }
@@ -147,12 +184,44 @@ object ArtifactsLockStore {
       null
     }
     lockIntervalMs = prefs.getLong(KEY_LOCK_INTERVAL_MS, 0L).coerceAtLeast(0L)
-    backgroundedAtMs = if (prefs.contains(KEY_BACKGROUNDED_AT_MS)) {
-      prefs.getLong(KEY_BACKGROUNDED_AT_MS, 0L)
+    backgroundedAtElapsedMs = if (prefs.contains(KEY_BACKGROUNDED_AT_ELAPSED_MS)) {
+      prefs.getLong(KEY_BACKGROUNDED_AT_ELAPSED_MS, 0L)
     } else {
       null
     }
+    backgroundedBootCount = if (prefs.contains(KEY_BACKGROUNDED_BOOT_COUNT)) {
+      prefs.getInt(KEY_BACKGROUNDED_BOOT_COUNT, -1)
+    } else {
+      null
+    }
+    legacyBackgroundedWindow = prefs.contains(KEY_BACKGROUNDED_AT_MS)
     loaded = true
+  }
+
+  private fun hasBackgroundWindowLocked(): Boolean =
+    backgroundedAtElapsedMs != null || legacyBackgroundedWindow
+
+  private fun clearBackgroundWindowLocked() {
+    backgroundedAtElapsedMs = null
+    backgroundedBootCount = null
+    legacyBackgroundedWindow = false
+  }
+
+  private fun requiresBootCount(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+
+  private fun readBootCount(context: Context): Int? {
+    if (!requiresBootCount()) {
+      return null
+    }
+    return try {
+      val bootCount = Settings.Global.getInt(
+        context.contentResolver,
+        Settings.Global.BOOT_COUNT,
+      )
+      if (bootCount >= 0) bootCount else null
+    } catch (_: Exception) {
+      null
+    }
   }
 
   /**
@@ -161,7 +230,12 @@ object ArtifactsLockStore {
    * is never held across one.
    */
   private fun persistLocked(context: Context) {
-    val snapshot = LockSnapshot(lockEnabled, lockIntervalMs, backgroundedAtMs)
+    val snapshot = LockSnapshot(
+      lockEnabled,
+      lockIntervalMs,
+      backgroundedAtElapsedMs,
+      backgroundedBootCount,
+    )
     val appContext = context.applicationContext ?: context
     writes.execute {
       val persisted = writeSnapshot(appContext, snapshot)
@@ -183,11 +257,17 @@ object ArtifactsLockStore {
       } else {
         editor.putBoolean(KEY_LOCK_ENABLED, snapshot.enabled)
       }
-      if (snapshot.backgroundedAtMs == null) {
-        editor.remove(KEY_BACKGROUNDED_AT_MS)
+      if (snapshot.backgroundedAtElapsedMs == null) {
+        editor.remove(KEY_BACKGROUNDED_AT_ELAPSED_MS)
       } else {
-        editor.putLong(KEY_BACKGROUNDED_AT_MS, snapshot.backgroundedAtMs)
+        editor.putLong(KEY_BACKGROUNDED_AT_ELAPSED_MS, snapshot.backgroundedAtElapsedMs)
       }
+      if (snapshot.backgroundedBootCount == null) {
+        editor.remove(KEY_BACKGROUNDED_BOOT_COUNT)
+      } else {
+        editor.putInt(KEY_BACKGROUNDED_BOOT_COUNT, snapshot.backgroundedBootCount)
+      }
+      editor.remove(KEY_BACKGROUNDED_AT_MS)
       if (editor.commit()) {
         return true
       }

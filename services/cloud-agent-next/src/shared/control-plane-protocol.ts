@@ -7,6 +7,7 @@ import {
   RuntimeModelContextLimitsSchema,
   RuntimeKiloCommandsSchema,
   RuntimeInstructionsSchema,
+  RuntimeProfileLimits,
 } from './runtime-profile.js';
 import type {
   CloudAgentAssistantFailureReason,
@@ -1178,7 +1179,11 @@ const controlPlanePromptAgentSchema = z
   .object({
     mode: z.string().min(1).max(64),
     model: z.string().min(1).max(256).regex(/\S/),
-    variant: z.string().min(1).max(64).optional(),
+    variant: z
+      .string()
+      .min(1)
+      .max(RuntimeProfileLimits.MAX_RUNTIME_AGENT_VARIANT_LENGTH)
+      .optional(),
   })
   .strict();
 

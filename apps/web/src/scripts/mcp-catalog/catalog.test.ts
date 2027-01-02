@@ -777,6 +777,37 @@ describe('mcp-catalog catalog', () => {
       expect(row?.searchBlob).toContain('profileId');
     });
 
+    it('publishes the optional expectedPolicyRevision for organizations.groups.updateDetails', () => {
+      type Schema = {
+        properties?: Record<string, unknown>;
+        required?: string[];
+        allOf?: Schema[];
+      };
+      const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
+        string,
+        | {
+            inputSchema?: Schema;
+            tags?: string[];
+            searchBlob?: string;
+          }
+        | undefined
+      >;
+      const row = catalog['organizations.groups.updateDetails'];
+      const branches = row?.inputSchema?.allOf ?? (row?.inputSchema ? [row.inputSchema] : []);
+      const property = branches
+        .map(branch => branch.properties?.['expectedPolicyRevision'])
+        .find(value => value !== undefined);
+      expect(property).toMatchObject({
+        type: 'integer',
+        minimum: 0,
+      });
+      expect(branches.flatMap(branch => branch.required ?? [])).not.toContain(
+        'expectedPolicyRevision'
+      );
+      expect(row?.tags).toContain('expectedpolicyrevision');
+      expect(row?.searchBlob).toContain('expectedPolicyRevision');
+    });
+
     it('publishes the bounded excludePushTypes notification-history contract', () => {
       const catalog = JSON.parse(readFileSync(CATALOG_JSON_PATH, 'utf8')) as Record<
         string,

@@ -37,6 +37,16 @@ type StoredLoginKey = z.infer<typeof StoredLoginKeySchema>;
 
 const LOGIN_KEY_NAME = 'manager-login-key';
 
+/**
+ * How long one cold-start load attempt may run before it releases the object with its phase still
+ * unloaded. Strictly below the 1.5 s JWKS and 5 s signing caller deadlines so a stalled storage read
+ * answers those calls `unavailable` instead of outliving them.
+ */
+export const MANAGER_AUTH_LOAD_DEADLINE_MS = 1_000;
+
+/** The most callers coalesced behind one load attempt before later callers fail fast. */
+export const MANAGER_AUTH_MAX_LOAD_WAITERS = 128;
+
 export type ManagerJwksResult =
   | { status: 'ok'; jwks: ManagerJwks }
   | { status: 'refused'; reason: 'unauthorized' }
@@ -59,6 +69,10 @@ type Phase =
 
 type ReadyOrRefused = Extract<Phase, { status: 'ready' | 'refused' }>;
 
+type LoadAttempt = { id: number; deadlineAt: number };
+
+type LoadWaiter = { attemptId: number; wake: (() => void) | null };
+
 /**
  * The one object, `<environment>:manager-auth` in the `eu` jurisdiction, that holds the ECDSA P-256
  * key UTS logs in to the secrets manager with as `uts-rotation-<environment>` (design 4.2, 5.2).
@@ -79,9 +93,10 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   readonly #login: ManagerLoginClaims;
   readonly #keyCreation = new KeyLock();
   #phase: Phase = { status: 'unloaded' };
-  /** Whether a load attempt is in flight and the waiters coalesced into that one attempt. */
-  #loading = false;
-  #loadWaiters: Array<() => void> = [];
+  /** The in-flight load attempt lease, or null when no attempt is in flight. */
+  #loadAttempt: LoadAttempt | null = null;
+  #nextLoadAttemptId = 1;
+  #loadWaiters = new Set<LoadWaiter>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -191,38 +206,98 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   }
 
   /**
-   * Coalesces concurrent callers into one load attempt and gives each waiter its own resolver, so
-   * no request awaits an I/O promise created in another request. A transient failure resolves the
+   * Coalesces concurrent callers into one bounded load attempt and gives each waiter its own
+   * resolver and deadline timer, so no request awaits an I/O promise created in another request and
+   * a stalled or canceled owner cannot wedge the object. A transient failure or timeout resolves
    * waiters with the phase still unloaded; the next wave retries instead of amplifying retries now.
    */
   async #ensureLoaded(): Promise<Phase> {
     if (this.#phase.status !== 'unloaded') return this.#phase;
-    if (this.#loading) {
-      const waiter = Promise.withResolvers<void>();
-      this.#loadWaiters.push(waiter.resolve);
-      await waiter.promise;
-      return this.#phase;
+    const current = this.#loadAttempt;
+    if (current !== null) {
+      if (Date.now() < current.deadlineAt) {
+        if (this.#loadWaiters.size >= MANAGER_AUTH_MAX_LOAD_WAITERS) return this.#phase;
+        await this.#awaitAttempt(current);
+        return this.#phase;
+      }
+      // An expired lease left behind by a canceled owner with no waiters is reaped here.
+      this.#releaseAttempt(current.id, true);
     }
-    this.#loading = true;
+    const attempt: LoadAttempt = {
+      id: this.#nextLoadAttemptId++,
+      deadlineAt: Date.now() + MANAGER_AUTH_LOAD_DEADLINE_MS,
+    };
+    this.#loadAttempt = attempt;
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await this.#tryLoad();
+      const timeout = new Promise<'timeout'>(resolve => {
+        timer = setTimeout(() => resolve('timeout'), MANAGER_AUTH_LOAD_DEADLINE_MS);
+      });
+      const outcome = await Promise.race([
+        this.#tryLoad(attempt.id).then(() => 'done' as const),
+        timeout,
+      ]);
+      timedOut = outcome === 'timeout';
     } finally {
-      this.#loading = false;
-      const waiters = this.#loadWaiters;
-      this.#loadWaiters = [];
-      for (const resolve of waiters) resolve();
+      if (timer !== undefined) clearTimeout(timer);
+      this.#releaseAttempt(attempt.id, timedOut);
     }
     return this.#phase;
   }
 
+  /** Waits for an in-flight attempt with an independent deadline timer re-armed on early wakeup. */
+  async #awaitAttempt(attempt: LoadAttempt): Promise<void> {
+    let remaining = attempt.deadlineAt - Date.now();
+    while (true) {
+      if (remaining <= 0) {
+        if (this.#loadAttempt?.id === attempt.id) this.#releaseAttempt(attempt.id, true);
+        return;
+      }
+      const waiter: LoadWaiter = { attemptId: attempt.id, wake: null };
+      this.#loadWaiters.add(waiter);
+      let outcome: 'wake' | 'timeout';
+      try {
+        outcome = await waitForWake(waiter, remaining);
+      } finally {
+        this.#loadWaiters.delete(waiter);
+      }
+      if (outcome === 'timeout') {
+        if (this.#loadAttempt?.id === attempt.id) this.#releaseAttempt(attempt.id, true);
+        return;
+      }
+      if (this.#loadAttempt?.id !== attempt.id) return;
+      // Woken before the attempt was released: re-arm for the remaining deadline.
+      remaining = attempt.deadlineAt - Date.now();
+    }
+  }
+
+  /** Clears the matching lease, logs one timeout, and wakes every waiter on that attempt. */
+  #releaseAttempt(attemptId: number, timedOut: boolean): void {
+    const attempt = this.#loadAttempt;
+    if (attempt === null || attempt.id !== attemptId) return;
+    this.#loadAttempt = null;
+    if (timedOut) {
+      console.error(JSON.stringify({ event: 'uts.manager_auth.load_timed_out' }));
+    }
+    for (const waiter of [...this.#loadWaiters]) {
+      if (waiter.attemptId !== attemptId) continue;
+      this.#loadWaiters.delete(waiter);
+      waiter.wake?.();
+    }
+  }
+
   /**
    * One load attempt. A transient storage error leaves the object unloaded for the next call;
-   * permanent corrupt state and ownership refusals latch inside #load.
+   * permanent corrupt state and ownership refusals latch inside #load. An abandoned or superseded
+   * attempt returns early after every await and in catch blocks without mutating the phase.
    */
-  async #tryLoad(): Promise<void> {
+  async #tryLoad(attemptId: number): Promise<void> {
     try {
-      await this.#load();
+      await this.#load(attemptId);
     } catch (error) {
+      if (this.#loadAttempt?.id !== attemptId) return;
+      if (this.#phase.status !== 'unloaded') return;
       console.error(
         JSON.stringify({
           event: 'uts.manager_auth.load_failed',
@@ -232,16 +307,20 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
     }
   }
 
-  async #load(): Promise<void> {
+  async #load(attemptId: number): Promise<void> {
     const stored: unknown = await this.ctx.storage.get(LOGIN_KEY_NAME);
+    if (this.#loadAttempt?.id !== attemptId) return;
+    if (this.#phase.status !== 'unloaded') return;
     if (stored === undefined) {
       this.#phase = { status: 'no_key' };
       return;
     }
+    let parsed: StoredLoginKey;
     try {
-      const signing = await adopt(StoredLoginKeySchema.parse(stored));
-      this.#phase = { status: 'ready', signing };
+      parsed = StoredLoginKeySchema.parse(stored);
     } catch (error) {
+      if (this.#loadAttempt?.id !== attemptId) return;
+      if (this.#phase.status !== 'unloaded') return;
       console.error(
         JSON.stringify({
           event: 'uts.manager_auth.load_failed',
@@ -249,8 +328,49 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
         })
       );
       this.#phase = { status: 'refused', reason: 'load failed' };
+      return;
     }
+    let signing: Signing;
+    try {
+      signing = await adopt(parsed);
+    } catch (error) {
+      if (this.#loadAttempt?.id !== attemptId) return;
+      if (this.#phase.status !== 'unloaded') return;
+      console.error(
+        JSON.stringify({
+          event: 'uts.manager_auth.load_failed',
+          error: error instanceof Error ? error.name : 'unknown',
+        })
+      );
+      this.#phase = { status: 'refused', reason: 'load failed' };
+      return;
+    }
+    if (this.#loadAttempt?.id !== attemptId) return;
+    if (this.#phase.status !== 'unloaded') return;
+    this.#phase = { status: 'ready', signing };
   }
+}
+
+function waitForWake(waiter: LoadWaiter, ms: number): Promise<'wake' | 'timeout'> {
+  return new Promise(resolve => {
+    let settled = false;
+    const timer = setTimeout(
+      () => {
+        if (settled) return;
+        settled = true;
+        waiter.wake = null;
+        resolve('timeout');
+      },
+      Math.max(0, ms)
+    );
+    waiter.wake = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      waiter.wake = null;
+      resolve('wake');
+    };
+  });
 }
 
 async function createKey(): Promise<StoredLoginKey> {

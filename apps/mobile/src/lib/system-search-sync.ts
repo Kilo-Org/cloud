@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the index plan, catalog publish, and clear-retry fences share one serialized run queue */
 /**
  * One owner that keeps the phone's own search index equal to the documents the
  * app already holds.
@@ -78,6 +79,17 @@ export type SystemSearchSyncDeps = {
   ) => Promise<SessionCatalogPublishResult>;
   report: (error: unknown) => void;
   isEnabled: () => boolean;
+  /**
+   * Waits for any tracked device-wide clear to settle before a write. Optional
+   * for callers whose barriers live in their own dependencies.
+   */
+  waitForDeviceClears?: () => Promise<void>;
+  /**
+   * Whether the OS index itself may be read or written on this run. Optional:
+   * defaults to enabled. The App Intents catalog is independent of it, because
+   * the native catalog store enforces the lock itself.
+   */
+  isIndexEnabled?: () => boolean;
 };
 
 export type SystemSearchSyncResult = 'applied' | 'skipped' | 'failed';
@@ -318,6 +330,94 @@ export class SystemSearchIndexSync {
     }
   }
 
+  private async applyIndexPlan(
+    plan: NonNullable<ReturnType<typeof planSystemSearchUpdate>>,
+    epoch: number,
+    isIndexEnabled: () => boolean
+  ): Promise<'applied' | 'withheld' | 'stale'> {
+    // Read again synchronously, with no await in between, so a lock or an
+    // App Lock enable during the collect or ledger read cannot write the
+    // stale plan back after the index was cleared.
+    if (!isIndexEnabled()) {
+      return 'withheld';
+    }
+    await this.deps.waitForDeviceClears?.();
+    if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
+      if (!isCurrentAuthEpoch(epoch)) {
+        this.sessionCatalogCache = null;
+      }
+      return 'stale';
+    }
+    if (!isIndexEnabled()) {
+      return 'withheld';
+    }
+    await this.deps.apply({ add: plan.add, remove: plan.remove });
+    return 'applied';
+  }
+
+  private async publishSessionCatalog({
+    applySessions,
+    catalog,
+    epoch,
+    scheduled,
+  }: {
+    applySessions: NonNullable<SystemSearchSyncDeps['applySessions']>;
+    catalog: readonly SessionCatalogEntry[];
+    epoch: number;
+    scheduled: boolean;
+  }): Promise<'published' | 'unchanged' | 'refused' | 'stale'> {
+    // The index write awaited, so the fences are read once more for the second
+    // write: the catalog is account-scoped for the same reason.
+    if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
+      if (!isCurrentAuthEpoch(epoch)) {
+        this.sessionCatalogCache = null;
+      }
+      return 'stale';
+    }
+    const cached = this.sessionCatalogCache;
+    const canSkipCatalog =
+      scheduled &&
+      cached?.epoch === epoch &&
+      Date.now() < cached.expiresAt &&
+      sameSessionCatalog(cached.entries, catalog);
+    if (canSkipCatalog) {
+      return 'unchanged';
+    }
+    // A device-wide clear can still be in flight even when the OS index plan
+    // was skipped, so every catalog write waits for the same barrier the
+    // ledger read does.
+    await this.deps.waitForDeviceClears?.();
+    if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
+      if (!isCurrentAuthEpoch(epoch)) {
+        this.sessionCatalogCache = null;
+      }
+      return 'stale';
+    }
+    let published: SessionCatalogPublishResult = false;
+    try {
+      published = await applySessions(catalog);
+    } catch (error) {
+      // A failed publish may have left the device with a partial or unknown
+      // catalog, so the next scheduled run must try again.
+      this.sessionCatalogCache = null;
+      throw error;
+    }
+    if (published === 'refused') {
+      // The gate kept the write from reaching the device, so this is neither a
+      // failure nor an accepted catalog. Leave any pending clear in place and
+      // do not cache the list as published.
+      this.sessionCatalogCache = null;
+      return 'refused';
+    }
+    this.pendingEmptyCatalogClearEpoch = null;
+    this.sessionCatalogCache = {
+      epoch,
+      expiresAt: Date.now() + SYSTEM_SEARCH_SESSION_CATALOG_TTL_MS,
+      entries: copySessionCatalog(catalog),
+    };
+    return published ? 'published' : 'unchanged';
+  }
+
   private async performSync(
     scheduled: boolean
   ): Promise<{ result: SystemSearchSyncResult; synced: boolean }> {
@@ -341,21 +441,39 @@ export class SystemSearchIndexSync {
       if (!this.deps.isEnabled()) {
         return { result: 'skipped', synced: false };
       }
-      // Document collection and the native ledger read are independent, so
-      // start both before awaiting either to avoid stacking their latencies.
-      const [documents, fingerprints] = await Promise.all([
-        this.deps.collect(),
-        this.deps.fingerprints(),
-      ]);
-      const indexed = indexedDocuments(fingerprints);
-      const plan = planSystemSearchUpdate({
-        indexed,
-        documents: documents.documents,
-        observedSources: documents.observedSources,
-        accessibleOrganizations: documents.accessibleOrganizations,
-      });
       const applySessions = this.deps.applySessions;
-      const planIsEmpty = plan.add.length === 0 && plan.remove.length === 0;
+      const isIndexEnabled = (): boolean => this.deps.isIndexEnabled?.() ?? true;
+      const indexEnabledAtStart = isIndexEnabled();
+      if (!indexEnabledAtStart && applySessions === undefined) {
+        return { result: 'skipped', synced: false };
+      }
+      const { documents, plan, indexed } = await (async (): Promise<{
+        documents: Awaited<ReturnType<SystemSearchSyncDeps['collect']>>;
+        plan: ReturnType<typeof planSystemSearchUpdate> | null;
+        indexed: SystemSearchDocument[];
+      }> => {
+        if (!indexEnabledAtStart) {
+          return { documents: await this.deps.collect(), plan: null, indexed: [] };
+        }
+        // Document collection and the native ledger read are independent, so
+        // start both before awaiting either to avoid stacking their latencies.
+        const [collectedDocuments, fingerprints] = await Promise.all([
+          this.deps.collect(),
+          this.deps.fingerprints(),
+        ]);
+        const indexedDocumentsSnapshot = indexedDocuments(fingerprints);
+        return {
+          documents: collectedDocuments,
+          indexed: indexedDocumentsSnapshot,
+          plan: planSystemSearchUpdate({
+            indexed: indexedDocumentsSnapshot,
+            documents: collectedDocuments.documents,
+            observedSources: collectedDocuments.observedSources,
+            accessibleOrganizations: collectedDocuments.accessibleOrganizations,
+          }),
+        };
+      })();
+      const planIsEmpty = plan === null || (plan.add.length === 0 && plan.remove.length === 0);
       // Both fences are read again after the awaits and immediately before the
       // write, with no await in between. The collects above can outlive a
       // sign-out, whose teardown fires the native clear: writing this run's
@@ -377,9 +495,14 @@ export class SystemSearchIndexSync {
         return { result: 'skipped', synced: true };
       }
       let changed = false;
-      if (!planIsEmpty) {
-        await this.deps.apply({ add: plan.add, remove: plan.remove });
-        changed = true;
+      let indexWithheld = false;
+      if (plan !== null && !planIsEmpty) {
+        const indexOutcome = await this.applyIndexPlan(plan, epoch, isIndexEnabled);
+        if (indexOutcome === 'stale') {
+          return { result: 'skipped', synced: false };
+        }
+        indexWithheld = indexOutcome === 'withheld';
+        changed = indexOutcome === 'applied';
       }
       // A null catalog means no sessions read settled in this run's cache (a
       // cold launch, or the list entry a rename dropped while it refetches).
@@ -389,6 +512,7 @@ export class SystemSearchIndexSync {
       // closed organization scope: that evidence is strong enough to clear the
       // catalog too, so revoked organization titles do not stay exposed.
       const closedOrganizationRemoved =
+        plan !== null &&
         documents.sessions === null &&
         planRemovesClosedOrganizationDocument({
           indexed,
@@ -407,47 +531,18 @@ export class SystemSearchIndexSync {
         this.pendingEmptyCatalogClearEpoch = epoch;
       }
       if (applySessions !== undefined && catalog !== null) {
-        // The index write awaited, so the fences are read once more for the
-        // second write: the catalog is account-scoped for the same reason.
-        if (!isCurrentAuthEpoch(epoch) || !this.deps.isEnabled()) {
-          if (!isCurrentAuthEpoch(epoch)) {
-            this.sessionCatalogCache = null;
-          }
+        const catalogOutcome = await this.publishSessionCatalog({
+          applySessions,
+          catalog,
+          epoch,
+          scheduled,
+        });
+        if (catalogOutcome === 'stale' || catalogOutcome === 'refused') {
           return { result: changed ? 'applied' : 'skipped', synced: false };
         }
-        const cached = this.sessionCatalogCache;
-        const canSkipCatalog =
-          scheduled &&
-          cached?.epoch === epoch &&
-          Date.now() < cached.expiresAt &&
-          sameSessionCatalog(cached.entries, catalog);
-        if (!canSkipCatalog) {
-          let published: SessionCatalogPublishResult = false;
-          try {
-            published = await applySessions(catalog);
-          } catch (error) {
-            // A failed publish may have left the device with a partial or
-            // unknown catalog, so the next scheduled run must try again.
-            this.sessionCatalogCache = null;
-            throw error;
-          }
-          if (published === 'refused') {
-            // The gate kept the write from reaching the device, so this is
-            // neither a failure nor an accepted catalog. Leave any pending
-            // clear in place and do not cache the list as published.
-            this.sessionCatalogCache = null;
-            return { result: changed ? 'applied' : 'skipped', synced: false };
-          }
-          changed = published || changed;
-          this.pendingEmptyCatalogClearEpoch = null;
-          this.sessionCatalogCache = {
-            epoch,
-            expiresAt: Date.now() + SYSTEM_SEARCH_SESSION_CATALOG_TTL_MS,
-            entries: copySessionCatalog(catalog),
-          };
-        }
+        changed = catalogOutcome === 'published' || changed;
       }
-      return { result: changed ? 'applied' : 'skipped', synced: true };
+      return { result: changed ? 'applied' : 'skipped', synced: !indexWithheld };
     } catch (error) {
       // The native ledger advances only on success, so the next trigger
       // re-plans the same delta. Never log a document id or a title.

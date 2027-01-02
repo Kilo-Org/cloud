@@ -145,6 +145,19 @@ describe('organization groups tRPC router', () => {
   });
 
   describe('get', () => {
+    it('returns the group policy revision alongside the group', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      const result = await caller.organizations.groups.get({
+        organizationId: organization.id,
+        groupId,
+      });
+
+      expect(result.group.id).toBe(groupId);
+      // The fixture's three membership additions advanced the policy revision.
+      expect(result.policyRevision).toBe(3);
+    });
+
     it('loads only the requested group with a bounded lookup', async () => {
       const caller = await createCallerForUser(owner.id);
 
@@ -169,6 +182,81 @@ describe('organization groups tRPC router', () => {
           groupId: '00000000-0000-4000-8000-000000000000',
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    });
+  });
+
+  describe('updateDetails policy revision', () => {
+    async function createRevisionGroup(label: string) {
+      const revisionOrganization = await createTestOrganization(
+        `Groups Revision Org ${label}`,
+        owner.id,
+        0,
+        {},
+        false
+      );
+      const [group] = await db
+        .insert(organization_groups)
+        .values({
+          organization_id: revisionOrganization.id,
+          name: `Original ${label}`,
+          description: null,
+          policies: [],
+          created_by_kilo_user_id: owner.id,
+        })
+        .returning();
+      const revisionMember = await insertTestUser();
+      await addUserToOrganization(revisionOrganization.id, revisionMember.id, 'member');
+      return { revisionOrganization, group, revisionMember };
+    }
+
+    it('refuses a details save with a stale expected revision without changing the group', async () => {
+      const { revisionOrganization, group, revisionMember } = await createRevisionGroup('Stale');
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.organizations.groups.updateDetails({
+          organizationId: revisionOrganization.id,
+          groupId: group.id,
+          name: 'Stale Name',
+          description: null,
+          userIds: [revisionMember.id],
+          expectedPolicyRevision: 0,
+        })
+      ).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'This group was updated since you opened it. Reload and try again.',
+      });
+
+      const after = await caller.organizations.groups.get({
+        organizationId: revisionOrganization.id,
+        groupId: group.id,
+      });
+      expect(after.group.name).toBe('Original Stale');
+      expect(after.group.memberIds).toEqual([]);
+      expect(after.policyRevision).toBe(1);
+    });
+
+    it('accepts a details save whose expected revision matches and publishes the next revision', async () => {
+      const { revisionOrganization, group, revisionMember } = await createRevisionGroup('Fresh');
+      const caller = await createCallerForUser(owner.id);
+
+      const result = await caller.organizations.groups.updateDetails({
+        organizationId: revisionOrganization.id,
+        groupId: group.id,
+        name: 'Fresh Name',
+        description: null,
+        userIds: [revisionMember.id],
+        expectedPolicyRevision: 1,
+      });
+
+      expect(result.policyRevision).toBe(2);
+      const after = await caller.organizations.groups.get({
+        organizationId: revisionOrganization.id,
+        groupId: group.id,
+      });
+      expect(after.group.name).toBe('Fresh Name');
+      expect(after.group.memberIds).toEqual([revisionMember.id]);
+      expect(after.policyRevision).toBe(2);
     });
   });
 

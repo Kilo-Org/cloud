@@ -1,3 +1,4 @@
+import { CLOUD_AGENT_SESSION_RUN_STATUSES } from '@kilocode/db/schema-types';
 import { RUNTIME_HARNESSES, runtimeHarnessSchema } from '@kilocode/session-ingest-contracts';
 import { describe, expect, it } from 'vitest';
 import {
@@ -22,6 +23,9 @@ function reportWithRun(run: Record<string, unknown>) {
 }
 
 describe('CloudAgentQueueReportSchema', () => {
+  it('reuses the canonical run status tuple by reference', () => {
+    expect(CloudAgentRunStatuses).toBe(CLOUD_AGENT_SESSION_RUN_STATUSES);
+  });
   it.each(['cloudflare', 'vercel', 'cloudflare-containers'])(
     'accepts bounded runtime metadata for %s containers',
     provider => {

@@ -15,14 +15,17 @@ import {
   useCloudAgentAttachmentUpload,
   type CloudAgentAttachmentFile,
 } from './useCloudAgentAttachmentUpload';
+import type { UploadUrlResult } from './useImageUpload';
 import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
   CLOUD_AGENT_IMAGE_MAX_ORIGINAL_SIZE_BYTES,
 } from '@/lib/cloud-agent/constants';
 
+const mockMutationMutateAsync = jest.fn(async (_input: unknown) => undefined);
+
 jest.mock('@tanstack/react-query', () => ({
-  useMutation: () => ({ mutateAsync: jest.fn() }),
+  useMutation: () => ({ mutateAsync: mockMutationMutateAsync }),
 }));
 
 jest.mock('@/lib/trpc/utils', () => {
@@ -305,6 +308,227 @@ describe('cloud agent attachment upload progress', () => {
     } finally {
       await act(async () => root.unmount());
       nowSpy.mockRestore();
+      Object.assign(globalThis, previous);
+    }
+  });
+});
+
+describe('cloud agent attachment discarding', () => {
+  it('revokes outgoing preview URLs when discarded', async () => {
+    const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+    const previous = {
+      window: globalThis.window,
+      document: globalThis.document,
+      XMLHttpRequest: globalThis.XMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    Object.assign(globalThis, {
+      window,
+      document: window.document,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    const revokeSpy = jest.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const root = createRoot(container);
+    let api: ReturnType<typeof useCloudAgentAttachmentUpload> | undefined;
+    function Harness() {
+      api = useCloudAgentAttachmentUpload({ messageUuid: 'message-1' });
+      return null;
+    }
+
+    try {
+      act(() => root.render(createElement(Harness)));
+      act(() =>
+        api?.replaceAttachments([
+          {
+            id: 'image-1',
+            file: createFile('diagram.png', 'image/png'),
+            contentType: 'image/png',
+            kind: 'image',
+            previewUrl: 'blob:old-preview',
+            status: 'complete',
+            progress: 100,
+            r2Key: 'uploads/image-1',
+          },
+        ])
+      );
+      expect(api?.attachments).toHaveLength(1);
+
+      act(() => api?.discardAttachments());
+
+      expect(api?.attachments).toEqual([]);
+      expect(revokeSpy).toHaveBeenCalledWith('blob:old-preview');
+    } finally {
+      await act(async () => root.unmount());
+      revokeSpy.mockRestore();
+      Object.assign(globalThis, previous);
+    }
+  });
+
+  it('aborts an active upload on discard without releasing its pending row', async () => {
+    const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+    class FakeXMLHttpRequest {
+      static instances: FakeXMLHttpRequest[] = [];
+      upload: { onprogress?: (event: ProgressEvent) => void } = {};
+      status = 200;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      aborted = false;
+      open = jest.fn();
+      setRequestHeader = jest.fn();
+      send = jest.fn();
+      abort = jest.fn(() => {
+        this.aborted = true;
+        this.onabort?.();
+      });
+
+      constructor() {
+        FakeXMLHttpRequest.instances.push(this);
+      }
+    }
+    const previous = {
+      window: globalThis.window,
+      document: globalThis.document,
+      XMLHttpRequest: globalThis.XMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    Object.assign(globalThis, {
+      window,
+      document: window.document,
+      XMLHttpRequest: FakeXMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    mockMutationMutateAsync.mockClear();
+    const getUploadUrl = jest.fn(async () => ({
+      key: 'uploads/in-flight',
+      signedUrl: 'https://upload.example/object',
+      expiresAt: '2099-01-01T00:00:00.000Z',
+    }));
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const root = createRoot(container);
+    let api: ReturnType<typeof useCloudAgentAttachmentUpload> | undefined;
+    function Harness() {
+      api = useCloudAgentAttachmentUpload({
+        messageUuid: 'message-1',
+        getUploadUrl: { personal: getUploadUrl, organization: getUploadUrl },
+      });
+      return null;
+    }
+    const flush = async () => {
+      for (let index = 0; index < 5; index += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    try {
+      act(() => root.render(createElement(Harness)));
+      act(() => api?.addFiles([createFile('notes.txt', 'text/plain')]));
+      await flush();
+      const xhr = FakeXMLHttpRequest.instances[0];
+      if (!xhr) throw new Error('Upload XHR was not created');
+      expect(api?.attachments[0]?.status).toBe('uploading');
+
+      act(() => api?.discardAttachments());
+
+      expect(api?.attachments).toEqual([]);
+      expect(xhr.aborted).toBe(true);
+      await flush();
+      expect(api?.attachments).toEqual([]);
+      expect(mockMutationMutateAsync).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      Object.assign(globalThis, previous);
+    }
+  });
+
+  it('skips releasing a presign that resolves after discard and does not repopulate', async () => {
+    const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+    class FakeXMLHttpRequest {
+      static instances: FakeXMLHttpRequest[] = [];
+      upload: { onprogress?: (event: ProgressEvent) => void } = {};
+      status = 200;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      open = jest.fn();
+      setRequestHeader = jest.fn();
+      send = jest.fn();
+      abort = jest.fn();
+      constructor() {
+        FakeXMLHttpRequest.instances.push(this);
+      }
+    }
+    const previous = {
+      window: globalThis.window,
+      document: globalThis.document,
+      XMLHttpRequest: globalThis.XMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT,
+    };
+    Object.assign(globalThis, {
+      window,
+      document: window.document,
+      XMLHttpRequest: FakeXMLHttpRequest,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    });
+    mockMutationMutateAsync.mockClear();
+    let resolvePresign: ((value: UploadUrlResult) => void) | undefined;
+    const getUploadUrl = jest.fn(
+      () =>
+        new Promise<UploadUrlResult>(resolve => {
+          resolvePresign = resolve;
+        })
+    );
+    const container = window.document.getElementById('root');
+    if (!container) throw new Error('Missing test root');
+    const root = createRoot(container);
+    let api: ReturnType<typeof useCloudAgentAttachmentUpload> | undefined;
+    function Harness() {
+      api = useCloudAgentAttachmentUpload({
+        messageUuid: 'message-1',
+        getUploadUrl: { personal: getUploadUrl, organization: getUploadUrl },
+      });
+      return null;
+    }
+    const flush = async () => {
+      for (let index = 0; index < 5; index += 1) {
+        await act(async () => {
+          await Promise.resolve();
+        });
+      }
+    };
+
+    try {
+      act(() => root.render(createElement(Harness)));
+      act(() => api?.addFiles([createFile('notes.txt', 'text/plain')]));
+      await flush();
+      expect(getUploadUrl).toHaveBeenCalledTimes(1);
+      expect(api?.attachments[0]?.status).toBe('uploading');
+
+      act(() => api?.discardAttachments());
+      expect(api?.attachments).toEqual([]);
+
+      await act(async () => {
+        resolvePresign?.({
+          key: 'uploads/late',
+          signedUrl: 'https://upload.example/late',
+          expiresAt: '2099-01-01T00:00:00.000Z',
+        });
+      });
+      await flush();
+
+      expect(api?.attachments).toEqual([]);
+      expect(FakeXMLHttpRequest.instances).toHaveLength(0);
+      expect(mockMutationMutateAsync).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
       Object.assign(globalThis, previous);
     }
   });

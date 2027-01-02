@@ -385,6 +385,66 @@ test('a member heavier than the lane target occupies its lane alone', () => {
   assert.ok(heavyLanes > 0, 'broad selection has heavy rows');
 });
 
+test('every heavy row lands in its own empty solo bin on broad selection', () => {
+  const { matrix } = packMatrix(broad(), {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+  });
+  const packed = matrix.filter(r => r.bin);
+  const heavy = packed.flatMap(bin => bin.members).filter(m => weightFor(m) > TARGET_LANE_SECONDS);
+  assert.ok(heavy.length > 0, 'broad selection has heavy rows');
+  for (const member of heavy) {
+    const bin = packed.find(r => r.members.some(m => logicalId(m) === logicalId(member)));
+    assert.ok(bin, `heavy ${logicalId(member)} is packed`);
+    assert.equal(
+      bin.members.length,
+      1,
+      `bin ${bin.bin} shares with heavy solo row ${logicalId(member)}`
+    );
+    assert.equal(bin.members[0].lane, 0);
+  }
+});
+
+test('heavy rows pair up when solo bins would exceed the 96-bin ceiling', () => {
+  const heavyRows = Array.from({ length: MAX_BINS + 1 }, (_, index) =>
+    row(
+      `solo-heavy-${String(index + 1).padStart(3, '0')}`,
+      `services/solo-heavy-${index + 1}`,
+      null,
+      DEF
+    )
+  );
+  const lightRows = [
+    'cloudflare-ai-attribution',
+    '@kilocode/worker-utils',
+    'container-usage-meter',
+    'kiloclaw-inbound-email',
+  ].map(name => row(name, `services/${name.replace(/^@[^/]+\//, '')}`, null, MED));
+  for (const member of heavyRows)
+    assert.ok(weightFor(member) > TARGET_LANE_SECONDS, `${member.name} is heavy`);
+  for (const member of lightRows)
+    assert.ok(weightFor(member) <= TARGET_LANE_SECONDS, `${member.name} is light`);
+  const rows = [...heavyRows, ...lightRows];
+  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  const packed = matrix.filter(r => r.bin);
+  assert.ok(packed.length <= MAX_BINS, `packed into ${packed.length} bins`);
+  let pairedHeavyBins = 0;
+  for (const bin of packed) {
+    const heavyMembers = bin.members.filter(m => weightFor(m) > TARGET_LANE_SECONDS);
+    if (heavyMembers.length === 0) continue;
+    assert.equal(
+      bin.members.length,
+      heavyMembers.length,
+      `bin ${bin.bin} shares a light row with a heavy row`
+    );
+    assert.equal(new Set(heavyMembers.map(m => m.lane)).size, heavyMembers.length);
+    if (heavyMembers.length === 2) pairedHeavyBins += 1;
+  }
+  assert.ok(pairedHeavyBins > 0, 'heavy rows pair two per bin under the ceiling');
+});
+
 test('heavy workerd suites never share a packed bin', () => {
   const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   let workerd = 0;
@@ -408,8 +468,8 @@ test('heavy workerd suites never share a packed bin', () => {
 
 test('mixed heavy and light selection packs without counting heavy solo-lane seconds', () => {
   // Heavy rows (63s + 59s + 30s, same workspace) plus seven light rows (45s).
-  // Counting the heavy solo-lane seconds as packable over-allocated bins;
-  // the exact lane bounds pack the selection into 3 bins.
+  // Heavy rows each get a closed solo bin; the light rows pack into two more
+  // bins, so the selection uses 5 bins without stacking a heavy lane.
   const rows = [
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-3'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
@@ -422,19 +482,20 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
     row('cloudflare-models-health-check', 'services/models-health-check', null, DEF),
     row('cloudflare-web-health-check', 'services/web-health-check', null, DEF),
   ];
+  const weights = {
+    ...WEIGHTS,
+    'auto-routing-benchmark#vitest-3': 63,
+    'auto-routing-benchmark#deploy-1': 59,
+    'auto-routing-benchmark#vitest-4': 30,
+  };
   const { matrix } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
     runnerDefault: DEF,
-    weights: {
-      ...WEIGHTS,
-      'auto-routing-benchmark#vitest-3': 63,
-      'auto-routing-benchmark#deploy-1': 59,
-      'auto-routing-benchmark#vitest-4': 30,
-    },
+    weights,
   });
   const packed = matrix.filter(r => r.bin);
-  assert.ok(packed.length >= 1 && packed.length <= 3, `packed into ${packed.length} bins`);
+  assert.equal(packed.length, 5, `packed into ${packed.length} bins`);
   assert.deepEqual(ids(flat(matrix)), ids(rows));
   for (const bin of packed) {
     assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
@@ -444,6 +505,10 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
       if (laneByName.has(m.name))
         assert.equal(laneByName.get(m.name), m.lane, `${m.name} in bin ${bin.bin}`);
       laneByName.set(m.name, m.lane);
+    }
+    if (bin.members.some(m => weights[logicalId(m)] > TARGET_LANE_SECONDS)) {
+      assert.equal(bin.members.length, 1, `bin ${bin.bin} shares a heavy solo bin`);
+      assert.equal(bin.members[0].lane, 0);
     }
   }
 });
@@ -492,7 +557,7 @@ test('selection filling the 96-bin ceiling packs without stacking heavy lanes', 
   }
 });
 
-test('placement overflow pushes a new bin when demand undercounts same-workspace lanes', () => {
+test('same-workspace heavy rows each get their own empty solo bin', () => {
   const rows = [
     row('notifications', 'services/notifications', 'workers-1'),
     row('notifications', 'services/notifications', 'workers-2'),
@@ -509,24 +574,15 @@ test('placement overflow pushes a new bin when demand undercounts same-workspace
     weights,
     minPackedRows: 1,
   });
-  // Demand reserves three bins; three same-workspace heavy pairs cannot share a
-  // bin, so placement pushes a fourth bin through the overflow path.
-  assert.equal(bins.length, 4);
-  assert.equal(matrix.filter(r => r.bin).length, 4);
+  // Each heavy row gets a closed solo bin even when same-workspace pairs
+  // previously forced an extra shared bin.
+  assert.equal(bins.length, 6);
+  assert.equal(matrix.filter(r => r.bin).length, 6);
   assert.deepEqual(ids(flat(matrix)), ids(rows));
   for (const bin of bins) {
-    assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
-    const laneByName = new Map();
-    for (const member of bin.members) {
-      if (laneByName.has(member.name))
-        assert.equal(laneByName.get(member.name), member.lane, `${member.name} in bin ${bin.bin}`);
-      laneByName.set(member.name, member.lane);
-    }
-    for (const lane of [0, 1]) {
-      const members = bin.members.filter(m => m.lane === lane);
-      if (members.some(m => weights[logicalId(m)] > TARGET_LANE_SECONDS))
-        assert.equal(members.length, 1, `bin ${bin.bin} lane ${lane} stacks a heavy row`);
-    }
+    assert.equal(bin.members.length, 1, `bin ${bin.bin} shares with another member`);
+    assert.equal(bin.members[0].lane, 0);
+    assert.ok(weights[logicalId(bin.members[0])] > TARGET_LANE_SECONDS);
   }
 });
 

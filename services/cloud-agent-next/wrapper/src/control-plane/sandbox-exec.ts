@@ -40,6 +40,8 @@ import { BITBUCKET_TOKEN_ENV } from '../../../src/shared/bitbucket-review-target
 import {
   isReservedProfileEnvVar,
   isStrippedGitConfigEnvVar,
+  NETWORK_TRUST_ENV_VARS,
+  PROXY_ENV_VARS,
 } from '../../../src/shared/runtime-environment.js';
 
 /** Output ring bound for one process. */
@@ -275,20 +277,6 @@ type ProcessState = {
 
 const BASE_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'] as const;
 
-/** The CA trust and proxy-bypass names a process needs to reach the network through egress. */
-const NETWORK_TRUST_ENV = [
-  'NODE_EXTRA_CA_CERTS',
-  'SSL_CERT_FILE',
-  'SSL_CERT_DIR',
-  'GIT_SSL_CAINFO',
-  'CURL_CA_BUNDLE',
-  'REQUESTS_CA_BUNDLE',
-  'NO_PROXY',
-  'no_proxy',
-  'NODE_USE_ENV_PROXY',
-] as const;
-const PROXY_ENV = ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy'] as const;
-
 /**
  * The inherited network environment: CA trust names and proxies. The wrapper
  * keeps every proxy; a workload gets only a proxy without credentials.
@@ -298,13 +286,13 @@ export function networkEnvironment(inherited: NodeJS.ProcessEnv): {
   workload: Record<string, string>;
 } {
   const trust: Record<string, string> = {};
-  for (const key of NETWORK_TRUST_ENV) {
+  for (const key of NETWORK_TRUST_ENV_VARS) {
     const value = inherited[key];
     if (value !== undefined) trust[key] = value;
   }
   const wrapper = { ...trust };
   const workload = { ...trust };
-  for (const key of PROXY_ENV) {
+  for (const key of PROXY_ENV_VARS) {
     const value = inherited[key];
     if (value === undefined) continue;
     wrapper[key] = value;

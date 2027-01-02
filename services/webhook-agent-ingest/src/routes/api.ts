@@ -11,11 +11,10 @@ import {
   TriggerConfigInput,
   TriggerConfigUpdateInput,
   formatTriggerConfigIssues,
-  readTriggerConfig,
   validateTriggerCreateExecution,
-  validateTriggerUpdateCrossFields,
 } from '../util/trigger-config';
 import { buildTriggerDOKey, getTriggerDOStub } from '../util/trigger-do';
+import type { ConfigureResult, TriggerDO, UpdateConfigResult } from '../dos/TriggerDO';
 
 export { TriggerConfigInput, TriggerConfigUpdateInput };
 
@@ -203,24 +202,27 @@ api.post('/org/:orgId/triggers/execution-identities', async c => {
 
 type RouteContext = Context<HonoContext>;
 
-async function readStoredConfigForResponse(
-  c: RouteContext,
+/**
+ * Restore declared result types across the Durable Object RPC boundary: `bodySchema` contains
+ * `Record<string, unknown>`, which `Rpc.Result` treats as non-serializable and drops the
+ * successful union branch from the stub method's inferred return type.
+ */
+async function configureTrigger(
+  env: Env,
   doKey: string,
   namespace: string,
-  triggerId: string
-) {
-  try {
-    return await getTriggerDOStub(c.env, doKey).getConfigForResponse();
-  } catch (error) {
-    // The mutation already succeeded; failing the response would make the caller
-    // roll back its registry row while the Trigger DO stays live.
-    logger.error('Failed to read trigger config for response', {
-      namespace,
-      triggerId,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return null;
-  }
+  triggerId: string,
+  config: Parameters<TriggerDO['configure']>[2]
+): Promise<ConfigureResult> {
+  return await getTriggerDOStub(env, doKey).configure(namespace, triggerId, config);
+}
+
+async function updateTriggerConfig(
+  env: Env,
+  doKey: string,
+  updates: Parameters<TriggerDO['updateConfig']>[0]
+): Promise<UpdateConfigResult> {
+  return await getTriggerDOStub(env, doKey).updateConfig(updates);
 }
 
 async function handleCreateTrigger(
@@ -268,13 +270,13 @@ async function handleCreateTrigger(
   }
 
   try {
-    const result = await getTriggerDOStub(c.env, doKey).configure(namespace, triggerId, config);
+    const result = await configureTrigger(c.env, doKey, namespace, triggerId, config);
 
     if (!result.success) {
       return c.json(resError('Failed to configure trigger'), 500);
     }
 
-    const storedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
+    const storedConfig = result.config;
 
     // Generate inbound URL (encode userId for OAuth IDs that contain '/')
     const inboundUrl = namespace.startsWith('user/')
@@ -390,27 +392,13 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
   }
 
   try {
-    const existingConfig = await readTriggerConfig(getTriggerDOStub(c.env, doKey));
-
-    if (!existingConfig) {
-      return c.json(resError('Trigger not found'), 404);
-    }
-
-    const updateIssues = validateTriggerUpdateCrossFields(updates, existingConfig);
-    if (updateIssues.some(issue => issue.message === skipIfRunningUnsupported)) {
-      logger.warn(skipIfRunningUnsupported, {
-        event: 'webhook_trigger_skip_option_rejected',
-        target: existingConfig.targetType,
-      });
-    }
-    if (updateIssues.length > 0) {
-      return c.json(resError(formatTriggerConfigIssues(updateIssues)), 400);
-    }
-
-    const result = await getTriggerDOStub(c.env, doKey).updateConfig(updates);
+    const result = await updateTriggerConfig(c.env, doKey, updates);
 
     if (!result.success) {
-      return c.json(resError('Failed to update trigger'), 500);
+      if (result.error === 'VALIDATION_ERROR') {
+        return c.json(resError(result.message), 400);
+      }
+      return c.json(resError('Trigger not found'), 404);
     }
 
     logger.info('Trigger updated', {
@@ -418,9 +406,7 @@ async function handleUpdateTrigger(c: RouteContext, namespace: string, triggerId
       triggerId,
     });
 
-    const updatedConfig = await readStoredConfigForResponse(c, doKey, namespace, triggerId);
-
-    return c.json(resSuccess(updatedConfig));
+    return c.json(resSuccess(result.config));
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Webhook auth')) {
       logger.warn('Failed to update trigger due to invalid webhook auth', {

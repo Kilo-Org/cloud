@@ -84,6 +84,10 @@ const inputClass =
 
 const labelClass = 'type-label text-foreground-muted';
 
+const SAVE_ERROR_MESSAGE = "Couldn't save the server. Try again.";
+const CONNECT_ERROR_MESSAGE = "Couldn't connect to the server. Try again.";
+const REMOVE_ERROR_MESSAGE = "Couldn't remove the server. Try again.";
+
 const filledSecondaryButtonClass =
   'rounded-md border border-border bg-surface-overlay type-label text-foreground-on-secondary outline-none transition hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background';
 
@@ -184,10 +188,15 @@ const ServerForm = ({
     ev.preventDefault();
     setError(null);
     setSaving(true);
-    const saveError = await onSave(form);
-    setSaving(false);
-    if (saveError !== null) {
-      setError(saveError);
+    try {
+      const saveError = await onSave(form);
+      if (saveError !== null) {
+        setError(saveError);
+      }
+    } catch {
+      setError(SAVE_ERROR_MESSAGE);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -467,6 +476,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
   const [editingServer, setEditingServer] = useState<RemoteMcpServer | null>(null);
   /* A saved server connects immediately, so its row must show that attempt rather than read as idle. */
   const [connectingIds, setConnectingIds] = useState<readonly string[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -486,6 +496,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
   }, [setStore]);
 
   const connectServer = async (server: RemoteMcpServer): Promise<void> => {
+    setActionError(null);
     setConnectingIds(prev => (prev.includes(server.id) ? prev : [...prev, server.id]));
 
     try {
@@ -497,6 +508,8 @@ export const RemoteMcpSettings = (): JSX.Element => {
       if (nextServers !== undefined) {
         setStore({ servers: nextServers });
       }
+    } catch {
+      setActionError(CONNECT_ERROR_MESSAGE);
     } finally {
       setConnectingIds(prev => prev.filter(id => id !== server.id));
     }
@@ -504,6 +517,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
 
   const handleSave = async (form: FormState): Promise<string | null> => {
     const existing = editingServer;
+    setActionError(null);
     const outcome = await updateRemoteMcpStore<SaveOutcome>(storage, freshStore => {
       const existingServer = freshStore.servers.find(server => server.id === form.id);
       const draft = buildDraftFromForm(form, existingServer?.auth, existingServer?.url);
@@ -539,15 +553,20 @@ export const RemoteMcpSettings = (): JSX.Element => {
   };
 
   const handleRemove = async (serverId: string): Promise<void> => {
-    const outcome = await updateRemoteMcpStore(storage, freshStore => {
-      const removedStore = removeServer(freshStore, serverId);
-      return { result: removedStore, store: removedStore };
-    });
-    if (outcome.status === 'superseded') {
-      return;
+    setActionError(null);
+    try {
+      const outcome = await updateRemoteMcpStore(storage, freshStore => {
+        const removedStore = removeServer(freshStore, serverId);
+        return { result: removedStore, store: removedStore };
+      });
+      if (outcome.status === 'superseded') {
+        return;
+      }
+      invalidateRemoteMcpSession(serverId);
+      setStore(outcome.result);
+    } catch {
+      setActionError(REMOVE_ERROR_MESSAGE);
     }
-    invalidateRemoteMcpSession(serverId);
-    setStore(outcome.result);
   };
 
   const handleEdit = (server: RemoteMcpServer): void => {
@@ -563,6 +582,11 @@ export const RemoteMcpSettings = (): JSX.Element => {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <h2 className="type-label text-foreground-muted">Remote MCP servers</h2>
+      {actionError === null ? null : (
+        <p className="type-body text-status-red-400" role="alert">
+          {actionError}
+        </p>
+      )}
       {store.servers.map(server =>
         editingServer?.id === server.id ? (
           <div className="rounded-xl border border-border bg-surface-raised p-3" key={server.id}>

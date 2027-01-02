@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('#imports', () => ({ storage: {} }));
@@ -18,11 +18,40 @@ vi.mock('./remote-mcp-client', () => ({
 }));
 
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
-import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
+import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
+import { connectAndPersistRemoteMcpServer, invalidateRemoteMcpSession } from './remote-mcp-client';
 import { RemoteMcpSettings } from './remote-mcp-settings';
 
 const mockLoad = vi.mocked(loadRemoteMcpStore);
+const mockUpdate = vi.mocked(updateRemoteMcpStore);
+const mockConnect = vi.mocked(connectAndPersistRemoteMcpServer);
+const mockInvalidate = vi.mocked(invalidateRemoteMcpSession);
+
+const captureUnhandledRejections = (): {
+  readonly unhandled: unknown[];
+  readonly stop: () => void;
+} => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  return {
+    unhandled,
+    stop: () => {
+      process.off('unhandledRejection', onUnhandled);
+    },
+  };
+};
+
+const flushUnhandledRejections = async (): Promise<void> => {
+  await act(async () => {
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+  });
+};
 
 const lateServer: RemoteMcpServer = {
   allowInSafeMode: true,
@@ -92,6 +121,96 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
       expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
     } finally {
       process.off('unhandledRejection', onUnhandled);
+    }
+  });
+});
+
+describe('RemoteMcpSettings persistence failures', () => {
+  beforeEach(() => {
+    mockLoad.mockReset();
+    mockUpdate.mockReset();
+    mockConnect.mockReset();
+    mockInvalidate.mockReset();
+  });
+
+  it('resets the saving state and shows an inline error when a save rejects', async () => {
+    const tracker = captureUnhandledRejections();
+    mockLoad.mockResolvedValue({ servers: [] });
+    mockUpdate.mockRejectedValue(new Error('write failed'));
+    const store = createStore();
+
+    try {
+      render(
+        <JotaiProvider store={store}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+      fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'New server' } });
+      fireEvent.change(screen.getByLabelText('URL'), {
+        target: { value: 'https://new.example.com/mcp' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+      const saveButton = await screen.findByRole('button', { name: 'Save' });
+      expect((saveButton as HTMLButtonElement).disabled).toBe(false);
+      expect(screen.getByText("Couldn't save the server. Try again.")).toBeDefined();
+      await flushUnhandledRejections();
+      expect(tracker.unhandled).toStrictEqual([]);
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+    } finally {
+      tracker.stop();
+    }
+  });
+
+  it('clears the connecting state and shows an error when connect persistence rejects', async () => {
+    const tracker = captureUnhandledRejections();
+    mockLoad.mockResolvedValue({ servers: [lateServer] });
+    mockConnect.mockRejectedValue(new Error('write failed'));
+    const store = createStore();
+
+    try {
+      render(
+        <JotaiProvider store={store}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+      );
+      const connectButton = await screen.findByRole('button', { name: 'Connect' });
+      fireEvent.click(connectButton);
+
+      await screen.findByText("Couldn't connect to the server. Try again.");
+      const idleButton = screen.getByRole('button', { name: 'Connect' });
+      expect((idleButton as HTMLButtonElement).disabled).toBe(false);
+      await flushUnhandledRejections();
+      expect(tracker.unhandled).toStrictEqual([]);
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });
+    } finally {
+      tracker.stop();
+    }
+  });
+
+  it('keeps the server and shows an error when remove persistence rejects', async () => {
+    const tracker = captureUnhandledRejections();
+    mockLoad.mockResolvedValue({ servers: [lateServer] });
+    mockUpdate.mockRejectedValue(new Error('write failed'));
+    const store = createStore();
+
+    try {
+      render(
+        <JotaiProvider store={store}>
+          <RemoteMcpSettings />
+        </JotaiProvider>
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove Late server' }));
+
+      await screen.findByText("Couldn't remove the server. Try again.");
+      expect(screen.getByRole('button', { name: 'Remove Late server' })).toBeDefined();
+      await flushUnhandledRejections();
+      expect(tracker.unhandled).toStrictEqual([]);
+      expect(mockInvalidate).not.toHaveBeenCalled();
+      expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [lateServer] });
+    } finally {
+      tracker.stop();
     }
   });
 });

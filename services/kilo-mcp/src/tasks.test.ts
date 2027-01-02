@@ -1058,10 +1058,12 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
 
   it('implements SEP-2663 wire shapes on 2026-07-28 (empty capability, Mcp-Name=taskId, DetailedTask inlined result/error/inputRequests, tasks/update, tasks/cancel ack, CreateTaskResult)', async () => {
     const answered: Array<Record<string, unknown>> = [];
+    const fetchPaths: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
         typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
       );
+      fetchPaths.push(url.pathname);
       if (url.pathname === '/api/trpc/cloudAgentNext.getSession') {
         const arg = JSON.parse(url.searchParams.get('input') ?? '{}') as {
           cloudAgentSessionId?: string;
@@ -1292,6 +1294,7 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     }
 
     // 6. tasks/update answers pending questions (combining multi-select + custom) and ignores unknown keys
+    const updateStart = fetchPaths.length;
     const updated = (await (
       await modern(
         'tasks/update',
@@ -1309,6 +1312,10 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
       )
     ).json()) as { result: { resultType: string } };
     expect(updated.result.resultType).toBe('complete');
+    expect(fetchPaths.slice(updateStart)).toEqual([
+      '/api/trpc/cloudAgentNext.getPendingInteractions',
+      '/api/trpc/cloudAgentNext.answerQuestion',
+    ]);
     expect(answered).toHaveLength(1);
     expect(answered[0]).toMatchObject({
       sessionId: CHILD_ID_2,
@@ -1412,6 +1419,63 @@ describe('MCP Tasks (io.modelcontextprotocol/tasks, SEP-1686)', () => {
     );
     const body = (await res.json()) as { error?: { code: number } };
     expect(body.error?.code).toBe(-32000);
+  });
+
+  it('returns INVALID_PARAMS for unknown task ids on tasks/update without hydrating a snapshot', async () => {
+    const fetchedPaths: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+      );
+      fetchedPaths.push(url.pathname);
+      if (url.pathname === '/api/trpc/cloudAgentNext.getPendingInteractions') {
+        return Response.json(
+          {
+            error: {
+              message: 'Session not found',
+              data: { code: 'NOT_FOUND', httpStatus: 404 },
+            },
+          },
+          { status: 404 }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const handler = createMcpHandler({
+      catalog: CATALOG,
+      webBaseUrl: 'https://app.kilo.ai',
+      fetchImpl,
+    });
+    const res = await handler(
+      new Request('https://mcp.kiloapps.io/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'MCP-Protocol-Version': MODERN_PROTOCOL_VERSION,
+          'Mcp-Method': 'tasks/update',
+          'Mcp-Name': CHILD_ID_1,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tasks/update',
+          params: {
+            taskId: CHILD_ID_1,
+            inputResponses: { q_req_1: { action: 'accept', content: { q_0: 'Yes' } } },
+            _meta: {
+              [META_PROTOCOL_VERSION]: MODERN_PROTOCOL_VERSION,
+              [META_CLIENT_INFO]: { name: 'modern-tasks-client', version: '1.0.0' },
+              [META_CLIENT_CAPABILITIES]: { extensions: { [TASKS_EXTENSION_ID]: {} } },
+            },
+          },
+        }),
+      }),
+      CHILD_AUTH
+    );
+    const body = (await res.json()) as { error?: { code: number } };
+    expect(body.error?.code).toBe(-32602);
+    expect(fetchedPaths).toEqual(['/api/trpc/cloudAgentNext.getPendingInteractions']);
   });
 
   it('uses a deterministic epoch fallback (never mis-decoding shifted msg_* prefixes into far-future years) when upstream timestamps are absent', async () => {

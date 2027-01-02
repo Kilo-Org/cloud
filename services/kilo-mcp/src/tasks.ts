@@ -538,8 +538,16 @@ async function fetchPendingQuestionInteractions(
     });
     return parsePendingInteractions(raw);
   } catch (error) {
-    if (allowNotFoundAsEmpty && isNotFoundError(error)) {
-      return [];
+    if (isNotFoundError(error)) {
+      if (allowNotFoundAsEmpty) return [];
+      throw new JsonRpcFailure(
+        JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+        `Task not found: "${taskId}".`,
+        {
+          trpcCode: 'NOT_FOUND',
+          httpStatus: 404,
+        }
+      );
     }
     throw error;
   }
@@ -735,10 +743,9 @@ export async function updateMcpTaskModern(
     { action?: 'accept' | 'decline' | 'cancel'; content?: Record<string, unknown> }
   >
 ): Promise<Record<string, never>> {
-  // Confirm task exists (throws INVALID_PARAMS if unknown).
-  await resolveTaskSnapshot(options, taskId);
   // Never swallow upstream failures here: silently returning `{}` would drop the
   // caller's answers and leave the child stuck in `input_required`.
+  // getPendingInteractions performs the ownership-checked task existence lookup.
   const pending = await fetchPendingQuestionInteractions(options, taskId, false);
   const pendingById = new Map(pending.map(item => [item.id, item]));
 

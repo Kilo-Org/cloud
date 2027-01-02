@@ -63,7 +63,7 @@ import {
   MIN_BENCHMARK_INPUT_TOKENS,
   benchmarkPairUnavailability,
   catalogCandidatePrices,
-  catalogModelVariants,
+  createBenchmarkModelCatalogIndex,
   fetchBenchmarkModelCatalog,
 } from './platform-models';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
@@ -867,15 +867,15 @@ function planPairs(
   const clientEval = new Set(context.clientEvalEntryKeys);
   const pairs = new Map<string, BenchmarkPair>();
   const aliases = new Map<string, string>();
+  const catalogIndex = createBenchmarkModelCatalogIndex(catalog);
   for (const entry of context.entries) {
     if (entry.kind !== 'gateway' || clientEval.has(customRouterEntryKey(entry))) continue;
-    const resolved = catalogModelVariants(catalog, entry.model);
+    const resolved = catalogIndex.modelVariants(entry.model);
     if (!resolved)
       return { blocked: `Model ${entry.model} is not available in the benchmark catalog.` };
-    const catalogEntry = catalog.data.find(model => model.id === entry.model);
-    // `catalogModelVariants` already resolved an alias to its concrete target; recording the
-    // alias and that target lets a later move invalidate the quote before any spend.
-    if (catalogEntry?.alias_target) aliases.set(entry.model, resolved.model);
+    // A resolved alias differs from the requested id; recording the alias and its concrete
+    // target lets a later move invalidate the quote before any spend.
+    if (entry.model !== resolved.model) aliases.set(entry.model, resolved.model);
     for (const variant of resolved.variants) {
       const unavailable = benchmarkPairUnavailability(catalog, {
         model: resolved.model,

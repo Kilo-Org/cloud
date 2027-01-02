@@ -4,8 +4,7 @@ import { Pressable, View } from 'react-native';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
 import { TOUCH_TARGET_CLASS } from '@/lib/a11y/tap-target';
-import { captureTelemetry, truncateComponentStack } from '@/lib/telemetry/error-sink';
-import { errorFingerprintParts } from '@/lib/telemetry/sentry-scrub';
+import { captureBoundaryError } from '@/lib/telemetry/error-boundary-telemetry';
 import { cn } from '@/lib/utils';
 
 type Props = {
@@ -38,23 +37,12 @@ export class AttachmentChipErrorBoundary extends Component<Props, State> {
 
   // eslint-disable-next-line class-methods-use-this -- React lifecycle requires instance method
   override componentDidCatch(error: unknown, errorInfo: ErrorInfo): void {
-    try {
-      const componentStack = errorInfo.componentStack?.trim() ?? '';
-      captureTelemetry({
-        level: 'error',
-        error,
-        tags: {
-          'error.subsystem': 'agent-attachments',
-          'error.operation': 'render_chip',
-        },
-        ...(componentStack.length > 0
-          ? { extra: { componentStack: truncateComponentStack(componentStack) } }
-          : {}),
-        fingerprint: ['agent-attachments', 'render_chip', ...errorFingerprintParts(error)],
-      });
-    } catch {
-      // Telemetry must never throw into the render path.
-    }
+    captureBoundaryError({
+      error,
+      componentStack: errorInfo.componentStack,
+      subsystem: 'agent-attachments',
+      operation: 'render_chip',
+    });
   }
 
   override render(): ReactNode {

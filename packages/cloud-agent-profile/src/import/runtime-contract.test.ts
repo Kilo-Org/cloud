@@ -183,6 +183,26 @@ describe('runtime contract JSON byte budgets', () => {
   });
 });
 
+function measureValidationAllocations(config: Record<string, unknown>): {
+  success: boolean;
+  encodeCalls: number;
+  stringifyCalls: number;
+} {
+  const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
+  const stringifySpy = vi.spyOn(JSON, 'stringify');
+  try {
+    const success = parseAgentConfig(config).success;
+    return {
+      success,
+      encodeCalls: encodeSpy.mock.calls.length,
+      stringifyCalls: stringifySpy.mock.calls.length,
+    };
+  } finally {
+    encodeSpy.mockRestore();
+    stringifySpy.mockRestore();
+  }
+}
+
 describe('runtime contract validation allocations', () => {
   test('validates options and permissions without TextEncoder or JSON.stringify allocations', () => {
     const options = {
@@ -194,23 +214,38 @@ describe('runtime contract validation allocations', () => {
       bash: { [ESCAPED_KEY_SAMPLE]: 'allow', 'git *': null },
     };
 
-    const encodeSpy = vi.spyOn(TextEncoder.prototype, 'encode');
-    const stringifySpy = vi.spyOn(JSON, 'stringify');
-    let accepted = false;
-    let encodeCalls = -1;
-    let stringifyCalls = -1;
-    try {
-      accepted = parseAgentConfig({ options, permission }).success;
-      encodeCalls = encodeSpy.mock.calls.length;
-      stringifyCalls = stringifySpy.mock.calls.length;
-    } finally {
-      encodeSpy.mockRestore();
-      stringifySpy.mockRestore();
-    }
+    const result = measureValidationAllocations({ options, permission });
+    expect(result.success).toBe(true);
+    expect(result.encodeCalls).toBe(0);
+    expect(result.stringifyCalls).toBe(0);
+  });
 
-    expect(accepted).toBe(true);
-    expect(encodeCalls).toBe(0);
-    expect(stringifyCalls).toBe(0);
+  test('rejects over-limit options and permissions without TextEncoder or JSON.stringify allocations', () => {
+    const overLimitOptions = buildOptionsStringAtByteLength(
+      RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES + 1
+    );
+    const overLimitEscapedOptions = buildOptionsWithEscapedKeysAtByteLength(
+      RUNTIME_LIMITS.MAX_AGENT_OPTIONS_JSON_BYTES + 1
+    );
+    const overLimitRule = buildPermissionRuleAtByteLength(
+      RUNTIME_LIMITS.MAX_PERMISSION_RULE_JSON_BYTES + 1
+    );
+    const overLimitPermission = buildPermissionConfigAtByteLength(
+      RUNTIME_LIMITS.MAX_PERMISSION_CONFIG_JSON_BYTES + 1
+    );
+    const fixtures: Record<string, unknown>[] = [
+      { options: overLimitOptions },
+      { options: overLimitEscapedOptions },
+      { permission: { bash: overLimitRule } },
+      { permission: overLimitPermission },
+    ];
+
+    for (const config of fixtures) {
+      const result = measureValidationAllocations(config);
+      expect(result.success).toBe(false);
+      expect(result.encodeCalls).toBe(0);
+      expect(result.stringifyCalls).toBe(0);
+    }
   });
 
   test('reads each permission rule value once when measuring nested budgets', () => {

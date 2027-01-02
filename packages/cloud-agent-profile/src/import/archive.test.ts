@@ -1012,21 +1012,44 @@ describe('decodeConfigArchive', () => {
     const zip = buildZip({ 'agent/large.md': content });
 
     const originalSubarray = Uint8Array.prototype.subarray;
-    let inputSubarrayCalls = 0;
+    const inputSlices: Array<{ start: number; end: number }> = [];
     const subarraySpy = vi.spyOn(Uint8Array.prototype, 'subarray').mockImplementation(function (
       this: Uint8Array,
       start?: number,
       end?: number
     ) {
-      if (this === zip) inputSubarrayCalls += 1;
+      if (this === zip) {
+        inputSlices.push({ start: start ?? 0, end: end ?? zip.byteLength });
+      }
       return originalSubarray.call(this, start, end);
     });
     const decodeSpy = vi.spyOn(TextDecoder.prototype, 'decode');
     try {
       const decoded = decodeConfigArchive(zip);
       expect(decoded.entries).toEqual([{ path: 'agent/large.md', content }]);
-      expect(inputSubarrayCalls).toBeGreaterThan(1);
-      expect(inputSubarrayCalls).toBeLessThan(20);
+      const payloadSlice = inputSlices.reduce((longest, slice) =>
+        slice.end - slice.start > longest.end - longest.start ? slice : longest
+      );
+      const payloadLength = payloadSlice.end - payloadSlice.start;
+      expect(payloadLength).toBeGreaterThan(16 * 1024);
+      const inflateSlices = inputSlices.filter(
+        slice =>
+          slice.start >= payloadSlice.start &&
+          slice.end <= payloadSlice.end &&
+          !(slice.start === payloadSlice.start && slice.end === payloadSlice.end)
+      );
+      const expectedChunkCount = Math.ceil(payloadLength / (16 * 1024));
+      expect(expectedChunkCount).toBeGreaterThan(1);
+      expect(inflateSlices).toEqual(
+        Array.from({ length: expectedChunkCount }, (_, index) => {
+          const start = payloadSlice.start + index * 16 * 1024;
+          return {
+            start,
+            end: Math.min(start + 16 * 1024, payloadSlice.end),
+          };
+        })
+      );
+      expect(inputSlices.length).toBeLessThan(20);
       const streamCalls = decodeSpy.mock.calls.filter(
         call => (call[1] as { stream?: boolean } | undefined)?.stream === true
       );

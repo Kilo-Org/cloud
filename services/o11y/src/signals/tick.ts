@@ -439,6 +439,14 @@ export async function evaluateSignals(
     routeHistoryKeys.add(servedKey('GET', route));
     routeHistoryKeys.add(servedKey('POST', route));
   }
+  if (backfill?.status === 'ok') {
+    for (const row of backfill.rows) {
+      const route = normalizeRoute(row.route);
+      if (!isTrpcRoute(route)) continue;
+      routeHistoryKeys.add(servedKey('GET', route));
+      routeHistoryKeys.add(servedKey('POST', route));
+    }
+  }
   let servedRoutes: ServedRouteRecord[] = state.servedRoutes;
   let refusalRecords = state.refusalKeys;
   if (options.loadHistory !== undefined) {

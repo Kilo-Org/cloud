@@ -17,7 +17,12 @@ import {
   type SignalRunCommit,
   type SignalStateSnapshot,
 } from '../src/signals/SignalStateDO';
-import { BACKFILL_MAX_ATTEMPTS, evaluateSignals, nextDeployments } from '../src/signals/tick';
+import {
+  BACKFILL_MAX_ATTEMPTS,
+  evaluateSignals,
+  nextDeployments,
+  type SignalHistoryQuery,
+} from '../src/signals/tick';
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -894,6 +899,51 @@ describe('signal tick evaluation', () => {
     });
     expect(evaluation.refusalSightings.map(sighting => sighting.refusalKey)).toContain(
       refusalIdentity('api', refusalKey({ route: served, status: 403 }))
+    );
+  });
+
+  it('loads prior 2xx history for tRPC routes that appear only in backfill', async () => {
+    const route = '/api/trpc/backfill.get';
+    const baseline = {
+      startedAtMs: T0 - 30 * DAY,
+      backfilledFromMs: T0 - 2 * DAY,
+      backfillFailures: 0,
+      lastInvariantCompletedHourMs: null,
+    };
+    const historyQueries: SignalHistoryQuery[] = [];
+    const evaluation = await evaluateSignals(
+      fakeClient({
+        backfillRows: [
+          {
+            surface: 'api',
+            method: 'POST',
+            route,
+            status: 403,
+            okCount: 0,
+          },
+        ],
+      }),
+      snapshot({ baseline }),
+      T0,
+      {
+        loadHistory: async query => {
+          historyQueries.push(query);
+          if (query.routeKeys.length === 0) return { servedRoutes: [], refusalKeys: [] };
+          return {
+            servedRoutes: query.routeKeys.includes(`POST ${route}`)
+              ? [{ routeKey: `POST ${route}`, firstSeenAtMs: T0 - 5 * DAY, lastOkAtMs: T0 - DAY }]
+              : [],
+            refusalKeys: [],
+          };
+        },
+      }
+    );
+
+    expect(historyQueries[0]?.routeKeys).toEqual(
+      expect.arrayContaining([`GET ${route}`, `POST ${route}`])
+    );
+    expect(evaluation.refusalSightings.map(sighting => sighting.refusalKey)).toContain(
+      refusalIdentity('api', refusalKey({ route, status: 403 }))
     );
   });
 

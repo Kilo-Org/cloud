@@ -9,7 +9,7 @@ import {
 } from './dos/RegistryDO';
 import { mintDoCapability } from './dos/capability-auth';
 import { resolveAuditEnvironment, type Env } from './env';
-import { gzipText, putImmutable, readAtMost } from './relay/archive';
+import { gzipBytes, putImmutable, readAtMost } from './relay/archive';
 import { ingestAuditEvents } from './relay/axiom';
 import {
   INFISICAL_AUDIT_ARCHIVE_PREFIX,
@@ -190,9 +190,14 @@ async function verifyExisting(
   if (text !== expected) throw new Error('archive_conflict:content');
 }
 
+/** Encodes one canonical JSONL body once for digest, size check, and compression. */
+function encodeJsonl(jsonl: string): Uint8Array {
+  return UTF8_ENCODER.encode(jsonl);
+}
+
 /** The canonical JSONL digest used for every archive key and replay check. */
-async function digestOfJsonl(jsonl: string): Promise<string> {
-  return sha256Hex(UTF8_ENCODER.encode(jsonl));
+async function digestOfJsonl(jsonlBytes: Uint8Array): Promise<string> {
+  return sha256Hex(jsonlBytes);
 }
 
 /** Saves one immutable gzip JSONL object and verifies an existing copy. */
@@ -200,14 +205,14 @@ async function putJsonl(
   env: Env,
   key: string,
   jsonl: string,
+  jsonlBytes: Uint8Array,
   budget: FetchBudget
 ): Promise<'written' | 'existing'> {
   assertDeadline(budget);
-  const jsonlBytes = UTF8_ENCODER.encode(jsonl);
   if (jsonlBytes.byteLength > MAX_ARCHIVE_EXPANDED_BYTES) {
     throw new InfisicalAuditFetchError('size');
   }
-  const body = await gzipText(jsonl);
+  const body = await gzipBytes(jsonlBytes);
   if (body.byteLength > MAX_ARCHIVE_COMPRESSED_BYTES) {
     throw new InfisicalAuditFetchError('size');
   }
@@ -355,9 +360,10 @@ async function ensureDailyPart(
         budget
       );
       const jsonl = fetched.jsonl;
-      const digest = await digestOfJsonl(jsonl);
+      const jsonlBytes = encodeJsonl(jsonl);
+      const digest = await digestOfJsonl(jsonlBytes);
       const key = dailyPartKey(day, label, digest);
-      await putJsonl(env, key, jsonl, budget);
+      await putJsonl(env, key, jsonl, jsonlBytes, budget);
       const empty = fetched.logs.length === 0;
       progress.hours[label] = {
         key,
@@ -407,15 +413,11 @@ async function ensureDailyPart(
   // the caller records it and the finished slices stay archived as evidence.
   if (result.gaps.length > 0) throw new InfisicalAuditFetchError('size');
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: [] });
-  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
+  const manifestBytes = UTF8_ENCODER.encode(manifest);
+  const digest = await sha256Hex(manifestBytes);
   const key = `${dailyDir(day)}hour-${label}-manifest-${digest}.json`;
   assertDeadline(budget);
-  const stored = await putImmutable(
-    env.AUDIT_ARCHIVE,
-    key,
-    UTF8_ENCODER.encode(manifest),
-    'application/json'
-  );
+  const stored = await putImmutable(env.AUDIT_ARCHIVE, key, manifestBytes, 'application/json');
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
   progress.hours[label] = { key, digest, events: result.events, posted: true };
   delete hourSlices[label];
@@ -448,15 +450,11 @@ async function finishDay(
   if (hours.length + gaps.length !== 24) throw new Error('daily_progress_incomplete');
   const events = hours.reduce((total, hour) => total + hour.events, 0);
   const manifest = JSON.stringify({ day: dayKey(day), hours, gaps }, null, 0);
-  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
+  const manifestBytes = UTF8_ENCODER.encode(manifest);
+  const digest = await sha256Hex(manifestBytes);
   const key = manifestKey(day, digest);
   assertDeadline(budget);
-  const stored = await putImmutable(
-    env.AUDIT_ARCHIVE,
-    key,
-    UTF8_ENCODER.encode(manifest),
-    'application/json'
-  );
+  const stored = await putImmutable(env.AUDIT_ARCHIVE, key, manifestBytes, 'application/json');
   if (stored === 'existing') await verifyExisting(env, key, manifest, 'json');
   let capacityReached = false;
   if (gaps.length > 0) {
@@ -731,11 +729,12 @@ async function fetchSlicedHour(
         budget
       );
       const jsonl = fetched.jsonl;
-      const digest = await digestOfJsonl(jsonl);
+      const jsonlBytes = encodeJsonl(jsonl);
+      const digest = await digestOfJsonl(jsonlBytes);
       const key = sliceKeyFor(label, digest);
       // The archive write is part of the slice: a permanent archive size failure gaps
       // only this slice, never the whole hour.
-      await putJsonl(env, key, jsonl, budget);
+      await putJsonl(env, key, jsonl, jsonlBytes, budget);
       entry = { key, digest, events: fetched.logs.length, posted: fetched.logs.length === 0 };
     } catch (error) {
       if (!isPermanentWindowFailure(error)) {
@@ -835,15 +834,11 @@ async function deliverHourSliced(
     budget
   );
   const manifest = JSON.stringify({ hour: hourIso, slices: result.entries, gaps: result.gaps });
-  const digest = await sha256Hex(UTF8_ENCODER.encode(manifest));
+  const manifestBytes = UTF8_ENCODER.encode(manifest);
+  const digest = await sha256Hex(manifestBytes);
   const key = hourlyManifestKey(hour, digest);
   assertDeadline(budget);
-  const archive = await putImmutable(
-    env.AUDIT_ARCHIVE,
-    key,
-    UTF8_ENCODER.encode(manifest),
-    'application/json'
-  );
+  const archive = await putImmutable(env.AUDIT_ARCHIVE, key, manifestBytes, 'application/json');
   if (archive === 'existing') await verifyExisting(env, key, manifest, 'json');
   for (const gap of progress.gaps) {
     if (!cursor.hourlySliceGaps.includes(gap)) cursor.hourlySliceGaps.push(gap);
@@ -876,9 +871,10 @@ async function deliverHourWhole(
     budget
   );
   const jsonl = fetched.jsonl;
-  const digest = await digestOfJsonl(jsonl);
+  const jsonlBytes = encodeJsonl(jsonl);
+  const digest = await digestOfJsonl(jsonlBytes);
   const key = infisicalHourlyKey(hour, digest);
-  const archive = await putJsonl(env, key, jsonl, budget);
+  const archive = await putJsonl(env, key, jsonl, jsonlBytes, budget);
   cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };
   await writeCursor(env, cursor);
   const axiom = await postAxiom(env, key, digest, fetched.logs, cursor, http, budget);

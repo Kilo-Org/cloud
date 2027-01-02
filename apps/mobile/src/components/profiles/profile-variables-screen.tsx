@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the variables screen keeps its environment-variable and network-secret forms beside the shared draft and mutation state. */
 import { type Href } from 'expo-router';
 import { type ReactNode, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -6,9 +7,11 @@ import { toast } from 'sonner-native';
 
 import { EmptyState, StateAction } from '@/components/empty-state';
 import { ProfileManageSlot } from '@/components/profiles/profile-manage-slot';
+import { ProfileNetworkSecretsSection } from '@/components/profiles/profile-network-secrets-section';
 import { selectProfileReadErrorView } from '@/components/profiles/profile-read-error-view';
 import { ProfileSectionHeader } from '@/components/profiles/profile-section-header';
 import {
+  type NetworkSecretEdit,
   type ProfileVarSource,
   type VariableEdit,
   type VariableRow,
@@ -125,6 +128,42 @@ export function ProfileVariablesScreen({
 
   useCloseEditorOnDeniedPermission(permission, closeForm);
 
+  const saveNetworkSecret = async (secret: NetworkSecretEdit): Promise<boolean> => {
+    try {
+      await setVar.mutateAsync({
+        profileId,
+        key: secret.key,
+        value: secret.value,
+        isSecret: true,
+        networkSecret: {
+          allowedHosts: [...secret.allowedHosts],
+          locations: ['header'],
+        },
+      });
+    } catch (error) {
+      if (!hasUsableMessage(error)) {
+        toast.error(t('profiles.networkSecrets.saveFailed'));
+      }
+      return false;
+    }
+    return true;
+  };
+
+  const deleteNetworkSecret = async (key: string): Promise<boolean> => {
+    if (deleteVar.isPending) {
+      return false;
+    }
+    try {
+      await deleteVar.mutateAsync({ profileId, key });
+    } catch (error) {
+      if (!hasUsableMessage(error)) {
+        toast.error(t('profiles.networkSecrets.deleteFailed'));
+      }
+      return false;
+    }
+    return true;
+  };
+
   const saveEdit = async (edit: VariableEdit): Promise<boolean> => {
     const isNewKey = !vars.some(variable => variable.key === edit.key);
     if (isNewKey && atVariableCap) {
@@ -192,11 +231,9 @@ export function ProfileVariablesScreen({
     />
   );
 
-  let content: ReactNode = null;
-  if (varsQuery.isPending) {
-    content = <VariablesSkeleton />;
-  } else if (rows.length === 0 && !isAdding) {
-    content = (
+  let environmentContent: ReactNode = null;
+  if (rows.length === 0 && !isAdding) {
+    environmentContent = (
       <EmptyState
         icon={KeyRound}
         title={t('profiles.variablesEmpty')}
@@ -235,7 +272,7 @@ export function ProfileVariablesScreen({
     // and below keep their order around it, and each run of rows stays one
     // `RowGroup` because the form block is not a row.
     const editedIndex = rows.findIndex(row => isEditing && row.key === editingKey);
-    content = (
+    environmentContent = (
       <View className="gap-3">
         {editedIndex === -1 ? (
           <RowGroup>{rows.map(row => renderRow(row))}</RowGroup>
@@ -270,6 +307,23 @@ export function ProfileVariablesScreen({
       </View>
     );
   }
+
+  const content: ReactNode = varsQuery.isPending ? (
+    <VariablesSkeleton />
+  ) : (
+    <View className="gap-6">
+      {environmentContent}
+      <ProfileNetworkSecretsSection
+        profileId={profileId}
+        vars={vars}
+        permission={permission}
+        isSaving={setVar.isPending}
+        isDeleting={deleteVar.isPending}
+        onSave={saveNetworkSecret}
+        onDelete={deleteNetworkSecret}
+      />
+    </View>
+  );
 
   return (
     <View className="flex-1 bg-background">

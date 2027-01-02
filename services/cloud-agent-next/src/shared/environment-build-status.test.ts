@@ -257,9 +257,11 @@ describe('environment build status contracts', () => {
     expect(sdk.classifyEnvironmentBuildAction).toBe(canonical.classifyEnvironmentBuildAction);
   });
 
-  it('reuses the canonical builder runner step and failure vocabularies', () => {
-    expect(protocol.ENVIRONMENT_BUILD_RUNNER_STEPS).toBe(canonical.ENVIRONMENT_BUILD_RUNNER_STEPS);
-    expect(protocol.ENVIRONMENT_BUILD_RUNNER_FAILURES).toBe(
+  it('keeps the isolated wrapper runner vocabulary aligned with the canonical constants', () => {
+    expect(protocol.ENVIRONMENT_BUILD_RUNNER_STEPS).toEqual(
+      canonical.ENVIRONMENT_BUILD_RUNNER_STEPS
+    );
+    expect(protocol.ENVIRONMENT_BUILD_RUNNER_FAILURES).toEqual(
       canonical.ENVIRONMENT_BUILD_RUNNER_FAILURES
     );
     for (const step of canonical.ENVIRONMENT_BUILD_RUNNER_STEPS) {

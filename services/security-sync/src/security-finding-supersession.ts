@@ -199,7 +199,7 @@ export function buildSupersedeDuplicateFindingsQuery(
     `;
 }
 
-function buildSupersededFindingAuditEvent(params: {
+export function buildSupersededFindingAuditEvent(params: {
   owner: SecurityFindingSupersessionOwner;
   finding: SupersededSecurityFindingResult;
   occurredAt: string;

@@ -30,6 +30,7 @@ import {
 import { db, pool, seatUpdateLockPool, auto_deleted_at } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
+import { createMemoryServiceFeeAssessmentStore } from '@kilocode/web-shared/tests/helpers/service-fee-assessment-store.helper';
 import { eq, and } from 'drizzle-orm';
 import Stripe from 'stripe';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -50,7 +51,6 @@ import {
   baseStripeEvent,
   sampleStripeCharge,
   sampleStripeChargeResponse,
-  createMemoryAssessmentStore,
   CURRENT_KILO_PASS_TIER_19_MONTHLY_PRICE_ID,
 } from './stripe-test-helpers';
 
@@ -1062,7 +1062,7 @@ describe('handleUpdateSeatCount organization Kilo Pass service fee', () => {
   let organizationId: string;
 
   function memoryStore() {
-    return createMemoryAssessmentStore();
+    return createMemoryServiceFeeAssessmentStore();
   }
 
   function invoiceLine(params: {

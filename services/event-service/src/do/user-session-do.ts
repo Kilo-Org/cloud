@@ -17,6 +17,7 @@ import {
   utsSocketHeaderState,
   utsSocketLiveness,
   utsSocketLivenessSchema,
+  utsSocketRecheckDue,
   utsSocketUncheckedGap,
   type UtsSocketLivenessState,
   type UtsSocketRecord,
@@ -219,7 +220,10 @@ export class UserSessionDO extends DurableObject<Env> {
     return withLogTags({ source: 'UserSessionDO.webSocketMessage' }, async () => {
       configureDevLogging(this.env);
       const initial = this.getState(ws);
-      if (initial.utsSid !== undefined && !(await this.revalidateUtsSocket(ws, initial))) return;
+      if (initial.utsSid !== undefined) {
+        const revalidation = await this.revalidateUtsSocket(ws, initial);
+        if (!revalidation.live) return;
+      }
       if (typeof rawMessage !== 'string') return;
 
       let parsed: unknown;
@@ -319,7 +323,7 @@ export class UserSessionDO extends DurableObject<Env> {
             });
             if (!revalidation.live) return false;
             if (ws.readyState !== WebSocket.OPEN) return false;
-            deliveredState = this.getState(ws);
+            deliveredState = revalidation.changed ? this.getState(ws) : state;
             if (!deliveredState.contexts.has(context)) return false;
           }
           deliveredState.seq += 1;
@@ -437,10 +441,11 @@ export class UserSessionDO extends DurableObject<Env> {
     ws: WebSocket,
     state: SocketState = this.getState(ws),
     options: { force?: boolean; scheduleAlarm?: boolean } = {}
-  ): Promise<boolean> {
+  ): Promise<{ live: boolean; state: SocketState }> {
     const result = await this.revalidateUtsSocketWithChanges(ws, state, options);
     if (result.changed && options.scheduleAlarm !== false) await this.armUtsAlarm();
-    return result.live;
+    const nextState = result.live && result.changed ? this.getState(ws) : state;
+    return { live: result.live, state: nextState };
   }
 
   private async revalidateUtsSocketWithChanges(
@@ -454,8 +459,8 @@ export class UserSessionDO extends DurableObject<Env> {
       changed = true;
       options.onChanged?.();
     };
+    const recheckDue = options.force === true || utsSocketRecheckDue(state, Date.now());
     const wasOpen = ws.readyState === WebSocket.OPEN;
-    const checkedAtBefore = this.getState(ws).utsRevocationCheckedAt;
     const live = await revalidateUtsSocketBinding(
       ws,
       state,
@@ -475,8 +480,12 @@ export class UserSessionDO extends DurableObject<Env> {
     );
     if (!changed) {
       const closedDuringCheck = wasOpen && ws.readyState !== WebSocket.OPEN;
-      const checkedAtAfter = this.getState(ws).utsRevocationCheckedAt;
-      if (closedDuringCheck || checkedAtAfter !== checkedAtBefore) markChanged();
+      if (closedDuringCheck) {
+        markChanged();
+      } else if (recheckDue) {
+        const checkedAtAfter = this.getState(ws).utsRevocationCheckedAt;
+        if (checkedAtAfter !== state.utsRevocationCheckedAt) markChanged();
+      }
     }
     return { live, changed };
   }

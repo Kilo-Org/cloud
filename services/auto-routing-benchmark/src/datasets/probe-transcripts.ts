@@ -2516,42 +2516,26 @@ const PROBE_TRANSCRIPT_BY_ID = new Map(
   PROBE_TRANSCRIPT_REGISTRY.map(definition => [definition.id, definition] as const)
 );
 
-/** How long a built transcript stays cached before it is rebuilt on next access. */
-export const PROBE_TRANSCRIPT_CACHE_TTL_MS = 5 * 60 * 1000;
-
-/** Holds every defined transcript at most once; derived from the registry so it cannot drift. */
-const PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES = PROBE_TRANSCRIPT_REGISTRY.length;
-
-type CachedProbeTranscript = { value: ProbeTranscript; expiresAt: number };
-
-const probeTranscriptCache = new Map<string, CachedProbeTranscript>();
-
-function evictExpiredProbeTranscripts(now: number): void {
-  for (const [id, cached] of probeTranscriptCache) {
-    if (cached.expiresAt <= now) probeTranscriptCache.delete(id);
-  }
-}
+/**
+ * Holds every defined transcript at most once. Transcripts are immutable
+ * deterministic artifacts, so entries never expire and the registry bounds the
+ * map to one entry per defined id.
+ */
+const probeTranscriptCache = new Map<string, ProbeTranscript>();
 
 /** Builds or returns the cached transcript for `id`, constructing it only on demand. */
 export function getProbeTranscript(id: string): ProbeTranscript {
   const definition = PROBE_TRANSCRIPT_BY_ID.get(id);
   if (!definition) throw new Error(`unknown probe transcript: ${id}`);
-  const now = Date.now();
-  evictExpiredProbeTranscripts(now);
   const cached = probeTranscriptCache.get(id);
-  if (cached) return cached.value;
+  if (cached) return cached;
   const value: ProbeTranscript = {
     id: definition.id,
     taskType: definition.taskType,
     subtaskType: definition.subtaskType,
     ...definition.build(),
   };
-  probeTranscriptCache.set(id, { value, expiresAt: now + PROBE_TRANSCRIPT_CACHE_TTL_MS });
-  while (probeTranscriptCache.size > PROBE_TRANSCRIPT_CACHE_MAX_ENTRIES) {
-    const oldest = probeTranscriptCache.keys().next().value;
-    if (oldest === undefined) break;
-    probeTranscriptCache.delete(oldest);
-  }
+  probeTranscriptCache.set(id, value);
   return value;
 }
 

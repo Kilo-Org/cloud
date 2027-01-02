@@ -8,6 +8,7 @@ import {
   USAGE_QUEUE_ENVELOPE_VERSION,
   UsageRecordRequestSchema,
   isTaggedUsageQueueKind,
+  parseUsageRecordWireBody,
   type EnkryptUsageWrite,
   type ExaUsageRecord,
   type LlmUsageQueueMessage,
@@ -31,6 +32,8 @@ export type QueuedUsage =
  */
 export function parseQueuedUsage(body: unknown): QueuedUsage {
   if (typeof body !== 'object' || body === null || !Object.hasOwn(body, 'kind')) {
+    const wireBody = parseUsageRecordWireBody(body);
+    if (wireBody !== null) return { kind: 'llm', usage: wireBody };
     const parsed = UsageRecordRequestSchema.safeParse(body);
     return parsed.success
       ? { kind: 'llm', usage: parsed.data }

@@ -15,13 +15,18 @@ export const AXIOM_QUERY_TIMEOUT_MS = 15_000;
 export const MAX_AXIOM_RESPONSE_BYTES = 8 * 1024 * 1024;
 const decoder = new TextDecoder();
 
+const ColumnsSchema = z.custom<unknown[][]>(
+  value => Array.isArray(value) && value.every(column => Array.isArray(column)),
+  { message: 'columns must be an array of arrays' }
+);
+
 const TabularResponseSchema = z.object({
   status: z.object({ isPartial: z.boolean() }),
   tables: z.array(
     z.object({
       name: z.string().optional(),
       fields: z.array(z.object({ name: z.string() })),
-      columns: z.array(z.array(z.unknown())).nullish(),
+      columns: ColumnsSchema.nullish(),
     })
   ),
 });
@@ -49,25 +54,19 @@ export type AxiomQuery<Row> = {
 
 export type AxiomClient = <Row>(query: AxiomQuery<Row>) => Promise<AxiomQueryResult<Row>>;
 
-/** Rebuild row objects from the column-major tabular table. */
-function tableRows(table: {
+/** Validate the column-major table shape without copying its cells. */
+function tableShape(table: {
   fields: Array<{ name: string }>;
   columns?: unknown[][] | null;
-}): Array<Record<string, unknown>> | null {
+}): { columns: unknown[][]; rowCount: number } | null {
   const columns = table.columns ?? [];
-  if (columns.length === 0) return [];
+  if (columns.length === 0) return { columns, rowCount: 0 };
   if (columns.length !== table.fields.length) return null;
   const rowCount = columns[0]?.length ?? 0;
-  if (columns.some(column => column.length !== rowCount)) return null;
-  const rows: Array<Record<string, unknown>> = [];
-  for (let index = 0; index < rowCount; index += 1) {
-    const row: Record<string, unknown> = {};
-    table.fields.forEach((field, column) => {
-      row[field.name] = columns[column]?.[index];
-    });
-    rows.push(row);
+  for (const column of columns) {
+    if (column.length !== rowCount) return null;
   }
-  return rows;
+  return { columns, rowCount };
 }
 
 export function createAxiomClient(fetchImpl: typeof fetch, token: string): AxiomClient {
@@ -123,14 +122,23 @@ export function createAxiomClient(fetchImpl: typeof fetch, token: string): Axiom
     if (dataTables.length !== 1 || table === undefined) {
       return { status: 'unavailable', reason: 'invalid_response' };
     }
-    const raw = tableRows(table);
-    if (raw === null) return { status: 'unavailable', reason: 'invalid_response' };
-    if (raw.length > query.maxRows) return { status: 'unavailable', reason: 'row_limit_exceeded' };
+    const shape = tableShape(table);
+    if (shape === null) return { status: 'unavailable', reason: 'invalid_response' };
+    if (shape.rowCount > query.maxRows) {
+      return { status: 'unavailable', reason: 'row_limit_exceeded' };
+    }
+    const { columns, rowCount } = shape;
     const rows: Row[] = [];
-    for (const candidate of raw) {
-      const row = query.rowSchema.safeParse(candidate);
-      if (!row.success) return { status: 'unavailable', reason: 'invalid_response' };
-      rows.push(row.data);
+    for (let index = 0; index < rowCount; index += 1) {
+      const row: Record<string, unknown> = {};
+      for (let column = 0; column < table.fields.length; column += 1) {
+        const field = table.fields[column];
+        if (field === undefined) continue;
+        row[field.name] = columns[column]?.[index];
+      }
+      const parsedRow = query.rowSchema.safeParse(row);
+      if (!parsedRow.success) return { status: 'unavailable', reason: 'invalid_response' };
+      rows.push(parsedRow.data);
     }
     return { status: 'ok', rows };
   };

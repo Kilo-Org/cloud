@@ -70,6 +70,27 @@ describe('Claude refusal retries', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('retries when cancelling a retryable response body rejects', async () => {
+    const cancel = jest.fn(() => Promise.reject(new Error('stream already closed')));
+    const retryableResponse = {
+      status: 503,
+      headers: new Headers({ 'retry-after': '0' }),
+      body: { cancel },
+    } as unknown as Response;
+    const fetchMock = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(retryableResponse)
+      .mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    const response = await fetchClaudeWithRetry(
+      'https://example.test',
+      async () => ({}),
+      status => status === 503
+    );
+    expect(await response.text()).toBe('ok');
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('stops at the attempt cap and returns the last retryable response', async () => {
     const fetchMock = jest
       .spyOn(globalThis, 'fetch')

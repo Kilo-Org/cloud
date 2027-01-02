@@ -195,15 +195,48 @@ export function platformRegistryEntries(
   return entries;
 }
 
+function modelVariantsFromIndex(
+  modelsById: ReadonlyMap<string, CatalogModel>,
+  modelId: string
+): { model: string; variants: (string | null)[] } | null {
+  const model = resolveConcreteCatalogModel(modelId, modelsById);
+  if (!model) return null;
+  return { model: model.id, variants: getBenchmarkEffortVariants(model) };
+}
+
+export type BenchmarkModelCatalogIndex = {
+  modelVariants(modelId: string): { model: string; variants: (string | null)[] } | null;
+  candidatePrices(): ReadonlyMap<string, CandidatePricing | null>;
+};
+
+/**
+ * Build one lookup index per top-level operation. Resolving many entries or scanning many ready
+ * rows then reads the same map instead of rebuilding it on every lookup.
+ */
+export function createBenchmarkModelCatalogIndex(
+  catalog: z.infer<typeof BenchmarkModelCatalogSchema>
+): BenchmarkModelCatalogIndex {
+  const modelsById = new Map<string, CatalogModel>();
+  const prices = new Map<string, CandidatePricing | null>();
+  for (const model of catalog.data) {
+    modelsById.set(model.id, model);
+    if (!model.id.startsWith(ALIAS_MODEL_PREFIX)) {
+      prices.set(model.id, catalogModelCandidatePricing(model));
+    }
+  }
+  return {
+    modelVariants: modelId => modelVariantsFromIndex(modelsById, modelId),
+    candidatePrices: () => prices,
+  };
+}
+
 /** The concrete catalog model behind `modelId` and its reasoning variants, or null when absent. */
 export function catalogModelVariants(
   catalog: z.infer<typeof BenchmarkModelCatalogSchema>,
   modelId: string
 ): { model: string; variants: (string | null)[] } | null {
   const modelsById = new Map(catalog.data.map(m => [m.id, m]));
-  const model = resolveConcreteCatalogModel(modelId, modelsById);
-  if (!model) return null;
-  return { model: model.id, variants: getBenchmarkEffortVariants(model) };
+  return modelVariantsFromIndex(modelsById, modelId);
 }
 
 /** Convert a catalog model's pricing into the candidate pricing contract, or null when unpriced. */

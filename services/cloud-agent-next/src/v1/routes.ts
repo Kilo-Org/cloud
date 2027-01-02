@@ -500,7 +500,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           'Isolated repository sandboxes do not support previews'
         );
       }
-      return json(await createPreview(c.env, auth, handle, body), 201);
+      return json(await createPreview(c.env, auth, handle, body, c.req.raw.signal), 201);
     },
 
     'POST /v1/sandboxes/:id/processes': async (c, auth) => {

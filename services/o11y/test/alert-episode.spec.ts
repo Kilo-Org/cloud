@@ -14,7 +14,14 @@ function makeKv(entries?: Record<string, string>) {
   const store = new Map(Object.entries(entries ?? {}));
   const puts: Array<{ key: string; value: string; options?: KVNamespacePutOptions }> = [];
   return {
-    get: async (key: string) => store.get(key) ?? null,
+    get: async (keyOrKeys: string | string[]) => {
+      if (Array.isArray(keyOrKeys)) {
+        const result = new Map<string, string | null>();
+        for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+        return result;
+      }
+      return store.get(keyOrKeys) ?? null;
+    },
     put: async (key: string, value: string, options?: KVNamespacePutOptions) => {
       puts.push({ key, value, options });
       store.set(key, value);
@@ -461,7 +468,14 @@ describe('observePageEpisode', () => {
     const events: string[] = [];
     const store = new Map<string, string>();
     const kv = {
-      get: async (key: string) => store.get(key) ?? null,
+      get: async (keyOrKeys: string | string[]) => {
+        if (Array.isArray(keyOrKeys)) {
+          const result = new Map<string, string | null>();
+          for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+          return result;
+        }
+        return store.get(keyOrKeys) ?? null;
+      },
       put: async (key: string, value: string) => {
         events.push(key === episodeKey ? 'episode' : 'marker');
         store.set(key, value);
@@ -491,7 +505,14 @@ describe('observePageEpisode', () => {
         store,
         puts,
         kv: {
-          get: async (key: string) => store.get(key) ?? null,
+          get: async (keyOrKeys: string | string[]) => {
+            if (Array.isArray(keyOrKeys)) {
+              const result = new Map<string, string | null>();
+              for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+              return result;
+            }
+            return store.get(keyOrKeys) ?? null;
+          },
           put: async (key: string, value: string) => {
             puts.push(key);
             store.set(key, value);
@@ -535,7 +556,14 @@ describe('observePageEpisode', () => {
       [markerKey, new Date().toISOString()],
     ]);
     const kv = {
-      get: async (key: string) => store.get(key) ?? null,
+      get: async (keyOrKeys: string | string[]) => {
+        if (Array.isArray(keyOrKeys)) {
+          const result = new Map<string, string | null>();
+          for (const key of keyOrKeys) result.set(key, store.get(key) ?? null);
+          return result;
+        }
+        return store.get(keyOrKeys) ?? null;
+      },
       put: async (key: string, value: string) => {
         store.set(key, value);
       },

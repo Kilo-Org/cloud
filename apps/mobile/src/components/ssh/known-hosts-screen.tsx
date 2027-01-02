@@ -37,7 +37,11 @@ type KnownHostRowProps = Readonly<{
 const KnownHostRow = memo(function KnownHostRow({ entry, disabled, onDelete }: KnownHostRowProps) {
   const { t, i18n } = useTranslation();
   const colors = useThemeColors();
-  const added = formatDate(parseTimestamp(entry.addedAt), i18n.language);
+  const addedAt = parseTimestamp(entry.addedAt);
+  const added =
+    addedAt instanceof Date && !Number.isFinite(addedAt.getTime())
+      ? ''
+      : formatDate(addedAt, i18n.language);
 
   return (
     <Card padding="none">

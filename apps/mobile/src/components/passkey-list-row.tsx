@@ -32,15 +32,15 @@ export function PasskeyListRow({
   const name = passkey.name?.trim();
   // Each fact keeps its own line: joining them into one sentence read as a
   // comma splice, and the two dates are scanned independently.
-  const added = t('profile.passkeyAddedOn', {
-    date: formatDate(parseTimestamp(passkey.created_at), i18n.language),
-  });
+  const addedDate = parseTimestamp(passkey.created_at);
+  const added = Number.isFinite(addedDate.getTime())
+    ? t('profile.passkeyAddedOn', { date: formatDate(addedDate, i18n.language) })
+    : '';
+  const lastUsedDate = passkey.last_used_at === null ? null : parseTimestamp(passkey.last_used_at);
   const lastUsed =
-    passkey.last_used_at === null
-      ? undefined
-      : t('profile.passkeyLastUsedOn', {
-          date: formatDate(parseTimestamp(passkey.last_used_at), i18n.language),
-        });
+    lastUsedDate !== null && Number.isFinite(lastUsedDate.getTime())
+      ? t('profile.passkeyLastUsedOn', { date: formatDate(lastUsedDate, i18n.language) })
+      : undefined;
 
   return (
     <RowFrame

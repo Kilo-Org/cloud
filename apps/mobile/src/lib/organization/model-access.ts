@@ -108,7 +108,11 @@ export function modelRowNote(item: ModelRow, t: TFunction): string | undefined {
   if (!item.retiresOn) {
     return undefined;
   }
-  const date = formatDate(new Date(`${item.retiresOn}T00:00:00Z`), i18n.language, {
+  const retiresOn = new Date(`${item.retiresOn}T00:00:00Z`);
+  if (!Number.isFinite(retiresOn.getTime())) {
+    return undefined;
+  }
+  const date = formatDate(retiresOn, i18n.language, {
     day: 'numeric',
     month: 'short',
     timeZone: 'UTC',

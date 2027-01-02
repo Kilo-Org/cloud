@@ -23,6 +23,11 @@ import { formatDate, formatSignedPrefixedMoney } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { cn, firstNonEmpty, lookup, parseTimestamp } from '@/lib/utils';
 
+function formatCreditDate(value: string, options?: Intl.DateTimeFormatOptions): string {
+  const date = parseTimestamp(value);
+  return Number.isFinite(date.getTime()) ? formatDate(date, i18n.language, options) : '';
+}
+
 const DEDUCTION_LABEL_KEYS = {
   deduction: 'credits.history.kind.deduction',
   adjustment: 'credits.history.kind.adjustment',
@@ -190,11 +195,11 @@ export const PurchaseHistoryRow = memo(function PurchaseHistoryRow({
 
   const storeReceiptKey = lookup(STORE_RECEIPT_KEYS, channel);
   const storeReceiptNote = storeReceiptKey ? t(storeReceiptKey) : null;
-  const dateLabel = formatDate(parseTimestamp(entry.date), i18n.language);
+  const dateLabel = formatCreditDate(entry.date);
   const expiryLabel = entry.expiryDate
     ? keepZoneWithDate(
         t('organization.creditActivity.expiresUtc', {
-          date: formatDate(parseTimestamp(entry.expiryDate), i18n.language, { timeZone: 'UTC' }),
+          date: formatCreditDate(entry.expiryDate, { timeZone: 'UTC' }),
         })
       )
     : null;
@@ -275,10 +280,11 @@ function LedgerLine({
   const expiryLabel = expiryDate
     ? keepZoneWithDate(
         t('organization.creditActivity.expiresUtc', {
-          date: formatDate(parseTimestamp(expiryDate), i18n.language, { timeZone: 'UTC' }),
+          date: formatCreditDate(expiryDate, { timeZone: 'UTC' }),
         })
       )
     : null;
+  const dateLabel = date === null ? null : formatCreditDate(date) || null;
 
   return (
     <View className={muted ? 'gap-1 pl-4' : 'gap-1'}>
@@ -291,9 +297,7 @@ function LedgerLine({
         </Text>
       </View>
       <View className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        {date != null && (
-          <Text variant="caption">{formatDate(parseTimestamp(date), i18n.language)}</Text>
-        )}
+        {dateLabel != null && <Text variant="caption">{dateLabel}</Text>}
         {typeLabel != null && <Text variant="caption">{typeLabel}</Text>}
         {expiryLabel != null && <Text variant="caption">{expiryLabel}</Text>}
       </View>

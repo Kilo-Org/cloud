@@ -127,13 +127,16 @@ export function SessionSandboxSection({
     isReadOnly,
   });
   const capturedAt = recovery?.capturedAt ?? null;
+  const capturedDate = capturedAt === null ? null : parseTimestamp(capturedAt);
   const capturedLabel =
-    capturedAt === null
-      ? null
-      : formatDate(parseTimestamp(capturedAt), i18n.language, {
-          dateStyle: 'medium',
-          timeStyle: 'short',
-        });
+    capturedDate !== null && Number.isFinite(capturedDate.getTime())
+      ? formatDate(capturedDate, i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
+      : null;
+  const observedAt = data === undefined ? null : parseTimestamp(data.observedAt);
+  const observedLabel =
+    observedAt !== null && Number.isFinite(observedAt.getTime())
+      ? formatDate(observedAt, i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
+      : null;
   const discard = () => {
     if (recovery === null) {
       return;
@@ -169,14 +172,11 @@ export function SessionSandboxSection({
             {sandboxStatusLabel(data.status, t)}
           </Text>
           {detail === null ? null : <Text className="text-sm text-muted-foreground">{detail}</Text>}
-          <Text className="text-xs text-muted-foreground">
-            {t('agentChat.environment.sandboxChecked', {
-              when: formatDate(parseTimestamp(data.observedAt), i18n.language, {
-                dateStyle: 'medium',
-                timeStyle: 'short',
-              }),
-            })}
-          </Text>
+          {observedLabel === null ? null : (
+            <Text className="text-xs text-muted-foreground">
+              {t('agentChat.environment.sandboxChecked', { when: observedLabel })}
+            </Text>
+          )}
         </>
       )}
       {recovery === null ? null : (

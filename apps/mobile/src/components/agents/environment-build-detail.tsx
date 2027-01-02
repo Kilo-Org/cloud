@@ -189,6 +189,12 @@ export function EnvironmentBuildDetail({
     endedBuild !== null && (endedBuild.state === 'failed' || endedBuild.state === 'obsolete')
       ? buildFailureText(endedBuild.failureReason, t)
       : null;
+  const publishedAt =
+    status?.published == null ? null : parseTimestamp(status.published.capturedAt);
+  const publishedLabel =
+    publishedAt !== null && Number.isFinite(publishedAt.getTime())
+      ? formatDate(publishedAt, i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
+      : null;
 
   return (
     <>
@@ -216,14 +222,9 @@ export function EnvironmentBuildDetail({
               {buildSummaryLabel(status, t)}
             </Text>
             {failure === null ? null : <Text className="text-sm text-destructive">{failure}</Text>}
-            {status.published === null ? null : (
+            {publishedLabel === null ? null : (
               <Text className="text-sm text-muted-foreground">
-                {t('agentChat.environment.snapshotCaptured', {
-                  when: formatDate(parseTimestamp(status.published.capturedAt), i18n.language, {
-                    dateStyle: 'medium',
-                    timeStyle: 'short',
-                  }),
-                })}
+                {t('agentChat.environment.snapshotCaptured', { when: publishedLabel })}
               </Text>
             )}
             {canManage && buildId !== null ? (

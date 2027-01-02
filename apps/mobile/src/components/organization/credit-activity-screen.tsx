@@ -89,6 +89,16 @@ const CreditRow = memo(function CreditRow({
     transaction.credit_category ? categoryLabel(transaction.credit_category) : undefined,
     t('organization.creditActivity.transactionFallback')
   );
+  const createdAt = parseTimestamp(transaction.created_at);
+  const createdLabel = Number.isFinite(createdAt.getTime())
+    ? formatDate(createdAt, i18n.language)
+    : '';
+  const expiryDate =
+    transaction.expiry_date == null ? null : parseTimestamp(transaction.expiry_date);
+  const expiryLabel =
+    expiryDate !== null && Number.isFinite(expiryDate.getTime())
+      ? formatDate(expiryDate, i18n.language, { timeZone: 'UTC' })
+      : '';
 
   return (
     <Card className="mx-4">
@@ -104,18 +114,10 @@ const CreditRow = memo(function CreditRow({
         </Text>
       </View>
       <View className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <Text variant="caption">
-          {formatDate(parseTimestamp(transaction.created_at), i18n.language)}
-        </Text>
+        <Text variant="caption">{createdLabel}</Text>
         {transaction.expiry_date != null && (
           <Text variant="caption">
-            {keepZoneWithDate(
-              t('organization.creditActivity.expiresUtc', {
-                date: formatDate(parseTimestamp(transaction.expiry_date), i18n.language, {
-                  timeZone: 'UTC',
-                }),
-              })
-            )}
+            {keepZoneWithDate(t('organization.creditActivity.expiresUtc', { date: expiryLabel }))}
           </Text>
         )}
       </View>

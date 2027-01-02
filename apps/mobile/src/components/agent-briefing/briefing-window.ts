@@ -29,6 +29,9 @@ export function formatBriefingTimestamp(
   timeZone: string | undefined
 ): BriefingTimestamp {
   const date = parseTimestamp(value);
+  if (!Number.isFinite(date.getTime())) {
+    return { text: '', timeZone: timeZone ?? deviceTimeZone() };
+  }
   if (timeZone) {
     try {
       return { text: formatDate(date, locale, { ...BRIEFING_DATE_TIME, timeZone }), timeZone };

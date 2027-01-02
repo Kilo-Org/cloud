@@ -65,9 +65,10 @@ export function codingPlanCancelConfirmRequest({
   onConfirm: () => void;
 }>): ConfirmDialogRequest {
   const subscriptionTitle = `${subscription.providerName} ${subscription.planName}`;
-  const periodEnd = formatDate(parseTimestamp(subscription.currentPeriodEnd), locale, {
-    dateStyle: 'medium',
-  });
+  const periodEndDate = parseTimestamp(subscription.currentPeriodEnd);
+  const periodEnd = Number.isFinite(periodEndDate.getTime())
+    ? formatDate(periodEndDate, locale, { dateStyle: 'medium' })
+    : '';
   // Keep the final two words together so a narrow sheet cannot orphan the
   // last word of the plan name ("Plus?") on its own line.
   const titlePlan = subscriptionTitle.replace(/ (\S+)$/, '\u00A0$1');
@@ -225,9 +226,10 @@ export function CodingPlanDetailView({
       subscription.billingPeriodDays === 30
         ? t('codingPlans.priceMonthly', { amount })
         : t('codingPlans.priceForDays', { amount, days: subscription.billingPeriodDays });
-    const formattedDate = formatDate(parseTimestamp(billingDate.date), locale, {
-      dateStyle: 'medium',
-    });
+    const billingDateTime = parseTimestamp(billingDate.date);
+    const formattedDate = Number.isFinite(billingDateTime.getTime())
+      ? formatDate(billingDateTime, locale, { dateStyle: 'medium' })
+      : '';
     const billingLabel = t(codingPlanBillingDateLabelKey(billingDate.kind));
     const attentionKey = codingPlanAttentionNoteKey(status);
     const attentionNote = attentionKey === null ? null : t(attentionKey, { date: formattedDate });

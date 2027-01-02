@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "guarded-intl-date-format", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "guarded-intl-date-format/require-valid-date-guard": "error"
+  }
+}

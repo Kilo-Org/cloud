@@ -23,11 +23,11 @@ import { isRetryableTrpcError } from '@/lib/trpc-error';
 import { capitalize, firstNonEmpty, parseTimestamp } from '@/lib/utils';
 
 function historyDate(value: string): string {
-  return formatDate(parseTimestamp(value), i18n.language, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+  const date = parseTimestamp(value);
+  if (!Number.isFinite(date.getTime())) {
+    return '';
+  }
+  return formatDate(date, i18n.language, { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 function HistoryLine({

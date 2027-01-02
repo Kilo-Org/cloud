@@ -251,11 +251,12 @@ function SessionChangesScreenContent({ sessionId }: Readonly<{ sessionId: string
     readOnly && legacyDiffQuery.isSuccess && legacyDiffQuery.data.kind !== 'unavailable';
   const asOf = useMemo(() => {
     if (snapshot !== null) {
-      return t('agentChat.sessionChanges.asOf', {
-        time: formatDate(parseTimestamp(snapshot.capturedAt), i18n.language, {
-          timeStyle: 'short',
-        }),
-      });
+      const capturedAt = parseTimestamp(snapshot.capturedAt);
+      return Number.isFinite(capturedAt.getTime())
+        ? t('agentChat.sessionChanges.asOf', {
+            time: formatDate(capturedAt, i18n.language, { timeStyle: 'short' }),
+          })
+        : undefined;
     }
     if (diffHasCapture) {
       return t('agentChat.sessionChanges.asOf', {

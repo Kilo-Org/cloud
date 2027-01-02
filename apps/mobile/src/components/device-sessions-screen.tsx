@@ -67,8 +67,12 @@ function SessionRow({ session, disabled, onPress }: SessionRowProps) {
   const colors = useThemeColors();
   const { t, i18n } = useTranslation();
   const device = deviceSessionLabel(session);
-  const signedIn = formatDate(parseTimestamp(session.created_at), i18n.language);
-  const lastSeen = formatDate(parseTimestamp(session.last_seen_at), i18n.language);
+  const createdAt = parseTimestamp(session.created_at);
+  const signedIn = Number.isFinite(createdAt.getTime()) ? formatDate(createdAt, i18n.language) : '';
+  const lastSeenAt = parseTimestamp(session.last_seen_at);
+  const lastSeen = Number.isFinite(lastSeenAt.getTime())
+    ? formatDate(lastSeenAt, i18n.language)
+    : '';
 
   return (
     <ConfigureRow
@@ -164,11 +168,15 @@ export function DeviceSessionsScreen() {
       });
       return;
     }
+    const lastSeenAt = parseTimestamp(session.last_seen_at);
+    const lastSeen = Number.isFinite(lastSeenAt.getTime())
+      ? formatDate(lastSeenAt, i18n.language)
+      : '';
     confirm({
       title: t('deviceSessions.signOutThisSessionTitle'),
       message: t('deviceSessions.signOutThisSessionMessage', {
         device: isolateBidiText(deviceSessionLabel(session)),
-        lastSeen: formatDate(parseTimestamp(session.last_seen_at), i18n.language),
+        lastSeen,
       }),
       confirmLabel: t('common.signOut'),
       onConfirm: () => {

@@ -66,7 +66,11 @@ const UTC_TIMESTAMP_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({
 // language's own order and 12/24-hour cycle; the zone marker stays invariant,
 // like `periodUtc`'s.
 function formatUtcTimestamp(value: string): string {
-  return `${formatDate(parseTimestamp(value), i18n.language, UTC_TIMESTAMP_FORMAT_OPTIONS)} UTC`;
+  const date = parseTimestamp(value);
+  if (date instanceof Date && !Number.isFinite(date.getTime())) {
+    return '';
+  }
+  return `${formatDate(date, i18n.language, UTC_TIMESTAMP_FORMAT_OPTIONS)} UTC`;
 }
 
 // A masked actor's displayName is a server-side English label; the localized
@@ -159,8 +163,12 @@ function AuditReportSkeleton() {
 // render these values through `periodUtc`, so neither can describe the window in
 // the reader's own calendar days without saying which zone it is.
 function reportPeriod(report: SecurityAgentAuditReport) {
+  const startDate = parseTimestamp(report.period.start);
   return {
-    start: formatDate(parseTimestamp(report.period.start), i18n.language, { timeZone: 'UTC' }),
+    start:
+      startDate instanceof Date && !Number.isFinite(startDate.getTime())
+        ? ''
+        : formatDate(startDate, i18n.language, { timeZone: 'UTC' }),
     end: formatCalendarDate(report.period.displayEnd, i18n.language),
   };
 }

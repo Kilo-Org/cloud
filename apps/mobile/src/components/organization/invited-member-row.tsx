@@ -27,9 +27,11 @@ function inviteDateLabel(inviteDate: string | null): string | null {
   if (inviteDate == null) {
     return null;
   }
-  return i18n.t('organization.members.invitedDate', {
-    date: formatDate(parseTimestamp(inviteDate), i18n.language),
-  });
+  const date = parseTimestamp(inviteDate);
+  if (!Number.isFinite(date.getTime())) {
+    return null;
+  }
+  return i18n.t('organization.members.invitedDate', { date: formatDate(date, i18n.language) });
 }
 
 export function InvitedMemberRow({

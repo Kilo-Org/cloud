@@ -2268,11 +2268,26 @@ describe('organization Kilo Pass Stripe adapter', () => {
 
   test('checkout still adds the pass when current tax is unapproved', async () => {
     retrieve.mockResolvedValue(
-      subscription({ items: { ...subscription().items, data: [subscription().items.data[0]!] } })
+      subscription({
+        customer: 'cus_1',
+        items: { ...subscription().items, data: [subscription().items.data[0]!] },
+      })
     );
     createPendingAgreement.mockResolvedValue({ agreementId: 'agreement_1', created: true });
+    const draftInvoice = mixedDraftInvoice({
+      id: 'in_preview_tax',
+      lines: [seatInvoiceLine(72_000), passInvoiceLine(4_900, { id: 'line_pass' })],
+    });
+    createPreview.mockResolvedValue({
+      id: draftInvoice.id,
+      currency: 'usd',
+      customer: 'cus_1',
+      created: SERVICE_FEE_ACTIVATION_UNIX_SECONDS,
+      status: 'draft',
+      lines: draftInvoice.lines,
+    });
     update.mockResolvedValue({
-      ...subscription(),
+      ...subscription({ customer: 'cus_1' }),
       latest_invoice: {
         id: 'in_draft',
         status: 'draft',
@@ -2311,6 +2326,11 @@ describe('organization Kilo Pass Stripe adapter', () => {
       has_more: false,
       url: '/v1/invoice_payments',
     });
+    const store = createMemoryAssessmentStore();
+    const resolveTaxInput = jest.fn(async (_input: unknown) => {
+      throw new Error(SERVICE_FEE_FAILURE_APPLICATION);
+    });
+    const sendAlert = jest.fn(async (_input: { assessmentKey: string }) => undefined);
     const { createOrganizationKiloPassCheckout } = await import('./stripe-adapter');
 
     await expect(
@@ -2320,10 +2340,38 @@ describe('organization Kilo Pass Stripe adapter', () => {
         tier: 'tier_19',
         allocations: [],
         serviceFee: {
-          store: createMemoryAssessmentStore(),
+          store,
+          stripe: {
+            invoices: { listLineItems, createPreview },
+            invoiceItems: { create: invoiceItemCreate },
+            subscriptions: { retrieve },
+          } as OrganizationKiloPassSeatCapacityStripe,
+          deps: {
+            now: new Date(SERVICE_FEE_ACTIVATION_UNIX_SECONDS * 1000),
+            getOrganizationPurchaseChannel: async () => 'self_serve',
+            resolveTaxInput,
+            sendAlert,
+          },
         },
       })
     ).resolves.toEqual({ kind: 'payment_action', clientSecret: 'pi_secret_1' });
+    expect(resolveTaxInput).toHaveBeenCalledTimes(1);
+    expect(resolveTaxInput).toHaveBeenCalledWith(
+      expect.objectContaining({ principal: { kind: 'price', priceId: 'price_pass' } })
+    );
+    const alert = sendAlert.mock.calls[0]?.[0];
+    expect(alert).toMatchObject({
+      assessmentKey: expect.stringMatching(/^org-checkout:/),
+      eligibleSubtotalMinor: 4_900,
+      expectedFeeMinor: 245,
+      failureCode: SERVICE_FEE_FAILURE_APPLICATION,
+    });
+    expect(await store.findByAssessmentKey(alert?.assessmentKey ?? '')).toMatchObject({
+      outcome: 'missed',
+      failureCode: SERVICE_FEE_FAILURE_APPLICATION,
+      eligibleSubtotalMinor: 4_900,
+      expectedFeeMinor: 245,
+    });
     expect(update).toHaveBeenCalledWith(
       'sub_1',
       expect.objectContaining({

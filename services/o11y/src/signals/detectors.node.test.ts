@@ -951,6 +951,43 @@ describe('evaluateReleaseDeltaRoutes', () => {
       );
     }
   });
+
+  it('retains a lower-volume page finding ahead of higher-volume ticket findings', () => {
+    const ticketCount = MAX_FINDINGS_PER_DETECTOR + 2;
+    const ticketRouteAt = (index: number) =>
+      `/api/routes/route-${String.fromCharCode(97 + (index % 26))}${String.fromCharCode(
+        97 + Math.floor(index / 26)
+      )}`;
+    const pageRoute = '/api/trpc/auth.signIn';
+    const current = [
+      { method: 'POST' as const, route: pageRoute, okCount: 0, failCount: 100, distinctActors: 10 },
+      ...Array.from({ length: ticketCount }, (_, index) => ({
+        method: 'POST' as const,
+        route: ticketRouteAt(index),
+        okCount: 0,
+        failCount: 200 + index,
+        distinctActors: 10,
+      })),
+    ];
+    const prior = current.map(({ method, route }) => ({
+      method,
+      route,
+      okCount: 100,
+      failCount: 0,
+      distinctActors: 100,
+    }));
+    const findings = evaluateReleaseDeltaRoutes(current, prior, context);
+    expect(findings).toHaveLength(MAX_FINDINGS_PER_DETECTOR);
+    expect(findings[0]?.severity).toBe('page');
+    expect(findings[0]?.evidence.route).toBe(pageRoute);
+    const ticketFindings = findings.slice(1);
+    expect(ticketFindings.every(finding => finding.severity === 'ticket')).toBe(true);
+    for (let i = 1; i < ticketFindings.length; i += 1) {
+      expect(ticketFindings[i - 1]?.evidence.failCount).toBeGreaterThanOrEqual(
+        ticketFindings[i]?.evidence.failCount ?? 0
+      );
+    }
+  });
 });
 
 describe('releaseDeltaApl', () => {

@@ -9,13 +9,14 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { zstdDecompressSync } from 'node:zlib';
 import { computeTtscPluginKeyDetails } from './kwf-task.mjs';
@@ -687,7 +688,35 @@ const allowedScratchParents = () => {
   const parents = [resolve(tmpdir())];
   if (process.env.RUNNER_TEMP) parents.push(resolve(process.env.RUNNER_TEMP));
   const home = resolve(homedir());
-  return [...new Set(parents)].filter(parent => parent !== '/' && parent !== home);
+  const allowed = [];
+  for (const parent of new Set(parents)) {
+    if (parent === '/' || parent === home) continue;
+    allowed.push(parent);
+    try {
+      const realParent = realpathSync(parent);
+      if (realParent !== parent && realParent !== '/' && realParent !== home) {
+        allowed.push(realParent);
+      }
+    } catch {
+      // A missing allowed parent cannot contain this existing ancestor.
+    }
+  }
+  return allowed;
+};
+
+const nearestExistingRealPath = directory => {
+  const tail = [];
+  let current = directory;
+  for (;;) {
+    if (lstatOrNull(current) !== null) {
+      const base = realpathSync(current);
+      return tail.length === 0 ? base : join(base, ...tail);
+    }
+    const parent = dirname(current);
+    if (parent === current) return directory;
+    tail.unshift(basename(current));
+    current = parent;
+  }
 };
 
 const assertAllowedReplayPath = (directory, repoRoot, code, label) => {
@@ -695,15 +724,39 @@ const assertAllowedReplayPath = (directory, repoRoot, code, label) => {
     throw ttscError(code, `${label} required`);
   }
   const resolved = resolve(directory);
-  const reserved = new Set([resolve('/'), resolve(homedir()), resolve(repoRoot)]);
-  if (process.env.RUNNER_TEMP) reserved.add(resolve(process.env.RUNNER_TEMP));
-  if (reserved.has(resolved)) {
+  let real;
+  try {
+    real = nearestExistingRealPath(resolved);
+  } catch {
+    throw ttscError(code, `${label} cannot be resolved`);
+  }
+  const repo = resolve(repoRoot);
+  let repoReal = repo;
+  try {
+    repoReal = nearestExistingRealPath(repo);
+  } catch {
+    repoReal = repo;
+  }
+  const reserved = new Set([resolve('/'), resolve(homedir())]);
+  if (process.env.RUNNER_TEMP) {
+    reserved.add(resolve(process.env.RUNNER_TEMP));
+    try {
+      reserved.add(nearestExistingRealPath(resolve(process.env.RUNNER_TEMP)));
+    } catch {
+      // The lexical RUNNER_TEMP remains reserved.
+    }
+  }
+  const repoRoots = new Set([repo, repoReal]);
+  const isReservedOrRepo = candidate =>
+    reserved.has(candidate) ||
+    [...repoRoots].some(root => candidate === root || candidate.startsWith(`${root}${sep}`));
+  if (isReservedOrRepo(resolved) || isReservedOrRepo(real)) {
     throw ttscError(code, `${label} is reserved`);
   }
-  const allowed = allowedScratchParents().some(
-    parent => resolved !== parent && resolved.startsWith(`${parent}${sep}`)
-  );
-  if (!allowed) {
+  const allowedParents = allowedScratchParents();
+  const withinAllowed = candidate =>
+    allowedParents.some(parent => candidate !== parent && candidate.startsWith(`${parent}${sep}`));
+  if (!withinAllowed(resolved) || !withinAllowed(real)) {
     throw ttscError(code, `${label} outside allowed parent`);
   }
   return resolved;
@@ -742,6 +795,44 @@ export function assertSafeReplayDir(directory, repoRoot, label) {
     throw ttscError('invalid_arguments', `${name} directory required`);
   }
   return resolved;
+}
+
+export function buildReplayOwnershipDockerArgs(options) {
+  const { image = BUILD_IMAGE, workDir, storeDir, cacheDir, corepackDir } = options ?? {};
+  if (!isText(image, REPLAY_IMAGE_PATTERN)) {
+    throw ttscError('invalid_image', 'replay image must be digest pinned');
+  }
+  for (const [name, directory] of Object.entries({ workDir, storeDir, cacheDir, corepackDir })) {
+    if (!isText(directory, /^\//)) {
+      throw ttscError('invalid_arguments', `--${name} must be an absolute path`);
+    }
+  }
+  return [
+    'run',
+    '--rm',
+    '--network',
+    'none',
+    '--user',
+    '0:0',
+    '--cap-drop=ALL',
+    '--cap-add=CHOWN',
+    '--cap-add=FOWNER',
+    '--cap-add=DAC_OVERRIDE',
+    '--security-opt=no-new-privileges:true',
+    '-v',
+    `${workDir}:/work`,
+    '-v',
+    `${storeDir}:/store`,
+    '-v',
+    `${cacheDir}:/cache`,
+    '-v',
+    `${corepackDir}:/corepack`,
+    '--entrypoint',
+    'bash',
+    image,
+    '-c',
+    replayOwnershipScript,
+  ];
 }
 
 export function verifyReplayResult(result) {
@@ -818,27 +909,10 @@ export function replayTtscSeed(options = {}) {
   const repoArchive = join(scratchDir, 'repo.tar');
   runToolSync('git', ['-C', root, 'archive', '--format=tar', `--output=${repoArchive}`, sourceSha]);
   runToolSync('tar', ['-xf', repoArchive, '-C', workDir]);
-  runToolSync('docker', [
-    'run',
-    '--rm',
-    '--network',
-    'none',
-    '--user',
-    '0:0',
-    '-v',
-    `${workDir}:/work`,
-    '-v',
-    `${storeDir}:/store`,
-    '-v',
-    `${cacheDir}:/cache`,
-    '-v',
-    `${corepackDir}:/corepack`,
-    '--entrypoint',
-    'bash',
-    image,
-    '-c',
-    replayOwnershipScript,
-  ]);
+  runToolSync(
+    'docker',
+    buildReplayOwnershipDockerArgs({ image, workDir, storeDir, cacheDir, corepackDir })
+  );
   const run = spawnSync(
     'docker',
     buildReplayDockerArgs({

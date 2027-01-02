@@ -152,12 +152,17 @@ test('replay scratch guard rejects unsafe paths without deleting anything', t =>
   const fileScratch = join(tmpdir(), `ttsc-scratch-file-${process.pid}-${Date.now()}`);
   const linkedScratch = join(tmpdir(), `ttsc-scratch-link-${process.pid}-${Date.now()}`);
   const markerTarget = join(symlinkMarker, 'marker-target');
+  const runnerTemp = mkdtempSync(join(tmpdir(), 'ttsc-runner-temp-'));
+  const outsideTarget = mkdtempSync(join(homedir(), 'ttsc-outside-'));
+  const escapedScratch = join(runnerTemp, 'escape', 'nested');
   t.after(() => {
     rmSync(repo, { recursive: true, force: true });
     rmSync(existing, { recursive: true, force: true });
     rmSync(marked, { recursive: true, force: true });
     rmSync(linkedTarget, { recursive: true, force: true });
     rmSync(symlinkMarker, { recursive: true, force: true });
+    rmSync(runnerTemp, { recursive: true, force: true });
+    rmSync(outsideTarget, { recursive: true, force: true });
     rmSync(fileScratch, { force: true });
     rmSync(linkedScratch, { force: true });
   });
@@ -165,22 +170,24 @@ test('replay scratch guard rejects unsafe paths without deleting anything', t =>
   writeFileSync(join(marked, T.SCRATCH_MARKER), '');
   writeFileSync(fileScratch, 'not a directory\n');
   symlinkSync(linkedTarget, linkedScratch);
+  symlinkSync(outsideTarget, join(runnerTemp, 'escape'));
   writeFileSync(markerTarget, 'marker target\n');
   symlinkSync(markerTarget, join(symlinkMarker, T.SCRATCH_MARKER));
   const previousRunnerTemp = process.env.RUNNER_TEMP;
-  const runnerTemp = join(tmpdir(), 'ttsc-runner-temp');
   process.env.RUNNER_TEMP = runnerTemp;
   try {
     for (const unsafe of [
       '/',
       homedir(),
       repo,
+      join(repo, 'tmp-scratch'),
       runnerTemp,
       existing,
       join(tmpdir(), '..'),
       fileScratch,
       linkedScratch,
       symlinkMarker,
+      escapedScratch,
     ]) {
       assert.throws(
         () => T.assertSafeScratchDir(unsafe, repo),
@@ -214,6 +221,45 @@ test('replay scratch guard rejects unsafe paths without deleting anything', t =>
   assert.equal(existsSync(linkedTarget), true);
   assert.equal(existsSync(markerTarget), true);
   assert.equal(existsSync(fileScratch), true);
+  assert.equal(existsSync(outsideTarget), true);
+});
+
+test('replay ownership container drops capabilities while retaining chown', () => {
+  const args = T.buildReplayOwnershipDockerArgs({
+    image: T.BUILD_IMAGE,
+    workDir: '/scratch/work',
+    storeDir: '/scratch/store',
+    cacheDir: '/scratch/cache',
+    corepackDir: '/scratch/corepack',
+  });
+  const pair = flag => {
+    const index = args.indexOf(flag);
+    assert.notEqual(index, -1, flag);
+    return args[index + 1];
+  };
+  assert.equal(args[0], 'run');
+  assert.equal(pair('--network'), 'none');
+  assert.equal(pair('--user'), '0:0');
+  for (const flag of [
+    '--cap-drop=ALL',
+    '--cap-add=CHOWN',
+    '--cap-add=FOWNER',
+    '--cap-add=DAC_OVERRIDE',
+    '--security-opt=no-new-privileges:true',
+  ]) {
+    assert.ok(args.includes(flag), flag);
+  }
+  for (const mount of [
+    '/scratch/work:/work',
+    '/scratch/store:/store',
+    '/scratch/cache:/cache',
+    '/scratch/corepack:/corepack',
+  ]) {
+    assert.ok(args.includes(mount), mount);
+  }
+  assert.equal(args[args.indexOf('--entrypoint') + 2], T.BUILD_IMAGE);
+  assert.match(T.BUILD_IMAGE, /^node:24\.24\.0-trixie-slim@sha256:[0-9a-f]{64}$/);
+  assert.ok(args.at(-1).includes('chown -R 1001:1001'));
 });
 
 test('replay store and corepack guards reject unsafe bind directories', t => {
@@ -239,7 +285,17 @@ test('replay store and corepack guards reject unsafe bind directories', t => {
   const previousRunnerTemp = process.env.RUNNER_TEMP;
   process.env.RUNNER_TEMP = runnerTemp;
   try {
-    for (const unsafe of ['/', homedir(), repo, runnerTemp, '/etc', file, link, missing]) {
+    for (const unsafe of [
+      '/',
+      homedir(),
+      repo,
+      join(repo, 'tmp-scratch'),
+      runnerTemp,
+      '/etc',
+      file,
+      link,
+      missing,
+    ]) {
       assert.throws(
         () => T.assertSafeReplayDir(unsafe, repo, 'store'),
         error => error.code === 'invalid_arguments',
@@ -254,6 +310,7 @@ test('replay store and corepack guards reject unsafe bind directories', t => {
       ['store', { store: '/', corepack: safeCorepack }],
       ['store', { store: homedir(), corepack: safeCorepack }],
       ['store', { store: repo, corepack: safeCorepack }],
+      ['store', { store: join(repo, 'tmp-scratch'), corepack: safeCorepack }],
       ['store', { store: runnerTemp, corepack: safeCorepack }],
       ['store', { store: file, corepack: safeCorepack }],
       ['store', { store: link, corepack: safeCorepack }],
@@ -261,6 +318,7 @@ test('replay store and corepack guards reject unsafe bind directories', t => {
       ['corepack', { store: safeStore, corepack: '/' }],
       ['corepack', { store: safeStore, corepack: homedir() }],
       ['corepack', { store: safeStore, corepack: repo }],
+      ['corepack', { store: safeStore, corepack: join(repo, 'tmp-scratch') }],
       ['corepack', { store: safeStore, corepack: runnerTemp }],
       ['corepack', { store: safeStore, corepack: file }],
       ['corepack', { store: safeStore, corepack: link }],

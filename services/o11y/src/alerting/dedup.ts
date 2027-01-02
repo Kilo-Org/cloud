@@ -100,10 +100,36 @@ export async function shouldSuppress(
   model: string,
   clientName: string
 ): Promise<boolean> {
+  const checkedSeverities = [severity, ...HIGHER_SEVERITIES[severity]];
+
+  // Keep ticket cooldown checks on sequential single-key reads instead of
+  // readDimensionKeysBulk. That helper batches only this dimension's severity
+  // variants, while the ticket path stops at the first live marker and avoids
+  // eagerly reading legacy and higher-severity keys when the current ticket
+  // marker already suppresses it.
+  if (severity === 'ticket') {
+    for (const checkSeverity of checkedSeverities) {
+      const { canonical, legacy } = alertMarkerKeyVariants(
+        checkSeverity,
+        alertType,
+        provider,
+        model,
+        clientName
+      );
+      const existing = await kv.get(canonical);
+      if (existing === null || existing === undefined) {
+        if (legacy && (await kv.get(legacy))) return true;
+        continue;
+      }
+      if (existing) return true;
+    }
+    return false;
+  }
+
   // Check the current severity and each higher severity for the same dimension
   // in a single bounded multi-get batch. The batch stays within KV_BULK_GET_LIMIT
   // and preserves canonical-over-legacy resolution for each marker.
-  const variants = [severity, ...HIGHER_SEVERITIES[severity]].map(checkSeverity =>
+  const variants = checkedSeverities.map(checkSeverity =>
     alertMarkerKeyVariants(checkSeverity, alertType, provider, model, clientName)
   );
   const markers = await readDimensionKeysBulk(kv, variants, raw => Boolean(raw));

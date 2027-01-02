@@ -435,4 +435,127 @@ describe('dedup', () => {
       ],
     ]);
   });
+
+  it('keeps ticket cooldown checks on isolated single-key reads', async () => {
+    const store = new Map<string, string | null>([
+      ['o11y:alert:page:error_rate:a%3Ab:c:d', 'legacy-page-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return store.get(key) ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+      'o11y:alert:page:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('stops ticket cooldown checks at the first live marker', async () => {
+    const store = new Map<string, string | null>([
+      ['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway', 'ticket-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return store.get(key) ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(
+      shouldSuppress(kv, 'ticket', 'error_rate', 'openai', 'gpt-4', 'kilo-gateway')
+    ).resolves.toBe(true);
+    expect(calls).toEqual(['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway']);
+  });
+
+  it('does not suppress when all ticket cooldown keys miss without a multi-get', async () => {
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(
+      false
+    );
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+      'o11y:alert:page:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('falls back to the legacy ticket marker when the canonical read is undefined', async () => {
+    const entries = new Map<string, string | null | undefined>([
+      ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', undefined],
+      ['o11y:alert:ticket:error_rate:a%3Ab:c:d', 'legacy-ticket-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return entries.get(key);
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(true);
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:alert:ticket:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('treats an empty canonical ticket marker as shadowing a live legacy marker', async () => {
+    const entries = new Map<string, string | null>([
+      ['o11y:v2:alert:ticket:error_rate:a%253Ab:c:d', ''],
+      ['o11y:alert:ticket:error_rate:a%3Ab:c:d', 'legacy-ticket-marker'],
+    ]);
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        return entries.get(key) ?? null;
+      },
+    } as unknown as KVNamespace;
+
+    await expect(shouldSuppress(kv, 'ticket', 'error_rate', 'a%3Ab', 'c', 'd')).resolves.toBe(
+      false
+    );
+    expect(calls).toEqual([
+      'o11y:v2:alert:ticket:error_rate:a%253Ab:c:d',
+      'o11y:v2:alert:page:error_rate:a%253Ab:c:d',
+      'o11y:alert:page:error_rate:a%3Ab:c:d',
+    ]);
+  });
+
+  it('propagates single-key read failures from the ticket cooldown path', async () => {
+    const calls: string[] = [];
+    const kv = {
+      get: async (key: string) => {
+        if (Array.isArray(key)) throw new Error('unexpected multi-get for ticket cooldown');
+        calls.push(key);
+        throw new Error('kv read failed');
+      },
+    } as unknown as KVNamespace;
+
+    await expect(
+      shouldSuppress(kv, 'ticket', 'error_rate', 'openai', 'gpt-4', 'kilo-gateway')
+    ).rejects.toThrow('kv read failed');
+    expect(calls).toEqual(['o11y:alert:ticket:error_rate:openai:gpt-4:kilo-gateway']);
+  });
 });

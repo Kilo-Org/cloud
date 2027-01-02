@@ -2547,15 +2547,20 @@ describe('environment build alarm fault isolation', () => {
 });
 
 describe('environment build admission-alarm fault injection', () => {
-  /** Route coordinator alarm writes through the Durable Object's real storage slot. */
-  async function useRuntimeAlarm(harness: Harness): Promise<void> {
+  /**
+   * Route coordinator alarm writes through the Durable Object's real storage slot.
+   * `deferMs` pushes admission's immediate wake into the future so the runtime
+   * alarm cannot run the coordinator while a test asserts on the slot.
+   */
+  async function useRuntimeAlarm(harness: Harness, deferMs = 0): Promise<void> {
     await runInDurableObject(harness.stub, instance => {
       const host = instance as unknown as {
         armAlarm(at: number): Promise<void>;
         coordinator: EnvironmentBuildCoordinator;
       };
       const coordinator = host.coordinator as unknown as { deps: CoordinatorDeps };
-      coordinator.deps.armAlarm = at => host.armAlarm(at);
+      coordinator.deps.armAlarm = at =>
+        host.armAlarm(deferMs > 0 ? Math.max(at, Date.now() + deferMs) : at);
     });
   }
 
@@ -2565,7 +2570,7 @@ describe('environment build admission-alarm fault injection', () => {
 
   it('rejects a failed alarm write without committing the queued build, then retries once', async () => {
     const harness = await setup();
-    await useRuntimeAlarm(harness);
+    await useRuntimeAlarm(harness, PREPARING_TICK_MS);
     const requestId = crypto.randomUUID();
     let failureArmed = true;
     let restoreSetAlarm: () => void = () => {};
@@ -2600,7 +2605,7 @@ describe('environment build admission-alarm fault injection', () => {
 
   it('keeps a future wakeup when a crash happens after the admission commit', async () => {
     const harness = await setup();
-    await useRuntimeAlarm(harness);
+    await useRuntimeAlarm(harness, PREPARING_TICK_MS);
     let crashed = false;
     let restoreTransactionSync: () => void = () => {};
     await runInDurableObject(harness.stub, (_instance, state) => {

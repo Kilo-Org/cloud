@@ -18,7 +18,7 @@ import {
 import { associatedPrBackwardCompatSchema } from '@kilocode/app-shared/cloud-agent';
 import { preparationAttemptBaseSchema, preparationAttemptPageSchema } from './preparation-step';
 
-export { preparationAttemptBaseSchema, preparationAttemptPageSchema };
+export { cloudAgentSessionIdSchema, preparationAttemptBaseSchema, preparationAttemptPageSchema };
 import { projectKilo2Message } from './kilo2-source-messages';
 import type { CloudSessionSnapshotPage, MessageInfo, Part, SessionGoal } from './types';
 

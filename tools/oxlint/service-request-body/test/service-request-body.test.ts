@@ -1,21 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
-const oxlintBinary = path.join(
-  fixtureDirectory,
-  '..',
-  '..',
-  '..',
-  '..',
-  'node_modules',
-  '.bin',
-  'oxlint'
-);
+const repoRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
+const oxlintBinary = path.join(repoRoot, 'node_modules', '.bin', 'oxlint');
 
 type OxlintOutput = {
   readonly diagnostics: readonly {
@@ -25,15 +17,15 @@ type OxlintOutput = {
   }[];
 };
 
-const runOxlint = (fixture: string) => {
+const runOxlintAt = (cwd: string, config: string, fixture: string) => {
   const { promise, resolve } = Promise.withResolvers<{
     exitCode: number | undefined;
     stdout: string;
   }>();
   execFile(
     oxlintBinary,
-    ['--config', 'oxlintrc.json', '--format', 'json', fixture],
-    { cwd: fixtureDirectory },
+    ['--config', config, '--format', 'json', fixture],
+    { cwd },
     (error, stdout) => {
       resolve({
         exitCode: error === null ? 0 : typeof error.code === 'number' ? error.code : undefined,
@@ -43,6 +35,8 @@ const runOxlint = (fixture: string) => {
   );
   return promise;
 };
+
+const runOxlint = (fixture: string) => runOxlintAt(fixtureDirectory, 'oxlintrc.json', fixture);
 
 test('reports unbounded body reads on incoming requests', async () => {
   const fixture = 'invalid.ts';
@@ -77,4 +71,37 @@ test('accepts bounded request reads and non-request objects', async () => {
 
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
+});
+
+test('applies the request body rule to .tsx web route handlers', async () => {
+  const routeDirectory = mkdtempSync(
+    path.join(repoRoot, 'apps', 'web', 'src', 'app', '__request-body-fixture-')
+  );
+  try {
+    const routePath = path.join(routeDirectory, 'route.tsx');
+    writeFileSync(
+      routePath,
+      [
+        "import type { NextRequest } from 'next/server';",
+        'export async function POST(request: NextRequest) {',
+        '  return Response.json(await request.json());',
+        '}',
+        '',
+      ].join('\n')
+    );
+    const { exitCode, stdout } = await runOxlintAt(
+      repoRoot,
+      '.oxlintrc.json',
+      path.relative(repoRoot, routePath)
+    );
+    const report = JSON.parse(stdout) as OxlintOutput;
+
+    assert.deepEqual(
+      report.diagnostics.map(diagnostic => diagnostic.code),
+      ['service-request-body(no-unbounded-request-body-read)']
+    );
+    assert.equal(exitCode, 1);
+  } finally {
+    rmSync(routeDirectory, { recursive: true, force: true });
+  }
 });

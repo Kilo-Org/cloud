@@ -791,7 +791,11 @@
       // Incoming HTTP request bodies in cloud-agent-next and web route handlers
       // must be read through bounded stream helpers. Existing production
       // handlers below are deferred to separate bounded-body review.
-      "files": ["services/cloud-agent-next/src/**/*.ts", "apps/web/src/app/**/*.ts"],
+      "files": [
+        "services/cloud-agent-next/src/**/*.ts",
+        "apps/web/src/app/**/*.ts",
+        "apps/web/src/app/**/*.tsx"
+      ],
       "excludeFiles": [
         "services/cloud-agent-next/src/server.ts",
         "services/cloud-agent-next/src/aws-stack-proxy/release-health.ts",

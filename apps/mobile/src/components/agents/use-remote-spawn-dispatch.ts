@@ -30,7 +30,10 @@ import { useHoistedOperationKey } from '@/lib/operation-key';
 import { resolveFreshLiveInstance, resolveLiveInstance } from '@/lib/resolve-live-instance';
 import { remoteSpawnRetryableToast, resolveRemoteSpawnFailure } from '@/lib/remote-submit-outcome';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
-import { resolveRemoteSpawnAdmission } from '@/lib/remote-spawn-admission';
+import {
+  resolveLiveRemoteSpawnRefusal,
+  resolveRemoteSpawnAdmission,
+} from '@/lib/remote-spawn-admission';
 import { withComposerHandoff } from '@/lib/share-navigation';
 import { useBillingAction, useCanManageBilling } from '@/lib/trial-refusal';
 
@@ -261,26 +264,21 @@ export function useRemoteSpawnDispatch({
         // clone source is never spawned on an instance that now refuses it. The
         // attempt was already admitted at press time, so a refusal here fails
         // it and re-arms the abandon guard.
-        const liveAdmission = resolveRemoteSpawnAdmission({
-          instance: live,
-          payload: submitPayload,
-        });
-        if (!liveAdmission.allowed) {
+        const liveRefusal = resolveLiveRemoteSpawnRefusal(fields, live, submitPayload);
+        if (liveRefusal !== null) {
           settle();
-          setRemoteSpawnFailure({ retryable: false, message: liveAdmission.toast });
+          if (liveRefusal.kind === 'admission') {
+            setRemoteSpawnFailure({ retryable: false, message: liveRefusal.toast });
+          } else {
+            onCloneImportFailureRef.current?.(liveRefusal.key);
+          }
           onSpawnFailedRef.current?.();
           return;
         }
-        const liveCloneRefusal = resolveCloneCapabilityRefusal(fields, live);
-        if (liveCloneRefusal !== null) {
-          settle();
-          onCloneImportFailureRef.current?.(liveCloneRefusal);
-          onSpawnFailedRef.current?.();
-          return;
-        }
+        const selectedConnectionId = live.connectionId;
         const operationKey = getKey(
           JSON.stringify({
-            connectionId: live.connectionId,
+            connectionId: selectedConnectionId,
             mode: fields.mode,
             selection: fields.selection,
             organizationId: fields.organizationId,
@@ -289,7 +287,7 @@ export function useRemoteSpawnDispatch({
             cloneUpToMessageId: fields.cloneUpToMessageId ?? undefined,
           })
         );
-        const outcome = await remoteSpawn.spawn(live.connectionId, createInput, {
+        const outcome = await remoteSpawn.spawn(selectedConnectionId, createInput, {
           operationKey,
         });
         if (outcome.status === 'ready') {
@@ -369,7 +367,7 @@ export function useRemoteSpawnDispatch({
         // the closure-captured `runOnInstance` — see the ref's comment
         // above). Without this check, a stale tail's reset could clobber a
         // newer, unrelated selection the user already made.
-        if (runOnInstanceRef.current?.connectionId === live.connectionId) {
+        if (runOnInstanceRef.current?.connectionId === selectedConnectionId) {
           setRemoteSpawnFailure(null);
           setRunOnInstance(null);
           setShowInstanceDisconnectedNote(settlement.showInstanceDisconnectedNote);

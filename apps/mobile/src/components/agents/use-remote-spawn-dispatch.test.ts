@@ -1,6 +1,10 @@
 /* eslint-disable max-lines -- spawn-input, navigation, and admission suites share the hook harness. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type KiloSessionId, type ModelSelection } from '@kilocode/cloud-agent-sdk';
+import {
+  COMMAND_TIMEOUT_MS,
+  type KiloSessionId,
+  type ModelSelection,
+} from '@kilocode/cloud-agent-sdk';
 import { CommandDeliveredError } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import type * as ReactI18next from 'react-i18next';
@@ -1445,6 +1449,7 @@ describe('useRemoteSpawnDispatch stall watchdog', () => {
   });
 
   it('releases the busy button and renders the retryable failure when the spawn outlives the budget', async () => {
+    expect(REMOTE_SPAWN_START_DEADLINE_MS).toBe(COMMAND_TIMEOUT_MS);
     const deferred = withDeferredOutcome();
     // eslint-disable-next-line promise-function-async -- passthrough of an existing deferred promise, not a new async procedure
     spawnMock.mockImplementationOnce(() => deferred.promise);

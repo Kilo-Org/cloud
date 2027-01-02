@@ -1,4 +1,5 @@
 import { i18n } from '@/i18n';
+import { resolveCloneCapabilityRefusal } from '@/lib/hooks/remote-instance-spawn-classifier';
 import { type InstancePickerInstance } from '@/lib/picker-bridge';
 import { type SharePayload } from '@/lib/share-payload';
 import { trialRefusalMessage } from '@/lib/trial-refusal-copy';
@@ -126,4 +127,29 @@ export function resolveRemoteSpawnAdmission(input: {
   }
 
   return { allowed: true };
+}
+
+export type LiveRemoteSpawnRefusal =
+  | { kind: 'admission'; toast: string }
+  | { kind: 'clone'; key: string };
+
+/**
+ * Re-run the admission and clone-capability gates against the live instance
+ * row resolved for a spawn attempt. Returns the refusal that blocks the spawn,
+ * or null when the spawn may proceed.
+ */
+export function resolveLiveRemoteSpawnRefusal(
+  fields: { cloneFromKiloSessionId?: string | null; cloneUpToMessageId?: string | null },
+  instance: InstancePickerInstance,
+  payload: SharePayload | null
+): LiveRemoteSpawnRefusal | null {
+  const admission = resolveRemoteSpawnAdmission({ instance, payload });
+  if (!admission.allowed) {
+    return { kind: 'admission', toast: admission.toast };
+  }
+  const cloneRefusal = resolveCloneCapabilityRefusal(fields, instance);
+  if (cloneRefusal !== null) {
+    return { kind: 'clone', key: cloneRefusal };
+  }
+  return null;
 }

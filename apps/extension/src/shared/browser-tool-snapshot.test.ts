@@ -1075,7 +1075,7 @@ describe('buildDomAriaSnapshotFunction', () => {
     )})`;
     const serialized = await evaluateExpression(expression);
 
-    expect(typeof serialized).toBe('string');
+    expect(serialized).toBeTypeOf('string');
 
     const result = JSON.parse(serialized as string) as {
       readonly lines: readonly { readonly name: string }[];

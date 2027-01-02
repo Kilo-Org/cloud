@@ -683,4 +683,12 @@ describe('hidden text and value masking', () => {
     expect(maskSensitiveValues(`keep ${MASKED_VALUE}`, ['s', 'ed'])).toBe(`keep ${MASKED_VALUE}`);
     expect(maskSensitiveValues('aa a', ['aa', 'a'])).toBe(`${MASKED_VALUE} ${MASKED_VALUE}`);
   });
+
+  it('masks a value prefix left at the end of a clipped name only when told it was clipped', () => {
+    const mask = createSensitiveValueMasker(['abcdef']);
+
+    expect(mask('label abc', { clipped: true })).toBe(`label ${MASKED_VALUE}`);
+    expect(mask('label abc')).toBe('label abc');
+    expect(mask(`label ${MASKED_VALUE}`, { clipped: true })).toBe(`label ${MASKED_VALUE}`);
+  });
 });

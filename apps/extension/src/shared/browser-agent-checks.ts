@@ -964,15 +964,72 @@ export const collapseWhitespace = (value: string): string => value.replaceAll(/\
 const escapeRegExp = (value: string): string =>
   value.replaceAll(/[.*+?^${}()|[\]\\]/gu, String.raw`\$&`);
 
+/** Options for masking text that a page-side length cap may have cut. */
+export interface SensitiveValueMaskOptions {
+  /**
+   * True when the text was possibly cut at a page-side cap. A field value that
+   * crosses the cut leaves only its prefix at the end of the text, so the
+   * longest matching prefix is masked too.
+   */
+  readonly clipped?: boolean | undefined;
+}
+
+export type SensitiveValueMasker = (text: string, options?: SensitiveValueMaskOptions) => string;
+
+const buildPrefixTable = (value: string): readonly number[] => {
+  const table: number[] = [0];
+  let matched = 0;
+
+  for (let index = 1; index < value.length; index += 1) {
+    while (matched > 0 && value.charAt(index) !== value.charAt(matched)) {
+      matched = table[matched - 1] ?? 0;
+    }
+
+    if (value.charAt(index) === value.charAt(matched)) {
+      matched += 1;
+    }
+
+    table.push(matched);
+  }
+
+  return table;
+};
+
+/** Longest prefix of `value` that is also a suffix of `text`. */
+const longestPrefixSuffixLength = (
+  value: string,
+  text: string,
+  table: readonly number[]
+): number => {
+  const start = Math.max(0, text.length - value.length);
+  let matched = 0;
+
+  for (let index = start; index < text.length; index += 1) {
+    const character = text.charAt(index);
+
+    while (matched > 0 && value.charAt(matched) !== character) {
+      matched = table[matched - 1] ?? 0;
+    }
+
+    if (value.charAt(matched) === character) {
+      matched += 1;
+    }
+
+    if (matched === value.length && index < text.length - 1) {
+      matched = table[matched - 1] ?? 0;
+    }
+  }
+
+  return matched;
+};
+
 /**
  * Builds one reusable masker for a set of values: the sorted, alternated
  * pattern is compiled once and can be applied to every field of a snapshot.
  * Values are whitespace-normalized so collapsed snapshot text still matches,
  * and whitespace runs in each branch match any run in the source text.
  */
-export const createSensitiveValueMasker = (
-  values: readonly string[]
-): ((text: string) => string) => {
+export const createSensitiveValueMasker = (values: readonly string[]): SensitiveValueMasker => {
   const sortedValues = [
     ...new Set(values.map(value => collapseWhitespace(value)).filter(value => value !== '')),
   ].toSorted((left, right) => right.length - left.length);
@@ -981,6 +1038,7 @@ export const createSensitiveValueMasker = (
     return text => text;
   }
 
+  const prefixes = sortedValues.map(value => ({ table: buildPrefixTable(value), value }));
   const pattern = new RegExp(
     sortedValues
       .map(value =>
@@ -993,15 +1051,38 @@ export const createSensitiveValueMasker = (
     'g'
   );
 
-  return text => {
+  return (text, options) => {
     if (text === '') {
       return text;
     }
 
-    return text
+    const masked = text
       .split(MASKED_VALUE)
       .map(segment => segment.replace(pattern, MASKED_VALUE))
       .join(MASKED_VALUE);
+
+    if (options?.clipped !== true) {
+      return masked;
+    }
+
+    const tokenStart = masked.lastIndexOf(MASKED_VALUE);
+    const tail = tokenStart === -1 ? masked : masked.slice(tokenStart + MASKED_VALUE.length);
+
+    if (tail === '') {
+      return masked;
+    }
+
+    let longest = 0;
+
+    for (const { table, value } of prefixes) {
+      longest = Math.max(longest, longestPrefixSuffixLength(value, tail, table));
+    }
+
+    if (longest === 0) {
+      return masked;
+    }
+
+    return `${masked.slice(0, masked.length - longest)}${MASKED_VALUE}`;
   };
 };
 
@@ -1011,11 +1092,12 @@ export const createSensitiveValueMasker = (
  */
 export const maskSnapshotLineName = (
   line: Pick<AgentSnapshotLine, 'name' | 'textLeaf'>,
-  mask: (text: string) => string
+  mask: SensitiveValueMasker,
+  options?: SensitiveValueMaskOptions
 ): string => {
-  const masked = mask(line.name);
+  const masked = mask(line.name, options);
 
-  return line.textLeaf === true ? masked : mask(masked.replaceAll('"', ''));
+  return line.textLeaf === true ? masked : mask(masked.replaceAll('"', ''), options);
 };
 
 /**

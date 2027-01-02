@@ -21,6 +21,7 @@ import {
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
+import type { SensitiveValueMaskOptions } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 import { createIsolatedWorldCache } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
@@ -44,6 +45,7 @@ import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-sea
 import {
   buildDomAriaSnapshotFunction,
   MAX_BROWSER_TOOL_FIND_LINES,
+  MAX_BROWSER_TOOL_FULL_NAME_LENGTH,
   MAX_BROWSER_TOOL_NAME_LENGTH,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
   renderBrowserAriaSnapshotLine,
@@ -3856,9 +3858,10 @@ export const createBrowserToolSession = ({
 
   const maskRenderedScriptingLine = (
     line: BrowserAriaSnapshotLine,
-    mask: (text: string) => string
+    mask: (text: string, options?: SensitiveValueMaskOptions) => string,
+    options?: SensitiveValueMaskOptions
   ): BrowserAriaSnapshotLine => {
-    const name = maskSnapshotLineName(line, mask);
+    const name = maskSnapshotLineName(line, mask, options);
 
     return {
       ...line,
@@ -3889,7 +3892,12 @@ export const createBrowserToolSession = ({
     const rendered = lines.map(line => {
       const fullName = fullNames?.get(line);
       const named = fullName === undefined ? line : { ...line, name: fullName };
-      const masked = mask === undefined ? named : maskRenderedScriptingLine(named, mask);
+      const maskOptions =
+        fullName !== undefined && fullName.length >= MAX_BROWSER_TOOL_FULL_NAME_LENGTH
+          ? { clipped: true }
+          : undefined;
+      const masked =
+        mask === undefined ? named : maskRenderedScriptingLine(named, mask, maskOptions);
 
       return renderBrowserAriaSnapshotLine(
         nameLimit === undefined

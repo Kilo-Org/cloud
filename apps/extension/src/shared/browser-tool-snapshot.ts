@@ -33,7 +33,7 @@ export const MAX_BROWSER_TOOL_NAME_LENGTH = 300;
  * enough to carry long field values, bounded so cached subtree text on a deep
  * page cannot grow without limit.
  */
-export const MAX_BROWSER_TOOL_FULL_NAME_LENGTH = 4_096;
+export const MAX_BROWSER_TOOL_FULL_NAME_LENGTH = 4096;
 /** How many aria snapshot lines `browser_find` shows after a match. */
 export const MAX_BROWSER_TOOL_FIND_CONTEXT_LINES = 3;
 /** Lines `browser_find` walks: far past one snapshot's printed lines, still a stop for a pathologically large or deep tree. */

@@ -3986,6 +3986,44 @@ describe('browser tool session scripting backend', () => {
     expect(JSON.stringify(result)).not.toContain('bbbb');
   });
 
+  it('masks a value reaching past the page-side snapshot name bound before truncating', async () => {
+    const longValue = `${'c'.repeat(5000)}tail-marker-12345`;
+    const { session } = createRedactingScriptingSession({
+      html: `<body><p>${longValue}</p></body>`,
+      sensitiveValues: [longValue],
+    });
+
+    const result = await session.callTool(
+      'browser_snapshot',
+      {},
+      { readableOrigins: [SHOP_ORIGIN] }
+    );
+
+    expect(result).toStrictEqual({ ok: true, value: '- paragraph "[masked]"' });
+    expect(JSON.stringify(result)).not.toContain('cccc');
+    expect(JSON.stringify(result)).not.toContain('tail-marker');
+  });
+
+  it('masks a value prefix that crosses the page-side snapshot name bound', async () => {
+    const longValue = 'd'.repeat(5000);
+    const { session } = createRedactingScriptingSession({
+      html: `<body><p>${'e'.repeat(100)}${longValue}</p></body>`,
+      sensitiveValues: [longValue],
+    });
+
+    const result = await session.callTool(
+      'browser_snapshot',
+      {},
+      { readableOrigins: [SHOP_ORIGIN] }
+    );
+
+    expect(result).toStrictEqual({
+      ok: true,
+      value: `- paragraph "${'e'.repeat(100)}[masked]"`,
+    });
+    expect(JSON.stringify(result)).not.toContain('dddd');
+  });
+
   it('keeps a mask token intact when a value straddles the scripting name limit', async () => {
     const boundaryValue = 'edge-value';
     const { session } = createRedactingScriptingSession({

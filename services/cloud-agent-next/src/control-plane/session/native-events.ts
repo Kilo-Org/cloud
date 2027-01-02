@@ -221,7 +221,7 @@ export function persistSessionEvent(input: {
         jsonStringAppendByteLength(buffered.text, parsed.data.delta);
       if (nextBytes > MAX_INGEST_EVENT_BYTES || livePayload() === null) return null;
       // Take the cursor before the in-memory append: a failed write must not keep the text.
-      const cursor = queries.advanceCursor();
+      const cursor = queries.advanceBufferedCursor();
       input.partText.set(entityId, {
         ...buffered,
         text: nextText,

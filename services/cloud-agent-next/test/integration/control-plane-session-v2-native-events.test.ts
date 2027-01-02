@@ -2,7 +2,10 @@ import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudfla
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSandboxNotificationDispatcher } from '../../src/control-plane/sandbox/notifications.js';
-import { createSessionEventQueries } from '../../src/control-plane/session/event-queries.js';
+import {
+  BUFFERED_CURSOR_BLOCK_SIZE,
+  createSessionEventQueries,
+} from '../../src/control-plane/session/event-queries.js';
 import { readNativeEventPayload } from '../../src/control-plane/session/native-events.js';
 import { PART_TEXT_FLUSH_MS } from '../../src/control-plane/session/part-text-buffer.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
@@ -237,7 +240,7 @@ describe('native event delivery', () => {
         text: 'samesame suffix',
         time: { end: 10 },
       });
-      expect(queries.getUpdateCursor()).toBe(5);
+      expect(queries.getUpdateCursor()).toBe(1 + BUFFERED_CURSOR_BLOCK_SIZE + 2);
     });
   });
 
@@ -289,9 +292,9 @@ describe('native event delivery', () => {
         events: [delta('first'), delta('second')],
       };
       const broadcast = vi.spyOn(instance, 'broadcast');
-      const advance = vi.spyOn(instance.eventQueries, 'advanceCursor');
+      const advance = vi.spyOn(instance.eventQueries, 'advanceBufferedCursor');
       advance.mockImplementationOnce(() => {
-        queries.advanceCursor();
+        queries.advanceBufferedCursor();
         throw new Error('second write failed');
       });
       await expect(instance.onEvents(batch)).rejects.toThrow('second write failed');
@@ -374,12 +377,15 @@ describe('native event delivery', () => {
       ]);
       expect(stored()).toEqual(row);
       const session = await instance.getSession();
-      expect(stored()).toMatchObject({ id: row?.id, mutation_cursor: 5 });
+      expect(stored()).toMatchObject({
+        id: row?.id,
+        mutation_cursor: 1 + BUFFERED_CURSOR_BLOCK_SIZE + 1,
+      });
       expect(readNativeEventPayload(stored()?.payload ?? '')?.properties.part).toEqual({
         ...part,
         text: 'abc',
       });
-      expect(session).toMatchObject({ updateCursor: 5 });
+      expect(session).toMatchObject({ updateCursor: 1 + BUFFERED_CURSOR_BLOCK_SIZE + 1 });
     });
   });
 
@@ -425,8 +431,8 @@ describe('native event delivery', () => {
       const row = queries.findByEntityId('part/msg_text/prt_text');
       expect(readNativeEventPayload(row?.payload ?? '')?.event).toBe('message.part.removed');
       // part, delta, flush before the removal, removal; the late delta is dropped.
-      expect(row?.mutation_cursor).toBe(4);
-      expect(queries.getUpdateCursor()).toBe(4);
+      expect(row?.mutation_cursor).toBe(1 + BUFFERED_CURSOR_BLOCK_SIZE + 2);
+      expect(queries.getUpdateCursor()).toBe(1 + BUFFERED_CURSOR_BLOCK_SIZE + 2);
     });
   });
 
@@ -484,7 +490,10 @@ describe('native event delivery', () => {
       expect(storedMessage(state).row).toEqual(row);
       await instance.getSession();
       const flushed = storedMessage(state);
-      expect(flushed.row).toMatchObject({ id: row?.id, mutation_cursor: 6 });
+      expect(flushed.row).toMatchObject({
+        id: row?.id,
+        mutation_cursor: 1 + BUFFERED_CURSOR_BLOCK_SIZE + 1,
+      });
       expect(flushed.message.content).toEqual([
         { type: 'reasoning', text: 'r1r2' },
         { type: 'text', text: 'ab' },

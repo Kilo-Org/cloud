@@ -235,7 +235,7 @@ export function persistConversationEvent(input: {
         message: { ...buffered.properties.message, content },
       };
       // Take the cursor before the buffer change: a failed write must not keep the text.
-      const cursor = queries.advanceCursor();
+      const cursor = queries.advanceBufferedCursor();
       input.partText.set(messageEntityId, {
         ...buffered,
         properties: next,

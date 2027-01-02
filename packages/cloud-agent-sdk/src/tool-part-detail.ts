@@ -2,11 +2,21 @@ import { z } from 'zod';
 import {
   cloudAgentSessionIdSchema,
   cloudToolPartDetailWireSchema,
+  KILO2_IDENTIFIER_MAX_LENGTH,
   kilo2MessageSchema,
+  kilo2PartId,
+  MESSAGE_ID_PREFIX,
   toolPartDetailRequestSchema,
+  type Kilo2Message,
 } from '@kilocode/session-ingest-contracts';
 import { cloudMessagePartSchema } from './cloud-conversation-schemas';
-import { projectKilo2Message } from './kilo2-source-messages';
+import {
+  classifyKilo2FileReferences,
+  kilo2PartPosition,
+  nativeContentOffset,
+  parseKilo2ContentItemFileReferences,
+  projectKilo2ContentItem,
+} from './kilo2-source-messages';
 import type { Part, ToolPart } from './types';
 import { readToolDetailMarker } from './tool-detail-marker';
 import {
@@ -152,6 +162,61 @@ export function deriveToolDetailView(
   return { part: complete, state: { status: 'complete' } };
 }
 
+const nativeContentItemSchema = kilo2MessageSchema.shape.content.unwrap().element;
+
+const nativeDetailMessageEnvelopeSchema = z
+  .object({
+    id: z.string().startsWith(MESSAGE_ID_PREFIX).max(KILO2_IDENTIFIER_MAX_LENGTH),
+    type: z.enum(['assistant', 'compaction']),
+    time: z
+      .object({ created: z.number().finite(), completed: z.number().finite().optional() })
+      .passthrough(),
+    content: z.custom<unknown[]>(Array.isArray),
+  })
+  .passthrough();
+
+function readNativeToolPart(
+  source: { session: { id: string } },
+  rawMessage: unknown,
+  preview: Part
+): Part | undefined {
+  const envelope = nativeDetailMessageEnvelopeSchema.safeParse(rawMessage);
+  if (!envelope.success) return undefined;
+  const native = envelope.data;
+  if (native.id !== preview.messageID || source.session.id !== preview.sessionID) return undefined;
+  const position = kilo2PartPosition(native.id, preview.id);
+  if (position === undefined || kilo2PartId(native.id, position) !== preview.id) return undefined;
+  const message: Kilo2Message = {
+    id: native.id,
+    type: native.type,
+    time: native.time,
+    content: [],
+  };
+  const offset = nativeContentOffset(message);
+  const index = position - offset;
+  if (index < 0 || index >= native.content.length) return undefined;
+  const parsed = nativeContentItemSchema.safeParse(native.content[index]);
+  if (!parsed.success) return undefined;
+  const item = parsed.data;
+  message.content = [item];
+  const references = parseKilo2ContentItemFileReferences(native.id, index, item, offset);
+  if (classifyKilo2FileReferences(references).unresolved) return undefined;
+  try {
+    return projectKilo2ContentItem(
+      { id: native.id, sessionID: source.session.id },
+      message,
+      item,
+      index,
+      offset,
+      {},
+      references
+    ).find(candidate => candidate.id === preview.id);
+  } catch (error) {
+    console.error(`[ConversationSource] Native message ${native.id} projection failed:`, error);
+    return undefined;
+  }
+}
+
 /**
  * Converts a detail response into the complete display part for `preview`.
  * Native v2 details are projected with the same conversion as history pages,
@@ -166,12 +231,7 @@ export function readToolPartDetail(wire: unknown, preview: Part): ToolPartDetail
     const parsed = cloudMessagePartSchema.safeParse(detail.part);
     part = parsed.success ? parsed.data : undefined;
   } else {
-    const message = kilo2MessageSchema.safeParse(detail.message);
-    // A message with no possible display keeps the preview on screen instead.
-    if (message.success)
-      part = projectKilo2Message(detail.source.session, message.data)?.parts.find(
-        item => item.id === preview.id
-      );
+    part = readNativeToolPart(detail.source, detail.message, preview);
   }
   if (
     part === undefined ||

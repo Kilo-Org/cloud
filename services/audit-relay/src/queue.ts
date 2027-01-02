@@ -13,13 +13,7 @@ import { AckConflictError, noteAxiomAckedBatch, type AxiomAckBatchResult } from 
 import { getStreamDOStub } from './dos/StreamDO';
 import { UNKNOWN_STREAM_OBJECT } from './dos/stream/dead-letter-backup';
 import { mintDoCapability } from './dos/capability-auth';
-import {
-  deadLetterKey,
-  gzipText,
-  putImmutable,
-  putImmutableExact,
-  readBackExact,
-} from './relay/archive';
+import { deadLetterKey, gzipText, putImmutableExact } from './relay/archive';
 import { canonicalJson } from './relay/canonical';
 import { AxiomDeliveryError, deliverBatchSinks } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
@@ -528,21 +522,17 @@ async function quarantine(
   let stage: 'put' | 'readback' = 'put';
   let error = '';
   try {
-    const stored = await putImmutable(env.AUDIT_ARCHIVE, key, bytes, 'application/octet-stream');
-    if (stored === 'written') proven = true;
+    const stored = await putImmutableExact(
+      env.AUDIT_ARCHIVE,
+      key,
+      bytes,
+      await sha256BytesHex(bytes),
+      'application/octet-stream'
+    );
+    if (stored.kind === 'written' || stored.kind === 'existing') proven = true;
     else {
-      // `existing` proves only that the key is taken; an ack needs exactly these bytes.
-      const proof = await readBackExact(env.AUDIT_ARCHIVE, key, bytes);
-      proven = proof.kind === 'existing';
-      if (!proven) {
-        stage = 'readback';
-        error =
-          proof.kind === 'failed'
-            ? proof.error
-            : proof.kind === 'conflict'
-              ? `conflict_${proof.detail}`
-              : 'missing';
-      }
+      stage = stored.kind === 'conflict' ? 'readback' : stored.stage;
+      error = stored.kind === 'conflict' ? `conflict_${stored.detail}` : stored.error;
     }
   } catch (caught) {
     error = errorName(caught);

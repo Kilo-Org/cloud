@@ -1,4 +1,11 @@
-import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import {
+  SUPPORT_CLI_INSTALL_URL,
+  SUPPORT_DESKTOP_INSTALL_URL,
+  SUPPORT_EMAIL,
+  SUPPORT_INSTALL_URL,
+  SUPPORT_JETBRAINS_INSTALL_URL,
+  SUPPORT_VSCODE_INSTALL_URL,
+} from '@kilocode/app-shared/support';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -55,9 +62,7 @@ export function SupportScreen() {
               subtitleNumberOfLines={2}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://kilo.ai/install#desktop-downloads', {
-                  label: t('support.desktop'),
-                });
+                void openExternalUrl(SUPPORT_DESKTOP_INSTALL_URL, { label: t('support.desktop') });
               }}
             />
             <ConfigureRow
@@ -67,10 +72,7 @@ export function SupportScreen() {
               subtitleNumberOfLines={2}
               hue="sage"
               onPress={() => {
-                void openExternalUrl(
-                  'https://marketplace.visualstudio.com/items?itemName=kilocode.kilo-code',
-                  { label: t('support.vscode') }
-                );
+                void openExternalUrl(SUPPORT_VSCODE_INSTALL_URL, { label: t('support.vscode') });
               }}
             />
             <ConfigureRow
@@ -80,7 +82,7 @@ export function SupportScreen() {
               subtitleNumberOfLines={2}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://plugins.jetbrains.com/plugin/28350-kilo-code', {
+                void openExternalUrl(SUPPORT_JETBRAINS_INSTALL_URL, {
                   label: t('support.jetbrains'),
                 });
               }}
@@ -91,7 +93,7 @@ export function SupportScreen() {
               subtitle={t('support.cliSubtitle')}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://kilo.ai/install#cli', {
+                void openExternalUrl(SUPPORT_CLI_INSTALL_URL, {
                   label: t('agentChat.sessionFilter.platformCli'),
                 });
               }}
@@ -101,9 +103,7 @@ export function SupportScreen() {
               title={t('support.allOptions')}
               hue="sage"
               onPress={() => {
-                void openExternalUrl('https://kilo.ai/install', {
-                  label: t('support.allOptions'),
-                });
+                void openExternalUrl(SUPPORT_INSTALL_URL, { label: t('support.allOptions') });
               }}
             />
           </RowGroup>

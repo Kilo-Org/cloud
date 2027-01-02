@@ -1278,30 +1278,30 @@ def dispatch_provider_outage(out, run, pair):
     return {"model": pair[0], "effort": pair[1], "http_status": 404, "reason": f"HTTP404 gateway provider unavailable for model={pair[0]}, variant={pair[1]} before routable content: {message}"}
 
 
-class RoutedModel:
-    """Router arm: one live kilo-auto gateway model per mode. No local router."""
+class BasePaidModel:
+    """Shared deadline, stop, lazy solver construction and outage handling for paid arms."""
 
-    def __init__(self, out, run, row, deadline, cfg, budget, pricing, modules, pool):
+    dispatch_label = ""
+
+    def __init__(self, out, run, row, deadline, cfg, budget, modules):
         self.out, self.run, self.row, self.deadline, self.cfg = Path(out), run, row, deadline, cfg
         self.budget, self.modules = budget, modules
-        self.pricing = pricing
-        self.pool = [tuple(pair) for pair in pool]
-        self.pair = (GATEWAY_MODELS[row["router"]], "effort=")
         self.model = None
         self.formatter = modules["study"].paid_model(out, run, {"model": self.pair[0]}, deadline, cfg=cfg, ledger_out=out)
 
     def __getattr__(self, name):
         return getattr(self.formatter, name)
 
+    def _candidate(self):
+        raise NotImplementedError
+
     def query(self, messages, **kwargs):
         if self.deadline - time.monotonic() <= 0:
-            raise TimeoutError("WallTimeLimited before gateway router dispatch")
+            raise TimeoutError(f"WallTimeLimited before {self.dispatch_label} dispatch")
         if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before gateway router dispatch", {"caps": [CAP_RECORDED_STOP]})
+            raise self.budget.limited(self.out, self.run, f"Global stop before {self.dispatch_label} dispatch", {"caps": [CAP_RECORDED_STOP]})
         if self.model is None:
-            candidate = gateway_router_candidate(self.pricing, self.pool, self.row["router"], self.cfg)
-            if candidate is None:
-                raise RuntimeError(f"Router arm requires a valid quote for every pool pair of its mode; {self.pair[0]} is not admissible")
+            candidate = self._candidate()
             self.model = self.modules["study"].paid_model(self.out, self.run, candidate, self.deadline, cfg=self.cfg, ledger_out=self.out, input_bounder=self.modules["census"].NativeInputBound(), reservation=self.budget.reserve, transport_admission=self.budget.admission, state_guard=self.budget.guard)
         try:
             return self.model.query(messages, **kwargs)
@@ -1313,43 +1313,44 @@ class RoutedModel:
             raise ProviderUnavailable(outage["reason"]) from error
 
 
-class FixedModel:
+class RoutedModel(BasePaidModel):
+    """Router arm: one live kilo-auto gateway model per mode. No local router."""
+
+    dispatch_label = "gateway router"
+
+    def __init__(self, out, run, row, deadline, cfg, budget, pricing, modules, pool):
+        self.pricing = pricing
+        self.pool = [tuple(pair) for pair in pool]
+        self.pair = (GATEWAY_MODELS[row["router"]], "effort=")
+        super().__init__(out, run, row, deadline, cfg, budget, modules)
+
+    def _candidate(self):
+        candidate = gateway_router_candidate(self.pricing, self.pool, self.row["router"], self.cfg)
+        if candidate is None:
+            raise RuntimeError(f"Router arm requires a valid quote for every pool pair of its mode; {self.pair[0]} is not admissible")
+        return candidate
+
+
+class FixedModel(BasePaidModel):
     """Fixed/control arm: paid solver factory only. No router, no classifier."""
 
+    dispatch_label = "fixed solver"
+
     def __init__(self, out, run, row, deadline, cfg, budget, pricing, modules):
-        self.out, self.run, self.row, self.deadline, self.cfg = Path(out), run, row, deadline, cfg
-        self.budget, self.modules = budget, modules
         self.pricing = {(item["model"], item["effort"]): item for item in pricing["models"]}
         self.unavailable = {(item["model"], item["effort"]) for item in pricing.get("unavailable_pairs", [])}
         self.pair = (row["model"], row["variant"])
-        self.model = None
-        self.formatter = modules["study"].paid_model(out, run, {"model": row["model"]}, deadline, cfg=cfg, ledger_out=out)
+        super().__init__(out, run, row, deadline, cfg, budget, modules)
 
-    def __getattr__(self, name):
-        return getattr(self.formatter, name)
-
-    def query(self, messages, **kwargs):
-        if self.deadline - time.monotonic() <= 0:
-            raise TimeoutError("WallTimeLimited before fixed solver dispatch")
-        if self.budget.stopped(self.cfg["router_phase"]):
-            raise self.budget.limited(self.out, self.run, "Global stop before fixed solver dispatch", {"caps": [CAP_RECORDED_STOP]})
-        if self.model is None:
-            candidate = self.pricing.get(self.pair)
-            if candidate is None:
-                if self.pair in self.unavailable:
-                    reason = f"Quoted provider unavailable for model={self.pair[0]}, variant={self.pair[1]}; no solver request dispatched for this selection"
-                    self.modules["study"].save(self.out / "rollouts" / self.run / "provider-unavailable.json", {"model": self.pair[0], "effort": self.pair[1], "reason": reason})
-                    raise ProviderUnavailable(reason)
-                raise RuntimeError(f"Frozen fixed/control pair is outside the quoted model variants: {self.pair}")
-            self.model = self.modules["study"].paid_model(self.out, self.run, candidate, self.deadline, cfg=self.cfg, ledger_out=self.out, input_bounder=self.modules["census"].NativeInputBound(), reservation=self.budget.reserve, transport_admission=self.budget.admission, state_guard=self.budget.guard)
-        try:
-            return self.model.query(messages, **kwargs)
-        except Exception as error:
-            outage = dispatch_provider_outage(self.out, self.run, self.pair)
-            if outage is None:
-                raise
-            self.modules["study"].save(self.out / "rollouts" / self.run / "provider-unavailable.json", outage)
-            raise ProviderUnavailable(outage["reason"]) from error
+    def _candidate(self):
+        candidate = self.pricing.get(self.pair)
+        if candidate is None:
+            if self.pair in self.unavailable:
+                reason = f"Quoted provider unavailable for model={self.pair[0]}, variant={self.pair[1]}; no solver request dispatched for this selection"
+                self.modules["study"].save(self.out / "rollouts" / self.run / "provider-unavailable.json", {"model": self.pair[0], "effort": self.pair[1], "reason": reason})
+                raise ProviderUnavailable(reason)
+            raise RuntimeError(f"Frozen fixed/control pair is outside the quoted model variants: {self.pair}")
+        return candidate
 
 
 def final_selection(out, manifest):
@@ -1375,7 +1376,7 @@ def selected_rows(out, manifest, plan, phase, selection=None):
     return rows
 
 
-def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1, auto_account_unknown=False, financing=None, authorization=None, selection=None):
+def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1, auto_account_unknown=False, financing=None, authorization=None, execution_identity=None, selection=None):
     if phase not in {"pilot", "final"} or type(concurrency) is not int or not 1 <= concurrency <= (1 if phase == "pilot" else 2):
         raise ValueError("Pilot must be sequential; final concurrency must be at most2")
     if phase == "final" and selection is None:
@@ -1383,7 +1384,7 @@ def run_approval(out, manifest, plan, phase, batch, runs, pricing, concurrency=1
     eligible = [row["run"] for row in selected_rows(out, manifest, plan, phase, selection=selection)]
     if not isinstance(runs, list) or not runs or runs[0] not in eligible or runs != eligible[eligible.index(runs[0]):eligible.index(runs[0]) + len(runs)]:
         raise ValueError("Run approval must list a nonempty contiguous slice of the frozen phase order")
-    execution = helper("router-proof").execution_identity(manifest["spec"]["execution_manifest"])
+    execution = execution_identity if execution_identity is not None else helper("router-proof").execution_identity(manifest["spec"]["execution_manifest"])
     if execution != manifest["approval"]["execution_identity"]:
         raise ValueError("Frozen execution identity changed before run approval")
     if financing is None:
@@ -1506,7 +1507,7 @@ def execute(out, panel_out, directory, modules, batch, phase, approval, lease_de
     with CAMPAIGN.readonly(campaign_path(out)) as db:
         authorization = CAMPAIGN.authorization_summary(CAMPAIGN.effective_authorization(db, manifest["spec"]["prospective_grant_id"]))
     selection = final_selection(out, manifest) if phase == "final" else None
-    if approval != run_approval(out, manifest, plan, phase, batch, approval.get("runs"), pricing, concurrency, auto_account_unknown, financing=financing, authorization=authorization, selection=selection):
+    if approval != run_approval(out, manifest, plan, phase, batch, approval.get("runs"), pricing, concurrency, auto_account_unknown, financing=financing, authorization=authorization, execution_identity=manifest["approval"]["execution_identity"], selection=selection):
         raise ValueError("Exact parent approval for frozen phase, runs, quotes, cost forecast, authorization, gateway billing, source, concurrency and caps is required")
     try:
         modules["study"].require_gateway_credentials(solver_cfg(manifest, modules))
@@ -1914,7 +1915,7 @@ def main():
             financing = load_financing(out, args.batch, manifest)
             with CAMPAIGN.readonly(campaign_path(out)) as db:
                 authorization = CAMPAIGN.authorization_summary(CAMPAIGN.effective_authorization(db, manifest["spec"]["prospective_grant_id"]))
-            result = run_approval(out, manifest, plan, args.phase, args.batch, load(args.runs), pricing, args.concurrency, args.auto_account_unknown, financing=financing, authorization=authorization)
+            result = run_approval(out, manifest, plan, args.phase, args.batch, load(args.runs), pricing, args.concurrency, args.auto_account_unknown, financing=financing, authorization=authorization, execution_identity=manifest["approval"]["execution_identity"])
         elif args.command == "select-final":
             result = select_final(out, manifest, plan, load(args.approval), modules, args.pilot_evidence)
         else:

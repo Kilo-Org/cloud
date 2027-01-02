@@ -1472,8 +1472,12 @@ describe('evaluateAlerts SLO page episodes', () => {
         failedBulk = true;
         throw new Error('kv bulk get failed');
       }
-      if (keyOrKeys === 'o11y:alert:ticket:error_rate:openai:m2:kilo-gateway') {
-        throw new Error('kv single get failed');
+      if (
+        failedBulk &&
+        Array.isArray(keyOrKeys) &&
+        keyOrKeys.includes('o11y:alert:ticket:error_rate:openai:m2:kilo-gateway')
+      ) {
+        throw new Error('kv dimension get failed');
       }
       return baseGet(keyOrKeys);
     };

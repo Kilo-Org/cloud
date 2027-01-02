@@ -101,58 +101,54 @@ async function call<T>(
   const metadata = rpcTraceMetadata(trace);
   const maxAttempts = options.idempotent === true ? 2 : 1;
   return timed(c.req.raw, 'doMs', async () => {
+    const failStage = (
+      error: unknown,
+      stage: 'rpc_lookup' | 'rpc',
+      canRetry: boolean,
+      durationMs?: number
+    ): Result<T> | 'retry' => {
+      const retryTransient =
+        canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
+      if (!retryTransient && (stage === 'rpc_lookup' || metricsEnabled(c.env))) {
+        diagnostic(c.env, {
+          operation: name,
+          stage,
+          tenant: tenant.type,
+          ...(durationMs === undefined ? {} : { durationMs }),
+          error,
+        });
+      }
+      if (retryTransient) return 'retry';
+      if (isRetryableDurableObjectFailure(error)) {
+        console.warn({
+          event: 'session_sync_do_unavailable',
+          operation: name,
+          stage,
+          outcome: durableObjectFailureOutcome(error),
+          ...traceLogFields(trace),
+        });
+        return overloaded();
+      }
+      throw error;
+    };
     for (let attempt = 1; ; attempt++) {
       const canRetry = attempt < maxAttempts;
       let stub: DurableObjectStub<SessionSyncDO>;
       try {
         stub = getSessionSyncDOStub(c.env, { tenant, sessionID });
       } catch (error) {
-        const retryTransient =
-          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
-        if (!retryTransient) {
-          diagnostic(c.env, { operation: name, stage: 'rpc_lookup', tenant: tenant.type, error });
-        }
-        if (retryTransient) continue;
-        if (isRetryableDurableObjectFailure(error)) {
-          console.warn({
-            event: 'session_sync_do_unavailable',
-            operation: name,
-            stage: 'rpc_lookup',
-            outcome: durableObjectFailureOutcome(error),
-            ...traceLogFields(trace),
-          });
-          return overloaded();
-        }
-        throw error;
+        const failure = failStage(error, 'rpc_lookup', canRetry);
+        if (failure === 'retry') continue;
+        return failure;
       }
       const started = metricsEnabled(c.env) ? performance.now() : 0;
       let result: Result<T>;
       try {
         result = await operation(stub, metadata);
       } catch (error) {
-        const retryTransient =
-          canRetry && !isOverloaded(error) && isTransientDurableObjectFailure(error);
-        if (!retryTransient && metricsEnabled(c.env)) {
-          diagnostic(c.env, {
-            operation: name,
-            stage: 'rpc',
-            tenant: tenant.type,
-            durationMs: performance.now() - started,
-            error,
-          });
-        }
-        if (retryTransient) continue;
-        if (isRetryableDurableObjectFailure(error)) {
-          console.warn({
-            event: 'session_sync_do_unavailable',
-            operation: name,
-            stage: 'rpc',
-            outcome: durableObjectFailureOutcome(error),
-            ...traceLogFields(trace),
-          });
-          return overloaded();
-        }
-        throw error;
+        const failure = failStage(error, 'rpc', canRetry, performance.now() - started);
+        if (failure === 'retry') continue;
+        return failure;
       }
       if (metricsEnabled(c.env)) {
         diagnostic(c.env, {

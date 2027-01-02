@@ -186,7 +186,7 @@ type KiloPassCaller = {
     webUrl: string | null;
     program: string | null;
   }>;
-  getState: (input?: { includeAverageMonthlyUsageLast3Months?: boolean }) => Promise<{
+  getState: (input?: { includeAverageMonthlyUsageLast3Months?: boolean } | null) => Promise<{
     subscription: {
       stripeSubscriptionId: string | null;
       paymentProvider: KiloPassPaymentProvider;
@@ -901,6 +901,22 @@ describe('kiloPassRouter', () => {
         subscription: null,
         isEligibleForFirstMonthPromo: true,
       });
+    });
+
+    it('accepts explicit null input and matches omitted input state', async () => {
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-null-input@example.com',
+      });
+
+      const caller = await createCallerForUser(user.id);
+      const omittedResult = await caller.kiloPass.getState();
+      const nullResult = await caller.kiloPass.getState(null);
+
+      expect(nullResult).toEqual({
+        subscription: null,
+        isEligibleForFirstMonthPromo: true,
+      });
+      expect(nullResult).toEqual(omittedResult);
     });
 
     it('includes the scheduled change on an active Stripe subscription state', async () => {

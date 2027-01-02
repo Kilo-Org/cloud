@@ -169,6 +169,16 @@ describe('admitEnvironmentBuildTarget', () => {
     );
   });
 
+  it('refuses an unrecognized cloudflare-containers builder instance without a billing lookup', async () => {
+    await expect(
+      admitEnvironmentBuildTarget(env, principal('user-native-paid'), {
+        provider: 'cloudflare-containers',
+        instance: 'standard-9',
+      } as never)
+    ).rejects.toThrow('No kilo-managed allocation serves builder instance standard-9');
+    expect(billingPolicyForOwner).not.toHaveBeenCalled();
+  });
+
   it('queries the standard4 billing service for an allowlisted standard-4 builder', async () => {
     const allowlisted = {
       ENVIRONMENT: 'test',

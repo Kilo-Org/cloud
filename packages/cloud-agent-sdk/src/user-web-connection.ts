@@ -646,13 +646,9 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
           }
 
           const id = cloudAgentSdkRuntime.randomUUID();
-          const timer = setTimeout(() => {
-            pendingCommands.delete(id);
-            rejectCommand(new Error(COMMAND_TIMED_OUT_ERROR));
-          }, COMMAND_TIMEOUT_MS);
-          pendingCommands.set(id, { resolve: resolveCommand, reject: rejectCommand, timer });
-          ws.send(
-            JSON.stringify({
+          let frame: string;
+          try {
+            frame = JSON.stringify({
               type: 'command',
               id,
               command: wire.command,
@@ -660,8 +656,24 @@ function createUserWebConnection(config: UserWebConnectionConfig): UserWebConnec
               ...(wire.connectionId ? { connectionId: wire.connectionId } : {}),
               ...(wire.mutationId ? { mutationId: wire.mutationId } : {}),
               data: wire.data,
-            })
-          );
+            });
+          } catch (error) {
+            rejectCommand(error instanceof Error ? error : new Error(String(error)));
+            return;
+          }
+
+          const timer = setTimeout(() => {
+            pendingCommands.delete(id);
+            rejectCommand(new Error(COMMAND_TIMED_OUT_ERROR));
+          }, COMMAND_TIMEOUT_MS);
+          pendingCommands.set(id, { resolve: resolveCommand, reject: rejectCommand, timer });
+          try {
+            ws.send(frame);
+          } catch (error) {
+            clearTimeout(timer);
+            pendingCommands.delete(id);
+            rejectCommand(error instanceof Error ? error : new Error(String(error)));
+          }
         },
         reason => {
           rejectCommand(

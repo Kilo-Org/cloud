@@ -2645,6 +2645,53 @@ describe('createUserWebConnection sendCommandToConnection', () => {
     await expect(promise).rejects.not.toBeInstanceOf(CommandDeliveredError);
     client.destroy();
   });
+
+  it('rejects a command with an unserializable payload and releases its connection lifetime', async () => {
+    jest.useFakeTimers();
+    try {
+      const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+      const data: Record<string, unknown> = {};
+      data.self = data;
+
+      const promise = client.sendCommandToConnection({
+        command: 'runtime_status',
+        data,
+        expectedConnectionId: 'cli-owner-1',
+      });
+      open();
+
+      await expect(promise).rejects.toThrow();
+      expect(sockets[0].send).not.toHaveBeenCalled();
+      expect(sockets[0].close).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('rejects a command when the socket send throws synchronously and releases its connection lifetime', async () => {
+    jest.useFakeTimers();
+    try {
+      const client = createUserWebConnection({ websocketUrl: WS_URL, getAuthToken: () => 'token' });
+      const promise = client.sendCommandToConnection({
+        command: 'runtime_status',
+        data: { protocolVersion: 1 },
+        expectedConnectionId: 'cli-owner-1',
+      });
+      open();
+      sockets[0].send.mockImplementationOnce(() => {
+        throw new Error('send failed');
+      });
+
+      await expect(promise).rejects.toThrow('send failed');
+      expect(sockets[0].close).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+      client.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('createUserWebConnection connection-state API', () => {

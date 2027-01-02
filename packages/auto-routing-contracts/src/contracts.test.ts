@@ -14,6 +14,7 @@ import {
   RoutingConstraintsSchema,
   UpdateClassifierModelRequestSchema,
   UpdateAutoRoutingModeRequestSchema,
+  buildRoutingConstraints,
   detectRequiredInputModalities,
   estimateRoutingTokens,
   resolveVariantIdentity,
@@ -542,6 +543,45 @@ describe('RoutingConstraintsSchema', () => {
     expect(() =>
       RoutingConstraintsSchema.parse({ requiredInputModalities: ['image', '   '] })
     ).toThrow();
+  });
+});
+
+describe('buildRoutingConstraints', () => {
+  it('omits constraints when modalities are empty/undefined and prompt tokens are absent/non-positive', () => {
+    expect(buildRoutingConstraints({})).toBeUndefined();
+    expect(
+      buildRoutingConstraints({ requiredInputModalities: [], promptTokensEstimate: 0 })
+    ).toBeUndefined();
+    expect(buildRoutingConstraints({ promptTokensEstimate: -1 })).toBeUndefined();
+  });
+
+  it('includes only requiredInputModalities when only modalities are present', () => {
+    expect(buildRoutingConstraints({ requiredInputModalities: ['image'] })).toEqual({
+      requiredInputModalities: ['image'],
+    });
+  });
+
+  it('includes only promptTokensEstimate when only positive prompt tokens are present', () => {
+    expect(buildRoutingConstraints({ promptTokensEstimate: 42 })).toEqual({
+      promptTokensEstimate: 42,
+    });
+    expect(
+      buildRoutingConstraints({ requiredInputModalities: [], promptTokensEstimate: 42 })
+    ).toEqual({
+      promptTokensEstimate: 42,
+    });
+  });
+
+  it('includes both fields when modalities and positive prompt tokens are present', () => {
+    expect(
+      buildRoutingConstraints({
+        requiredInputModalities: ['image', 'file'],
+        promptTokensEstimate: 12345,
+      })
+    ).toEqual({
+      requiredInputModalities: ['image', 'file'],
+      promptTokensEstimate: 12345,
+    });
   });
 });
 

@@ -1,4 +1,8 @@
-import { createScheduledController, runInDurableObject } from 'cloudflare:test';
+import {
+  abortAllDurableObjects,
+  createScheduledController,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
 import {
@@ -11,10 +15,10 @@ import {
   RECEIPT_PRUNE_INTERVAL_MS,
   RECEIPT_RETENTION_MS,
 } from '../src/dos/RegistryDO';
-import { getStreamDOStub } from '../src/dos/StreamDO';
+import { CUSTODY_REGISTRATION_TTL_MS, getStreamDOStub } from '../src/dos/StreamDO';
 import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
-import { ARCHIVE_PREFIX } from '../src/relay/archive';
+import { ARCHIVE_PREFIX, deadLetterKey } from '../src/relay/archive';
 import { deliverBatch, directBatchKey, writeDirectBatch } from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
 import {
@@ -97,6 +101,39 @@ function countKvLists(storage: DurableObjectStorage): {
 }
 
 type StorageListOptions = { prefix?: string; limit?: number; startAfter?: string };
+
+/** Wraps the registry binding so tests can count or gate `noteCustodyStream` RPCs. */
+function countingRegistry(
+  base: Env['AUDIT_REGISTRY'],
+  onCall: (call: () => Promise<void>) => Promise<void>
+): Env['AUDIT_REGISTRY'] {
+  return new Proxy(base, {
+    get(target, key, receiver) {
+      if (key === 'getByName') {
+        return (name: string) => {
+          const stub = target.getByName(name);
+          return new Proxy(stub, {
+            get(stubTarget, stubKey, stubReceiver) {
+              if (stubKey === 'noteCustodyStream') {
+                const note = (...args: unknown[]) =>
+                  (
+                    stubTarget as unknown as {
+                      noteCustodyStream: (...noteArgs: unknown[]) => Promise<void>;
+                    }
+                  ).noteCustodyStream(...args);
+                return (...args: unknown[]) => onCall(() => note(...args));
+              }
+              const value = Reflect.get(stubTarget, stubKey, stubReceiver);
+              return typeof value === 'function' ? value.bind(stubTarget) : value;
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, key, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
 
 /** Stubs asynchronous `storage.list` responses for the options `respond` handles. */
 function stubStorageList(
@@ -284,6 +321,269 @@ it.each(['hot copy', 'dead letter'])(
     );
   }
 );
+
+it('restores custody registration from the checkpoint after a cold wake without registry work', async () => {
+  const stream = uniqueStream('custody-checkpoint-cold');
+  const stub = getStreamDOStub(env, stream);
+  await stub.resumeLegacyDrain(stream);
+  const registry = getRegistryDOStub(env);
+  await expect(registry.listCustodyStreams()).resolves.toContain(stream);
+
+  await abortAllDurableObjects();
+
+  const result = await runInDurableObject(getStreamDOStub(env, stream), async (instance, state) => {
+    let registryCalls = 0;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+          registryCalls += 1;
+          await call();
+        }),
+      },
+    });
+    try {
+      await instance.resumeLegacyDrain(stream);
+      return {
+        registryCalls,
+        checkpoint: await state.storage.get('custody_registration'),
+      };
+    } finally {
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+  expect(result.registryCalls).toBe(0);
+  expect(result.checkpoint).toMatchObject({ stream });
+  await expect(getRegistryDOStub(env).listCustodyStreams()).resolves.toContain(stream);
+});
+
+it('expires the custody checkpoint in memory and storage, then refreshes it', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const start = Date.parse('2027-01-01T00:00:00.000Z');
+  vi.setSystemTime(start);
+  const stream = uniqueStream('custody-checkpoint-expiry');
+  const stub = getStreamDOStub(env, stream);
+  await stub.resumeLegacyDrain(stream);
+
+  let calls = 0;
+  await runInDurableObject(stub, async (instance, state) => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+          calls += 1;
+          await call();
+        }),
+      },
+    });
+    try {
+      vi.setSystemTime(start + CUSTODY_REGISTRATION_TTL_MS - 1);
+      await instance.resumeLegacyDrain(stream);
+      expect(calls).toBe(0);
+      vi.setSystemTime(start + CUSTODY_REGISTRATION_TTL_MS);
+      await instance.resumeLegacyDrain(stream);
+      expect(calls).toBe(1);
+      expect(await state.storage.get('custody_registration')).toMatchObject({
+        stream,
+        registeredAt: start + CUSTODY_REGISTRATION_TTL_MS,
+      });
+    } finally {
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+
+  await abortAllDurableObjects();
+  vi.setSystemTime(start + 2 * CUSTODY_REGISTRATION_TTL_MS);
+  let coldCalls = 0;
+  await runInDurableObject(getStreamDOStub(env, stream), async instance => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+          coldCalls += 1;
+          await call();
+        }),
+      },
+    });
+    try {
+      await instance.resumeLegacyDrain(stream);
+      expect(coldCalls).toBe(1);
+    } finally {
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
+
+it('invalidates custody checkpoints with mismatched identity or jurisdiction', async () => {
+  for (const override of [{ jurisdiction: 'eu' }, { stream: 'sts:production:bundle:other' }]) {
+    const stream = uniqueStream('custody-checkpoint-mismatch');
+    const stub = getStreamDOStub(env, stream);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('legacy_stream', stream);
+      await state.storage.put('custody_registration', {
+        stream,
+        jurisdiction: 'none',
+        registeredAt: Date.now(),
+        ...override,
+      });
+    });
+    let calls = 0;
+    await runInDurableObject(stub, async (instance, state) => {
+      Object.defineProperty(instance, 'env', {
+        configurable: true,
+        value: {
+          ...env,
+          AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+            calls += 1;
+            await call();
+          }),
+        },
+      });
+      try {
+        await instance.resumeLegacyDrain(stream);
+        expect(calls).toBe(1);
+        expect(await state.storage.get('custody_registration')).toMatchObject({
+          stream,
+          jurisdiction: 'none',
+        });
+      } finally {
+        Object.defineProperty(instance, 'env', { configurable: true, value: env });
+      }
+    });
+  }
+});
+
+it('keeps a failed checkpoint write retryable without proving registration', async () => {
+  const stream = uniqueStream('custody-checkpoint-write-failure');
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async (instance, state) => {
+    let calls = 0;
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+          calls += 1;
+          await call();
+        }),
+      },
+    });
+    const restorePut = patchStorageMethod(
+      state.storage,
+      'put',
+      originalPut =>
+        function (this: unknown, ...args: unknown[]) {
+          if (args[0] === 'custody_registration') throw new Error('checkpoint write failed');
+          return originalPut.apply(this, args);
+        }
+    );
+    try {
+      await expect(instance.resumeLegacyDrain(stream)).rejects.toThrow(
+        'custody_registration_failed'
+      );
+      expect(calls).toBe(1);
+      expect(await state.storage.get('custody_registration')).toBeUndefined();
+      expect(await state.storage.get('legacy_drained')).toBeUndefined();
+    } finally {
+      restorePut();
+    }
+    try {
+      await instance.resumeLegacyDrain(stream);
+      expect(calls).toBe(2);
+      expect(await state.storage.get('custody_registration')).toMatchObject({ stream });
+    } finally {
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
+
+it('never checkpoints an ineligible stream name and preserves local success', async () => {
+  const stream = `${uniqueStream('custody-ineligible')}-${'x'.repeat(512)}`;
+  const stub = getStreamDOStub(env, stream);
+  let calls = 0;
+  await runInDurableObject(stub, async (instance, state) => {
+    await state.storage.put('legacy_stream', stream);
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+          calls += 1;
+          await call();
+        }),
+      },
+    });
+    try {
+      // The capability boundary refuses overlong object names, so resume the actor without
+      // routing the overlong stream name through that argument.
+      await instance.resumeLegacyDrain();
+      expect(calls).toBe(0);
+      expect(await state.storage.get('custody_registration')).toBeUndefined();
+      expect(await state.storage.get('legacy_drained')).toMatchObject({ stream });
+    } finally {
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+  await expect(getRegistryDOStub(env).listCustodyStreams()).resolves.not.toContain(stream);
+});
+
+it('coalesces overlapping custody registration for the same actor', async () => {
+  const stream = uniqueStream('custody-checkpoint-coalesce');
+  const stub = getStreamDOStub(env, stream);
+  const enqueuedAt = Date.now();
+  const input = (messageId: string) => ({
+    key: deadLetterKey(stream, new Date(enqueuedAt), messageId),
+    owner: stream,
+    enqueuedAt,
+    messageId,
+    queue: 'kilo-audit-dlq',
+    bytes: new TextEncoder().encode('coalesce custody registration'),
+    disposition: {
+      fate: 'waiting' as const,
+      reason: 'final_dlq_attempt' as const,
+      attempts: 101,
+      final: true,
+      stream,
+      fromSeq: 1,
+      toSeq: 1,
+    },
+  });
+  await runInDurableObject(stub, async instance => {
+    let calls = 0;
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: countingRegistry(env.AUDIT_REGISTRY, async call => {
+          calls += 1;
+          started.resolve();
+          await gate.promise;
+          await call();
+        }),
+      },
+    });
+    try {
+      const first = instance.holdDeadLetterBackup(input('first'));
+      const second = instance.holdDeadLetterBackup(input('second'));
+      await started.promise;
+      // Let the second admission reach registration while the first RPC is still in flight.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(calls).toBe(1);
+      gate.resolve();
+      const outcomes = await Promise.all([first, second]);
+      expect(outcomes).toEqual([{ kind: 'held' }, { kind: 'held' }]);
+      expect(calls).toBe(1);
+    } finally {
+      gate.resolve();
+      Object.defineProperty(instance, 'env', { configurable: true, value: env });
+    }
+  });
+});
 
 it('derives hole custody completeness from scan state and ignores legacy scan_complete', async () => {
   const stream = uniqueStream('custody-holes');

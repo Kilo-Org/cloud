@@ -46,6 +46,9 @@ import {
   UTS_REVIEW_SESSION_START_SCOPE,
   UTS_SECURITY_ANALYSIS_CONTROL_SCOPE,
   UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE,
+  UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE,
+  UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE,
+  UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE,
   type BotSessionApplication,
 } from './work-grants';
 
@@ -1593,17 +1596,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_REVIEW_SESSION_RESUME_SCOPE]: workGrantScope(UTS_REVIEW_SESSION_RESUME_SCOPE),
   [UTS_SECURITY_ANALYSIS_CONTROL_SCOPE]: workGrantScope(UTS_SECURITY_ANALYSIS_CONTROL_SCOPE),
   [UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE]: workGrantScope(UTS_SECURITY_ANALYSIS_INFERENCE_SCOPE),
-  'cloud-agent-next:webhook.creator.execute': workGrantScope(
-    'cloud-agent-next:webhook.creator.execute',
-    true
-  ),
-  'cloud-agent-next:webhook.personal.execute': workGrantScope(
-    'cloud-agent-next:webhook.personal.execute'
-  ),
-  'cloud-agent-next:webhook.org-bot.execute': workGrantScope(
-    'cloud-agent-next:webhook.org-bot.execute',
-    true
-  ),
+  [UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE]: workGrantScope(UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE, true),
+  [UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE]: workGrantScope(UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE),
+  [UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE]: workGrantScope(UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE, true),
   ...Object.fromEntries(
     Object.values(BOT_INFERENCE_SCOPES).flatMap(scope =>
       scope === null ? [] : [[scope, workGrantScope(scope)] as const]
@@ -1711,7 +1706,7 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
         principal: 'session',
         organization: 'required',
       },
-      'cloud-agent-next:webhook.creator.execute'
+      UTS_WEBHOOK_CREATOR_EXECUTE_SCOPE
     ),
     ...workGrantRules(
       {
@@ -1721,7 +1716,7 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
         principal: 'session',
         organization: 'personal',
       },
-      'cloud-agent-next:webhook.personal.execute'
+      UTS_WEBHOOK_PERSONAL_EXECUTE_SCOPE
     ),
     ...workGrantRules(
       {
@@ -1731,7 +1726,7 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
         principal: 'webhook_bot',
         organization: 'required',
       },
-      'cloud-agent-next:webhook.org-bot.execute'
+      UTS_WEBHOOK_ORG_BOT_EXECUTE_SCOPE
     ),
   ],
   web: (Object.keys(BOT_SESSION_APPLICATIONS) as BotSessionApplication[]).flatMap(application => {

@@ -148,7 +148,7 @@ function errorLogFields(error: unknown): {
 } {
   const { error: message, stack } = redactErrorForLog(error);
   const errorClass =
-    error instanceof Error && KNOWN_ERROR_CLASSES.has(error.name)
+    (error instanceof Error || error instanceof DOMException) && KNOWN_ERROR_CLASSES.has(error.name)
       ? error.name
       : UNKNOWN_ERROR_CLASS;
   const errorCode =

@@ -117,13 +117,14 @@ export const WorkflowSettings = (): JSX.Element => {
     }
     let cancelled = false;
     void (async () => {
+      let nextView = derivePendingWorkflowSettingsView({ isLoaded, loadError, workflows });
       try {
-        const view = await deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
-        if (!cancelled) {
-          setResolvedView({ view, workflows });
-        }
+        nextView = await deriveWorkflowSettingsView({ isLoaded, loadError, workflows });
       } catch {
-        // Keep the conservative unapproved view when hashing fails.
+        // Keep the conservative unapproved list when hashing fails.
+      }
+      if (!cancelled) {
+        setResolvedView({ view: nextView, workflows });
       }
     })();
     return () => {
@@ -131,10 +132,12 @@ export const WorkflowSettings = (): JSX.Element => {
     };
   }, [isLoaded, loadError, pendingView.kind, workflows]);
 
-  const view =
-    pendingView.kind === 'list' && resolvedView?.workflows === workflows
-      ? resolvedView.view
-      : pendingView;
+  let view: WorkflowSettingsView = pendingView;
+  if (pendingView.kind === 'list') {
+    // Avoid flashing every workflow as unapproved while approvals resolve.
+    const cachedView = resolvedView?.workflows === workflows ? resolvedView.view : undefined;
+    view = cachedView ?? { kind: 'loading' };
+  }
   const runningConversationIds = useAtomValue(runningConversationIdsAtom);
   const mode = useAtomValue(conversationModeAtom);
   const activeConversationId = useAtomValue(activeConversationIdAtom);

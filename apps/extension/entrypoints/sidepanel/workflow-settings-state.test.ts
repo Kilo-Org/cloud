@@ -36,11 +36,8 @@ describe('workflow settings list item mapping', () => {
     expect(item.isApproved).toBe(false);
   });
 
-  it('marks as approved when approvedScriptHash matches the script hash', async () => {
-    const item = toWorkflowSettingsListItem(
-      workflow({ approvedScriptHash: await hashWorkflowScript('return 1;') }),
-      true
-    );
+  it('carries the approval status into the list item', () => {
+    const item = toWorkflowSettingsListItem(workflow(), true);
     expect(item.isApproved).toBe(true);
   });
 

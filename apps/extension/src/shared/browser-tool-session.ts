@@ -12,14 +12,17 @@ import {
   createSensitiveValueMasker,
   dropPathsSchema,
   dropTargetSchema,
+  MASKED_VALUE,
   maskSnapshotLineName,
   originPatternMatches,
   parseBrowserRef,
   STALE_REF_ERROR,
   toBrowserOrigin,
+  truncatePreservingMask,
   webMcpCallArgumentError,
   webMcpCallArgumentsSchema,
 } from './browser-agent-checks';
+import type { SensitiveValueMaskOptions } from './browser-agent-checks';
 import { runIsolatedAgentProbe } from './browser-agent-isolated-probe-script';
 import { createIsolatedWorldCache, ISOLATED_AGENT_PROBE_RULES } from './browser-agent-probes';
 import type { IsolatedWorldCache } from './browser-agent-probes';
@@ -44,6 +47,8 @@ import { compileSearchPattern, UNSAFE_PATTERN_PROBLEM } from './browser-tool-sea
 import {
   buildDomAriaSnapshotFunction,
   MAX_BROWSER_TOOL_FIND_LINES,
+  MAX_BROWSER_TOOL_FULL_NAME_LENGTH,
+  MAX_BROWSER_TOOL_NAME_LENGTH,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
   renderBrowserAriaSnapshotLine,
 } from './browser-tool-snapshot';
@@ -1110,6 +1115,7 @@ const buildSnapshotPageScript = ({
   boxes,
   depth,
   maxLines,
+  maxNameLength,
   refStart,
   targetSelector,
 }: {
@@ -1117,6 +1123,8 @@ const buildSnapshotPageScript = ({
   readonly depth: number | undefined;
   /** The page stops here: a huge document is neither serialized nor sent whole. */
   readonly maxLines: number;
+  /** `null` keeps names up to the page-side masking cap so the caller can mask them before cutting them. */
+  readonly maxNameLength: number | null;
   readonly refStart: number;
   readonly targetSelector: string | undefined;
 }): string =>
@@ -1125,6 +1133,7 @@ const __buildAria = (root, maxDepth, withBoxes, refStart) => (${SCRIPTING_ARIA_S
   boxes: withBoxes,
   depth: maxDepth,
   maxLines: ${scriptJson(maxLines)},
+  maxNameLength: ${scriptJson(maxNameLength)},
   refStart: refStart,
   root: root,
 });
@@ -3834,9 +3843,10 @@ export const createBrowserToolSession = ({
 
   const maskRenderedScriptingLine = (
     line: BrowserAriaSnapshotLine,
-    mask: (text: string) => string
+    mask: (text: string, options?: SensitiveValueMaskOptions) => string,
+    options?: SensitiveValueMaskOptions
   ): BrowserAriaSnapshotLine => {
-    const name = maskSnapshotLineName(line, mask);
+    const name = maskSnapshotLineName(line, mask, options);
 
     return {
       ...line,
@@ -3850,19 +3860,36 @@ export const createBrowserToolSession = ({
   const renderScriptingLines = (
     lines: readonly BrowserAriaSnapshotLine[],
     {
+      fullNames,
       mask,
+      nameLimit,
       truncatedAt,
     }: {
+      /** Full names of lines whose page-side name was cut, so masking sees the whole value. */
+      readonly fullNames?: ReadonlyMap<BrowserAriaSnapshotLine, string> | undefined;
       readonly mask?: ((text: string) => string) | undefined;
+      /** Cuts a rendered name after masking; unset leaves the page walker's cut in place. */
+      readonly nameLimit?: number | undefined;
       /** The line cap the snapshot was cut at, when it was cut. */
       readonly truncatedAt: number | undefined;
     }
   ): readonly string[] => {
-    const rendered = lines.map(line =>
-      renderBrowserAriaSnapshotLine(
-        mask === undefined ? line : maskRenderedScriptingLine(line, mask)
-      )
-    );
+    const rendered = lines.map(line => {
+      const fullName = fullNames?.get(line);
+      const named = fullName === undefined ? line : { ...line, name: fullName };
+      const maskOptions =
+        fullName !== undefined && fullName.length >= MAX_BROWSER_TOOL_FULL_NAME_LENGTH
+          ? { clipped: true }
+          : undefined;
+      const masked =
+        mask === undefined ? named : maskRenderedScriptingLine(named, mask, maskOptions);
+
+      return renderBrowserAriaSnapshotLine(
+        nameLimit === undefined
+          ? masked
+          : { ...masked, name: truncatePreservingMask(masked.name, nameLimit) }
+      );
+    });
 
     if (truncatedAt !== undefined) {
       rendered.push(`... (snapshot truncated at ${String(truncatedAt)} lines)`);
@@ -4041,6 +4068,7 @@ export const createBrowserToolSession = ({
         boxes,
         depth,
         maxLines,
+        maxNameLength: call.scope === undefined ? MAX_BROWSER_TOOL_NAME_LENGTH : null,
         refStart: scriptingRefCount,
         targetSelector,
       }),
@@ -4108,6 +4136,7 @@ export const createBrowserToolSession = ({
             boxes: false,
             depth: maxDepth,
             maxLines: MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+            maxNameLength: null,
             refStart: 0,
             targetSelector: undefined,
           }),
@@ -4149,28 +4178,53 @@ export const createBrowserToolSession = ({
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,
     });
+    const fullNames = new Map<BrowserAriaSnapshotLine, string>();
+    const boundedLines = spliced.lines.map(line => {
+      if (line.name.length <= MAX_BROWSER_TOOL_NAME_LENGTH) {
+        return line;
+      }
+
+      const bounded = { ...line, name: line.name.slice(0, MAX_BROWSER_TOOL_NAME_LENGTH) };
+
+      fullNames.set(bounded, line.name);
+
+      return bounded;
+    });
     const candidates = [
-      ...new Set(spliced.lines.map(line => line.name.trim()).filter(name => name !== '')),
+      ...new Set(boundedLines.map(line => line.name.trim()).filter(name => name !== '')),
     ];
     const probes =
       isolatedProbe === undefined
         ? { hiddenText: new Set<string>(), sensitiveValues: [] }
         : await readIsolatedSnapshotProbes(isolatedProbe, spliced.readableFrameIds, candidates);
     const sensitiveValueSet = new Set(probes.sensitiveValues);
-    const kept = spliced.lines.flatMap(line => {
+    const keptFullNames = new Map<BrowserAriaSnapshotLine, string>();
+    const kept = boundedLines.flatMap(line => {
       const applied = applyAgentSnapshotLine(line, {
         hiddenText: probes.hiddenText,
         sensitiveValues: sensitiveValueSet,
       });
 
-      return applied === undefined ? [] : [applied];
+      if (applied === undefined) {
+        return [];
+      }
+
+      const fullName = fullNames.get(line);
+
+      if (fullName !== undefined && applied.name !== MASKED_VALUE) {
+        keptFullNames.set(applied, fullName);
+      }
+
+      return [applied];
     });
     const mask =
       probes.sensitiveValues.length === 0
         ? undefined
         : createSensitiveValueMasker(probes.sensitiveValues);
     const lines = renderScriptingLines(kept, {
+      fullNames: keptFullNames,
       mask,
+      nameLimit: MAX_BROWSER_TOOL_NAME_LENGTH,
       truncatedAt: spliced.truncated ? MAX_BROWSER_TOOL_SNAPSHOT_LINES : undefined,
     });
     const dropped = new Set(spliced.readableFrameRefs);

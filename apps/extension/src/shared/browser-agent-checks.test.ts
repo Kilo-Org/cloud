@@ -664,6 +664,25 @@ describe('hidden text and value masking', () => {
     ).toBe(`password=${MASKED_VALUE} longPassword=${MASKED_VALUE}`);
   });
 
+  it('normalizes whitespace in masked values and ignores whitespace-only ones', () => {
+    const mask = createSensitiveValueMasker(['  alpha\t\nbeta  ', '   ', '\t']);
+
+    expect(mask('alpha beta')).toBe(MASKED_VALUE);
+    expect(mask('alpha\tbeta')).toBe(MASKED_VALUE);
+    expect(mask('unchanged')).toBe('unchanged');
+    expect(maskSensitiveValues('unchanged text', ['   ', '\n\t'])).toBe('unchanged text');
+  });
+
+  it('deduplicates normalized values and sorts them longest-first', () => {
+    expect(
+      maskSensitiveValues('alpha beta gamma alpha beta', [
+        'alpha beta',
+        'alpha   beta',
+        'alpha beta gamma',
+      ])
+    ).toBe(`${MASKED_VALUE} ${MASKED_VALUE}`);
+  });
+
   it('ignores empty values and does not mutate the input array', () => {
     const values = ['111', '', '4111 1111 1111 1111'];
     const snapshot = [...values];
@@ -681,5 +700,13 @@ describe('hidden text and value masking', () => {
     );
     expect(maskSensitiveValues(`keep ${MASKED_VALUE}`, ['s', 'ed'])).toBe(`keep ${MASKED_VALUE}`);
     expect(maskSensitiveValues('aa a', ['aa', 'a'])).toBe(`${MASKED_VALUE} ${MASKED_VALUE}`);
+  });
+
+  it('masks a value prefix left at the end of a clipped name only when told it was clipped', () => {
+    const mask = createSensitiveValueMasker(['abcdef']);
+
+    expect(mask('label abc', { clipped: true })).toBe(`label ${MASKED_VALUE}`);
+    expect(mask('label abc')).toBe('label abc');
+    expect(mask(`label ${MASKED_VALUE}`, { clipped: true })).toBe(`label ${MASKED_VALUE}`);
   });
 });

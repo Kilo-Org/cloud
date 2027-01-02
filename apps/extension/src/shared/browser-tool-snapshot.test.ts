@@ -4,8 +4,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { TAB_NOT_INSPECTABLE_ERROR } from './tab-debugger';
 import {
   buildBrowserAriaSnapshot,
+  buildDomAriaSnapshotFunction,
   captureBrowserAriaSnapshot,
   describeUnsupportedFilename,
+  MAX_BROWSER_TOOL_FULL_NAME_LENGTH,
   readPageBoolean,
   renderBrowserAriaSnapshot,
 } from './browser-tool-snapshot';
@@ -1054,6 +1056,34 @@ describe('captureBrowserAriaSnapshot', () => {
     await expect(captureBrowserAriaSnapshot(session, {})).rejects.toThrow(
       TAB_NOT_INSPECTABLE_ERROR
     );
+  });
+});
+
+describe('buildDomAriaSnapshotFunction', () => {
+  it('bounds accumulated and cached names when asked for masking-length names', async () => {
+    const chunk = 'a'.repeat(100);
+    document.body.innerHTML = `<p>${`<span>${chunk}</span>`.repeat(80)}</p>`;
+    const expression = `(${buildDomAriaSnapshotFunction({ format: 'structured', iframePlaceholders: false })})(${JSON.stringify(
+      {
+        boxes: false,
+        depth: null,
+        maxLines: 2000,
+        maxNameLength: null,
+        refStart: 0,
+        rootSelector: null,
+      }
+    )})`;
+    const serialized = await evaluateExpression(expression);
+
+    expect(serialized).toBeTypeOf('string');
+
+    const result = JSON.parse(serialized as string) as {
+      readonly lines: readonly { readonly name: string }[];
+    };
+    const paragraph = result.lines.find(line => line.name.length > 300);
+
+    expect(paragraph?.name).toHaveLength(MAX_BROWSER_TOOL_FULL_NAME_LENGTH);
+    expect(MAX_BROWSER_TOOL_FULL_NAME_LENGTH).toBeGreaterThan(300);
   });
 });
 

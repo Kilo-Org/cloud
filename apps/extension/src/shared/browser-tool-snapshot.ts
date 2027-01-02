@@ -28,6 +28,12 @@ export const MAX_BROWSER_TOOL_SNAPSHOT_LINES = 2000;
 export const MAX_BROWSER_TOOL_RESULT_LENGTH = 60_000;
 /** Characters kept per aria name; a pathological attribute cannot dominate a line. */
 export const MAX_BROWSER_TOOL_NAME_LENGTH = 300;
+/**
+ * Page-side cap for names that must be masked before the display cut: large
+ * enough to carry long field values, bounded so cached subtree text on a deep
+ * page cannot grow without limit.
+ */
+export const MAX_BROWSER_TOOL_FULL_NAME_LENGTH = 4096;
 /** How many aria snapshot lines `browser_find` shows after a match. */
 export const MAX_BROWSER_TOOL_FIND_CONTEXT_LINES = 3;
 /** Lines `browser_find` walks: far past one snapshot's printed lines, still a stop for a pathologically large or deep tree. */
@@ -900,7 +906,8 @@ export const buildDomAriaSnapshotFunction = ({
   var maxDepth = typeof options.depth === 'number' ? options.depth : null;
   var withBoxes = options.boxes === true;
   var rootSelector = typeof options.rootSelector === 'string' ? options.rootSelector : null;
-  var maxNameLength = typeof options.maxNameLength === 'number' ? options.maxNameLength : ${String(MAX_BROWSER_TOOL_NAME_LENGTH)};
+  var maxNameLength = options.maxNameLength === null ? ${String(MAX_BROWSER_TOOL_FULL_NAME_LENGTH)} : (typeof options.maxNameLength === 'number' ? options.maxNameLength : ${String(MAX_BROWSER_TOOL_NAME_LENGTH)});
+  var clipName = function (value) { return value.slice(0, maxNameLength); };
   var refStart = typeof options.refStart === 'number' ? options.refStart : 0;
   var INTERACTIVE_ROLES = ['button','checkbox','combobox','link','listbox','menuitem','option','radio','searchbox','slider','spinbutton','switch','tab','textbox','treeitem'];
   var ROLE_BY_TAG = {
@@ -946,7 +953,7 @@ export const buildDomAriaSnapshotFunction = ({
       segment = {
         hasText: trimmed !== '',
         hasWhitespace: raw.length > 0,
-        text: trimmed.slice(0, maxNameLength),
+        text: clipName(trimmed),
         leading: raw.length > 0 && /\\s/u.test(raw.charAt(0)),
         trailing: raw.length > 0 && /\\s/u.test(raw.charAt(raw.length - 1))
       };
@@ -966,13 +973,12 @@ export const buildDomAriaSnapshotFunction = ({
         }
         if (!hasText) {
           if (pendingSpace || child.leading) { leading = true; }
-          if (text.length < maxNameLength) { text += child.text.slice(0, maxNameLength - text.length); }
           hasText = true;
-        } else {
-          if (pendingSpace || child.leading) {
-            if (text.length < maxNameLength) { text += ' '; }
-          }
-          if (text.length < maxNameLength) { text += child.text.slice(0, maxNameLength - text.length); }
+        } else if (pendingSpace || child.leading) {
+          if (text.length < maxNameLength) { text += ' '; }
+        }
+        if (text.length < maxNameLength) {
+          text += child.text.slice(0, maxNameLength - text.length);
         }
         pendingSpace = child.trailing;
       }
@@ -1003,21 +1009,21 @@ export const buildDomAriaSnapshotFunction = ({
   };
   var accessibleNameOf = function (element) {
     var labelled = collapse(element.getAttribute('aria-label'));
-    if (labelled !== '') { return labelled.slice(0, maxNameLength); }
+    if (labelled !== '') { return clipName(labelled); }
     var fromLabel = collapse(labelOf(element));
-    if (fromLabel !== '') { return fromLabel.slice(0, maxNameLength); }
+    if (fromLabel !== '') { return clipName(fromLabel); }
     var alt = collapse(element.getAttribute('alt'));
-    if (alt !== '') { return alt.slice(0, maxNameLength); }
+    if (alt !== '') { return clipName(alt); }
     var tag = element.tagName.toLowerCase();
     if (tag === 'input' || tag === 'select' || tag === 'textarea') {
       var type = (element.getAttribute('type') || '').toLowerCase();
-      if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) { return collapse(element.value).slice(0, maxNameLength); }
+      if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) { return clipName(collapse(element.value)); }
       var placeholder = collapse(element.getAttribute('placeholder'));
-      if (placeholder !== '') { return placeholder.slice(0, maxNameLength); }
+      if (placeholder !== '') { return clipName(placeholder); }
       var title = element.getAttribute('title');
-      return title === null ? '' : collapse(title).slice(0, maxNameLength);
+      return title === null ? '' : clipName(collapse(title));
     }
-    return textOf(element).slice(0, maxNameLength);
+    return clipName(textOf(element));
   };
   var selectorOf = function (element) {
     var parts = [];

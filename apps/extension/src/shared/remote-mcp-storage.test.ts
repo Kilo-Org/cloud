@@ -388,8 +388,14 @@ describe('remote MCP storage', () => {
       },
     }));
 
-    expect(storage.writes).toStrictEqual([savedServerToolsKey, REMOTE_MCP_STORAGE_KEY]);
-    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual(legacyTools);
+    expect(storage.writes).toStrictEqual([
+      savedServerToolsKey,
+      REMOTE_MCP_TOOLS_STORAGE_KEY,
+      REMOTE_MCP_STORAGE_KEY,
+    ]);
+    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toStrictEqual({
+      tools: { [sibling.id]: sibling.cachedTools },
+    });
     await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
       servers: [
         {

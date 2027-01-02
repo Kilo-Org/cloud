@@ -869,6 +869,7 @@ export const updateRemoteMcpStore = <Result>(
       const previousById = new Map(store.servers.map(server => [server.id, server]));
       const nextIds = new Set<string>();
       const resetIds = new Set<string>();
+      const migratedLegacyIds = new Set<string>();
       const mutations: ToolMutation[] = [];
       let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
       for (const server of normalizedNext.servers) {
@@ -898,6 +899,9 @@ export const updateRemoteMcpStore = <Result>(
             (source === 'legacy' && hadStoredTools && server.cachedTools.length === 0)
           : !cachedToolValueEqual(previousValue, boundedTools);
         if (toolsChanged) {
+          if (source === 'legacy') {
+            migratedLegacyIds.add(server.id);
+          }
           mutations.push({
             key: remoteMcpToolsItemStoreKey(account, server.id),
             previous: previousValue,
@@ -918,7 +922,11 @@ export const updateRemoteMcpStore = <Result>(
         }
       }
       let { legacyTools, legacyToolsPresent, legacyToolsValue } = snapshot;
-      const legacyPruneCandidates = new Set<string>([...removedIds, ...resetIds]);
+      const legacyPruneCandidates = new Set<string>([
+        ...removedIds,
+        ...resetIds,
+        ...migratedLegacyIds,
+      ]);
       if (!snapshot.legacyToolsLoaded && legacyPruneCandidates.size > 0) {
         legacyToolsValue = await storageArea.getItem(legacyToolsKey);
         if (accountScopeGeneration() !== generation) {

@@ -582,11 +582,11 @@
               "key": {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 256
+                "maxLength": 128
               },
               "value": {
                 "type": "string",
-                "maxLength": 10000
+                "maxLength": 8192
               },
               "isSecret": {
                 "type": "boolean"
@@ -630,7 +630,7 @@
           }
         },
         "commands": {
-          "maxItems": 21,
+          "maxItems": 40,
           "type": "array",
           "items": {
             "type": "string",
@@ -2474,7 +2474,7 @@
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
         "commands": {
-          "maxItems": 21,
+          "maxItems": 40,
           "type": "array",
           "items": {
             "type": "string",
@@ -2689,11 +2689,11 @@
         "key": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 256
+          "maxLength": 128
         },
         "value": {
           "type": "string",
-          "maxLength": 10000
+          "maxLength": 8192
         },
         "isSecret": {
           "type": "boolean"
@@ -36606,6 +36606,11 @@
                   }
                 ]
               }
+            },
+            "expectedPolicyRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
             }
           },
           "required": [
@@ -36629,9 +36634,10 @@
       "userids",
       "modelpolicy",
       "namedpolicyassignments",
-      "namedpolicydrafts"
+      "namedpolicydrafts",
+      "expectedpolicyrevision"
     ],
-    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts"
+    "searchBlob": "organizations.groups.updateDetails Update a group's details including its members. Use to edit a group and its membership. organizations groups updatedetails organizationid groupid name description userids modelpolicy namedpolicyassignments namedpolicydrafts expectedpolicyrevision organizationId groupId name description userIds modelPolicy namedPolicyAssignments namedPolicyDrafts expectedPolicyRevision"
   },
   "organizations.groups.updateMetadata": {
     "path": "organizations.groups.updateMetadata",

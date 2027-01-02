@@ -41,7 +41,9 @@ function reasoningOptionsFor(
 ): ReasoningOption[] | undefined {
   // Prefer the variant's own metadata; only fall back to the base ID on a miss.
   const resolvedModelId = resolveCatalogModelId(models, model);
-  const reasoning = models[resolvedModelId]?.reasoning;
+  const reasoning = Object.hasOwn(models, resolvedModelId)
+    ? models[resolvedModelId]?.reasoning
+    : undefined;
   if (!reasoning) {
     return undefined;
   }
@@ -80,7 +82,10 @@ async function getVercelOnlyReasoningOptions(
     getVercelModelsMetadataFromDatabase(),
     getVercelModelIdOverrides(),
   ]);
-  const vercelModel = vercelModels[mapResolvedModelIdToVercel(model, overrides)];
+  const vercelModelId = mapResolvedModelIdToVercel(model, overrides);
+  const vercelModel = Object.hasOwn(vercelModels, vercelModelId)
+    ? vercelModels[vercelModelId]
+    : undefined;
   const [vercelOnlyModel] = vercelModel
     ? findVercelOnlyModels({
         openRouterModelIds,

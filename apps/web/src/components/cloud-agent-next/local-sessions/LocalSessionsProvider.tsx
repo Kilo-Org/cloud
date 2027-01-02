@@ -12,6 +12,8 @@ import {
   type ReactNode,
 } from 'react';
 import { v4 as uuidv4 } from 'uuid';
+import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { formatSessionError, parseCustomerBillingFailure } from '@kilocode/cloud-agent-sdk';
 import { generateMessageId } from '@kilocode/cloud-agent-sdk/message-id';
 import { generateKiloSessionId } from '@kilocode/session-ingest-contracts';
@@ -48,8 +50,8 @@ type LocalSessionsValue = {
   localSessions: readonly LocalSession[];
   /** False until stored sessions of this tab are back; a page connects only after. */
   restored: boolean;
-  /** Adds the session under a new client id and sends its request. Returns the id. */
-  createLocalSession: (draft: LocalSessionDraft) => string;
+  /** Adds the session under a new client id and sends its request. Returns null once retired. */
+  createLocalSession: (draft: LocalSessionDraft) => string | null;
   setLocalComposer: (kiloSessionId: string, composer: LocalComposerSettings | null) => void;
   /**
    * Retries a failed session and returns the id it continues under. A failure with
@@ -102,12 +104,15 @@ function failedSync(error: unknown, canReleaseUploads: boolean): LocalSessionSyn
 
 export function LocalSessionsProvider({
   storageKey,
+  currentUserId,
   send,
   onAdopted,
   onDiscard,
   children,
 }: {
   storageKey: string;
+  /** The server-rendered account this storage key belongs to. */
+  currentUserId: string;
   send: SendLocalSession;
   /** The server created a session under its own id (an older server). */
   onAdopted: (localId: string, serverId: string) => void;
@@ -127,6 +132,12 @@ export function LocalSessionsProvider({
     []
   );
   const mountedRef = useRef(true);
+  const retiredRef = useRef(false);
+  const initialViewerIdentityCheckedRef = useRef(false);
+  // While the viewer identity is unknown, stored sessions stay in storage unseen.
+  const preserveStoredSessionsRef = useRef(false);
+  const unseenStoredSessionsRef = useRef<readonly LocalSession[]>([]);
+  const viewer = useBrowserViewer();
   const pendingRetriesRef = useRef(new Set<() => void>());
   // Resolves false when cleanup cancels the wait, so the caller stops retrying.
   const waitForRetry = useCallback(
@@ -164,7 +175,7 @@ export function LocalSessionsProvider({
       for (let tries = 0; ; tries++) {
         try {
           const serverId = await sendRef.current(session, attempt);
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || retiredRef.current) return;
           if (serverId === attempt.kiloSessionId) {
             settle({ state: 'synced' });
           } else {
@@ -173,7 +184,7 @@ export function LocalSessionsProvider({
           }
           return;
         } catch (error) {
-          if (!mountedRef.current) return;
+          if (!mountedRef.current || retiredRef.current) return;
           const delay = IN_PROGRESS_RETRY_DELAYS_MS[tries];
           if (delay === undefined || !isCloudSessionCreationInProgressError(error)) {
             settle(failedSync(error, canReleaseUploads));
@@ -181,28 +192,109 @@ export function LocalSessionsProvider({
           }
           canReleaseUploads = false;
           if (!(await waitForRetry(delay))) return;
-          if (!mountedRef.current || !localSessionsRef.current.some(isCurrent)) return;
+          if (
+            !mountedRef.current ||
+            retiredRef.current ||
+            !localSessionsRef.current.some(isCurrent)
+          ) {
+            return;
+          }
         }
       }
     },
     [updateLocalSessions, waitForRetry]
   );
 
+  const retireLocalSessions = useCallback(() => {
+    retiredRef.current = true;
+    preserveStoredSessionsRef.current = false;
+    unseenStoredSessionsRef.current = [];
+    for (const cancel of [...pendingRetriesRef.current]) cancel();
+    pendingRetriesRef.current.clear();
+    updateLocalSessions(() => []);
+    setDiscardedPrompt(null);
+    writeStoredLocalSessions(storageKey, []);
+  }, [storageKey, updateLocalSessions]);
+
   // Runs before the page's next layout effects, so a reloaded page sees its local
-  // session before it decides whether to connect.
+  // session before it decides whether to connect. Stored sessions belong to the
+  // server-rendered account, so they are only restored once the viewer resolves to it.
   useLayoutEffect(() => {
+    if (initialViewerIdentityCheckedRef.current) return;
+    if (viewer.status === 'loading') return;
+    if (
+      viewer.status === 'authenticated' &&
+      viewer.kiloUserId === undefined &&
+      !viewer.identityUnavailable
+    ) {
+      return;
+    }
+    if (
+      viewer.status === 'unauthenticated' ||
+      (viewer.kiloUserId !== undefined && viewer.kiloUserId !== currentUserId)
+    ) {
+      initialViewerIdentityCheckedRef.current = true;
+      retireLocalSessions();
+      setRestored(true);
+      return;
+    }
+    if (viewer.kiloUserId === undefined) {
+      // The viewer settled without naming its account, so stored drafts stay off this
+      // page without being discarded. The page still works for new sessions, and a
+      // later resolution checks the identity again.
+      if (!restored) {
+        preserveStoredSessionsRef.current = true;
+        const visibleIds = new Set(localSessionsRef.current.map(session => session.kiloSessionId));
+        unseenStoredSessionsRef.current = readStoredLocalSessions(storageKey).filter(
+          session => !visibleIds.has(session.kiloSessionId)
+        );
+        setRestored(true);
+      }
+      return;
+    }
+    initialViewerIdentityCheckedRef.current = true;
+    preserveStoredSessionsRef.current = false;
+    unseenStoredSessionsRef.current = [];
     const stored = readStoredLocalSessions(storageKey).filter(
       session => session.sync.state !== 'synced'
     );
-    updateLocalSessions(() => stored);
+    const existingIds = new Set(localSessionsRef.current.map(session => session.kiloSessionId));
+    updateLocalSessions(previous => {
+      const previousById = new Map(
+        previous.map(session => [session.kiloSessionId, session] as const)
+      );
+      const restoredSessions = stored.map(
+        session => previousById.get(session.kiloSessionId) ?? session
+      );
+      const storedIds = new Set(stored.map(session => session.kiloSessionId));
+      const created = previous.filter(session => !storedIds.has(session.kiloSessionId));
+      return created.length === 0 ? restoredSessions : [...restoredSessions, ...created];
+    });
     setRestored(true);
     for (const session of stored) {
-      if (session.sync.state === 'syncing') void run(session, attemptOf(session));
+      if (session.sync.state === 'syncing' && !existingIds.has(session.kiloSessionId)) {
+        void run(session, attemptOf(session));
+      }
     }
-  }, [run, storageKey, updateLocalSessions]);
+  }, [
+    currentUserId,
+    retireLocalSessions,
+    restored,
+    run,
+    storageKey,
+    updateLocalSessions,
+    viewer.identityUnavailable,
+    viewer.kiloUserId,
+    viewer.status,
+  ]);
 
   useEffect(() => {
-    if (restored) writeStoredLocalSessions(storageKey, localSessions);
+    if (!restored) return;
+    if (preserveStoredSessionsRef.current) {
+      writeStoredLocalSessions(storageKey, [...unseenStoredSessionsRef.current, ...localSessions]);
+      return;
+    }
+    writeStoredLocalSessions(storageKey, localSessions);
   }, [localSessions, restored, storageKey]);
 
   useEffect(() => {
@@ -216,6 +308,7 @@ export function LocalSessionsProvider({
 
   const createLocalSession = useCallback(
     (draft: LocalSessionDraft) => {
+      if (!restored || retiredRef.current) return null;
       const attempt = newAttempt();
       const session: LocalSession = {
         ...draft,
@@ -227,11 +320,12 @@ export function LocalSessionsProvider({
       void run(session, attempt, true);
       return attempt.kiloSessionId;
     },
-    [run, updateLocalSessions]
+    [restored, run, updateLocalSessions]
   );
 
   const retryLocalSession = useCallback(
     (kiloSessionId: string) => {
+      if (!restored || retiredRef.current) return null;
       const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
       if (!session || session.sync.state !== 'failed') return null;
 
@@ -249,7 +343,7 @@ export function LocalSessionsProvider({
       void run(retried, attempt, session.sync.canReleaseUploads === true);
       return attempt.kiloSessionId;
     },
-    [run, updateLocalSessions]
+    [restored, run, updateLocalSessions]
   );
 
   const setLocalComposer = useCallback(
@@ -265,6 +359,7 @@ export function LocalSessionsProvider({
 
   const discardLocalSession = useCallback(
     (kiloSessionId: string) => {
+      if (retiredRef.current) return;
       const session = localSessionsRef.current.find(item => item.kiloSessionId === kiloSessionId);
       if (!session) return;
       updateLocalSessions(previous =>
@@ -280,6 +375,7 @@ export function LocalSessionsProvider({
   );
 
   const clearDiscardedPrompt = useCallback(() => setDiscardedPrompt(null), []);
+  useRetireSecretDrafts(retireLocalSessions, { skipInitial: true });
 
   const settleLocalSessions = useCallback(
     (listedIds: ReadonlySet<string>, openSessionId: string | null) => {

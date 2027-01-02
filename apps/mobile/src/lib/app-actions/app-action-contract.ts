@@ -94,6 +94,7 @@ export type AppActionResult =
         | 'no-repository'
         | 'not-a-pull-request'
         | 'unknown-session'
+        | 'cancelled'
         | 'start-cancelled'
         | 'start-failed';
       message: string;
@@ -109,7 +110,7 @@ export function appActionOutcome(result: AppActionResult): AppActionOutcome {
       ? 'started'
       : 'completed';
   }
-  return result.code === 'start-cancelled' ? 'cancelled' : 'refused';
+  return result.code === 'start-cancelled' || result.code === 'cancelled' ? 'cancelled' : 'refused';
 }
 
 /** The four query fields an action URL or payload can carry. */

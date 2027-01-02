@@ -7,6 +7,7 @@ import {
   SANDBOX_FILE_PATH_MAX_LENGTH,
   controlPlaneAnswerReplySchema,
   controlPlaneEventsNotificationSchema,
+  controlPlanePromptPayloadSchema,
   controlPlaneWrapperFrameSchema,
   isForbiddenWorkspacePathComponent,
   parseWorkspacePath,
@@ -34,6 +35,16 @@ describe('control plane payload bounds', () => {
       controlPlaneEventsNotificationSchema.safeParse({ events: events(length) }).success;
     expect(notification(CONTROL_PLANE_MAX_BATCH_EVENTS)).toBe(true);
     expect(notification(CONTROL_PLANE_MAX_BATCH_EVENTS * 10)).toBe(false);
+  });
+
+  it('bounds the prompt agent variant to the shared runtime agent variant length', () => {
+    const payload = (variant: string) => ({
+      messageId: 'msg_1',
+      turn: { type: 'prompt', prompt: '' },
+      agent: { mode: 'code', model: 'a/b', variant },
+    });
+    expect(controlPlanePromptPayloadSchema.safeParse(payload('x'.repeat(50))).success).toBe(true);
+    expect(controlPlanePromptPayloadSchema.safeParse(payload('x'.repeat(51))).success).toBe(false);
   });
 
   it.each([

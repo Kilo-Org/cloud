@@ -41,7 +41,6 @@ type HistoryTicketKind = 'deferred' | 'immediate';
 type HistoryRender = (page: MessagePage, info: Kilo2Session) => void | Promise<void>;
 type HistoryTicket = {
   kind: HistoryTicketKind;
-  generation: number;
   cancelled: boolean;
   committed: boolean;
   rendered: boolean;
@@ -62,7 +61,6 @@ type HistoryInFlight = {
 };
 type HistoryState = {
   id: string;
-  generation: number;
   queued: HistoryTicket[];
   timer?: ReturnType<typeof setTimeout>;
   inFlight?: HistoryInFlight;
@@ -71,8 +69,7 @@ type HistoryState = {
   disposed: boolean;
   lifetime: AbortController;
   latestInfo?: Kilo2Session;
-  cache?: { page: MessagePage; expiresAt: number; generation: number };
-  lastUsed: number;
+  cacheExpiresAt?: number;
 };
 const drainMarkerSchema = z.object({ sessionID: z.string(), token: z.string().min(1).max(128) });
 const textDeltaSchema = z.object({
@@ -324,7 +321,6 @@ export function createKilo2EventFeed(
     }
   }
   function touchHistoryState(state: HistoryState) {
-    state.lastUsed = now();
     historyStates.delete(state.id);
     historyStates.set(state.id, state);
   }
@@ -340,7 +336,9 @@ export function createKilo2EventFeed(
         state.timer !== undefined ||
         state.queued.some(ticket => !ticket.cancelled);
       if (hasWork) continue;
-      if (!state.cache || state.cache.expiresAt <= current) historyStates.delete(id);
+      if (state.cacheExpiresAt === undefined || state.cacheExpiresAt <= current) {
+        historyStates.delete(id);
+      }
     }
   }
   function disposeHistory(id: string) {
@@ -398,13 +396,11 @@ export function createKilo2EventFeed(
     evictHistoryStateIfNeeded();
     const state: HistoryState = {
       id,
-      generation: 0,
       queued: [],
       trailing: false,
       stale: false,
       disposed: false,
       lifetime: new AbortController(),
-      lastUsed: now(),
     };
     historyStates.set(id, state);
     return state;
@@ -415,7 +411,6 @@ export function createKilo2EventFeed(
     void done.promise.catch(() => undefined);
     return {
       kind,
-      generation: 0,
       cancelled: false,
       committed: false,
       rendered: false,
@@ -523,8 +518,6 @@ export function createKilo2EventFeed(
   function enqueueHistory(id: string, kind: HistoryTicketKind): HistoryTicket {
     const state = getHistoryState(id);
     const ticket = createHistoryTicket(kind);
-    state.generation += 1;
-    ticket.generation = state.generation;
     compactQueuedHistory(state);
     while (state.queued.length >= MAX_PENDING_HISTORY_REQUESTS) {
       const index = state.queued.findIndex(
@@ -644,7 +637,6 @@ export function createKilo2EventFeed(
       controller.abort(new Error(`Kilo v2 read timed out after ${readTimeoutMs}ms`));
     }, readTimeoutMs);
     const readSignal = AbortSignal.any([signal, state.lifetime.signal, controller.signal]);
-    const batchGeneration = state.generation;
     const batchDone = Promise.withResolvers<void>();
     const inFlight: HistoryInFlight = {
       tickets,
@@ -676,7 +668,7 @@ export function createKilo2EventFeed(
           throw new Error('Kilo v2 read cancelled');
         if (!page) throw new Error('Kilo v2 read returned no page');
         if (!tickets.some(ticket => !ticket.cancelled)) {
-          state.cache = undefined;
+          state.cacheExpiresAt = undefined;
           return;
         }
         const hasImmediate = tickets.some(
@@ -685,20 +677,16 @@ export function createKilo2EventFeed(
         const hasNewer = state.stale || state.queued.some(ticket => !ticket.cancelled);
         if (hasNewer && !hasImmediate) {
           requeueHistoryTickets(state, tickets);
-          state.cache = undefined;
+          state.cacheExpiresAt = undefined;
           return;
         }
         await renderHistoryBatch(state, tickets, page);
         if (state.stale) requeueHistoryTickets(state, selectStaleHistoryTickets(tickets));
         const newerAfterRender = state.stale || state.queued.some(ticket => !ticket.cancelled);
         if (!state.disposed && !signal.aborted && !newerAfterRender) {
-          state.cache = {
-            page,
-            expiresAt: now() + messageCacheTtlMs,
-            generation: batchGeneration,
-          };
+          state.cacheExpiresAt = now() + messageCacheTtlMs;
         } else {
-          state.cache = undefined;
+          state.cacheExpiresAt = undefined;
         }
       } catch (error) {
         failure = error;
@@ -710,7 +698,7 @@ export function createKilo2EventFeed(
           } else if (!ticket.cancelled) ticket.resolveDone();
         }
         if (!cancelledByAbort) {
-          state.cache = undefined;
+          state.cacheExpiresAt = undefined;
           if (tickets.some(ticket => ticket.kind === 'deferred' && !ticket.cancelled))
             log(
               `kilo2 feed phase=frame_failed error=${error instanceof Error ? error.message : String(error)}`

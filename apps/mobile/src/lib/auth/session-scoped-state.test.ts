@@ -194,7 +194,7 @@ import {
   writeSession,
 } from '@/lib/ssh/session/session-store';
 import { trackInFlightConnect, waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { SSH_SESSION_OWNER_KEY } from '@/lib/storage-keys';
+import { SSH_SESSION_OWNER_KEY, SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY } from '@/lib/storage-keys';
 import {
   clearSessionScopedState,
   clearSystemSearchIndexOnSignedOutLaunch,
@@ -782,6 +782,17 @@ describe('clearSessionScopedState', () => {
     expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
   });
 
+  it('drops the stored system search organization evidence', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    await clearSessionScopedState();
+
+    expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+  });
+
   it('drops the OS launcher surfaces and the durable last-session records', () => {
     // The shortcuts/tile labels and the two records belong to the account that
     // wrote them, and both boundaries drop them with the other account-scoped
@@ -953,6 +964,19 @@ describe('clearSystemSearchIndexOnSignedOutLaunch', () => {
     // Siri for the whole signed-out window.
     clearSystemSearchIndexOnSignedOutLaunch();
     expect(sessionCatalogMock.clearNativeSessionCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-runs the stored system search organization evidence delete for the signed-out launch', async () => {
+    secureStoreMock.items.set(
+      SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY,
+      JSON.stringify({ version: 1, organizations: ['org-1'] })
+    );
+
+    clearSystemSearchIndexOnSignedOutLaunch();
+
+    await vi.waitFor(() => {
+      expect(secureStoreMock.items.has(SYSTEM_SEARCH_KNOWN_ORGANIZATIONS_KEY)).toBe(false);
+    });
   });
 
   it('re-runs the OS launcher-surface clear for the signed-out launch', () => {

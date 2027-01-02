@@ -137,9 +137,12 @@ class SourceAnalyzer {
     this.program = program;
     this.scopeOf = new WeakMap();
     this.functionScope = new Map();
+    this.functionParameters = new Map();
     this.functionCalls = new Map();
     this.callNodes = [];
     this.conditionalDepth = 0;
+    this.currentFunction = null;
+    this.crossFunctionEvents = [];
     this.globalScope = this.createScope(null);
     this.visit(program, this.globalScope);
     for (const entry of this.callNodes) {
@@ -152,10 +155,83 @@ class SourceAnalyzer {
         this.functionCalls.set(fn, calls);
       }
       calls.push({
+        node: entry.node,
         args: entry.node.arguments,
         scope: entry.scope,
         position: entry.node.start,
+        conditional: entry.conditional,
+        ownerFunction: entry.ownerFunction,
       });
+    }
+    this.expandCrossFunctionEvents();
+    this.propagateAliasMutations();
+  }
+
+  expandCrossFunctionEvents() {
+    for (const { binding, event } of this.crossFunctionEvents) {
+      const list =
+        event.kind === 'reassignment' ? binding.reassignments : binding.memberAssignments;
+      const index = list.indexOf(event);
+      if (index !== -1) list.splice(index, 1);
+      const calls = event.ownerFunction ? this.functionCalls.get(event.ownerFunction) : null;
+      if (!calls) continue;
+      for (const call of calls) {
+        list.push({
+          ...event,
+          appliedAt: call.position,
+          aliasSource: event,
+          aliasCall: call.node,
+          conditional:
+            event.conditional ||
+            call.conditional ||
+            binding.declarationFunction !== (call.ownerFunction ?? null),
+        });
+      }
+    }
+  }
+
+  propagateAliasMutations() {
+    let changed = true;
+    let iterations = 0;
+    while (changed && iterations < 100) {
+      changed = false;
+      iterations++;
+      for (const entry of this.callNodes) {
+        if (entry.node.type !== 'CallExpression') continue;
+        const fn = this.resolveCalleeFunction(entry.node.callee, entry.scope, entry.node.start);
+        if (!fn) continue;
+        const params = this.functionParameters.get(fn);
+        if (!params || params.length === 0) continue;
+        const args = entry.node.arguments ?? [];
+        for (const paramBinding of params) {
+          if (paramBinding.paramIndex === null || paramBinding.paramIndex === undefined) continue;
+          if ((paramBinding.path ?? []).length > 0) continue;
+          const argument = args[paramBinding.paramIndex];
+          if (!argument || argument.type === 'SpreadElement') continue;
+          const argValue = unwrap(argument);
+          if (argValue?.type !== 'Identifier') continue;
+          const argBinding = this.resolveBinding(argValue.name, entry.scope);
+          if (!argBinding) continue;
+          for (const assignment of paramBinding.memberAssignments) {
+            const source = assignment.aliasSource ?? assignment;
+            const already = argBinding.memberAssignments.some(
+              existing => existing.aliasSource === source && existing.aliasCall === entry.node
+            );
+            if (already) continue;
+            argBinding.memberAssignments.push({
+              ...assignment,
+              aliasSource: source,
+              aliasCall: entry.node,
+              appliedAt: entry.node.start,
+              conditional:
+                (assignment.conditional ?? false) ||
+                entry.conditional ||
+                argBinding.declarationFunction !== (entry.ownerFunction ?? null),
+            });
+            changed = true;
+          }
+        }
+      }
     }
   }
 
@@ -174,6 +250,7 @@ class SourceAnalyzer {
     }
     const binding = {
       ...attributes,
+      declarationFunction: attributes.declarationFunction ?? this.currentFunction ?? null,
       scope,
       reassignments: [],
       memberAssignments: [],
@@ -223,25 +300,30 @@ class SourceAnalyzer {
   bindPattern(pattern, context) {
     if (!pattern) return;
     switch (pattern.type) {
-      case 'Identifier':
+      case 'Identifier': {
+        const path = context.path ?? [];
+        const defaultBase = context.defaultPath ?? [];
         this.declareBinding(context.scope, {
           name: pattern.name,
           kind: context.kind,
           init: context.defaultInit ?? null,
+          initPath: context.defaultInit ? path.slice(defaultBase.length) : [],
           locationScope: context.defaultScope ?? context.scope,
           locationStart: context.defaultPos ?? pattern.start,
           functionNode: context.functionNode ?? null,
           paramIndex: context.paramIndex ?? null,
           ownerFunction: context.ownerFunction ?? null,
-          path: context.path ?? [],
+          path,
         });
         return;
+      }
       case 'AssignmentPattern':
         this.bindPattern(pattern.left, {
           ...context,
           defaultInit: pattern.right,
           defaultScope: context.scope,
           defaultPos: pattern.left.start,
+          defaultPath: context.path ?? [],
         });
         return;
       case 'ObjectPattern':
@@ -330,14 +412,16 @@ class SourceAnalyzer {
     this.bindPattern(declarator.id, {
       kind: 'variable',
       scope,
-      defaultInit: null,
+      defaultInit: declarator.init ?? null,
       defaultScope: scope,
       defaultPos: declarator.start,
+      defaultPath: [],
       path: [],
     });
   }
 
   visitFunction(node, parentScope) {
+    const previousFunction = this.currentFunction;
     const functionScope = this.createScope(parentScope);
     this.functionScope.set(node, functionScope);
     if (node.type === 'FunctionDeclaration' && node.id) {
@@ -356,6 +440,7 @@ class SourceAnalyzer {
           paramIndex: null,
           ownerFunction: null,
           path: [],
+          declarationFunction: previousFunction,
         });
       }
     } else if (node.type === 'FunctionExpression' && node.id) {
@@ -371,23 +456,34 @@ class SourceAnalyzer {
         path: [],
       });
     }
-    const params = node.params ?? [];
-    for (let index = 0; index < params.length; index++) {
-      const param = params[index];
-      if (!param) continue;
-      this.bindPattern(param, {
-        kind: 'parameter',
-        scope: functionScope,
-        paramIndex: index,
-        ownerFunction: node,
-        path: [],
-        defaultInit: null,
-        defaultScope: functionScope,
-        defaultPos: param.start ?? node.start,
-      });
-      this.visitPatternDefaults(param, functionScope);
+    this.currentFunction = node;
+    try {
+      const params = node.params ?? [];
+      for (let index = 0; index < params.length; index++) {
+        const param = params[index];
+        if (!param) continue;
+        this.bindPattern(param, {
+          kind: 'parameter',
+          scope: functionScope,
+          paramIndex: index,
+          ownerFunction: node,
+          path: [],
+          defaultInit: null,
+          defaultScope: functionScope,
+          defaultPos: param.start ?? node.start,
+        });
+        this.visitPatternDefaults(param, functionScope);
+      }
+      this.functionParameters.set(
+        node,
+        [...functionScope.bindings.values()].filter(
+          binding => binding.kind === 'parameter' && binding.ownerFunction === node
+        )
+      );
+      if (node.body) this.visit(node.body, functionScope);
+    } finally {
+      this.currentFunction = previousFunction;
     }
-    if (node.body) this.visit(node.body, functionScope);
   }
 
   visitConditional(node, scope, visit) {
@@ -512,7 +608,13 @@ class SourceAnalyzer {
         return;
       case 'CallExpression':
       case 'NewExpression':
-        this.callNodes.push({ node, scope, position: node.start });
+        this.callNodes.push({
+          node,
+          scope,
+          position: node.start,
+          conditional: this.conditionalDepth > 0,
+          ownerFunction: this.currentFunction ?? null,
+        });
         break;
       default:
         break;
@@ -526,14 +628,20 @@ class SourceAnalyzer {
     if (left.type === 'Identifier') {
       const binding = this.resolveBinding(left.name, scope);
       if (!binding) return;
-      binding.reassignments.push({
+      const event = {
         kind: 'reassignment',
         start: node.start,
         end: node.end,
         right: node.right,
         scope,
+        operator: node.operator,
+        ownerFunction: this.currentFunction ?? null,
         conditional: this.conditionalDepth > 0,
-      });
+      };
+      binding.reassignments.push(event);
+      if (binding.declarationFunction !== (this.currentFunction ?? null)) {
+        this.crossFunctionEvents.push({ binding, event });
+      }
       return;
     }
     if (left.type !== 'MemberExpression') return;
@@ -541,15 +649,21 @@ class SourceAnalyzer {
     if (object?.type !== 'Identifier') return;
     const binding = this.resolveBinding(object.name, scope);
     if (!binding) return;
-    binding.memberAssignments.push({
+    const event = {
       kind: 'member',
       start: node.start,
       end: node.end,
       property: this.memberPropertyName(left, scope, node.start),
       right: node.right,
       scope,
+      operator: node.operator,
+      ownerFunction: this.currentFunction ?? null,
       conditional: this.conditionalDepth > 0,
-    });
+    };
+    binding.memberAssignments.push(event);
+    if (binding.declarationFunction !== (this.currentFunction ?? null)) {
+      this.crossFunctionEvents.push({ binding, event });
+    }
   }
 
   memberPropertyName(member, scope, position) {
@@ -587,26 +701,34 @@ class SourceAnalyzer {
   }
 
   resolveEffectiveBinding(binding, position) {
+    const eventStart = entry => entry.appliedAt ?? entry.start;
+    const eventEnd = entry => entry.appliedAt ?? entry.end;
     const events = [...binding.reassignments, ...binding.memberAssignments]
-      .filter(entry => entry.end <= position)
-      .sort((left, right) => left.start - right.start || left.end - right.end);
+      .filter(entry => eventEnd(entry) <= position)
+      .sort(
+        (left, right) => eventStart(left) - eventStart(right) || eventEnd(left) - eventEnd(right)
+      );
     let candidates = [
       {
         init: binding.init,
         scope: binding.locationScope ?? binding.scope,
         pos: binding.locationStart ?? -1,
+        initPath: binding.initPath ?? [],
         memberAssignments: [],
+        parameterInitial: binding.kind === 'parameter',
       },
     ];
     for (const event of events) {
       if (event.kind === 'reassignment') {
         const candidate = {
           init: event.right,
+          initPath: [],
           scope: event.scope,
           pos: event.start,
           memberAssignments: [],
+          parameterInitial: false,
         };
-        if (event.conditional) {
+        if (event.conditional || event.operator !== '=') {
           candidates.push(candidate);
         } else {
           candidates = [candidate];
@@ -639,12 +761,9 @@ class SourceAnalyzer {
     const resolved = [];
     for (const candidate of effective.candidates) {
       if (!candidate.init) return null;
-      const value = this.resolveValue(
-        candidate.init,
-        candidate.scope,
-        candidate.pos,
-        new Set(seen)
-      );
+      const init = this.projectCandidateInit(candidate, seen);
+      if (!init) return null;
+      const value = this.resolveValue(init.node, init.scope, init.pos, new Set(seen));
       if (!value) return null;
       resolved.push(value);
     }
@@ -667,22 +786,24 @@ class SourceAnalyzer {
     if (!binding) return null;
     const effective = this.resolveEffectiveBinding(binding, position);
     for (let index = effective.candidates.length - 1; index >= 0; index--) {
-      const init = unwrap(effective.candidates[index].init);
+      const candidate = effective.candidates[index];
+      if (!candidate.init) continue;
+      const projected = this.projectCandidateInit(candidate, new Set([binding]));
+      const init = unwrap(projected?.node);
       if (isFunctionNode(init)) return init;
     }
     if (binding.functionNode) return binding.functionNode;
     return null;
   }
 
-  extractArgumentForBinding(binding, call) {
-    const argument = call.args?.[binding.paramIndex];
-    if (!argument || argument.type === 'SpreadElement') return null;
-    let current = argument;
-    const currentScope = call.scope;
-    let currentPosition = call.position;
-    for (const segment of binding.path ?? []) {
+  extractValuePath(node, scope, position, path, seen = new Set()) {
+    let current = node;
+    const currentScope = scope;
+    let currentPosition = position;
+    for (const segment of path ?? []) {
       const resolved =
-        this.resolveValue(current, currentScope, currentPosition, new Set()) ?? unwrap(current);
+        unwrap(this.resolveValue(current, currentScope, currentPosition, new Set(seen))) ??
+        unwrap(current);
       if (typeof segment === 'number') {
         if (!resolved || resolved.type !== 'ArrayExpression') return null;
         const element = resolved.elements[segment];
@@ -705,6 +826,27 @@ class SourceAnalyzer {
     return { node: current, scope: currentScope, pos: current.start ?? currentPosition };
   }
 
+  extractArgumentForBinding(binding, call) {
+    const argument = call.args?.[binding.paramIndex];
+    if (!argument || argument.type === 'SpreadElement') return null;
+    return this.extractValuePath(argument, call.scope, call.position, binding.path);
+  }
+
+  projectCandidateInit(candidate, seen = new Set()) {
+    if (!candidate?.init) return null;
+    const path = candidate.initPath ?? [];
+    if (path.length === 0) {
+      return { node: candidate.init, scope: candidate.scope, pos: candidate.pos };
+    }
+    return this.extractValuePath(
+      candidate.init,
+      candidate.scope,
+      candidate.pos,
+      path,
+      new Set(seen)
+    );
+  }
+
   forEachCallerArgument(binding, callback) {
     if (binding.paramIndex === null || binding.paramIndex === undefined) return;
     if (!binding.ownerFunction) return;
@@ -714,6 +856,17 @@ class SourceAnalyzer {
       const extracted = this.extractArgumentForBinding(binding, call);
       if (extracted) callback(extracted.node, extracted.scope, extracted.pos);
     }
+  }
+
+  forEachCallerOutcome(binding, callback) {
+    if (binding.paramIndex === null || binding.paramIndex === undefined) return false;
+    if (!binding.ownerFunction) return false;
+    const calls = this.functionCalls.get(binding.ownerFunction);
+    if (!calls) return false;
+    for (const call of calls) {
+      callback(this.extractArgumentForBinding(binding, call));
+    }
+    return true;
   }
 
   anyCallerArgument(binding, predicate) {
@@ -736,12 +889,14 @@ class SourceAnalyzer {
         seen.add(binding);
         const effective = this.resolveEffectiveBinding(binding, position);
         for (const candidate of effective.candidates) {
+          if (!candidate.init) continue;
+          const projected = this.projectCandidateInit(candidate, new Set(seen));
           if (
-            candidate.init &&
+            projected &&
             this.isFetchLikeExpression(
-              candidate.init,
-              candidate.scope,
-              candidate.pos,
+              projected.node,
+              projected.scope,
+              projected.pos,
               new Set(seen)
             )
           ) {
@@ -793,23 +948,53 @@ class SourceAnalyzer {
     return false;
   }
 
-  credentialsIncluded(node, scope, position) {
+  credentialsIncluded(node, scope, position, seen = new Set()) {
     const value = unwrap(node);
     if (!value) return false;
-    if (value.type === 'ConditionalExpression') {
-      return (
-        this.credentialsIncluded(value.consequent, scope, position) ||
-        this.credentialsIncluded(value.alternate, scope, position)
-      );
+    switch (value.type) {
+      case 'ConditionalExpression':
+        return (
+          this.credentialsIncluded(value.consequent, scope, position, new Set(seen)) ||
+          this.credentialsIncluded(value.alternate, scope, position, new Set(seen))
+        );
+      case 'LogicalExpression':
+        return (
+          this.credentialsIncluded(value.left, scope, position, new Set(seen)) ||
+          this.credentialsIncluded(value.right, scope, position, new Set(seen))
+        );
+      case 'Identifier': {
+        const binding = this.resolveBinding(value.name, scope);
+        if (!binding) return false;
+        if (seen.has(binding)) return false;
+        seen.add(binding);
+        const effective = this.resolveEffectiveBinding(binding, position);
+        let parameterInitial = false;
+        for (const candidate of effective.candidates) {
+          if (candidate.parameterInitial) parameterInitial = true;
+          const projected = this.projectCandidateInit(candidate, seen);
+          if (
+            projected &&
+            this.credentialsIncluded(projected.node, projected.scope, projected.pos, new Set(seen))
+          ) {
+            return true;
+          }
+        }
+        if (parameterInitial) {
+          let found = false;
+          this.forEachCallerArgument(binding, (argNode, argScope, argPos) => {
+            if (!found && this.credentialsIncluded(argNode, argScope, argPos, new Set(seen))) {
+              found = true;
+            }
+          });
+          if (found) return true;
+        }
+        return false;
+      }
+      default: {
+        const literal = this.stringValue(node, scope, position);
+        return literal === 'include' || literal === 'same-origin';
+      }
     }
-    if (value.type === 'LogicalExpression') {
-      return (
-        this.credentialsIncluded(value.left, scope, position) ||
-        this.credentialsIncluded(value.right, scope, position)
-      );
-    }
-    const literal = this.stringValue(node, scope, position);
-    return literal === 'include' || literal === 'same-origin';
   }
 
   headersInitHasCredentialHeaders(args, scope, position, seen) {
@@ -880,20 +1065,38 @@ class SourceAnalyzer {
     seen.add(binding);
     const effective = this.resolveEffectiveBinding(binding, position);
     let hadInit = false;
+    let parameterInitial = false;
     for (const candidate of effective.candidates) {
+      if (candidate.parameterInitial) parameterInitial = true;
+      for (const assignment of candidate.memberAssignments) {
+        if (assignment.property === null || isCredentialHeaderName(assignment.property)) {
+          return true;
+        }
+      }
       if (!candidate.init) continue;
       hadInit = true;
-      const init = unwrap(candidate.init);
+      const projected = this.projectCandidateInit(candidate, seen);
+      if (!projected) continue;
+      const init = unwrap(projected.node);
       if (isFunctionNode(init)) {
         if (this.functionReturnCredentialHeaders(init, new Set(seen))) return true;
         continue;
       }
       if (
         this.expressionHasCredentialHeaders(
-          candidate.init,
-          candidate.scope,
-          candidate.pos,
+          projected.node,
+          projected.scope,
+          projected.pos,
           new Set(seen)
+        )
+      ) {
+        return true;
+      }
+    }
+    if (parameterInitial) {
+      if (
+        this.anyCallerArgument(binding, (argNode, argScope, argPos) =>
+          this.expressionHasCredentialHeaders(argNode, argScope, argPos, new Set(seen))
         )
       ) {
         return true;
@@ -902,16 +1105,7 @@ class SourceAnalyzer {
     if (hadInit) return false;
     if (binding.functionNode)
       return this.functionReturnCredentialHeaders(binding.functionNode, seen);
-    if (binding.kind === 'parameter') {
-      if (
-        this.anyCallerArgument(binding, (argNode, argScope, argPos) =>
-          this.expressionHasCredentialHeaders(argNode, argScope, argPos, new Set(seen))
-        )
-      ) {
-        return true;
-      }
-      return CREDENTIAL_IDENTIFIER_PATTERN.test(name);
-    }
+    if (binding.kind === 'parameter') return CREDENTIAL_IDENTIFIER_PATTERN.test(name);
     return CREDENTIAL_IDENTIFIER_PATTERN.test(name);
   }
 
@@ -940,6 +1134,142 @@ class SourceAnalyzer {
     return false;
   }
 
+  objectPropertyHasCredentialHeaders(objectNode, propertyName, scope, position, seen = new Set()) {
+    const value = unwrap(objectNode);
+    if (!value) return false;
+    if (seen.has(value)) return false;
+    seen.add(value);
+    switch (value.type) {
+      case 'Identifier': {
+        const binding = this.resolveBinding(value.name, scope);
+        if (!binding) return false;
+        if (seen.has(binding)) return false;
+        seen.add(binding);
+        const effective = this.resolveEffectiveBinding(binding, position);
+        let parameterInitial = false;
+        for (const candidate of effective.candidates) {
+          if (candidate.parameterInitial) parameterInitial = true;
+          const projected = this.projectCandidateInit(candidate, seen);
+          if (
+            projected &&
+            this.objectPropertyHasCredentialHeaders(
+              projected.node,
+              propertyName,
+              projected.scope,
+              projected.pos,
+              new Set(seen)
+            )
+          ) {
+            return true;
+          }
+          for (const assignment of candidate.memberAssignments) {
+            if (
+              (assignment.property === propertyName || assignment.property === null) &&
+              this.expressionHasCredentialHeaders(
+                assignment.right,
+                assignment.scope,
+                assignment.start,
+                new Set(seen)
+              )
+            ) {
+              return true;
+            }
+          }
+        }
+        if (parameterInitial) {
+          let found = false;
+          this.forEachCallerArgument(binding, (argNode, argScope, argPos) => {
+            if (
+              !found &&
+              this.objectPropertyHasCredentialHeaders(
+                argNode,
+                propertyName,
+                argScope,
+                argPos,
+                new Set(seen)
+              )
+            ) {
+              found = true;
+            }
+          });
+          if (found) return true;
+        }
+        return false;
+      }
+      case 'ObjectExpression': {
+        for (const property of value.properties) {
+          if (property.type === 'SpreadElement') {
+            if (
+              this.objectPropertyHasCredentialHeaders(
+                property.argument,
+                propertyName,
+                scope,
+                position,
+                new Set(seen)
+              )
+            ) {
+              return true;
+            }
+            continue;
+          }
+          if (property.type !== 'Property') continue;
+          const name = this.staticPropertyName(property, scope, position);
+          if (
+            (name === propertyName || name === null) &&
+            this.expressionHasCredentialHeaders(property.value, scope, position, new Set(seen))
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }
+      case 'ConditionalExpression':
+        return (
+          this.objectPropertyHasCredentialHeaders(
+            value.consequent,
+            propertyName,
+            scope,
+            position,
+            new Set(seen)
+          ) ||
+          this.objectPropertyHasCredentialHeaders(
+            value.alternate,
+            propertyName,
+            scope,
+            position,
+            new Set(seen)
+          )
+        );
+      case 'LogicalExpression':
+        return (
+          this.objectPropertyHasCredentialHeaders(
+            value.left,
+            propertyName,
+            scope,
+            position,
+            new Set(seen)
+          ) ||
+          this.objectPropertyHasCredentialHeaders(
+            value.right,
+            propertyName,
+            scope,
+            position,
+            new Set(seen)
+          )
+        );
+      case 'AwaitExpression':
+        return this.objectPropertyHasCredentialHeaders(
+          value.argument,
+          propertyName,
+          scope,
+          position,
+          seen
+        );
+      default:
+        return false;
+    }
+  }
+
   expressionHasCredentialHeaders(node, scope, position, seen = new Set()) {
     const value = unwrap(node);
     if (!value) return false;
@@ -964,6 +1294,19 @@ class SourceAnalyzer {
       }
       case 'Identifier':
         return this.identifierHasCredentialHeaders(value, scope, position, seen);
+      case 'MemberExpression': {
+        const propertyName = this.memberPropertyName(value, scope, position);
+        if (propertyName === null) return false;
+        return this.objectPropertyHasCredentialHeaders(
+          value.object,
+          propertyName,
+          scope,
+          position,
+          new Set(seen)
+        );
+      }
+      case 'ArrayExpression':
+        return this.headersInitHasCredentialHeaders([value], scope, position, new Set(seen));
       case 'CallExpression':
         if (isHeadersConstructor(value.callee)) {
           return this.headersInitHasCredentialHeaders(
@@ -1035,13 +1378,16 @@ class SourceAnalyzer {
         if (seen.has(binding)) return false;
         seen.add(binding);
         const effective = this.resolveEffectiveBinding(binding, position);
+        let parameterInitial = false;
         for (const candidate of effective.candidates) {
+          if (candidate.parameterInitial) parameterInitial = true;
+          const projected = this.projectCandidateInit(candidate, seen);
           if (
-            candidate.init &&
+            projected &&
             this.optionsAreCredentialed(
-              candidate.init,
-              candidate.scope,
-              candidate.pos,
+              projected.node,
+              projected.scope,
+              projected.pos,
               new Set(seen)
             )
           ) {
@@ -1068,7 +1414,7 @@ class SourceAnalyzer {
           }
         }
         if (
-          binding.kind === 'parameter' &&
+          parameterInitial &&
           this.anyCallerArgument(binding, (argNode, argScope, argPos) =>
             this.optionsAreCredentialed(argNode, argScope, argPos, new Set(seen))
           )
@@ -1116,11 +1462,36 @@ class SourceAnalyzer {
         const effective = this.resolveEffectiveBinding(binding, position);
         if (effective.candidates.length === 0) return false;
         for (const candidate of effective.candidates) {
-          if (!candidate.init) return false;
-          if (
-            !this.isRefusalLiteral(candidate.init, candidate.scope, candidate.pos, new Set(seen))
-          ) {
-            return false;
+          if (!candidate.init && !candidate.parameterInitial) return false;
+          if (candidate.init) {
+            const projected = this.projectCandidateInit(candidate, seen);
+            if (!projected) return false;
+            if (
+              !this.isRefusalLiteral(projected.node, projected.scope, projected.pos, new Set(seen))
+            ) {
+              return false;
+            }
+          }
+          if (candidate.parameterInitial) {
+            let sawCall = false;
+            let callersRefuse = true;
+            this.forEachCallerOutcome(binding, extracted => {
+              sawCall = true;
+              if (!extracted) {
+                if (!candidate.init) callersRefuse = false;
+              } else if (
+                !this.isRefusalLiteral(
+                  extracted.node,
+                  extracted.scope,
+                  extracted.pos,
+                  new Set(seen)
+                )
+              ) {
+                callersRefuse = false;
+              }
+            });
+            if (!callersRefuse) return false;
+            if (!candidate.init && !sawCall) return false;
           }
         }
         return true;
@@ -1144,8 +1515,11 @@ class SourceAnalyzer {
         continue;
       }
       if (property.type !== 'Property') continue;
-      if (this.staticPropertyName(property, scope, position) === 'redirect') {
+      const name = this.staticPropertyName(property, scope, position);
+      if (name === 'redirect') {
         current = this.isRefusalLiteral(property.value, scope, position, new Set(seen));
+      } else if (name === null) {
+        current = false;
       }
     }
     return current;
@@ -1166,22 +1540,50 @@ class SourceAnalyzer {
         if (effective.candidates.length === 0) return false;
         let result = true;
         for (const candidate of effective.candidates) {
-          if (!candidate.init) return false;
-          let current = this.applySpreadValue(
-            candidate.init,
-            candidate.scope,
-            candidate.pos,
-            new Set(seen),
-            refused
-          );
+          if (!candidate.init && !candidate.parameterInitial) return false;
+          let current = true;
+          if (candidate.init) {
+            const projected = this.projectCandidateInit(candidate, new Set(seen));
+            if (!projected) return false;
+            current = this.applySpreadValue(
+              projected.node,
+              projected.scope,
+              projected.pos,
+              new Set(seen),
+              refused
+            );
+          }
+          if (candidate.parameterInitial) {
+            let sawCall = false;
+            let callersRefuse = true;
+            this.forEachCallerOutcome(binding, extracted => {
+              sawCall = true;
+              if (!extracted) {
+                if (!candidate.init) callersRefuse = false;
+              } else if (
+                !this.applySpreadValue(
+                  extracted.node,
+                  extracted.scope,
+                  extracted.pos,
+                  new Set(seen),
+                  refused
+                )
+              ) {
+                callersRefuse = false;
+              }
+            });
+            if (!candidate.init && !sawCall) return false;
+            current = current && callersRefuse;
+          }
           for (const assignment of candidate.memberAssignments) {
             if (assignment.property === 'redirect') {
-              const refuses = this.isRefusalLiteral(
+              const rightRefuses = this.isRefusalLiteral(
                 assignment.right,
                 assignment.scope,
                 assignment.start,
                 new Set(seen)
               );
+              const refuses = assignment.operator === '=' ? rightRefuses : current && rightRefuses;
               current = assignment.conditional ? current && refuses : refuses;
             } else if (assignment.property === null) {
               current = false;
@@ -1237,25 +1639,28 @@ class SourceAnalyzer {
         const effective = this.resolveEffectiveBinding(binding, position);
         const paths = [];
         for (const candidate of effective.candidates) {
-          let candidatePaths;
+          let candidatePaths = [];
           if (candidate.init) {
-            candidatePaths = this.analyzeOptionPaths(
-              candidate.init,
-              candidate.scope,
-              candidate.pos,
-              new Set(seen)
-            );
-          } else if (binding.kind === 'parameter') {
-            candidatePaths = [];
+            const projected = this.projectCandidateInit(candidate, new Set(seen));
+            if (projected) {
+              candidatePaths.push(
+                ...this.analyzeOptionPaths(
+                  projected.node,
+                  projected.scope,
+                  projected.pos,
+                  new Set(seen)
+                )
+              );
+            }
+          }
+          if (candidate.parameterInitial) {
             this.forEachCallerArgument(binding, (argNode, argScope, argPos) => {
               candidatePaths.push(
                 ...this.analyzeOptionPaths(argNode, argScope, argPos, new Set(seen))
               );
             });
-            if (candidatePaths.length === 0) {
-              candidatePaths = [{ credentialed: false, refused: false }];
-            }
-          } else {
+          }
+          if (candidatePaths.length === 0) {
             candidatePaths = [{ credentialed: false, refused: false }];
           }
           for (const assignment of candidate.memberAssignments) {
@@ -1276,12 +1681,14 @@ class SourceAnalyzer {
               ) {
                 path.credentialed = true;
               } else if (assignment.property === 'redirect') {
-                const refuses = this.isRefusalLiteral(
+                const rightRefuses = this.isRefusalLiteral(
                   assignment.right,
                   assignment.scope,
                   assignment.start,
                   new Set()
                 );
+                const refuses =
+                  assignment.operator === '=' ? rightRefuses : path.refused && rightRefuses;
                 path.refused = assignment.conditional ? path.refused && refuses : refuses;
               } else if (assignment.property === null) {
                 path.refused = false;
@@ -1322,7 +1729,8 @@ class SourceAnalyzer {
 
   callMissingRedirect(node, optionNodes, scope) {
     for (const option of optionNodes) {
-      if (!option || option.type === 'SpreadElement') continue;
+      if (!option) continue;
+      if (option.type === 'SpreadElement') return true;
       if (this.analyzeOptions(option, scope, node.start, new Set()) === 'missing') return true;
     }
     return false;

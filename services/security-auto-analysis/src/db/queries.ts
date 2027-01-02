@@ -18,7 +18,10 @@ import {
 import { z } from 'zod';
 import type { QueueOwner, SecurityAgentConfig, SecurityFindingAnalysis } from '../types.js';
 import { ignoredReasonGuard, projectFindingAnalysisStatus } from '../analysis-start-lifecycle.js';
-import { securityFindingSelection } from './finding-selection.js';
+import {
+  type analysisCallbackFindingSelection,
+  securityFindingSelection,
+} from './finding-selection.js';
 import {
   AUTO_ANALYSIS_OWNER_CAP,
   SECURITY_ANALYSIS_OWNER_CAP,
@@ -832,6 +835,11 @@ export async function getSecurityFindingById(db: WorkerDb, findingId: string) {
 }
 
 export type SecurityFindingRecord = NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+
+export type AnalysisCallbackFindingRecord = Pick<
+  SecurityFindingRecord,
+  keyof typeof analysisCallbackFindingSelection
+>;
 
 /** Reads only the mutable scalar status column without fetching wide JSONB fields. */
 export async function getSecurityFindingStatusById(

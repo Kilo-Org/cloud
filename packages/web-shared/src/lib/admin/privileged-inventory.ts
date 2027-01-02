@@ -865,13 +865,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [{ snippet: '{organization,role,isGlobalAdmin}', use: 'ui_hint' }],
   },
   {
-    id: 'internal.app.organizations.welcome',
-    file: 'apps/web/src/app/(app)/organizations/[id]/welcome/layout.tsx',
-    actionClass: 'support_read',
-    surface: 'server-component',
-    reads: [{ snippet: 'isKiloAdmin:user.is_admin', use: 'ui_hint' }],
-  },
-  {
     id: 'internal.app.admin.creditCategories',
     file: 'apps/web/src/app/admin/api/credit-categories/[key]/route.ts',
     actionClass: 'platform_write',

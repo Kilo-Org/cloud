@@ -25,12 +25,7 @@ import {
 
 import { getSessionAccessCacheDO, type CachedScopedChildAccess } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
-import { parseTraceContext } from '../trace';
-import {
-  mapSessionEventRow,
-  notifyUserSessionEvent,
-  type SessionEventExecutionContext,
-} from '../session-events';
+import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import {
   resolveScopedChildSession,
   resolveScopedChildSessionCacheHit,
@@ -51,8 +46,10 @@ import { isWorktreeDeleting } from '../services/worktree-deletion';
 import type { ApiContext } from './api';
 import {
   enforceLegacyOrganizationSso,
+  legacyOrganizationSsoRefusal,
   readLegacyOrganizationSsoRequest,
 } from './legacy-organization-sso';
+import { buildDirectIngestRequest, getOptionalExecutionContext } from './request-helpers';
 
 const createScopedSessionSchema = z
   .object({
@@ -60,8 +57,6 @@ const createScopedSessionSchema = z
     parentSessionId: containedKiloSessionIdSchema.optional(),
   })
   .strict();
-
-const ingestVersionSchema = z.coerce.number().int().nonnegative().catch(0);
 
 type ScopedCreateBody = z.infer<typeof createScopedSessionSchema>;
 
@@ -107,29 +102,6 @@ function getScopeAssertion(c: Context<ApiContext>): ScopedRequestAssertion {
     ),
   });
   return parsed.kind === 'ok' ? { kind: 'v2', data: parsed.scope } : { kind: 'invalid' };
-}
-
-function getRequestBodyStream(request: Request): ReadableStream<Uint8Array> {
-  const body = request.body as ReadableStream<Uint8Array> | null;
-  if (body) return body;
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.close();
-    },
-  });
-}
-
-function getOptionalExecutionContext(
-  c: Context<ApiContext>
-): SessionEventExecutionContext | undefined {
-  try {
-    return c.executionCtx;
-  } catch (error) {
-    if (error instanceof Error && error.message === 'This context has no ExecutionContext') {
-      return undefined;
-    }
-    throw error;
-  }
 }
 
 function invalidAssertion(c: Context<ApiContext>) {
@@ -526,16 +498,11 @@ async function handleV2Create(
   if (result.status === 'parent_not_found' || result.status === 'conflict') {
     return c.json({ success: false, error: 'session_scope_conflict' }, 409);
   }
-  if (result.status === 'sso_required') {
-    return c.json({ success: false, error: 'sso_required' }, 403, {
-      'cache-control': 'no-store',
-    });
-  }
-  if (result.status === 'sso_unavailable') {
-    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-      'cache-control': 'no-store',
-      'retry-after': '5',
-    });
+  if (result.status === 'sso_required' || result.status === 'sso_unavailable') {
+    return legacyOrganizationSsoRefusal(
+      c,
+      result.status === 'sso_required' ? 'sso_required' : 'unavailable'
+    ) as Response;
   }
 
   await warmScopedSessionAccessCache(
@@ -675,16 +642,11 @@ async function respondToV1Create(
   if (result.status === 'conflict') {
     return c.json({ success: false, error: 'session_scope_conflict' }, 409);
   }
-  if (result.status === 'sso_required') {
-    return c.json({ success: false, error: 'sso_required' }, 403, {
-      'cache-control': 'no-store',
-    });
-  }
-  if (result.status === 'sso_unavailable') {
-    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-      'cache-control': 'no-store',
-      'retry-after': '5',
-    });
+  if (result.status === 'sso_required' || result.status === 'sso_unavailable') {
+    return legacyOrganizationSsoRefusal(
+      c,
+      result.status === 'sso_required' ? 'sso_required' : 'unavailable'
+    ) as Response;
   }
 
   await warmScopedSessionAccessCache(
@@ -746,22 +708,15 @@ async function handleV1Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   const ssoRefusal = await enforceLegacyOrganizationSso(c, accessibleSession.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
-  const traceContext = parseTraceContext(c.req.raw.headers);
-  const result = await handleDirectIngestRequest({
-    env: c.env,
-    body: getRequestBodyStream(c.req.raw),
-    contentLength: c.req.header('content-length'),
-    kiloUserId,
-    sessionId: sessionId.data,
-    ingestVersion: ingestVersionSchema.parse(c.req.query('v') ?? 0),
-    ingestedAt: Date.now(),
-    ingestRequestId: crypto.randomUUID(),
-    ...(legacyOrganizationId !== undefined && {
-      expectedOrganizationId: legacyOrganizationId,
-    }),
-    executionContext: getOptionalExecutionContext(c),
-    ...(traceContext !== undefined && { traceContext }),
-  });
+  const result = await handleDirectIngestRequest(
+    buildDirectIngestRequest(c, {
+      kiloUserId,
+      sessionId: sessionId.data,
+      ...(legacyOrganizationId !== undefined && {
+        expectedOrganizationId: legacyOrganizationId,
+      }),
+    })
+  );
 
   return c.json(result.body, result.status, result.headers);
 }
@@ -840,22 +795,15 @@ async function handleV2Ingest(c: Context<ApiContext>, assertion: CloudAgentSessi
   const ssoRefusal = await enforceLegacyOrganizationSso(c, assertion.organizationId);
   if (ssoRefusal) return ssoRefusal;
 
-  const traceContext = parseTraceContext(c.req.raw.headers);
-  const result = await handleDirectIngestRequest({
-    env: c.env,
-    body: getRequestBodyStream(c.req.raw),
-    contentLength: c.req.header('content-length'),
-    kiloUserId,
-    sessionId: sessionId.data,
-    ingestVersion: ingestVersionSchema.parse(c.req.query('v') ?? 0),
-    ingestedAt: Date.now(),
-    ingestRequestId: crypto.randomUUID(),
-    ...(legacyOrganizationId !== undefined && {
-      expectedOrganizationId: legacyOrganizationId,
-    }),
-    executionContext: getOptionalExecutionContext(c),
-    ...(traceContext !== undefined && { traceContext }),
-  });
+  const result = await handleDirectIngestRequest(
+    buildDirectIngestRequest(c, {
+      kiloUserId,
+      sessionId: sessionId.data,
+      ...(legacyOrganizationId !== undefined && {
+        expectedOrganizationId: legacyOrganizationId,
+      }),
+    })
+  );
 
   return c.json(result.body, result.status, result.headers);
 }
@@ -916,16 +864,11 @@ cloudAgentSessionScopeApi.get('/session/:sessionId/export', async c => {
       expectedOrganizationId: legacyOrganizationId,
     }),
   });
-  if (exported.status === 'sso_required') {
-    return c.json({ success: false, error: 'sso_required' }, 403, {
-      'cache-control': 'no-store',
-    });
-  }
-  if (exported.status === 'unavailable') {
-    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-      'cache-control': 'no-store',
-      'retry-after': '5',
-    });
+  if (exported.status === 'sso_required' || exported.status === 'unavailable') {
+    return legacyOrganizationSsoRefusal(
+      c,
+      exported.status === 'sso_required' ? 'sso_required' : 'unavailable'
+    ) as Response;
   }
   if (exported.status !== 'ok') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
@@ -989,16 +932,11 @@ cloudAgentSessionScopeApi.post(
       input: bodyParse.data,
       scope,
     });
-    if (result.kind === 'sso_required') {
-      return c.json({ success: false, error: 'sso_required' }, 403, {
-        'cache-control': 'no-store',
-      });
-    }
-    if (result.kind === 'unavailable') {
-      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
-        'cache-control': 'no-store',
-        'retry-after': '5',
-      });
+    if (result.kind === 'sso_required' || result.kind === 'unavailable') {
+      return legacyOrganizationSsoRefusal(
+        c,
+        result.kind === 'sso_required' ? 'sso_required' : 'unavailable'
+      ) as Response;
     }
     if (result.kind === 'not_found') {
       return c.json({ success: false, error: 'session_not_found' }, 404);

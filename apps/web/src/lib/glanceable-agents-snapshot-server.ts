@@ -41,11 +41,9 @@ type HomeWidgetScope = { userId: string; organizationId: string | null };
  * statically known and the worktree is joined once by the caller.
  */
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 

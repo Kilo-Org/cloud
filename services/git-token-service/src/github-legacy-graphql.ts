@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 import { parseGitHubCapabilityRequest } from './github-legacy-policy.js';
 import { decodeGitHubGraphqlRequest } from './github-graphql-request.js';
+import { parseBufferedJsonBody } from './lib/bounded-read.js';
 
 export type LegacyGitHubGraphqlFailureReason =
   | 'missing_graphql_body'
@@ -179,23 +180,12 @@ function parseJsonBody(
 ):
   | { ok: true; value: unknown }
   | { ok: false; reason: 'missing_graphql_body' | 'invalid_upstream_request' } {
-  if (!body || body.byteLength === 0) {
-    return { ok: false, reason: 'missing_graphql_body' };
-  }
-  if (
-    contentType?.split(';', 1)[0].trim().toLowerCase() !== 'application/json' ||
-    body.byteLength > MAX_LEGACY_GRAPHQL_BODY_BYTES
-  ) {
-    return { ok: false, reason: 'invalid_upstream_request' };
-  }
-  try {
-    return {
-      ok: true,
-      value: JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body)),
-    };
-  } catch {
-    return { ok: false, reason: 'invalid_upstream_request' };
-  }
+  const result = parseBufferedJsonBody(contentType, body, MAX_LEGACY_GRAPHQL_BODY_BYTES);
+  if (result.ok) return result;
+  return {
+    ok: false,
+    reason: result.reason === 'missing_body' ? 'missing_graphql_body' : 'invalid_upstream_request',
+  };
 }
 
 function isMatchingRepositoryPair(

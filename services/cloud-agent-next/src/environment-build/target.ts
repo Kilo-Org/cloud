@@ -17,14 +17,13 @@ import {
   getSandboxAllocationInstance,
   getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
-  type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
-import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   containerInstanceBillingAdmitted,
+  eligibleSavedSandboxAllocations,
   selectionExemptFromContainerBilling,
 } from '../sandbox-selection.js';
 import type { Env } from '../types.js';
@@ -156,6 +155,8 @@ export async function resolveEnvironmentBuildTarget(args: {
   commands: readonly string[];
   sandboxAllocation: string | null;
   egressMode: EnvironmentBuildInput['egressMode'];
+  /** Reuse a settled ready connection for repeated active-build status reads. */
+  cacheConnection?: boolean;
 }): Promise<BuildTargetResolution> {
   const { env, reference } = args;
   const repository = selectionRepository(reference, args.repoFullName);
@@ -170,7 +171,9 @@ export async function resolveEnvironmentBuildTarget(args: {
     : undefined;
   if (environmentAllocation !== undefined) {
     if (getSandboxAllocationProvider(environmentAllocation) === 'aws-ec2') {
-      return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
+      return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx, undefined, {
+        cacheConnection: args.cacheConnection,
+      });
     }
     if (selectionExemptFromContainerBilling(env, owner)) {
       return nativeBuildTarget(env, args.commands);
@@ -185,7 +188,10 @@ export async function resolveEnvironmentBuildTarget(args: {
   );
   const allocations = [
     ...(environmentAllocation === undefined ? [] : [environmentAllocation]),
-    ...defaultAllocations(candidates, args.egressMode),
+    ...eligibleSavedSandboxAllocations(
+      [candidates.repositoryAllocation, candidates.contextAllocation],
+      args.egressMode === 'allowlist' ? { egressMode: 'allowlist' } : undefined
+    ),
   ];
   const firstAws = allocations.findIndex(
     allocation => getSandboxAllocationProvider(allocation) === 'aws-ec2'
@@ -217,25 +223,15 @@ export async function resolveEnvironmentBuildTarget(args: {
       return nativeBuildTarget(env, args.commands);
     }
   }
-  return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
+  return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx, undefined, {
+    cacheConnection: args.cacheConnection,
+  });
 }
 
 function selectionProfileOwner(owner: { userId: string; orgId?: string }): ProfileOwner {
   return owner.orgId
     ? { type: 'organization', id: owner.orgId }
     : { type: 'user', id: owner.userId };
-}
-
-function defaultAllocations(
-  candidates: Awaited<ReturnType<typeof getSandboxAllocationCandidates>>,
-  egressMode: EnvironmentBuildInput['egressMode']
-): SandboxAllocation[] {
-  const runtime = egressMode === 'allowlist' ? { egressMode: 'allowlist' as const } : undefined;
-  return [candidates.repositoryAllocation, candidates.contextAllocation]
-    .filter(isSelectableSandboxAllocation)
-    .filter(allocation =>
-      egressRequestSupported(getSandboxAllocationProvider(allocation), runtime ?? {})
-    );
 }
 
 function nativeBuildTarget(env: Env, commands: readonly string[]): BuildTargetResolution {

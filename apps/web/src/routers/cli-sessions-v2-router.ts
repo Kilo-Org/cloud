@@ -114,6 +114,7 @@ import {
   hostedWorkspacePullRequestRefreshFailureReason as failureReason,
   sessionTitleSchema,
   STORED_SESSION_ID_MAX_LENGTH,
+  storedCloudAgentSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { baseGetSessionNextOutputSchema } from './cloud-agent-next-schemas';
 import { validatedRootManifestEntries } from './worktree-session-manifest';
@@ -161,6 +162,7 @@ import {
   verifySessionPullRequestLink,
 } from '@/lib/integrations/platforms/github/pr-link-identity';
 import { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
+import { tenantCachePredicate } from '@/lib/integrations/platforms/github/webhook-handlers/tenant-predicates';
 import {
   createEmptyPrObservations,
   prObservationsSchema,
@@ -545,19 +547,15 @@ const liveWorktreeJoin = and(
 );
 
 const joinedUserSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'user',
 });
 const joinedOrganizationSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'organization',
 });
 const joinedMixedSessionAssociatedPr = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
 });
 export const joinedMixedSessionAssociatedPrRefresh = createSessionAssociatedPr({
-  workspaceMatch: 'joined',
   tenant: 'mixed',
   rawObservations: true,
 });
@@ -735,7 +733,6 @@ function worktreeMembershipCondition(userId: string, organizationId: string | nu
 }
 
 const sessionIdField = z.string().min(1);
-const cloudAgentSessionIdField = z.string().min(1).max(255);
 
 function sessionNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
@@ -1507,7 +1504,7 @@ const sessionLookupProcedure = baseProcedure.input(GetSessionInputSchema).use(as
 });
 
 const GetByCloudAgentSessionIdInputSchema = z.object({
-  cloud_agent_session_id: cloudAgentSessionIdField,
+  cloud_agent_session_id: storedCloudAgentSessionIdSchema,
 });
 
 const DeleteSessionInputSchema = z.object({
@@ -1864,14 +1861,8 @@ function associatedPrCacheIdentity(
     eq(github_branch_pull_requests.git_url, normalizeGitUrl(gitUrl)),
     eq(github_branch_pull_requests.pr_number, prNumber),
     session.organization_id
-      ? and(
-          eq(github_branch_pull_requests.owned_by_organization_id, session.organization_id),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        )
-      : and(
-          eq(github_branch_pull_requests.owned_by_user_id, userId),
-          isNull(github_branch_pull_requests.owned_by_organization_id)
-        )
+      ? tenantCachePredicate({ kind: 'organization', organizationId: session.organization_id })
+      : tenantCachePredicate({ kind: 'user', userId })
   ) as SQL;
 }
 

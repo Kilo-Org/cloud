@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type {
+  ControlPlaneSandboxProcessExitFrame,
   ControlPlaneSandboxResultFrame,
   ControlPlaneWrapperFrame,
   SandboxProcessInventoryEntry,
@@ -10,7 +11,7 @@ import type {
 } from '../../../src/shared/control-plane-protocol.js';
 import { SandboxPrepareError, type PreparationManager } from './prepare.js';
 import type { SetupCgroupAdmission } from '../control/setup-cgroup.js';
-import { SandboxExec } from './sandbox-exec.js';
+import { SandboxExec, type SandboxProcessExit } from './sandbox-exec.js';
 import {
   closePinnedDescriptor,
   lstatPinnedChildAt,
@@ -83,6 +84,25 @@ const GIT_CHANGES_ARGS = [
   'core.attributesFile=/dev/null',
 ] as const;
 
+type ProcessExitFrameInput = Omit<SandboxProcessExit, 'timedOut'> & { timedOut?: boolean };
+
+function processExitFrame(
+  processId: string,
+  exit: ProcessExitFrameInput
+): ControlPlaneSandboxProcessExitFrame {
+  return {
+    type: 'sandbox.process.exit',
+    processId,
+    ...(exit.exitCode === null ? {} : { exitCode: exit.exitCode }),
+    ...(exit.signal === null ? {} : { signal: exit.signal }),
+    ...(exit.timedOut ? { timedOut: true } : {}),
+    ...(exit.error === undefined ? {} : { error: exit.error }),
+    ...(exit.droppedBytes === undefined ? {} : { droppedBytes: exit.droppedBytes }),
+    ...(exit.withheldBytes === undefined ? {} : { withheldBytes: exit.withheldBytes }),
+    ...(exit.outputGaps === undefined ? {} : { outputGaps: exit.outputGaps }),
+  };
+}
+
 function result(requestId: string, ok: boolean, value: unknown): ControlPlaneSandboxResultFrame {
   return ok
     ? { type: 'sandbox.result', requestId, ok: true, result: value }
@@ -143,6 +163,14 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     }
   }
 
+  function preparedRuntime(): { exec: SandboxExec; files: SandboxFiles } | null {
+    return prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+  }
+
+  function notPreparedResult(requestId: string): ControlPlaneSandboxResultFrame {
+    return terminalResult(requestId, notPrepared);
+  }
+
   async function ensure(
     directoryValue: string
   ): Promise<{ exec: SandboxExec; files: SandboxFiles }> {
@@ -167,17 +195,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         },
         sendExit: (processId, exit) => {
-          options.send({
-            type: 'sandbox.process.exit',
-            processId,
-            ...(exit.exitCode === null ? {} : { exitCode: exit.exitCode }),
-            ...(exit.signal === null ? {} : { signal: exit.signal }),
-            ...(exit.timedOut ? { timedOut: true } : {}),
-            ...(exit.error === undefined ? {} : { error: exit.error }),
-            ...(exit.droppedBytes === undefined ? {} : { droppedBytes: exit.droppedBytes }),
-            ...(exit.withheldBytes === undefined ? {} : { withheldBytes: exit.withheldBytes }),
-            ...(exit.outputGaps === undefined ? {} : { outputGaps: exit.outputGaps }),
-          });
+          options.send(processExitFrame(processId, exit));
         },
         log: options.log,
       });
@@ -293,13 +311,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
         }
         case 'sandbox.changes': {
           if (prepared === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           const entry: { controller: AbortController; done: Promise<void> } = {
@@ -335,16 +347,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.process.start': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           const started = runtime.exec.start(frame);
@@ -405,16 +410,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.op': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           void runtime.files
@@ -438,16 +436,9 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.begin': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) {
-            options.send(
-              result(frame.requestId, false, {
-                code: 'not_ready',
-                message: 'The workspace is not prepared',
-                retryable: true,
-              })
-            );
+            options.send(notPreparedResult(frame.requestId));
             return true;
           }
           options.send(runtime.files.beginWrite(frame));
@@ -462,8 +453,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           return true;
         }
         case 'sandbox.file.write.end': {
-          const runtime =
-            prepared !== null && exec !== null && files !== null ? { exec, files } : null;
+          const runtime = preparedRuntime();
           if (runtime === null) return true;
           options.send(runtime.files.endWrite(frame));
           return true;
@@ -535,23 +525,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     inventory: () => exec?.inventory() ?? [],
     resume: () => {
       for (const terminal of exec?.replayTerminal() ?? []) {
-        options.send({
-          type: 'sandbox.process.exit',
-          processId: terminal.processId,
-          ...(terminal.exit.exitCode === null ? {} : { exitCode: terminal.exit.exitCode }),
-          ...(terminal.exit.signal === null ? {} : { signal: terminal.exit.signal }),
-          ...(terminal.exit.timedOut ? { timedOut: true } : {}),
-          ...(terminal.exit.error === undefined ? {} : { error: terminal.exit.error }),
-          ...(terminal.exit.droppedBytes === undefined
-            ? {}
-            : { droppedBytes: terminal.exit.droppedBytes }),
-          ...(terminal.exit.withheldBytes === undefined
-            ? {}
-            : { withheldBytes: terminal.exit.withheldBytes }),
-          ...(terminal.exit.outputGaps === undefined
-            ? {}
-            : { outputGaps: terminal.exit.outputGaps }),
-        });
+        options.send(processExitFrame(terminal.processId, terminal.exit));
       }
     },
     disconnected: () => files?.abortAll(),

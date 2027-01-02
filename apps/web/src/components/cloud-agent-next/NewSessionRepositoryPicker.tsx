@@ -212,6 +212,7 @@ export function NewSessionRepositoryPicker({
             id={inputId}
             role="combobox"
             aria-expanded="true"
+            aria-label="Search repositories"
             aria-autocomplete="list"
             aria-controls={listId}
             aria-activedescendant={activeOptionId}

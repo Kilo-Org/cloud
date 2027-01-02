@@ -1,6 +1,7 @@
 import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
+  CLOUD_AGENT_ACTIVE_RUN_STATUSES,
   cli_sessions_v2,
   cloud_agent_session_runs,
   cloud_agent_sessions,
@@ -72,7 +73,7 @@ export function readOpenStock(
     )
     .where(
       and(
-        inArray(cloud_agent_session_runs.status, ['queued', 'accepted']),
+        inArray(cloud_agent_session_runs.status, [...CLOUD_AGENT_ACTIVE_RUN_STATUSES]),
         isNull(cloud_agent_session_runs.terminal_at),
         gt(cloud_agent_sessions.created_at, input.retentionCutoff)
       )

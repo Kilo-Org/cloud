@@ -17,6 +17,7 @@ import { AlertTriangle, ExternalLink } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import {
@@ -91,8 +92,10 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
   const [request, setRequest] = useState<DeletionRequest | null>(null);
   const [steps, setSteps] = useState<DeletionStep[]>([]);
   const [loadFailed, setLoadFailed] = useState(false);
+  const [signedOut, setSignedOut] = useState(false);
   const activeUserIdRef = useRef(user.id);
   const mountedRef = useRef(true);
+  const signedOutRef = useRef(false);
   activeUserIdRef.current = user.id;
 
   useEffect(() => {
@@ -100,6 +103,23 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      signedOutRef.current = true;
+      setSignedOut(true);
+      setRequest(null);
+      setSteps([]);
+      setBusy(null);
+      setShowGdprConfirmDialog(false);
+      setHasReadHandbook(false);
+      setLoadFailed(false);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
 
   if (loadedUserId !== user.id) {
@@ -114,6 +134,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
 
   const applyGetResult = useCallback(
     (result: { request: DeletionRequest | null; steps: DeletionStep[] }) => {
+      if (signedOutRef.current) return;
       setRequest(result.request);
       setSteps(result.steps);
       setLoadFailed(false);
@@ -141,9 +162,13 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
   );
 
   useEffect(() => {
+    if (signedOut) {
+      return;
+    }
     let cancelled = false;
 
     const load = async () => {
+      if (signedOutRef.current) return;
       setRequest(null);
       setSteps([]);
       setLoadFailed(false);
@@ -152,12 +177,12 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
       setBusy({ kind: 'load' });
       try {
         const result = await fetchStatus();
-        if (cancelled) {
+        if (cancelled || signedOutRef.current) {
           return;
         }
         applyGetResult(result);
       } catch (error) {
-        if (cancelled) {
+        if (cancelled || signedOutRef.current) {
           return;
         }
         setLoadFailed(true);
@@ -166,7 +191,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
           duration: 15_000,
         });
       } finally {
-        if (!cancelled) {
+        if (!cancelled && !signedOutRef.current) {
           setBusy(null);
         }
       }
@@ -176,13 +201,13 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     return () => {
       cancelled = true;
     };
-  }, [applyGetResult, fetchStatus]);
+  }, [applyGetResult, fetchStatus, signedOut]);
 
   const pollRequestId = request && !isTerminalRequestStatus(request.status) ? request.id : null;
   const pollSignature = getGdprPollSignature(request, steps);
 
   useEffect(() => {
-    if (!pollRequestId || !pollSignature) {
+    if (!pollRequestId || !pollSignature || signedOut) {
       return;
     }
 
@@ -201,7 +226,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
 
     const scheduleNext = () => {
       clearTimer();
-      if (cancelled || isHidden()) {
+      if (cancelled || signedOutRef.current || isHidden()) {
         return;
       }
       timer = window.setTimeout(() => {
@@ -211,7 +236,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     };
 
     const poll = async (isVisibilityRefresh: boolean) => {
-      if (cancelled || inFlight || isHidden()) {
+      if (cancelled || signedOutRef.current || inFlight || isHidden()) {
         return;
       }
       inFlight = true;
@@ -219,7 +244,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
       let shouldSchedule = true;
       try {
         const result = await fetchStatus(pollRequestId);
-        if (cancelled) {
+        if (cancelled || signedOutRef.current) {
           return;
         }
         const nextSignature = getGdprPollSignature(result.request, result.steps);
@@ -235,7 +260,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
           unchangedCount += 1;
         }
       } catch {
-        if (cancelled) {
+        if (cancelled || signedOutRef.current) {
           return;
         }
         if (isVisibilityRefresh) {
@@ -245,7 +270,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
         }
       } finally {
         inFlight = false;
-        if (!cancelled) {
+        if (!cancelled && !signedOutRef.current) {
           if (pendingVisibleRefresh && !isHidden()) {
             pendingVisibleRefresh = false;
             clearTimer();
@@ -258,7 +283,7 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
     };
 
     const handleVisibilityChange = () => {
-      if (cancelled) {
+      if (cancelled || signedOutRef.current) {
         return;
       }
       if (isHidden()) {
@@ -285,12 +310,14 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
       clearTimer();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [applyGetResult, fetchStatus, pollRequestId, pollSignature]);
+  }, [applyGetResult, fetchStatus, pollRequestId, pollSignature, signedOut]);
 
   const handleRefreshStatus = async () => {
+    if (signedOutRef.current) return;
     const userId = user.id;
     const requestId = request?.id;
-    const isActive = () => mountedRef.current && activeUserIdRef.current === userId;
+    const isActive = () =>
+      mountedRef.current && activeUserIdRef.current === userId && !signedOutRef.current;
     setBusy({ kind: 'refresh' });
     try {
       const result = await fetchStatus(requestId);
@@ -314,8 +341,10 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
   };
 
   const handleGdprDataRemoval = async () => {
+    if (signedOutRef.current) return;
     const userId = user.id;
-    const isActive = () => mountedRef.current && activeUserIdRef.current === userId;
+    const isActive = () =>
+      mountedRef.current && activeUserIdRef.current === userId && !signedOutRef.current;
     setShowGdprConfirmDialog(false);
     setBusy({ kind: 'start' });
 
@@ -368,6 +397,10 @@ export function UserAdminGdprRemoval(user: UserDetailProps) {
       }
     }
   };
+
+  if (signedOut) {
+    return null;
+  }
 
   const isBusy = busy !== null;
   const isGoneOrDeleting = isGoneOrDeletingBlockedReason(user.blocked_reason);

@@ -47,45 +47,8 @@ export type AttributionDebugDataOptions = {
   cursor?: AttributionDebugCursor | null;
 };
 
-/** Keyset cursor for paginated attribution event reads, ordered by (created_at, id). */
-export type AttributionEventsCursor = {
-  created_at: string;
-  id: number;
-};
-
-export type AttributionEventsPageOptions = {
-  branch?: string;
-  limit: number;
-  cursor?: AttributionEventsCursor | null;
-};
-
-export type AttributionEventsPage = {
-  events: Array<{ id: number; taskId: string | null; lineHashes: string[] }>;
-  nextCursor: AttributionEventsCursor | null;
-};
-
-/** Keyset cursor for paginated lines_added reads, ordered by (line_hash, line_number, id). */
-export type LinesAddedByHashCursor = {
-  line_hash: string;
-  line_number: number;
-  id: number;
-};
-
-export type LinesAddedByHashPageOptions = {
-  branch?: string;
-  limit: number;
-  cursor?: LinesAddedByHashCursor | null;
-};
-
-export type LinesAddedByHashPage = {
-  rows: Array<{ id: number; line_hash: string; line_number: number }>;
-  nextCursor: LinesAddedByHashCursor | null;
-};
-
 /** Cloudflare Durable Objects SQLite allows at most 100 bound parameters per statement. */
 const MAX_SQLITE_PARAMS = 99;
-/** One insertion row binds three parameters, so 33 rows stay at 99 parameters. */
-const LINE_INSERT_CHUNK_SIZE = Math.floor(MAX_SQLITE_PARAMS / 3);
 /** Upper bound for a paginated read, keeping one page's metadata and line lookups small. */
 const MAX_PAGE_LIMIT = 200;
 /** Default page size for the admin debug listing. */
@@ -133,6 +96,32 @@ function groupLines<T extends { attributions_metadata_id: number }>(
 
 type DebugLineTable = typeof linesAdded | typeof linesRemoved;
 type DebugLineRow = LinesAddedSelect | LinesRemovedSelect;
+
+/**
+ * Inserts every line for one direction in one bounded statement. The line array is
+ * bound as JSON and expanded by SQLite, so the statement count does not grow with
+ * the number of lines.
+ */
+function insertLineRows(
+  db: DrizzleSqliteDODatabase,
+  table: DebugLineTable,
+  attributionId: number,
+  lines: readonly { line_number: number; line_hash: string }[]
+): void {
+  if (lines.length === 0) {
+    return;
+  }
+
+  const encoded = JSON.stringify(
+    lines.map(line => ({ line_number: line.line_number, line_hash: line.line_hash }))
+  );
+  db.insert(table)
+    .select(sql`
+      SELECT NULL, ${attributionId}, json_extract(value, '$.line_number'), json_extract(value, '$.line_hash')
+      FROM json_each(${encoded})
+    `)
+    .run();
+}
 
 /**
  * Loads the line rows for `metadataIds` in chunks that stay within the SQLite
@@ -244,8 +233,6 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     retryable(
       this.prototype.getLinesAddedByHash,
       this.prototype.getAttributionEvents,
-      this.prototype.getLinesAddedByHashPage,
-      this.prototype.getAttributionEventsPage,
       this.prototype.getDebugData
     );
   }
@@ -313,31 +300,8 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       const inserted = this.insertAttributionMetadata(params);
       const attributionId = inserted.id;
 
-      for (const chunk of chunked(params.lines_added, LINE_INSERT_CHUNK_SIZE)) {
-        this.db
-          .insert(linesAdded)
-          .values(
-            chunk.map(line => ({
-              attributions_metadata_id: attributionId,
-              line_number: line.line_number,
-              line_hash: line.line_hash,
-            }))
-          )
-          .run();
-      }
-
-      for (const chunk of chunked(params.lines_removed, LINE_INSERT_CHUNK_SIZE)) {
-        this.db
-          .insert(linesRemoved)
-          .values(
-            chunk.map(line => ({
-              attributions_metadata_id: attributionId,
-              line_number: line.line_number,
-              line_hash: line.line_hash,
-            }))
-          )
-          .run();
-      }
+      insertLineRows(this.db, linesAdded, attributionId, params.lines_added);
+      insertLineRows(this.db, linesRemoved, attributionId, params.lines_removed);
 
       return inserted;
     });
@@ -394,58 +358,6 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     }
 
     return Object.fromEntries(lineNumbersByHash);
-  }
-
-  /**
-   * Keyset-paginated variant of getLinesAddedByHash. Rows are ordered by
-   * (line_hash, line_number, id) and the caller follows nextCursor until null.
-   */
-  getLinesAddedByHashPage(
-    target: AttributionTarget,
-    options: LinesAddedByHashPageOptions
-  ): LinesAddedByHashPage {
-    const limit = validatePageLimit(options.limit);
-    const branchPattern = options.branch ?? '*';
-    const cursor = options.cursor ?? null;
-
-    const conditions = [
-      eq(attributionsMetadata.status, 'accepted'),
-      eq(attributionsMetadata.organization_id, target.organization_id),
-      eq(attributionsMetadata.project_id, target.project_id),
-      eq(attributionsMetadata.file_path, target.file_path),
-      sql`${attributionsMetadata.branch} GLOB ${branchPattern}`,
-    ];
-    if (cursor) {
-      conditions.push(
-        sql`(${linesAdded.line_hash}, ${linesAdded.line_number}, ${linesAdded.id}) > (${cursor.line_hash}, ${cursor.line_number}, ${cursor.id})`
-      );
-    }
-
-    const fetched = this.db
-      .select({
-        id: linesAdded.id,
-        line_hash: linesAdded.line_hash,
-        line_number: linesAdded.line_number,
-      })
-      .from(linesAdded)
-      .innerJoin(
-        attributionsMetadata,
-        eq(linesAdded.attributions_metadata_id, attributionsMetadata.id)
-      )
-      .where(and(...conditions))
-      .orderBy(linesAdded.line_hash, linesAdded.line_number, linesAdded.id)
-      .limit(limit + 1)
-      .all();
-
-    const hasMore = fetched.length > limit;
-    const rows = hasMore ? fetched.slice(0, limit) : fetched;
-    const last = rows[rows.length - 1];
-    const nextCursor =
-      hasMore && last
-        ? { line_hash: last.line_hash, line_number: last.line_number, id: last.id }
-        : null;
-
-    return { rows, nextCursor };
   }
 
   /**
@@ -507,82 +419,6 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       });
     }
     return newestFirst.reverse();
-  }
-
-  /**
-   * Keyset-paginated variant of getAttributionEvents. Events are ordered by
-   * (created_at, id) and the caller follows nextCursor until null.
-   */
-  getAttributionEventsPage(
-    target: AttributionTarget,
-    options: AttributionEventsPageOptions
-  ): AttributionEventsPage {
-    const limit = validatePageLimit(options.limit);
-    const branchPattern = options.branch ?? '*';
-    const cursor = options.cursor ?? null;
-
-    const conditions = [
-      eq(attributionsMetadata.status, 'accepted'),
-      eq(attributionsMetadata.organization_id, target.organization_id),
-      eq(attributionsMetadata.project_id, target.project_id),
-      eq(attributionsMetadata.file_path, target.file_path),
-      sql`${attributionsMetadata.branch} GLOB ${branchPattern}`,
-    ];
-    if (cursor) {
-      conditions.push(
-        sql`(${attributionsMetadata.created_at}, ${attributionsMetadata.id}) > (${cursor.created_at}, ${cursor.id})`
-      );
-    }
-
-    const fetched = this.db
-      .select({
-        id: attributionsMetadata.id,
-        task_id: attributionsMetadata.task_id,
-        created_at: attributionsMetadata.created_at,
-      })
-      .from(attributionsMetadata)
-      .where(and(...conditions))
-      .orderBy(attributionsMetadata.created_at, attributionsMetadata.id)
-      .limit(limit + 1)
-      .all();
-
-    const hasMore = fetched.length > limit;
-    const metadataRows = hasMore ? fetched.slice(0, limit) : fetched;
-
-    const lineHashesByEvent = new Map<number, string[]>();
-    for (const ids of chunked(
-      metadataRows.map(row => row.id),
-      MAX_SQLITE_PARAMS
-    )) {
-      const lineRows = this.db
-        .select({
-          attributionId: linesAdded.attributions_metadata_id,
-          line_hash: linesAdded.line_hash,
-        })
-        .from(linesAdded)
-        .where(inArray(linesAdded.attributions_metadata_id, ids))
-        .orderBy(linesAdded.attributions_metadata_id, linesAdded.line_number, linesAdded.id)
-        .all();
-      for (const row of lineRows) {
-        const hashes = lineHashesByEvent.get(row.attributionId);
-        if (hashes) {
-          hashes.push(row.line_hash);
-        } else {
-          lineHashesByEvent.set(row.attributionId, [row.line_hash]);
-        }
-      }
-    }
-
-    const events = metadataRows.map(row => ({
-      id: row.id,
-      taskId: row.task_id,
-      lineHashes: lineHashesByEvent.get(row.id) ?? [],
-    }));
-
-    const last = metadataRows[metadataRows.length - 1];
-    const nextCursor = hasMore && last ? { created_at: last.created_at, id: last.id } : null;
-
-    return { events, nextCursor };
   }
 
   /**

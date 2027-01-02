@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
+import { installDom } from '../profile-test-helpers';
 import { createRoot, type Root } from 'react-dom/client';
 import { KiloPassCadence, KiloPassTier } from '@kilocode/web-shared/lib/kilo-pass/enums';
 
@@ -123,49 +123,6 @@ jest.mock('@/components/ui/dialog', () => {
 });
 
 import type { KiloPassSubscriptionSettingsModal as KiloPassSubscriptionSettingsModalComponent } from './KiloPassSubscriptionSettingsModal';
-
-type LinkedomModule = {
-  parseHTML: (html: string) => { window: Record<string, unknown>; document: Document };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const parsed = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const previous = new Map<string, unknown>();
-  for (const name of [
-    'window',
-    'document',
-    'HTMLElement',
-    'Element',
-    'Node',
-    'Event',
-    'IS_REACT_ACT_ENVIRONMENT',
-  ]) {
-    previous.set(name, globals[name]);
-  }
-  Object.assign(globals, {
-    window: parsed.window,
-    document: parsed.document,
-    HTMLElement: (parsed.window as { HTMLElement: typeof HTMLElement }).HTMLElement,
-    Element: (parsed.window as { Element: typeof Element }).Element,
-    Node: (parsed.window as { Node: typeof Node }).Node,
-    Event: (parsed.window as { Event: typeof Event }).Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const container = parsed.document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    document: parsed.document,
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, value] of previous) globals[name] = value;
-    },
-  };
-}
 
 let KiloPassSubscriptionSettingsModal!: typeof KiloPassSubscriptionSettingsModalComponent;
 

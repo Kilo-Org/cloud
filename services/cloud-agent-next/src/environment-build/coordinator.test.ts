@@ -18,6 +18,7 @@ import {
   type RunnerAuth,
 } from './coordinator.js';
 import migrations from './drizzle/migrations.js';
+import { PREPARING_TICK_MS } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
 import { BuildStore, type BuildInputRecord, type BuildRow } from './store.js';
 import type { BuildTargetResolution, EnvironmentBuildTarget } from './target.js';
@@ -150,6 +151,7 @@ async function createDatabase() {
       throw error;
     }
   };
+  let alarm: number | null = null;
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
@@ -164,10 +166,17 @@ async function createDatabase() {
       },
     },
     transactionSync,
+    getAlarm: async () => alarm,
+    setAlarm: async (at: number | Date) => {
+      alarm = at instanceof Date ? at.getTime() : at;
+    },
+    deleteAlarm: async () => {
+      alarm = null;
+    },
   } as unknown as DurableObjectStorage;
   const db = drizzle(storage);
   await migrate(db, migrations);
-  return { db, sqlite, transactionSync, storage };
+  return { db, sqlite, transactionSync, storage, getAlarm: () => alarm };
 }
 
 type HarnessOptions = {
@@ -565,6 +574,52 @@ describe('runner callbacks after asynchronous credential verification', () => {
   });
 });
 
+describe('environment build status target caching', () => {
+  it('opts into connection caching only while a build is active', async () => {
+    const inputs: Parameters<CoordinatorEnvironment['buildTarget']>[0][] = [];
+    const harness = await createHarness({
+      environment: {
+        buildTarget: async input => {
+          inputs.push(input);
+          return TARGET_RESOLUTION;
+        },
+      },
+    });
+
+    await harness.coordinator.status(SCOPE.configurationRevision, OWNER);
+    expect(inputs[inputs.length - 1]?.cacheConnection).toBe(false);
+
+    seedBuild(harness.store);
+    await harness.coordinator.status(SCOPE.configurationRevision, OWNER);
+    expect(inputs[inputs.length - 1]?.cacheConnection).toBe(true);
+  });
+
+  it('reads the active build after target resolution for the returned status', async () => {
+    const targetGate = deferred<BuildTargetResolution>();
+    let targetStarted = false;
+    const harness = await createHarness({
+      environment: {
+        buildTarget: async () => {
+          targetStarted = true;
+          return targetGate.promise;
+        },
+      },
+    });
+    seedBuild(harness.store);
+
+    const pending = harness.coordinator.status(SCOPE.configurationRevision, OWNER);
+    await waitFor(() => targetStarted);
+    harness.store.transition(BUILD_ID, ['preparing'], {
+      state: 'failed',
+      outcome: 'failed',
+      finished_at: NOW,
+    });
+    targetGate.resolve(TARGET_RESOLUTION);
+
+    await expect(pending).resolves.toMatchObject({ activeBuild: null });
+  });
+});
+
 describe('admission transaction re-checks', () => {
   it('rejects a manual build when the environment is deleted while admission is in flight', async () => {
     const runtime = deferred<string | null>();
@@ -751,13 +806,18 @@ describe('admission transaction re-checks', () => {
       status: 'canceling',
     });
 
+    // The conflict must re-arm stopping cleanup even when the earlier alarm was lost.
+    harness.alarms.length = 0;
     releases[0]!.resolve(null);
     await expect(inFlight).resolves.toEqual({
       status: 'conflict',
       reason: 'cleanup_pending',
       buildId: firstBuildId,
     });
+    expect(harness.alarms).toEqual([NOW]);
     expect(harness.store.activeBuild()?.state).toBe('stopping');
+    expect(harness.store.activeBuild()?.id).toBe(firstBuildId);
+    expect(harness.store.buildByRequest(REQUEST_ID_TWO)).toBeNull();
     expect(harness.store.latestTerminal()).toBeNull();
   });
 
@@ -782,6 +842,8 @@ describe('admission transaction re-checks', () => {
       state: 'queued',
       allocation_id: null,
     });
+    // The active build's queued wakeup was lost before the raced request arrived.
+    harness.alarms.length = 0;
     runtime.resolve(null);
 
     await expect(pending).resolves.toEqual({
@@ -789,7 +851,9 @@ describe('admission transaction re-checks', () => {
       reason: 'build_in_progress',
       buildId: OTHER_BUILD_ID,
     });
+    expect(harness.alarms).toEqual([NOW + PREPARING_TICK_MS]);
     expect(harness.store.activeBuild()?.id).toBe(OTHER_BUILD_ID);
+    expect(harness.store.buildByRequest(REQUEST_ID_TWO)).toBeNull();
   });
 
   it('returns revision_superseded instead of backoff for a superseded revision after a scope change', async () => {
@@ -1079,6 +1143,31 @@ describe('admission transaction re-checks', () => {
         buildId: admittedBuildId,
       },
     });
+  });
+
+  it('re-arms the active build wakeup when snapshot resolution needs a replacement build', async () => {
+    const harness = await createHarness();
+    seedBuild(harness.store, {
+      id: BUILD_ID,
+      request_id: REQUEST_ID,
+      revision: SCOPE.configurationRevision,
+      state: 'preparing',
+      deadline_at: NOW + 30 * 60_000,
+    });
+
+    const resolution = await harness.coordinator.resolveSnapshot({
+      reference: SCOPE,
+      actorUserId: ACTOR_USER_ID,
+      provider: 'cloudflare-containers',
+    });
+
+    expect(resolution).toMatchObject({
+      snapshot: null,
+      reason: 'missing',
+      admission: { status: 'active', buildId: BUILD_ID },
+    });
+    expect(harness.store.activeBuild()?.id).toBe(BUILD_ID);
+    expect(harness.alarms).toEqual([NOW + PREPARING_TICK_MS]);
   });
 });
 
@@ -1595,6 +1684,182 @@ describe('bounded member authorization', () => {
     await expect(authorizeMembers(harness.coordinator, record)).resolves.toBe('unavailable');
     expect(calls).toEqual([repositories[0]!.repoFullName, repositories[1]!.repoFullName]);
   });
+});
+
+describe('crash-safe admission alarms', () => {
+  it('aborts admission without committing a build when the alarm write fails, then retries once', async () => {
+    const harness = await createHarness();
+    let failures = 1;
+    harness.deps.armAlarm = async at => {
+      if (failures > 0) {
+        failures -= 1;
+        throw new Error('injected alarm write failure');
+      }
+      harness.alarms.push(at);
+    };
+
+    await expect(harness.coordinator.requestBuild(buildRequest(REQUEST_ID))).rejects.toThrow(
+      'injected alarm write failure'
+    );
+    expect(harness.store.activeBuild()).toBeNull();
+    expect(harness.store.buildByRequest(REQUEST_ID)).toBeNull();
+    expect(harness.store.requestReceipt(REQUEST_ID)).toBeNull();
+    expect(harness.alarms).toEqual([]);
+
+    const retry = await harness.coordinator.requestBuild(buildRequest(REQUEST_ID));
+    expect(retry).toMatchObject({ status: 'accepted', created: true });
+    expect(harness.store.activeBuild()?.id).toBe(acceptedBuildId(retry));
+    expect(harness.alarms).toEqual([NOW, NOW + PREPARING_TICK_MS]);
+  });
+
+  it('re-arms a future wakeup when the admission alarm is consumed concurrently before commit', async () => {
+    const harness = await createHarness();
+    let alarm: number | null = null;
+    let consumed = false;
+    harness.deps.armAlarm = async at => {
+      if (at === NOW && !consumed) {
+        consumed = true;
+        alarm = NOW;
+        // The immediate alarm fires before the queued row commits, so its pass arms nothing.
+        await harness.coordinator.alarm();
+        alarm = null;
+        return;
+      }
+      if (alarm === null || at < alarm) alarm = at;
+    };
+
+    const result = await harness.coordinator.requestBuild(buildRequest(REQUEST_ID));
+    expect(result).toMatchObject({ status: 'accepted', created: true });
+    expect(consumed).toBe(true);
+    expect(harness.store.activeBuild()?.state).toBe('queued');
+    expect(alarm).toBe(NOW + PREPARING_TICK_MS);
+  });
+
+  it('arms the wakeup before the admission transaction commits', async () => {
+    const harness = await createHarness();
+    let activeBuildAtArm: BuildRow | null | 'not-called' = 'not-called';
+    const recordAlarm = harness.deps.armAlarm;
+    harness.deps.armAlarm = async at => {
+      activeBuildAtArm = harness.store.activeBuild();
+      await recordAlarm(at);
+    };
+    const commit = harness.deps.transaction;
+    let crashed = false;
+    harness.deps.transaction = write => {
+      const result = commit(write);
+      if (!crashed && harness.store.buildByRequest(REQUEST_ID) !== null) {
+        crashed = true;
+        throw new Error('injected crash after commit');
+      }
+      return result;
+    };
+
+    await expect(harness.coordinator.requestBuild(buildRequest(REQUEST_ID))).rejects.toThrow(
+      'injected crash after commit'
+    );
+    expect(crashed).toBe(true);
+    expect(activeBuildAtArm).toBeNull();
+    expect(harness.alarms).toEqual([NOW]);
+    expect(harness.store.buildByRequest(REQUEST_ID)).toMatchObject({
+      state: 'queued',
+      deadline_at: NOW + 30 * 60_000,
+    });
+  });
+
+  it('re-arms a missing queued wakeup on request replay and coalescing without admitting a duplicate', async () => {
+    const replay = await createHarness();
+    seedBuild(replay.store, { state: 'queued', allocation_id: null });
+    await expect(replay.coordinator.requestBuild(buildRequest(REQUEST_ID))).resolves.toEqual({
+      status: 'accepted',
+      buildId: BUILD_ID,
+      created: false,
+    });
+    expect(replay.alarms).toEqual([NOW + PREPARING_TICK_MS]);
+    expect(replay.store.activeBuild()?.id).toBe(BUILD_ID);
+
+    const coalesced = await createHarness();
+    seedBuild(coalesced.store, { state: 'queued', allocation_id: null });
+    await expect(
+      coalesced.coordinator.requestBuild(buildRequest(REQUEST_ID_TWO, 'sandbox_v1'))
+    ).resolves.toEqual({ status: 'accepted', buildId: BUILD_ID, created: false });
+    expect(coalesced.alarms).toEqual([NOW + PREPARING_TICK_MS]);
+    expect(coalesced.store.requestReceipt(REQUEST_ID_TWO)?.build_id).toBe(BUILD_ID);
+
+    const receipt = await createHarness();
+    seedBuild(receipt.store, { state: 'queued', allocation_id: null });
+    receipt.store.insertRequestReceipt(REQUEST_ID_TWO, BUILD_ID, NOW);
+    await expect(
+      receipt.coordinator.requestBuild(buildRequest(REQUEST_ID_TWO, 'sandbox_v1'))
+    ).resolves.toEqual({ status: 'accepted', buildId: BUILD_ID, created: false });
+    expect(receipt.alarms).toEqual([NOW + PREPARING_TICK_MS]);
+  });
+
+  it('re-arms a missing queued wakeup on v1 acceptedBuild recovery', async () => {
+    const harness = await createHarness();
+    seedBuild(harness.store, { state: 'queued', allocation_id: null });
+    harness.store.insertRequestReceipt(REQUEST_ID, BUILD_ID, NOW);
+
+    await expect(harness.coordinator.acceptedBuild(REQUEST_ID)).resolves.toEqual({
+      kind: 'accepted',
+      buildId: BUILD_ID,
+    });
+    expect(harness.alarms).toEqual([NOW + PREPARING_TICK_MS]);
+    expect(harness.store.activeBuild()?.id).toBe(BUILD_ID);
+  });
+
+  it('re-arms an existing queued build when the Durable Object cold-starts', async () => {
+    const harness = await createHarness();
+    const deadline = Date.now() + 30 * 60_000;
+    seedBuild(harness.store, {
+      state: 'queued',
+      allocation_id: null,
+      deadline_at: deadline,
+    });
+    const before = Date.now();
+    const instance = environmentBuildDo(harness);
+    await (instance as unknown as { initialized: Promise<void> }).initialized;
+    const after = Date.now();
+    const alarm = harness.getAlarm();
+    expect(alarm).not.toBeNull();
+    expect(alarm!).toBeGreaterThanOrEqual(before + PREPARING_TICK_MS);
+    expect(alarm!).toBeLessThanOrEqual(after + PREPARING_TICK_MS);
+  });
+
+  it.each([
+    {
+      state: 'preparing' as const,
+      nextCleanupAt: null,
+      expectedAlarm: NOW + PREPARING_TICK_MS,
+    },
+    {
+      state: 'capturing' as const,
+      nextCleanupAt: null,
+      expectedAlarm: NOW + 15_000,
+    },
+    {
+      state: 'stopping' as const,
+      nextCleanupAt: NOW + 5_000,
+      expectedAlarm: NOW + 5_000,
+    },
+  ])(
+    're-arms an existing $state build when the Durable Object cold-starts',
+    async ({ state, nextCleanupAt, expectedAlarm }) => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+      onTestFinished(() => nowSpy.mockRestore());
+      const harness = await createHarness();
+      seedBuild(harness.store, {
+        state,
+        allocation_id: null,
+        deadline_at: NOW + 30 * 60_000,
+        next_cleanup_at: nextCleanupAt,
+      });
+
+      const instance = environmentBuildDo(harness);
+      await (instance as unknown as { initialized: Promise<void> }).initialized;
+
+      expect(harness.getAlarm()).toBe(expectedAlarm);
+    }
+  );
 });
 
 describe('member authorization during admission and publication', () => {

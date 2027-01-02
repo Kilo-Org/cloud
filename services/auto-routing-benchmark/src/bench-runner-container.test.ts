@@ -1536,33 +1536,6 @@ it('refuses a cross-scope recycle while a forwarded cancel reports retrying deli
   expect(destroy).not.toHaveBeenCalled();
 });
 
-it('releases a tracked response stream when idle-stop scheduling fails', async () => {
-  const storage = fakeStorage();
-  await storage.put(
-    'container-isolation-scope',
-    containerScopeKey({ runId: 'run-1', model: 'vendor/model', variant: 'high' })
-  );
-  vi.spyOn(Container.prototype, 'fetch').mockImplementation(async () => settledRunResponse());
-  const destroy = vi.mocked(Container.prototype.destroy);
-  destroy.mockClear();
-  const container = createContainer({ storage });
-  const failing = container as unknown as {
-    schedulePostRequestIdleStopIfEligible: () => Promise<void>;
-  };
-  const original = failing.schedulePostRequestIdleStopIfEligible;
-  failing.schedulePostRequestIdleStopIfEligible = async () => {
-    throw new Error('idle schedule failed');
-  };
-
-  await expect(container.fetch(paidRunRequest())).rejects.toThrow('idle schedule failed');
-  failing.schedulePostRequestIdleStopIfEligible = original;
-
-  const next = await container.fetch(paidRunRequest({ runId: 'run-2' }));
-  expect(next.status).toBe(200);
-  await next.text();
-  expect(destroy).toHaveBeenCalledOnce();
-});
-
 it('refuses a cross-scope recycle while a run response is still streaming', async () => {
   const storage = fakeStorage();
   await storage.put(

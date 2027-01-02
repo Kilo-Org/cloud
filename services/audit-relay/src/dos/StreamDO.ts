@@ -642,32 +642,17 @@ export class StreamDO extends DurableObject<Env> {
         // `pending_parked:` (never resent, keeper of its evidence) and remove it from the
         // live pending lane with its accounting in `removePendingRow`, so the alarm stops
         // retrying it forever.
-        try {
-          const parked: PendingRow = admittedAt === null ? { ...row, admittedAt: now } : row;
-          await this.ctx.storage.put(pendingParkedKey(row.fromSeq), parked);
-          parkedExpiries.push((admittedAt ?? now) + ARCHIVE_RETENTION_MS);
-          await this.#removePendingRow(key, row);
-        } catch (parkError) {
-          console.error(
-            JSON.stringify({
-              event: 'audit_relay.legacy_pending_failed',
-              stream: row.stream,
-              fromSeq: row.fromSeq,
-              toSeq: row.toSeq,
-              error: errorName(parkError),
-            })
-          );
-          return false;
-        }
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.legacy_pending_ack_conflict_parked',
-            stream: row.stream,
-            fromSeq: row.fromSeq,
-            toSeq: row.toSeq,
-          })
+        return this.#parkAckConflict(
+          async () => {
+            const parked: PendingRow = admittedAt === null ? { ...row, admittedAt: now } : row;
+            await this.ctx.storage.put(pendingParkedKey(row.fromSeq), parked);
+            parkedExpiries.push((admittedAt ?? now) + ARCHIVE_RETENTION_MS);
+            await this.#removePendingRow(key, row);
+          },
+          'audit_relay.legacy_pending_failed',
+          'audit_relay.legacy_pending_ack_conflict_parked',
+          row
         );
-        return true;
       }
       console.error(
         JSON.stringify({
@@ -680,6 +665,24 @@ export class StreamDO extends DurableObject<Env> {
       );
       return false;
     }
+  }
+
+  /** Parks an ack-conflicted row and logs the lane's failed or parked event for its outcome. */
+  async #parkAckConflict(
+    park: () => Promise<void>,
+    failedEvent: string,
+    parkedEvent: string,
+    row: { stream: string; fromSeq: number; toSeq: number }
+  ): Promise<boolean> {
+    const fields = { stream: row.stream, fromSeq: row.fromSeq, toSeq: row.toSeq };
+    try {
+      await park();
+    } catch (parkError) {
+      console.error(JSON.stringify({ event: failedEvent, ...fields, error: errorName(parkError) }));
+      return false;
+    }
+    console.error(JSON.stringify({ event: parkedEvent, ...fields }));
+    return true;
   }
 
   /**
@@ -826,30 +829,15 @@ export class StreamDO extends DurableObject<Env> {
         // every alarm can never reconcile the digests. Park the row exactly as stored
         // under `hot_copy_parked:` (never resent, keeper of its evidence) and delete it
         // from the live retry lane, so the alarm stops re-posting it forever.
-        try {
-          await this.ctx.storage.put(hotCopyParkedKey(row.toSeq), row);
-          await this.ctx.storage.delete(key);
-        } catch (parkError) {
-          console.error(
-            JSON.stringify({
-              event: 'audit_relay.legacy_hot_copy_failed',
-              stream: row.stream,
-              fromSeq: row.fromSeq,
-              toSeq: row.toSeq,
-              error: errorName(parkError),
-            })
-          );
-          return false;
-        }
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.legacy_hot_copy_ack_conflict',
-            stream: row.stream,
-            fromSeq: row.fromSeq,
-            toSeq: row.toSeq,
-          })
+        return this.#parkAckConflict(
+          async () => {
+            await this.ctx.storage.put(hotCopyParkedKey(row.toSeq), row);
+            await this.ctx.storage.delete(key);
+          },
+          'audit_relay.legacy_hot_copy_failed',
+          'audit_relay.legacy_hot_copy_ack_conflict',
+          row
         );
-        return true;
       }
       console.error(
         JSON.stringify({

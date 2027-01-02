@@ -387,126 +387,77 @@ function applyOrganizationAutoRouteChange(
   };
 }
 
-function createModeUpdateAuditMessage(
+const MODE_AUDIT_IDENTITY_FIELDS = ['name', 'slug'] as const;
+const MODE_AUDIT_PROSE_FIELDS = [
+  'roleDefinition',
+  'whenToUse',
+  'description',
+  'customInstructions',
+] as const;
+
+function truncateAuditValue(value: string): string {
+  return `${value.substring(0, 50)}${value.length > 50 ? '...' : ''}`;
+}
+
+/**
+ * Builds both the human-readable audit `message` and the structured
+ * `details.fields` for a mode update from one pass over the changed fields.
+ *
+ * The message and structured fields keep distinct semantics: the message
+ * truncates prose to fifty characters and prints `(empty)` for an absent
+ * value, so a stored `null` against an incoming `''` reads there as
+ * `(empty) → (empty)`. The structured list compares the normalised text and
+ * drops that phantom pair, and prose fields travel as their label alone.
+ */
+function buildModeUpdateAudit(
   existingMode: OrganizationMode,
   updates: { name?: string; slug?: string; config?: Partial<OrganizationModeConfig> }
-): string {
+): { message: string; fields: AuditModeFieldChange[] } {
   const changes: string[] = [];
-  if (updates.name && updates.name !== existingMode.name) {
-    changes.push(`name: "${existingMode.name}" → "${updates.name}"`);
+  const fields: AuditModeFieldChange[] = [];
+  for (const field of MODE_AUDIT_IDENTITY_FIELDS) {
+    const next = updates[field];
+    if (next && next !== existingMode[field]) {
+      changes.push(`${field}: "${existingMode[field]}" → "${next}"`);
+      fields.push({ field, previous: existingMode[field], next });
+    }
   }
-  if (updates.slug && updates.slug !== existingMode.slug) {
-    changes.push(`slug: "${existingMode.slug}" → "${updates.slug}"`);
-  }
-  if (updates.config) {
-    const auditConfig = updates.config;
+  const auditConfig = updates.config;
+  if (auditConfig) {
     const configChanges: string[] = [];
-
-    if (
-      'roleDefinition' in auditConfig &&
-      auditConfig.roleDefinition !== existingMode.config.roleDefinition
-    ) {
-      const oldValue = existingMode.config.roleDefinition || '(empty)';
-      const newValue = auditConfig.roleDefinition || '(empty)';
-      configChanges.push(
-        `roleDefinition: "${oldValue.substring(0, 50)}${oldValue.length > 50 ? '...' : ''}" → "${newValue.substring(0, 50)}${newValue.length > 50 ? '...' : ''}"`
-      );
+    for (const field of MODE_AUDIT_PROSE_FIELDS) {
+      if (field in auditConfig && auditConfig[field] !== existingMode.config[field]) {
+        const oldValue = existingMode.config[field] || '(empty)';
+        const newValue = auditConfig[field] || '(empty)';
+        configChanges.push(
+          `${field}: "${truncateAuditValue(oldValue)}" → "${truncateAuditValue(newValue)}"`
+        );
+      }
+      const next = auditConfig[field];
+      if (next !== undefined && (next ?? '') !== (existingMode.config[field] ?? '')) {
+        fields.push({ field });
+      }
     }
-    if ('whenToUse' in auditConfig && auditConfig.whenToUse !== existingMode.config.whenToUse) {
-      const oldValue = existingMode.config.whenToUse || '(empty)';
-      const newValue = auditConfig.whenToUse || '(empty)';
-      configChanges.push(
-        `whenToUse: "${oldValue.substring(0, 50)}${oldValue.length > 50 ? '...' : ''}" → "${newValue.substring(0, 50)}${newValue.length > 50 ? '...' : ''}"`
-      );
+    if (auditConfig.groups !== undefined && existingMode.config.groups !== undefined) {
+      const oldGroups = JSON.stringify(existingMode.config.groups);
+      const newGroups = JSON.stringify(auditConfig.groups);
+      if (oldGroups !== newGroups) {
+        configChanges.push(
+          `groups: ${truncateAuditValue(oldGroups)} → ${truncateAuditValue(newGroups)}`
+        );
+        fields.push({ field: 'groups' });
+      }
     }
-    if (
-      'description' in auditConfig &&
-      auditConfig.description !== existingMode.config.description
-    ) {
-      const oldValue = existingMode.config.description || '(empty)';
-      const newValue = auditConfig.description || '(empty)';
-      configChanges.push(
-        `description: "${oldValue.substring(0, 50)}${oldValue.length > 50 ? '...' : ''}" → "${newValue.substring(0, 50)}${newValue.length > 50 ? '...' : ''}"`
-      );
-    }
-    if (
-      'customInstructions' in auditConfig &&
-      auditConfig.customInstructions !== existingMode.config.customInstructions
-    ) {
-      const oldValue = existingMode.config.customInstructions || '(empty)';
-      const newValue = auditConfig.customInstructions || '(empty)';
-      configChanges.push(
-        `customInstructions: "${oldValue.substring(0, 50)}${oldValue.length > 50 ? '...' : ''}" → "${newValue.substring(0, 50)}${newValue.length > 50 ? '...' : ''}"`
-      );
-    }
-    if (
-      auditConfig.groups !== undefined &&
-      existingMode.config.groups !== undefined &&
-      JSON.stringify(auditConfig.groups) !== JSON.stringify(existingMode.config.groups)
-    ) {
-      const oldValue = JSON.stringify(existingMode.config.groups);
-      const newValue = JSON.stringify(auditConfig.groups);
-      configChanges.push(
-        `groups: ${oldValue.substring(0, 50)}${oldValue.length > 50 ? '...' : ''} → ${newValue.substring(0, 50)}${newValue.length > 50 ? '...' : ''}`
-      );
-    }
-
     if (configChanges.length > 0) {
       changes.push(...configChanges);
     } else {
       changes.push('config updated (no property changes detected)');
     }
   }
-
-  return `Updated mode "${existingMode.name}"${changes.length > 0 ? `: ${changes.join(', ')}` : ''}`;
-}
-
-/**
- * The fields one mode update actually changed, for the row's structured
- * `details`.
- *
- * The web `message` keeps its own builder unchanged. This list exists because
- * the message cannot be parsed reliably: it truncates prose to fifty characters
- * and prints `(empty)` for an absent value, so a stored `null` against an
- * incoming `''` reads there as `(empty) → (empty)` — a change the reader's
- * language cannot state, because nothing changed. Comparing the normalised text
- * drops that phantom pair, and prose fields travel as their label alone.
- */
-function modeUpdateFields(
-  existingMode: OrganizationMode,
-  updates: { name?: string; slug?: string; config?: Partial<OrganizationModeConfig> }
-): AuditModeFieldChange[] {
-  const fields: AuditModeFieldChange[] = [];
-  if (updates.name && updates.name !== existingMode.name) {
-    fields.push({ field: 'name', previous: existingMode.name, next: updates.name });
-  }
-  if (updates.slug && updates.slug !== existingMode.slug) {
-    fields.push({ field: 'slug', previous: existingMode.slug, next: updates.slug });
-  }
-  const auditConfig = updates.config;
-  if (!auditConfig) {
-    return fields;
-  }
-  const proseFields = ['roleDefinition', 'whenToUse', 'description', 'customInstructions'] as const;
-  for (const field of proseFields) {
-    const next = auditConfig[field];
-    if (next === undefined) {
-      continue;
-    }
-    // An absent value reads as empty on both sides: the stored column keeps
-    // `null` where the incoming config carries `''`, and that is no change.
-    if ((next ?? '') !== (existingMode.config[field] ?? '')) {
-      fields.push({ field });
-    }
-  }
-  if (
-    auditConfig.groups !== undefined &&
-    existingMode.config.groups !== undefined &&
-    JSON.stringify(auditConfig.groups) !== JSON.stringify(existingMode.config.groups)
-  ) {
-    fields.push({ field: 'groups' });
-  }
-  return fields;
+  return {
+    message: `Updated mode "${existingMode.name}"${changes.length > 0 ? `: ${changes.join(', ')}` : ''}`,
+    fields,
+  };
 }
 
 async function withOrganizationEntitlementInvalidation<T>(
@@ -935,7 +886,8 @@ export const organizationModesRouter = createTRPCRouter({
               // The structured fields come from the change list, not from parsing
               // the sentence: an auto-route move is its own field, and a prose field
               // reads as its label alone.
-              const changedFields = modeUpdateFields(existingMode, updates);
+              const audit = buildModeUpdateAudit(existingMode, updates);
+              const changedFields = audit.fields;
               if (routeAuditChanges.length > 0) {
                 changedFields.push({ field: 'autoRoute' });
               }
@@ -950,7 +902,7 @@ export const organizationModesRouter = createTRPCRouter({
                   slug: updates.slug ?? existingMode.slug,
                   fields: changedFields,
                 },
-                message: `${createModeUpdateAuditMessage(existingMode, updates)}${routeAuditChanges.length > 0 ? `, ${routeAuditChanges.join(', ')}` : ''}`,
+                message: `${audit.message}${routeAuditChanges.length > 0 ? `, ${routeAuditChanges.join(', ')}` : ''}`,
                 organization_id: existingMode.organization_id,
                 tx,
               });

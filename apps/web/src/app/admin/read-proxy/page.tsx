@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
@@ -19,7 +19,8 @@ import { Copy, Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from 'luc
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
 import { STEP_UP_REQUIRED_ERROR } from '@/lib/admin/admin-error-codes';
-import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
   REAUTH_REQUIRED_PARAM,
@@ -100,7 +101,7 @@ function formatIso(iso: string | null): string {
   return new Date(iso).toLocaleString();
 }
 
-export default function AdminReadProxyPage() {
+function AdminReadProxyView({ isRetiredRef }: { isRetiredRef: { current: boolean } }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const permissions = useAdminPermissions();
@@ -182,7 +183,9 @@ export default function AdminReadProxyPage() {
       const startedAsViewer = viewerKeyRef.current;
       const result = await rawMintToken(variables, context);
       // A late response that lands after a viewer change must not reveal the bearer.
-      if (viewerKeyRef.current !== startedAsViewer) return { summary: result.summary };
+      if (isRetiredRef.current || viewerKeyRef.current !== startedAsViewer) {
+        return { summary: result.summary };
+      }
       const [firstBucket] = result.summary.allowedBuckets ?? [];
       setRevealed({
         token: result.token,
@@ -193,6 +196,7 @@ export default function AdminReadProxyPage() {
       return { summary: result.summary };
     },
     onSuccess: () => {
+      if (isRetiredRef.current) return;
       setMutationStepUpRequired(false);
       invalidate();
       setMintOpen(false);
@@ -205,6 +209,7 @@ export default function AdminReadProxyPage() {
       toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
     },
     onError: err => {
+      if (isRetiredRef.current) return;
       if (err.message === STEP_UP_REQUIRED_ERROR) {
         setMintOpen(false);
       }
@@ -215,11 +220,15 @@ export default function AdminReadProxyPage() {
   const revokeMutation = useMutation(
     trpc.admin.readProxy.revokeToken.mutationOptions({
       onSuccess: () => {
+        if (isRetiredRef.current) return;
         setMutationStepUpRequired(false);
         invalidate();
         toast.success('Token revoked immediately.');
       },
-      onError: handleMutationError,
+      onError: err => {
+        if (isRetiredRef.current) return;
+        handleMutationError(err);
+      },
     })
   );
 
@@ -280,9 +289,9 @@ export default function AdminReadProxyPage() {
     setMintOpen(true);
   };
   const cliSnippet =
-    revealed === null
+    visibleRevealed === null
       ? ''
-      : `${CLI_QUICKSTART[revealed.service]}${revealed.firstBucket ? ` ${revealed.firstBucket}` : ''}`;
+      : `${CLI_QUICKSTART[visibleRevealed.service]}${visibleRevealed.firstBucket ? ` ${visibleRevealed.firstBucket}` : ''}`;
 
   return (
     <div className="p-6 max-w-5xl space-y-6">
@@ -691,4 +700,82 @@ export default function AdminReadProxyPage() {
       </Dialog>
     </div>
   );
+}
+
+export default function AdminReadProxyPage() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const viewer = useBrowserViewer();
+  const utsStatus = useUtsBrowserStatus();
+  const status = viewer.status;
+  const viewerIdentity = viewer.kiloUserId ?? viewer.id;
+  const identityPending = viewer.identityPending;
+  const isAdmin = viewer.isAdmin;
+  const viewerSession = utsStatus?.viewerSession;
+  const retiredRef = useRef(false);
+  const reloadedRef = useRef(false);
+  const [retired, setRetired] = useState(false);
+  const lastViewerIdentityRef = useRef<string | undefined>(undefined);
+  const lastViewerSessionRef = useRef<string | null>(null);
+
+  const cancelAndRemoveQueries = useCallback(() => {
+    const listTokensFilter = { queryKey: trpc.admin.readProxy.listTokens.queryKey() };
+    void queryClient.cancelQueries(listTokensFilter);
+    queryClient.removeQueries(listTokensFilter);
+    const permissionsFilter = { queryKey: trpc.admin.getPermissions.queryKey() };
+    void queryClient.cancelQueries(permissionsFilter);
+    queryClient.removeQueries(permissionsFilter);
+  }, [queryClient, trpc]);
+
+  const retire = useCallback(
+    (reload: boolean) => {
+      retiredRef.current = true;
+      cancelAndRemoveQueries();
+      setRetired(true);
+      if (reload && !reloadedRef.current) {
+        reloadedRef.current = true;
+        window.location.reload();
+      }
+    },
+    [cancelAndRemoveQueries]
+  );
+
+  useLayoutEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      retire(true);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [retire]);
+
+  // Unavailable session/viewer reads publish no established identity; keep the last signed-in
+  // values so a transient gap neither retires the view nor hides a later real replacement.
+  const previousViewerIdentity = lastViewerIdentityRef.current;
+  const previousViewerSession = lastViewerSessionRef.current;
+  const viewerIdentityChanged =
+    previousViewerIdentity !== undefined &&
+    viewerIdentity !== undefined &&
+    previousViewerIdentity !== viewerIdentity;
+  const viewerSessionChanged =
+    previousViewerSession !== null &&
+    viewerSession !== null &&
+    viewerSession !== undefined &&
+    previousViewerSession !== viewerSession;
+  const lostAdminRole =
+    status === 'authenticated' && identityPending === false && isAdmin === false;
+  const shouldRetire =
+    status === 'unauthenticated' || viewerIdentityChanged || viewerSessionChanged || lostAdminRole;
+
+  useLayoutEffect(() => {
+    if (viewerIdentity !== undefined) lastViewerIdentityRef.current = viewerIdentity;
+    if (viewerSession !== null && viewerSession !== undefined) {
+      lastViewerSessionRef.current = viewerSession;
+    }
+    if (shouldRetire) retire(false);
+  }, [viewerIdentity, viewerSession, shouldRetire, retire]);
+
+  if (retired || retiredRef.current || shouldRetire) return null;
+  return <AdminReadProxyView isRetiredRef={retiredRef} />;
 }

@@ -48,69 +48,6 @@ export function useCodeReviewQueueHealthStats(
   });
 }
 
-export function useCodeReviewOverviewStats(params: FilterParams) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.admin.codeReviews.getOverviewStats.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
-    refetchOnWindowFocus: false,
-  });
-}
-
-export function useCodeReviewDailyStats(params: FilterParams) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.admin.codeReviews.getDailyStats.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
-    refetchOnWindowFocus: false,
-  });
-}
-
-export function useCodeReviewPerformanceStats(params: FilterParams) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.admin.codeReviews.getPerformanceStats.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
-    refetchOnWindowFocus: false,
-  });
-}
-
-export function useCodeReviewWaitTimeStats(params: FilterParams) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.admin.codeReviews.getWaitTimeStats.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
-    refetchOnWindowFocus: false,
-  });
-}
-
-export function useCodeReviewCancellationAnalysis(params: FilterParams) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.admin.codeReviews.getCancellationAnalysis.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
-    refetchOnWindowFocus: false,
-  });
-}
-
-export function useCodeReviewErrorAnalysis(params: FilterParams) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.admin.codeReviews.getErrorAnalysis.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
-    refetchOnWindowFocus: false,
-  });
-}
-
-export function useCodeReviewUserSegmentation(params: FilterParams) {
-  const trpc = useTRPC();
-  return useQuery({
-    ...trpc.admin.codeReviews.getUserSegmentation.queryOptions(params),
-    enabled: Boolean(params.startDate && params.endDate),
-    refetchOnWindowFocus: false,
-  });
-}
-
 export function useCodeReviewErrorSessions(params: FilterParams & { errorMessage: string | null }) {
   const trpc = useTRPC();
   const { errorMessage, ...filterParams } = params;

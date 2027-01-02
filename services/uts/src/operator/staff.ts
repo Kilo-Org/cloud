@@ -1,4 +1,5 @@
 import type { UtsDecisionBinding } from '@kilocode/uts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { errorFields } from '../audit/maintenance';
 import { withIdentityStore, type WaitUntil } from '../db/client';
@@ -9,8 +10,8 @@ import { staffStepUpPolicy } from '../signin/passkey/step-up-purpose';
 import { BEARER_CHALLENGE, INVALID_TOKEN_CHALLENGE } from '../subjects/service-tokens';
 import { browserSessionConnectionById } from '../sso-authority/prefetch';
 import {
+  AUTHORITY_CALL_DEADLINE_MS,
   ssoAuthorityForConnection,
-  type OrgAuthority,
   type SsoAuthority,
 } from '../sso-authority/ports';
 
@@ -69,13 +70,15 @@ export function staffAdmission(params: {
     if (check.status === 'missing') return { status: 'missing' };
     if (check.status === 'unavailable') return { status: 'unavailable' };
     if (check.status !== 'ok') return { status: 'invalid' };
+    // Staff routes do not record a bound token's proof yet, so refuse one instead of accepting it.
+    if (check.dpop !== undefined) return { status: 'unavailable' };
     if (!params.config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
 
-    let session: StaffSession | null;
+    let session: StaffSession | null = null;
     let stage: 'identity_store' | 'sso_authority' | 'staff_session' = 'identity_store';
     let ssoUnavailable = false;
     try {
-      session = await withIdentityStore(
+      const first = await withIdentityStore(
         params.connectionString,
         params.context,
         async store => {
@@ -83,23 +86,62 @@ export function staffAdmission(params: {
           const target = await store.drizzle(db =>
             browserSessionConnectionById(db, check.caller.grantId)
           );
-          let sessionSso: OrgAuthority | null = null;
-          if (target !== null && target.connection !== null) {
-            stage = 'sso_authority';
-            sessionSso = await ssoAuthorityForConnection(params.sso, target.connection);
-            ssoUnavailable = sessionSso.kind === 'unavailable';
+          if (target === null) return { kind: 'session' as const, session: null };
+          if (target.connection !== null) {
+            return { kind: 'sso' as const, connection: target.connection };
           }
           stage = 'staff_session';
-          return readStaffSession(
+          const session = await readStaffSession(
             store,
             check.caller.grantId,
             check.caller.kid,
-            sessionSso,
+            null,
             expectedPurpose
           );
+          return { kind: 'session' as const, session };
         },
         { connectionTimeoutMillis: 5_000 }
       );
+      if (first.kind === 'session') {
+        session = first.session;
+      } else {
+        stage = 'sso_authority';
+        const connection = first.connection;
+        const sessionSso = await withTimeoutSignal(AUTHORITY_CALL_DEADLINE_MS, async signal => {
+          const lookup = ssoAuthorityForConnection(params.sso, connection, {
+            signal,
+            timeoutMs: AUTHORITY_CALL_DEADLINE_MS,
+          });
+          // Keep a late rejection after a timeout from surfacing as unhandled.
+          lookup.catch(() => {});
+          let onAbort: (() => void) | undefined;
+          const aborted = new Promise<never>((_, reject) => {
+            onAbort = () => reject(signal.reason);
+            if (signal.aborted) onAbort();
+            else signal.addEventListener('abort', onAbort, { once: true });
+          });
+          try {
+            return await Promise.race([lookup, aborted]);
+          } finally {
+            if (onAbort !== undefined) signal.removeEventListener('abort', onAbort);
+          }
+        });
+        ssoUnavailable = sessionSso.kind === 'unavailable';
+        stage = 'staff_session';
+        session = await withIdentityStore(
+          params.connectionString,
+          params.context,
+          async store =>
+            await readStaffSession(
+              store,
+              check.caller.grantId,
+              check.caller.kid,
+              sessionSso,
+              expectedPurpose
+            ),
+          { connectionTimeoutMillis: 5_000 }
+        );
+      }
     } catch (error) {
       console.error(
         JSON.stringify({

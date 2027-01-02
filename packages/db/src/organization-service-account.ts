@@ -1,10 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { SERVICE_ACCOUNT_EMAIL_DOMAIN } from '../../uts-contracts/src/bot-identities';
+import {
+  OPENROUTER_PROVIDER_HASH_PEPPER,
+  providerSpecificHashInput,
+  VERCEL_PROVIDER_HASH_PEPPER,
+  openRouterUpstreamSafetyIdentifierInput,
+} from './provider-safety-identifier';
 
-const PROVIDER_HASH_SALT = 'd20250815';
-
-export const OPENROUTER_PROVIDER_HASH_PEPPER = 'henk is a boss';
-export const VERCEL_PROVIDER_HASH_PEPPER = 'vercel';
+export { OPENROUTER_PROVIDER_HASH_PEPPER, VERCEL_PROVIDER_HASH_PEPPER };
 
 /** Canonical advisory lock key serializing service-account writes for an organization. */
 export function organizationServiceAccountsLockKey(organizationId: string): string {
@@ -12,9 +15,7 @@ export function organizationServiceAccountsLockKey(organizationId: string): stri
 }
 
 export function computeProviderSpecificHash(payload: string, pepper: string): string {
-  return createHash('sha256')
-    .update(PROVIDER_HASH_SALT + pepper + payload)
-    .digest('base64');
+  return createHash('sha256').update(providerSpecificHashInput(payload, pepper)).digest('base64');
 }
 
 export function computeOpenRouterDownstreamSafetyIdentifier(userId: string): string {
@@ -33,10 +34,8 @@ export function computeOpenRouterUpstreamSafetyIdentifier(
     return null;
   }
   const userHash = computeOpenRouterDownstreamSafetyIdentifier(userId);
-  // OpenRouter combines organization, user, and safety_identifier with hyphens for its identifier.
-  // applyTrackingIds sends the same downstream hash for both request fields, requiring both copies.
   return createHash('sha256')
-    .update(organizationId + '-' + userHash + '-' + userHash)
+    .update(openRouterUpstreamSafetyIdentifierInput(organizationId, userHash))
     .digest('hex');
 }
 

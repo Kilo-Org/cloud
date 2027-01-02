@@ -777,15 +777,11 @@ export async function updateMcpTaskModern(
   return {};
 }
 
-/** Legacy SEP-1686 `tasks/cancel`. */
-export async function cancelMcpTask(options: TaskExecOptions, taskId: string): Promise<McpTask> {
-  const current = await getMcpTask(options, taskId);
-  if (isTerminalTaskStatus(current.status)) {
-    throw new JsonRpcFailure(
-      JSON_RPC_ERROR_CODES.INVALID_PARAMS,
-      `Cannot cancel task "${taskId}" because it is already in terminal status "${current.status}".`
-    );
-  }
+/** Interrupt a child session and return the upstream success message. */
+async function interruptTaskSession(
+  options: TaskExecOptions,
+  taskId: string
+): Promise<string | undefined> {
   const raw = await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
   const parsed = CloudAgentTaskInterruptSessionOutputSchema.safeParse(raw);
   if (!parsed.success || parsed.data.success !== true) {
@@ -795,10 +791,23 @@ export async function cancelMcpTask(options: TaskExecOptions, taskId: string): P
         `Could not interrupt child session "${taskId}".`
     );
   }
+  return parsed.data.message;
+}
+
+/** Legacy SEP-1686 `tasks/cancel`. */
+export async function cancelMcpTask(options: TaskExecOptions, taskId: string): Promise<McpTask> {
+  const current = await getMcpTask(options, taskId);
+  if (isTerminalTaskStatus(current.status)) {
+    throw new JsonRpcFailure(
+      JSON_RPC_ERROR_CODES.INVALID_PARAMS,
+      `Cannot cancel task "${taskId}" because it is already in terminal status "${current.status}".`
+    );
+  }
+  const message = await interruptTaskSession(options, taskId);
   return {
     ...current,
     status: 'cancelled',
-    statusMessage: parsed.data.message ?? 'Child session interrupted.',
+    statusMessage: message ?? 'Child session interrupted.',
     lastUpdatedAt: new Date().toISOString(),
     pollInterval: undefined,
   };
@@ -811,15 +820,7 @@ export async function cancelMcpTaskModern(
 ): Promise<Record<string, never>> {
   const current = await getMcpTask(options, taskId);
   if (!isTerminalTaskStatus(current.status)) {
-    const raw = await fetchChildProcedure(options, 'interruptSession', { sessionId: taskId });
-    const parsed = CloudAgentTaskInterruptSessionOutputSchema.safeParse(raw);
-    if (!parsed.success || parsed.data.success !== true) {
-      throw new JsonRpcFailure(
-        JSON_RPC_ERROR_CODES.INTERNAL_ERROR,
-        (parsed.success ? parsed.data.message : undefined) ??
-          `Could not interrupt child session "${taskId}".`
-      );
-    }
+    await interruptTaskSession(options, taskId);
   }
   return {};
 }

@@ -35,15 +35,13 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { SortableButton } from '../components/SortableButton';
+import { AdminTablePagination } from '../components/AdminTablePagination';
+import type { PageSize } from '@kilocode/web-shared/types/pagination';
 import { useAdminCreditManagementPermission } from '@/app/admin/useAdminCreditManagementPermission';
 import {
   AlertCircle,
   ArrowUpCircle,
-  ChevronLeft,
   Check,
-  ChevronRight,
-  ChevronsLeft,
-  ChevronsRight,
   Loader2,
   Plus,
   RefreshCcw,
@@ -63,8 +61,6 @@ import { partitionContributorLeaderboard } from '@/lib/contributor-champions/lea
 import { useDebouncedValue } from '@/components/organizations/guardrails/mcp-and-skills/use-debounced-value';
 
 type ContributorTier = ContributorChampionTier;
-
-const PAGE_SIZE = 10;
 
 const creditManagerRequirementNote =
   'Read-only: the credit manager permission is required to enroll or upgrade contributors.';
@@ -124,14 +120,7 @@ function parseKiloAccountFilter(value: string): KiloAccountFilter {
   return 'all';
 }
 
-type EnrolledFilters = {
-  githubLogin: string;
-  email: string;
-  enrolledTier: string;
-  hasKiloAccount: KiloAccountFilter;
-};
-
-type ReviewFilters = {
+type TableFilters = {
   githubLogin: string;
   email: string;
   tier: string;
@@ -236,70 +225,52 @@ function matchesKiloAccount(linkedUserId: string | null, filter: KiloAccountFilt
   return filter === 'yes' ? linkedUserId !== null : linkedUserId === null;
 }
 
-function TablePagination({
-  page,
-  totalPages,
-  total,
-  onPageChange,
-}: {
-  page: number;
-  totalPages: number;
-  total: number;
-  onPageChange: (page: number) => void;
-}) {
-  const startItem = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
-  const endItem = Math.min(page * PAGE_SIZE, total);
-  const hasPrev = page > 1;
-  const hasNext = page < totalPages;
+function getBaseSortValue(
+  item: IndexedLeaderboardRow,
+  field: string
+): string | number | null | undefined {
+  switch (field) {
+    case 'githubLogin':
+      return item.githubLoginLower;
+    case 'email':
+      return item.emailLower;
+    case 'contributionsAllTime':
+      return item.row.contributionsAllTime;
+    case 'contributions30d':
+      return item.row.contributions30d;
+    default:
+      return '';
+  }
+}
 
-  return (
-    <div className="flex items-center justify-between px-2 py-3">
-      <div className="flex items-center justify-center text-sm font-medium whitespace-nowrap">
-        Showing {startItem}–{endItem} of {total}
-      </div>
-      <div className="flex items-center space-x-2">
-        <p className="text-sm font-medium">
-          Page {page} of {totalPages || 1}
-        </p>
-        <Button
-          variant="outline"
-          className="hidden h-8 w-8 p-0 lg:flex"
-          onClick={() => onPageChange(1)}
-          disabled={!hasPrev}
-        >
-          <span className="sr-only">Go to first page</span>
-          <ChevronsLeft className="h-4 w-4" />
-        </Button>
-        <Button
-          variant="outline"
-          className="h-8 w-8 p-0"
-          onClick={() => onPageChange(page - 1)}
-          disabled={!hasPrev}
-        >
-          <span className="sr-only">Go to previous page</span>
-          <ChevronLeft className="h-4 w-4" />
-        </Button>
-        <Button
-          variant="outline"
-          className="h-8 w-8 p-0"
-          onClick={() => onPageChange(page + 1)}
-          disabled={!hasNext}
-        >
-          <span className="sr-only">Go to next page</span>
-          <ChevronRight className="h-4 w-4" />
-        </Button>
-        <Button
-          variant="outline"
-          className="hidden h-8 w-8 p-0 lg:flex"
-          onClick={() => onPageChange(totalPages)}
-          disabled={!hasNext}
-        >
-          <span className="sr-only">Go to last page</span>
-          <ChevronsRight className="h-4 w-4" />
-        </Button>
-      </div>
-    </div>
-  );
+function getEnrolledTier(item: IndexedLeaderboardRow): ContributorTier | null {
+  return item.row.enrolledTier;
+}
+
+function getReviewTier(item: IndexedLeaderboardRow): ContributorTier | null {
+  return item.effectiveTier;
+}
+
+function getEnrolledSortValue(
+  item: IndexedLeaderboardRow,
+  field: string
+): string | number | null | undefined {
+  switch (field) {
+    case 'enrolledTier':
+      return item.row.enrolledTier ?? '';
+    case 'enrolledAt':
+      return item.row.enrolledAt ?? '';
+    default:
+      return getBaseSortValue(item, field);
+  }
+}
+
+function getReviewSortValue(
+  item: IndexedLeaderboardRow,
+  field: string
+): string | number | null | undefined {
+  if (field === 'tier') return item.effectiveTier ?? '';
+  return getBaseSortValue(item, field);
 }
 
 function useTableSort<T extends string>(defaultField?: T, defaultDirection?: 'asc' | 'desc') {
@@ -348,9 +319,78 @@ function sortRows<T>(
   );
 }
 
-function paginateRows<T>(rows: T[], page: number): T[] {
-  const start = (page - 1) * PAGE_SIZE;
-  return rows.slice(start, start + PAGE_SIZE);
+function paginateRows<T>(rows: T[], page: number, pageSize: number): T[] {
+  const start = (page - 1) * pageSize;
+  return rows.slice(start, start + pageSize);
+}
+
+function useContributorTablePipeline({
+  rows,
+  filters,
+  sortConfig,
+  getTier,
+  getSortValue,
+}: {
+  rows: LeaderboardRow[];
+  filters: TableFilters;
+  sortConfig: SortConfig<string>;
+  getTier: (item: IndexedLeaderboardRow) => ContributorTier | null;
+  getSortValue: (item: IndexedLeaderboardRow, field: string) => string | number | null | undefined;
+}) {
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<PageSize>(10);
+
+  const indexed = useMemo(() => indexLeaderboardRows(rows), [rows]);
+  const sorted = useMemo(
+    () => sortRows(indexed, sortConfig, getSortValue),
+    [indexed, sortConfig, getSortValue]
+  );
+
+  const filtered = useMemo(() => {
+    const githubFilter = filters.githubLogin.toLowerCase();
+    const emailFilter = filters.email.toLowerCase();
+    const { tier, hasKiloAccount } = filters;
+    if (!githubFilter && !emailFilter && tier === '' && hasKiloAccount === 'all') {
+      return sorted;
+    }
+    return sorted.filter(
+      item =>
+        matchesLowerContains(item.githubLoginLower, githubFilter) &&
+        matchesLowerContains(item.emailLower, emailFilter) &&
+        (tier === '' || getTier(item) === tier) &&
+        matchesKiloAccount(item.row.linkedUserId, hasKiloAccount)
+    );
+  }, [sorted, filters, getTier]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  const effectivePage = Math.min(page, totalPages);
+  const pageRows = useMemo(
+    () => paginateRows(filtered, effectivePage, pageSize).map(item => item.row),
+    [filtered, effectivePage, pageSize]
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [filters, sortConfig]);
+
+  useEffect(() => {
+    setPage(current => Math.min(current, totalPages));
+  }, [totalPages]);
+
+  const onPageSizeChange = useCallback((nextPageSize: PageSize) => {
+    setPageSize(nextPageSize);
+    setPage(1);
+  }, []);
+
+  return {
+    filtered,
+    pageRows,
+    page: effectivePage,
+    pageSize,
+    totalPages,
+    setPage,
+    onPageSizeChange,
+  };
 }
 
 export default function ContributorChampionsAdminPage() {
@@ -368,17 +408,15 @@ export default function ContributorChampionsAdminPage() {
   const [enrollmentState, setEnrollmentState] = useState<EnrollmentState | null>(null);
   const [upgradeState, setUpgradeState] = useState<UpgradeState | null>(null);
   const [upgradeSelections, setUpgradeSelections] = useState<Record<string, ContributorTier>>({});
-  const [enrolledPage, setEnrolledPage] = useState(1);
-  const [enrolledFilters, setEnrolledFilters] = useState<EnrolledFilters>({
+  const [enrolledFilters, setEnrolledFilters] = useState<TableFilters>({
     githubLogin: '',
     email: '',
-    enrolledTier: '',
+    tier: '',
     hasKiloAccount: 'all',
   });
   const enrolledSort = useTableSort<EnrolledSortField>('contributionsAllTime');
 
-  const [reviewPage, setReviewPage] = useState(1);
-  const [reviewFilters, setReviewFilters] = useState<ReviewFilters>({
+  const [reviewFilters, setReviewFilters] = useState<TableFilters>({
     githubLogin: '',
     email: '',
     tier: '',
@@ -515,114 +553,21 @@ export default function ContributorChampionsAdminPage() {
     [leaderboardQuery.data]
   );
 
-  const enrolledIndexed = useMemo(() => indexLeaderboardRows(enrolledRows), [enrolledRows]);
-  const reviewIndexed = useMemo(() => indexLeaderboardRows(reviewRows), [reviewRows]);
+  const enrolledTable = useContributorTablePipeline({
+    rows: enrolledRows,
+    filters: enrolledFilters,
+    sortConfig: enrolledSort.sortConfig,
+    getTier: getEnrolledTier,
+    getSortValue: getEnrolledSortValue,
+  });
 
-  const enrolledSorted = useMemo(
-    () =>
-      sortRows(enrolledIndexed, enrolledSort.sortConfig, (item, field) => {
-        switch (field as EnrolledSortField) {
-          case 'githubLogin':
-            return item.githubLoginLower;
-          case 'email':
-            return item.emailLower;
-          case 'contributionsAllTime':
-            return item.row.contributionsAllTime;
-          case 'contributions30d':
-            return item.row.contributions30d;
-          case 'enrolledTier':
-            return item.row.enrolledTier ?? '';
-          case 'enrolledAt':
-            return item.row.enrolledAt ?? '';
-          default:
-            return '';
-        }
-      }),
-    [enrolledIndexed, enrolledSort.sortConfig]
-  );
-
-  const enrolledFiltered = useMemo(() => {
-    const githubFilter = enrolledFilters.githubLogin.toLowerCase();
-    const emailFilter = enrolledFilters.email.toLowerCase();
-    const { enrolledTier, hasKiloAccount } = enrolledFilters;
-    if (!githubFilter && !emailFilter && enrolledTier === '' && hasKiloAccount === 'all') {
-      return enrolledSorted;
-    }
-    return enrolledSorted.filter(
-      item =>
-        matchesLowerContains(item.githubLoginLower, githubFilter) &&
-        matchesLowerContains(item.emailLower, emailFilter) &&
-        (enrolledTier === '' || item.row.enrolledTier === enrolledTier) &&
-        matchesKiloAccount(item.row.linkedUserId, hasKiloAccount)
-    );
-  }, [enrolledSorted, enrolledFilters]);
-
-  const enrolledTotalPages = Math.max(1, Math.ceil(enrolledFiltered.length / PAGE_SIZE));
-  const enrolledEffectivePage = Math.min(enrolledPage, enrolledTotalPages);
-  const enrolledPageRows = useMemo(
-    () => paginateRows(enrolledFiltered, enrolledEffectivePage).map(item => item.row),
-    [enrolledFiltered, enrolledEffectivePage]
-  );
-
-  useEffect(() => {
-    setEnrolledPage(1);
-  }, [enrolledFilters, enrolledSort.sortConfig]);
-
-  useEffect(() => {
-    setEnrolledPage(page => Math.min(page, enrolledTotalPages));
-  }, [enrolledTotalPages]);
-
-  const reviewSorted = useMemo(
-    () =>
-      sortRows(reviewIndexed, reviewSort.sortConfig, (item, field) => {
-        switch (field as ReviewSortField) {
-          case 'githubLogin':
-            return item.githubLoginLower;
-          case 'email':
-            return item.emailLower;
-          case 'contributionsAllTime':
-            return item.row.contributionsAllTime;
-          case 'contributions30d':
-            return item.row.contributions30d;
-          case 'tier':
-            return item.effectiveTier ?? '';
-          default:
-            return '';
-        }
-      }),
-    [reviewIndexed, reviewSort.sortConfig]
-  );
-
-  const reviewFiltered = useMemo(() => {
-    const githubFilter = reviewFilters.githubLogin.toLowerCase();
-    const emailFilter = reviewFilters.email.toLowerCase();
-    const { tier, hasKiloAccount } = reviewFilters;
-    if (!githubFilter && !emailFilter && tier === '' && hasKiloAccount === 'all') {
-      return reviewSorted;
-    }
-    return reviewSorted.filter(
-      item =>
-        matchesLowerContains(item.githubLoginLower, githubFilter) &&
-        matchesLowerContains(item.emailLower, emailFilter) &&
-        (tier === '' || item.effectiveTier === tier) &&
-        matchesKiloAccount(item.row.linkedUserId, hasKiloAccount)
-    );
-  }, [reviewSorted, reviewFilters]);
-
-  const reviewTotalPages = Math.max(1, Math.ceil(reviewFiltered.length / PAGE_SIZE));
-  const reviewEffectivePage = Math.min(reviewPage, reviewTotalPages);
-  const reviewPageRows = useMemo(
-    () => paginateRows(reviewFiltered, reviewEffectivePage).map(item => item.row),
-    [reviewFiltered, reviewEffectivePage]
-  );
-
-  useEffect(() => {
-    setReviewPage(1);
-  }, [reviewFilters, reviewSort.sortConfig]);
-
-  useEffect(() => {
-    setReviewPage(page => Math.min(page, reviewTotalPages));
-  }, [reviewTotalPages]);
+  const reviewTable = useContributorTablePipeline({
+    rows: reviewRows,
+    filters: reviewFilters,
+    sortConfig: reviewSort.sortConfig,
+    getTier: getReviewTier,
+    getSortValue: getReviewSortValue,
+  });
 
   return (
     <AdminPage
@@ -698,11 +643,11 @@ export default function ContributorChampionsAdminPage() {
             <div className="flex flex-col gap-1">
               <label className="text-muted-foreground text-xs">Tier</label>
               <Select
-                value={enrolledFilters.enrolledTier || '__all__'}
+                value={enrolledFilters.tier || '__all__'}
                 onValueChange={value =>
                   setEnrolledFilters(prev => ({
                     ...prev,
-                    enrolledTier: value === '__all__' ? '' : value,
+                    tier: value === '__all__' ? '' : value,
                   }))
                 }
               >
@@ -813,14 +758,14 @@ export default function ContributorChampionsAdminPage() {
                       <Loader2 className="mx-auto h-4 w-4 animate-spin" />
                     </TableCell>
                   </TableRow>
-                ) : enrolledPageRows.length === 0 ? (
+                ) : enrolledTable.pageRows.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={10} className="text-muted-foreground py-8 text-center">
                       No enrolled contributors.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  enrolledPageRows.map(row => (
+                  enrolledTable.pageRows.map(row => (
                     <TableRow key={row.contributorId}>
                       <TableCell className="font-medium">
                         <a
@@ -958,13 +903,20 @@ export default function ContributorChampionsAdminPage() {
                 )}
               </TableBody>
             </Table>
-            {!isLoadingTables && enrolledFiltered.length > 0 ? (
-              <TablePagination
-                page={enrolledEffectivePage}
-                totalPages={enrolledTotalPages}
-                total={enrolledFiltered.length}
-                onPageChange={setEnrolledPage}
-              />
+            {!isLoadingTables && enrolledTable.filtered.length > 0 ? (
+              <div className="py-3">
+                <AdminTablePagination
+                  pagination={{
+                    page: enrolledTable.page,
+                    limit: enrolledTable.pageSize,
+                    total: enrolledTable.filtered.length,
+                    totalPages: enrolledTable.totalPages,
+                  }}
+                  onPageChange={enrolledTable.setPage}
+                  onPageSizeChange={enrolledTable.onPageSizeChange}
+                  isLoading={isLoadingTables}
+                />
+              </div>
             ) : null}
           </div>
         </section>
@@ -1106,14 +1058,14 @@ export default function ContributorChampionsAdminPage() {
                       <Loader2 className="mx-auto h-4 w-4 animate-spin" />
                     </TableCell>
                   </TableRow>
-                ) : reviewPageRows.length === 0 ? (
+                ) : reviewTable.pageRows.length === 0 ? (
                   <TableRow>
                     <TableCell colSpan={7} className="text-muted-foreground py-8 text-center">
                       No pending contributors.
                     </TableCell>
                   </TableRow>
                 ) : (
-                  reviewPageRows.map(row => {
+                  reviewTable.pageRows.map(row => {
                     const effectiveTier = row.selectedTier ?? row.suggestedTier;
 
                     return (
@@ -1238,13 +1190,20 @@ export default function ContributorChampionsAdminPage() {
                 )}
               </TableBody>
             </Table>
-            {!isLoadingTables && reviewFiltered.length > 0 ? (
-              <TablePagination
-                page={reviewEffectivePage}
-                totalPages={reviewTotalPages}
-                total={reviewFiltered.length}
-                onPageChange={setReviewPage}
-              />
+            {!isLoadingTables && reviewTable.filtered.length > 0 ? (
+              <div className="py-3">
+                <AdminTablePagination
+                  pagination={{
+                    page: reviewTable.page,
+                    limit: reviewTable.pageSize,
+                    total: reviewTable.filtered.length,
+                    totalPages: reviewTable.totalPages,
+                  }}
+                  onPageChange={reviewTable.setPage}
+                  onPageSizeChange={reviewTable.onPageSizeChange}
+                  isLoading={isLoadingTables}
+                />
+              </div>
             ) : null}
           </div>
         </section>

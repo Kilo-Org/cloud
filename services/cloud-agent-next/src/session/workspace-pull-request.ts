@@ -4,6 +4,7 @@ import {
   pullRequestSummaryStateSchema,
   workspaceReviewDecisionSchema,
 } from '@kilocode/app-shared/cloud-agent';
+import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import {
   normalizePrCacheReview,
   normalizePrCacheTimestamp,
@@ -17,6 +18,7 @@ import {
   workspacePullRequestPriorityOrderSql,
   workspacePullRequestTenantSql,
 } from '@kilocode/db';
+import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../db/pg.js';
@@ -205,26 +207,27 @@ export async function readWorkspacePullRequestSummaries(
     ),
     eligible AS (
       SELECT
-        w.worktree_id AS workspace_id,
-        w.organization_id,
-        w.kilo_user_id,
-        w.git_url,
-        w.git_branch,
-        jsonb_array_length(w.session_manifest) > 0 AS has_manifest
+        cloud_agent_worktrees.worktree_id AS workspace_id,
+        cloud_agent_worktrees.organization_id,
+        cloud_agent_worktrees.kilo_user_id,
+        cloud_agent_worktrees.git_url,
+        cloud_agent_worktrees.git_branch,
+        jsonb_array_length(cloud_agent_worktrees.session_manifest) > 0 AS has_manifest
       FROM requested
-      JOIN cloud_agent_worktrees AS w
-        ON w.worktree_id = requested.workspace_id
-       AND w.organization_id IS NOT DISTINCT FROM requested.organization_id
-      WHERE w.kilo_user_id = ${params.userId}
-        AND w.deletion_completed_at IS NULL
+      JOIN ${cloud_agent_worktrees}
+        ON cloud_agent_worktrees.worktree_id = requested.workspace_id
+       AND cloud_agent_worktrees.organization_id IS NOT DISTINCT FROM requested.organization_id
+      WHERE cloud_agent_worktrees.kilo_user_id = ${params.userId}
+        AND cloud_agent_worktrees.deletion_completed_at IS NULL
+        AND ${activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)}
         AND (
-          jsonb_array_length(w.session_manifest) > 0
+          jsonb_array_length(cloud_agent_worktrees.session_manifest) > 0
           OR EXISTS (
             SELECT 1
             FROM cli_sessions_v2 AS s
-            WHERE s.cloud_agent_worktree_id = w.worktree_id
+            WHERE s.cloud_agent_worktree_id = cloud_agent_worktrees.worktree_id
               AND s.kilo_user_id = ${params.userId}
-              AND s.organization_id IS NOT DISTINCT FROM w.organization_id
+              AND s.organization_id IS NOT DISTINCT FROM cloud_agent_worktrees.organization_id
               AND s.parent_session_id IS NULL
               AND s.session_id IS NOT NULL
               AND s.cloud_agent_session_id IS NOT NULL

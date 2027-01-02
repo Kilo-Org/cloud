@@ -12,8 +12,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { drizzle } from 'drizzle-orm/d1';
 import {
   claimPlatformRequestedStatement,
-  clearPlatformRequestedStatement,
   failOrphanedRunningProfilesStatement,
+  releasePlatformRequestedStatement,
 } from './db';
 import { BenchmarkModelCatalogSchema, platformRegistryEntries } from './platform-models';
 
@@ -126,10 +126,8 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
   it('queues a retargeted alias as pending without reusing the old target measurement', () => {
     const orm = drizzle({} as D1Database);
     const current = { engineIdentity: 'v-test:engine', repetitions: 1 };
-    for (const target of ['vendor/old', 'vendor/new']) {
-      const clear = clearPlatformRequestedStatement(orm, current).toSQL();
-      exec(clear.sql, clear.params);
-      const entries = platformRegistryEntries(
+    const entriesFor = (target: string) =>
+      platformRegistryEntries(
         { deciderModels: [{ id: '~vendor/latest' }] },
         BenchmarkModelCatalogSchema.parse({
           data: [
@@ -139,13 +137,20 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
           ],
         })
       );
-      for (const entry of entries) {
-        const claim = claimPlatformRequestedStatement(orm, entry, current, NOW).toSQL();
-        exec(claim.sql, claim.params);
-      }
-      if (target === 'vendor/old') {
-        exec("UPDATE benchmark_profiles SET status = 'ready', run_id = 'old-run'");
-      }
+    for (const entry of entriesFor('vendor/old')) {
+      const claim = claimPlatformRequestedStatement(orm, entry, current, NOW).toSQL();
+      exec(claim.sql, claim.params);
+    }
+    exec("UPDATE benchmark_profiles SET status = 'ready', run_id = 'old-run'");
+    const release = releasePlatformRequestedStatement(
+      orm,
+      { model: 'vendor/old', variant: '' },
+      current
+    ).toSQL();
+    exec(release.sql, release.params);
+    for (const entry of entriesFor('vendor/new')) {
+      const claim = claimPlatformRequestedStatement(orm, entry, current, NOW).toSQL();
+      exec(claim.sql, claim.params);
     }
     expect(
       db
@@ -175,12 +180,12 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
       { router: 'efficient' },
       { router: 'frontier' },
     ]);
-    const clear = clearPlatformRequestedStatement(orm, {
+    const release = releasePlatformRequestedStatement(orm, entry, {
       router: 'frontier',
       engineIdentity: 'same-engine',
       repetitions: 1,
     }).toSQL();
-    exec(clear.sql, clear.params);
+    exec(release.sql, release.params);
     expect(
       db.prepare('SELECT router, platform_requested FROM benchmark_profiles ORDER BY router').all()
     ).toEqual([
@@ -270,16 +275,20 @@ describe('failOrphanedRunningProfilesStatement (real SQLite)', () => {
     // reaper's age guard, and an orphaned claim would keep the platform queue
     // unsettled — and the routing table unpublishable — forever.
     //
-    // Both halves run: the clear hits every flagged row, and the claim's upsert
-    // hits every row still on the desired list. m/orphan-desired is on the
-    // list, m/orphan-dropped is not, so one row exercises each.
+    // Both halves run: the release hits a pair that left the list, and the
+    // claim's upsert hits a pair still on it. m/orphan-desired is on the list,
+    // m/orphan-dropped is not, so one row exercises each.
     seedClaim('m/orphan-desired', 'run-that-does-not-exist', LONG_AGO, 1);
     seedClaim('m/orphan-dropped', 'run-that-does-not-exist', LONG_AGO, 1);
 
     const orm = drizzle({} as D1Database);
     const current = { engineIdentity: 'v-test:engine', repetitions: 1 };
     for (const query of [
-      clearPlatformRequestedStatement(orm, current).toSQL(),
+      releasePlatformRequestedStatement(
+        orm,
+        { model: 'm/orphan-dropped', variant: '' },
+        current
+      ).toSQL(),
       claimPlatformRequestedStatement(
         orm,
         { model: 'm/orphan-desired', variant: null },

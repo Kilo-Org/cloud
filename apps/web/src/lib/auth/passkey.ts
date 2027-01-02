@@ -66,6 +66,7 @@ import {
   runHeldWebAuthorityMutation,
   WebAuthorityHoldUnavailable,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { deleteExpiredRowsInBatches } from './delete-expired-rows';
 import { deleteExpiredPasskeyManagementAuthorizations } from './passkey-management';
 import {
   checkPasskeyEnrollmentCode,
@@ -512,7 +513,7 @@ export async function createAuthenticationOptions(): Promise<AuthenticationOptio
   const options = await generateAuthenticationOptions({
     rpID: rpId,
     allowCredentials: [],
-    userVerification: 'preferred',
+    userVerification: 'required',
   });
 
   const challengeId = await storeChallenge(options.challenge, 'authentication', null);
@@ -630,10 +631,14 @@ async function verifyAuthenticationAssertion(
         counter: credential.sign_count,
         transports: credential.transports ?? undefined,
       },
-      // Match the `userVerification: 'preferred'` request options.
-      requireUserVerification: false,
+      // Match the `userVerification: 'required'` request options.
+      requireUserVerification: true,
     })
   );
+
+  if (authenticationInfo.userVerified !== true) {
+    throw new PasskeyVerificationError(PASSKEY_STEP_UP_ERROR_CODES.verificationFailed);
+  }
 
   if (credential.sign_count !== 0 && authenticationInfo.newCounter <= credential.sign_count) {
     // The counter only moves forward; a lower or equal value is a replayed
@@ -962,39 +967,20 @@ export async function cleanupExpiredPasskeyRows(): Promise<{
 }> {
   const cutoff = new Date().toISOString();
 
-  let challenges = 0;
-  for (let batch = 0; batch < PASSKEY_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${passkey_challenges}
-      WHERE id = ANY (ARRAY(
-        SELECT id FROM ${passkey_challenges}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${PASSKEY_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    challenges += batchDeleted;
-    if (batchDeleted < PASSKEY_CLEANUP_BATCH_SIZE) break;
-  }
-
-  let tickets = 0;
-  for (let batch = 0; batch < PASSKEY_CLEANUP_MAX_BATCHES; batch += 1) {
-    const result = await db.execute(sql`
-      DELETE FROM ${passkey_sign_in_tickets}
-      WHERE id = ANY (ARRAY(
-        SELECT id FROM ${passkey_sign_in_tickets}
-        WHERE expires_at < ${cutoff}::timestamptz
-        ORDER BY expires_at ASC
-        LIMIT ${PASSKEY_CLEANUP_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED
-      ))
-    `);
-    const batchDeleted = result.rowCount ?? 0;
-    tickets += batchDeleted;
-    if (batchDeleted < PASSKEY_CLEANUP_BATCH_SIZE) break;
-  }
+  const challenges = await deleteExpiredRowsInBatches({
+    table: passkey_challenges,
+    keyColumn: 'id',
+    cutoff,
+    batchSize: PASSKEY_CLEANUP_BATCH_SIZE,
+    maxBatches: PASSKEY_CLEANUP_MAX_BATCHES,
+  });
+  const tickets = await deleteExpiredRowsInBatches({
+    table: passkey_sign_in_tickets,
+    keyColumn: 'id',
+    cutoff,
+    batchSize: PASSKEY_CLEANUP_BATCH_SIZE,
+    maxBatches: PASSKEY_CLEANUP_MAX_BATCHES,
+  });
 
   const managementAuthorizations = await deleteExpiredPasskeyManagementAuthorizations(cutoff);
 

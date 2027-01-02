@@ -34,11 +34,10 @@ export type RetryableSettlement = {
 
 /**
  * Settle a `retryable` outcome: refetch, then ask the pure outcome mapping
- * whether the previously-selected instance survived. The spawn remaps
- * the selection to a live row, so this seeds from the fresh pre-spawn list
- * rather than the press-time one: a post-spawn refetch throw would otherwise
- * make the live id look missing and reset the selection to Cloud Agent even
- * though the host is live.
+ * whether the previously-selected instance survived. This seeds from the
+ * fresh pre-spawn list rather than the press-time one: a post-spawn refetch
+ * throw would otherwise make the live id look missing and reset the selection
+ * to Cloud Agent even though the host is live.
  */
 export async function resolveRetryableSettlement({
   outcome,

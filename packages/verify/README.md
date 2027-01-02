@@ -76,7 +76,8 @@ limit).
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
 | `config.sts` | `{ issuer, jwks, scopeRegistry?, maxKeySetWaiters? }`; the registry defaults to `STS_SCOPE_REGISTRY`; `maxKeySetWaiters` (default 128, a positive integer or `Infinity`) is how many requests may wait on another request's load of the key set |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat?, botKeys? }` (ports below) |
-| `config.dpopReplay` | Optional single-use DPoP replay guard `(jti, iat, jkt?) => boolean \| Promise<boolean>`, returning true when fresh. Defaults to a per-verifier, per-isolate cache holding 50,000 entries that refuses new proofs when full |
+| `config.dpopReplay` | Optional single-use DPoP replay guard `(jti, iat, jkt?) => boolean \| Promise<boolean>`, returning true when fresh. Defaults to a per-verifier, per-isolate cache holding 50,000 entries (1,000 per key) that refuses new proofs when full |
+| `config.dpopReplayCache` | Optional `{ maxEntries?, maxEntriesPerKey? }` limits for the default DPoP replay cache; ignored when `dpopReplay` is set. Defaults to 50,000 total and 1,000 per key |
 | `input` | A `Request`, its `Authorization` value (`Bearer` or `DPoP` scheme), or `null`. A value over `MAX_AUTHORIZATION_LENGTH` (16,384) characters is refused with 401 `invalid_token` before it is parsed |
 | `route` | `{ issuer: 'sts' \| 'uts', scope, org?, requiresSession?, feed?, requireDpop? }`: exactly one issuer and one scope. With `org`, the credential must name exactly that org; a credential without one is refused (UTS only) |
 | `route.feed` | `'refresh'` (UTS only): refetch the feed before deciding and answer 503 when no fresh head counts instead of serving the held list. A cold verifier's first load is not fetched twice. The refetch can still return the head that was current when a revocation committed (a feed object dates a changed list from its next backfill), so a revoked token passes until the newer dated head is served — normally about a second, and never past the 30 s a fetched head may be old (`FEED_MAX_FETCHED_HEAD_AGE_MS`), after which this mode answers unavailable |
@@ -122,7 +123,8 @@ has `iat` within 60 s, carries a required `ath` matching the access token, match
 thumbprint to `cnf.jkt`, and has a single-use `jti` per `jkt` (decided by `config.dpopReplay`). All
 these are 401 `invalid_token` with
 `WWW-Authenticate: DPoP error="invalid_token", algs="EdDSA ES256 ES384"`, plus
-`resource_metadata="…"` when configured.
+`resource_metadata="…"` when configured. When the per-isolate replay cache is full, a fresh proof is
+refused with 503 `temporarily_unavailable` and `Retry-After` instead of 401 `dpop_replayed`.
 
 ### Record checks
 

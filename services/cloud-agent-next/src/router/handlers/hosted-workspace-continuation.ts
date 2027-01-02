@@ -72,7 +72,7 @@ const ContinuationAgentInput = z
   .object({
     mode: z.string().min(1).max(50),
     model: modelIdSchema,
-    variant: z.string().max(50).optional(),
+    variant: z.string().max(Limits.MAX_RUNTIME_AGENT_VARIANT_LENGTH).optional(),
   })
   .strict();
 

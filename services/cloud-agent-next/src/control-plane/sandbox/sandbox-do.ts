@@ -75,7 +75,11 @@ import { type WorkspaceMcpBinding } from '../../cloud-agent-authority.js';
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
 
 import { type CloudWakeup } from '../../shared/cloud-wakeup.js';
-import { createSandboxWakeupPolicy, wakeupEligibility } from './wakeup-policy.js';
+import {
+  createSandboxWakeupPolicy,
+  wakeupEligibility,
+  wakeupRouteEligible,
+} from './wakeup-policy.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import {
   parseSandboxLaunchBearer,
@@ -130,7 +134,10 @@ import {
   providerUsesOutboundCredentialProxy,
 } from '../../shared/sandbox-provider.js';
 import { classifySandboxId } from '../../sandbox-id.js';
-import type { SessionSyncLeaseBindResult } from '../../session-sync-hosted-lease.js';
+import {
+  bindWithinDeadline,
+  type SessionSyncLeaseBindResult,
+} from '../../session-sync-hosted-lease.js';
 import { logger, withLogTags } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
@@ -206,6 +213,7 @@ import { type AllocationState, type AllocationView, type SandboxTimers } from '.
 import {
   deleteRoute,
   failReadyRoutesForScope,
+  hasAnyRoute,
   listRoutes,
   readRoute,
   rememberInteractiveOrigin,
@@ -498,7 +506,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     processes: WorkspaceProcesses;
   };
   private readonly initialized: Promise<void>;
+  /** Set once the cold-start initialization reconcile has finished; consumed by the next alarm. */
+  private coldStartReconcilePending = false;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
+  /** Bumped on every wrapper or Session-DO-driven policy mutation. */
+  private wakeupRevision = 0;
+  /** Drops results from a reconcile that a newer reconcile has superseded. */
+  private wakeupReconcileRun = 0;
   /**
    * One queue for the AWS EC2 workspace storage this object owns. The provider
    * adapters are created per allocation and their own locks are not shared, so
@@ -673,8 +687,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),
       eligibility: (route: RouteRecord, socket: WebSocket) => this.wakeupEligibility(route, socket),
-      add: (sessionId: string, orgId: string, wakeup: CloudWakeup) =>
-        this.wakeupPolicy().add(sessionId, orgId, wakeup),
+      apply: (sessionId: string, orgId: string | undefined, wakeup: CloudWakeup) => {
+        this.bumpWakeupRevision();
+        this.wakeupPolicy().apply(sessionId, orgId, wakeup);
+      },
+      end: (sessionId: string, id: string) => {
+        this.bumpWakeupRevision();
+        this.wakeupPolicy().end(sessionId, id);
+      },
     },
   };
 
@@ -735,9 +755,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
     this.allOwners = allOwners;
     this.initialized = ctx.blockConcurrencyWhile(() =>
-      this.inLogContext(() =>
-        initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners)
-      )
+      this.inLogContext(async () => {
+        await initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners);
+        await this.reconcileWakeups();
+        // `blockConcurrencyWhile` gates external events until initialization resolves, so no
+        // policy mutation can race this reconcile. Credit the first alarm with it regardless of
+        // any revision bumps the reconcile itself caused; later mutations clear the credit.
+        this.coldStartReconcilePending = true;
+      })
     );
     ctx.waitUntil(
       this.initialized.then(() =>
@@ -1029,14 +1054,120 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private wakeupPolicyInstance?: ReturnType<typeof createSandboxWakeupPolicy>;
 
   private wakeupPolicy() {
-    return (this.wakeupPolicyInstance ??= createSandboxWakeupPolicy(this.ctx.storage.kv, orgId =>
+    return (this.wakeupPolicyInstance ??= createSandboxWakeupPolicy(orgId =>
       isCloudWakeupEnabledForOrg(this.env, orgId)
     ));
+  }
+
+  private bumpWakeupRevision(): void {
+    this.wakeupRevision += 1;
+    this.coldStartReconcilePending = false;
+  }
+
+  private wakeupRouteReconcileEligible(route: RouteRecord): boolean {
+    return (
+      route.state !== 'failed' &&
+      wakeupRouteEligible({
+        env: this.env,
+        sandboxId: this.sandboxId,
+        provider: this.owners.provider.kind(),
+        route,
+      })
+    );
+  }
+
+  /**
+   * Reconciles the in-memory wakeup projections with each chat's canonical Session DO wakeup.
+   * Failed or timed-out reads keep the last-known projection; only a successful canonical read
+   * confirms removal. Policy mutations are serialized through `enqueue`, and results from reads
+   * that raced a newer mutation or reconcile run are dropped.
+   */
+  private async reconcileWakeups(): Promise<void> {
+    try {
+      const policy = this.wakeupPolicy();
+      const revision = this.wakeupRevision;
+      const run = ++this.wakeupReconcileRun;
+      const routes = await listRoutes(this.db);
+      const routeBySession = new Map(routes.map(route => [route.sessionId, route]));
+      const sessionIds = new Set([...policy.sessionIds(), ...routeBySession.keys()]);
+      const eligible: Array<{ sessionId: string; orgId: string }> = [];
+      const ineligible: string[] = [];
+      for (const sessionId of sessionIds) {
+        const route = routeBySession.get(sessionId);
+        const orgId = route?.credentialSource?.orgId;
+        if (orgId === undefined || !route || !this.wakeupRouteReconcileEligible(route)) {
+          ineligible.push(sessionId);
+          continue;
+        }
+        eligible.push({ sessionId, orgId });
+      }
+      if (ineligible.length > 0) {
+        await this.enqueue(async () => {
+          if (this.wakeupRevision !== revision || this.wakeupReconcileRun !== run) return;
+          for (const sessionId of ineligible) {
+            const route = await readRoute(this.db, sessionId);
+            if (route !== null && this.wakeupRouteReconcileEligible(route)) continue;
+            policy.apply(sessionId, null, null);
+          }
+        });
+      }
+      if (eligible.length === 0) return;
+      const ownerId = await this.owners.sessions.owner().catch(() => null);
+      if (ownerId === null) return;
+      const items: Array<{
+        sessionId: string;
+        orgId: string;
+        getWakeup: () => Promise<CloudWakeup | null>;
+      }> = [];
+      for (const entry of eligible) {
+        const peer = this.owners.sessions.peer(ownerId, entry.sessionId);
+        if (!peer?.getWakeup) continue;
+        items.push({
+          ...entry,
+          getWakeup: () => {
+            if (!peer.getWakeup) throw new Error('Session wakeup read unavailable');
+            return peer.getWakeup();
+          },
+        });
+      }
+      const timeoutMs = this.sandboxTimers().sessionNotifyDeadlineMs;
+      await bindWithinDeadline({
+        items,
+        deadlineAt: Date.now() + timeoutMs,
+        bind: async ({ sessionId, orgId, getWakeup }, remainingMs) => {
+          try {
+            const wakeup = await withTimeout(
+              getWakeup(),
+              remainingMs,
+              'Canonical wakeup refresh timed out'
+            );
+            await this.enqueue(async () => {
+              if (this.wakeupRevision !== revision || this.wakeupReconcileRun !== run) return;
+              const route = await readRoute(this.db, sessionId);
+              if (
+                route === null ||
+                route.credentialSource?.orgId !== orgId ||
+                !this.wakeupRouteReconcileEligible(route)
+              ) {
+                policy.apply(sessionId, null, null);
+                return;
+              }
+              policy.apply(sessionId, orgId, wakeup);
+            });
+          } catch {
+            // Retain the last-known projection and retry on a later refresh.
+          }
+        },
+      });
+    } catch {
+      // A refresh failure must never block the alarm or a caller's idle decision.
+    }
   }
 
   async endWakeup(sessionId: string, id: string): Promise<void> {
     await this.initialized;
     await this.enqueue(async () => {
+      this.bumpWakeupRevision();
       this.wakeupPolicy().end(sessionId, id);
       const state = await this.owners.allocation.read();
       const socket = this.owners.wrapper.bound(state);
@@ -1315,7 +1446,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       deleteNetworkSecretSnapshot(this.db, parsed.sessionId);
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return null;
-      if ((await listRoutes(this.db)).length !== 0) return null;
+      if (hasAnyRoute(this.db)) return null;
       const allocation = await this.owners.allocation.read();
       return {
         allocation: { kind: allocation.kind, allocationId: allocation.allocationId },
@@ -3109,6 +3240,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async alarm(): Promise<void> {
     return this.inLogContext(async () => {
       await this.initialized;
+      // An alarm queued behind `blockConcurrencyWhile` observes the cold-start reconcile that just
+      // ran in `initialized`; consume that credit so only later warm alarms reconcile again.
+      const reconcile = !this.coldStartReconcilePending;
+      this.coldStartReconcilePending = false;
+      if (reconcile) await this.reconcileWakeups();
       await runSandboxAlarm(
         this.platform,
         this.ctx.storage,

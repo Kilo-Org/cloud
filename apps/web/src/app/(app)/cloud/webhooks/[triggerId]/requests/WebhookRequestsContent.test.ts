@@ -562,6 +562,50 @@ it('renders expanded details for JSON, admin summaries, and scheduled triggers',
   expect(scheduledMarkup).not.toContain('Headers');
 });
 
+it('hides the inbound URL in admin mode while keeping it for the owner view', () => {
+  const triggerData = {
+    activationMode: 'webhook',
+    inboundUrl: 'https://example.com/inbound/trigger',
+  };
+  mockUseQuery.mockImplementation((options: { queryKey: string[] }) => {
+    if (options.queryKey[0] === 'trigger') {
+      return {
+        data: triggerData,
+        isLoading: false,
+        isError: false,
+        error: null,
+        refetch: jest.fn(),
+      };
+    }
+    return {
+      data: [],
+      isLoading: false,
+      isError: false,
+      error: null,
+      refetch: jest.fn(),
+    };
+  });
+
+  const adminMarkup = render({
+    organizationId: 'org',
+    adminPathBase: '/admin/organizations/org/webhooks',
+  });
+  expect(mockAdminGetOptions).toHaveBeenCalledWith(
+    { scope: 'organization', organizationId: 'org', triggerId: 'trigger' },
+    { enabled: true }
+  );
+  expect(adminMarkup).not.toContain(triggerData.inboundUrl);
+  expect(adminMarkup).not.toContain('Copy webhook URL');
+
+  const ownerMarkup = render({ organizationId: 'org' });
+  expect(mockOwnerGetOptions).toHaveBeenCalledWith(
+    { triggerId: 'trigger', organizationId: 'org' },
+    { enabled: true }
+  );
+  expect(ownerMarkup).toContain(triggerData.inboundUrl);
+  expect(ownerMarkup).toContain('Copy webhook URL');
+});
+
 it('stops polling both request queries when no request is active or the query failed', () => {
   render({ organizationId: 'org', adminPathBase: '/admin/webhooks' });
 

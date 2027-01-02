@@ -34,15 +34,33 @@ type CacheEntry = {
   promise: Promise<ClaudeBillingPayerState | null>;
   expiresAt: number;
   lastAccess: number;
+  tag?: string;
 };
 
 type InflightEntry = {
   promise: Promise<ClaudeBillingPayerState | null>;
+  tag?: string | null;
+  tagReady: Promise<string | null>;
+  resolveTag: (tag: string | null) => void;
 };
 
 export type ClaudeBillingPayerStateCacheRead =
-  | { hit: true; state: ClaudeBillingPayerState | null }
+  | { hit: true; state: ClaudeBillingPayerState | null; tag?: string }
   | { hit: false };
+
+export type ClaudeBillingPayerStateLoadResult = {
+  state: ClaudeBillingPayerState | null;
+  tag: string;
+  /** Whether the result may be stored in the process-local cache. */
+  cache?: boolean;
+};
+
+export type ClaudeBillingPayerStateLoadOptions = {
+  /** Only reuse cached or in-flight work at least as fresh as this tag. */
+  expectedTag?: string;
+  /** Whether a tag was observed at least as recently as another. */
+  isTagAtLeastAsFresh?: (candidate: string, required: string) => boolean;
+};
 
 const entries = new Map<string, CacheEntry>();
 const inflight = new Map<string, InflightEntry>();
@@ -86,13 +104,16 @@ export function readClaudeBillingPayerStateCache(
     return { hit: false };
   }
   entry.lastAccess = ++accessSequence;
-  return { hit: true, state: entry.state };
+  return entry.tag === undefined
+    ? { hit: true, state: entry.state }
+    : { hit: true, state: entry.state, tag: entry.tag };
 }
 
 function storeClaudeBillingPayerState(
   ownerKey: string,
   state: ClaudeBillingPayerState | null,
-  now: number
+  now: number,
+  tag?: string
 ): void {
   entries.delete(ownerKey);
   entries.set(ownerKey, {
@@ -100,6 +121,7 @@ function storeClaudeBillingPayerState(
     promise: Promise.resolve(state),
     expiresAt: now + CLAUDE_BILLING_PAYER_STATE_CACHE_TTL_MS,
     lastAccess: ++accessSequence,
+    ...(tag === undefined ? {} : { tag }),
   });
   while (entries.size > CLAUDE_BILLING_PAYER_STATE_CACHE_MAX_ENTRIES) {
     let oldestKey: string | undefined;
@@ -123,53 +145,117 @@ export function writeClaudeBillingPayerStateCache(
   ownerKey: string,
   state: ClaudeBillingPayerState | null,
   generation: number,
-  now: number = Date.now()
+  now: number = Date.now(),
+  tag?: string
 ): void {
   if (generation !== invalidationGeneration) return;
-  storeClaudeBillingPayerState(ownerKey, state, now);
+  storeClaudeBillingPayerState(ownerKey, state, now, tag);
 }
 
 /**
- * Returns the cached payer state or runs `load` once for concurrent misses of
- * the same owner. A rejected load is never cached, and its in-flight entry is
- * removed so the next call retries.
+ * Returns the cached payer state or runs `load` once for concurrent misses (or
+ * concurrent stale entries) of the same owner. A rejected load is never cached,
+ * and its in-flight entry is removed so the next call retries. Loads can report
+ * the tag observed before their state read through the callback passed to
+ * `load`, or `null` when their result must not be joined by a stale reload.
  */
-export function getOrLoadClaudeBillingPayerState(
+export async function getOrLoadClaudeBillingPayerState(
   ownerKey: string,
-  load: () => Promise<ClaudeBillingPayerState | null>
+  load: (setStartTag: (tag: string | null) => void) => Promise<ClaudeBillingPayerStateLoadResult>,
+  options: ClaudeBillingPayerStateLoadOptions = {}
 ): Promise<ClaudeBillingPayerState | null> {
-  const entry = entries.get(ownerKey);
-  if (entry !== undefined) {
-    if (entry.expiresAt > Date.now()) {
-      entry.lastAccess = ++accessSequence;
-      return entry.promise;
-    }
-    entries.delete(ownerKey);
-  }
+  const expectedTag = options.expectedTag;
+  const isAtLeastAsFresh = (candidate: string | null | undefined, required: string): boolean =>
+    candidate !== undefined &&
+    candidate !== null &&
+    (candidate === required || options.isTagAtLeastAsFresh?.(candidate, required) === true);
 
-  const pending = inflight.get(ownerKey);
-  if (pending) return pending.promise;
-
-  const inflightEntry: InflightEntry = {
-    promise: Promise.resolve(null),
-  };
-  inflightEntry.promise = Promise.resolve()
-    .then(load)
-    .then(state => {
-      // A per-owner invalidation removes this entry from `inflight`; an
-      // all-owner invalidation clears the map. Either way, only the read that
-      // is still current may cache its result, so invalidating one owner does
-      // not discard another owner's in-flight write.
-      if (inflight.get(ownerKey) === inflightEntry) {
-        storeClaudeBillingPayerState(ownerKey, state, Date.now());
+  for (;;) {
+    const entry = entries.get(ownerKey);
+    if (entry !== undefined) {
+      if (entry.expiresAt > Date.now()) {
+        // Reuse a cached entry the caller's marker read has not caught up to,
+        // as well as an exact match.
+        if (expectedTag === undefined || isAtLeastAsFresh(entry.tag, expectedTag)) {
+          entry.lastAccess = ++accessSequence;
+          return entry.promise;
+        }
+      } else {
+        entries.delete(ownerKey);
       }
-      return state;
-    })
-    .finally(() => {
-      if (inflight.get(ownerKey) === inflightEntry) inflight.delete(ownerKey);
+    }
+
+    const pending = inflight.get(ownerKey);
+    if (pending) {
+      let pendingTag = pending.tag;
+      if (pendingTag === undefined) {
+        if (expectedTag === undefined) return pending.promise;
+        pendingTag = await pending.tagReady;
+        if (inflight.get(ownerKey) !== pending) continue;
+      }
+      if (expectedTag === undefined || isAtLeastAsFresh(pendingTag, expectedTag)) {
+        return pending.promise;
+      }
+    }
+
+    let resolveTag!: (tag: string | null) => void;
+    const tagReady = new Promise<string | null>(resolve => {
+      resolveTag = resolve;
     });
-  inflight.set(ownerKey, inflightEntry);
-  return inflightEntry.promise;
+    const inflightEntry: InflightEntry = {
+      promise: Promise.resolve(null),
+      tagReady,
+      resolveTag,
+      ...(expectedTag === undefined ? {} : { tag: expectedTag }),
+    };
+    if (expectedTag !== undefined) resolveTag(expectedTag);
+    inflight.set(ownerKey, inflightEntry);
+    inflightEntry.promise = Promise.resolve()
+      .then(() =>
+        load(tag => {
+          if (inflightEntry.tag === undefined) {
+            inflightEntry.tag = tag;
+            inflightEntry.resolveTag(tag);
+          }
+        })
+      )
+      .then(({ state, tag, cache = true }) => {
+        // A per-owner invalidation removes this entry from `inflight`; an
+        // all-owner invalidation clears the map. A newer tag replaces it. Either
+        // way, only the read that is still current and cacheable may store its
+        // result.
+        if (inflight.get(ownerKey) === inflightEntry && cache) {
+          storeClaudeBillingPayerState(ownerKey, state, Date.now(), tag);
+        }
+        return state;
+      })
+      .catch(error => {
+        if (inflightEntry.tag === undefined) inflightEntry.resolveTag(null);
+        throw error;
+      })
+      .finally(() => {
+        inflightEntry.resolveTag(inflightEntry.tag ?? null);
+        if (inflight.get(ownerKey) === inflightEntry) inflight.delete(ownerKey);
+      });
+    return inflightEntry.promise;
+  }
+}
+
+/**
+ * Aligns a locally preserved cache entry with a marker this instance published
+ * for it. Only an entry that still carries the tag and refusal state observed
+ * before publication is updated, so a concurrent reload is never re-tagged.
+ */
+export function refreshClaudeBillingPayerStateCacheTag(
+  ownerKey: string,
+  previousTag: string | undefined,
+  nextTag: string,
+  expectedHasRefusal: boolean
+): void {
+  const entry = entries.get(ownerKey);
+  if (!entry || entry.tag !== previousTag) return;
+  if (entry.state?.has_refusal !== expectedHasRefusal) return;
+  entry.tag = nextTag;
 }
 
 /**
@@ -180,7 +266,11 @@ export function getOrLoadClaudeBillingPayerState(
 export function invalidateClaudeBillingPayerState(ownerKey: string): void {
   invalidationGeneration += 1;
   entries.delete(ownerKey);
-  inflight.delete(ownerKey);
+  const pending = inflight.get(ownerKey);
+  if (pending) {
+    pending.resolveTag(null);
+    inflight.delete(ownerKey);
+  }
 }
 
 /**
@@ -190,6 +280,7 @@ export function invalidateClaudeBillingPayerState(ownerKey: string): void {
 export function invalidateAllClaudeBillingPayerState(): void {
   invalidationGeneration += 1;
   entries.clear();
+  for (const pending of inflight.values()) pending.resolveTag(null);
   inflight.clear();
 }
 
@@ -197,5 +288,6 @@ export function invalidateAllClaudeBillingPayerState(): void {
 export function resetClaudeBillingPayerStateCacheForTest(): void {
   invalidationGeneration += 1;
   entries.clear();
+  for (const pending of inflight.values()) pending.resolveTag(null);
   inflight.clear();
 }

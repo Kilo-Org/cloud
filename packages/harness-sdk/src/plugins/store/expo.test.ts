@@ -1,10 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { Effect, Layer } from 'effect';
+import { Effect, Fiber, Layer } from 'effect';
 import { expect, it } from 'vitest';
 import { SessionStore, StoreError, type SessionStoreService } from '../../core/storage.js';
-import { expoDriver, type ExpoDatabase } from './expo.js';
+import { expoDriver, layerExpoStore, type ExpoDatabase } from './expo.js';
 import type { SqlDriver } from './driver.js';
-import { layerSqliteStore } from './sqlite.js';
 import { probeTable, standIn } from './expo-fixture.js';
 import { textOf, type TurnPart } from '../../core/turn.js';
 
@@ -17,7 +16,7 @@ const use = <A, E>(
 ): Promise<A> =>
   Effect.runPromise(
     Effect.scoped(
-      Effect.flatMap(Layer.build(layerSqliteStore(expoDriver(database))), context =>
+      Effect.flatMap(Layer.build(layerExpoStore(database)), context =>
         Effect.provide(Effect.flatMap(SessionStore, run), context)
       )
     )
@@ -54,6 +53,38 @@ const checkInflightEviction = async (
   parked.release();
   const result = await inflight;
   expect(result.rows).toEqual([[1]]);
+};
+const commitParker = (database: ExpoDatabase) => {
+  const state: { armed: boolean; reached?: () => void; until: Promise<void> } = {
+    armed: false,
+    until: Promise.resolve(),
+  };
+  const wrapped: ExpoDatabase = {
+    prepareAsync: async sql => {
+      const statement = await database.prepareAsync(sql);
+      return {
+        executeAsync: async params => {
+          if (state.armed && sql.trim() === 'COMMIT') {
+            state.armed = false;
+            state.reached?.();
+            await state.until;
+          }
+          return statement.executeAsync(params);
+        },
+        executeForRawResultAsync: params => statement.executeForRawResultAsync(params),
+        finalizeAsync: () => statement.finalizeAsync(),
+      };
+    },
+  };
+  const park = () => {
+    const hit = Promise.withResolvers<void>();
+    const open = Promise.withResolvers<void>();
+    state.armed = true;
+    state.reached = hit.resolve;
+    state.until = open.promise;
+    return { reached: hit.promise, release: open.resolve };
+  };
+  return { database: wrapped, park };
 };
 const trackingDatabase = (database: ExpoDatabase, finalized: string[]): ExpoDatabase => {
   let refused = false;
@@ -366,6 +397,54 @@ it('finalizes what it prepared for a build that failed', async () => {
 
   expect(prepared).toBeGreaterThan(3);
   expect(open()).toBe(0);
+});
+
+it('keeps a concurrent load out of an append that is mid-transaction', async () => {
+  const { database } = standIn();
+  const parking = commitParker(database);
+  let loadedBeforeCommit = false;
+
+  const loaded = await Effect.runPromise(
+    Effect.scoped(
+      Effect.flatMap(Layer.build(layerExpoStore(parking.database)), firstContext =>
+        Effect.provide(
+          Effect.flatMap(SessionStore, first =>
+            Effect.flatMap(Layer.build(layerExpoStore(parking.database)), secondContext =>
+              Effect.provide(
+                Effect.flatMap(SessionStore, second =>
+                  Effect.gen(function* () {
+                    yield* first.create(session);
+                    const parked = parking.park();
+                    const appending = yield* Effect.forkChild(
+                      first.append(oneTurn(session.id, 'written', 1))
+                    );
+                    yield* Effect.promise(() => parked.reached);
+                    const loading = yield* Effect.forkChild(
+                      Effect.tap(second.load(session.id), () =>
+                        Effect.sync(() => {
+                          loadedBeforeCommit = true;
+                        })
+                      )
+                    );
+                    yield* Effect.promise(() => delay(10));
+                    const beforeCommit = loadedBeforeCommit;
+                    parked.release();
+                    yield* Fiber.join(appending);
+                    return { beforeCommit, turns: yield* Fiber.join(loading) };
+                  })
+                ),
+                secondContext
+              )
+            )
+          ),
+          firstContext
+        )
+      )
+    )
+  );
+
+  expect(loaded.beforeCommit).toBeFalsy();
+  expect(loaded.turns.map(textOf)).toEqual(['written']);
 });
 
 it('serializes concurrent stores that share one database handle', async () => {

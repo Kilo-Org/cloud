@@ -33,49 +33,88 @@ export type DpopFailureReason =
   | 'dpop_htm_mismatch'
   | 'dpop_htu_mismatch'
   | 'dpop_iat'
-  | 'dpop_replayed';
+  | 'dpop_replayed'
+  | 'dpop_replay_capacity';
+
+type DpopReplayFunction = (jti: string, iat: number, jkt?: string) => boolean | Promise<boolean>;
+
+/** Why a DPoP `(jkt, jti)` was refused, or that it was recorded. */
+export type DpopReplayDecision = 'accepted' | 'replayed' | 'capacity';
 
 /**
  * Single-use `jti` replay guard for DPoP proofs (RFC 9449 §11.1), scoped per `(jkt, jti)`.
  * Returns `true` when `(jkt, jti)` was fresh and recorded, or `false` when already seen inside
- * its validity window.
+ * its validity window. A guard may also expose `decide` to report capacity separately from a
+ * replay.
  */
-export type DpopReplayCheck = (
-  jti: string,
-  iat: number,
-  jkt?: string
-) => boolean | Promise<boolean>;
+export type DpopReplayCheck = DpopReplayFunction & {
+  decide?(jti: string, iat: number, jkt?: string): DpopReplayDecision | Promise<DpopReplayDecision>;
+};
+
+/** A replay check that also reports capacity separately from a replay. */
+export type DpopReplayCache = DpopReplayFunction & {
+  decide(jti: string, iat: number, jkt?: string): DpopReplayDecision | Promise<DpopReplayDecision>;
+};
+
+export type DpopReplayCacheOptions = {
+  maxEntries?: number;
+  maxEntriesPerKey?: number;
+};
 
 /**
  * Bounded, per-isolate DPoP `(jkt, jti)` replay cache covering the ±`TOKEN_CLOCK_SKEW_SECONDS`
  * proof validity window. An unexpired entry is never evicted: at capacity the cache refuses new
- * proofs, because evicting one would accept its replay. Because Workers run multiple isolates,
- * callers requiring deployment-wide single-use guarantees should pass a shared `dpopReplay` store
- * or enforce RFC 9449 §8 server nonces.
+ * proofs, because evicting one would accept its replay. Each key is additionally capped at
+ * `maxEntriesPerKey` live entries so a single key cannot exhaust the shared cache. Because Workers
+ * run multiple isolates, callers requiring deployment-wide single-use guarantees should pass a
+ * shared `dpopReplay` store or enforce RFC 9449 §8 server nonces.
  */
-export function createDpopReplayCache(maxEntries = 50_000): DpopReplayCheck {
-  const seen = new Map<string, number>();
-  return (jti: string, _iat: number, jkt?: string): boolean => {
+export const DEFAULT_DPOP_REPLAY_MAX_ENTRIES = 50_000;
+export const DEFAULT_DPOP_REPLAY_MAX_ENTRIES_PER_KEY = 1_000;
+
+const MISSING_JKT_BUCKET = Symbol('missing-jkt');
+
+export function createDpopReplayCache(
+  maxEntries = DEFAULT_DPOP_REPLAY_MAX_ENTRIES,
+  maxEntriesPerKey = Math.min(maxEntries, DEFAULT_DPOP_REPLAY_MAX_ENTRIES_PER_KEY)
+): DpopReplayCache {
+  const seen = new Map<string, { expiresAt: number; bucket: string | symbol }>();
+  const perKeyCounts = new Map<string | symbol, number>();
+  const decrementBucket = (bucket: string | symbol) => {
+    const next = (perKeyCounts.get(bucket) ?? 0) - 1;
+    if (next > 0) perKeyCounts.set(bucket, next);
+    else perKeyCounts.delete(bucket);
+  };
+  const decide = (jti: string, _iat: number, jkt?: string): DpopReplayDecision => {
     const nowSeconds = Math.floor(Date.now() / 1000);
+    const bucket = jkt ?? MISSING_JKT_BUCKET;
     const entryKey = jkt !== undefined ? `${jkt}.${jti}` : jti;
     const existing = seen.get(entryKey);
     if (existing !== undefined) {
-      if (existing > nowSeconds) return false;
+      if (existing.expiresAt > nowSeconds) return 'replayed';
       // Delete before re-inserting so Map insertion order stays strictly monotonic with expiry.
       seen.delete(entryKey);
+      decrementBucket(existing.bucket);
     }
-    for (const [key, exp] of seen) {
-      if (exp > nowSeconds) break;
+    for (const [key, entry] of seen) {
+      if (entry.expiresAt > nowSeconds) break;
       seen.delete(key);
+      decrementBucket(entry.bucket);
     }
-    if (seen.size >= maxEntries) return false;
+    if (seen.size >= maxEntries) return 'capacity';
+    if ((perKeyCounts.get(bucket) ?? 0) >= maxEntriesPerKey) return 'capacity';
     // Every accepted proof satisfies |nowSeconds - iat| <= TOKEN_CLOCK_SKEW_SECONDS, so
     // `nowSeconds + DPOP_REPLAY_LIFETIME_SECONDS` covers the full inclusive ±skew window
     // while keeping Map insertion order strictly monotonic with expiry.
     const expiresAt = nowSeconds + DPOP_REPLAY_LIFETIME_SECONDS;
-    seen.set(entryKey, expiresAt);
-    return true;
+    seen.set(entryKey, { expiresAt, bucket });
+    perKeyCounts.set(bucket, (perKeyCounts.get(bucket) ?? 0) + 1);
+    return 'accepted';
   };
+  return Object.assign(
+    (jti: string, iat: number, jkt?: string): boolean => decide(jti, iat, jkt) === 'accepted',
+    { decide }
+  );
 }
 
 export type DpopRequestInput = {
@@ -198,6 +237,23 @@ export async function computeDpopAth(accessToken: string): Promise<string> {
   return base64url.encode(new Uint8Array(digest));
 }
 
+async function decideDpopReplay(
+  consumeJti: DpopReplayCheck,
+  jti: string,
+  iat: number,
+  jkt: string
+): Promise<DpopReplayDecision> {
+  if (typeof consumeJti.decide === 'function') {
+    const decision = await consumeJti.decide(jti, iat, jkt);
+    if (decision === 'accepted' || decision === 'replayed' || decision === 'capacity') {
+      return decision;
+    }
+    // Treat an unrecognized decision as a replay so a shared store's unexpected value is refused.
+    return 'replayed';
+  }
+  return (await consumeJti(jti, iat, jkt)) ? 'accepted' : 'replayed';
+}
+
 async function verifyDpopSignature(
   header: z.infer<typeof DpopHeaderSchema>,
   signingInput: Uint8Array<ArrayBuffer>,
@@ -279,11 +335,15 @@ export async function verifyDpopProof(input: {
     return { ok: false, reason: 'dpop_invalid' };
   }
   const jkt = await computeJwkThumbprint(header.data.jwk);
-  if (
-    input.consumeJti !== undefined &&
-    !(await input.consumeJti(claims.data.jti, claims.data.iat, jkt))
-  ) {
-    return { ok: false, reason: 'dpop_replayed' };
+  if (input.consumeJti !== undefined) {
+    const decision = await decideDpopReplay(
+      input.consumeJti,
+      claims.data.jti,
+      claims.data.iat,
+      jkt
+    );
+    if (decision === 'replayed') return { ok: false, reason: 'dpop_replayed' };
+    if (decision === 'capacity') return { ok: false, reason: 'dpop_replay_capacity' };
   }
   return {
     ok: true,
@@ -330,11 +390,15 @@ export async function verifyResourceDpopProof(input: {
   if (!constantTimeEqual(checked.ath, expectedAth)) {
     return { ok: false, reason: 'dpop_ath_mismatch' };
   }
-  if (
-    input.consumeJti !== undefined &&
-    !(await input.consumeJti(checked.jti, checked.iat, checked.jkt))
-  ) {
-    return { ok: false, reason: 'dpop_replayed' };
+  if (input.consumeJti !== undefined) {
+    const decision = await decideDpopReplay(
+      input.consumeJti,
+      checked.jti,
+      checked.iat,
+      checked.jkt
+    );
+    if (decision === 'replayed') return { ok: false, reason: 'dpop_replayed' };
+    if (decision === 'capacity') return { ok: false, reason: 'dpop_replay_capacity' };
   }
   return { ok: true, jkt: checked.jkt, jti: checked.jti, iat: checked.iat };
 }

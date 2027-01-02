@@ -1,60 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act } from 'react';
 import type * as ReactDOMClient from 'react-dom/client';
 import type { Root } from 'react-dom/client';
 import type * as RepositoryFilterModule from './RepositoryFilter';
+import {
+  installAnimationFrameQueue,
+  installRepositoryFilterDom,
+  makeRepositories,
+  repositoryItems,
+  type WindowWithEvent as BaseWindowWithEvent,
+} from './repository-filter-test-helpers';
 
 Object.assign(globalThis, { React });
 
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    options?: { location?: URL }
-  ) => {
-    window: Record<string, unknown> & {
-      Event: typeof Event;
-      HTMLElement: typeof HTMLElement;
-      Element: typeof Element;
-      Node: typeof Node;
-    };
-    document: Document;
-  };
-};
-
-type WindowWithEvent = Window & {
-  Event: typeof Event;
-  HTMLInputElement?: { prototype: HTMLInputElement };
+type WindowWithEvent = BaseWindowWithEvent & {
   KeyboardEvent: typeof KeyboardEvent;
 };
 
-type FrameRequestCallback = (time: number) => void;
-
-function makeRepositories(count: number) {
-  return Array.from({ length: count }, (_, index) => ({
-    id: index + 1,
-    fullName: `org-${index}/repo-${index}`,
-    name: `repo-${index}`,
-    private: index % 2 === 0,
-  }));
-}
-
 function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const { window, document } = (requireFromHere('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  if (!window.location) {
-    Object.defineProperty(window, 'location', {
-      value: { protocol: 'http:' },
-      configurable: true,
-    });
-  }
-  Object.defineProperty(document, 'oninput', {
-    value: null,
-    configurable: true,
-    writable: true,
-  });
+  const base = installRepositoryFilterDom();
+  const window = base.window;
+  const { document } = base;
 
   const ResizeObserverStub = class {
     observe() {}
@@ -124,26 +90,11 @@ function installDom() {
   });
 
   const installed = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    HTMLInputElement: window.HTMLInputElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
     MouseEvent: MouseEventStub,
     KeyboardEvent: KeyboardEventStub,
     PointerEvent: PointerEventStub,
     NodeFilter: NodeFilterStub,
     ResizeObserver: ResizeObserverStub,
-    navigator: window.navigator,
-    IS_REACT_ACT_ENVIRONMENT: true,
   };
   const saved = Object.keys(installed).map(
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
@@ -153,14 +104,12 @@ function installDom() {
   }
   const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView;
   window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
-  const container = document.getElementById('root');
-  if (!container) throw new Error('repository filter test root missing');
   const typedWindow = window as unknown as WindowWithEvent;
   typedWindow.KeyboardEvent = KeyboardEventStub as unknown as typeof KeyboardEvent;
-  window.NodeFilter = NodeFilterStub;
+  window.NodeFilter = NodeFilterStub as unknown as typeof window.NodeFilter;
   return {
     window: typedWindow,
-    container: container as HTMLElement,
+    container: base.container,
     document,
     scrollIntoView,
     cleanup: () => {
@@ -169,44 +118,9 @@ function installDom() {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor);
         else Reflect.deleteProperty(globalThis, name);
       }
+      base.cleanup();
     },
   };
-}
-
-function installAnimationFrameQueue() {
-  let nextId = 1;
-  const callbacks = new Map<number, FrameRequestCallback>();
-  const globals = globalThis as typeof globalThis & {
-    requestAnimationFrame?: (callback: FrameRequestCallback) => number;
-    cancelAnimationFrame?: (handle: number) => void;
-  };
-  const previousRequest = globals.requestAnimationFrame;
-  const previousCancel = globals.cancelAnimationFrame;
-  globals.requestAnimationFrame = callback => {
-    const id = nextId++;
-    callbacks.set(id, callback);
-    return id;
-  };
-  globals.cancelAnimationFrame = id => {
-    callbacks.delete(id);
-  };
-  return {
-    flush: () => {
-      const current = [...callbacks.entries()];
-      callbacks.clear();
-      for (const [, callback] of current) callback(0);
-    },
-    cleanup: () => {
-      globals.requestAnimationFrame = previousRequest;
-      globals.cancelAnimationFrame = previousCancel;
-    },
-  };
-}
-
-function repositoryItems(root: ParentNode) {
-  return [...root.querySelectorAll('[cmdk-item][data-value]')].filter(
-    item => item.getAttribute('data-value') !== '__all_repositories__'
-  );
 }
 
 function dispatchKey(target: Element, key: string, window: WindowWithEvent) {
@@ -281,9 +195,13 @@ describe('RepositoryFilter with real cmdk and Radix primitives', () => {
     expect(list).not.toBeNull();
     expect(input).not.toBeNull();
     expect(input.getAttribute('aria-expanded')).toBe('true');
-    expect(repositoryItems(document)).toHaveLength(14);
-    expect(repositoryItems(document)[0]?.getAttribute('data-value')).toBe('1:org-0/repo-0');
-    expect(repositoryItems(document)[13]?.getAttribute('data-value')).toBe('14:org-13/repo-13');
+    expect(repositoryItems(document, '[cmdk-item][data-value]')).toHaveLength(14);
+    expect(
+      repositoryItems(document, '[cmdk-item][data-value]')[0]?.getAttribute('data-value')
+    ).toBe('1:org-0/repo-0');
+    expect(
+      repositoryItems(document, '[cmdk-item][data-value]')[13]?.getAttribute('data-value')
+    ).toBe('14:org-13/repo-13');
 
     Object.defineProperty(list, 'scrollTop', { value: 0, writable: true, configurable: true });
     act(() => {
@@ -294,7 +212,7 @@ describe('RepositoryFilter with real cmdk and Radix primitives', () => {
       frames.flush();
     });
 
-    const items = repositoryItems(document);
+    const items = repositoryItems(document, '[cmdk-item][data-value]');
     expect(items).toHaveLength(19);
     expect(items[0]?.getAttribute('data-value')).toBe('97:org-96/repo-96');
     expect(items[18]?.getAttribute('data-value')).toBe('115:org-114/repo-114');

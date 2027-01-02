@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
 import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type SshAuthMethod } from '@/lib/ssh/host-form';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
@@ -221,15 +222,18 @@ function renderScreen(): ReactTestRenderer {
   return mounted;
 }
 
+function actionLabel(label: string): string {
+  return `ssh.hosts.rowActions:${isolateLtrBidiText(label)}`;
+}
+
 function rowCount(label: string): number {
-  return state.pressableRenders.get(`ssh.hosts.rowActions:${label}`) ?? 0;
+  return state.pressableRenders.get(actionLabel(label)) ?? 0;
 }
 
 function pressable(renderer: ReactTestRenderer, label: string) {
   return renderer.root.find(
     node =>
-      String(node.type) === 'Pressable' &&
-      node.props.accessibilityLabel === `ssh.hosts.rowActions:${label}`
+      String(node.type) === 'Pressable' && node.props.accessibilityLabel === actionLabel(label)
   );
 }
 

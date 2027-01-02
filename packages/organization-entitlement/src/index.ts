@@ -19,6 +19,8 @@ export {
   toOrganizationSeatPurchaseSubscriptionStatus,
   UNRECOGNIZED_ORGANIZATION_SEAT_PURCHASE_STATUS,
   isTerminalOrganizationSeatPurchaseStatus,
+  OSS_TIERS,
+  isOssTier,
 } from './types';
 export type {
   KnownOrganizationSeatPurchaseSubscriptionStatus,
@@ -29,6 +31,7 @@ export type {
   OrganizationEntitlementSettings,
   OrganizationSeatPurchaseSubscriptionStatus,
   OrganizationTrialDisplayStatus,
+  OssTier,
   OrganizationTrialStage,
   PaidOrganizationSeatSubscriptionStatus,
   StripeSubscriptionStatus,

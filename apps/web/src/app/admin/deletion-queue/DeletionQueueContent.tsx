@@ -511,6 +511,7 @@ function AddRequestsDialog({
   const [mode, setMode] = useState('standard');
   const [historicalSubmitting, setHistoricalSubmitting] = useState(false);
   const previewVersion = useRef(0);
+  const submitVersion = useRef(0);
   const entries = useMemo(() => parseDeletionEntries(text), [text]);
   const previewMutation = useMutation(trpc.admin.userDeletionQueue.preview.mutationOptions());
   const previewMutateAsync = previewMutation.mutateAsync;
@@ -545,9 +546,19 @@ function AddRequestsDialog({
 
   const reset = () => {
     previewVersion.current += 1;
+    submitVersion.current += 1;
     setText('');
     setPreview(null);
   };
+
+  useRetireSecretDrafts(() => {
+    reset();
+    setMode('standard');
+    setHistoricalSubmitting(false);
+    previewMutation.reset();
+    submitMutation.reset();
+    onOpenChange(false);
+  });
 
   return (
     <Dialog
@@ -669,26 +680,51 @@ function AddRequestsDialog({
                     }
                   }
                 }}
-                disabled={entries.length === 0 || previewMutation.isPending}
+                disabled={entries.length === 0 || previewMutation.isPending || submitting}
               >
                 Preview
               </Button>
               <Button
-                disabled={!canSubmit}
+                disabled={!canSubmit || previewMutation.isPending}
                 onClick={async () => {
                   if (!preview || preview.accepted.length === 0) return;
+                  const version = submitVersion.current;
+                  const previewAtSubmit = previewVersion.current;
                   try {
-                    await submitMutation.mutateAsync({
+                    const results = await submitMutation.mutateAsync({
                       entries: preview.accepted.map(entry => ({
                         email: entry.email,
                         pylonTicket: entry.pylonTicket ?? undefined,
+                        ...(entry.email.trim() ? { trustedUserId: entry.userId } : {}),
                       })),
                     });
+                    if (version !== submitVersion.current) return;
+                    const failures = results.flatMap(result =>
+                      result.status === 'invalid' || result.status === 'refused' ? [result] : []
+                    );
+                    if (failures.length > 0) {
+                      if (
+                        results.some(
+                          result =>
+                            result.status === 'enqueued' || result.status === 'already_active'
+                        )
+                      ) {
+                        onSubmitted();
+                      }
+                      if (previewAtSubmit === previewVersion.current) {
+                        previewVersion.current += 1;
+                        setPreview(null);
+                      }
+                      const codes = [...new Set(failures.map(failure => failure.code))].join(', ');
+                      toast.error(`Some requests could not be submitted: ${codes}`);
+                      return;
+                    }
                     toast.success('Requests submitted');
                     onSubmitted();
                     reset();
                     onOpenChange(false);
                   } catch (error) {
+                    if (version !== submitVersion.current) return;
                     toast.error(error instanceof Error ? error.message : 'Submit failed');
                   }
                 }}
@@ -715,18 +751,22 @@ function SubstackCredentialDialog({
   const [material, setMaterial] = useState('');
   const [totpSecret, setTotpSecret] = useState('');
   const testVersionRef = useRef(0);
+  const formVersionRef = useRef(0);
+  const retireVersionRef = useRef(0);
+  const wasOpenRef = useRef(open);
   const metaQuery = useQuery({
     ...trpc.admin.userDeletionQueue.substackCredential.queryOptions(),
     enabled: open,
+    gcTime: 0,
   });
   const storeMutation = useMutation(
-    trpc.admin.userDeletionQueue.replaceSubstackCredential.mutationOptions()
+    trpc.admin.userDeletionQueue.replaceSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const testMutation = useMutation(
-    trpc.admin.userDeletionQueue.testSubstackCredential.mutationOptions()
+    trpc.admin.userDeletionQueue.testSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const deleteMutation = useMutation(
-    trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationOptions()
+    trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationOptions({ gcTime: 0 })
   );
   const meta = metaQuery.data;
   const testResult = testMutation.data?.result;
@@ -746,11 +786,43 @@ function SubstackCredentialDialog({
   };
 
   const resetForm = () => {
+    formVersionRef.current += 1;
     invalidateTest();
+    storeMutation.reset();
+    deleteMutation.reset();
     setMaterial('');
     setTotpSecret('');
   };
-  useRetireSecretDrafts(resetForm);
+  useRetireSecretDrafts(() => {
+    retireVersionRef.current += 1;
+    resetForm();
+    const credentialFilter = trpc.admin.userDeletionQueue.substackCredential.queryFilter();
+    void queryClient.cancelQueries(credentialFilter);
+    queryClient.removeQueries(credentialFilter);
+    const mutationCache = queryClient.getMutationCache();
+    for (const mutationKey of [
+      trpc.admin.userDeletionQueue.replaceSubstackCredential.mutationKey(),
+      trpc.admin.userDeletionQueue.testSubstackCredential.mutationKey(),
+      trpc.admin.userDeletionQueue.deleteSubstackCredential.mutationKey(),
+    ]) {
+      for (const mutation of mutationCache.findAll({ mutationKey })) {
+        mutationCache.remove(mutation);
+      }
+    }
+    onOpenChange(false);
+  });
+
+  useEffect(() => {
+    if (open) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (!wasOpenRef.current) return;
+    wasOpenRef.current = false;
+    const credentialFilter = trpc.admin.userDeletionQueue.substackCredential.queryFilter();
+    void queryClient.cancelQueries(credentialFilter);
+    queryClient.removeQueries(credentialFilter);
+  }, [open, queryClient, trpc]);
 
   const onMaterialChange = (value: string) => {
     invalidateTest();
@@ -856,13 +928,17 @@ function SubstackCredentialDialog({
             disabled={busy || totpWithoutCookie || (!material.trim() && !meta?.configured)}
             onClick={async () => {
               const version = testVersionRef.current;
+              const retireVersion = retireVersionRef.current;
               const cookie = material.trim();
+              const isStale = () =>
+                version !== testVersionRef.current || retireVersion !== retireVersionRef.current;
               try {
                 const outcome = await testMutation.mutateAsync(
                   cookie ? { material: cookie, totpSecret: totpSecret.trim() } : {}
                 );
+                if (isStale()) return;
                 if (!cookie) await invalidate();
-                if (version !== testVersionRef.current) return;
+                if (isStale()) return;
                 if (outcome.refreshedCookie) setMaterial(outcome.refreshedCookie);
                 if (outcome.result.status === 'healthy') {
                   toast.success(
@@ -876,7 +952,7 @@ function SubstackCredentialDialog({
                   toast.error(`Substack test failed · ${outcome.result.errorCode}`);
                 }
               } catch (error) {
-                if (version !== testVersionRef.current) return;
+                if (isStale()) return;
                 toast.error(error instanceof Error ? error.message : 'Test failed');
               }
             }}
@@ -888,12 +964,18 @@ function SubstackCredentialDialog({
               variant="outline"
               disabled={busy}
               onClick={async () => {
+                const version = formVersionRef.current;
+                const retireVersion = retireVersionRef.current;
+                const isStale = () =>
+                  version !== formVersionRef.current || retireVersion !== retireVersionRef.current;
                 try {
                   await deleteMutation.mutateAsync();
+                  if (isStale()) return;
                   toast.success('Substack credential removed');
                   resetForm();
                   await invalidate();
                 } catch (error) {
+                  if (isStale()) return;
                   toast.error(error instanceof Error ? error.message : 'Disconnect failed');
                 }
               }}
@@ -904,15 +986,21 @@ function SubstackCredentialDialog({
           <Button
             disabled={!material.trim() || busy}
             onClick={async () => {
+              const version = formVersionRef.current;
+              const retireVersion = retireVersionRef.current;
+              const isStale = () =>
+                version !== formVersionRef.current || retireVersion !== retireVersionRef.current;
               try {
                 await storeMutation.mutateAsync({
                   material: material.trim(),
                   totpSecret: totpSecret.trim(),
                 });
+                if (isStale()) return;
                 toast.success('Substack credential stored');
                 resetForm();
                 await invalidate();
               } catch (error) {
+                if (isStale()) return;
                 toast.error(error instanceof Error ? error.message : 'Could not store credential');
               }
             }}
@@ -960,6 +1048,10 @@ function BulkRetryDialog({
     setReason('');
     bulkRetryMutation.reset();
   };
+  useRetireSecretDrafts(() => {
+    resetForm();
+    onOpenChange(false);
+  });
 
   const batchSize = selectedGroup ? Math.min(selectedGroup.count, USER_DELETION_BULK_RETRY_MAX) : 0;
 

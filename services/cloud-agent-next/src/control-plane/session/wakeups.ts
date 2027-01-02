@@ -47,7 +47,7 @@ export function createCloudWakeups(db: DrizzleSqliteDODatabase) {
       .get();
   function settle(
     row: Row,
-    state: 'cancelled' | 'failed' | 'fired',
+    state: Exclude<CloudWakeup['state'], 'pending'>,
     failure: string | null = null
   ) {
     const updated = db

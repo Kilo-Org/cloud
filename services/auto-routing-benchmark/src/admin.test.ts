@@ -291,6 +291,11 @@ async function authedPut(path: string, body: unknown, extraHeaders: Record<strin
 }
 
 afterEach(() => {
+  for (const method of ['log', 'warn', 'error'] as const) {
+    if (vi.isMockFunction(console[method])) {
+      vi.mocked(console[method]).mockRestore();
+    }
+  }
   vi.unstubAllGlobals();
   sqlite.close();
 });
@@ -3241,5 +3246,16 @@ describe('body router selection', () => {
       expect.objectContaining({ router: 'frontier' }),
       expect.objectContaining({ ownerId: 'owner' })
     );
+  });
+});
+
+describe('console diagnostics', () => {
+  it('silences console output inside a test', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(vi.isMockFunction(console.warn)).toBe(true);
+  });
+
+  it('restores console spies between tests', () => {
+    expect(vi.isMockFunction(console.warn)).toBe(false);
   });
 });

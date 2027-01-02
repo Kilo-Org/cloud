@@ -1,8 +1,4 @@
-import {
-  workspaceStatusKind,
-  workspaceStatusPriority,
-  type WorkspaceStatusKind,
-} from '@/lib/cloud-agent/workspace-activity';
+import { workspaceStatusPriority } from '@/lib/cloud-agent/workspace-activity';
 import { stackedWorkspacePushReason } from './stacked-workspace-preparation';
 
 /** The PR details a stack node needs; mirrors the flat PR cache fields. */
@@ -36,8 +32,6 @@ export type WorkspaceStack = {
   rootWorktreeId: string;
   entries: WorkspaceStackEntry[];
 };
-
-export type StackUrgency = WorkspaceStatusKind;
 
 type ParentEdge = { parentId: string; inferred: boolean };
 
@@ -357,10 +351,6 @@ export function resolveStackedWorkspaceAvailability({
     canCreateStackedWorkspace: fallbackCanCreate ?? false,
     createStackedWorkspaceDisabledReason: fallbackDisabledReason ?? null,
   };
-}
-
-export function getStackUrgency(status: string | null | undefined): StackUrgency {
-  return workspaceStatusKind(status);
 }
 
 export function getMostUrgentStackStatus(

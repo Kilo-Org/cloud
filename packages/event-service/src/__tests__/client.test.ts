@@ -62,9 +62,11 @@ class MockWebSocket {
 let lastMockWs: MockWebSocket;
 let allMockWs: MockWebSocket[];
 let ticketCounter: number;
+let trackedClients: EventServiceClient[] = [];
 
 beforeEach(() => {
   allMockWs = [];
+  trackedClients = [];
   ticketCounter = 0;
   vi.stubGlobal(
     'fetch',
@@ -89,11 +91,24 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const client of trackedClients) {
+    client.disconnect();
+  }
   vi.unstubAllGlobals();
+  if (allMockWs.length > 0) {
+    expect(trackedClients.length).toBeGreaterThan(0);
+  }
+  expect(trackedClients.filter(client => client.isConnected())).toHaveLength(0);
 });
 
+function createClient(config: ConstructorParameters<typeof EventServiceClient>[0]) {
+  const client = new EventServiceClient(config);
+  trackedClients.push(client);
+  return client;
+}
+
 function makeClient(url = 'ws://localhost:8080') {
-  return new EventServiceClient({
+  return createClient({
     url,
     getToken: () => Promise.resolve('header.payload.sig'),
   });
@@ -215,6 +230,46 @@ describe('EventServiceClient', () => {
     vi.useRealTimers();
   });
 
+  it('clears the ping timer when a failed reconnect supersedes an open socket', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = makeClient();
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 500 }))
+      );
+      await client.connect();
+
+      expect(client.isConnected()).toBe(false);
+      // Only the pending reconnect timer remains; the superseded socket's
+      // 15s ping interval must have been cleared.
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the ping timer on terminal unauthorized stop', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = makeClient();
+      await client.connect();
+      expect(client.isConnected()).toBe(true);
+      expect(vi.getTimerCount()).toBe(1);
+
+      const internals = client as unknown as { stopAfterUnauthorized(): void };
+      internals.stopAfterUnauthorized();
+
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('closes previous WebSocket on repeated connect() calls', async () => {
     const client = makeClient();
 
@@ -299,7 +354,7 @@ describe('EventServiceClient', () => {
       WebSocketMock.CLOSED = 3;
       vi.stubGlobal('WebSocket', WebSocketMock);
 
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken,
         onUnauthorized,
@@ -337,7 +392,7 @@ describe('EventServiceClient', () => {
         vi.fn(async () => new Response(null, { status: 401 }))
       );
 
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken: () => Promise.resolve('h.p.s'),
         onUnauthorized,
@@ -366,7 +421,7 @@ describe('EventServiceClient', () => {
         vi.fn(async () => new Response(null, { status: 401 }))
       );
 
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken: () => Promise.resolve('h.p.s'),
         onUnauthorized,
@@ -399,7 +454,7 @@ describe('EventServiceClient', () => {
         throw new Error('token refresh failed');
       });
 
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken: () => Promise.resolve('h.p.s'),
         onUnauthorized,
@@ -516,7 +571,7 @@ describe('EventServiceClient', () => {
       WebSocketMock.CLOSED = 3;
       vi.stubGlobal('WebSocket', WebSocketMock);
 
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken: () => Promise.resolve('h.p.s'),
         onUnauthorized,
@@ -568,7 +623,7 @@ describe('EventServiceClient', () => {
       WebSocketMock.CLOSED = 3;
       vi.stubGlobal('WebSocket', WebSocketMock);
 
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken: () => Promise.resolve('h.p.s'),
       });
@@ -788,7 +843,7 @@ describe('EventServiceClient', () => {
         tokenCalls += 1;
         return tokenCalls === 1 ? staleToken : Promise.resolve('fresh.token.sig');
       });
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken,
       });
@@ -828,7 +883,7 @@ describe('EventServiceClient', () => {
         if (tokenCalls === 2) return reconnectToken;
         return Promise.resolve(`token-${tokenCalls}`);
       });
-      const client = new EventServiceClient({
+      const client = createClient({
         url: 'ws://localhost:8080',
         getToken,
       });

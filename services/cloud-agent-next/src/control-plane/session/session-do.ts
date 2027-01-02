@@ -817,10 +817,17 @@ export type ControlPlaneSessionRegistration = z.infer<typeof controlPlaneSession
  * identity and spec. The registration that arrives from the Worker is parsed
  * with the strict schema above.
  */
-const storedControlPlaneSessionRegistrationSchema = z.preprocess(raw => {
-  if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return raw;
-  return { ...raw, spec: projectStoredRouteSpec(raw.spec) };
-}, controlPlaneSessionRegistrationSchema);
+function parseStoredControlPlaneSessionRegistration(
+  raw: unknown
+): ReturnType<typeof controlPlaneSessionRegistrationSchema.safeParse> {
+  const parsed = controlPlaneSessionRegistrationSchema.safeParse(raw);
+  if (parsed.success) return parsed;
+  if (typeof raw !== 'object' || raw === null || !('spec' in raw)) return parsed;
+  return controlPlaneSessionRegistrationSchema.safeParse({
+    ...raw,
+    spec: projectStoredRouteSpec(raw.spec),
+  });
+}
 
 function statusWorkspaceIdentity(registration: ControlPlaneSessionRegistration | null) {
   return registration === null
@@ -1718,20 +1725,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async persistWorktreeBranchOperation(
     outcome: Extract<WorktreeBranchOperationResult, { status: 'changed' | 'unchanged' }>
   ): Promise<void> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return;
-    const nextBase = nextRepositoryBase({
-      current: {
-        ...(metadata.repository.baseBranch === undefined
-          ? {}
-          : { baseBranch: metadata.repository.baseBranch }),
-        ...(metadata.repository.baseSha === undefined
-          ? {}
-          : { baseSha: metadata.repository.baseSha }),
-      },
-      result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
-    });
-    await this.persistAdoptedBase(nextBase, outcome.branch);
+    await this.persistAdoptedBase(
+      metadata =>
+        nextRepositoryBase({
+          current: {
+            ...(metadata.repository?.baseBranch === undefined
+              ? {}
+              : { baseBranch: metadata.repository.baseBranch }),
+            ...(metadata.repository?.baseSha === undefined
+              ? {}
+              : { baseSha: metadata.repository.baseSha }),
+          },
+          result: { baseBranch: outcome.baseBranch, baseSha: outcome.baseSha },
+        }),
+      outcome.branch
+    );
   }
 
   /**
@@ -1764,42 +1772,62 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Writes a base + effective prompt + route spec through the queue. Callers
-   * have already resolved the effective values; a null result keeps the
-   * current value upstream in `nextRepositoryBase`.
+   * may pass a resolver to derive the base from the metadata snapshot inside
+   * the queued callback, so fallbacks do not reintroduce a stale base. A null
+   * result keeps the current value upstream in `nextRepositoryBase`.
    */
   private async persistAdoptedBase(
-    nextBase: { baseBranch?: string; baseSha?: string },
+    resolveNextBase:
+      | { baseBranch?: string; baseSha?: string }
+      | ((metadata: SessionMetadata) => { baseBranch?: string; baseSha?: string }),
     fallbackBranch?: string
   ): Promise<boolean> {
-    const metadata = this.metadata;
-    if (metadata?.repository === undefined) return false;
-    const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
-    const validated = CurrentSessionMetadataSchema.safeParse(next);
-    if (!validated.success) {
-      logger
-        .withFields({ sessionId: this.sessionId })
-        .warn('Worktree base adoption produced invalid session metadata');
-      return false;
-    }
-    await this.enqueue('persistAdoptedBase', async () => {
-      await this.ctx.storage.put(SESSION_METADATA_KEY, serializeSessionMetadata(validated.data));
-      this.metadata = validated.data;
+    return this.enqueue('persistAdoptedBase', async () => {
+      const metadata = this.metadata;
+      if (metadata?.repository === undefined) return false;
+      const nextBase =
+        typeof resolveNextBase === 'function' ? resolveNextBase(metadata) : resolveNextBase;
+      const next = withRepositoryBase(metadata, nextBase, fallbackBranch);
+      const validated = CurrentSessionMetadataSchema.safeParse(next);
+      if (!validated.success) {
+        logger
+          .withFields({ sessionId: this.sessionId })
+          .warn('Worktree base adoption produced invalid session metadata');
+        return false;
+      }
+      const nextMetadata = validated.data;
+      const metadataChanged = next !== metadata;
+      let nextRegistration: ControlPlaneSessionRegistration | null = null;
       if (this.registration !== null) {
         const spec = {
           ...this.registration.spec,
-          ...(validated.data.repository?.baseBranch === undefined
+          ...(nextMetadata.repository?.baseBranch === undefined
             ? {}
-            : { baseBranch: validated.data.repository.baseBranch }),
-          ...(validated.data.repository?.baseSha === undefined
+            : { baseBranch: nextMetadata.repository.baseBranch }),
+          ...(nextMetadata.repository?.baseSha === undefined
             ? {}
-            : { baseSha: validated.data.repository.baseSha }),
+            : { baseSha: nextMetadata.repository.baseSha }),
         };
-        const registration = { ...this.registration, spec };
-        await this.ctx.storage.put(REGISTRATION_KEY, registration);
-        this.registration = registration;
+        if (
+          spec.baseBranch !== this.registration.spec.baseBranch ||
+          spec.baseSha !== this.registration.spec.baseSha
+        ) {
+          nextRegistration = { ...this.registration, spec };
+        }
       }
+      if (!metadataChanged && nextRegistration === null) return true;
+      const writes: Record<string, unknown> = {};
+      if (metadataChanged) {
+        writes[SESSION_METADATA_KEY] = serializeSessionMetadata(nextMetadata);
+      }
+      if (nextRegistration !== null) {
+        writes[REGISTRATION_KEY] = nextRegistration;
+      }
+      await this.ctx.storage.put(writes);
+      if (metadataChanged) this.metadata = nextMetadata;
+      if (nextRegistration !== null) this.registration = nextRegistration;
+      return true;
     });
-    return true;
   }
 
   /** Wakes an idle sandbox through the ordinary preparation path. */
@@ -1866,7 +1894,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     await migrate(this.db, migrations);
     const raw = await this.ctx.storage.get<unknown>(REGISTRATION_KEY);
-    const parsed = storedControlPlaneSessionRegistrationSchema.safeParse(raw);
+    const parsed = parseStoredControlPlaneSessionRegistration(raw);
     this.registration = parsed.success ? parsed.data : null;
     const rawMetadata = await this.ctx.storage.get<unknown>(SESSION_METADATA_KEY);
     if (rawMetadata === undefined) {

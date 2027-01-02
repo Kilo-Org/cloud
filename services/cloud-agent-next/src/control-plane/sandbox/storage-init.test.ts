@@ -9,10 +9,14 @@ import {
   type SessionCredentialGrant,
 } from '../../sandbox-control/session-credentials.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
+import { addAcceptedHandleSync, type AcceptedRuntimeProxyHandle } from './accepted-handles.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import {
   deleteRoute,
+  deleteRoutes,
+  hasAnyRoute,
+  hasPreparingRoute,
   listPreparingRouteAttemptDeadlines,
   listPreparingRouteCohortHints,
   listPreparingRoutes,
@@ -40,7 +44,11 @@ function targets() {
   return derived.targets;
 }
 
-function grant(containmentEnabled: boolean, scopeId = 'scope-a'): SessionCredentialGrant {
+function grant(
+  containmentEnabled: boolean,
+  scopeId = 'scope-a',
+  sessionId = SESSION_ID
+): SessionCredentialGrant {
   const contained = containmentEnabled;
   const value = {
     version: 1,
@@ -51,7 +59,7 @@ function grant(containmentEnabled: boolean, scopeId = 'scope-a'): SessionCredent
     userId: 'user-1',
     provider: 'cloudflare-containers',
     ...(contained ? { outboundContainerId: 'outbound-1' } : {}),
-    members: [{ sessionId: SESSION_ID, kiloSessionId: KILO_SESSION_ID }],
+    members: [{ sessionId, kiloSessionId: KILO_SESSION_ID }],
     kilo: {
       ...(contained ? { alias: createControlPlaneCredential(SANDBOX_ID, 'kilo') } : {}),
       runtimeCredentialKind: 'uts-inference',
@@ -64,6 +72,42 @@ function grant(containmentEnabled: boolean, scopeId = 'scope-a'): SessionCredent
   const parsed = persistedSessionCredentialGrantSchema.safeParse(value);
   if (!parsed.success) throw new Error(`test grant invalid: ${parsed.error.message}`);
   return parsed.data;
+}
+
+function multiMemberGrant(
+  scopeId: string,
+  members: SessionCredentialGrant['members']
+): SessionCredentialGrant {
+  const base = grant(true, scopeId, members[0]!.sessionId);
+  const { runtimeCredentialKind: _runtimeCredentialKind, ...kilo } = base.kilo;
+  const parsed = persistedSessionCredentialGrantSchema.safeParse({
+    ...base,
+    members,
+    kilo: { ...kilo, token: 'test-kilo-token' },
+  });
+  if (!parsed.success) throw new Error(`test grant invalid: ${parsed.error.message}`);
+  return parsed.data;
+}
+
+function acceptedHandle(
+  scopeId: string,
+  sessionId: string,
+  digest: string
+): AcceptedRuntimeProxyHandle {
+  return {
+    handleDigest: digest.repeat(64).slice(0, 64),
+    handle: `handle-${scopeId}`,
+    issuerSessionId: sessionId,
+    scopeId,
+    exp: Date.now() + 60_000,
+    fence: {
+      plane: 'control',
+      allocationId: 'allocation-1',
+      providerInstanceId: 'provider-1',
+      connectionId: 'connection-1',
+      wrapperInstanceId: 'wrapper-1',
+    },
+  };
 }
 
 type RouteSeed = {
@@ -501,7 +545,184 @@ describe('deleteRoute', () => {
   });
 });
 
+describe('deleteRoutes', () => {
+  it('deletes multiple routes in one transaction scanning scope_grants once', async () => {
+    const sessionA = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionB = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const f = await fixture({
+      grants: [
+        { id: 'scope-a:legacy', grant: JSON.stringify(grant(true, 'scope-a', sessionA)) },
+        { id: 'scope-b:legacy', grant: JSON.stringify(grant(true, 'scope-b', sessionB)) },
+      ],
+      routes: [
+        { sessionId: sessionA, grant: 'scope-a:legacy', state: 'preparing' },
+        { sessionId: sessionB, grant: 'scope-b:legacy', state: 'ready' },
+        { sessionId: 'workspace_keep', grant: null, state: 'ready' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    await deleteRoutes(f.db, f.storage.kv, [sessionA, sessionB, sessionA]);
+
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(f.routes().map(route => route.session_id)).toEqual(['workspace_keep']);
+    expect(f.sqlite.prepare('SELECT id FROM scope_grants').all()).toEqual([]);
+    expect(parseSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a multi-member grant and its accepted handles when a batch removes only one member', async () => {
+    const sessionA = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const sessionB = 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const sessionC = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const sessionD = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    const member = (sessionId: string, digit: string) => ({
+      sessionId,
+      kiloSessionId: `ses_${digit.repeat(26)}`,
+    });
+    const keptId = 'scope-kept:legacy';
+    const retiredId = 'scope-retired:legacy';
+    const f = await fixture({
+      grants: [
+        {
+          id: keptId,
+          grant: JSON.stringify(
+            multiMemberGrant('scope-kept', [member(sessionA, 'a'), member(sessionB, 'b')])
+          ),
+        },
+        {
+          id: retiredId,
+          grant: JSON.stringify(
+            multiMemberGrant('scope-retired', [member(sessionC, 'c'), member(sessionD, 'd')])
+          ),
+        },
+      ],
+      routes: [
+        { sessionId: sessionA, grant: keptId, state: 'ready' },
+        { sessionId: sessionB, grant: keptId, state: 'ready' },
+        { sessionId: sessionC, grant: retiredId, state: 'ready' },
+        { sessionId: sessionD, grant: retiredId, state: 'ready' },
+      ],
+    });
+    addAcceptedHandleSync(f.storage.kv, keptId, acceptedHandle('scope-kept', sessionA, 'a'));
+    addAcceptedHandleSync(f.storage.kv, retiredId, acceptedHandle('scope-retired', sessionC, 'c'));
+
+    await deleteRoutes(f.db, f.storage.kv, [sessionA, sessionC, sessionD]);
+
+    const rows = f.sqlite.prepare('SELECT id, grant FROM scope_grants').all() as {
+      id: string;
+      grant: string;
+    }[];
+    expect(rows.map(row => row.id)).toEqual([keptId]);
+    expect(JSON.parse(rows[0]!.grant).members).toEqual([member(sessionB, 'b')]);
+    expect(f.routes().map(route => route.session_id)).toEqual([sessionB]);
+    expect(Object.keys(f.kvStore.get('runtime_proxy_accepted_handles') as object)).toEqual([
+      keptId,
+    ]);
+  });
+
+  it('short-circuits on no session ids and chunks route deletes to 32 bound parameters', async () => {
+    const ids = Array.from(
+      { length: 40 },
+      (_, index) => `workspace_${String(index).padStart(8, '0')}`
+    );
+    const f = await fixture({ routes: ids.map(sessionId => ({ sessionId })) });
+    const transactionSpy = vi.spyOn(f.storage, 'transactionSync');
+
+    await deleteRoutes(f.db, f.storage.kv, []);
+    expect(transactionSpy).not.toHaveBeenCalled();
+    expect(f.statements).toHaveLength(0);
+    transactionSpy.mockRestore();
+
+    await deleteRoutes(f.db, f.storage.kv, [...ids, ...ids]);
+
+    const routeDeletes = f.statements.filter(
+      ({ sql }) => /^\s*delete\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeDeletes).toHaveLength(2);
+    expect(routeDeletes.every(({ params }) => params.length <= 32)).toBe(true);
+    expect(f.scopeGrantSelects()).toHaveLength(1);
+    expect(f.routes()).toEqual([]);
+  });
+});
+
+describe('narrow route existence queries', () => {
+  it('checks any and preparing routes with LIMIT 1 session_id queries without reading grants', async () => {
+    const f = await fixture({
+      grants: [{ id: 'scope-a', grant: JSON.stringify(grant(true)) }],
+      routes: [
+        { sessionId: 'workspace_a', state: 'preparing', grant: 'scope-a', credentialSource: '{}' },
+        { sessionId: 'workspace_b', state: 'ready', grant: 'scope-a', credentialSource: '{}' },
+      ],
+    });
+    const parseSpy = vi.spyOn(persistedSessionCredentialGrantSchema, 'safeParse');
+    onTestFinished(() => parseSpy.mockRestore());
+
+    expect(hasAnyRoute(f.db)).toBe(true);
+    expect(hasPreparingRoute(f.db)).toBe(true);
+    expect(f.scopeGrantSelects()).toHaveLength(0);
+    expect(parseSpy).toHaveBeenCalledTimes(0);
+
+    const routeSelects = f.statements.filter(
+      ({ sql }) => /^\s*select\b/i.test(sql.trim()) && /\bfrom\s+"?routes"?/i.test(sql)
+    );
+    expect(routeSelects).toHaveLength(2);
+    for (const select of routeSelects) {
+      expect(select.sql).toMatch(/\bsession_id\b/i);
+      expect(select.sql).toMatch(/\blimit\b/i);
+      expect(select.sql).not.toMatch(
+        /\b(?:spec|grant|credential_source|environment|attempt_id|attempt_deadline_at|reason|failure_subtype|billing_failure|updated_at)\b/i
+      );
+    }
+  });
+
+  it('reports false without matching rows', async () => {
+    const f = await fixture({ routes: [{ sessionId: 'workspace_ready', state: 'ready' }] });
+
+    expect(hasAnyRoute(f.db)).toBe(true);
+    expect(hasPreparingRoute(f.db)).toBe(false);
+
+    const empty = await fixture({ routes: [] });
+    expect(hasAnyRoute(empty.db)).toBe(false);
+    expect(hasPreparingRoute(empty.db)).toBe(false);
+  });
+});
+
 describe('listRoutes batch grant loading', () => {
+  it('projects legacy stored route runtime profiles when strict parsing rejects the spec', async () => {
+    const f = await fixture({ routes: [{ sessionId: 'workspace_legacy' }] });
+    const legacySpec = {
+      sessionId: 'workspace_legacy',
+      kiloSessionId: KILO_SESSION_ID,
+      directory: '/workspace/test',
+      attemptId: 'attempt-1',
+      runtimeSkills: [
+        {
+          name: 'review',
+          rawMarkdown: '# Review',
+          files: { 'legacy/./notes.md': 'legacy', 'scripts/run.sh': 'echo ok' },
+        },
+      ],
+      runtimeAgents: [
+        { slug: 'explore', name: 'Explore', config: {} },
+        { slug: 'reviewer', name: 'Reviewer', config: {} },
+      ],
+    };
+    f.sqlite
+      .prepare('UPDATE routes SET spec = ? WHERE session_id = ?')
+      .run(JSON.stringify(legacySpec), 'workspace_legacy');
+
+    const routes = await listRoutes(f.db);
+
+    expect(routes).toHaveLength(1);
+    expect(routes[0].spec.runtimeSkills).toEqual([
+      { name: 'review', rawMarkdown: '# Review', files: { 'scripts/run.sh': 'echo ok' } },
+    ]);
+    expect(routes[0].spec.runtimeAgents).toEqual([
+      { slug: 'reviewer', name: 'Reviewer', config: {} },
+    ]);
+  });
+
   it('loads unique scope grants in a single query and parses each once', async () => {
     const f = await fixture({
       grants: [

@@ -8,24 +8,61 @@ import { parseHTML } from 'linkedom';
 
 let mockRevealedState: unknown = undefined;
 let mockUseStateIndex = 0;
+const mockStateUpdates: unknown[] = [];
+let mockTokens: Array<{
+  tokenId: string;
+  name: string;
+  service: string;
+  lastFour: string;
+  revokedAt: string | null;
+  expiresAt: string;
+  lastUsedAt: string | null;
+  allowedBuckets?: string[];
+}> = [];
+const mockCancelQueries = jest.fn();
+const mockRemoveQueries = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockReload = jest.fn();
+const mockMountedMutationOptions: Array<{
+  mutationKey?: unknown[];
+  mutationFn?: (variables: unknown, context: unknown) => Promise<unknown>;
+  onSuccess?: (result: unknown) => void;
+  onError?: (error: unknown) => void;
+}> = [];
+const mockLocalStorage = {
+  getItem: jest.fn(),
+  setItem: jest.fn(),
+  removeItem: jest.fn(),
+  clear: jest.fn(),
+  key: jest.fn(),
+  length: 0,
+};
 jest.mock('react', () => {
-  const actual = jest.requireActual('react');
+  const actual = jest.requireActual<typeof React>('react');
+  const useState = actual.useState as (...args: unknown[]) => [unknown, (value: unknown) => void];
   return {
     ...actual,
     useState: (...args: unknown[]) => {
       const index = mockUseStateIndex++;
-      const [state, setState] = actual.useState(...args);
-      if (index === 5 && mockRevealedState !== undefined) {
-        return [mockRevealedState, setState];
+      const [state, setState] = useState(...args);
+      const updateState = (value: unknown) => {
+        mockStateUpdates.push(value);
+        return setState(value);
+      };
+      if (index === 6 && mockRevealedState !== undefined) {
+        return [mockRevealedState, updateState];
       }
-      return [state, setState];
+      return [state, updateState];
     },
   };
 });
 
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: jest.fn() }));
 jest.mock('@/app/admin/useAdminPermissions', () => ({ useAdminPermissions: jest.fn() }));
-jest.mock('@/components/auth/UtsSessionProvider', () => ({ useBrowserViewer: jest.fn() }));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: jest.fn(),
+  useUtsBrowserStatus: jest.fn(),
+}));
 jest.mock('@/components/admin/step-up/StepUpSignInAgainButton', () => ({
   REAUTH_REQUIRED_PARAM: 'reauth',
   reauthRequiredFromSearch: jest.fn(() => false),
@@ -36,7 +73,7 @@ jest.mock('@/components/admin/step-up/UtsStepUpButton', () => ({
 jest.mock('sonner', () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock('@tanstack/react-query', () => ({
   useQuery: jest.fn(() => ({
-    data: { tokens: [] },
+    data: { tokens: mockTokens },
     isLoading: false,
     isSuccess: true,
     isError: false,
@@ -49,7 +86,11 @@ jest.mock('@tanstack/react-query', () => ({
     reset: jest.fn(),
     isPending: false,
   })),
-  useQueryClient: jest.fn(() => ({ invalidateQueries: jest.fn() })),
+  useQueryClient: jest.fn(() => ({
+    invalidateQueries: mockInvalidateQueries,
+    cancelQueries: mockCancelQueries,
+    removeQueries: mockRemoveQueries,
+  })),
 }));
 jest.mock('@/components/ui/dialog', () => ({
   Dialog: ({ children }: { children?: React.ReactNode }) => createElement('div', null, children),
@@ -82,8 +123,9 @@ jest.mock('@/components/ui/input', () => ({
 import AdminReadProxyPage, { resolveVisibleRevealedToken } from './page';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
-import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
-import { useMutation } from '@tanstack/react-query';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { toast } from 'sonner';
 
 const revealed = {
   token: 'kilo_irp_db_fixture',
@@ -94,6 +136,7 @@ const revealed = {
 function mockAdminReadProxyDeps() {
   (useTRPC as unknown as jest.Mock).mockReturnValue({
     admin: {
+      getPermissions: { queryKey: () => ['getPermissions'] },
       readProxy: {
         listTokens: { queryOptions: () => ({}), queryKey: () => ['listTokens'] },
         mintToken: {
@@ -111,7 +154,16 @@ function mockAdminReadProxyDeps() {
     isError: false,
     refetch: jest.fn(),
   });
-  (useBrowserViewer as unknown as jest.Mock).mockReturnValue({ id: 'viewer-a' });
+  (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+    status: 'authenticated',
+    id: 'viewer-a',
+    kiloUserId: 'viewer-a',
+    identityPending: false,
+    isAdmin: true,
+  });
+  (useUtsBrowserStatus as unknown as jest.Mock).mockReturnValue({
+    viewerSession: 'session-1',
+  });
 }
 
 describe('AdminReadProxyPage mint dialog', () => {
@@ -158,6 +210,7 @@ type TrpcReadProxy = {
 function mockTrpcOptions(mintToken: jest.Mock): TrpcReadProxy {
   return {
     admin: {
+      getPermissions: { queryKey: () => ['getPermissions'] },
       readProxy: {
         listTokens: { queryOptions: () => ({}), queryKey: () => ['listTokens'] },
         mintToken: {
@@ -186,11 +239,56 @@ async function flush() {
   });
 }
 
-async function withMountedPage(run: (container: HTMLElement) => Promise<void>) {
-  const mintToken = jest.fn(async () => ({
-    token: revealed.token,
-    summary: { allowedBuckets: undefined },
-  }));
+function dispatchStorageEvent({
+  key,
+  newValue,
+  storageArea,
+}: {
+  key: string | null;
+  newValue: string | null;
+  storageArea?: unknown;
+}) {
+  const event = new Event('storage');
+  const properties: Record<string, PropertyDescriptor> = {
+    key: { value: key },
+    newValue: { value: newValue },
+  };
+  if (storageArea !== undefined) properties.storageArea = { value: storageArea };
+  Object.defineProperties(event, properties);
+  window.dispatchEvent(event);
+}
+
+function peerSignOutNotice() {
+  return JSON.stringify({ event: 'session', data: { trigger: 'signout' } });
+}
+
+function visibleToken() {
+  return {
+    tokenId: 'token-1',
+    name: 'Visible Token',
+    service: 'db',
+    lastFour: '1234',
+    revokedAt: null,
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    lastUsedAt: null,
+  };
+}
+
+async function withMountedPage(
+  run: (container: HTMLElement, rerender: () => Promise<void>) => Promise<void>,
+  options?: { mintToken?: jest.Mock }
+) {
+  mockCancelQueries.mockClear();
+  mockRemoveQueries.mockClear();
+  mockInvalidateQueries.mockClear();
+  mockReload.mockClear();
+  mockMountedMutationOptions.length = 0;
+  const mintToken =
+    options?.mintToken ??
+    jest.fn(async () => ({
+      ...revealed,
+      summary: { allowedBuckets: undefined },
+    }));
   (useTRPC as unknown as jest.Mock).mockReturnValue(mockTrpcOptions(mintToken));
   (useAdminPermissions as unknown as jest.Mock).mockReturnValue({
     isPermissionResolved: true,
@@ -198,30 +296,51 @@ async function withMountedPage(run: (container: HTMLElement) => Promise<void>) {
     isError: false,
     refetch: jest.fn(),
   });
-  (useBrowserViewer as unknown as jest.Mock).mockReturnValue({ id: 'viewer-a' });
+  (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+    status: 'authenticated',
+    id: 'viewer-a',
+    kiloUserId: 'viewer-a',
+    identityPending: false,
+    isAdmin: true,
+  });
+  (useUtsBrowserStatus as unknown as jest.Mock).mockReturnValue({
+    viewerSession: 'session-1',
+  });
   (useMutation as unknown as jest.Mock).mockImplementation(
     (options: {
+      mutationKey?: unknown[];
       mutationFn?: (variables: unknown, context: unknown) => Promise<unknown>;
       onSuccess?: (result: unknown) => void;
       onError?: (error: unknown) => void;
-    }) => ({
-      mutate: (variables: unknown) => {
-        void Promise.resolve(options.mutationFn?.(variables, undefined)).then(
-          result => options.onSuccess?.(result),
-          error => options.onError?.(error)
-        );
-      },
-      reset: jest.fn(),
-      isPending: false,
-    })
+    }) => {
+      mockMountedMutationOptions.push(options);
+      return {
+        mutate: (variables: unknown) => {
+          void Promise.resolve(options.mutationFn?.(variables, undefined)).then(
+            result => options.onSuccess?.(result),
+            error => options.onError?.(error)
+          );
+        },
+        reset: jest.fn(),
+        isPending: false,
+      };
+    }
   );
 
   const requireFromHere = createRequire(__filename);
   const { parseHTML: parse } = requireFromHere('linkedom') as LinkedomModule;
+  const location = new URL('https://example.test/admin/read-proxy') as URL & {
+    reload: () => void;
+  };
+  location.reload = mockReload;
   const { window, document } = parse('<html><body><div id="root"></div></body></html>', {
     setTimeout,
     clearTimeout,
-    location: new URL('https://example.test/admin/read-proxy'),
+    location,
+  });
+  Object.defineProperty(window, 'localStorage', {
+    configurable: true,
+    value: mockLocalStorage,
   });
   document.oninput = null;
   const writeText = jest.fn(async (_text: string) => {});
@@ -251,11 +370,14 @@ async function withMountedPage(run: (container: HTMLElement) => Promise<void>) {
     const container = document.getElementById('root');
     if (!container) throw new Error('Test root missing');
     const root: Root = createRoot(container);
-    try {
+    const rerender = async () => {
       await act(async () => {
         root.render(createElement(AdminReadProxyPage));
       });
-      await run(container);
+    };
+    try {
+      await rerender();
+      await run(container, rerender);
     } finally {
       await act(async () => root.unmount());
     }
@@ -399,5 +521,289 @@ describe('resolveVisibleRevealedToken', () => {
     ).toBeNull();
     expect(resolveVisibleRevealedToken(revealed, undefined, false)).toBeNull();
     expect(resolveVisibleRevealedToken(null, 'viewer-a', true)).toBeNull();
+  });
+});
+
+describe('AdminReadProxyPage session retirement', () => {
+  afterEach(() => {
+    mockTokens = [];
+    mockRevealedState = undefined;
+    mockUseStateIndex = 0;
+    mockStateUpdates.length = 0;
+  });
+
+  it.each([
+    [
+      'unauthenticated',
+      {
+        status: 'unauthenticated',
+        id: 'viewer-a',
+        kiloUserId: 'viewer-a',
+        identityPending: false,
+        isAdmin: false,
+      },
+    ],
+    [
+      'resolved non-admin',
+      {
+        status: 'authenticated',
+        id: 'viewer-a',
+        kiloUserId: 'viewer-a',
+        identityPending: false,
+        isAdmin: false,
+      },
+    ],
+  ])('does not mount admin queries on an %s mount', (_label, viewer) => {
+    mockAdminReadProxyDeps();
+    (useBrowserViewer as unknown as jest.Mock).mockReturnValue(viewer);
+    (useQuery as unknown as jest.Mock).mockClear();
+    mockUseStateIndex = 0;
+    const html = renderToStaticMarkup(createElement(AdminReadProxyPage));
+    expect(html).toBe('');
+    expect(useQuery).not.toHaveBeenCalled();
+  });
+
+  it('retires the view, clears admin queries, and reloads on a peer-tab sign-out', async () => {
+    mockTokens = [visibleToken()];
+    await withMountedPage(async container => {
+      expect(container.textContent).toContain('Visible Token');
+
+      await act(async () => {
+        dispatchStorageEvent({
+          key: 'nextauth.message',
+          newValue: peerSignOutNotice(),
+          storageArea: mockLocalStorage,
+        });
+        await Promise.resolve();
+      });
+
+      expect(container.textContent).not.toContain('Visible Token');
+      expect(container.textContent).toBe('');
+      expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+      expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['getPermissions'] });
+      expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+      expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['getPermissions'] });
+      expect(mockReload).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        dispatchStorageEvent({
+          key: 'nextauth.message',
+          newValue: peerSignOutNotice(),
+          storageArea: mockLocalStorage,
+        });
+        await Promise.resolve();
+      });
+      expect(mockReload).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('keeps the view for non-localStorage and non-sign-out storage events', async () => {
+    mockTokens = [visibleToken()];
+    await withMountedPage(async container => {
+      await act(async () => {
+        dispatchStorageEvent({
+          key: 'nextauth.message',
+          newValue: peerSignOutNotice(),
+          storageArea: { other: true },
+        });
+        dispatchStorageEvent({
+          key: 'unrelated',
+          newValue: peerSignOutNotice(),
+          storageArea: mockLocalStorage,
+        });
+        dispatchStorageEvent({
+          key: 'nextauth.message',
+          newValue: JSON.stringify({ event: 'session', data: { trigger: 'signin' } }),
+          storageArea: mockLocalStorage,
+        });
+        await Promise.resolve();
+      });
+
+      expect(container.textContent).toContain('Visible Token');
+      expect(mockCancelQueries).not.toHaveBeenCalled();
+      expect(mockRemoveQueries).not.toHaveBeenCalled();
+      expect(mockReload).not.toHaveBeenCalled();
+    });
+  });
+
+  it('retires without reloading on viewer and session transitions', async () => {
+    const scenarios: Array<() => void> = [
+      () => {
+        (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+          status: 'unauthenticated',
+          id: 'viewer-a',
+          kiloUserId: 'viewer-a',
+          identityPending: false,
+          isAdmin: false,
+        });
+      },
+      () => {
+        (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+          status: 'authenticated',
+          id: 'viewer-b',
+          kiloUserId: 'viewer-b',
+          identityPending: false,
+          isAdmin: true,
+        });
+      },
+      () => {
+        (useUtsBrowserStatus as unknown as jest.Mock).mockReturnValue({
+          viewerSession: 'session-2',
+        });
+      },
+      () => {
+        (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+          status: 'authenticated',
+          id: 'viewer-a',
+          kiloUserId: 'viewer-a',
+          identityPending: false,
+          isAdmin: false,
+        });
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      mockTokens = [visibleToken()];
+      await withMountedPage(async (container, rerender) => {
+        expect(container.textContent).toContain('Visible Token');
+        const queryCallsBeforeRetirement = (useQuery as jest.Mock).mock.calls.length;
+
+        scenario();
+        await rerender();
+
+        expect(container.textContent).toBe('');
+        expect((useQuery as jest.Mock).mock.calls.length).toBe(queryCallsBeforeRetirement);
+        expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+        expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['getPermissions'] });
+        expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+        expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['getPermissions'] });
+        expect(mockReload).not.toHaveBeenCalled();
+      });
+    }
+  });
+
+  it('survives transient unavailable reads and still retires on a later replacement', async () => {
+    mockTokens = [visibleToken()];
+    await withMountedPage(async (container, rerender) => {
+      expect(container.textContent).toContain('Visible Token');
+
+      (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+        status: 'authenticated',
+        id: undefined,
+        kiloUserId: undefined,
+        identityPending: true,
+        isAdmin: false,
+      });
+      (useUtsBrowserStatus as unknown as jest.Mock).mockReturnValue({
+        viewerSession: null,
+      });
+      await rerender();
+      expect(container.textContent).toContain('Visible Token');
+      expect(mockCancelQueries).not.toHaveBeenCalled();
+
+      (useBrowserViewer as unknown as jest.Mock).mockReturnValue({
+        status: 'authenticated',
+        id: 'viewer-a',
+        kiloUserId: 'viewer-a',
+        identityPending: false,
+        isAdmin: true,
+      });
+      (useUtsBrowserStatus as unknown as jest.Mock).mockReturnValue({
+        viewerSession: 'session-1',
+      });
+      await rerender();
+      expect(container.textContent).toContain('Visible Token');
+      expect(mockCancelQueries).not.toHaveBeenCalled();
+
+      (useUtsBrowserStatus as unknown as jest.Mock).mockReturnValue({
+        viewerSession: 'session-2',
+      });
+      await rerender();
+      expect(container.textContent).toBe('');
+      expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+      expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['getPermissions'] });
+      expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['listTokens'] });
+      expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['getPermissions'] });
+      expect(mockReload).not.toHaveBeenCalled();
+    });
+  });
+
+  it('ignores late mint and revoke callbacks after retirement', async () => {
+    mockTokens = [visibleToken()];
+    await withMountedPage(async container => {
+      await act(async () => {
+        dispatchStorageEvent({
+          key: 'nextauth.message',
+          newValue: peerSignOutNotice(),
+          storageArea: mockLocalStorage,
+        });
+        await Promise.resolve();
+      });
+      expect(container.textContent).toBe('');
+      expect(mockMountedMutationOptions.length).toBeGreaterThan(0);
+
+      (toast.success as jest.Mock).mockClear();
+      (toast.error as jest.Mock).mockClear();
+      mockInvalidateQueries.mockReset();
+      await act(async () => {
+        for (const options of mockMountedMutationOptions) {
+          options.onSuccess?.({ summary: { allowedBuckets: undefined } });
+          options.onError?.(new Error('late failure'));
+        }
+        await Promise.resolve();
+      });
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(mockInvalidateQueries).not.toHaveBeenCalled();
+    });
+  });
+
+  it('does not reveal a token from a mint that resolves after retirement', async () => {
+    let resolveMint: ((value: unknown) => void) | undefined;
+    const mintToken = jest.fn(
+      () =>
+        new Promise(resolve => {
+          resolveMint = resolve;
+        })
+    );
+    mockTokens = [visibleToken()];
+    await withMountedPage(
+      async container => {
+        const mintOptions = mockMountedMutationOptions.find(
+          options => options.mutationKey?.[0] === 'mintToken'
+        );
+        if (!mintOptions?.mutationFn) throw new Error('Mint mutation missing');
+        let pendingMint: Promise<unknown> | undefined;
+        await act(async () => {
+          pendingMint = mintOptions.mutationFn!(
+            { service: 'db', name: 'Late token', ttlDays: 1 },
+            undefined
+          );
+          await Promise.resolve();
+        });
+        if (!pendingMint) throw new Error('Mint mutation did not start');
+
+        await act(async () => {
+          dispatchStorageEvent({
+            key: 'nextauth.message',
+            newValue: peerSignOutNotice(),
+            storageArea: mockLocalStorage,
+          });
+          await Promise.resolve();
+        });
+        expect(container.textContent).toBe('');
+
+        mockStateUpdates.length = 0;
+        await act(async () => {
+          resolveMint?.({
+            ...revealed,
+            summary: { allowedBuckets: undefined },
+          });
+          await pendingMint;
+        });
+        expect(mockStateUpdates).toHaveLength(0);
+      },
+      { mintToken }
+    );
   });
 });

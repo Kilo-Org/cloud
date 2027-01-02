@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ } from '@kilocode/sts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 import type { HonoContext } from '../types';
 import { verifyOidcToken } from '../auth/oidc';
@@ -29,21 +29,6 @@ const UserIdSchema = z
   );
 
 export const pushRoute = new Hono<HonoContext>();
-
-/**
- * Hono's `executionCtx` getter throws outside a request context, which is how unit tests call the
- * routes. A missing context only costs the `waitUntil` keep-alive for a token renewal or bundle
- * revalidation; it never changes which credential a read returns.
- */
-function requestContext(c: {
-  executionCtx: SecretsExecutionContext;
-}): SecretsExecutionContext | undefined {
-  try {
-    return c.executionCtx;
-  } catch {
-    return undefined;
-  }
-}
 
 // Return 200 to Pub/Sub — a non-2xx would cause redelivery, but we handle
 // retries ourselves via the CF Queue consumer with custom exponential backoff.
@@ -83,7 +68,7 @@ pushRoute.post('/user/:userId', async c => {
     credential = await kiloclawPlatformCredential(
       c.env,
       STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ,
-      requestContext(c)
+      honoExecutionCtx(c)
     );
   } catch (error) {
     if (error instanceof PlatformCredentialError) {

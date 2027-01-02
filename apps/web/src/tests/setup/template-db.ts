@@ -3,7 +3,6 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { Client, Pool } from 'pg';
-import { getPostgresErrorCode } from '../../lib/db-errors';
 import {
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
@@ -13,6 +12,11 @@ import {
   provisionUsageHourlyPartitions,
 } from '../../lib/usage-partitions';
 import { provisionWebhookEventPartitions } from '../../lib/integrations/db/webhook-event-partitions';
+import {
+  cloneTemplateDatabase,
+  quoteIdentifier,
+  TEMPLATE_LOCKED_SQLSTATE,
+} from '../helpers/postgres-test-db';
 
 export type TemplateAdminClient = Pick<Client, 'query'>;
 
@@ -25,18 +29,12 @@ type CloneWorkerDatabaseOptions = {
 
 type TestPartitionDb = Parameters<typeof provisionWebhookEventPartitions>[0];
 
-const RETRY_BACKOFF_MS = [50, 150, 350, 700] as const;
-const TEMPLATE_LOCKED_SQLSTATE = '55006';
 const MISSING_DATABASE_SQLSTATE = '3D000';
 const TEMPLATE_ADVISORY_LOCK_KEY = 734_209_181;
 const TEMPLATE_READY_FLAG = 'jest-template-db-ready.flag';
 
 export function templateDbNameFor(targetDbName: string): string {
   return `${targetDbName}-template`;
-}
-
-function quoteIdentifier(identifier: string): string {
-  return `"${identifier.replaceAll('"', '""')}"`;
 }
 
 function replaceDatabaseName(connectionString: string, dbName: string): string {
@@ -231,37 +229,34 @@ export async function cloneWorkerDatabase({
   maxAttempts = 5,
 }: CloneWorkerDatabaseOptions): Promise<void> {
   const quotedDbName = quoteIdentifier(dbName);
-  const quotedTemplateName = quoteIdentifier(templateName);
   await adminClient.query(`DROP DATABASE IF EXISTS ${quotedDbName} WITH (FORCE)`);
 
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await adminClient.query(`CREATE DATABASE ${quotedDbName} TEMPLATE ${quotedTemplateName}`);
-      return;
-    } catch (error) {
-      const code = getPostgresErrorCode(error);
+  await cloneTemplateDatabase({
+    adminClient,
+    dbName,
+    templateName,
+    maxAttempts,
+    createError: (
+      error,
+      { code, retryExhausted, maxAttempts: attempts, quotedDatabaseName, quotedTemplateName }
+    ) => {
       if (code === MISSING_DATABASE_SQLSTATE) {
-        throw new Error(
+        return new Error(
           `Template database ${quotedTemplateName} does not exist; ensureTemplateDatabase must prepare it before cloning worker databases.`,
           { cause: error }
         );
       }
-      if (code !== TEMPLATE_LOCKED_SQLSTATE) {
+      if (!retryExhausted) {
         const message = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Failed to clone database ${quotedDbName} from template ${quotedTemplateName} (SQLSTATE ${code ?? 'unknown'}): ${message}`,
+        return new Error(
+          `Failed to clone database ${quotedDatabaseName} from template ${quotedTemplateName} (SQLSTATE ${code ?? 'unknown'}): ${message}`,
           { cause: error }
         );
       }
-      if (attempt >= maxAttempts) {
-        throw new Error(
-          `Failed to clone database ${quotedDbName} from template ${quotedTemplateName} after ${maxAttempts} attempts: template database is in use (SQLSTATE ${TEMPLATE_LOCKED_SQLSTATE}).`,
-          { cause: error }
-        );
-      }
-      const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, RETRY_BACKOFF_MS[Math.min(attempt - 1, RETRY_BACKOFF_MS.length - 1)]);
-      await promise;
-    }
-  }
+      return new Error(
+        `Failed to clone database ${quotedDatabaseName} from template ${quotedTemplateName} after ${attempts} attempts: template database is in use (SQLSTATE ${TEMPLATE_LOCKED_SQLSTATE}).`,
+        { cause: error }
+      );
+    },
+  });
 }

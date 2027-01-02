@@ -40,6 +40,8 @@ export type SharedWorktreeChangesInput = {
   };
 };
 
+const WORKTREE_CHANGES_PURGE_BATCH_SIZE = 128;
+
 /** The marker of a session that reads the worktree's changes and gets its ready notifications. */
 export function worktreeSubscriberKey(worktreeId: string, sessionId: string): string {
   return `worktree_changes/${worktreeId}/subscribers/${sessionId}`;
@@ -147,21 +149,21 @@ export function createSharedWorktreeChanges(deps: {
         const revision = snapshot.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Worktree revision exhausted');
         const rebased: WorktreeChangesSnapshot = { ...previous.data, revision };
+        let states = readWorktreeChangeStatesProjection(
+          storage.kv.get(WORKTREE_STATES_KEY),
+          previous.data
+        );
+        if (states === undefined) {
+          const records: WorktreeFileRecord[] = [];
+          for (const [, value] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
+            const parsed = worktreeFileRecordSchema.safeParse(value);
+            if (parsed.success) records.push(parsed.data);
+          }
+          states = worktreeChangeStatesFromRecords(rebased, records);
+        }
         snapshotCache.invalidate(worktreeId);
         try {
           storage.transactionSync(() => {
-            let states = readWorktreeChangeStatesProjection(
-              storage.kv.get(WORKTREE_STATES_KEY),
-              previous.data
-            );
-            if (states === undefined) {
-              const records: WorktreeFileRecord[] = [];
-              for (const [, value] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
-                const parsed = worktreeFileRecordSchema.safeParse(value);
-                if (parsed.success) records.push(parsed.data);
-              }
-              states = worktreeChangeStatesFromRecords(rebased, records);
-            }
             storage.kv.put(WORKTREE_CHANGES_KEY, rebased);
             storage.kv.put(WORKTREE_STATES_KEY, { revision, states });
           });
@@ -297,15 +299,29 @@ export function createSharedWorktreeChanges(deps: {
       captures.set(key, entry);
       return entry.promise.then(result => projectWorktreeChangesRefreshResult(result, request));
     },
-    purge(worktreeId: string) {
+    async purge(worktreeId: string): Promise<void> {
       const prefix = savedPrefix(worktreeId);
       snapshotCache.invalidate(worktreeId);
       try {
-        deps.storage.transactionSync(() => {
-          for (const [key] of deps.storage.kv.list({ prefix })) {
-            deps.storage.kv.delete(key);
-          }
-        });
+        let startAfter: string | undefined;
+        while (true) {
+          const page = Array.from(
+            deps.storage.kv.list(
+              startAfter === undefined
+                ? { prefix, limit: WORKTREE_CHANGES_PURGE_BATCH_SIZE }
+                : { prefix, limit: WORKTREE_CHANGES_PURGE_BATCH_SIZE, startAfter }
+            )
+          );
+          if (page.length === 0) break;
+          const keys = page.map(([key]) => key);
+          deps.storage.transactionSync(() => {
+            for (const key of keys) deps.storage.kv.delete(key);
+          });
+          if (page.length < WORKTREE_CHANGES_PURGE_BATCH_SIZE) break;
+          const lastKey = keys[keys.length - 1];
+          if (lastKey === undefined) break;
+          startAfter = lastKey;
+        }
       } finally {
         snapshotCache.invalidate(worktreeId);
       }

@@ -1,4 +1,7 @@
 import { Hono } from 'hono';
+import type { Hono as HonoType } from 'hono';
+import * as honoTypes from 'hono';
+import type { Hono as OtherHono } from './other-hono';
 import { bodyLimit } from 'hono/body-limit';
 import { bodyLimit as enforceBodyLimit } from 'hono/body-limit';
 import * as honoBodyLimit from 'hono/body-limit';
@@ -195,3 +198,70 @@ if (flag) {
     return c.json({ ok: true });
   });
 }
+
+function registerBoundedTypedRoutes(app: Hono<{ Variables: { userId: string } }>) {
+  app.post('/bounded-typed-hono', bodyLimit({ maxSize: 2048 }), async c => {
+    const body = await c.req.json();
+    return c.json(body);
+  });
+}
+
+function registerBoundedTypeOnlyAliasRoutes(app: HonoType) {
+  app.post(
+    '/bounded-type-only-alias',
+    bodyLimit({ maxSize: 2048 }),
+    zodJsonValidator(jsonSchema),
+    async c => {
+      const body = c.req.valid('json');
+      return c.json(body);
+    }
+  );
+}
+
+function registerBoundedNamespaceTypedRoutes(
+  app: honoTypes.Hono<{ Variables: { userId: string } }>
+) {
+  app.on('POST', '/bounded-namespace-on', bodyLimit({ maxSize: 2048 }), async c => {
+    const body = await c.req.json();
+    return c.json(body);
+  });
+}
+
+function registerBoundedDefaultedTypedRoutes(
+  app: Hono<{ Variables: { userId: string } }> = new Hono<{ Variables: { userId: string } }>()
+) {
+  app.post('/bounded-defaulted-typed-hono', bodyLimit({ maxSize: 2048 }), async c => {
+    const body = await c.req.json();
+    return c.json(body);
+  });
+}
+
+function registerNonHonoTypedRoutes(app: OtherHono) {
+  app.post('/other-hono-typed', async c => {
+    await c.req.json();
+    return c.json({ ok: true });
+  });
+}
+
+function registerShadowedHonoTypeRoutes<Hono>(app: Hono) {
+  app.post('/shadowed-hono-type', async c => {
+    await c.req.json();
+    return c.json({ ok: true });
+  });
+}
+
+function registerReassignedTypedRoutes(app: Hono<{ Variables: { userId: string } }>) {
+  app = notHonoApp as unknown as typeof app;
+  app.post('/reassigned-typed-hono', async c => {
+    await c.req.json();
+    return c.json({ ok: true });
+  });
+}
+
+void registerBoundedTypedRoutes;
+void registerBoundedTypeOnlyAliasRoutes;
+void registerBoundedNamespaceTypedRoutes;
+void registerBoundedDefaultedTypedRoutes;
+void registerNonHonoTypedRoutes;
+void registerShadowedHonoTypeRoutes;
+void registerReassignedTypedRoutes;

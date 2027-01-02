@@ -383,10 +383,27 @@ beforeAll(async () => {
 describe('ReviewConfigForm', () => {
   let root: Root | undefined;
   let cleanup: (() => void) | undefined;
+  let restoreClipboard: (() => void) | undefined;
   let container: HTMLElement;
+
+  function mockClipboard(writeText: (text: string) => Promise<void>) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { clipboard: { writeText } },
+      configurable: true,
+    });
+    restoreClipboard = () => {
+      if (previous) {
+        Object.defineProperty(globalThis, 'navigator', previous);
+      } else {
+        Reflect.deleteProperty(globalThis, 'navigator');
+      }
+    };
+  }
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.useRealTimers();
     mockQueryOptions.length = 0;
     mockModelOptions = [
       { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', variants: [] as string[] },
@@ -403,6 +420,10 @@ describe('ReviewConfigForm', () => {
     root = undefined;
     cleanup?.();
     cleanup = undefined;
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+    restoreClipboard?.();
+    restoreClipboard = undefined;
   });
 
   function unmountForm() {
@@ -566,6 +587,96 @@ describe('ReviewConfigForm', () => {
     });
     await flush();
     expect(mockRotate).not.toHaveBeenCalled();
+  });
+
+  it('reports clipboard write failures without entering the copied state', async () => {
+    mockClipboard(() => Promise.reject(new Error('clipboard unavailable')));
+    mockRotate.mockResolvedValue({
+      webhookSecret: 'new-webhook-secret',
+      webhookSync: { updated: 0, errors: [] },
+    });
+    await renderForm({ platform: 'gitlab' });
+
+    await act(async () => {
+      buttonByText('Show manual webhook setup instructions').dispatchEvent(
+        new Event('click', { bubbles: true })
+      );
+    });
+    await flush();
+
+    const copyUrlButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy webhook URL"]'
+    );
+    if (!copyUrlButton) throw new Error('Copy webhook URL button not found');
+    await act(async () => {
+      copyUrlButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockToast.error).toHaveBeenCalledWith('Failed to copy webhook URL to clipboard');
+    expect(mockToast.success).not.toHaveBeenCalledWith('Webhook URL copied to clipboard');
+
+    await act(async () => {
+      buttonByText('Regenerate Secret').dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    const copySecretButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy regenerated webhook secret"]'
+    );
+    if (!copySecretButton) throw new Error('Copy webhook secret button not found');
+    await act(async () => {
+      copySecretButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockToast.error).toHaveBeenCalledWith('Failed to copy webhook secret to clipboard');
+    expect(mockToast.success).not.toHaveBeenCalledWith('New webhook secret copied to clipboard');
+  });
+
+  it('replaces pending copy reset timers and clears them on unmount', async () => {
+    jest.useFakeTimers();
+    mockClipboard(() => Promise.resolve());
+    await renderForm({ platform: 'gitlab' });
+
+    await act(async () => {
+      buttonByText('Show manual webhook setup instructions').dispatchEvent(
+        new Event('click', { bubbles: true })
+      );
+    });
+    await flush();
+
+    const copyUrlButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy webhook URL"]'
+    );
+    if (!copyUrlButton) throw new Error('Copy webhook URL button not found');
+
+    const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+    const clearTimeoutSpy = jest.spyOn(globalThis, 'clearTimeout');
+
+    await act(async () => {
+      copyUrlButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockToast.success).toHaveBeenCalledWith('Webhook URL copied to clipboard');
+    const firstResetTimerId = setTimeoutSpy.mock.results.at(-1)?.value as ReturnType<
+      typeof setTimeout
+    >;
+    expect(setTimeoutSpy).toHaveBeenLastCalledWith(expect.any(Function), 2000);
+    expect(clearTimeoutSpy).not.toHaveBeenCalledWith(firstResetTimerId);
+
+    await act(async () => {
+      copyUrlButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    const secondResetTimerId = setTimeoutSpy.mock.results.at(-1)?.value as ReturnType<
+      typeof setTimeout
+    >;
+    expect(secondResetTimerId).not.toBe(firstResetTimerId);
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(firstResetTimerId);
+
+    unmountForm();
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(secondResetTimerId);
   });
 
   it('disables repository selection controls without billing permission', async () => {

@@ -1968,10 +1968,12 @@ export function admitPaidModelRequestStatements(
   )`;
   const noOutstanding = `NOT EXISTS (
     SELECT 1 FROM paid_model_requests AS outstanding
-    WHERE outstanding.state = 'admitted' AND outstanding.id <> paid_model_requests.id
-      AND outstanding.platform_covered = 0
-      AND outstanding.owner_type = paid_model_requests.owner_type
-      AND outstanding.owner_id = paid_model_requests.owner_id
+    WHERE ${outstandingPermitPredicateSql(
+      'outstanding',
+      'paid_model_requests.owner_type',
+      'paid_model_requests.owner_id',
+      'paid_model_requests.id'
+    )}
   )`;
   // A pair that became permanently unavailable after selection must not admit new work.
   // Registry identity is (router, model, variant, engine identity, repetitions), so the
@@ -4709,6 +4711,36 @@ export function paidCoveragePairsCteSql(requestFilterSql: string): string {
   )`;
 }
 
+// state leads so SQLite can seek IX_paid_model_requests_state.
+export function outstandingPermitPredicateSql(
+  alias: string,
+  ownerTypeSql: string,
+  ownerIdSql: string,
+  excludeIdSql: string
+): string {
+  return `${alias}.state = 'admitted' AND ${alias}.platform_covered = 0 AND ${alias}.owner_type = ${ownerTypeSql} AND ${alias}.owner_id = ${ownerIdSql} AND ${alias}.id <> ${excludeIdSql}`;
+}
+
+export function coveredPairReceiptsFromSql(usageAlias: string): string {
+  return `FROM covered_pairs AS p
+  CROSS JOIN paid_benchmark_request_cases AS rc
+    ON rc.request_id = p.request_id
+    AND rc.engine_identity = p.engine_identity
+    AND rc.model = p.model
+    AND rc.variant = p.variant
+    AND rc.status <> 'reused'
+    AND rc.generation IS NOT NULL
+  CROSS JOIN paid_attempt_usage AS ${usageAlias}
+    ON ${usageAlias}.engine_identity = rc.engine_identity
+    AND ${usageAlias}.model = rc.model
+    AND ${usageAlias}.variant = rc.variant
+    AND ${usageAlias}.rep = rc.rep
+    AND ${usageAlias}.case_id = rc.case_id
+    AND ${usageAlias}.platform_covered = 1
+    -- The generation THIS request's row joined, never the run's current one.
+    AND ${usageAlias}.generation = rc.generation`;
+}
+
 /**
  * Per-case usage for one request, merging this request's own user receipts and Kilo's
  * cover of the cases it shares. Covered receipts carry no paying pool request, so shared
@@ -4731,25 +4763,7 @@ export function perCaseUsageCoverageSql(requestFilterSql: string): string {
   -- index keeps this a seek.
   SELECT usage.engine_identity, usage.model, usage.variant, usage.rep,
     usage.case_id, 0, 0, COUNT(*), SUM(usage.microdollars)
-  FROM covered_pairs AS p
-  CROSS JOIN paid_benchmark_request_cases AS rc
-    ON rc.request_id = p.request_id
-    AND rc.engine_identity = p.engine_identity
-    AND rc.model = p.model
-    AND rc.variant = p.variant
-    AND rc.status <> 'reused'
-    AND rc.generation IS NOT NULL
-  CROSS JOIN paid_attempt_usage AS usage
-    ON usage.engine_identity = rc.engine_identity
-    AND usage.model = rc.model
-    AND usage.variant = rc.variant
-    AND usage.rep = rc.rep
-    AND usage.case_id = rc.case_id
-    AND usage.platform_covered = 1
-    -- The generation THIS request's row joined, never the run's current one: a
-    -- reclaimed generation's Kilo receipts are not cover for the newer exclusive user
-    -- generation on the same slot, and an old paused row keeps its own generation.
-    AND usage.generation = rc.generation
+  ${coveredPairReceiptsFromSql('usage')}
   GROUP BY usage.engine_identity, usage.model, usage.variant, usage.rep, usage.case_id`;
 }
 

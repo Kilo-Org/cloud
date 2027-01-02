@@ -504,6 +504,46 @@ describe('named organization policy storage', () => {
     ).resolves.toMatchObject({ schema_version: 1, managed: false, revision: 1, policy: {} });
   });
 
+  it('rejects stale expected policy revisions without changing the policy, revision, or audit log', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    const { result: policy, policyRevision: createdRevision } = await createNamedOrganizationPolicy(
+      access,
+      {
+        ...agentPermissions,
+        name: 'Baseline',
+      }
+    );
+    const updated = await updateNamedOrganizationPolicy(access, policy.id, {
+      name: 'Renamed',
+      expectedPolicyRevision: createdRevision,
+    });
+    expect(updated).toMatchObject({
+      result: { id: policy.id, name: 'Renamed' },
+      policyRevision: createdRevision + 1,
+    });
+    const before = await getNamedOrganizationPolicy(access, policy.id);
+    const audit = await namedAudit(organizationId);
+    await expect(
+      updateNamedOrganizationPolicy(access, policy.id, {
+        name: 'Stale rename',
+        expectedPolicyRevision: createdRevision,
+      })
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'This policy was updated since you opened it. Reload and try again.',
+    });
+    await expect(
+      updateNamedOrganizationPolicy(access, policy.id, {
+        name: 'Invalid revision',
+        expectedPolicyRevision: -1,
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(getNamedOrganizationPolicy(access, policy.id)).resolves.toEqual(before);
+    expect(await namedAudit(organizationId)).toEqual(audit);
+  });
+
   it('rejects edits to an invalid stored document in the active schema', async () => {
     const access = await createOrganization();
     const { organizationId } = access;
@@ -1567,6 +1607,86 @@ describe('named policy v2 member snapshot', () => {
       restrictsToOrganization: false,
       sources: { defaultPolicies: [], groups: [] },
     });
+  });
+
+  it('keeps diagnostics neutral for group policy links outside member membership', async () => {
+    const access = await createOrganization();
+    const { organizationId } = access;
+    await enableFor(organizationId);
+    const linkedGroup = await createGroup(organizationId, 'Linked group');
+    const unlinkedGroup = await createGroup(organizationId, 'Unlinked group');
+    const [policy] = await seedPolicies(organizationId, {
+      kind: 'client_configuration',
+      name: 'Restricted configuration',
+      document: { disable_auto_approve: true },
+      restrict_to_organization: true,
+    });
+    await db
+      .insert(organization_group_policy_links)
+      .values({ ...policyLink(policy), group_id: linkedGroup.groupId });
+    const input = { kiloUserId: member };
+    const neutral = {
+      response: {
+        schema_version: 1,
+        organization_id: organizationId,
+        managed: false,
+        revision: 0,
+        max_age_seconds: 300,
+        policy: {},
+      },
+      organizationLocksEnabled: true,
+      restrictsToOrganization: false,
+      sources: { defaultPolicies: [], groups: [] },
+    };
+
+    await expect(getNamedPolicyDiagnostics(access, input)).resolves.toEqual(neutral);
+
+    await db.insert(organization_group_memberships).values({
+      organization_id: organizationId,
+      group_id: unlinkedGroup.groupId,
+      kilo_user_id: member,
+    });
+    await expect(getNamedPolicyDiagnostics(access, input)).resolves.toEqual(neutral);
+
+    await db.insert(organization_group_memberships).values({
+      organization_id: organizationId,
+      group_id: linkedGroup.groupId,
+      kilo_user_id: member,
+    });
+    await expect(getNamedPolicyDiagnostics(access, input)).resolves.toEqual({
+      response: {
+        ...managedEnvelope(organizationId),
+        policy: { client_configuration: { disable_auto_approve: true } },
+      },
+      organizationLocksEnabled: true,
+      restrictsToOrganization: true,
+      sources: {
+        defaultPolicies: [],
+        groups: [
+          {
+            groupId: linkedGroup.groupId,
+            groupName: 'Linked group',
+            policies: [
+              {
+                id: policy.id,
+                name: 'Restricted configuration',
+                kind: 'client_configuration',
+              },
+            ],
+          },
+        ],
+      },
+    });
+
+    await db
+      .delete(organization_group_memberships)
+      .where(
+        and(
+          eq(organization_group_memberships.group_id, linkedGroup.groupId),
+          eq(organization_group_memberships.kilo_user_id, member)
+        )
+      );
+    await expect(getNamedPolicyDiagnostics(access, input)).resolves.toEqual(neutral);
   });
 
   it('keeps empty, lock-only, and agent-only assignments managed and returns neutral after the last unlink', async () => {

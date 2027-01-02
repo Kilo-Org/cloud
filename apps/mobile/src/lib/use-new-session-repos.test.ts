@@ -10,6 +10,8 @@ import {
   type NewSessionRepository,
   setSelectedBranchOverride,
 } from '@/components/agents/new-session-repository-state';
+import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
+import { setSignOutActive } from '@/lib/auth/sign-out-state';
 import {
   PROVIDER_QUERY_SETTLE_BOUND_MS,
   useNewSessionRepos,
@@ -267,6 +269,8 @@ function mockFetchQuery(resultForBitbucket: unknown, gitlabAndGithub: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  setSignOutActive(false);
+  bumpAuthEpoch();
   mocks.query.mockImplementation(async (_opts: unknown) => ({ repositories: [] }));
   mocks.queryCalls.length = 0;
   mocks.branchQueryResult = {};
@@ -335,6 +339,73 @@ describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {
     });
 
     expect(mocks.setQueryData).toHaveBeenCalledWith(['bitbucket', false], available);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
+  });
+});
+
+// The shared force-refresh flows fence cache writes and the aggregated toast
+// to the auth epoch captured when the refresh started.
+describe('useNewSessionRepos force-fresh auth fencing', () => {
+  function deferred<T>() {
+    let resolve: (value: T) => void = () => undefined;
+    const promise = new Promise<T>(_resolve => {
+      resolve = _resolve;
+    });
+    return { promise, resolve };
+  }
+
+  function deferProviderQueries() {
+    const gitlab = deferred<unknown>();
+    const bitbucket = deferred<unknown>();
+    mocks.query.mockImplementation((opts: unknown) => {
+      const queryKey = (opts as { queryKey?: unknown[] }).queryKey;
+      return Array.isArray(queryKey) && queryKey[0] === 'bitbucket'
+        ? bitbucket.promise
+        : gitlab.promise;
+    });
+    return {
+      resolve: () => {
+        gitlab.resolve({ repositories: [], integrationInstalled: true });
+        bitbucket.resolve({ status: 'available', repositories: [] });
+      },
+    };
+  }
+
+  it('skips GitLab and Bitbucket cache writes and the toast when sign-out starts in flight', async () => {
+    const providers = deferProviderQueries();
+    const resultRef = mountRepos('org-1');
+    let refreshPromise: Promise<void> | undefined = undefined;
+    act(() => {
+      refreshPromise = requireResult(resultRef).refreshReposForceFresh();
+    });
+
+    await act(async () => {
+      setSignOutActive(true);
+      providers.resolve();
+      await refreshPromise;
+    });
+
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
+  });
+
+  it('skips GitLab and Bitbucket cache writes and the toast when the account switches in flight', async () => {
+    const providers = deferProviderQueries();
+    const resultRef = mountRepos('org-1');
+    let refreshPromise: Promise<void> | undefined = undefined;
+    act(() => {
+      refreshPromise = requireResult(resultRef).refreshReposForceFresh();
+    });
+
+    await act(async () => {
+      bumpAuthEpoch();
+      providers.resolve();
+      await refreshPromise;
+    });
+
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
   });
@@ -659,6 +730,72 @@ describe('useNewSessionRepos connect busy state', () => {
 
     expect(mocks.toastError).not.toHaveBeenCalled();
     expect(mocks.announceForAccessibility).not.toHaveBeenCalled();
+  });
+
+  it('skips the post-return refresh when sign-out starts during the GitLab browser wait', async () => {
+    const pending = deferred();
+    mocks.openAuthorization.mockImplementationOnce(async () => pending.promise);
+    const resultRef = mountRepos('org-1');
+
+    act(() => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.openAuthorization).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      setSignOutActive(true);
+      pending.resolve();
+      await pending.promise;
+    });
+
+    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('skips the post-return refresh when the account switches during the GitLab browser wait', async () => {
+    const pending = deferred();
+    mocks.openAuthorization.mockImplementationOnce(async () => pending.promise);
+    const resultRef = mountRepos('org-1');
+
+    act(() => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mocks.openAuthorization).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      bumpAuthEpoch();
+      pending.resolve();
+      await pending.promise;
+    });
+
+    expect(mocks.query).not.toHaveBeenCalled();
+    expect(mocks.setQueryData).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it('guards a late GitLab launch failure after an account switch', async () => {
+    let lateFailure: (() => void) | undefined = undefined;
+    mocks.reportLateLaunchFailure.mockImplementationOnce(
+      (_wait: unknown, handlers: { onFailure: () => void }) => {
+        lateFailure = handlers.onFailure;
+      }
+    );
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+    bumpAuthEpoch();
+    act(() => {
+      lateFailure?.();
+    });
+
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 });
 

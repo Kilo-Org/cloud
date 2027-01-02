@@ -117,6 +117,11 @@ const CACHED_DATA_RETAINED_KINDS: ReadonlySet<PrReviewQueryState['kind']> = new 
   'offline',
 ]);
 
+/** Whether a PR-review query failure may keep previously loaded data on screen. */
+export function keepsCachedDataOnPrReviewError(kind: PrReviewQueryState['kind']): boolean {
+  return CACHED_DATA_RETAINED_KINDS.has(kind);
+}
+
 export type PrReviewQueryFailure = {
   readonly state: PrReviewQueryState;
   /** Whether the failure may keep cached data rendered instead of an error body. */

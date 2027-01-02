@@ -29,6 +29,16 @@ type ResolveRuntimeCredentialProxyScopedV2Input = Omit<
 
 const ID = /^[A-Za-z0-9_-]{1,256}$/;
 const ORGANIZATION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const BACKEND_READ_PATHS: readonly string[] = [
+  '/api/user',
+  '/api/profile',
+  '/api/profile/balance',
+  '/api/defaults',
+  '/api/users/notifications',
+];
+const BACKEND_ORGANIZATION_READ_PATH =
+  /^\/api\/organizations\/([A-Za-z0-9._-]+)\/(models|defaults|modes|browser-policy)$/;
+const SESSION_INGEST_ROUTE_PATH = /^\/api\/session\/([A-Za-z0-9_-]+)\/(export|ingest|title)$/;
 
 /**
  * Decodes a facade pathname once. An accepted result never contains `%`, so
@@ -81,21 +91,10 @@ function isAllowedBackendRoute(
   organizationId: string | undefined
 ): boolean {
   if (method === 'GET') {
-    if (
-      [
-        '/api/user',
-        '/api/profile',
-        '/api/profile/balance',
-        '/api/defaults',
-        '/api/users/notifications',
-      ].includes(path)
-    ) {
+    if (BACKEND_READ_PATHS.includes(path)) {
       return true;
     }
-    const match =
-      /^\/api\/organizations\/([A-Za-z0-9._-]+)\/(models|defaults|modes|browser-policy)$/.exec(
-        path
-      );
+    const match = BACKEND_ORGANIZATION_READ_PATH.exec(path);
     return match !== null && match[1] === organizationId;
   }
   return (
@@ -144,6 +143,25 @@ export function runtimeProxyGatewayInferencePath(
 
 const ORGANIZATION_MODEL_CATALOG_PATH =
   /^\/api\/(?:openrouter|gateway)\/(?:api\/)?organizations\/[A-Za-z0-9._-]+\/models$/;
+
+/** Egress routes that the isolated repository runtime may reach through the credential proxy. */
+export function isRuntimeProxyEgressPath(method: string, path: string): boolean {
+  if (method === 'GET') {
+    const modelCatalogRoot = path === '/api/openrouter/models' || path === '/api/gateway/models';
+    return (
+      BACKEND_READ_PATHS.includes(path) ||
+      BACKEND_ORGANIZATION_READ_PATH.test(path) ||
+      modelCatalogRoot ||
+      ORGANIZATION_MODEL_CATALOG_PATH.test(path)
+    );
+  }
+  if (method === 'POST') {
+    if (path === '/api/session') return true;
+    const match = SESSION_INGEST_ROUTE_PATH.exec(path);
+    return match !== null && (match[2] === 'ingest' || match[2] === 'title');
+  }
+  return false;
+}
 
 /**
  * The attestation plane that authenticates the upstream endpoint, which is not
@@ -224,10 +242,7 @@ export function inferRuntimeCredentialProxyRoute(
   if (pathname.startsWith('/api/exa/')) {
     return 'exa';
   }
-  if (
-    pathname === '/api/session' ||
-    /^\/api\/session\/[A-Za-z0-9_-]+\/(?:export|ingest|title)$/.test(pathname)
-  ) {
+  if (pathname === '/api/session' || SESSION_INGEST_ROUTE_PATH.test(pathname)) {
     return 'ingest';
   }
   return pathname.startsWith('/api/') ? 'backend' : null;
@@ -289,7 +304,7 @@ function isAllowedIngestRoute(
   path: string
 ): boolean {
   if (path === '/api/session') return input.method === 'POST' && hasAuthorizedSessionBody(input);
-  const match = /^\/api\/session\/([A-Za-z0-9_-]+)\/(export|ingest|title)$/.exec(path);
+  const match = SESSION_INGEST_ROUTE_PATH.exec(path);
   if (!match || match[1] !== input.kiloSessionId) return false;
   return (
     (match[2] === 'export' && input.method === 'GET') ||
@@ -385,7 +400,7 @@ export function resolveRuntimeCredentialProxyScopedV2IngestRoute(
     return targetUrl(input.targets.sessionIngestBaseUrl, path, input.search);
   }
 
-  const match = /^\/api\/session\/([A-Za-z0-9_-]+)\/(ingest|export|title)$/.exec(path);
+  const match = SESSION_INGEST_ROUTE_PATH.exec(path);
   if (!match?.[1] || !match[2]) return null;
   if (!containedKiloSessionIdSchema.safeParse(match[1]).success) return null;
   const methodAllowed =
@@ -467,7 +482,7 @@ export function resolveRuntimeCredentialProxyScopeIngestRoute(input: {
     return upstream === null ? null : { kind: 'scoped', upstream };
   }
 
-  const match = /^\/api\/session\/([A-Za-z0-9_-]+)\/(ingest|export|title)$/.exec(path);
+  const match = SESSION_INGEST_ROUTE_PATH.exec(path);
   if (!match?.[1]) return null;
   if (memberRoots.has(match[1])) {
     const upstream = publicUrl(match[1]);

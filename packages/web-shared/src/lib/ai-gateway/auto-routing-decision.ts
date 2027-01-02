@@ -14,6 +14,7 @@ import {
   type CustomRouterErrorResponse,
   type CustomRouterDefinition,
   type CustomRouterReference,
+  buildRoutingConstraints,
   normalizeRoutingRequest,
 } from '@kilocode/auto-routing-contracts';
 import type {
@@ -109,13 +110,10 @@ function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | nu
   // entirely when both would be absent, so today's payload shape is preserved
   // byte-for-byte for text-only, sub-token requests.
   const { input: normalizedInput, requiredInputModalities, promptTokensEstimate } = normalized;
-  const constraints: MirrorPayload['constraints'] =
-    requiredInputModalities.length > 0 || promptTokensEstimate > 0
-      ? {
-          ...(requiredInputModalities.length > 0 ? { requiredInputModalities } : {}),
-          ...(promptTokensEstimate > 0 ? { promptTokensEstimate } : {}),
-        }
-      : undefined;
+  const constraints: MirrorPayload['constraints'] = buildRoutingConstraints({
+    requiredInputModalities,
+    promptTokensEstimate,
+  });
 
   return {
     input: normalizedInput,

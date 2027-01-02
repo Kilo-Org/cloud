@@ -12,10 +12,12 @@ import {
   SECRET_HINT_RE,
   createQuoteParityTracker,
   isClosingDelimiterQuote,
+  isRawFieldDelimiter,
   isSensitiveFieldKey,
   redactCredentials,
   redactEmailAddresses,
   redactSensitive,
+  scanClosingBracketRun,
   skipConsumedSpanParity,
 } from '../upstream';
 
@@ -35,46 +37,6 @@ type SentryTagKey = z.infer<typeof SentryTagKeySchema>;
 const ALLOWED_TAG_KEYS: ReadonlyMap<string, SentryTagKey> = new Map(
   SentryTagKeySchema.options.map(option => [option, option])
 );
-
-function scanClosingBracketRun(text: string, index: number): { delimiter: boolean; next: number } {
-  let next = index + 1;
-  while (next < text.length) {
-    const char = text[next];
-    if (char === ']' || char === ' ' || char === '\t') next++;
-    else break;
-  }
-  const after = text[next];
-  return {
-    delimiter:
-      after === undefined ||
-      after === '\r' ||
-      after === '\n' ||
-      after === ',' ||
-      after === '}' ||
-      after === ')' ||
-      after === ';',
-    next,
-  };
-}
-
-function isSecretValueDelimiter(text: string, index: number): boolean {
-  const char = text[index];
-  if (
-    char === undefined ||
-    char === '\r' ||
-    char === '\n' ||
-    char === ',' ||
-    char === '}' ||
-    char === ')' ||
-    char === ';'
-  ) {
-    return true;
-  }
-  if (char === ']') {
-    return scanClosingBracketRun(text, index).delimiter;
-  }
-  return false;
-}
 
 function secretValueEnd(text: string, start: number): number {
   const first = text[start];
@@ -152,7 +114,7 @@ function secretValueEnd(text: string, start: number): number {
           let end = cursor + 1;
           let ws = end;
           while (ws < scanLimit && (text[ws] === ' ' || text[ws] === '\t')) ws++;
-          if (!isSecretValueDelimiter(text, ws)) {
+          if (!isRawFieldDelimiter(text, ws)) {
             end = ws;
             while (end < scanLimit) {
               if (text[end] === ']') {
@@ -161,7 +123,7 @@ function secretValueEnd(text: string, start: number): number {
                 end = run.next;
                 continue;
               }
-              if (isSecretValueDelimiter(text, end)) break;
+              if (isRawFieldDelimiter(text, end)) break;
               end++;
             }
           }
@@ -182,7 +144,7 @@ function secretValueEnd(text: string, start: number): number {
       cursor = run.next;
       continue;
     }
-    if (isSecretValueDelimiter(text, cursor)) return cursor;
+    if (isRawFieldDelimiter(text, cursor)) return cursor;
     cursor++;
   }
   return cursor;

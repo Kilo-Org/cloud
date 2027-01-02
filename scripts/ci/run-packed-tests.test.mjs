@@ -471,8 +471,14 @@ test('worker caps honor lower workspace config limits', () => {
   const capOf = m => memberEnv(m, {}, '/tmp/x').VITEST_MAX_WORKERS;
   assert.equal(capOf(member('event-service', 0)), '1');
   assert.equal(capOf(member('cloudflare-sts', 0, 'node-1')), '1');
+  assert.equal(capOf(member('notifications', 0, 'node')), '1');
+  assert.equal(capOf(member('notifications', 0, 'workers-1')), String(PACKED_WORKER_CAP));
   assert.equal(capOf(member('cloudflare-uts', 0, 'shard-1')), '2');
-  assert.equal(capOf(member('cloudflare-uts', 0, 'repo-script')), String(PACKED_WORKER_CAP));
+  for (let shard = 1; shard <= 4; shard++) {
+    const cap = capOf(member('cloudflare-uts', 0, `repo-script-${shard}`));
+    assert.equal(cap, String(PACKED_WORKER_CAP), `repo-script-${shard} keeps the Node cap`);
+    assert.notEqual(cap, '2', `repo-script-${shard} is not capped to Workerd`);
+  }
   assert.equal(capOf(member('@kilocode/db', 0)), String(PACKED_WORKER_CAP));
   assert.equal(packedWorkerCap(member('kiloclaw', 0)), 4);
 });

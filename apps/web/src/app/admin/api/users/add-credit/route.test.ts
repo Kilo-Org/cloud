@@ -121,6 +121,82 @@ describe('POST /admin/api/users/add-credit', () => {
     ]);
   });
 
+  it('credits the kilo_user_id recipient even when the email names another account', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const recipient = await insertTestUser();
+    const other = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(
+      request({
+        kilo_user_id: recipient.id,
+        email: other.google_user_email,
+        credit_category: 'custom',
+        amount_usd: 5,
+      })
+    );
+
+    expect(response.status).toBe(200);
+    const transactions = await db
+      .select({ kilo_user_id: credit_transactions.kilo_user_id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.created_by_kilo_user_id, admin.id));
+    expect(transactions).toEqual([{ kilo_user_id: recipient.id }]);
+  });
+
+  it.each([
+    ['invalid string', ''],
+    ['blank string', '   '],
+    ['null', null],
+  ])('refuses a %s kilo_user_id without falling back to email', async (_label, kiloUserId) => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const other = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(
+      request({
+        kilo_user_id: kiloUserId,
+        email: other.google_user_email,
+        credit_category: 'custom',
+        amount_usd: 5,
+      })
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Invalid kilo_user_id parameter' });
+    const transactions = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, other.id));
+    expect(transactions).toHaveLength(0);
+  });
+
+  it('refuses an unknown kilo_user_id without falling back to email', async () => {
+    const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
+    const other = await insertTestUser();
+    const missingId = crypto.randomUUID();
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(
+      request({
+        kilo_user_id: missingId,
+        email: other.google_user_email,
+        credit_category: 'custom',
+        amount_usd: 5,
+      })
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      error: `User with id ${missingId} not found in database`,
+    });
+    const transactions = await db
+      .select({ id: credit_transactions.id })
+      .from(credit_transactions)
+      .where(eq(credit_transactions.kilo_user_id, other.id));
+    expect(transactions).toHaveLength(0);
+  });
+
   async function fundedRecipient() {
     const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
     const recipient = await insertTestUser();

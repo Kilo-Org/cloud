@@ -1,20 +1,19 @@
 /* eslint-disable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-argument */
-import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
+import { runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
+import type { ReviewRouteName } from '../../src/backend-auth';
+import { testSigner, type TestSigner } from '@kilocode/sts-contracts/testing';
 import {
-  CODE_REVIEW_STS_AUDIENCE,
-  REVIEW_ROUTES,
-  type ReviewRouteName,
-} from '../../src/backend-auth';
-import type { CodeReview, Owner, SessionInput } from '../../src/types';
-import {
-  serviceClaims,
-  signToken,
-  testSigner,
-  type TestSigner,
-} from '@kilocode/sts-contracts/testing';
+  codeReview,
+  getReviewStub,
+  personalOwner,
+  sessionInput,
+  signedReviewHeaders,
+  storedReview,
+  trpcSuccess,
+} from './helpers';
 
 const TRACE_ID = '4bf92f3577b34da6a3ce929d0e0e4736';
 const PARENT_ID = '00f067aa0ba902b7';
@@ -32,42 +31,6 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
   vi.restoreAllMocks();
 });
-
-function sessionInput(): SessionInput {
-  return {
-    gitUrl: 'https://example.test/repo.git',
-    prompt: 'Review this pull request',
-    mode: 'code',
-    model: 'test-model',
-    upstreamBranch: 'main',
-  };
-}
-
-function personalOwner(): Owner {
-  return { type: 'user', id: 'user-id', userId: 'user-id' };
-}
-
-function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
-  return {
-    reviewId: `review-${crypto.randomUUID()}`,
-    attemptId: crypto.randomUUID(),
-    authToken: 'test-auth-token',
-    sessionInput: sessionInput(),
-    owner: personalOwner(),
-    status: 'queued',
-    updatedAt: new Date().toISOString(),
-    ...overrides,
-  };
-}
-
-function getReviewStub(name = `review-${crypto.randomUUID()}`) {
-  const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(name);
-  return env.CODE_REVIEW_ORCHESTRATOR.get(id);
-}
-
-function trpcSuccess(data: unknown): Response {
-  return Response.json({ result: { data } });
-}
 
 type RecordedCall = { url: string; headers: Headers; body: unknown };
 
@@ -111,28 +74,12 @@ function installFetchMock() {
   };
 }
 
-async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): Promise<Headers> {
-  const token = await signToken(
-    signer,
-    serviceClaims({
-      issuer: LOCAL_STS_ISSUER,
-      environment: 'development',
-      workload: 'web',
-      audience: CODE_REVIEW_STS_AUDIENCE,
-      scope: REVIEW_ROUTES[route].scope,
-    })
-  );
-  const headers = new Headers(init?.headers);
-  headers.set('Authorization', `Bearer ${token}`);
-  return headers;
-}
-
 async function fetchReview(
   route: ReviewRouteName,
   path: string,
   init?: RequestInit
 ): Promise<Response> {
-  const headers = await signedReviewHeaders(route, init);
+  const headers = await signedReviewHeaders(signer, route, init);
   return SELF.fetch(`https://worker.test${path}`, { ...init, headers });
 }
 
@@ -144,12 +91,6 @@ function dispatchBody(reviewId: string, attemptId: string): string {
     sessionInput: sessionInput(),
     owner: personalOwner(),
   });
-}
-
-async function storedReview(stub: DurableObjectStub<CodeReviewOrchestrator>) {
-  return runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) =>
-    state.storage.get<CodeReview>('state')
-  );
 }
 
 describe('code-review trace context propagation', () => {

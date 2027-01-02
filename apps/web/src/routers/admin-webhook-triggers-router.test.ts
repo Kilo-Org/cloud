@@ -371,5 +371,61 @@ describe('admin webhook request policy', () => {
         }),
       ])
     );
+    for (const row of rows) {
+      expect(row).not.toHaveProperty('inboundUrl');
+    }
+  });
+
+  it('omits the inbound URL from trigger details', async () => {
+    const owner = await insertTestUser();
+    const admin = await insertTestUser({ is_admin: true });
+    const profileId = crypto.randomUUID();
+    await db.insert(agent_environment_profiles).values({
+      id: profileId,
+      name: 'Webhook test',
+      owned_by_user_id: owner.id,
+      owned_by_organization_id: null,
+    });
+    await db.insert(cloud_agent_webhook_triggers).values({
+      trigger_id: 'webhook-trigger',
+      user_id: owner.id,
+      organization_id: null,
+      target_type: 'cloud_agent',
+      github_repo: 'example/repository',
+      profile_id: profileId,
+    });
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: {
+        triggerId: 'webhook-trigger',
+        isActive: true,
+        githubRepo: 'example/repository',
+        profileId,
+        mode: 'cloud_agent',
+        model: 'example-model',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        webhookAuthConfigured: false,
+        webhookAuthHeader: null,
+        promptTemplate: 'prompt',
+        autoCommit: false,
+        condenseOnComplete: false,
+        skipIfRunning: false,
+      },
+    });
+
+    const trigger = await createCaller({
+      user: admin,
+      credential: 'session',
+      webSessionId: 'webhook-session',
+    }).get({ scope: 'user', userId: owner.id, triggerId: 'webhook-trigger' });
+
+    expect(trigger).toEqual(
+      expect.objectContaining({
+        triggerId: 'webhook-trigger',
+        canEdit: true,
+        canRun: true,
+      })
+    );
+    expect(trigger).not.toHaveProperty('inboundUrl');
   });
 });

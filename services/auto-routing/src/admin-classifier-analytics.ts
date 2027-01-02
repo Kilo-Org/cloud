@@ -213,11 +213,6 @@ function isLocalRequest(url: string): boolean {
 }
 
 function isMissingLocalAnalyticsSecret(error: unknown): boolean {
-  if (error instanceof Error && error.message.includes('Secret "O11Y_CF_AE_API_TOKEN" not found')) {
-    return true;
-  }
-  // The read comes from the bundle client, whose refusal names the
-  // bundle rather than the Secrets Store entry.
   return (
     error instanceof SecretUnavailableError &&
     (error.reason === 'missing' || error.reason === 'not_granted')

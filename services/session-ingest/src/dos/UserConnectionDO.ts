@@ -11,6 +11,7 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import { REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE } from '@kilocode/cloud-agent-sdk/remote-session-exit-messages';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -54,7 +55,7 @@ import {
   WebOutboundMessageSchema,
   WorkspaceUpdateIdsSchema,
 } from '../types/user-connection-protocol';
-import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure';
+import { dbFailureFields, retryDbOperation } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
@@ -616,7 +617,7 @@ const INVALID_COMMAND_ERROR = {
 const CLI_UPGRADE_REQUIRED_SLASH_ERROR = {
   source: 'relay',
   code: 'CLI_UPGRADE_REQUIRED',
-  message: 'Remote slash commands require a newer Kilo CLI. Update Kilo CLI and reconnect.',
+  message: REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE,
 };
 
 const CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR = {
@@ -636,6 +637,18 @@ const DURABLE_RESULT_TOO_LARGE_ERROR = {
   code: 'DURABLE_RESULT_TOO_LARGE',
   message: 'Result is too large to store for retries',
 };
+
+function mapCommandError(command: string, error: unknown): unknown {
+  if (typeof error !== 'string') {
+    return error !== undefined ? CLI_COMMAND_ERROR : undefined;
+  }
+  if (CLI_UPGRADE_REQUIRED_COMMANDS.has(command) && error === `unknown command: ${command}`) {
+    return command === 'create_session'
+      ? CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR
+      : CLI_UPGRADE_REQUIRED_SLASH_ERROR;
+  }
+  return error;
+}
 
 const MUTATION_ID_TOO_LONG_ERROR = {
   source: 'relay',
@@ -2561,31 +2574,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       }
 
-      let structuredError: {
-        source: string;
-        code: string;
-        message: string;
-      } | null = null;
-      let stringError: string | null = null;
-      let sanitizeAsFailed = false;
-
-      if (typeof error === 'string' && CLI_UPGRADE_REQUIRED_COMMANDS.has(entry.command)) {
-        if (error === `unknown command: ${entry.command}`) {
-          structuredError =
-            entry.command === 'create_session'
-              ? CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR
-              : CLI_UPGRADE_REQUIRED_SLASH_ERROR;
-        } else {
-          stringError = error;
-        }
-      } else if (typeof error === 'string') {
-        stringError = error;
-      } else if (error !== undefined) {
-        sanitizeAsFailed = true;
-      }
-
-      const terminalError =
-        structuredError ?? stringError ?? (sanitizeAsFailed ? CLI_COMMAND_ERROR : undefined);
+      const terminalError = mapCommandError(entry.command, error);
 
       // Write the terminal outcome durably BEFORE any live response.
       // If storage.put fails, the error propagates to the waitUntil boundary
@@ -2669,13 +2658,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           type: 'response',
           id: entry.originalId,
           ...(result !== undefined ? { result } : {}),
-          ...(structuredError !== null
-            ? { error: structuredError }
-            : stringError !== null
-              ? { error: stringError }
-              : sanitizeAsFailed
-                ? { error: CLI_COMMAND_ERROR }
-                : {}),
+          ...(terminalError !== undefined ? { error: terminalError } : {}),
         });
       } else {
         const targetWebWs = this.findWebByConnectionId(webConnectionId ?? 'unknown');
@@ -2684,13 +2667,7 @@ export class UserConnectionDO extends DurableObject<Env> {
             type: 'response',
             id: entry.originalId,
             ...(result !== undefined ? { result } : {}),
-            ...(structuredError !== null
-              ? { error: structuredError }
-              : stringError !== null
-                ? { error: stringError }
-                : sanitizeAsFailed
-                  ? { error: CLI_COMMAND_ERROR }
-                  : {}),
+            ...(terminalError !== undefined ? { error: terminalError } : {}),
           });
         }
       }
@@ -4417,30 +4394,27 @@ export class UserConnectionDO extends DurableObject<Env> {
   }
 
   private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
-    if (!attachment.kiloUserId) return undefined;
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await readPersonalRelayLineage(
-          getWorkerDb(this.env.HYPERDRIVE.connectionString),
-          attachment.kiloUserId,
-          ids
-        );
-      } catch (error) {
-        if (attempt < PERSONAL_LINEAGE_READ_ATTEMPTS && isRetryableTransportFailure(error)) {
-          console.warn({
-            event: 'db_operation_retry',
+    const kiloUserId = attachment.kiloUserId;
+    if (!kiloUserId) return undefined;
+    return retryDbOperation<ReadonlyMap<string, PersonalLineage> | undefined>(
+      'relay_lineage_read',
+      {
+        attempts: PERSONAL_LINEAGE_READ_ATTEMPTS,
+        run: () =>
+          readPersonalRelayLineage(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString),
+            kiloUserId,
+            ids
+          ),
+        onFinalFailure: (error, attempt) => {
+          console.warn('Relay lineage lookup failed', {
             attempt,
             ...dbFailureFields('relay_lineage_read', error),
           });
-          continue;
-        }
-        console.warn('Relay lineage lookup failed', {
-          attempt,
-          ...dbFailureFields('relay_lineage_read', error),
-        });
-        return undefined;
+          return undefined;
+        },
       }
-    }
+    );
   }
 
   /**
@@ -5253,31 +5227,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
 
-    let structuredError: {
-      source: string;
-      code: string;
-      message: string;
-    } | null = null;
-    let stringError: string | null = null;
-    let sanitizeAsFailed = false;
-
-    if (typeof error === 'string' && CLI_UPGRADE_REQUIRED_COMMANDS.has(command)) {
-      if (error === `unknown command: ${command}`) {
-        structuredError =
-          command === 'create_session'
-            ? CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR
-            : CLI_UPGRADE_REQUIRED_SLASH_ERROR;
-      } else {
-        stringError = error;
-      }
-    } else if (typeof error === 'string') {
-      stringError = error;
-    } else if (error !== undefined) {
-      sanitizeAsFailed = true;
-    }
-
-    const terminalError =
-      structuredError ?? stringError ?? (sanitizeAsFailed ? CLI_COMMAND_ERROR : undefined);
+    const terminalError = mapCommandError(command, error);
 
     return {
       ...(result !== undefined ? { result } : {}),

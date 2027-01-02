@@ -251,6 +251,13 @@ describe('repository picker partitions, search, and window', () => {
     const layout = buildRepositoryPickerLayout(groups);
     expect(idReads).toBe(0);
 
+    expect(layout.entries[0]).toMatchObject({
+      type: 'option',
+      key: 'option:all:github:integration-1:0',
+      top: 0,
+    });
+    expect(idReads).toBe(1);
+
     const window = computeRepositoryPickerWindow(layout, 0);
     layout.entries.slice(window.start, window.end);
     expect(idReads).toBeGreaterThan(0);

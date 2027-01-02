@@ -2246,6 +2246,36 @@ describe('setupNotificationBackgroundHandler', () => {
     _setGlanceableSinksLoaderForTests(null);
   });
 
+  it('runs the warm registered executor through the headless preflight', async () => {
+    mocks.platform.OS = 'ios';
+    const platformLoader = vi.fn<() => void>();
+    _setGlanceableSinksLoaderForTests(platformLoader);
+
+    setupNotificationBackgroundHandler();
+    expect(mocks.defineTask).toHaveBeenCalledTimes(1);
+    expect(platformLoader).not.toHaveBeenCalled();
+
+    const executor = executorFor(mocks.defineTask);
+    await executor({
+      data: {
+        notification: null,
+        data: {
+          dataString: JSON.stringify(
+            activeGlanceablePush({ scopeKey: SCOPE_KEY, updatedAt: '2026-01-02T00:00:00.000Z' })
+          ),
+        },
+      },
+      error: null,
+      executionInfo: {
+        eventId: 'e-warm-preflight',
+        taskName: 'active-agents-glanceable-background-task',
+      },
+    });
+
+    expect(platformLoader).toHaveBeenCalledTimes(1);
+    _setGlanceableSinksLoaderForTests(null);
+  });
+
   it('restores the persisted fence then applies a glanceable push via applyGlanceablePushData', async () => {
     // Leave in-memory state empty and persist the fence in SecureStore instead,
     // exactly as a killed process finds it. The executor must call
@@ -3917,11 +3947,11 @@ describe('cold iOS background delivery', () => {
     for (const listener of mocks.startTokenListeners) {
       listener({ activityPushToStartToken: 'scope-token' });
     }
-    // The headless executor alone does not load platform sinks; this cold
-    // process registers the persist and iOS sinks directly, as a fresh
-    // headless start discovers them through the background runner.
+    // This cold process registers the persist and iOS sinks directly instead
+    // of loading the platform register module.
     registry.registerGlanceableSink(persist.persistGlanceableSink);
     registry.registerGlanceableSink(sink.iosSink);
+    notifications._setGlanceableSinksLoaderForTests(() => undefined);
     notifications.setupNotificationBackgroundHandler();
     const executor = mocks.defineTask.mock.calls[0]?.[1] as (body: {
       data: { notification: null; data: { dataString: string } };
@@ -4541,5 +4571,65 @@ describe('notification permission and token events', () => {
     expect(mocks.captureEvent).toHaveBeenCalledWith('notification_token_updated', {
       action: 'unregistered',
     });
+  });
+});
+
+describe('getDevicePushTokenForCleanup', () => {
+  it('reads the device token when permission is denied without prompting', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({
+      kind: 'token',
+      token: 'cleanup-token',
+    });
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+    expect(mocks.getExpoPushTokenAsync).toHaveBeenCalledWith({ projectId: 'proj-1' });
+  });
+
+  it('reads the device token when permission is granted', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'granted' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({
+      kind: 'token',
+      token: 'cleanup-token',
+    });
+  });
+
+  it('returns none when permission was never decided', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'undetermined' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'none' });
+    expect(mocks.getExpoPushTokenAsync).not.toHaveBeenCalled();
+    expect(mocks.requestPermissionsAsync).not.toHaveBeenCalled();
+  });
+
+  it('reports a lookup failure when the denied-permission token read throws', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockRejectedValue(new Error('native unavailable'));
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'lookup-failed' });
+  });
+
+  it('reports a lookup failure when the token is empty', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: '' });
+    const { getDevicePushTokenForCleanup } = await loadNotifications();
+
+    await expect(getDevicePushTokenForCleanup()).resolves.toEqual({ kind: 'lookup-failed' });
+  });
+
+  it('keeps getDevicePushTokenOutcome gated on granted permission', async () => {
+    mocks.getPermissionsAsync.mockResolvedValue({ status: 'denied' });
+    mocks.getExpoPushTokenAsync.mockResolvedValue({ data: 'cleanup-token' });
+    const { getDevicePushTokenOutcome } = await loadNotifications();
+
+    await expect(getDevicePushTokenOutcome()).resolves.toEqual({ kind: 'none' });
+    expect(mocks.getExpoPushTokenAsync).not.toHaveBeenCalled();
   });
 });

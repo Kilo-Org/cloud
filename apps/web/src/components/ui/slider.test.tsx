@@ -1,58 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
-import { createRequire } from 'node:module';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 import type * as SliderModule from './slider';
-
-(globalThis as typeof globalThis & { React: typeof React }).React = React;
-
-type LinkedomModule = {
-  parseHTML: (
-    html: string,
-    options?: { location?: URL }
-  ) => {
-    window: Record<string, unknown> & {
-      Event: typeof Event;
-      HTMLElement: typeof HTMLElement;
-      Element: typeof Element;
-      Node: typeof Node;
-    };
-    document: Document;
-  };
-};
-
-function installDom() {
-  const requireFromHere = createRequire(__filename);
-  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>',
-    { location: new URL('https://example.test/') }
-  );
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  const values = {
-    React,
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Event: window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
-  Object.assign(globals, values);
-  const container = document.getElementById('root');
-  if (!container) throw new Error('slider test root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
-  };
-}
 
 let Slider: typeof SliderModule.Slider;
 
 beforeAll(async () => {
-  const dom = installDom();
+  const dom = installLinkedom({ globals: { React } });
   try {
     ({ Slider } = await import('./slider'));
   } finally {
@@ -77,7 +32,7 @@ describe('Slider', () => {
   });
 
   it('forwards accessible labeling props to the range input', async () => {
-    const dom = installDom();
+    const dom = installLinkedom({ globals: { React } });
     container = dom.container;
     cleanup = dom.cleanup;
     root = createRoot(container);

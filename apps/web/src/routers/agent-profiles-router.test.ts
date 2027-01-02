@@ -1,6 +1,9 @@
 import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import { createCallerForRouter } from '@/routers/router-test-caller';
+import {
+  createCallerForRouter,
+  createUtsBearerCallerForRouter,
+} from '@/routers/router-test-caller';
 import { agentProfilesRouter } from './agent-profiles-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -1172,6 +1175,89 @@ describe('Agent Profiles Router', () => {
           'Profile not found'
         );
       });
+
+      test('returns the personal default profile agents when profileId is omitted', async () => {
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
+        const { id: defaultId } = await caller.agentProfiles.create({ name: 'Default Profile' });
+        await caller.agentProfiles.createAgent({
+          profileId: defaultId,
+          slug: 'default-agent',
+          name: 'Default Agent',
+          config: {},
+        });
+        await caller.agentProfiles.setAsDefault({ profileId: defaultId });
+
+        const { id: otherId } = await caller.agentProfiles.create({ name: 'Other Profile' });
+        await caller.agentProfiles.createAgent({
+          profileId: otherId,
+          slug: 'other-agent',
+          name: 'Other Agent',
+          config: {},
+        });
+
+        const agents = await caller.agentProfiles.agents({});
+
+        expect(agents.map(agent => agent.slug)).toEqual(['default-agent']);
+      });
+
+      test('returns an empty list when profileId is omitted and no default exists', async () => {
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'No Default Profile' });
+        await caller.agentProfiles.createAgent({
+          profileId,
+          slug: 'reviewer',
+          name: 'Reviewer',
+          config: {},
+        });
+
+        await expect(caller.agentProfiles.agents({})).resolves.toEqual([]);
+      });
+
+      test('prefers the personal default over the organization default without merging agents', async () => {
+        const caller = await createCallerForRouter(testRouter, ownerUser.id);
+
+        const { id: personalDefaultId } = await caller.agentProfiles.create({
+          name: 'Personal Default',
+        });
+        await caller.agentProfiles.createAgent({
+          profileId: personalDefaultId,
+          slug: 'personal-default-agent',
+          name: 'Personal Default Agent',
+          config: {},
+        });
+        await caller.agentProfiles.setAsDefault({ profileId: personalDefaultId });
+
+        const { id: orgDefaultId } = await caller.agentProfiles.create({
+          organizationId: organizationA.id,
+          name: 'Organization Default',
+        });
+        await caller.agentProfiles.createAgent({
+          organizationId: organizationA.id,
+          profileId: orgDefaultId,
+          slug: 'org-default-agent',
+          name: 'Organization Default Agent',
+          config: {},
+        });
+        await caller.agentProfiles.setAsDefault({
+          organizationId: organizationA.id,
+          profileId: orgDefaultId,
+        });
+
+        const personalCaller = await caller.agentProfiles.agents({
+          organizationId: organizationA.id,
+          includePersonal: true,
+        });
+        expect(personalCaller.map(agent => agent.slug)).toEqual(['personal-default-agent']);
+
+        const delegatedCaller = await createUtsBearerCallerForRouter(testRouter, ownerUser.id, {
+          signedOrganizationId: organizationA.id,
+        });
+        const delegatedAgents = await delegatedCaller.agentProfiles.agents({
+          organizationId: organizationA.id,
+          includePersonal: true,
+        });
+        expect(delegatedAgents.map(agent => agent.slug)).toEqual(['org-default-agent']);
+      });
     });
 
     describe('section reads', () => {
@@ -2299,8 +2385,8 @@ describe('Agent Profiles Router', () => {
                 name: 'member-server',
                 type: 'remote',
                 enabled: true,
-                config: { type: 'remote', url: 'https://member.example.com/mcp' },
-              } as never,
+                config: { url: 'https://member.example.com/mcp' },
+              },
             })
           );
 
@@ -2311,8 +2397,8 @@ describe('Agent Profiles Router', () => {
               name: 'admin-server',
               type: 'remote',
               enabled: true,
-              config: { type: 'remote', url: 'https://admin.example.com/mcp' },
-            } as never,
+              config: { url: 'https://admin.example.com/mcp' },
+            },
           });
 
           await expectMemberRejected(
@@ -2324,8 +2410,8 @@ describe('Agent Profiles Router', () => {
                 name: 'admin-server',
                 type: 'remote',
                 enabled: true,
-                config: { type: 'remote', url: 'https://member.example.com/mcp' },
-              } as never,
+                config: { url: 'https://member.example.com/mcp' },
+              },
             })
           );
         });
@@ -2342,10 +2428,9 @@ describe('Agent Profiles Router', () => {
               type: 'remote',
               enabled: true,
               config: {
-                type: 'remote',
                 url: 'https://gateway.example.com/mcp',
                 headers: { Authorization: 'Bearer original-value' },
-              } as never,
+              },
             },
           });
 
@@ -2359,10 +2444,9 @@ describe('Agent Profiles Router', () => {
               type: 'remote',
               enabled: true,
               config: {
-                type: 'remote',
                 url: 'https://gateway.example.com/mcp',
                 headers: { Authorization: MASKED_SECRET_VALUE },
-              } as never,
+              },
             },
           });
 
@@ -2378,10 +2462,9 @@ describe('Agent Profiles Router', () => {
                 type: 'remote',
                 enabled: true,
                 config: {
-                  type: 'remote',
                   url: 'https://other.example.com/mcp',
                   headers: { Authorization: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -2399,10 +2482,9 @@ describe('Agent Profiles Router', () => {
               type: 'local',
               enabled: true,
               config: {
-                type: 'local',
                 command: ['node', 'server.js', '--config', 'my config.json'],
                 environment: { API_KEY: 'original-value' },
-              } as never,
+              },
             },
           });
 
@@ -2417,10 +2499,9 @@ describe('Agent Profiles Router', () => {
               type: 'local',
               enabled: false,
               config: {
-                type: 'local',
                 command: ['node', 'server.js', '--config', 'my config.json'],
                 environment: { API_KEY: MASKED_SECRET_VALUE },
-              } as never,
+              },
             },
           });
 
@@ -2434,10 +2515,9 @@ describe('Agent Profiles Router', () => {
                 type: 'local',
                 enabled: true,
                 config: {
-                  type: 'local',
                   command: ['node', 'other.js'],
                   environment: { API_KEY: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
@@ -2453,10 +2533,9 @@ describe('Agent Profiles Router', () => {
                 type: 'remote',
                 enabled: true,
                 config: {
-                  type: 'remote',
                   url: 'https://gateway.example.com/mcp',
                   headers: { Authorization: MASKED_SECRET_VALUE },
-                } as never,
+                },
               },
             })
           ).rejects.toMatchObject({ code: 'BAD_REQUEST' });

@@ -25,7 +25,7 @@ import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-revie
 import { type ReplyMutation } from '@/lib/pr-review/discussion/use-review-discussion-mutations';
 import { classifyPrInlineFailure, type PrInlineFailure } from '@/lib/pr-review/inline-failure';
 import { prMutationRetryableCopyKey } from '@/lib/pr-review/merge/pr-operation-ledger';
-import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
+import { type ProviderPrRef, useProviderPrScopeOrNull } from '@/lib/pr-review/provider-pr-ref';
 import {
   captureUgcTermsAcceptanceFence,
   hasAcceptedUgcTermsCached,
@@ -131,9 +131,7 @@ async function promptTermsAcceptance(
           },
           {
             text: i18n.t('common.retry'),
-            onPress: () => {
-              void accept();
-            },
+            onPress: () => void accept(),
           },
         ],
         { cancelable: false }
@@ -234,10 +232,12 @@ export function ReplyInput({
   // Durable reply draft, keyed by account and thread. Nothing is saved or
   // restored while the user id is unknown.
   const { userId, isLoading: isIdentityLoading } = useCurrentUserId();
-  const positionReplyDraftKey = prReplyDraftKey(owner, repo, number, commentId);
-  // Provider arms fold the collision-free ref identity into the key (identity
-  // rule 17); the GitHub bytes stay exactly as stored before this slice.
-  const replyDraftKey = providerPrScopedKey(provider?.ref, positionReplyDraftKey);
+  const providerScope = useProviderPrScopeOrNull();
+  // Provider arms fold the collision-free ref identity (rule 17) and live organization scope.
+  let replyDraftKey = prReplyDraftKey(owner, repo, number, commentId);
+  if (provider && provider.ref.platform !== 'github') {
+    replyDraftKey = `${providerPrScopedKey(provider.ref, replyDraftKey)}@org:${JSON.stringify(providerScope?.organizationId ?? null)}`;
+  }
   const draft = useFencedReplyDraftLoad({ userId, isIdentityLoading, entityKey: replyDraftKey });
   useDraftFlushOnBackground(userId, replyDraftKey, true);
 

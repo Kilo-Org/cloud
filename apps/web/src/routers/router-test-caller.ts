@@ -35,6 +35,7 @@ export type SessionCallerForRouterOptions = {
   browserSessionFamily?: 'uts';
   interactiveUtsBrowser?: true;
   utsBrowserSession?: RequestSessionMintSession;
+  browserSso?: TRPCContext['browserSso'];
   headers?: Record<string, string>;
 };
 
@@ -113,6 +114,7 @@ export async function createSessionCallerForRouter<TRouter extends AnyTRPCRouter
     }),
     ...(opts?.utsBrowserSession !== undefined && { utsBrowserSession: opts.utsBrowserSession }),
     ...(opts?.interactiveUtsBrowser === true && { interactiveUtsBrowser: true as const }),
+    ...(opts?.browserSso !== undefined && { browserSso: opts.browserSso }),
     headersList: new Headers(opts?.headers),
   };
   return createCallerFactoryForRouter(router)(context);

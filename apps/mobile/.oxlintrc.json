@@ -86,6 +86,10 @@
     {
       "name": "no-json-stringify-equality",
       "specifier": "../../tools/oxlint/no-json-stringify-equality/index.ts"
+    },
+    {
+      "name": "own-property-lookup",
+      "specifier": "../../tools/oxlint/own-property-lookup/index.ts"
     }
   ],
   "options": {
@@ -981,6 +985,13 @@
       ],
       "rules": {
         "mobile-mutation-network-mode/require-network-mode": "error"
+      }
+    },
+    {
+      // Export status keys are a plain-object dictionary keyed by server status.
+      "files": ["src/components/account/data-export-row.tsx"],
+      "rules": {
+        "own-property-lookup/require-own-property-guard": "error"
       }
     },
     {

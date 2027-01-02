@@ -816,7 +816,7 @@ describe('canonical isolate JWKS cache', () => {
     const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => logicalNow });
 
     // Let the follower leave the join wait loop and start its own full discovery fetch.
-    wallNow += 2_001;
+    wallNow += 11_001;
     await followerDiscoveryStarted.promise;
 
     releaseLeaderDiscovery.resolve();
@@ -881,7 +881,7 @@ describe('canonical isolate JWKS cache', () => {
       now: () => logicalNow,
     });
 
-    wallNow += 2_001;
+    wallNow += 11_001;
     await followerDiscoveryStarted.promise;
 
     releaseLeaderDiscovery.resolve();
@@ -934,7 +934,7 @@ describe('canonical isolate JWKS cache', () => {
     await leaderDiscoveryStarted.promise;
     const follower = fetchIssuerJwksWithStatus(ISSUER, { fetcher, now: () => logicalNow });
 
-    wallNow += 2_001;
+    wallNow += 11_001;
     await followerDiscoveryStarted.promise;
     const followerResult = await follower;
     expect(followerResult.jwks.keys).toEqual([first.jwk]);

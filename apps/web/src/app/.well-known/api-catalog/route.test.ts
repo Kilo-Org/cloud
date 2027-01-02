@@ -60,7 +60,7 @@ describe('GET|HEAD|OPTIONS /.well-known/api-catalog', () => {
     const base = GET(new NextRequest('https://app.kilo.ai/.well-known/api-catalog'));
     const etag = base.headers.get('etag');
 
-    for (const ifNoneMatch of [etag, `W/${etag}`, '*']) {
+    for (const ifNoneMatch of [etag, `W/${etag}`, `"other", ${etag}`, '*']) {
       const notModified = GET(
         new NextRequest('https://app.kilo.ai/.well-known/api-catalog', {
           headers: { 'if-none-match': ifNoneMatch! },
@@ -68,6 +68,10 @@ describe('GET|HEAD|OPTIONS /.well-known/api-catalog', () => {
       );
       expect(notModified.status).toBe(304);
       expect(notModified.headers.get('etag')).toBe(etag);
+      expect(notModified.headers.get('cache-control')).toBe('public, max-age=3600');
+      expect(notModified.headers.get('access-control-allow-origin')).toBe('*');
+      expect(notModified.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+      expect(notModified.headers.get('content-type')).toBeNull();
       expect(await notModified.text()).toBe('');
     }
 
@@ -95,6 +99,9 @@ describe('GET|HEAD|OPTIONS /.well-known/api-catalog', () => {
     expect(preflight.headers.get('access-control-allow-methods')).toContain('GET');
     expect(preflight.headers.get('access-control-allow-methods')).toContain('HEAD');
     expect(preflight.headers.get('access-control-allow-methods')).toContain('OPTIONS');
+    expect(preflight.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+    expect(preflight.headers.get('cache-control')).toBeNull();
+    expect(preflight.headers.get('etag')).toBeNull();
     expect(await preflight.text()).toBe('');
   });
 });

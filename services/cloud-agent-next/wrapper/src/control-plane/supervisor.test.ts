@@ -79,7 +79,7 @@ function spawnSupervisorCapturingStderr(
   harness: Harness,
   options: SpawnOptions,
   nativeLogs: boolean
-): Bun.Subprocess {
+) {
   return Bun.spawn(['sh', SUPERVISOR_PATH], {
     env: {
       ...supervisorEnv(harness, options),
@@ -111,13 +111,18 @@ async function waitForRuns(log: string, count: number, timeoutMs = 20_000): Prom
 }
 
 async function waitForExit(proc: Bun.Subprocess, timeoutMs: number): Promise<number> {
-  return Promise.race([
-    proc.exited,
-    (async () => {
-      await Bun.sleep(timeoutMs);
-      return Number.NaN;
-    })(),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      proc.exited,
+      new Promise<number>(resolve => {
+        timer = setTimeout(() => resolve(Number.NaN), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 function isAlive(pid: number): boolean {
@@ -199,9 +204,7 @@ describe('control-plane-supervisor.sh', () => {
       expect(isAlive(childPid)).toBe(false);
       // TERM arrives while the current child is live in its sleep (not during
       // backoff); the trap kills that child and exits 0 with one clean line.
-      const stderr = await new Response(
-        proc.stderr as unknown as ReadableStream<Uint8Array>
-      ).text();
+      const stderr = await new Response(proc.stderr).text();
       expect(stderr).toContain('"event":"supervisor_started"');
       expect(stderr.match(/"event":"supervisor_exit","exitCode":0/g)).toHaveLength(1);
     } finally {
@@ -241,9 +244,7 @@ describe('control-plane-supervisor.sh', () => {
     try {
       const on = spawnSupervisorCapturingStderr(gated, { mode: 'exit0' }, true);
       expect(await on.exited).toBe(0);
-      const gatedStderr = await new Response(
-        on.stderr as unknown as ReadableStream<Uint8Array>
-      ).text();
+      const gatedStderr = await new Response(on.stderr).text();
       expect(gatedStderr).toContain('"event":"supervisor_started"');
       expect(gatedStderr.match(/"event":"supervisor_exit","exitCode":0/g)).toHaveLength(1);
       // The start line is written before the first child runs.
@@ -253,9 +254,7 @@ describe('control-plane-supervisor.sh', () => {
 
       const off = spawnSupervisorCapturingStderr(ungated, { mode: 'exit0' }, false);
       expect(await off.exited).toBe(0);
-      const ungatedStderr = await new Response(
-        off.stderr as unknown as ReadableStream<Uint8Array>
-      ).text();
+      const ungatedStderr = await new Response(off.stderr).text();
       expect(ungatedStderr).not.toContain('"source":"control-plane-supervisor"');
     } finally {
       await gated.cleanup();
@@ -273,9 +272,7 @@ describe('control-plane-supervisor.sh', () => {
         true
       );
       expect(await on.exited).toBe(1);
-      const gatedStderr = await new Response(
-        on.stderr as unknown as ReadableStream<Uint8Array>
-      ).text();
+      const gatedStderr = await new Response(on.stderr).text();
       // Exact counts: five retried failures then one exhausted budget.
       expect(gatedStderr.match(/"event":"wrapper_restart"/g)).toHaveLength(5);
       expect(gatedStderr.match(/"event":"restart_budget_exhausted"/g)).toHaveLength(1);
@@ -297,9 +294,7 @@ describe('control-plane-supervisor.sh', () => {
         false
       );
       expect(await off.exited).toBe(1);
-      const ungatedStderr = await new Response(
-        off.stderr as unknown as ReadableStream<Uint8Array>
-      ).text();
+      const ungatedStderr = await new Response(off.stderr).text();
       expect(ungatedStderr).not.toContain('"source":"control-plane-supervisor"');
     } finally {
       await gated.cleanup();

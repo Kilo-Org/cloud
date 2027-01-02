@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
@@ -7,9 +18,11 @@ import type {
   ControlPlaneWrapperFrame,
 } from '../../../src/shared/control-plane-protocol.js';
 import {
+  assertNoSymlinks,
   createWorktreeKiloCleanupClient,
   deleteWorktree,
   prepareWorktreeDeletion,
+  removeWorktreeDirectory,
   type WorktreeKiloCleanupClient,
 } from '../control/delete-worktree.js';
 import {
@@ -17,7 +30,6 @@ import {
   readSessionObligations,
   rememberSessionObligations,
 } from '../kilo-api.js';
-import { resetSessionDirectoryState } from '../control/session-directories.js';
 import {
   resetDirectoryOperationState,
   runDirectoryOperation,
@@ -51,7 +63,6 @@ function deletionRequest(
 
 afterEach(() => {
   resetDirectoryOperationState();
-  resetSessionDirectoryState();
   invalidateChangesRemoteRefreshCache(directory);
 });
 
@@ -59,10 +70,7 @@ function fixture() {
   const sessions = new Map<string, { id: string; directory: string }>();
   const retired: string[] = [];
   const client: WorktreeKiloCleanupClient = {
-    listSessionIds: async dir =>
-      [...sessions.values()]
-        .filter(session => session.directory === dir)
-        .map(session => session.id),
+    listSessions: async () => [],
     getSession: async (_dir, id) => sessions.get(id) ?? null,
     children: async () => [],
     abortSession: async () => undefined,
@@ -542,7 +550,6 @@ describe('direct worktree deletion batches', () => {
     const getCalls: string[] = [];
     const childrenCalls: string[] = [];
     const client: WorktreeKiloCleanupClient = {
-      listSessionIds: async () => [listed],
       listSessions: async () => [{ id: listed, directory }],
       getSession: async (_dir, id) => {
         getCalls.push(id);
@@ -572,7 +579,6 @@ describe('direct worktree deletion batches', () => {
     const otherDirectory = `/workspace/other/worktrees/${worktreeId}`;
     const calls: string[] = [];
     const client: WorktreeKiloCleanupClient = {
-      listSessionIds: async () => [id],
       listSessions: async () => [{ id, directory: otherDirectory }],
       getSession: async () => {
         calls.push('get');
@@ -632,7 +638,6 @@ describe('direct worktree deletion batches', () => {
     ]) {
       const calls: string[] = [];
       const client: WorktreeKiloCleanupClient = {
-        listSessionIds: async () => [id],
         listSessions: async () => sessions,
         getSession: async () => null,
         children: async () => [],
@@ -835,6 +840,10 @@ describe('direct worktree deletion batches', () => {
 describe('control-plane wrapper worktree deletion (R2)', () => {
   test('answers a prepareDeletion with the discovered session manifest', async () => {
     const { adapter, frames, fixture: f } = harness();
+    f.client.listSessions = async dir =>
+      [...f.sessions.values()]
+        .filter(session => session.directory === dir)
+        .map(session => ({ id: session.id, directory: session.directory }));
     f.sessions.set(sessionId(0), { id: sessionId(0), directory });
     f.sessions.set(sessionId(1), { id: sessionId(1), directory });
 
@@ -1023,16 +1032,110 @@ test('lists worktree session metadata from paginated session responses', async (
   });
   try {
     const client = createWorktreeKiloCleanupClient({ url: server.url.toString() });
-    expect(await client.listSessions?.(directory)).toEqual([
+    expect(await client.listSessions(directory)).toEqual([
       { id: first, directory },
       { id: first, directory: conflicting },
       { id: second, directory, parentID: first },
     ]);
-    expect(await client.listSessionIds(directory)).toEqual([first, second]);
-    expect(listRequests).toBe(4);
+    expect(listRequests).toBe(2);
   } finally {
     await server.stop(true);
   }
+});
+
+describe('pinned worktree directory removal', () => {
+  const roots: string[] = [];
+
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+
+  function tempRoot(): string {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'worktree-removal-')));
+    roots.push(root);
+    return root;
+  }
+
+  function worktreePath(root: string): string {
+    return join(root, 'workspace', 'oauth-user', 'worktrees', worktreeId);
+  }
+
+  async function expectInvalidWorktreeDirectory(operation: Promise<void>): Promise<void> {
+    try {
+      await operation;
+    } catch (error) {
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toBe('Invalid worktree directory');
+      return;
+    }
+    throw new Error('Expected Invalid worktree directory');
+  }
+
+  test('removes nested contents without following an internal symlink', async () => {
+    const root = tempRoot();
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'keep.txt'), 'keep');
+    const worktree = worktreePath(root);
+    mkdirSync(join(worktree, 'nested', 'deep'), { recursive: true });
+    writeFileSync(join(worktree, 'nested', 'deep', 'file.txt'), 'data');
+    symlinkSync(outside, join(worktree, 'linked-directory'));
+
+    await assertNoSymlinks(worktree);
+    await removeWorktreeDirectory(worktree);
+
+    expect(existsSync(worktree)).toBe(false);
+    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('keep');
+  });
+
+  test('rejects a symlinked ancestor without touching its target', async () => {
+    const root = tempRoot();
+    const realParent = join(root, 'real-worktrees');
+    const worktree = join(realParent, worktreeId);
+    mkdirSync(worktree, { recursive: true });
+    writeFileSync(join(worktree, 'keep.txt'), 'keep');
+    const linkedParent = join(root, 'workspace', 'oauth-user', 'worktrees');
+    mkdirSync(join(root, 'workspace', 'oauth-user'), { recursive: true });
+    symlinkSync(realParent, linkedParent);
+
+    await expectInvalidWorktreeDirectory(assertNoSymlinks(join(linkedParent, worktreeId)));
+    await expectInvalidWorktreeDirectory(removeWorktreeDirectory(join(linkedParent, worktreeId)));
+    expect(readFileSync(join(worktree, 'keep.txt'), 'utf8')).toBe('keep');
+  });
+
+  test('rejects a symlinked worktree leaf without touching its target', async () => {
+    const root = tempRoot();
+    const outside = join(root, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'keep.txt'), 'keep');
+    const worktree = worktreePath(root);
+    mkdirSync(join(root, 'workspace', 'oauth-user', 'worktrees'), { recursive: true });
+    symlinkSync(outside, worktree);
+
+    await expectInvalidWorktreeDirectory(assertNoSymlinks(worktree));
+    await expectInvalidWorktreeDirectory(removeWorktreeDirectory(worktree));
+    expect(lstatSync(worktree).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('keep');
+  });
+
+  test('rejects a non-directory worktree leaf without removing it', async () => {
+    const root = tempRoot();
+    const worktree = worktreePath(root);
+    mkdirSync(join(root, 'workspace', 'oauth-user', 'worktrees'), { recursive: true });
+    writeFileSync(worktree, 'not a directory');
+
+    await expectInvalidWorktreeDirectory(assertNoSymlinks(worktree));
+    await expectInvalidWorktreeDirectory(removeWorktreeDirectory(worktree));
+    expect(readFileSync(worktree, 'utf8')).toBe('not a directory');
+  });
+
+  test('returns cleanly for a missing worktree directory', async () => {
+    const root = tempRoot();
+    const missing = worktreePath(root);
+
+    await assertNoSymlinks(missing);
+    await removeWorktreeDirectory(missing);
+  });
 });
 
 describe('worktree deletion clears the session ruleset marker', () => {

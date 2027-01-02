@@ -1,8 +1,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { parseHTML } from 'linkedom';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
+import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 jest.mock('react-markdown', () => ({
   __esModule: true,
@@ -459,55 +459,9 @@ function analysisData(
   };
 }
 
-function installDom(): { container: HTMLElement; cleanup: () => void } {
-  const { window, document } = parseHTML(
-    '<!doctype html><html><body><div id="root"></div></body></html>'
-  );
-  const installed: Record<string, unknown> = {
-    window,
-    document,
-    HTMLElement: window.HTMLElement,
-    Element: window.Element,
-    Node: window.Node,
-    Text: window.Text,
-    Comment: window.Comment,
-    DocumentFragment: window.DocumentFragment,
-    Document: window.Document,
-    SVGElement: window.SVGElement,
-    Event: window.Event,
-    CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
-    requestAnimationFrame: (callback: FrameRequestCallback) =>
-      setTimeout(() => callback(Date.now()), 0),
-    cancelAnimationFrame: (id: number) => clearTimeout(id),
-    IS_REACT_ACT_ENVIRONMENT: true,
-  };
-  const saved = Object.entries(installed).map(([name, value]) => {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
-    Object.defineProperty(globalThis, name, {
-      value,
-      configurable: true,
-      writable: true,
-    });
-    return [name, descriptor] as const;
-  });
-
-  const container = document.getElementById('root');
-  if (!container) throw new Error('linkedom root missing');
-  return {
-    container: container as HTMLElement,
-    cleanup: () => {
-      for (const [name, descriptor] of saved) {
-        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
-        else Reflect.deleteProperty(globalThis, name);
-      }
-    },
-  };
-}
-
 describe('FindingDetailDialog status polling', () => {
   let root: Root;
-  let dom: ReturnType<typeof installDom>;
+  let dom: ReturnType<typeof installLinkedom>;
 
   beforeEach(() => {
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'queueMicrotask', 'nextTick'] });
@@ -519,7 +473,13 @@ describe('FindingDetailDialog status polling', () => {
     mockRefetchStatuses.mockClear();
     mockSecurityAgentState.startingAnalysisIds = new Set<string>();
     mockSecurityAgentState.startingRemediationIds = new Set<string>();
-    dom = installDom();
+    dom = installLinkedom({
+      globals: {
+        requestAnimationFrame: (callback: FrameRequestCallback) =>
+          setTimeout(() => callback(Date.now()), 0),
+        cancelAnimationFrame: (id: number) => clearTimeout(id),
+      },
+    });
     root = createRoot(dom.container);
   });
 

@@ -6,7 +6,7 @@ import {
   runtimeProxyOriginProof,
   type CacheEntry,
 } from '../../runtime-credential-proxy-origin.js';
-import { parseOrgIdList } from '../../sandbox-id.js';
+import { isAnyIdInParsedList, parseOrgIdList } from '../../sandbox-id.js';
 import type { CloudAgentNextSecretsEnv } from '../../secrets.js';
 import {
   isRetiredSandboxProvider,
@@ -68,13 +68,7 @@ function parseEnforceIds(raw: string | undefined): ReadonlySet<string> {
 }
 
 function isOwnerEnforced(raw: string | undefined, owner: RuntimeProxyOriginOwner): boolean {
-  const ids = parseEnforceIds(raw);
-  if (ids.size === 0) return false;
-  if (ids.has('*')) return true;
-  return (
-    (owner.userId !== undefined && ids.has(owner.userId)) ||
-    (owner.orgId !== undefined && ids.has(owner.orgId))
-  );
+  return isAnyIdInParsedList(parseEnforceIds(raw), owner.userId, owner.orgId);
 }
 
 type RuntimeProxyOriginInput = {

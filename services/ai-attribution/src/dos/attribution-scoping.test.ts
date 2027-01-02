@@ -53,6 +53,7 @@ jest.mock('../../drizzle/migrations', () => {
 });
 
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { MAX_TRACK_LINE_ENTRIES } from '../schemas';
 import {
   AttributionTrackerDO,
   MAX_ATTRIBUTION_EVENT_ROWS,
@@ -507,18 +508,61 @@ describe('attribution target scoping', () => {
 });
 
 describe('attribution write batching and indexes', () => {
-  it('batches line inserts within the SQLite parameter limit and preserves every row', async () => {
+  const hexHash = (seed: number) => seed.toString(16).padStart(40, '0');
+  const line = (line_number: number, seed: number, emptyHash = false) => ({
+    line_number,
+    line_hash: emptyHash ? '' : hexHash(seed),
+  });
+
+  const bothDirectionCases = [
+    {
+      name: 'stores small inputs for both directions',
+      added: [line(0, 1), line(3, 2), line(3, 2)],
+      removed: [line(0, 3, true), line(7, 4)],
+    },
+    {
+      name: 'stores both directions at the chunk boundary',
+      added: Array.from({ length: 33 }, (_, i) => line(i, i + 10)),
+      removed: Array.from({ length: 34 }, (_, i) => line(i + 1, i + 100, i % 3 === 0)),
+    },
+    {
+      name: 'stores both directions at the supported per-direction cap',
+      added: Array.from({ length: MAX_TRACK_LINE_ENTRIES }, (_, i) =>
+        line(i === 0 ? 0 : i % 100, i % 17 === 0 ? 1 : i + 1000)
+      ),
+      removed: Array.from({ length: MAX_TRACK_LINE_ENTRIES }, (_, i) =>
+        line(i % 50, i + 5000, i % 2 === 0)
+      ),
+    },
+  ];
+
+  const singleDirectionCases = [
+    {
+      name: 'stores no line rows for empty directions',
+      added: [],
+      removed: [],
+      expectedQueries: 1,
+    },
+    {
+      name: 'stores added lines with zero line numbers and duplicates',
+      added: [line(0, 1), line(0, 1), line(2, 2)],
+      removed: [],
+      expectedQueries: 2,
+    },
+    {
+      name: 'stores removed lines including empty placeholder hashes',
+      added: [],
+      removed: [line(0, 3, true), line(4, 3, true), line(4, 4)],
+      expectedQueries: 2,
+    },
+  ];
+
+  it.each([
+    ...singleDirectionCases,
+    ...bothDirectionCases.map(item => ({ ...item, expectedQueries: 3 })),
+  ])('$name and preserves every persisted line', async ({ added, removed, expectedQueries }) => {
     const { tracker, ready, database, queryCount } = openTracker();
     await ready;
-
-    const linesAdded = Array.from({ length: 100 }, (_, i) => ({
-      line_number: i + 1,
-      line_hash: `added-${String(i).padStart(40, '0')}`,
-    }));
-    const linesRemoved = Array.from({ length: 40 }, (_, i) => ({
-      line_number: i + 1,
-      line_hash: `removed-${String(i).padStart(40, '0')}`,
-    }));
 
     const before = queryCount();
     const tracked = tracker.trackAttribution({
@@ -527,30 +571,104 @@ describe('attribution write batching and indexes', () => {
       branch: 'main',
       status: 'accepted',
       task_id: 'task-bulk',
-      lines_added: linesAdded,
-      lines_removed: linesRemoved,
+      lines_added: added,
+      lines_removed: removed,
     });
     const queries = queryCount() - before;
 
-    expect(tracked.id).toBe(1);
-    expect(tracked.linesAdded).toBe(100);
-    expect(tracked.linesRemoved).toBe(40);
-    // One metadata insert plus 33-row chunks: 4 for added, 2 for removed.
-    expect(queries).toBe(1 + Math.ceil(100 / 33) + Math.ceil(40 / 33));
+    expect(tracked).toMatchObject({
+      id: 1,
+      user_id: 'user-bulk',
+      organization_id: TARGET_A.organization_id,
+      project_id: TARGET_A.project_id,
+      branch: 'main',
+      file_path: TARGET_A.file_path,
+      status: 'accepted',
+      task_id: 'task-bulk',
+      linesAdded: added.length,
+      linesRemoved: removed.length,
+    });
+    expect(queries).toBe(expectedQueries);
 
-    const storedAdded = database
-      .prepare('SELECT line_number, line_hash FROM lines_added ORDER BY line_number')
-      .all() as SqlRow[];
-    const storedRemoved = database
-      .prepare('SELECT line_number, line_hash FROM lines_removed ORDER BY line_number')
-      .all() as SqlRow[];
-    expect(storedAdded).toHaveLength(100);
-    expect(storedRemoved).toHaveLength(40);
-    expect(storedAdded[0]).toEqual({ line_number: 1, line_hash: linesAdded[0].line_hash });
-    expect(storedAdded[99]).toEqual({ line_number: 100, line_hash: linesAdded[99].line_hash });
-    expect(storedRemoved[39]).toEqual({
-      line_number: 40,
-      line_hash: linesRemoved[39].line_hash,
+    const snapshot = tableSnapshot(database);
+    expect(snapshot.attributions_metadata).toHaveLength(1);
+    expect(snapshot.attributions_metadata[0]).toMatchObject({
+      id: tracked.id,
+      user_id: 'user-bulk',
+      organization_id: TARGET_A.organization_id,
+      project_id: TARGET_A.project_id,
+      branch: 'main',
+      file_path: TARGET_A.file_path,
+      status: 'accepted',
+      task_id: 'task-bulk',
+    });
+    expect(typeof snapshot.attributions_metadata[0].created_at).toBe('string');
+    expect(snapshot.lines_added).toEqual(
+      added.map((entry, index) => ({
+        id: index + 1,
+        attributions_metadata_id: tracked.id,
+        line_number: entry.line_number,
+        line_hash: entry.line_hash,
+      }))
+    );
+    expect(snapshot.lines_removed).toEqual(
+      removed.map((entry, index) => ({
+        id: index + 1,
+        attributions_metadata_id: tracked.id,
+        line_number: entry.line_number,
+        line_hash: entry.line_hash,
+      }))
+    );
+  });
+
+  it('uses the same write-statement count for both directions regardless of line count', async () => {
+    const counts: number[] = [];
+    for (const lines of [1, 33, 34, 100, MAX_TRACK_LINE_ENTRIES]) {
+      const { tracker, ready, queryCount } = openTracker();
+      await ready;
+      const before = queryCount();
+      tracker.trackAttribution({
+        ...TARGET_A,
+        user_id: 'user-constant',
+        branch: 'main',
+        status: 'accepted',
+        task_id: 'task-constant',
+        lines_added: Array.from({ length: lines }, (_, i) => line(i, i + 1)),
+        lines_removed: Array.from({ length: lines }, (_, i) => line(i, i + 1, true)),
+      });
+      counts.push(queryCount() - before);
+    }
+    expect(counts).toEqual([3, 3, 3, 3, 3]);
+  });
+
+  it('rolls back metadata and both line tables when the second direction insert fails', async () => {
+    const { tracker, ready, database, queryCount } = openTracker();
+    await ready;
+    database.exec(`
+      CREATE TRIGGER reject_removed BEFORE INSERT ON lines_removed
+      BEGIN
+        SELECT RAISE(ABORT, 'removed insert failed');
+      END;
+    `);
+
+    const before = queryCount();
+    expect(() =>
+      tracker.trackAttribution({
+        ...TARGET_A,
+        user_id: 'user-rollback',
+        branch: 'main',
+        status: 'accepted',
+        task_id: 'task-rollback',
+        lines_added: [line(1, 1), line(2, 2)],
+        lines_removed: [line(3, 3, true)],
+      })
+    ).toThrow(/removed insert failed/);
+
+    expect(queryCount() - before).toBe(3);
+    expect(tableSnapshot(database)).toEqual({
+      attributions_metadata: [],
+      lines_added: [],
+      lines_removed: [],
     });
   });
 
@@ -643,212 +761,6 @@ describe('attribution event read bound', () => {
       'task-newest',
       'task-latest',
     ]);
-  });
-});
-
-describe('attribution keyset pagination', () => {
-  it('walks all attribution events across pages with the same result as the full read', async () => {
-    const { tracker, ready } = openTracker();
-    await ready;
-    track(tracker, TARGET_A, 'task-1', 'main', HASH_A);
-    track(tracker, TARGET_A, 'task-2', 'feature', HASH_A_FEATURE);
-    track(tracker, TARGET_B, 'task-other', 'main', HASH_B);
-    tracker.trackAttribution({
-      ...TARGET_A,
-      user_id: 'user-empty',
-      branch: 'main',
-      status: 'accepted',
-      task_id: 'task-empty',
-      lines_added: [],
-      lines_removed: [],
-    });
-    track(tracker, TARGET_A, 'task-3', 'main', HASH_A);
-
-    const full = tracker.getAttributionEvents(TARGET_A, 'main');
-    const paged: Array<{ id: number; taskId: string | null; lineHashes: string[] }> = [];
-    let cursor: { created_at: string; id: number } | null = null;
-    let pages = 0;
-    do {
-      const page = tracker.getAttributionEventsPage(TARGET_A, {
-        branch: 'main',
-        limit: 2,
-        cursor,
-      });
-      expect(page.events.length).toBeLessThanOrEqual(2);
-      paged.push(...page.events);
-      cursor = page.nextCursor;
-      pages += 1;
-      expect(pages).toBeLessThan(10);
-    } while (cursor !== null);
-
-    expect(pages).toBe(2);
-    expect(paged).toEqual(full);
-    expect(paged.map(event => event.taskId)).toEqual(['task-1', 'task-empty', 'task-3']);
-    expect(paged.map(event => event.lineHashes)).toEqual([[HASH_A], [], [HASH_A]]);
-    const featurePage = tracker.getAttributionEventsPage(TARGET_A, {
-      branch: 'feature',
-      limit: 1,
-    });
-    expect(featurePage.events).toEqual([
-      {
-        id: full[0].id + 1,
-        taskId: 'task-2',
-        lineHashes: [HASH_A_FEATURE],
-      },
-    ]);
-  });
-
-  it('chunks the event line lookup so over 99 events stay within the parameter limit', async () => {
-    const { tracker, ready, queryCount } = openTracker();
-    await ready;
-    for (let i = 0; i < 105; i += 1) {
-      track(tracker, TARGET_A, `task-${i}`, 'main', `${i}`.padStart(40, '0'));
-    }
-
-    const before = queryCount();
-    const page = tracker.getAttributionEventsPage(TARGET_A, { limit: 105 });
-
-    expect(page.events).toHaveLength(105);
-    expect(page.nextCursor).toBeNull();
-    expect(page.events.every(event => event.lineHashes.length === 1)).toBe(true);
-    // One metadata query plus two lines_added IN queries (99 and 6 ids).
-    expect(queryCount() - before).toBe(3);
-  });
-
-  it('walks all line rows with deterministic keyset ordering and prototype-safe hashes', async () => {
-    const { tracker, ready } = openTracker();
-    await ready;
-    tracker.trackAttribution({
-      ...TARGET_A,
-      user_id: 'user-lines',
-      branch: 'main',
-      status: 'accepted',
-      task_id: 'task-lines',
-      lines_added: [
-        { line_number: 2, line_hash: 'constructor' },
-        { line_number: 1, line_hash: 'constructor' },
-        { line_number: 1, line_hash: '__proto__' },
-        { line_number: 2, line_hash: HASH_A },
-        { line_number: 1, line_hash: HASH_A },
-      ],
-      lines_removed: [],
-    });
-    track(tracker, TARGET_B, 'task-b', 'main', HASH_B);
-
-    const collected: Array<{ id: number; line_hash: string; line_number: number }> = [];
-    let cursor: { line_hash: string; line_number: number; id: number } | null = null;
-    let pages = 0;
-    do {
-      const page = tracker.getLinesAddedByHashPage(TARGET_A, { limit: 2, cursor });
-      expect(page.rows.length).toBeLessThanOrEqual(2);
-      collected.push(...page.rows);
-      cursor = page.nextCursor;
-      pages += 1;
-      expect(pages).toBeLessThan(10);
-    } while (cursor !== null);
-
-    expect(pages).toBe(3);
-    const keys: Array<[string, number, number]> = collected.map(row => [
-      row.line_hash,
-      row.line_number,
-      row.id,
-    ]);
-    expect(keys).toEqual(
-      [...keys].sort((a, b) => {
-        if (a[0] !== b[0]) return a[0] < b[0] ? -1 : 1;
-        if (a[1] !== b[1]) return a[1] - b[1];
-        return a[2] - b[2];
-      })
-    );
-    expect(collected).toHaveLength(5);
-
-    const grouped = Object.fromEntries(
-      collected.map(row => [row.line_hash, [] as number[]] as const)
-    ) as Record<string, number[]>;
-    for (const row of collected) {
-      grouped[row.line_hash].push(row.line_number);
-    }
-    const full = tracker.getLinesAddedByHash(TARGET_A);
-    expect(Object.keys(grouped)).toEqual(Object.keys(full));
-    expect(grouped).toEqual(full);
-    expect(Object.hasOwn(grouped, '__proto__')).toBe(true);
-    expect(grouped['__proto__']).toEqual([1]);
-    expect(grouped.constructor).toEqual([1, 2]);
-    expect(tracker.getLinesAddedByHashPage(TARGET_A, { branch: 'other', limit: 2 })).toEqual({
-      rows: [],
-      nextCursor: null,
-    });
-  });
-
-  it('pages duplicate (line_hash, line_number) rows in id order', async () => {
-    const { tracker, ready } = openTracker();
-    await ready;
-    const duplicateLines = Array.from({ length: 4 }, () => ({
-      line_number: 3,
-      line_hash: HASH_A,
-    }));
-    tracker.trackAttribution({
-      ...TARGET_A,
-      user_id: 'user-dup-1',
-      branch: 'main',
-      status: 'accepted',
-      task_id: 'task-dup-1',
-      lines_added: duplicateLines.slice(0, 2),
-      lines_removed: [],
-    });
-    tracker.trackAttribution({
-      ...TARGET_A,
-      user_id: 'user-dup-2',
-      branch: 'main',
-      status: 'accepted',
-      task_id: 'task-dup-2',
-      lines_added: duplicateLines.slice(2),
-      lines_removed: [],
-    });
-
-    const collected: Array<{ id: number; line_hash: string; line_number: number }> = [];
-    let cursor: { line_hash: string; line_number: number; id: number } | null = null;
-    let pages = 0;
-    do {
-      const page = tracker.getLinesAddedByHashPage(TARGET_A, { limit: 2, cursor });
-      collected.push(...page.rows);
-      cursor = page.nextCursor;
-      pages += 1;
-      expect(pages).toBeLessThan(10);
-    } while (cursor !== null);
-
-    expect(pages).toBe(2);
-    expect(collected.map(row => row.id)).toEqual([1, 2, 3, 4]);
-    expect(collected.every(row => row.line_hash === HASH_A && row.line_number === 3)).toBe(true);
-  });
-
-  it('rejects non-positive, non-safe, or overly large page limits', async () => {
-    const { tracker, ready } = openTracker();
-    await ready;
-
-    for (const limit of [
-      0,
-      -1,
-      1.5,
-      Number.NaN,
-      Number.POSITIVE_INFINITY,
-      Number.MAX_SAFE_INTEGER + 1,
-      Number.MAX_VALUE,
-      201,
-    ]) {
-      expect(() => tracker.getAttributionEventsPage(TARGET_A, { limit })).toThrow(RangeError);
-      expect(() => tracker.getLinesAddedByHashPage(TARGET_A, { limit })).toThrow(RangeError);
-    }
-  });
-
-  it('registers the paginated reads as retryable', () => {
-    const { retryable } = jest.requireMock('cloudflare:durable-objects') as {
-      retryable: jest.Mock;
-    };
-    const registered = retryable.mock.calls.flat();
-
-    expect(registered).toContain(AttributionTrackerDO.prototype.getAttributionEventsPage);
-    expect(registered).toContain(AttributionTrackerDO.prototype.getLinesAddedByHashPage);
   });
 });
 

@@ -1647,3 +1647,99 @@ describe('user exports organization scope and SSO policy', () => {
     });
   });
 });
+
+describe('user exports targeted status polling', () => {
+  async function createSsoOrganization(name: string, ownerId: string) {
+    const organization = await createTestOrganization(name, ownerId, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `${crypto.randomUUID()}.sso.example`,
+    });
+    return organization;
+  }
+
+  it('requires a signed-in session', async () => {
+    const caller = userExportsRouter.createCaller({ user: owner, authViaToken: true });
+
+    await expect(caller.statuses({ exportIds: [crypto.randomUUID()] })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+  });
+
+  it('deduplicates requested ids and rejects requests over the cap', async () => {
+    const exportId = await insertReadyExport(owner.id);
+    const caller = await createCallerForRouter(testRouter, owner.id);
+
+    const result = await caller.userExports.statuses({ exportIds: [exportId, exportId] });
+    expect(result.exports.map(record => record.id)).toEqual([exportId]);
+    expect(result.exports[0]?.requestedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+    const tooMany = Array.from({ length: 101 }, () => crypto.randomUUID());
+    await expect(caller.userExports.statuses({ exportIds: tooMany })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
+  it('completes a personal-only poll without resolving organization SSO policy', async () => {
+    await createSsoOrganization('Export Status Personal Only', owner.id);
+    const personalExportId = await insertReadyExport(owner.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+
+    const result = await caller.statuses({ exportIds: [personalExportId] });
+    expect(result.exports.map(record => record.id)).toEqual([personalExportId]);
+    expect(mockResolveSsoPolicies).not.toHaveBeenCalled();
+  });
+
+  it('does not return another user personal export or an inaccessible organization export', async () => {
+    const organization = await createSsoOrganization('Export Status Hidden', owner.id);
+    const foreignPersonalId = await insertReadyExport(stranger.id);
+    const organizationExportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+
+    const result = await caller.statuses({
+      exportIds: [foreignPersonalId, organizationExportId],
+    });
+    expect(result).toEqual({ exports: [] });
+  });
+
+  it('fails closed when an organization status lookup cannot resolve SSO policy', async () => {
+    const organization = await createSsoOrganization('Export Status SSO Unavailable', owner.id);
+    const organizationExportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    mockResolveSsoPolicies.mockRejectedValueOnce(new Error('sso policy unavailable'));
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+
+    await expect(caller.statuses({ exportIds: [organizationExportId] })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  it('limits an organization-scoped status poll to visible organization exports', async () => {
+    const signedOrganization = await createTestOrganization('Export Status Signed', owner.id, 0);
+    const foreignOrganization = await createTestOrganization('Export Status Foreign', owner.id, 0);
+    const signedExportId = await insertReadyOrganizationExport(owner.id, signedOrganization.id);
+    const foreignExportId = await insertReadyOrganizationExport(owner.id, foreignOrganization.id);
+    const personalExportId = await insertReadyExport(owner.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      signedOrganizationId: signedOrganization.id.toUpperCase(),
+    });
+
+    const result = await caller.statuses({
+      exportIds: [signedExportId, foreignExportId, personalExportId],
+    });
+    expect(result.exports.map(record => record.id)).toEqual([signedExportId]);
+  });
+});

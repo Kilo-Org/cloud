@@ -1570,6 +1570,7 @@ export async function manualEnrollContributor(input: {
   const resolvedTier = input.tier;
   const creditAmountUsd = TIER_CREDIT_USD[resolvedTier];
   const creditAmountMicrodollars = toMicrodollars(creditAmountUsd);
+  const normalizedEmail = input.email.trim().toLowerCase();
 
   // A linked Kilo account has to match the enrollment email; the account is resolved
   // before any write so a mismatched link is rejected up front.
@@ -1582,9 +1583,7 @@ export async function manualEnrollContributor(input: {
     if (!linkedKiloUser) {
       throw new Error('Kilo account not found for manual enrollment');
     }
-    if (
-      linkedKiloUser.google_user_email.trim().toLowerCase() !== input.email.trim().toLowerCase()
-    ) {
+    if (linkedKiloUser.google_user_email.trim().toLowerCase() !== normalizedEmail) {
       throw new Error('Enrollment email does not match the linked Kilo account');
     }
   }
@@ -1601,24 +1600,43 @@ export async function manualEnrollContributor(input: {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${REPO_FULL_NAME}, 0))`);
 
     // A sync pass can displace an unowned manual row by suffixing its login with
-    // "#<id>". Match both active manual rows and displaced ones whose stored login
-    // still identifies the requested handle.
+    // "#<id>". Match active and displaced unowned manual rows only when the stored
+    // email and linked Kilo account agree with the enrollment; GitHub-owned rows
+    // remain matchable by handle.
     const existingRows = await tx.execute<{ id: string }>(sql`
-      SELECT id
-      FROM contributor_champion_contributors
-      WHERE lower(github_login) = lower(${githubLogin})
+      SELECT c.id
+      FROM contributor_champion_contributors c
+      LEFT JOIN contributor_champion_memberships m ON m.contributor_id = c.id
+      WHERE (
+          lower(c.github_login) = lower(${githubLogin})
+          AND (
+            c.github_user_id IS NOT NULL
+            OR (
+              lower(btrim(c.manual_email)) = ${normalizedEmail}
+              AND (
+                m.linked_kilo_user_id IS NULL
+                OR m.linked_kilo_user_id = ${linkedKiloUserId}
+              )
+            )
+          )
+        )
         OR (
-          github_user_id IS NULL
-          AND lower(github_login) = lower(${githubLogin}::text || '#' || id::text)
+          c.github_user_id IS NULL
+          AND lower(c.github_login) = lower(${githubLogin}::text || '#' || c.id::text)
+          AND lower(btrim(c.manual_email)) = ${normalizedEmail}
+          AND (
+            m.linked_kilo_user_id IS NULL
+            OR m.linked_kilo_user_id = ${linkedKiloUserId}
+          )
         )
       ORDER BY
         CASE
-          WHEN github_user_id IS NULL AND lower(github_login) = lower(${githubLogin}) THEN 0
-          WHEN github_user_id IS NULL THEN 1
+          WHEN c.github_user_id IS NULL AND lower(c.github_login) = lower(${githubLogin}) THEN 0
+          WHEN c.github_user_id IS NULL THEN 1
           ELSE 2
         END,
-        created_at ASC,
-        id ASC
+        c.created_at ASC,
+        c.id ASC
       LIMIT 1
     `);
     const existing = existingRows.rows[0];
@@ -1628,6 +1646,19 @@ export async function manualEnrollContributor(input: {
         .set({ manual_email: input.email, updated_at: sql`now()` })
         .where(eq(contributor_champion_contributors.id, existing.id));
       return existing.id;
+    }
+
+    const blockingRows = await tx.execute<{ id: string }>(sql`
+      SELECT id
+      FROM contributor_champion_contributors
+      WHERE lower(github_login) = lower(${githubLogin})
+        AND github_user_id IS NULL
+      LIMIT 1
+    `);
+    if (blockingRows.rows[0]) {
+      throw new Error(
+        'Contributor handle is already enrolled with a different email or Kilo account'
+      );
     }
 
     const contributorRows = await tx

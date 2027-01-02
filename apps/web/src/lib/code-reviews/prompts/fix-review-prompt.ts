@@ -1,6 +1,6 @@
 import { FULL_COMMIT_SHA_CASE_INSENSITIVE_PATTERN } from '@kilocode/session-ingest-contracts';
 import type { FixReviewComment } from '@/lib/code-reviews/fix-review/select-comments';
-import { neutralizeMarkerLines } from './prompt-utils';
+import { buildMarkerPattern, neutralizeMarkerLines } from './prompt-utils';
 
 function escapeForDoubleQuotedShell(value: string): string {
   return value
@@ -12,9 +12,9 @@ function escapeForDoubleQuotedShell(value: string): string {
 
 /** Keeps a value on its own line and out of the marker format. */
 function singleLine(value: string): string {
-  return value
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ')
-    .replace(/=+\s*(?:BEGIN|END)\s+REVIEW COMMENT/gi, '-');
+  const normalized = value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ');
+  const markerPattern = buildMarkerPattern('REVIEW COMMENT');
+  return markerPattern ? normalized.replace(markerPattern, '-') : normalized;
 }
 
 /** Quotes a value as inline code without changing it: a git ref can contain backticks. */

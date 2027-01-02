@@ -38,6 +38,7 @@ const paid = vi.hoisted(() => ({
   fetchQuery: vi.fn(),
   alert: vi.fn(),
   announceForAccessibility: vi.fn(),
+  announceError: vi.fn(),
   estimate: { value: undefined as unknown },
   estimateCalls: [] as { key: string; enabled: boolean; staleTime: number | undefined }[],
   read: { offline: false, isError: false, isFetching: false },
@@ -104,6 +105,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('@/lib/a11y/announcing-toast', () => ({
+  announcingToast: { success: vi.fn(), error: paid.announceError, warning: vi.fn() },
+}));
 vi.mock('@tanstack/react-query', () => ({
   // The component only hands this to the real hook, which the mock replaces. The
   // mock marks a placeholder as present so the query stub below can tell a call
@@ -592,7 +596,7 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
   });
 });
 
-it('announces a failed save to screen readers while keeping the error toast', () => {
+it('routes a failed save through the announcing error toast', () => {
   const mounted = mount(true);
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
@@ -601,8 +605,8 @@ it('announces a failed save to screen readers while keeping the error toast', ()
   act(() => {
     onError(new Error('save failed'), {}, undefined);
   });
-  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
-  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
+  expect(paid.announceError).toHaveBeenCalledWith('Could not save setting.');
+  expect(toast.error).not.toHaveBeenCalled();
   act(() => {
     mounted.unmount();
   });
@@ -657,6 +661,51 @@ it('declines a confirm press after the account changed', async () => {
     buttons[1]?.onPress?.();
   });
   expect(paid.mutate).not.toHaveBeenCalled();
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('routes the invalid-safeguards refusal through the announcing toast', () => {
+  const mounted = mount(true);
+  const [durationField] = mounted.root.findAll(node => (node.type as string) === 'FormField');
+  if (!durationField) {
+    throw new Error('missing duration field');
+  }
+  act(() => {
+    (durationField.props.onChangeText as (value: string) => void)('not a duration');
+  });
+  const switchNode = mounted.root.find(node => (node.type as string) === 'Switch');
+  const { onValueChange } = switchNode.props as { onValueChange: (next: boolean) => void };
+  act(() => {
+    onValueChange(true);
+  });
+
+  expect(paid.announceError).toHaveBeenCalledWith('Invalid limits');
+  expect(toast.error).not.toHaveBeenCalled();
+  act(() => {
+    mounted.unmount();
+  });
+});
+
+it('renders the unavailable estimate reason through the status component', () => {
+  paid.estimate.value = {
+    canGenerate: false,
+    unavailableReason: 'spend_limit_too_low',
+    estimatedCostMicrodollars: 0,
+    maximumCostMicrodollars: 0,
+    maxDurationSeconds: 600,
+    estimateToken: 'unavailable-estimate',
+  };
+  const mounted = mount(true);
+  const statuses = mounted.root.findAll(node => (node.type as string) === 'AccessibleStatus');
+  expect(statuses).toHaveLength(1);
+  expect(statuses[0]?.props).toMatchObject({
+    message: 'agentBriefing.estimateSpendLimitTooLow',
+    tone: 'status',
+    className: 'text-xs',
+  });
+
   act(() => {
     mounted.unmount();
   });
@@ -845,7 +894,8 @@ describe('briefing estimate debounce', () => {
 
     expect(paid.alert).not.toHaveBeenCalled();
     expect(paid.mutate).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
+    expect(paid.announceError).toHaveBeenCalledWith('agentBriefing.estimateUnavailable');
+    expect(toast.error).not.toHaveBeenCalled();
     const switchNode = mounted.root.find(node => (node.type as string) === 'Switch');
     const state = switchNode.props as { accessibilityState?: { busy?: boolean } };
     expect(state.accessibilityState?.busy).toBe(false);

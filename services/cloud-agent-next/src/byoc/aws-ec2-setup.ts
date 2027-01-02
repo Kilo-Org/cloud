@@ -529,18 +529,26 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       config.egressAllocationId !== liveAllocation.data
     )
       throw new AwsSetupError('byoc_aws_egress_changed');
+    const addressLookup = liveAllocation.success
+      ? client.describeAddressDetails(liveAllocation.data, signal)
+      : undefined;
+    // Observe a speculative address rejection if resolution fails first; awaiting it below still
+    // surfaces the rejection when resolution succeeds.
+    addressLookup?.catch(() => {});
     let resolved: AwsEc2ByocConfiguration;
     let allocationId: string;
-    let address: AwsEc2Address | undefined;
+    let address: AwsEc2Address;
     try {
       resolved = await input.resolve(client);
-      if (!liveAllocation.success) throw new AwsSetupError('byoc_aws_stack_mismatch');
+      if (!liveAllocation.success || addressLookup === undefined)
+        throw new AwsSetupError('byoc_aws_stack_mismatch');
       allocationId = liveAllocation.data;
-      address = await client.describeAddressDetails(allocationId, signal);
+      const resolvedAddress = await addressLookup;
+      if (!resolvedAddress) throw new AwsSetupError('byoc_aws_stack_mismatch');
+      address = resolvedAddress;
     } catch (error) {
       throw awsEc2StackVerificationFailure(error);
     }
-    if (!address) throw new AwsSetupError('byoc_aws_stack_mismatch');
     if (config.egressIp && address.publicIp !== config.egressIp)
       throw new AwsSetupError('byoc_aws_egress_changed');
     if (
@@ -683,22 +691,27 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         controller(binding, envelope, roleArn, signal),
         readAwsEc2Release(env, ctx),
       ]);
+      const stackLookup = transport.stack(credentials, config.stackId, signal);
+      const templateUrlLookup = transport.publishedTemplate(latest.template, signal);
+      const proxyLookup = readProxyStatus(config.installation);
+      // Start stack-dependent egress verification as soon as the stack arrives, overlapping it
+      // with the template and proxy reads. Its rejection waits until those prerequisites pass.
+      const verificationLookup = stackLookup.then(stack =>
+        verifyStackAndEgress({
+          config,
+          stack,
+          credentials,
+          signal,
+          resolve: async () => assertAwsEc2Stack(stack, config),
+        })
+      );
+      verificationLookup.catch(() => {});
       const [stack, templateUrl, proxy] = await Promise.all([
-        transport.stack(credentials, config.stackId, signal),
-        transport.publishedTemplate(latest.template, signal),
-        readProxyStatus(config.installation),
+        stackLookup,
+        templateUrlLookup,
+        proxyLookup,
       ]);
-      const {
-        resolved,
-        allocationId: liveAllocationId,
-        address,
-      } = await verifyStackAndEgress({
-        config,
-        stack,
-        credentials,
-        signal,
-        resolve: async () => assertAwsEc2Stack(stack, config),
-      });
+      const { resolved, allocationId: liveAllocationId, address } = await verificationLookup;
       const tierSupport = awsEc2TierSupport(stack);
       const currentProxyAmiId = awsEc2ImageIdSchema.safeParse(
         stack.outputs[AWS_EC2_STACK_OUTPUTS.ProxyAmiId]
@@ -769,6 +782,11 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
       previous: AwsNetworkSecretRef | undefined,
       sealed: AnyEncryptedEnvelope
     ): Promise<AwsNetworkSecretRef> {
+      const controllerSignal = AbortSignal.timeout(30_000);
+      const writerLookup = secretWriter(binding, envelope, roleArn, controllerSignal);
+      // Observe a speculative rejection if decryption fails first; awaiting it below still
+      // surfaces the failure when decryption succeeds.
+      writerLookup.catch(() => {});
       let value: string;
       try {
         value = await openAwsEc2PutSecretValue({
@@ -790,8 +808,8 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
         }
         throw new AwsSetupError('byoc_aws_secret_unavailable');
       }
+      const writer = await writerLookup;
       const signal = AbortSignal.timeout(30_000);
-      const writer = await secretWriter(binding, envelope, roleArn, signal);
       try {
         return await writer.put(value, previous, signal);
       } catch {

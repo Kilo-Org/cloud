@@ -289,4 +289,68 @@ describe('setup failure attribution', () => {
     });
     expect(JSON.stringify(withFields.mock.calls)).not.toContain('upstream-body');
   });
+
+  it('starts the correct-role assumption and both external-ID probes concurrently', async () => {
+    mockedKiloRole.mockResolvedValueOnce(credentials);
+    const calls: Array<{ externalId?: string; deferred: ReturnType<typeof deferredRole> }> = [];
+    function deferredRole() {
+      let resolve!: (value: AwsCredentials) => void;
+      let reject!: (reason: unknown) => void;
+      const promise = new Promise<AwsCredentials>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      return { promise, resolve, reject };
+    }
+    mockedAssumeRole.mockImplementation(options => {
+      const pending = deferredRole();
+      calls.push({ externalId: options.externalId, deferred: pending });
+      return pending.promise;
+    });
+    const service = createAwsSetupService({});
+    const pending = service.customer(roleArn, 'external-id', AbortSignal.timeout(5_000));
+    for (let attempt = 0; attempt < 100 && calls.length < 3; attempt++) await Promise.resolve();
+    expect(calls).toHaveLength(3);
+    expect(calls.map(call => call.externalId)).toEqual(
+      expect.arrayContaining(['external-id', undefined, expect.any(String)])
+    );
+    const correct = calls.find(call => call.externalId === 'external-id');
+    for (const call of calls) {
+      if (call === correct) call.deferred.resolve(credentials);
+      else call.deferred.reject(new AwsRequestError(403, 'AccessDenied'));
+    }
+    await expect(pending).resolves.toEqual(credentials);
+  });
+
+  it('returns the correct-role failure without waiting for or adopting probe outcomes', async () => {
+    const { withFields } = captureWarnings();
+    mockedKiloRole.mockResolvedValueOnce(credentials);
+    const probeCalls: Array<{ resolve: (value: AwsCredentials) => void }> = [];
+    mockedAssumeRole.mockImplementation(options => {
+      if (options.externalId === 'external-id')
+        return Promise.reject(new AwsRequestError(403, 'AccessDenied'));
+      let resolve!: (value: AwsCredentials) => void;
+      const promise = new Promise<AwsCredentials>(res => {
+        resolve = res;
+      });
+      probeCalls.push({ resolve });
+      return promise;
+    });
+    const service = createAwsSetupService({});
+    await expect(
+      service.customer(roleArn, 'external-id', AbortSignal.timeout(5_000))
+    ).rejects.toMatchObject({
+      code: 'byoc_aws_role_unavailable',
+      cause: expect.objectContaining({ status: 403 }),
+    });
+    expect(probeCalls).toHaveLength(2);
+    for (const probe of probeCalls) probe.resolve(credentials);
+    expect(withFields).toHaveBeenCalledWith({
+      provider: 'aws',
+      stage: 'customer_role',
+      code: 'byoc_aws_role_unavailable',
+      errorName: 'AwsRequestError',
+      status: 403,
+    });
+  });
 });

@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isStrippedExecutionEnvVar } from '../../src/shared/runtime-environment.js';
+import { isStrippedExecutionEnvVar } from './execution-env.js';
 
 /**
  * One reachable `kilo serve` and the credential it requires. The URL and its

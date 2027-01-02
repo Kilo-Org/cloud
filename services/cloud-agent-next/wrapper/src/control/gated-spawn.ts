@@ -6,7 +6,7 @@ import {
   type SpawnOptionsWithoutStdio,
 } from 'node:child_process';
 import type { Writable } from 'node:stream';
-import { isStrippedExecutionEnvVar } from '../../../src/shared/runtime-environment.js';
+import { isStrippedExecutionEnvVar } from '../execution-env.js';
 
 const GATE_SCRIPT = 'IFS= read -r start && [ "$start" = start ] && exec "$@"';
 const POST_GATE_ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;

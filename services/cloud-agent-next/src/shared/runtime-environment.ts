@@ -248,22 +248,6 @@ const PLATFORM_INHERITED_ENV_VARS: Readonly<Record<string, true>> = {
   NODE_EXTRA_CA_CERTS: true,
 };
 
-const EXECUTION_RESERVED_ENV_VAR_SET: ReadonlySet<string> = new Set(EXECUTION_RESERVED_ENV_VARS);
-
-/**
- * True when an inherited or caller-supplied environment variable must be
- * stripped before launching a privileged wrapper child. Platform-inherited
- * container variables stay available; every other execution-reserved name and
- * loader/shell prefix is stripped.
- */
-export function isStrippedExecutionEnvVar(name: string): boolean {
-  if (Object.hasOwn(PLATFORM_INHERITED_ENV_VARS, name)) return false;
-  return (
-    EXECUTION_RESERVED_ENV_VAR_SET.has(name) ||
-    EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
-  );
-}
-
 /** The first reserved name among `names`, or `undefined` when none is reserved. */
 export function findReservedEnvVarName(names: Iterable<string>): string | undefined {
   for (const name of names) {

@@ -1463,10 +1463,10 @@ describe('pairing admission', () => {
 
     harness.listeners.tabUpdated?.(82, { url: PAIRING_URL }, { url: PAIRING_URL });
 
-    await vi.waitFor(() => {
-      expect(harness.removeTab).toHaveBeenCalledWith(82);
+    await vi.waitFor(async () => {
+      await expect(loadPairingNotice(harness.storage)).resolves.toBe('invalid');
     });
-    await expect(loadPairingNotice(harness.storage)).resolves.toBeNull();
+    expect(harness.removeTab).toHaveBeenCalledWith(82);
     expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toBeUndefined();
     expect(harness.sockets).toHaveLength(0);
     host.stop();

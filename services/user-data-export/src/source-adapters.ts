@@ -2342,10 +2342,17 @@ const MESSAGE_PAGE_SIZE = 500;
 const API_REQUEST_LOG_PAGE_SIZE = 10;
 
 /**
- * v2 session rows each carry a session-ingest transcript read, which can be large and is
- * fetched one row at a time, so the page is kept small for the same reason request logs are.
+ * v2 session rows each carry a session-ingest transcript read, which can be large, so the
+ * page is kept small for the same reason request logs are.
  */
 const CLI_SESSIONS_V2_PAGE_SIZE = 10;
+
+/**
+ * Per-page concurrency for payload bodies bounded only by a large per-item cap (16 MiB
+ * transcripts, 32 MiB request log payloads). Two in-flight bodies overlap the I/O without
+ * buffering a whole page of raw payloads at once inside the Worker memory budget.
+ */
+const PAGE_PAYLOAD_FETCH_CONCURRENCY = 2;
 
 /**
  * `metadata` carries the whole result set of a search, not a single value. The widest
@@ -2740,6 +2747,43 @@ function jsonValue(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   if (typeof value === 'string') return value;
   return JSON.stringify(value);
+}
+
+/**
+ * Run `read` over every item with bounded in-flight concurrency, preserving item order.
+ * Stops starting new reads after the first failure and waits for the in-flight ones to
+ * settle before rejecting, so a failed page cannot leave reads running into the next one.
+ */
+async function mapWithConcurrency<Item, Result>(
+  items: readonly Item[],
+  concurrency: number,
+  read: (item: Item) => Promise<Result>
+): Promise<Result[]> {
+  const results = new Array<Result>(items.length);
+  let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown;
+
+  const worker = async (): Promise<void> => {
+    while (!failed) {
+      const index = nextIndex;
+      if (index >= items.length) return;
+      nextIndex += 1;
+      try {
+        results[index] = await read(items[index]);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        return;
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  if (failed) throw firstError;
+  return results;
 }
 
 export type SessionTranscriptRequest = UserDataExportSessionTranscriptRequest;
@@ -3265,35 +3309,36 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             })),
           }))
         );
-        const records: ExportRecord[] = [];
-        for (const row of rows) {
-          // `session_id` is only unique per owner; include the owner so an organization export
-          // keeps distinct rows' fields and transcripts apart.
-          const id = `${row.session_id}.${row.kilo_user_id}`;
-          for (const field of row.fields) {
-            records.push({
-              source: 'cli_sessions_v2',
-              id,
-              field: field.field,
-              value: field.value,
-            });
-          }
-          const transcript = readSessionTranscript
-            ? await readSessionTranscript({
+        const transcripts = await mapWithConcurrency(rows, PAGE_PAYLOAD_FETCH_CONCURRENCY, row =>
+          readSessionTranscript
+            ? readSessionTranscript({
                 sessionId: row.session_id,
                 kiloUserId: row.kilo_user_id,
                 ...(input.subject.type === 'organization'
                   ? { organizationId: input.subject.organizationId }
                   : {}),
               })
-            : null;
-          records.push({
-            source: 'cli_sessions_v2',
-            id,
-            field: 'transcript',
-            value: transcript ?? null,
-          });
-        }
+            : Promise.resolve(null)
+        );
+        const records: ExportRecord[] = rows.flatMap((row, index) => {
+          // `session_id` is only unique per owner; include the owner so an organization export
+          // keeps distinct rows' fields and transcripts apart.
+          const id = `${row.session_id}.${row.kilo_user_id}`;
+          return [
+            ...row.fields.map(field => ({
+              source: 'cli_sessions_v2' as const,
+              id,
+              field: field.field,
+              value: field.value,
+            })),
+            {
+              source: 'cli_sessions_v2' as const,
+              id,
+              field: 'transcript',
+              value: transcripts[index] ?? null,
+            },
+          ];
+        });
         return {
           records,
           nextCursor: nextKeyCursor(rows, input.limit, row => [row.session_id, row.kilo_user_id]),
@@ -4304,12 +4349,15 @@ export function createSourceAdapters(queries: SourceAdapterQueries): SourceAdapt
             ...readFields(API_REQUEST_LOG_FIELDS, row),
           }))
         );
-        const payloads: ApiRequestLogPayload[] = [];
-        for (const row of rows) {
-          const key = apiRequestLogBlobKey(row);
-          const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
-          payloads.push(parseApiRequestLogPayload(text));
-        }
+        const payloads: ApiRequestLogPayload[] = await mapWithConcurrency(
+          rows,
+          PAGE_PAYLOAD_FETCH_CONCURRENCY,
+          async row => {
+            const key = apiRequestLogBlobKey(row);
+            const text = readApiRequestLogBlob ? await readApiRequestLogBlob(key) : null;
+            return parseApiRequestLogPayload(text);
+          }
+        );
         return {
           records: rows.flatMap((row, index) => {
             const payload = payloads[index] ?? EMPTY_API_REQUEST_LOG_PAYLOAD;

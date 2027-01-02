@@ -1534,6 +1534,141 @@ describe('canonical tab-group session storage', () => {
     expect(backing.items.get(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY)).toStrictEqual(dedicatedTabs);
   });
 
+  it('keeps a tab change written while the dedicated key is unreadable after it recovers', async () => {
+    const backing = createMemoryStorage();
+    backing.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      controllers: [
+        {
+          connectedAt: 1000,
+          controllerId: CONTROLLER_ID,
+          sessions: [
+            {
+              cliVersion: '1',
+              cwd: '/tmp',
+              openedAt: 1000,
+              sessionHandle: CONTROLLER_ID,
+              sessionId: 'session-1',
+              title: 'Old',
+            },
+          ],
+          transport: 'native',
+        },
+      ],
+      revoked: [],
+      stopped: [],
+    });
+    const dedicatedTabs = { [CONTROLLER_ID]: [1, 2] };
+    backing.items.set(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY, dedicatedTabs);
+    let unreadable = true;
+    const storage: LocalAgentStorageArea = {
+      getItem: key =>
+        unreadable && key === LOCAL_AGENT_SESSION_TABS_STORAGE_KEY
+          ? Promise.reject(new Error('tabs read failed'))
+          : backing.getItem(key),
+      removeItem: key => backing.removeItem(key),
+      setItem: (key, value) => backing.setItem(key, value),
+    };
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+    const persistence = createRegistryTabGroupPersistence(registry);
+
+    await persistence.write([
+      { ended: false, sessionHandle: CONTROLLER_ID, tabs: [7, 8], title: 'Renamed' },
+    ]);
+
+    expect(backing.items.get(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY)).toStrictEqual(dedicatedTabs);
+    const persisted = localAgentControllersSchema.parse(
+      backing.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
+    );
+    expect(persisted.controllers[0]?.sessions[0]).toMatchObject({
+      tabs: [7, 8],
+      title: 'Renamed',
+    });
+    expect(persisted.inlineTabOverrides).toStrictEqual([CONTROLLER_ID]);
+
+    unreadable = false;
+    const restarted = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+    await expect(restarted.readTabGroupSessions()).resolves.toStrictEqual([
+      { ended: false, sessionHandle: CONTROLLER_ID, tabs: [7, 8], title: 'Renamed' },
+    ]);
+
+    await createRegistryTabGroupPersistence(restarted).write([
+      { ended: false, sessionHandle: CONTROLLER_ID, tabs: [7, 8], title: 'Final' },
+    ]);
+
+    expect(
+      localAgentSessionTabsSchema.parse(backing.items.get(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY))
+    ).toStrictEqual({ [CONTROLLER_ID]: [7, 8] });
+    expect(backing.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)).not.toHaveProperty(
+      'controllers.0.sessions.0.tabs'
+    );
+    expect(backing.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)).not.toHaveProperty(
+      'inlineTabOverrides'
+    );
+  });
+
+  it('does not override the dedicated key for unchanged inline tabs written during a failure', async () => {
+    const backing = createMemoryStorage();
+    backing.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      controllers: [
+        {
+          connectedAt: 1000,
+          controllerId: CONTROLLER_ID,
+          sessions: [
+            {
+              cliVersion: '1',
+              cwd: '/tmp',
+              openedAt: 1000,
+              sessionHandle: CONTROLLER_ID,
+              sessionId: 'session-1',
+              tabs: [4, 5],
+              title: 'Old',
+            },
+          ],
+          transport: 'native',
+        },
+      ],
+      revoked: [],
+      stopped: [],
+    });
+    backing.items.set(LOCAL_AGENT_SESSION_TABS_STORAGE_KEY, { [CONTROLLER_ID]: [9] });
+    let unreadable = true;
+    const storage: LocalAgentStorageArea = {
+      getItem: key =>
+        unreadable && key === LOCAL_AGENT_SESSION_TABS_STORAGE_KEY
+          ? Promise.reject(new Error('tabs read failed'))
+          : backing.getItem(key),
+      removeItem: key => backing.removeItem(key),
+      setItem: (key, value) => backing.setItem(key, value),
+    };
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+
+    await createRegistryTabGroupPersistence(registry).write([
+      { ended: false, sessionHandle: CONTROLLER_ID, tabs: [4, 5], title: 'Renamed' },
+    ]);
+
+    unreadable = false;
+    const restarted = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+    await expect(restarted.readTabGroupSessions()).resolves.toStrictEqual([
+      { ended: false, sessionHandle: CONTROLLER_ID, tabs: [9], title: 'Renamed' },
+    ]);
+  });
+
   it('falls back to legacy inline tabs and lets the dedicated key take precedence', async () => {
     const storage = createMemoryStorage();
     storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {

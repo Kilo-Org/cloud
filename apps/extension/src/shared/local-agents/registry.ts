@@ -76,6 +76,11 @@ export const localAgentControllersSchema = z
     controllers: z.array(controllerSchema).default([]),
     /** Adoptable ended sessions, oldest first; disjoint from every live session handle. */
     endedSessions: z.array(endedSessionSchema).default([]),
+    /**
+     * Handles whose inline tabs were written while the dedicated map was
+     * unreadable, so they take precedence over that map once it is readable.
+     */
+    inlineTabOverrides: z.array(z.string()).default([]),
     /* Controllers the user disconnected. The hub announces them again after every
        reconnect, so they stay refused until their CLI connection ends. */
     revoked: z.array(z.uuid()).default([]),
@@ -189,6 +194,7 @@ export type LocalAgentSessionLookup =
 const emptyRegistryState = (): LocalAgentRegistryState => ({
   controllers: [],
   endedSessions: [],
+  inlineTabOverrides: [],
   revoked: [],
   stopped: [],
 });
@@ -216,6 +222,34 @@ const applyTabMembership = (
     ),
   };
 };
+
+const sameNumbers = (first: readonly number[], second: readonly number[]): boolean =>
+  first.length === second.length && first.every((value, index) => value === second[index]);
+
+const tabsMapOf = (state: LocalAgentRegistryState): LocalAgentSessionTabs => {
+  const tabs: LocalAgentSessionTabs = {};
+
+  for (const controller of state.controllers) {
+    for (const session of controller.sessions) {
+      if (session.tabs !== undefined) {
+        tabs[session.sessionHandle] = [...session.tabs];
+      }
+    }
+  }
+
+  for (const session of state.endedSessions) {
+    tabs[session.sessionHandle] = [...session.tabs];
+  }
+
+  return tabs;
+};
+
+/** True when the dedicated map already has the same entry for every merged handle. */
+const tabsCovered = (dedicated: LocalAgentSessionTabs, state: LocalAgentRegistryState): boolean =>
+  Object.entries(tabsMapOf(state)).every(
+    ([handle, tabs]) =>
+      Object.hasOwn(dedicated, handle) && sameNumbers(dedicated[handle] ?? [], tabs)
+  );
 
 type LoadedRegistryState = {
   readonly readable: boolean;
@@ -259,37 +293,28 @@ const loadRegistryState = async (storage: LocalAgentStorageArea): Promise<Loaded
   }
 
   const dedicatedTabs = parsedTabs !== null && parsedTabs.success ? parsedTabs.data : {};
-  const state = applyTabMembership(parsed.data, dedicatedTabs);
+  const inlineTabsByHandle = tabsMapOf(parsed.data);
+  const inlineTabOverrides = parsed.data.inlineTabOverrides.filter(handle =>
+    Object.hasOwn(inlineTabsByHandle, handle)
+  );
+  const overrideHandles = new Set(inlineTabOverrides);
+  const readableDedicatedTabs = Object.fromEntries(
+    Object.entries(dedicatedTabs).filter(([handle]) => !overrideHandles.has(handle))
+  );
+  const state = {
+    ...applyTabMembership(parsed.data, readableDedicatedTabs),
+    inlineTabOverrides,
+  };
 
   return {
     inlineTabs: hasInlineTabs(rawControllers),
     readable: true,
     state,
     tabsKeyPresent,
-    tabsPersisted: tabsKeyPresent && tabsCovered(dedicatedTabs, state),
+    tabsPersisted:
+      tabsKeyPresent && inlineTabOverrides.length === 0 && tabsCovered(dedicatedTabs, state),
     tabsReadFailed,
   };
-};
-
-const sameNumbers = (first: readonly number[], second: readonly number[]): boolean =>
-  first.length === second.length && first.every((value, index) => value === second[index]);
-
-const tabsMapOf = (state: LocalAgentRegistryState): LocalAgentSessionTabs => {
-  const tabs: LocalAgentSessionTabs = {};
-
-  for (const controller of state.controllers) {
-    for (const session of controller.sessions) {
-      if (session.tabs !== undefined) {
-        tabs[session.sessionHandle] = [...session.tabs];
-      }
-    }
-  }
-
-  for (const session of state.endedSessions) {
-    tabs[session.sessionHandle] = [...session.tabs];
-  }
-
-  return tabs;
 };
 
 const sameTabsMap = (first: LocalAgentSessionTabs, second: LocalAgentSessionTabs): boolean => {
@@ -304,32 +329,29 @@ const sameTabsMap = (first: LocalAgentSessionTabs, second: LocalAgentSessionTabs
   );
 };
 
-/** True when the dedicated map already has the same entry for every merged handle. */
-const tabsCovered = (dedicated: LocalAgentSessionTabs, state: LocalAgentRegistryState): boolean =>
-  Object.entries(tabsMapOf(state)).every(
-    ([handle, tabs]) =>
-      Object.hasOwn(dedicated, handle) && sameNumbers(dedicated[handle] ?? [], tabs)
-  );
-
 /** The watched record carries metadata only; tabs live in the dedicated key. */
 const withoutTabs = (
   state: LocalAgentRegistryState
-): z.input<typeof localAgentControllersSchema> => ({
-  ...state,
-  controllers: state.controllers.map(controller => ({
-    ...controller,
-    sessions: controller.sessions.map(session => {
-      const { tabs: _tabs, ...metadata } = session;
+): z.input<typeof localAgentControllersSchema> => {
+  const { inlineTabOverrides: _inlineTabOverrides, ...metadata } = state;
 
-      return metadata;
+  return {
+    ...metadata,
+    controllers: state.controllers.map(controller => ({
+      ...controller,
+      sessions: controller.sessions.map(session => {
+        const { tabs: _tabs, ...sessionMetadata } = session;
+
+        return sessionMetadata;
+      }),
+    })),
+    endedSessions: state.endedSessions.map(session => {
+      const { tabs: _tabs, ...sessionMetadata } = session;
+
+      return sessionMetadata;
     }),
-  })),
-  endedSessions: state.endedSessions.map(session => {
-    const { tabs: _tabs, ...metadata } = session;
-
-    return metadata;
-  }),
-});
+  };
+};
 
 const sameStringList = (first: readonly string[], second: readonly string[]): boolean =>
   first.length === second.length && first.every((value, index) => value === second[index]);
@@ -340,6 +362,7 @@ const sameRegistryMetadata = (
   second: LocalAgentRegistryState
 ): boolean => {
   if (
+    !sameStringList(first.inlineTabOverrides, second.inlineTabOverrides) ||
     !sameStringList(first.revoked, second.revoked) ||
     !sameStringList(first.stopped, second.stopped) ||
     first.controllers.length !== second.controllers.length ||
@@ -668,9 +691,41 @@ export const createLocalAgentControllerRegistry = ({
       const { next, result: value } = await task(snapshot);
 
       if (next !== undefined) {
-        const metadataChanged = !sameRegistryMetadata(snapshot.state, next);
-        const tabsChanged = !sameTabsMap(tabsMapOf(snapshot.state), tabsMapOf(next));
+        const previousTabs = tabsMapOf(snapshot.state);
+        const nextTabs = tabsMapOf(next);
         const { tabsReadFailed } = snapshot;
+        let nextState = next;
+
+        if (tabsReadFailed) {
+          // Inline tabs written while the dedicated key is unreadable must win
+          // Over its stale entries when a later read succeeds.
+          const presentHandles = new Set(Object.keys(nextTabs));
+          const overrides = snapshot.state.inlineTabOverrides.filter(handle =>
+            presentHandles.has(handle)
+          );
+          const overrideHandles = new Set(overrides);
+
+          for (const [handle, tabs] of Object.entries(nextTabs)) {
+            const previous = previousTabs[handle];
+
+            if (
+              overrideHandles.has(handle) ||
+              (previous !== undefined && sameNumbers(previous, tabs))
+            ) {
+              continue;
+            }
+
+            overrides.push(handle);
+            overrideHandles.add(handle);
+          }
+
+          nextState = { ...next, inlineTabOverrides: overrides };
+        } else if (next.inlineTabOverrides.length > 0) {
+          nextState = { ...next, inlineTabOverrides: [] };
+        }
+
+        const metadataChanged = !sameRegistryMetadata(snapshot.state, nextState);
+        const tabsChanged = !sameTabsMap(previousTabs, nextTabs);
         // A metadata write strips inline tabs, so the dedicated key must hold
         // The full map first whenever it does not already cover every handle.
         // While the dedicated key is unreadable, its contents are unknown:
@@ -681,17 +736,16 @@ export const createLocalAgentControllerRegistry = ({
           !tabsReadFailed && (tabsChanged || (writeMetadata && !snapshot.tabsPersisted));
 
         if (metadataChanged || tabsChanged) {
-          const previousTabs = tabsMapOf(snapshot.state);
           let wroteTabs = false;
 
           try {
             if (writeTabs) {
-              await writeSessionTabs(next);
+              await writeSessionTabs(nextState);
               wroteTabs = true;
             }
 
             if (writeMetadata) {
-              await writeState(next, tabsReadFailed);
+              await writeState(nextState, tabsReadFailed);
             }
           } catch (error) {
             if (wroteTabs && writeMetadata) {
@@ -705,8 +759,8 @@ export const createLocalAgentControllerRegistry = ({
           if (startGeneration === generation) {
             generation += 1;
             pendingLoad = null;
-            cache = withinCacheBounds(next)
-              ? snapshotOf(next, {
+            cache = withinCacheBounds(nextState)
+              ? snapshotOf(nextState, {
                   expiresAt: now() + DEFAULT_CACHE_TTL_MS,
                   inlineTabs: tabsReadFailed,
                   readable: true,
@@ -857,6 +911,7 @@ export const createLocalAgentControllerRegistry = ({
             entry => entry.controllerId !== controllerId
           ),
           endedSessions: appendEnded(snapshot.state, droppedSessions, now()),
+          inlineTabOverrides: snapshot.state.inlineTabOverrides,
           revoked: refuse
             ? [...snapshot.state.revoked.filter(entry => entry !== controllerId), controllerId]
             : snapshot.state.revoked,

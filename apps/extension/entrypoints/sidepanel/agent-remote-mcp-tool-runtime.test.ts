@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- remote MCP runtime tests share the storage, routing, and event fixtures across execution and revalidation coverage */
 import { describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
 import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
@@ -84,7 +85,7 @@ const createRemoteMcpStorage = (initialServers: readonly RemoteMcpServer[]) => {
   return { area, setServers };
 };
 
-const executeAgainstStorage = async ({
+const executeAgainstStorage = ({
   expectedServerUrls,
   mode,
   signal,
@@ -358,6 +359,18 @@ describe('remote MCP tool executor revalidation', () => {
     expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 
+  it('refuses when the route server is absent from the expected turn servers', async () => {
+    mocks.callRemoteMcpTool.mockClear();
+
+    const result = await executeAgainstStorage({
+      expectedServerUrls: new Map(),
+      stored: [connectedServer()],
+    });
+
+    expect(result).toStrictEqual(unavailable);
+    expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
+  });
+
   it('refuses when the signal is aborted before reading storage', async () => {
     mocks.callRemoteMcpTool.mockClear();
     const abort = new AbortController();
@@ -375,20 +388,20 @@ describe('remote MCP tool executor revalidation', () => {
   it('refuses when the signal aborts while storage is being read', async () => {
     mocks.callRemoteMcpTool.mockClear();
     const abort = new AbortController();
-    const deferred = Promise.withResolvers<unknown>();
+    const deferred = Promise.withResolvers<void>();
     const result = executeAgainstStorage({
       signal: abort.signal,
-      stored: [connectedServer()],
       storageArea: {
         getItem: () => deferred.promise,
         setItem: () => {},
       },
+      stored: [connectedServer()],
     });
 
     abort.abort();
-    deferred.resolve(undefined);
+    deferred.resolve();
 
-    expect(await result).toStrictEqual(unavailable);
+    await expect(result).resolves.toStrictEqual(unavailable);
     expect(mocks.callRemoteMcpTool).not.toHaveBeenCalled();
   });
 
@@ -396,11 +409,11 @@ describe('remote MCP tool executor revalidation', () => {
     mocks.callRemoteMcpTool.mockClear();
 
     const result = await executeAgainstStorage({
-      stored: [connectedServer()],
       storageArea: {
         getItem: () => Promise.reject(new Error('storage unavailable')),
         setItem: () => {},
       },
+      stored: [connectedServer()],
     });
 
     expect(result).toStrictEqual(unavailable);
@@ -424,12 +437,8 @@ describe('remote MCP tool executor revalidation', () => {
     });
 
     expect(result).toStrictEqual({ ok: true, value: { content: [{ text: 'ok', type: 'text' }] } });
-    expect(mocks.callRemoteMcpTool).toHaveBeenCalledWith(
-      expect.objectContaining({
-        server: expect.objectContaining({
-          auth: { token: 'rotated-token', type: 'bearer' },
-        }),
-      })
-    );
+    expect(mocks.callRemoteMcpTool.mock.calls.at(-1)?.[0]).toMatchObject({
+      server: { auth: { token: 'rotated-token', type: 'bearer' } },
+    });
   });
 });

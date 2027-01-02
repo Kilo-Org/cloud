@@ -1,6 +1,6 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { AgentMode, RemoteMcpToolCallEvent } from '@/src/shared/agent-conversation';
-import type { RemoteMcpServer, RemoteMcpStore } from '@/src/shared/remote-mcp';
+import type { RemoteMcpServer } from '@/src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '@/src/shared/remote-mcp-tools';
@@ -48,7 +48,10 @@ export const executeRemoteMcpToolCall = async ({
   readonly signal?: AbortSignal | undefined;
   readonly storageArea?: RemoteMcpStorageArea | undefined;
 }): Promise<EvalTabResult> => {
-  const unavailable = { error: `Remote MCP tool ${event.name} is no longer available.`, ok: false };
+  const unavailable: EvalTabResult = {
+    error: `Remote MCP tool ${event.name} is no longer available.`,
+    ok: false,
+  };
   const isAborted = (): boolean => signal?.aborted === true;
 
   if (isAborted()) {
@@ -57,16 +60,15 @@ export const executeRemoteMcpToolCall = async ({
 
   let currentServers = servers;
   if (storageArea !== undefined) {
-    let loaded: RemoteMcpStore;
     try {
-      loaded = await loadRemoteMcpStore(storageArea);
+      const loaded = await loadRemoteMcpStore(storageArea);
+      if (isAborted()) {
+        return unavailable;
+      }
+      currentServers = loaded.servers;
     } catch {
       return unavailable;
     }
-    if (isAborted()) {
-      return unavailable;
-    }
-    currentServers = loaded.servers;
   }
 
   const resolution = resolveRemoteMcpToolRoute(routes, event.name);
@@ -104,7 +106,7 @@ export const executeRemoteMcpToolCall = async ({
   }
 
   if (
-    expectedServerUrls?.has(currentRoute.serverId) === true &&
+    expectedServerUrls !== undefined &&
     expectedServerUrls.get(currentRoute.serverId) !== currentServer.url
   ) {
     return unavailable;

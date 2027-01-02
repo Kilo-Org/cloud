@@ -9,6 +9,7 @@ import {
   PendingLinkEmailCodeResponseSchema,
   PendingLinkErrorResponseSchema,
   PendingLinkKindSchema,
+  PendingLinkOfferWireSchema,
   PendingLinkVerifyResponseSchema,
 } from './pending-link-contract';
 
@@ -166,5 +167,55 @@ describe('pending-link response schemas', () => {
     expect(
       PendingLinkErrorResponseSchema.parse({ error: 'INVALID_CODE', attemptsLeft: 3 })
     ).toEqual({ error: 'INVALID_CODE', attemptsLeft: 3 });
+  });
+});
+
+describe('PendingLinkOfferWireSchema', () => {
+  const base = {
+    token: 'link-token',
+    provider: 'github',
+    email: 'person@example.com',
+    methods: ['google', 'passkey'],
+    emailCode: true,
+    expiresAt: '2026-11-09T12:15:00.000Z',
+  };
+
+  it('accepts UTC and offset timestamps as well as empty methods', () => {
+    expect(PendingLinkOfferWireSchema.parse(base)).toEqual(base);
+    expect(
+      PendingLinkOfferWireSchema.parse({
+        ...base,
+        methods: [],
+        expiresAt: '2026-11-09T13:15:00+01:00',
+      })
+    ).toMatchObject({ methods: [], expiresAt: '2026-11-09T13:15:00+01:00' });
+  });
+
+  it('accepts unknown future provider ids so older clients keep routing unknown methods', () => {
+    expect(
+      PendingLinkOfferWireSchema.parse({
+        ...base,
+        provider: 'future-provider',
+        methods: ['future-provider'],
+      })
+    ).toMatchObject({ provider: 'future-provider', methods: ['future-provider'] });
+  });
+
+  it('strips extra fields the server may add later', () => {
+    const parsed = PendingLinkOfferWireSchema.parse({ ...base, futureField: true });
+    expect(parsed).toEqual(base);
+    expect(parsed).not.toHaveProperty('futureField');
+  });
+
+  it.each([
+    ['an empty token', { ...base, token: '' }],
+    ['an empty provider', { ...base, provider: '' }],
+    ['an empty email', { ...base, email: '' }],
+    ['an empty methods entry', { ...base, methods: ['google', ''] }],
+    ['a non-boolean emailCode', { ...base, emailCode: 'yes' }],
+    ['a non-ISO expiry', { ...base, expiresAt: 'in 15 minutes' }],
+    ['a numeric expiry', { ...base, expiresAt: 1_700_000_000_000 }],
+  ])('rejects %s', (_label, body) => {
+    expect(PendingLinkOfferWireSchema.safeParse(body).success).toBe(false);
   });
 });

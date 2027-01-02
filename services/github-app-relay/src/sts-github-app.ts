@@ -44,6 +44,14 @@ const MAX_ERROR_REPLY_BYTES = 4 * 1024;
 const MAX_ERROR_MESSAGE_LENGTH = 512;
 /** Independent bound for compensating revocation so caller aborts and POST deadlines cannot cancel it. */
 const REVOKE_TIMEOUT_MS = 10_000;
+const REVOKE_MAX_ATTEMPTS = 3;
+const REVOKE_ATTEMPT_TIMEOUT_MS = 3_000;
+const REVOKE_BACKOFF_BASE_MS = 100;
+const HTTP_DATE_PATTERNS = [
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/,
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT$/,
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]\d \d{2}:\d{2}:\d{2} \d{4}$/,
+];
 
 export const MAX_STS_MINT_BODY_BYTES = GITHUB_APP_TOKEN_MINT_BODY_MAX_BYTES;
 const GITHUB_INSTALLATION_AUTH = /^(?:Bearer|token) +[A-Za-z0-9._~+/-]+=*$/i;
@@ -597,32 +605,161 @@ async function forwardGithubError(
   return { response, reason: null };
 }
 
+export type RelayRevocationFailureLog = {
+  event: 'github_app_relay_revocation_failure';
+  attempts: number;
+  status: number | null;
+  reason: string;
+  ms: number;
+};
+
+type ParsedRetryAfter = { kind: 'positive'; delayMs: number } | { kind: 'none' };
+
+function parseRetryAfter(header: string | null, wallNowMs: number): ParsedRetryAfter {
+  if (header === null) return { kind: 'none' };
+  const value = header.trim();
+  if (/^[0-9]+$/.test(value)) {
+    const seconds = Number(value);
+    if (!Number.isFinite(seconds)) return { kind: 'positive', delayMs: Infinity };
+    if (seconds <= 0) return { kind: 'none' };
+    return { kind: 'positive', delayMs: seconds * 1000 };
+  }
+  if (HTTP_DATE_PATTERNS.some(pattern => pattern.test(value))) {
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > wallNowMs) {
+      return { kind: 'positive', delayMs: parsed - wallNowMs };
+    }
+  }
+  return { kind: 'none' };
+}
+
+function sleepUnref(ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<void>(resolveSleep => {
+    timer = setTimeout(() => {
+      timer = undefined;
+      resolveSleep();
+    }, ms);
+    timer.unref();
+  }).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function isRetryableRevokeStatus(status: number): boolean {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599 && status !== 501);
+}
+
 async function revokeUnverifiedToken(
   fetchImpl: (url: string, init: RequestInit) => Promise<Response>,
   githubOrigin: string,
-  token: string
+  token: string,
+  onRevocationFailure?: (failure: RelayRevocationFailureLog) => void
 ): Promise<void> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => {
-    if (!controller.signal.aborted) controller.abort(new Error('revoke_deadline'));
-  }, REVOKE_TIMEOUT_MS);
-  try {
-    const response = await fetchImpl(`${githubOrigin}/installation/token`, {
-      method: 'DELETE',
-      headers: {
-        authorization: `token ${token}`,
-        accept: 'application/vnd.github+json',
-        'x-github-api-version': GITHUB_API_VERSION,
-        'user-agent': 'kilo-github-app-relay (sts)',
-      },
-      redirect: 'manual',
-      signal: controller.signal,
+  const startedAt = performance.now();
+  const deadline = startedAt + REVOKE_TIMEOUT_MS;
+  let attempts = 0;
+  let lastStatus: number | null = null;
+  const fail = (reason: string, status: number | null): void => {
+    onRevocationFailure?.({
+      event: 'github_app_relay_revocation_failure',
+      attempts,
+      status,
+      reason,
+      ms: Math.max(0, Math.round(performance.now() - startedAt)),
     });
+  };
+
+  for (let attempt = 1; attempt <= REVOKE_MAX_ATTEMPTS; attempt += 1) {
+    const remainingBefore = deadline - performance.now();
+    if (remainingBefore <= 0) {
+      fail('revocation_deadline_exceeded', lastStatus);
+      return;
+    }
+    attempts = attempt;
+    const controller = new AbortController();
+    let attemptTimedOut = false;
+    const attemptTimer = setTimeout(
+      () => {
+        attemptTimedOut = true;
+        if (!controller.signal.aborted) controller.abort(new Error('revoke_attempt_timeout'));
+      },
+      Math.min(REVOKE_ATTEMPT_TIMEOUT_MS, remainingBefore)
+    );
+    attemptTimer.unref();
+
+    let response: Response | null = null;
+    let fetchFailed = false;
+    try {
+      response = await fetchImpl(`${githubOrigin}/installation/token`, {
+        method: 'DELETE',
+        headers: {
+          authorization: `token ${token}`,
+          accept: 'application/vnd.github+json',
+          'x-github-api-version': GITHUB_API_VERSION,
+          'user-agent': 'kilo-github-app-relay (sts)',
+        },
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } catch {
+      fetchFailed = true;
+    } finally {
+      clearTimeout(attemptTimer);
+    }
+
+    if (fetchFailed || response === null) {
+      if (attempt === REVOKE_MAX_ATTEMPTS) {
+        fail(attemptTimedOut ? 'attempt_timeout' : 'transport_error', null);
+        return;
+      }
+      const remaining = deadline - performance.now();
+      const backoff = REVOKE_BACKOFF_BASE_MS * 2 ** (attempt - 1);
+      if (remaining <= 0 || backoff >= remaining) {
+        fail('revocation_deadline_exceeded', null);
+        return;
+      }
+      await sleepUnref(backoff);
+      continue;
+    }
+
+    const status = response.status;
+    lastStatus = status;
+    const retryAfterHeader = response.headers.get('retry-after');
     await cancelUpstreamBody(response);
-  } catch {
-    // Best-effort revocation; the token expires within the hour and is never returned.
-  } finally {
-    clearTimeout(timeout);
+    if (status === 204 || status === 401) return;
+
+    const retryAfter = parseRetryAfter(retryAfterHeader, Date.now());
+    const retryable =
+      isRetryableRevokeStatus(status) || (status === 403 && retryAfter.kind === 'positive');
+    if (!retryable) {
+      fail('non_retryable_status', status);
+      return;
+    }
+    if (attempt === REVOKE_MAX_ATTEMPTS) {
+      fail('retry_attempts_exhausted', status);
+      return;
+    }
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) {
+      fail('revocation_deadline_exceeded', status);
+      return;
+    }
+    let waitMs: number;
+    if (retryAfter.kind === 'positive') {
+      if (retryAfter.delayMs > remaining) {
+        fail('retry_after_exceeds_deadline', status);
+        return;
+      }
+      waitMs = retryAfter.delayMs;
+    } else {
+      waitMs = REVOKE_BACKOFF_BASE_MS * 2 ** (attempt - 1);
+      if (waitMs >= remaining) {
+        fail('revocation_deadline_exceeded', status);
+        return;
+      }
+    }
+    await sleepUnref(waitMs);
   }
 }
 
@@ -643,6 +780,7 @@ export async function forwardStsGithubAppRequest(options: {
   signal: AbortSignal;
   now: () => number;
   waitUntil?: (promise: Promise<unknown>) => void;
+  onRevocationFailure?: (failure: RelayRevocationFailureLog) => void;
 }): Promise<StsUpstreamResult> {
   const { route, githubOrigin, githubAuthorization, mintRequest, signal, now } = options;
   const headers: Record<string, string> = {
@@ -770,9 +908,12 @@ export async function forwardStsGithubAppRequest(options: {
   const scheduleRevocation = (token: string): void => {
     // The 502 does not depend on revocation; keep the in-flight slot and response off the
     // compensation path while its independent deadline still bounds the attempt.
-    const revocation = revokeUnverifiedToken(options.fetch, githubOrigin, token).catch(
-      () => undefined
-    );
+    const revocation = revokeUnverifiedToken(
+      options.fetch,
+      githubOrigin,
+      token,
+      options.onRevocationFailure
+    ).catch(() => undefined);
     options.waitUntil?.(revocation);
   };
   if (!validated.ok) {

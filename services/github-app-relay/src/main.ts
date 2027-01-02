@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { STS_GITHUB_APP_RELAY_STS_MINT, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import relayConfig from '../deploy/config.json';
-import { createRelay, type RelayDeps, type RelayLog, type StsVerifier } from './relay';
+import {
+  createRelay,
+  type RelayDeps,
+  type RelayLog,
+  type RelayRevocationFailureLog,
+  type StsVerifier,
+} from './relay';
 import { createRelayServer, type RelayInternalErrorLog } from './server';
 
 /**
@@ -34,7 +40,7 @@ function isLoopbackHost(host: string): boolean {
   return false;
 }
 
-const writeLog = (line: RelayLog | RelayInternalErrorLog) =>
+const writeLog = (line: RelayLog | RelayInternalErrorLog | RelayRevocationFailureLog) =>
   process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`);
 
 export type StartRelayOptions = {
@@ -43,7 +49,7 @@ export type StartRelayOptions = {
   port?: number;
   verifiers?: readonly StsVerifier[];
   fetch?: RelayDeps['fetch'];
-  log?: (line: RelayLog | RelayInternalErrorLog) => void;
+  log?: (line: RelayLog | RelayInternalErrorLog | RelayRevocationFailureLog) => void;
   onListening?: (port: number) => void;
   now?: () => number;
   exit?: (code: number) => void;
@@ -161,6 +167,7 @@ export function startRelay(options: StartRelayOptions = {}): RunningRelay {
     maxInFlight: options.maxInFlight,
     timeoutMs: options.timeoutMs,
     armDeadline: options.armDeadline,
+    onRevocationFailure: log,
   });
 
   const server = createRelayServer(relay, { onInternalError: log, now: options.now });

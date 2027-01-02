@@ -18,7 +18,10 @@ import {
   validateStsAppAssertion,
   type AccessTokenValidationDetail,
   type ParsedAccessTokensRequest,
+  type RelayRevocationFailureLog,
 } from './sts-github-app';
+
+export type { RelayRevocationFailureLog } from './sts-github-app';
 
 /**
  * Single-purpose relay forwarding Kilo STS's pinned GitHub App token calls (installation
@@ -75,6 +78,8 @@ export type RelayDeps = {
   now?: () => number;
   maxInFlight?: number;
   timeoutMs?: number;
+  /** Reports a terminal failure of background compensating revocation; never includes secrets. */
+  onRevocationFailure?: (failure: RelayRevocationFailureLog) => void;
   /**
    * Arms the per-request upstream deadline and returns its cancel. A test fires it by hand
    * instead of waiting for the timer.
@@ -231,6 +236,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         signal: stop.signal,
         now,
         waitUntil,
+        onRevocationFailure: deps.onRevocationFailure,
       });
       return finish(response, reason, detail);
     } finally {

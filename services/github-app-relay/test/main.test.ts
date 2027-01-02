@@ -326,6 +326,36 @@ describe('the relay process shutdown lifecycle', () => {
     expect(calls.filter(call => call.method === 'DELETE')).toHaveLength(1);
   });
 
+  it('retries a transient 503 compensating revocation over loopback HTTP until 204', async () => {
+    const leakedToken = syntheticToken('transient_revoke_503');
+    const secondRevoke = trackedDeferred();
+    let revokeCalls = 0;
+    const recorder = exitRecorder();
+    const { url, calls } = await startGithubStub({
+      onMint: res => {
+        res
+          .writeHead(201, { 'content-type': 'application/json' })
+          .end(overScopedReply(leakedToken));
+      },
+      onRevoke: res => {
+        revokeCalls += 1;
+        if (revokeCalls === 1) {
+          res.writeHead(503, { 'content-type': 'application/json' }).end('{}');
+          return;
+        }
+        res.writeHead(204).end(() => secondRevoke.resolve());
+      },
+    });
+    const { port } = await startTestRelay({ githubUrl: url, exit: recorder.exit });
+    const response = await sendMint(port);
+    expect(response.status).toBe(502);
+    await withTimeout(secondRevoke.promise, 2000, 'revocation did not retry after 503');
+    expect(process.emit('SIGTERM', 'SIGTERM')).toBe(true);
+    await withTimeout(recorder.called, 2000, 'relay did not exit after retried revocation');
+    expect(recorder.exits).toEqual([0]);
+    expect(calls.filter(call => call.method === 'DELETE')).toHaveLength(2);
+  });
+
   it('waits for both an in-flight over-scoped mint response and its scheduled revocation', async () => {
     const leakedToken = syntheticToken('inflight_mint_02');
     const mintStarted = trackedDeferred();

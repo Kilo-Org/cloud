@@ -24,6 +24,7 @@ import {
   type RelayDeps,
   type RelayLog,
   type RelayRequest,
+  type RelayRevocationFailureLog,
 } from '../src/relay';
 import { createRelayServer } from '../src/server';
 import {
@@ -1781,6 +1782,201 @@ describe('the STS Kilo Maintainer GitHub App routes', () => {
       expect(JSON.stringify(logs)).not.toContain(token);
     }
   );
+
+  function overScopedMintReply(token: string): Response {
+    return Response.json(
+      {
+        token,
+        expires_at: STS_EXPIRY,
+        repository_selection: 'selected',
+        repositories: [{ full_name: 'Kilo-Org/kilocode' }],
+        permissions: { contents: 'read', actions: 'write', metadata: 'read' },
+      },
+      { status: 201 }
+    );
+  }
+
+  async function triggerRevocation(
+    revoke: (call: number, init: RequestInit) => Promise<Response> | Response,
+    extra: Partial<RelayDeps> = {}
+  ) {
+    const token = ['ghs', 'seeded_revoke_synthetic_01'].join('_');
+    const failures: RelayRevocationFailureLog[] = [];
+    let revokes = 0;
+    const { relay, upstream, logs, background } = setup(
+      async (_url, init) => {
+        if (init.method === 'DELETE') {
+          revokes += 1;
+          return await revoke(revokes, init);
+        }
+        return overScopedMintReply(token);
+      },
+      {
+        now: () => STS_NOW,
+        onRevocationFailure: failure => failures.push({ ...failure }),
+        ...extra,
+      }
+    );
+    const response = await relay(
+      request(
+        STS_MINT_PATH,
+        {
+          [RELAY_AUTHORIZATION_HEADER]: await stsAuthorization(),
+          authorization: stsAppAssertion(),
+        },
+        {
+          method: 'POST',
+          ...jsonBody({ repositories: ['kilocode'], permissions: { contents: 'read' } }),
+        }
+      )
+    );
+    return {
+      token,
+      failures,
+      response,
+      upstream,
+      logs,
+      background,
+      revokes: () => revokes,
+    };
+  }
+
+  it('retries compensating revocation after transient 429 honoring a short Retry-After', async () => {
+    const scenario = await triggerRevocation(call => {
+      if (call === 1) {
+        return new Response(null, { status: 429, headers: { 'retry-after': '1' } });
+      }
+      return new Response(null, { status: 204 });
+    });
+    expect(scenario.response.status).toBe(502);
+    await Promise.all(scenario.background);
+    expect(scenario.revokes()).toBe(2);
+    expect(scenario.failures).toEqual([]);
+  });
+
+  it('retries compensating revocation after transient 503, transport error, and idempotent 401', async () => {
+    const scenario = await triggerRevocation(call => {
+      if (call === 1) return new Response(null, { status: 503 });
+      if (call === 2) throw new Error('synthetic revocation transport failure');
+      return new Response(null, { status: 401 });
+    });
+    expect(scenario.response.status).toBe(502);
+    await Promise.all(scenario.background);
+    expect(scenario.revokes()).toBe(3);
+    expect(scenario.failures).toEqual([]);
+  });
+
+  it('retries 403 only with a positive Retry-After and falls back when it is zero or malformed', async () => {
+    const forbidden = await triggerRevocation(call => {
+      if (call === 1) {
+        return new Response(null, { status: 403, headers: { 'retry-after': '1' } });
+      }
+      return new Response(null, { status: 204 });
+    });
+    expect(forbidden.response.status).toBe(502);
+    await Promise.all(forbidden.background);
+    expect(forbidden.revokes()).toBe(2);
+    expect(forbidden.failures).toEqual([]);
+
+    const fallback = await triggerRevocation(call => {
+      if (call === 1) {
+        return new Response(null, { status: 429, headers: { 'retry-after': '0' } });
+      }
+      if (call === 2) {
+        return new Response(null, { status: 503, headers: { 'retry-after': 'soon' } });
+      }
+      return new Response(null, { status: 204 });
+    });
+    expect(fallback.response.status).toBe(502);
+    await Promise.all(fallback.background);
+    expect(fallback.revokes()).toBe(3);
+    expect(fallback.failures).toEqual([]);
+  });
+
+  it('emits exactly one sanitized failure log when retryable revocation attempts are exhausted', async () => {
+    const scenario = await triggerRevocation(() => new Response(null, { status: 503 }));
+    expect(scenario.response.status).toBe(502);
+    await Promise.all(scenario.background);
+    expect(scenario.revokes()).toBe(3);
+    expect(scenario.failures).toHaveLength(1);
+    const failure = scenario.failures[0];
+    expect(failure).toMatchObject({
+      event: 'github_app_relay_revocation_failure',
+      attempts: 3,
+      status: 503,
+      reason: 'retry_attempts_exhausted',
+    });
+    expect(failure?.ms).toBeGreaterThanOrEqual(0);
+    expect(Object.keys(failure ?? {}).sort()).toEqual([
+      'attempts',
+      'event',
+      'ms',
+      'reason',
+      'status',
+    ]);
+    expect(JSON.stringify(failure)).not.toContain(scenario.token);
+    expect(JSON.stringify(scenario.logs)).not.toContain(scenario.token);
+  });
+
+  it.each([404, 403, 501] as const)(
+    'stops immediately and reports a failure on non-retryable HTTP %i',
+    async status => {
+      const scenario = await triggerRevocation(() => new Response(null, { status }));
+      expect(scenario.response.status).toBe(502);
+      await Promise.all(scenario.background);
+      expect(scenario.revokes()).toBe(1);
+      expect(scenario.failures).toHaveLength(1);
+      expect(scenario.failures[0]).toMatchObject({
+        event: 'github_app_relay_revocation_failure',
+        attempts: 1,
+        status,
+        reason: 'non_retryable_status',
+      });
+      expect(JSON.stringify(scenario.failures)).not.toContain(scenario.token);
+    }
+  );
+
+  it.each([
+    [429, '99999999999999999999'],
+    [503, '11'],
+    [403, 'Wed, 21 Oct 2099 07:28:00 GMT'],
+  ] as const)(
+    'stops immediately with retry_after_exceeds_deadline on HTTP %i with an oversized Retry-After',
+    async (status, retryAfter) => {
+      const scenario = await triggerRevocation(
+        () => new Response(null, { status, headers: { 'retry-after': retryAfter } })
+      );
+      expect(scenario.response.status).toBe(502);
+      await Promise.all(scenario.background);
+      expect(scenario.revokes()).toBe(1);
+      expect(scenario.failures).toHaveLength(1);
+      expect(scenario.failures[0]).toMatchObject({
+        event: 'github_app_relay_revocation_failure',
+        attempts: 1,
+        status,
+        reason: 'retry_after_exceeds_deadline',
+      });
+      expect(JSON.stringify(scenario.failures)).not.toContain(scenario.token);
+    }
+  );
+
+  it('times out a hung revocation attempt and retries it', async () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const scenario = await triggerRevocation((call, init) => {
+      signals.push(init.signal);
+      if (call === 1) {
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new Error('synthetic abort')));
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    expect(scenario.response.status).toBe(502);
+    await Promise.all(scenario.background);
+    expect(scenario.revokes()).toBe(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(scenario.failures).toEqual([]);
+  });
 
   it('returns 502 without waiting for a stalled compensating revocation and contains its failure', async () => {
     const leakedToken = ['ghs', 'stalled_revoke_synthetic_05'].join('_');

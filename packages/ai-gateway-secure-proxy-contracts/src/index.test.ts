@@ -88,6 +88,54 @@ describe('buildUpstreamOutputHeaders', () => {
     expect(headers.get('content-encoding')).toBe('identity');
     expect(headers.get('cache-control')).toBe('no-cache, no-transform');
   });
+
+  it.each([
+    [401, 'www-authenticate', 'Bearer realm="example"'],
+    [405, 'allow', 'GET, POST'],
+    [407, 'proxy-authenticate', 'Basic realm="example"'],
+  ])('forwards %s %s without mutating upstream headers', (status, headerName, value) => {
+    const source = new Response(null, {
+      status,
+      headers: { [headerName]: value, 'set-cookie': 'session=secret' },
+    });
+
+    const headers = buildUpstreamOutputHeaders(source);
+
+    expect(headers.get(headerName)).toBe(value);
+    expect(headers.get('set-cookie')).toBeNull();
+    expect(headers.get('content-encoding')).toBe('identity');
+    expect(headers.get('cache-control')).toBe('no-cache, no-transform');
+    expect(source.headers.get(headerName)).toBe(value);
+  });
+
+  it('omits absent status-required headers', () => {
+    expect(
+      buildUpstreamOutputHeaders(new Response(null, { status: 401 })).get('www-authenticate')
+    ).toBeNull();
+    expect(buildUpstreamOutputHeaders(new Response(null, { status: 405 })).get('allow')).toBeNull();
+    expect(
+      buildUpstreamOutputHeaders(new Response(null, { status: 407 })).get('proxy-authenticate')
+    ).toBeNull();
+  });
+
+  it.each([
+    [200, 'www-authenticate'],
+    [429, 'www-authenticate'],
+    [200, 'allow'],
+    [401, 'allow'],
+    [405, 'www-authenticate'],
+    [405, 'proxy-authenticate'],
+    [407, 'allow'],
+  ])('does not forward %s %s when the status does not require it', (status, headerName) => {
+    const source = new Response(null, {
+      status,
+      headers: { [headerName]: 'should-not-leak' },
+    });
+
+    const headers = buildUpstreamOutputHeaders(source);
+
+    expect(headers.get(headerName)).toBeNull();
+  });
 });
 
 describe('SecureProxyRequestBodySchema', () => {

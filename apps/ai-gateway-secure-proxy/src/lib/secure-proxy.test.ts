@@ -339,6 +339,52 @@ describe('handleSecureProxyRequest', () => {
     expect(response.headers.get('x-upstream-secret')).toBeNull();
   });
 
+  it.each([
+    [401, 'www-authenticate', 'Bearer realm="example"'],
+    [405, 'allow', 'GET, POST'],
+    [407, 'proxy-authenticate', 'Basic realm="example"'],
+  ])(
+    'relays %s responses with the required %s header and strips other headers',
+    async (status, headerName, value) => {
+      const upstream = new Response('denied', {
+        status,
+        headers: {
+          [headerName]: value,
+          'content-type': 'text/plain',
+          'set-cookie': 'upstream=1',
+          'x-upstream-secret': 'leak',
+        },
+      });
+      const { handler } = createHarness({ response: upstream });
+
+      const response = await handler(proxyRequest(VALID_UPSTREAM_BODY));
+
+      expect(response.status).toBe(status);
+      expect(response.headers.get(headerName)).toBe(value);
+      expect(response.headers.get('content-type')).toBe('text/plain');
+      expect(response.headers.get('set-cookie')).toBeNull();
+      expect(response.headers.get('x-upstream-secret')).toBeNull();
+      expect(response.headers.get('content-encoding')).toBe('identity');
+      expect(response.headers.get('cache-control')).toBe('no-cache, no-transform');
+      expect(upstream.headers.get(headerName)).toBe(value);
+    }
+  );
+
+  it('does not relay challenge headers on unrelated statuses', async () => {
+    const upstream = new Response('{"ok":true}', {
+      status: 200,
+      headers: { 'www-authenticate': 'Bearer', allow: 'GET', 'proxy-authenticate': 'Basic' },
+    });
+    const { handler } = createHarness({ response: upstream });
+
+    const response = await handler(proxyRequest(VALID_UPSTREAM_BODY));
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    expect(response.headers.get('allow')).toBeNull();
+    expect(response.headers.get('proxy-authenticate')).toBeNull();
+  });
+
   it('sets no-cache, no-transform on relayed responses without mutating upstream headers', async () => {
     const upstream = new Response('{"ok":true}', {
       status: 200,

@@ -45,6 +45,11 @@ export function clearOrganizationAuditLogQueries(queryClient: QueryClient) {
     ORGANIZATION_WITH_MEMBERS_ROOT_QUERY_KEY,
   ]) {
     void queryClient.cancelQueries({ queryKey });
+    // Reset before removing so mounted observers immediately drop the previous viewer's data
+    // instead of retaining the detached query's result until their next render.
+    for (const query of queryClient.getQueryCache().findAll({ queryKey })) {
+      query.reset();
+    }
     queryClient.removeQueries({ queryKey });
   }
 }

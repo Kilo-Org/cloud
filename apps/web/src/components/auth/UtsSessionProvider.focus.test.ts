@@ -23,6 +23,7 @@ import React, { act, createElement, useState } from 'react';
 import {
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
   environmentManager,
   focusManager,
   useQuery,
@@ -31,7 +32,12 @@ import {
 import type { Root } from 'react-dom/client';
 import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { useUser } from '@/hooks/useUser';
-import { UtsSessionProvider, useBrowserViewer, useUtsBrowserStatus } from './UtsSessionProvider';
+import {
+  UtsSessionProvider,
+  clearOrganizationAuditLogQueries,
+  useBrowserViewer,
+  useUtsBrowserStatus,
+} from './UtsSessionProvider';
 import { installLinkedom } from '@/tests/setup/installLinkedom';
 
 const START = new Date('2026-11-28T12:00:00.000Z');
@@ -1024,6 +1030,32 @@ describe('UtsSessionProvider revalidation', () => {
     expect(client?.getQueryData(unscopedProfileKey)).toBeUndefined();
     expect(client?.getQueryData(nullViewerProfileKey)).toBeUndefined();
     expect(client?.getQueryData(KILO_PASS_STATE_KEY)).toBeUndefined();
+  });
+
+  test('clears mounted organization observers before removing cached entries', () => {
+    const queryClient = new QueryClient();
+    client = queryClient;
+    for (const key of ORGANIZATION_QUERY_KEYS) {
+      queryClient.setQueryData(key, { marker: 'organization-query' });
+      let fetches = 0;
+      const observer = new QueryObserver(queryClient, {
+        queryKey: key,
+        queryFn: () => {
+          fetches += 1;
+          return { marker: 'fetched' };
+        },
+        staleTime: Infinity,
+      });
+      const unsubscribe = observer.subscribe(() => {});
+      expect(observer.getCurrentResult().data).toEqual({ marker: 'organization-query' });
+
+      clearOrganizationAuditLogQueries(queryClient);
+
+      expect(observer.getCurrentResult().data).toBeUndefined();
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+      expect(fetches).toBe(0);
+      unsubscribe();
+    }
   });
 
   test('initial session resolution preserves a hydrated device list', async () => {

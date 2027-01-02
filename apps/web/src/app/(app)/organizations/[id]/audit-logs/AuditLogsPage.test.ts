@@ -20,6 +20,7 @@ let mockViewerUserId: string | undefined = 'u1';
 const mockRoleInputs: Array<OrganizationRole | null | undefined> = [];
 const mockQueryClient = {
   cancelQueries: jest.fn(),
+  getQueryCache: jest.fn(() => ({ findAll: jest.fn(() => []) })),
   removeQueries: jest.fn(),
 };
 const mockBrowserViewer = () => ({

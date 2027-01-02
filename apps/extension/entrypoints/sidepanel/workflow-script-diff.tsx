@@ -2,7 +2,11 @@ import { memo } from 'react';
 import type { JSX } from 'react';
 import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { buildUnifiedScriptDiff } from './workflow-script-diff';
-import type { ScriptDiffHunk, ScriptDiffLineKind } from './workflow-script-diff';
+import type {
+  ScriptDiffHunk,
+  ScriptDiffLineKind,
+  ScriptLineTerminator,
+} from './workflow-script-diff';
 import { highlightScriptLine } from './workflow-script-highlight';
 import type { ScriptToken } from './workflow-script-highlight';
 
@@ -62,21 +66,58 @@ const linePrefix = (kind: ScriptDiffLineKind): string => {
   }
 };
 
+const terminatorLabel = (terminator: ScriptLineTerminator): string => {
+  switch (terminator) {
+    case '\r\n': {
+      return 'CRLF';
+    }
+    case '\r': {
+      return 'CR';
+    }
+    case '\n': {
+      return 'LF';
+    }
+    case '\u2028': {
+      return 'U+2028';
+    }
+    case '\u2029': {
+      return 'U+2029';
+    }
+  }
+};
+
+const TerminatorBadge = ({ terminator }: { terminator: ScriptLineTerminator }): JSX.Element => {
+  const label = terminatorLabel(terminator);
+  return (
+    <span
+      className="mr-1 inline-block select-none rounded-sm border border-border bg-surface-selected px-1 type-label text-foreground-muted"
+      data-leading-terminator={label}
+      title={`Line terminator: ${label}`}
+    >
+      {label}
+    </span>
+  );
+};
+
 /**
- * Memoized on primitive kind and text so rebuilds of the diff reuse the
- * rendered row (and its highlight) when the row itself did not change.
+ * Memoized on primitive kind, optional terminator, and text so rebuilds of
+ * the diff reuse the rendered row (and its highlight) when the row itself did
+ * not change.
  */
 // eslint-disable-next-line prefer-arrow-callback -- named function expression preserves component identity in React DevTools
 const DiffLine = memo(function DiffLine({
   kind,
+  leadingTerminator,
   text,
 }: {
   kind: ScriptDiffLineKind;
+  leadingTerminator?: ScriptLineTerminator | undefined;
   text: string;
 }): JSX.Element {
   return (
     <div className={lineRowClassName(kind)}>
       {linePrefix(kind)}
+      {leadingTerminator === undefined ? null : <TerminatorBadge terminator={leadingTerminator} />}
       {highlightScriptLine(text).map((span, index) => (
         // eslint-disable-next-line react/no-array-index-key -- token plus position is the stable key for a static line's spans
         <span className={syntaxClassName(span.token)} key={`${span.token}:${index}`}>
@@ -91,17 +132,19 @@ const DiffHunk = ({ hunk }: { hunk: ScriptDiffHunk }): JSX.Element => (
   <>
     <div className="whitespace-pre-wrap break-words text-foreground-subtle">{hunk.header}</div>
     {hunk.lines.map((line, index) => (
-      // eslint-disable-next-line react/no-array-index-key -- header plus position is the stable key for a static hunk's rows
-      <DiffLine key={`${hunk.header}:${index}`} kind={line.kind} text={line.text} />
+      <DiffLine
+        // eslint-disable-next-line react/no-array-index-key -- header plus position is the stable key for a static hunk's rows
+        key={`${hunk.header}:${index}`}
+        kind={line.kind}
+        leadingTerminator={line.leadingTerminator}
+        text={line.text}
+      />
     ))}
   </>
 );
 
 const PlainScriptBlock = ({ script }: { script: string }): JSX.Element => (
-  <CollapsibleCodeBlock
-    code={script.replaceAll(/\r\n|[\r\n\u2028\u2029]/g, '\n')}
-    forceExpanded={false}
-  />
+  <CollapsibleCodeBlock code={script.replaceAll(/\r\n|[\r\n\u2028\u2029]/g, '\n')} forceExpanded />
 );
 
 /**

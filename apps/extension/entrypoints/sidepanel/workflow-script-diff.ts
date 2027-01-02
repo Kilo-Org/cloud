@@ -8,8 +8,13 @@
  * separate per-line module.
  */
 export type ScriptDiffLineKind = 'context' | 'add' | 'del';
+export type ScriptLineTerminator = '\r\n' | '\r' | '\n' | '\u2028' | '\u2029';
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
-export type ScriptDiffLine = { kind: ScriptDiffLineKind; text: string };
+export type ScriptDiffLine = {
+  kind: ScriptDiffLineKind;
+  text: string;
+  leadingTerminator?: ScriptLineTerminator;
+};
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 export type ScriptDiffHunk = { header: string; lines: ScriptDiffLine[] };
 export type ScriptDiff =
@@ -84,7 +89,7 @@ const CONTROL_FLOW_KEYWORDS = new Set(['for', 'if', 'while', 'with']);
 const canonicalTerminator = (terminator: string): string =>
   terminator === '\u2028' || terminator === '\u2029' ? terminator : '';
 
-const lineTerminatorAt = (script: string, index: number): string | undefined => {
+const lineTerminatorAt = (script: string, index: number): ScriptLineTerminator | undefined => {
   const char = script[index];
   if (char === '\r') {
     return script[index + 1] === '\n' ? '\r\n' : '\r';
@@ -668,6 +673,14 @@ const mergeBlocks = (blocks: readonly ChangeBlock[]): ChangeBlock[] => {
   return merged;
 };
 
+const makeDiffLine = (kind: ScriptDiffLineKind, text: string, key: string): ScriptDiffLine => {
+  const leadingTerminator = lineTerminatorAt(key, 0);
+  if (leadingTerminator === undefined) {
+    return { kind, text };
+  }
+  return { kind, leadingTerminator, text };
+};
+
 export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): ScriptDiff => {
   if (oldScript === newScript) {
     return { kind: 'unchanged' };
@@ -725,8 +738,9 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
     const prefixEnd = Math.min(oldEnd, prefixLength);
     for (let oldIndex = oldStart; oldIndex < prefixEnd; oldIndex += 1) {
       const text = oldLines[oldIndex];
-      if (text !== undefined) {
-        lines.push({ kind: 'context', text });
+      const key = oldKeys[oldIndex];
+      if (text !== undefined && key !== undefined) {
+        lines.push(makeDiffLine('context', text, key));
       }
     }
 
@@ -764,13 +778,15 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
       }
       if (op.kind === 'add') {
         const text = newLines[op.newIndex];
-        if (text !== undefined) {
-          lines.push({ kind: 'add', text });
+        const key = newKeys[op.newIndex];
+        if (text !== undefined && key !== undefined) {
+          lines.push(makeDiffLine('add', text, key));
         }
       } else {
         const text = oldLines[op.oldIndex];
-        if (text !== undefined) {
-          lines.push({ kind: op.kind, text });
+        const key = oldKeys[op.oldIndex];
+        if (text !== undefined && key !== undefined) {
+          lines.push(makeDiffLine(op.kind, text, key));
         }
       }
       opCursor += 1;
@@ -781,8 +797,9 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
     const suffixTo = Math.min(oldEnd, oldLines.length);
     for (let oldIndex = suffixFrom; oldIndex < suffixTo; oldIndex += 1) {
       const text = oldLines[oldIndex];
-      if (text !== undefined) {
-        lines.push({ kind: 'context', text });
+      const key = oldKeys[oldIndex];
+      if (text !== undefined && key !== undefined) {
+        lines.push(makeDiffLine('context', text, key));
       }
     }
 

@@ -176,6 +176,76 @@ describe('WorkflowScriptDiff memoization', () => {
     tooLargeView.unmount();
   });
 
+  it('renders distinct terminator badges without treating literal text as a separator', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    const literalView = render(
+      <Parent
+        newScript={'const a = "U+2028";\nalert(2)'}
+        oldScript={'const a = "\\u2028";\nalert(1)'}
+        tick={0}
+      />
+    );
+    expect(literalView.container.querySelector('[data-leading-terminator]')).toBeNull();
+    expect(literalView.container.textContent).toContain('\\u2028');
+    expect(literalView.container.textContent).toContain('U+2028');
+    literalView.unmount();
+
+    for (const [separator, label] of [
+      ['\u2028', 'U+2028'],
+      ['\u2029', 'U+2029'],
+    ] as const) {
+      const view = render(<Parent newScript={`a${separator}b`} oldScript="a\nb" tick={0} />);
+      const badge = view.container.querySelector(`[data-leading-terminator="${label}"]`);
+      expect(badge?.textContent).toBe(label);
+      expect(badge?.getAttribute('title')).toContain(label);
+      expect(badge?.className).toContain('select-none');
+      view.unmount();
+    }
+
+    const rawTemplateView = render(
+      <Parent
+        newScript={'const v = String.raw`a\nb`;'}
+        oldScript={'const v = String.raw`a\r\nb`;'}
+        tick={0}
+      />
+    );
+    expect(
+      rawTemplateView.container.querySelector('[data-leading-terminator="CRLF"]')?.textContent
+    ).toBe('CRLF');
+    expect(
+      rawTemplateView.container.querySelector('[data-leading-terminator="LF"]')?.textContent
+    ).toBe('LF');
+    rawTemplateView.unmount();
+  });
+
+  it('renders full long plain scripts without collapsing in every plain-script mode', () => {
+    mockBuildDiff.mockClear();
+    mockHighlight.mockClear();
+
+    const longScript = lines(20, 'line');
+    const expectExpanded = (container: HTMLElement): void => {
+      expect(container.querySelector('button')).toBeNull();
+      expect(container.querySelector('code')?.textContent).toContain('line20');
+    };
+
+    const createView = render(<Parent newScript={longScript} oldScript={undefined} tick={0} />);
+    expectExpanded(createView.container);
+    createView.unmount();
+
+    const unchangedView = render(<Parent newScript={longScript} oldScript={longScript} tick={0} />);
+    expect(unchangedView.container.textContent).toContain('Script (unchanged)');
+    expectExpanded(unchangedView.container);
+    unchangedView.unmount();
+
+    mockBuildDiff.mockReturnValueOnce({ kind: 'tooLarge' });
+    const tooLargeView = render(<Parent newScript={longScript} oldScript="short" tick={0} />);
+    expect(tooLargeView.container.textContent).toContain('Script too large to diff line by line.');
+    expectExpanded(tooLargeView.container);
+    tooLargeView.unmount();
+  });
+
   it('highlights executable code after a line terminator inside a comment', () => {
     mockBuildDiff.mockClear();
     mockHighlight.mockClear();

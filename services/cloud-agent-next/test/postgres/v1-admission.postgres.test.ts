@@ -350,7 +350,8 @@ it.each(['workflow', 'pat'] as const)(
         repositoryAuthority: { integrationId, repositoryId: 42 },
         payer: { type: 'org', id: orgId },
       });
-      expect(adopted?.placement).toEqual({ provider: 'kilo-managed' });
+      expect(adopted?.provider).toBe('kilo-managed');
+      expect(adopted?.placement).toEqual({});
       expect(adopted?.factoryGrantId).toBe(credential === 'workflow' ? grantId : undefined);
       expect(prepare.mock.calls[0]?.[1]).toMatchObject({
         spec: { git: { url: 'https://github.com/O/R.git' } },

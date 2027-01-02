@@ -6,6 +6,8 @@ export WRANGLER_WRITE_LOGS=false
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SERVICE_DIR=$(cd "$SCRIPT_DIR/../../.." && pwd)
+# shellcheck source=test/e2e/deploy/deploy-helpers.sh
+source "$SCRIPT_DIR/deploy-helpers.sh"
 CONFIG_PATH=".wrangler/wrangler.e2e-test.jsonc"
 RENDER_SCRIPT="test/e2e/deploy/render-e2e-worker-config.mjs"
 FENCE_SCRIPT="test/e2e/deploy/e2e-worker-fence.mjs"
@@ -22,22 +24,6 @@ ALLOWED_SECRETS="INTERNAL_API_SECRET E2E_ACCESS_CLIENT_ID E2E_ACCESS_CLIENT_SECR
 # The Access service token is uploaded by an operator after the closed deploy,
 # never by CI (README.md, Closed CI path); until then the Worker refuses all traffic.
 REQUIRED_SECRETS="E2E_ACCESS_CLIENT_ID E2E_ACCESS_CLIENT_SECRET"
-
-print_command() {
-  local arg
-  local sep=""
-  printf '+ ' >&2
-  for arg in "$@"; do
-    printf '%s%q' "$sep" "$arg" >&2
-    sep=" "
-  done
-  printf '\n' >&2
-}
-
-run_service_command() {
-  print_command cd "$SERVICE_DIR" '&&' "$@"
-  (cd "$SERVICE_DIR" && "$@")
-}
 
 run_service_command_quiet() {
   print_command cd "$SERVICE_DIR" '&&' "$@"
@@ -106,33 +92,6 @@ internal_secret_source_hint() {
   printf 'A source is needed for the first deploy or to rotate the value.\n' >&2
 }
 
-read_auth_file_internal_secret() {
-  node -e '
-const fs = require("node:fs");
-const file = process.argv[1];
-let text;
-try {
-  text = fs.readFileSync(file, "utf8");
-} catch (error) {
-  process.stderr.write(`Cannot read ${file}: ${error.message}\n`);
-  process.exit(1);
-}
-let document;
-try {
-  document = JSON.parse(text);
-} catch {
-  process.stderr.write(`${file} is not valid JSON.\n`);
-  process.exit(1);
-}
-const secret = document && typeof document === "object" ? document.e2eInternalApiSecret : undefined;
-if (typeof secret !== "string" || secret.length === 0) {
-  process.stderr.write(`${file} must contain a non-empty string "e2eInternalApiSecret".\n`);
-  process.exit(1);
-}
-process.stdout.write(`${secret}\u0001`);
-' "$1"
-}
-
 # Resolve the internal secret. This is the single owner of the resolution order.
 # Returns 0 with INTERNAL_SECRET set when a source supplies a value, and 1 with
 # INTERNAL_SECRET empty when no source is configured, so that a redeploy can keep
@@ -149,7 +108,7 @@ resolve_internal_secret() {
   fi
 
   local secret
-  if ! secret=$(read_auth_file_internal_secret "$E2E_AUTH_FILE"); then
+  if ! secret=$(read_auth_file_secret "$E2E_AUTH_FILE" e2eInternalApiSecret); then
     printf 'Refusing to continue: could not read e2eInternalApiSecret from E2E_AUTH_FILE=%s.\n' \
       "$E2E_AUTH_FILE" >&2
     exit 1

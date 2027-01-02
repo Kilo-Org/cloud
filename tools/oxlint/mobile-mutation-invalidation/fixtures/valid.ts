@@ -137,3 +137,7 @@ export const voidConciseArrow = useMutation({
   mutationFn,
   onSettled: () => void queryClient.invalidateQueries(),
 });
+
+export const conciseOptionsVoidInvalidation = trpc.item.update.mutationOptions({
+  onSuccess: () => void queryClient.invalidateQueries(),
+});

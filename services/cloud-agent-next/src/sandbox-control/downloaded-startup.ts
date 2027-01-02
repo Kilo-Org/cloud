@@ -6,7 +6,11 @@ import {
 } from '../shared/control-plane-runtime-contract.js';
 import type { Env } from '../types.js';
 import { ProviderCreationError, type ProviderStartupCommand } from './provider.js';
-import { loadRuntimeRelease, RuntimeReleaseStorageError } from './runtime-release-loader.js';
+import {
+  loadRuntimeRelease,
+  RuntimeReleaseStorageError,
+  type RuntimeReleaseLoadOptions,
+} from './runtime-release-loader.js';
 import { mintRuntimeArtifactGrant } from './runtime-artifact-grant.js';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
 import {
@@ -25,10 +29,11 @@ type RuntimeReleaseFaultEnv = { ENVIRONMENT?: string; [RUNTIME_RELEASE_FAULT_ENV
 export async function loadFreshAllocationRelease(
   descriptor: string,
   bucket: Env['RUNTIME_RELEASE_BUCKET'],
-  harness: RuntimeHarness
+  harness: RuntimeHarness,
+  options?: RuntimeReleaseLoadOptions
 ) {
   if (!SHA256_PATTERN.test(descriptor)) throw new ProviderCreationError('invalid_configuration');
-  const release = await loadRuntimeRelease(descriptor, bucket);
+  const release = await loadRuntimeRelease(descriptor, bucket, options);
   if (
     release.freshAllocation !== FRESH_ALLOCATION_VERSION ||
     runtimeReleaseHarness(release) !== harness
@@ -67,6 +72,8 @@ export async function downloadedStartup(input: {
   requireFreshAllocation?: true;
   /** An attempt-scoped signing secret read shared with the wrapper launch environment. */
   readSigningSecret?: () => Promise<string | null>;
+  /** Aborts the caller's storage preflight without mutating another caller's shared load. */
+  signal?: AbortSignal;
 }): Promise<ProviderStartupCommand> {
   const faultUntil = storageFaultUntil(input.env);
   if (faultUntil !== null && Date.now() < faultUntil) {
@@ -76,9 +83,16 @@ export async function downloadedStartup(input: {
     );
   }
   const harness = input.harness ?? 'kilo';
+  const loadOptions: RuntimeReleaseLoadOptions | undefined =
+    input.signal === undefined ? undefined : { signal: input.signal };
   const release = input.requireFreshAllocation
-    ? await loadFreshAllocationRelease(input.descriptor, input.env.RUNTIME_RELEASE_BUCKET, harness)
-    : await loadRuntimeRelease(input.descriptor, input.env.RUNTIME_RELEASE_BUCKET);
+    ? await loadFreshAllocationRelease(
+        input.descriptor,
+        input.env.RUNTIME_RELEASE_BUCKET,
+        harness,
+        loadOptions
+      )
+    : await loadRuntimeRelease(input.descriptor, input.env.RUNTIME_RELEASE_BUCKET, loadOptions);
   if (runtimeReleaseHarness(release) !== harness)
     throw new ProviderCreationError('invalid_configuration');
   const secret = await Promise.resolve()

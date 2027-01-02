@@ -2,7 +2,6 @@ import type { User } from '@kilocode/db/schema';
 import { getStytchStatus, handleSignupPromotion, type SignupSource } from '@/lib/stytch';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { browserLandingPath } from '@/lib/app-link-safe-redirect';
-import { maybeInterceptWithSurvey } from '@/lib/survey-redirect';
 import { isCreditCampaignCallback } from '@/lib/credit-campaigns';
 
 export type CompleteAccountVerificationOptions = {
@@ -21,7 +20,7 @@ export type CompleteAccountVerificationResult = {
  * user without mutating state.
  */
 export function resolveAccountVerificationRedirect(
-  user: Pick<User, 'customer_source'>,
+  _user: Pick<User, 'customer_source'>,
   callbackPath: string | null
 ): string {
   const isValidCallback = callbackPath !== null && isValidCallbackPath(callbackPath);
@@ -37,7 +36,7 @@ export function resolveAccountVerificationRedirect(
   const stripCreditCampaignCallback = callbackPath !== null && callbackPath.startsWith('/c/');
   const hasUsableCallback = isValidCallback && !stripCreditCampaignCallback;
   const finalDestination = hasUsableCallback ? callbackPath : '/get-started';
-  return browserLandingPath(maybeInterceptWithSurvey(user, finalDestination));
+  return browserLandingPath(finalDestination);
 }
 
 /**

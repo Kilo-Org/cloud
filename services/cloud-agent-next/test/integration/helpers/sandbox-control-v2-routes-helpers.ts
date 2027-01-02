@@ -1,7 +1,7 @@
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { expect } from 'vitest';
+import { afterEach, expect } from 'vitest';
 import type { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import {
   allocation as allocationTable,
@@ -29,6 +29,12 @@ import { FakeWrapper } from './fake-wrapper.js';
 import { waitFor } from '../wait-for.js';
 import { watchBackground } from './sandbox-control.js';
 import { installFakeProvider } from './sandbox-seams.js';
+
+export function registerSandboxControlV2RoutesCleanup(): void {
+  afterEach(async () => {
+    await reset();
+  });
+}
 
 export const SANDBOX_ID = 'sbx__control_v2_routes';
 export const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';

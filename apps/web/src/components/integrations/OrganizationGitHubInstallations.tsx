@@ -409,7 +409,7 @@ export function OrganizationGitHubInstallations({
                               <a
                                 href={`https://github.com/apps/${githubAppName}/installations/${installation.installationId}`}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                               >
                                 Manage on GitHub <ExternalLink className="ml-auto size-3.5" />
                               </a>

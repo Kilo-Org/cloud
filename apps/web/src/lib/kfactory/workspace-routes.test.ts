@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import {
-  device_sessions,
   external_side_effect_outbox,
   kilocode_users,
   organization_memberships,
@@ -15,7 +14,6 @@ import {
 import { db as cloudDb } from '@kilocode/web-shared/lib/drizzle';
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { kfactoryBlobStore } from '@/lib/kfactory/blob';
 import type { KFactoryBlobStore } from '@/lib/kfactory/blob-store';
 import { publishKFactoryContent, stageKFactoryContent } from '@/lib/kfactory/content';
@@ -24,6 +22,7 @@ import { countKFactoryOwnerBlobRows } from '@/lib/kfactory/erasure';
 import { kfactoryStoredIdempotencyScope } from '@/lib/kfactory/idempotency';
 import { idempotencyRecords, kfactoryJournal } from '@/lib/kfactory/schema';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { createDeviceToken, memoryStore } from '@/tests/helpers/kfactory.helper';
 import { DEFAULT_KFACTORY_WORKFLOW_DEFINITION } from '@/lib/kfactory/workflows';
 import { dispatchQueuedKFactoryOrganizationErasures } from '@/lib/kfactory/organization-erasure';
 import {
@@ -42,50 +41,6 @@ jest.mock('@/lib/kfactory/database', () => ({
 }));
 
 const ORIGIN = 'https://app.kilo.ai';
-
-type MemoryStore = {
-  objects: Map<string, string>;
-  failDeletes: { current: boolean };
-  store: KFactoryBlobStore;
-};
-
-function memoryStore(): MemoryStore {
-  const objects = new Map<string, string>();
-  const failDeletes = { current: false };
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      if (failDeletes.current) throw new Error('Synthetic blob delete failure');
-      objects.delete(key);
-    },
-  };
-  return { objects, failDeletes, store };
-}
-
-async function createDeviceToken(
-  user: Parameters<typeof generateApiToken>[0],
-  organizationId?: string
-) {
-  const [session] = await cloudDb
-    .insert(device_sessions)
-    .values({ kilo_user_id: user.id })
-    .returning({ id: device_sessions.id });
-  if (!session) throw new Error('Expected a device session');
-  return generateApiToken(
-    user,
-    {
-      deviceSessionId: session.id,
-      ...(organizationId ? { organizationId } : {}),
-    },
-    { expiresIn: 3600 }
-  );
-}
 
 function apiRequest(
   token: string,

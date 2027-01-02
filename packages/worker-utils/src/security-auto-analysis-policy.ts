@@ -110,6 +110,8 @@ export {
   canAutoDismissExtraction,
   createFallbackExtraction,
   enforceExtractionGuardrails,
+  escapeUntrustedBlockText,
+  escapeUntrustedJson,
   parseExtractionResult,
 } from './security-finding-extraction';
 export type {
@@ -126,7 +128,6 @@ export {
   TriagedResultSchema,
   buildTriagePrompt,
   createFallbackTriage,
-  escapeUntrustedJson,
   enforceTriageGuardrails,
   finalizeTriageResult,
   isFallbackTriage,

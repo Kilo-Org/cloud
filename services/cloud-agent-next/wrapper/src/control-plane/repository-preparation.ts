@@ -2,6 +2,7 @@ import {
   CONTROL_PLANE_COMMAND_FAILURE_OUTPUT_MAX_LENGTH,
   CONTROL_PLANE_COMMAND_TEXT_MAX_LENGTH,
   CONTROL_PLANE_SETUP_EVENTS,
+  CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH,
   type ControlPlaneCommandFailure,
   type ControlPlaneRouteSpec,
   type ControlPlaneSetupCommandKind,
@@ -42,7 +43,7 @@ export const BITMAP_CLONE_HISTORY_DEEPEN = 200;
 const CLONE_RETRY_ATTEMPTS = 3;
 const CLONE_RETRY_BACKOFF_MS = [1_000, 2_000];
 /** Upper bound on one setup-output event so a chatty command cannot flood the wire. */
-export const SETUP_OUTPUT_EVENT_LIMIT = 8_192;
+export const SETUP_OUTPUT_EVENT_LIMIT = CONTROL_PLANE_SETUP_OUTPUT_MAX_LENGTH;
 /** Coalescing window for streamed setup output. */
 export const SETUP_OUTPUT_FLUSH_INTERVAL_MS = 250;
 /** Per-command character budget for live-streamed setup output, including the final tail. */

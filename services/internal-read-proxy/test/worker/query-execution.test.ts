@@ -33,6 +33,7 @@ const config: ProxyConfig = {
   doJurisdiction: 'eu',
   stsIssuer: 'http://localhost:8825',
   webOrigin: 'http://localhost:3000',
+  r2GrantsV2Enabled: false,
 };
 const TOKEN_ID = crypto.randomUUID();
 const REQUEST_ATTRIBUTES = {

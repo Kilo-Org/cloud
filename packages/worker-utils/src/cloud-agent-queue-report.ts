@@ -4,6 +4,10 @@ import {
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import {
+  CLOUD_AGENT_SESSION_RUN_STATUSES,
+  isCloudAgentTerminalRunStatus,
+} from '@kilocode/db/schema-types';
+import {
   CloudAgentFailureCodeSchema,
   CloudAgentFailureReasonSchema,
   CloudAgentFailureResponsibilitySchema,
@@ -11,13 +15,7 @@ import {
   WorkspaceFailureSubtypeSchema,
 } from './cloud-agent-failure';
 
-export const CloudAgentRunStatuses = [
-  'queued',
-  'accepted',
-  'completed',
-  'failed',
-  'interrupted',
-] as const;
+export const CloudAgentRunStatuses = CLOUD_AGENT_SESSION_RUN_STATUSES;
 
 export const CloudAgentRunFailureClassifications = [
   { failureStage: 'pre_dispatch', failureCode: 'sandbox_connect_failed' },
@@ -134,8 +132,7 @@ const CloudAgentRunStateSchema = z
   })
   .strict()
   .superRefine((run, ctx) => {
-    const isTerminal =
-      run.status === 'completed' || run.status === 'failed' || run.status === 'interrupted';
+    const isTerminal = isCloudAgentTerminalRunStatus(run.status);
     if (isTerminal !== (run.terminalAt !== undefined)) {
       ctx.addIssue({
         code: 'custom',

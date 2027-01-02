@@ -15,9 +15,11 @@ import {
   type KiloPassCadence,
   type KiloPassTier,
 } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import {
+  isKiloPassSubscriptionEndedStatus,
+  pickKiloPassSubscriptionForProjection,
+} from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import { dayjs } from '@kilocode/web-shared/lib/kilo-pass/dayjs';
-import { pickKiloPassSubscriptionForProjection } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 
 export type KiloPassSubscriptionState = {
   subscriptionId: string;
@@ -180,7 +182,7 @@ function projectKiloPassSubscriptionState(
   // state from the open pause event rather than the DB status. Ended
   // subscriptions ignore open pause events and keep their terminal status.
   const hasOpenPause =
-    !isStripeSubscriptionEnded(selected.status) && selected.openPauseEventId != null;
+    !isKiloPassSubscriptionEndedStatus(selected.status) && selected.openPauseEventId != null;
   const resumesAt =
     hasOpenPause && selected.openPauseResumesAt
       ? normalizeTimestampToIso(selected.openPauseResumesAt)
@@ -218,7 +220,7 @@ export async function getKiloPassStateForUser(
     // purchases, so the locked row is all the projection needs.
     if (
       !isStoreManagedProvider(locked.paymentProvider) &&
-      isStripeSubscriptionEnded(locked.status)
+      isKiloPassSubscriptionEndedStatus(locked.status)
     ) {
       return toKiloPassSubscriptionState(locked, {
         status: locked.status,

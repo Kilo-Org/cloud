@@ -1263,6 +1263,10 @@ export async function clearViewedFiles(): Promise<void> {
       lastTouchedKey = null;
       legacyFallbackMap = {};
       const kv = await loadKv();
+      // Without encrypted KV only the legacy key is deleted. Writing a durable
+      // fence here could never be removed by recordClearSuccess (no KV scope
+      // can prove the clear landed), permanently blocking the legacy fallback.
+      const preDeleteFencePersisted = kv ? await storeFence.writeClearFence(kv) : false;
       const failures: Error[] = [];
       let legacyDeleteFailed = false;
       const recordFailure = (error: unknown): void => {
@@ -1287,7 +1291,8 @@ export async function clearViewedFiles(): Promise<void> {
       if (failure !== undefined) {
         const { clearFencePersisted, legacyMarkerPersisted } = await storeFence.recordClearFailure(
           kv,
-          legacyDeleteFailed
+          legacyDeleteFailed,
+          preDeleteFencePersisted
         );
         if (!clearFencePersisted || !legacyMarkerPersisted) {
           captureTelemetry({

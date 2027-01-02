@@ -188,7 +188,7 @@ async function cleanupRelink(repoFullName: string, integrationIds: string[]): Pr
 
 function createSyncOwnerDeps() {
   return {
-    db: client.db as never,
+    db: client.db,
     gitTokenService: { getToken: vi.fn(async () => 'github-token') } as never,
     owner,
   };
@@ -395,14 +395,12 @@ describe('security sync owner lease in PostgreSQL', () => {
 
   it('denies a claim while another run holds the lease', async () => {
     const before = Date.now();
-    const claimed = await claimOwnerSyncLease(client.db as never, owner, 'holder-run', 0);
+    const claimed = await claimOwnerSyncLease(client.db, owner, 'holder-run', 0);
     expect(claimed).not.toBeNull();
     expect(claimed?.runtimeState).toMatchObject({
       sync_lease: expect.objectContaining({ runId: 'holder-run', chunkIndex: 0 }),
     });
-    await expect(
-      claimOwnerSyncLease(client.db as never, owner, 'other-run', 0)
-    ).resolves.toBeNull();
+    await expect(claimOwnerSyncLease(client.db, owner, 'other-run', 0)).resolves.toBeNull();
 
     const state = await readRuntimeState();
     const lease = state.sync_lease as { runId: string; chunkIndex: number; expiresAt: string };
@@ -417,8 +415,8 @@ describe('security sync owner lease in PostgreSQL', () => {
     const clientB = createDrizzleClient({ connectionString, ssl: false });
     try {
       const [a, b] = await Promise.all([
-        claimOwnerSyncLease(client.db as never, owner, 'run-a', 0),
-        claimOwnerSyncLease(clientB.db as never, owner, 'run-b', 0),
+        claimOwnerSyncLease(client.db, owner, 'run-a', 0),
+        claimOwnerSyncLease(clientB.db, owner, 'run-b', 0),
       ]);
       expect([a, b].filter(result => result !== null)).toHaveLength(1);
 
@@ -441,7 +439,7 @@ describe('security sync owner lease in PostgreSQL', () => {
       },
     });
 
-    const claimed = await claimOwnerSyncLease(client.db as never, owner, 'new-run', 0);
+    const claimed = await claimOwnerSyncLease(client.db, owner, 'new-run', 0);
     expect(claimed).not.toBeNull();
 
     const state = await readRuntimeState();
@@ -456,17 +454,17 @@ describe('security sync owner lease in PostgreSQL', () => {
 
     // The adopted cursor carries no chunk fence, so the new run's chunk 0 can write and complete.
     await expect(
-      writeSyncRunProgress(client.db as never, owner, progress('new-run', ['new-repo'], 0))
+      writeSyncRunProgress(client.db, owner, progress('new-run', ['new-repo'], 0))
     ).resolves.toEqual({ written: true });
     expect((await readRuntimeState()).sync_run).toMatchObject({
       completedRepos: expect.arrayContaining(['old-repo', 'new-repo']),
     });
-    await expect(
-      advanceOwnerSyncFreshness(client.db as never, owner, 'new-run', 0)
-    ).resolves.toEqual({ advanced: true });
+    await expect(advanceOwnerSyncFreshness(client.db, owner, 'new-run', 0)).resolves.toEqual({
+      advanced: true,
+    });
 
     // The displaced run cannot reclaim the lease, even at a higher chunk index.
-    await expect(claimOwnerSyncLease(client.db as never, owner, 'old-run', 7)).resolves.toBeNull();
+    await expect(claimOwnerSyncLease(client.db, owner, 'old-run', 7)).resolves.toBeNull();
   });
 
   it('continues an abandoned run from its checkpoint and completes the owner', async () => {
@@ -495,7 +493,7 @@ describe('security sync owner lease in PostgreSQL', () => {
       vi.stubGlobal('fetch', fetchStub);
 
       const result = await syncOwner({
-        db: client.db as never,
+        db: client.db,
         gitTokenService: { getToken: vi.fn(async () => 'github-token') } as never,
         owner,
         runId: 'next-run',
@@ -521,7 +519,7 @@ describe('security sync owner lease in PostgreSQL', () => {
   });
 
   it('starts a fresh cursor when a new run claims an owner without progress', async () => {
-    const claimed = await claimOwnerSyncLease(client.db as never, owner, 'first-run', 0);
+    const claimed = await claimOwnerSyncLease(client.db, owner, 'first-run', 0);
     expect(claimed).not.toBeNull();
 
     const state = await readRuntimeState();
@@ -529,17 +527,17 @@ describe('security sync owner lease in PostgreSQL', () => {
   });
 
   it('rejects foreign write, clear, and freshness mutations', async () => {
-    await claimOwnerSyncLease(client.db as never, owner, 'run-f', 0);
+    await claimOwnerSyncLease(client.db, owner, 'run-f', 0);
 
     await expect(
-      writeSyncRunProgress(client.db as never, owner, progress('other-run', ['acme/a'], 0))
+      writeSyncRunProgress(client.db, owner, progress('other-run', ['acme/a'], 0))
     ).resolves.toEqual({ written: false });
-    await expect(clearSyncRunProgress(client.db as never, owner, 'other-run', 0)).resolves.toEqual({
+    await expect(clearSyncRunProgress(client.db, owner, 'other-run', 0)).resolves.toEqual({
       cleared: false,
     });
-    await expect(
-      advanceOwnerSyncFreshness(client.db as never, owner, 'other-run', 0)
-    ).resolves.toEqual({ advanced: false });
+    await expect(advanceOwnerSyncFreshness(client.db, owner, 'other-run', 0)).resolves.toEqual({
+      advanced: false,
+    });
 
     const state = await readRuntimeState();
     expect(state.sync_lease).toMatchObject({ runId: 'run-f', chunkIndex: 0 });
@@ -549,17 +547,17 @@ describe('security sync owner lease in PostgreSQL', () => {
   });
 
   it('rejects older same-run clear and freshness and leaves state unchanged', async () => {
-    await claimOwnerSyncLease(client.db as never, owner, 'run-older', 1);
+    await claimOwnerSyncLease(client.db, owner, 'run-older', 1);
     await expect(
-      writeSyncRunProgress(client.db as never, owner, progress('run-older', ['acme/a'], 1))
+      writeSyncRunProgress(client.db, owner, progress('run-older', ['acme/a'], 1))
     ).resolves.toEqual({ written: true });
 
-    await expect(clearSyncRunProgress(client.db as never, owner, 'run-older', 0)).resolves.toEqual({
+    await expect(clearSyncRunProgress(client.db, owner, 'run-older', 0)).resolves.toEqual({
       cleared: false,
     });
-    await expect(
-      advanceOwnerSyncFreshness(client.db as never, owner, 'run-older', 0)
-    ).resolves.toEqual({ advanced: false });
+    await expect(advanceOwnerSyncFreshness(client.db, owner, 'run-older', 0)).resolves.toEqual({
+      advanced: false,
+    });
 
     const state = await readRuntimeState();
     expect(state.sync_run).toMatchObject({
@@ -573,17 +571,17 @@ describe('security sync owner lease in PostgreSQL', () => {
   });
 
   it('fences chunk writes: older rejected, equal accepted, union preserved', async () => {
-    await claimOwnerSyncLease(client.db as never, owner, 'run-c', 1);
+    await claimOwnerSyncLease(client.db, owner, 'run-c', 1);
 
     await expect(
-      writeSyncRunProgress(client.db as never, owner, {
+      writeSyncRunProgress(client.db, owner, {
         ...progress('run-c', ['acme/a'], 1),
         synced: 3,
         errors: 1,
       })
     ).resolves.toEqual({ written: true });
     await expect(
-      writeSyncRunProgress(client.db as never, owner, {
+      writeSyncRunProgress(client.db, owner, {
         ...progress('run-c', ['acme/b'], 1),
         synced: 7,
         errors: 2,
@@ -599,7 +597,7 @@ describe('security sync owner lease in PostgreSQL', () => {
     });
 
     await expect(
-      writeSyncRunProgress(client.db as never, owner, progress('run-c', ['acme/c'], 0))
+      writeSyncRunProgress(client.db, owner, progress('run-c', ['acme/c'], 0))
     ).resolves.toEqual({ written: false });
 
     state = await readRuntimeState();
@@ -611,33 +609,33 @@ describe('security sync owner lease in PostgreSQL', () => {
   });
 
   it('guards release by run id and chunk fence', async () => {
-    await claimOwnerSyncLease(client.db as never, owner, 'run-r', 2);
+    await claimOwnerSyncLease(client.db, owner, 'run-r', 2);
 
-    await expect(releaseOwnerSyncLease(client.db as never, owner, 'other-run', 2)).resolves.toEqual(
-      { released: false }
-    );
-    await expect(releaseOwnerSyncLease(client.db as never, owner, 'run-r', 1)).resolves.toEqual({
+    await expect(releaseOwnerSyncLease(client.db, owner, 'other-run', 2)).resolves.toEqual({
       released: false,
     });
-    await expect(releaseOwnerSyncLease(client.db as never, owner, 'run-r', 2)).resolves.toEqual({
+    await expect(releaseOwnerSyncLease(client.db, owner, 'run-r', 1)).resolves.toEqual({
+      released: false,
+    });
+    await expect(releaseOwnerSyncLease(client.db, owner, 'run-r', 2)).resolves.toEqual({
       released: true,
     });
     expect((await readRuntimeState()).sync_lease).toBeUndefined();
   });
 
   it('completion sets last_completed_run_id and removes the cursor', async () => {
-    await claimOwnerSyncLease(client.db as never, owner, 'run-done', 0);
+    await claimOwnerSyncLease(client.db, owner, 'run-done', 0);
 
-    await expect(
-      advanceOwnerSyncFreshness(client.db as never, owner, 'run-done', 0)
-    ).resolves.toEqual({ advanced: true });
+    await expect(advanceOwnerSyncFreshness(client.db, owner, 'run-done', 0)).resolves.toEqual({
+      advanced: true,
+    });
 
     const state = await readRuntimeState();
     expect(state.last_completed_run_id).toBe('run-done');
     expect(state.sync_run).toBeUndefined();
     expect(typeof state.last_synced_at).toBe('string');
 
-    await expect(releaseOwnerSyncLease(client.db as never, owner, 'run-done', 0)).resolves.toEqual({
+    await expect(releaseOwnerSyncLease(client.db, owner, 'run-done', 0)).resolves.toEqual({
       released: true,
     });
 
@@ -645,7 +643,7 @@ describe('security sync owner lease in PostgreSQL', () => {
       throw new Error('getToken must not be called for a completed redelivery');
     });
     const redelivered = await syncOwner({
-      db: client.db as never,
+      db: client.db,
       gitTokenService: { getToken } as never,
       owner,
       runId: 'run-done',
@@ -664,13 +662,13 @@ describe('security sync owner lease in PostgreSQL', () => {
   });
 
   it('returns staleChunk for an older same-run delivery without minting a token', async () => {
-    await claimOwnerSyncLease(client.db as never, owner, 'run-stale', 2);
+    await claimOwnerSyncLease(client.db, owner, 'run-stale', 2);
     const getToken = vi.fn(async () => 'github-token');
     const fetchStub = vi.fn();
     vi.stubGlobal('fetch', fetchStub);
 
     const result = await syncOwner({
-      db: client.db as never,
+      db: client.db,
       gitTokenService: { getToken } as never,
       owner,
       runId: 'run-stale',
@@ -819,7 +817,7 @@ describe('security sync owner lease in PostgreSQL', () => {
         );
       }
 
-      await expect(getOwnerConfig(client.db as never, owner)).resolves.toEqual({
+      await expect(getOwnerConfig(client.db, owner)).resolves.toEqual({
         unavailable: 'GITHUB_TOKEN_UNAVAILABLE',
       });
       const getToken = vi.fn(async () => 'github-token');
@@ -828,7 +826,7 @@ describe('security sync owner lease in PostgreSQL', () => {
 
       await expect(
         syncOwner({
-          db: client.db as never,
+          db: client.db,
           gitTokenService: { getToken } as never,
           owner,
           runId: `ineligible-${condition}`,
@@ -1114,7 +1112,7 @@ describe('security sync owner lease in PostgreSQL', () => {
 
     function syncDeps() {
       return {
-        db: client.db as never,
+        db: client.db,
         gitTokenService: {
           getToken: vi.fn(async (installationId: string) => `token-${installationId}`),
         } as never,
@@ -1284,7 +1282,7 @@ describe('security sync owner lease in PostgreSQL', () => {
         );
         const first = syncOwner({
           ...syncDeps(),
-          db: firstClient.db as never,
+          db: firstClient.db,
           runId: 'provenance-race-first',
         }).catch(() => null);
         await until(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`);
@@ -1947,7 +1945,7 @@ describe('security sync owner lease in PostgreSQL', () => {
         });
         const first = syncOwner({
           ...syncDeps(),
-          db: firstClient.db as never,
+          db: firstClient.db,
           runId: 'provenance-adopt-first',
         }).catch(() => null);
         await until(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`);

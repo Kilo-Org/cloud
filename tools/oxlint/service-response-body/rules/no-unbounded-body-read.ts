@@ -131,11 +131,54 @@ function isGlobalIdentifier(
   return variable === null || !hasUserDefinition(variable);
 }
 
-function calleeIsGlobalFetch(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+function typeNameIsFetch(nameNode: unknown): boolean {
+  if (!isNode(nameNode)) return false;
+  if (nameNode.type === 'Identifier') return nameNode.name === 'fetch';
+  if (nameNode.type !== 'TSQualifiedName') return false;
+  const left = (nameNode as { left?: unknown }).left;
+  const right = (nameNode as { right?: unknown }).right;
+  return (
+    isNode(left) &&
+    left.type === 'Identifier' &&
+    left.name === 'globalThis' &&
+    isNode(right) &&
+    right.type === 'Identifier' &&
+    right.name === 'fetch'
+  );
+}
+
+function isTypeOfFetchAnnotation(annotation: unknown): boolean {
+  if (!isNode(annotation)) return false;
+  if (annotation.type === 'TSTypeAnnotation') {
+    return isTypeOfFetchAnnotation((annotation as { typeAnnotation?: unknown }).typeAnnotation);
+  }
+  if (annotation.type !== 'TSTypeQuery') return false;
+  return typeNameIsFetch((annotation as { exprName?: unknown }).exprName);
+}
+
+function isIdentifierDefaultedToGlobalFetch(
+  sourceCode: SourceCode,
+  identifier: ESTree.Identifier,
+  seen: SeenSet
+): boolean | null {
+  const parent = identifier.parent;
+  if (parent?.type !== 'AssignmentPattern' || parent.left !== identifier) return null;
+  return calleeIsGlobalFetch(sourceCode, parent.right, seen);
+}
+
+function calleeIsGlobalFetch(
+  sourceCode: SourceCode,
+  expression: ESTree.Expression,
+  seen: SeenSet = new Set()
+): boolean {
   const target = unwrap(expression);
   switch (target.type) {
-    case 'Identifier':
-      return isGlobalIdentifier(sourceCode, target, 'fetch');
+    case 'Identifier': {
+      if (isGlobalIdentifier(sourceCode, target, 'fetch')) return true;
+      const variable = resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
+      if (variable === null || !hasUserDefinition(variable)) return false;
+      return isInjectedFetchVariable(sourceCode, variable, seen);
+    }
     case 'MemberExpression': {
       if (memberPropertyName(target) !== 'fetch') return false;
       const object = unwrap(target.object as ESTree.Expression);
@@ -143,17 +186,17 @@ function calleeIsGlobalFetch(sourceCode: SourceCode, expression: ESTree.Expressi
     }
     case 'LogicalExpression':
       return (
-        calleeIsGlobalFetch(sourceCode, target.left) ||
-        calleeIsGlobalFetch(sourceCode, target.right)
+        calleeIsGlobalFetch(sourceCode, target.left, seen) ||
+        calleeIsGlobalFetch(sourceCode, target.right, seen)
       );
     case 'ConditionalExpression':
       return (
-        calleeIsGlobalFetch(sourceCode, target.consequent) ||
-        calleeIsGlobalFetch(sourceCode, target.alternate)
+        calleeIsGlobalFetch(sourceCode, target.consequent, seen) ||
+        calleeIsGlobalFetch(sourceCode, target.alternate, seen)
       );
     case 'SequenceExpression': {
       const last = target.expressions[target.expressions.length - 1];
-      return last !== undefined && calleeIsGlobalFetch(sourceCode, last);
+      return last !== undefined && calleeIsGlobalFetch(sourceCode, last, seen);
     }
     default:
       return false;
@@ -180,6 +223,38 @@ function variableWriteExpressions(variable: Variable): ESTree.Expression[] {
     }
   }
   return expressions;
+}
+
+const INJECTED_FETCH_PARAMETER_NAMES = new Set(['fetchImpl', 'fetchImplementation']);
+
+function isInjectedFetchVariable(
+  sourceCode: SourceCode,
+  variable: Variable,
+  seen: SeenSet
+): boolean {
+  if (seen.has(variable)) return false;
+  const nextSeen = new Set(seen);
+  nextSeen.add(variable);
+  const isParameter = variable.defs.some(
+    definition => (definition as { type: string }).type === 'Parameter'
+  );
+  for (const identifier of variable.identifiers) {
+    const defaulted = isIdentifierDefaultedToGlobalFetch(sourceCode, identifier, nextSeen);
+    if (defaulted !== null) {
+      if (defaulted) return true;
+      continue;
+    }
+    if (
+      isParameter &&
+      INJECTED_FETCH_PARAMETER_NAMES.has(identifier.name) &&
+      isTypeOfFetchAnnotation((identifier as { typeAnnotation?: unknown }).typeAnnotation)
+    ) {
+      return true;
+    }
+  }
+  return variableWriteExpressions(variable).some(candidate =>
+    calleeIsGlobalFetch(sourceCode, candidate, nextSeen)
+  );
 }
 
 function functionNodeForParameter(variable: Variable): ESTree.Node | null {
@@ -331,6 +406,10 @@ function calleeIsFetchWithTimeout(sourceCode: SourceCode, expression: ESTree.Exp
   return calleeIsExternalNamedFunction(sourceCode, expression, 'fetchWithTimeout');
 }
 
+function calleeIsFetchWithinBudget(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return calleeIsExternalNamedFunction(sourceCode, expression, 'fetchWithinBudget');
+}
+
 function calleeIsPostWeb(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
   return calleeIsExternalNamedFunction(sourceCode, expression, 'postWeb');
 }
@@ -477,6 +556,7 @@ function isFetchResponse(
     case 'CallExpression': {
       if (calleeIsGlobalFetch(sourceCode, target.callee)) return true;
       if (calleeIsFetchWithTimeout(sourceCode, target.callee)) return true;
+      if (calleeIsFetchWithinBudget(sourceCode, target.callee)) return true;
       if (calleeIsServiceBindingFetch(target.callee)) return true;
       const helper = calleeSameFileFunction(sourceCode, target.callee);
       if (helper !== null && functionReturnsFetchResponse(sourceCode, helper, seen)) return true;
@@ -539,17 +619,18 @@ function isCalleeOfCall(member: ESTree.MemberExpression): boolean {
 
 /**
  * Forbid unbounded whole-body reads (`json`, `text`, `arrayBuffer`, `blob`,
- * `formData`, `bytes`) on outbound fetch and service-binding responses; read
- * `response.body` through `readBoundedJsonBody`, `readBoundedBytes`,
- * `readBoundedStream`, or a service's bounded text reader instead so a large or
- * slow upstream body cannot buffer unbounded bytes.
+ * `formData`, `bytes`) on outbound fetch, `fetchWithinBudget`, and
+ * service-binding responses; read `response.body` through
+ * `readBoundedJsonBody`, `readBoundedBytes`, `readBoundedStream`, or a service's
+ * bounded text reader instead so a large or slow upstream body cannot buffer
+ * unbounded bytes.
  */
 export const noUnboundedBodyReadRule = defineRule({
   meta: {
     type: 'problem',
     docs: {
       description:
-        'Forbid unbounded whole-body reads on outbound fetch and service-binding response objects; read response.body through bounded stream helpers instead.',
+        'Forbid unbounded whole-body reads on outbound fetch, fetchWithinBudget, and service-binding response objects; read response.body through bounded stream helpers instead.',
     },
     messages: {
       noUnboundedBodyRead:

@@ -78,10 +78,6 @@ export function createWorkspaceTabsState(): WorkspaceTabsState {
   };
 }
 
-export function resetWorkspaceTabs(_state: WorkspaceTabsState): WorkspaceTabsState {
-  return createWorkspaceTabsState();
-}
-
 export function addTerminalTab(
   state: WorkspaceTabsState,
   terminalId: string,

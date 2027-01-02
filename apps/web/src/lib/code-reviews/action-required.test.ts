@@ -30,7 +30,6 @@ import { and, eq } from 'drizzle-orm';
 import {
   classifyCodeReviewActionRequiredFailure,
   disableCodeReviewForActionRequiredFailure,
-  disableCodeReviewForRepeatedCloneTimeoutsToday,
   getCodeReviewActionRequiredCopy,
   getCodeReviewActionRequiredRecoveryHref,
   getCodeReviewActionRequiredState,
@@ -789,106 +788,5 @@ describe('disableCodeReviewForActionRequiredFailure', () => {
       expect.objectContaining({ selected_repository_ids: [404, 505] })
     );
     expect(mockSendCodeReviewDisabledEmail).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not disable when fewer than three repository clone timeouts completed today', async () => {
-    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
-    const errorMessage = 'Repository clone timed out';
-    await seedFailedReview({ errorMessage });
-    const triggeringReviewId = await seedFailedReview({ errorMessage });
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner,
-      platform: 'github',
-      reviewId: triggeringReviewId,
-      errorMessage,
-    });
-
-    const config = await getStoredConfig();
-    const [triggeringReview] = await db
-      .select({ terminalReason: cloud_agent_code_reviews.terminal_reason })
-      .from(cloud_agent_code_reviews)
-      .where(eq(cloud_agent_code_reviews.id, triggeringReviewId))
-      .limit(1);
-
-    expect(result).toBeNull();
-    expect(config?.is_enabled).toBe(true);
-    expect(getCodeReviewActionRequiredState(config)).toBeNull();
-    expect(triggeringReview?.terminalReason).toBe('sandbox_error');
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
-  });
-
-  it('keeps Code Reviewer enabled on the third repository clone timeout while auto-disable is paused', async () => {
-    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
-    await seedFailedReview({ errorMessage: 'repository clone timed out' });
-    await seedFailedReview({ errorMessage: 'Repository clone timed out' });
-    const errorMessage = 'Repository Clone Timed Out: termination hard_timeout, elapsed 300041ms';
-    const triggeringReviewId = await seedFailedReview({ errorMessage });
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner,
-      platform: 'github',
-      reviewId: triggeringReviewId,
-      errorMessage,
-    });
-
-    const config = await getStoredConfig();
-    const [triggeringReview] = await db
-      .select({ terminalReason: cloud_agent_code_reviews.terminal_reason })
-      .from(cloud_agent_code_reviews)
-      .where(eq(cloud_agent_code_reviews.id, triggeringReviewId))
-      .limit(1);
-
-    expect(result).toBeNull();
-    expect(config?.is_enabled).toBe(true);
-    expect(getCodeReviewActionRequiredState(config)).toBeNull();
-    expect(triggeringReview?.terminalReason).toBe('sandbox_error');
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
-  });
-
-  it('returns null on a repository clone timeout when the agent config is missing', async () => {
-    await db
-      .delete(agent_configs)
-      .where(
-        and(
-          eq(agent_configs.owned_by_user_id, testUser.id),
-          eq(agent_configs.agent_type, 'code_review')
-        )
-      );
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner: { type: 'user', id: testUser.id, userId: testUser.id },
-      platform: 'github',
-      reviewId: 'missing-config-review',
-      errorMessage: 'Repository clone timed out',
-    });
-
-    expect(result).toBeNull();
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
-  });
-
-  it('does not count other owners, other platforms, or yesterday for clone timeout threshold', async () => {
-    const owner = { type: 'user' as const, id: testUser.id, userId: testUser.id };
-    const otherUser = await insertTestUser();
-    extraUserIds.push(otherUser.id);
-    const errorMessage = 'Repository clone timed out';
-    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
-
-    const triggeringReviewId = await seedFailedReview({ errorMessage });
-    await seedFailedReview({ ownerId: otherUser.id, errorMessage });
-    await seedFailedReview({ platform: 'gitlab', errorMessage });
-    await seedFailedReview({ errorMessage, completedAt: yesterday });
-
-    const result = await disableCodeReviewForRepeatedCloneTimeoutsToday({
-      owner,
-      platform: 'github',
-      reviewId: triggeringReviewId,
-      errorMessage,
-    });
-
-    const config = await getStoredConfig();
-    expect(result).toBeNull();
-    expect(config?.is_enabled).toBe(true);
-    expect(mockSendCodeReviewDisabledEmail).not.toHaveBeenCalled();
   });
 });

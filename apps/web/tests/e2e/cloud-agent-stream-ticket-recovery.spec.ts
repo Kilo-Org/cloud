@@ -1,18 +1,13 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test';
 import { UTS_AUTHORIZE_PATH, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { createE2eUser, signInAs } from '../uts/session';
+import { mockTrpcRoute, rpcFailure, rpcSuccess as success } from './trpc-route-fixture';
 
 const sessionId = 'ses_stream_ticket_recovery';
 const workspaceId = 'workspace_00000000-0000-4000-8000-000000000002';
 
-const success = (data: unknown) => ({ result: { data } });
-const failure = (code: string, httpStatus = 500) => ({
-  error: {
-    message: 'Test fixture refusal',
-    code: -32603,
-    data: { code, httpStatus },
-  },
-});
+const failure = (code: string, httpStatus = 500) =>
+  rpcFailure('Test fixture refusal', { code, httpStatus });
 
 /**
  * A chat whose stream, ticket and tRPC calls are entirely controlled by the
@@ -76,73 +71,47 @@ async function mountChat(page: Page) {
       json: { ticket: `controlled-ticket-${ticketRequests}`, expiresAt: Date.now() / 1000 + 3600 },
     });
   });
-  await page.route('**/api/trpc/**', async route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const paths = url.pathname.split('/api/trpc/')[1].split(',');
-    const batch = url.searchParams.get('batch') === '1';
-    const input =
-      request.method() === 'GET'
-        ? JSON.parse(url.searchParams.get('input') ?? '{}')
-        : request.postDataJSON();
-    const results = await Promise.all(
-      paths.map(async (path, index) => {
-        const args = (batch ? input?.[index] : input) ?? {};
-        switch (path) {
-          case 'cliSessionsV2.list':
-          case 'cliSessionsV2.search':
-            return success({ cliSessions: [row], total: 1 });
-          case 'cliSessionsV2.get':
-          case 'cliSessionsV2.getWithRuntimeState':
-            return success(row);
-          case 'cliSessionsV2.recentRepositories':
-            return success({ repositories: [] });
-          case 'activeSessions.list':
-            return success({ sessions: [] });
-          case 'activeSessions.createWebTicket':
-            return success({ token: 'controlled-web-ticket' });
-          case 'cloudAgentNext.getSession':
-            return success({
-              ...runtimeState,
-              kiloSessionId: sessionId,
-              title: row.title,
-              gitUrl: row.git_url,
-              upstreamBranch: row.git_branch,
-              createdOnPlatform: row.created_on_platform,
-            });
-          case 'cloudAgentNext.getSessionMessagesPage':
-            return success({
-              kind: 'success',
-              info: { id: sessionId, title: row.title },
-              messages: [],
-              nextCursor: null,
-              omittedItemCount: 0,
-              updateCursor: 0,
-            });
-          case 'cloudAgentNext.listWorkspaceArtifacts':
-            return success({ revision: 0, entries: [] });
-          case 'cloudAgentNext.getPreviewOptions':
-            return success({ enabled: false });
-          case 'cloudAgentNext.reportChatStreamTicketFailure':
-            return success(undefined);
-          default: {
-            const upstream = new URL(`/api/trpc/${path}`, url.origin);
-            if (request.method() === 'GET')
-              upstream.searchParams.set('input', JSON.stringify(args));
-            try {
-              const response = await route.fetch({
-                url: upstream.toString(),
-                ...(request.method() === 'POST' ? { postData: JSON.stringify(args) } : {}),
-              });
-              return response.json();
-            } catch {
-              return failure('FIXTURE_PREREQUISITE_FAILED');
-            }
-          }
-        }
-      })
-    );
-    await route.fulfill({ json: batch ? results : results[0] });
+  await mockTrpcRoute(page, {
+    defaults: [
+      'cliSessionsV2.recentRepositories',
+      'activeSessions.list',
+      'activeSessions.createWebTicket',
+      'cloudAgentNext.listWorkspaceArtifacts',
+      'cloudAgentNext.getPreviewOptions',
+    ],
+    handler({ procedure }) {
+      switch (procedure) {
+        case 'cliSessionsV2.list':
+        case 'cliSessionsV2.search':
+          return success({ cliSessions: [row], total: 1 });
+        case 'cliSessionsV2.get':
+        case 'cliSessionsV2.getWithRuntimeState':
+          return success(row);
+        case 'cloudAgentNext.getSession':
+          return success({
+            ...runtimeState,
+            kiloSessionId: sessionId,
+            title: row.title,
+            gitUrl: row.git_url,
+            upstreamBranch: row.git_branch,
+            createdOnPlatform: row.created_on_platform,
+          });
+        case 'cloudAgentNext.getSessionMessagesPage':
+          return success({
+            kind: 'success',
+            info: { id: sessionId, title: row.title },
+            messages: [],
+            nextCursor: null,
+            omittedItemCount: 0,
+            updateCursor: 0,
+          });
+        case 'cloudAgentNext.reportChatStreamTicketFailure':
+          return success(undefined);
+        default:
+          return undefined;
+      }
+    },
+    onUpstreamError: () => failure('FIXTURE_PREREQUISITE_FAILED'),
   });
 
   await page.goto(`/cloud/chat?sessionId=${sessionId}`, { waitUntil: 'domcontentloaded' });

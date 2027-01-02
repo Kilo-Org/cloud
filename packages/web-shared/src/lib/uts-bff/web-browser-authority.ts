@@ -21,10 +21,7 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  isWebSessionCurrent,
-  revokeWebSessions,
-} from '@kilocode/web-shared/lib/web-session-revocation';
+import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   db,
   type DrizzleConnection,
@@ -750,58 +747,6 @@ async function selectBrowserAuthority(
   }
 }
 
-export async function endInitialBrowserSession(
-  cookieHeader: string | null,
-  secure: boolean,
-  expected: BrowserAuthority,
-  userId: string,
-  pepper: string | null,
-  revokeAll: boolean
-): Promise<boolean> {
-  const end = async (tx: DrizzleTransaction) => {
-    // Publication takes the account lock before the authority lock. Recheck both
-    // snapshots under those locks before rotating the account pepper.
-    const [user] = await tx
-      .select({ web_session_pepper: kilocode_users.web_session_pepper })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.id, userId))
-      .for('update');
-    if (!user || !isWebSessionCurrent(pepper, user)) return false;
-    const selected = await selectBrowserAuthority(cookieHeader, secure, tx);
-    if (
-      selected.kind !== 'initial' ||
-      selected.authority.binding_hash !== expected.binding_hash ||
-      selected.authority.generation !== expected.generation
-    ) {
-      return false;
-    }
-    const reservation = browserReservation(selected.authority);
-    if (reservation.kind !== 'idle') {
-      if (reservation.kind !== 'issue') return false;
-      const [cleared] = await tx
-        .update(web_browser_authorities)
-        .set(idleReservation)
-        .where(
-          and(
-            eq(web_browser_authorities.binding_hash, expected.binding_hash),
-            eq(web_browser_authorities.generation, expected.generation),
-            eq(web_browser_authorities.reservation_hash, reservation.hash),
-            lte(web_browser_authorities.reservation_expires_at, sql`clock_timestamp()`)
-          )
-        )
-        .returning({ generation: web_browser_authorities.generation });
-      if (cleared === undefined) return false;
-    }
-    if (revokeAll) {
-      await revokeWebSessions(userId, tx);
-    }
-    return true;
-  };
-  const ended = await db.transaction(end);
-  if (ended && revokeAll) bumpBrowserSessionReadEpoch();
-  return ended;
-}
-
 /** Answers false when the generation already holds its limit of live continuations for the kind. */
 export async function storeBrowserContinuation(
   proof: string,
@@ -1050,44 +995,6 @@ async function lockContinuationAuthority(
   return matched !== undefined;
 }
 
-export async function replaceOAuthStartWithVerification(
-  state: string,
-  proof: string,
-  expected: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  facts: unknown,
-  captchaGuid: string | null,
-  userId: string | null
-): Promise<boolean> {
-  return db.transaction(async tx => {
-    if (
-      !(await continuationSubjectsAvailable(tx, userId, captchaGuid)) ||
-      !(await lockContinuationAuthority(tx, expected))
-    )
-      return false;
-    const [saved] = await tx
-      .update(web_browser_continuations)
-      .set({
-        proof_hash: hash(proof),
-        kind: 'legacy_sign_in',
-        facts,
-        captcha_guid: captchaGuid,
-        user_id: userId,
-        expires_at: deadline(PROOF_LIFETIME_SECONDS),
-      })
-      .where(
-        and(
-          eq(web_browser_continuations.proof_hash, hash(state)),
-          eq(web_browser_continuations.kind, 'oauth_start'),
-          eq(web_browser_continuations.binding_hash, expected.binding_hash),
-          eq(web_browser_continuations.generation, expected.generation),
-          gt(web_browser_continuations.expires_at, sql`now()`)
-        )
-      )
-      .returning({ hash: web_browser_continuations.proof_hash });
-    return saved !== undefined;
-  });
-}
-
 export async function readBrowserContinuation(
   proof: string,
   kind: BrowserContinuation['kind']
@@ -1103,32 +1010,6 @@ export async function readBrowserContinuation(
       )
     )
     .limit(1);
-  return row;
-}
-
-/**
- * Deletes a single-use auxiliary continuation bound to an existing authority
- * generation without touching `web_browser_authorities` reservations (which
- * belong to the main continuation's claim).
- */
-export async function deleteBrowserContinuation(
-  proof: string,
-  bindingHash: string,
-  generation: string,
-  kind: BrowserContinuation['kind']
-): Promise<BrowserContinuation | undefined> {
-  const [row] = await db
-    .delete(web_browser_continuations)
-    .where(
-      and(
-        eq(web_browser_continuations.proof_hash, hash(proof)),
-        eq(web_browser_continuations.binding_hash, bindingHash),
-        eq(web_browser_continuations.generation, generation),
-        eq(web_browser_continuations.kind, kind),
-        gt(web_browser_continuations.expires_at, sql`now()`)
-      )
-    )
-    .returning();
   return row;
 }
 

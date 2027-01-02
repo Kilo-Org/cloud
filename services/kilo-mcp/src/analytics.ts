@@ -15,11 +15,14 @@
  * PostHog creates no person row. No message content, prompt, token, cookie, or
  * credential is ever emitted.
  */
+import { createHash } from 'node:crypto';
 import { tokenize } from './search';
+import { sha256Hex } from './sha256';
 import { JSON_RPC_ERROR_CODES, JsonRpcFailure } from './types';
 
 const POSTHOG_CAPTURE_URL = 'https://us.i.posthog.com/i/v0/e/';
 const POSTHOG_TIMEOUT_MS = 5_000;
+const MAX_DELIVERY_FAILURE_EVENTS = 8;
 
 /** distinct_id for events emitted without an authenticated identity. */
 export const ANONYMOUS_DISTINCT_ID = 'kilo-mcp-anonymous';
@@ -160,6 +163,20 @@ const MAX_TELEMETRY_SCHEMA_LOCATIONS = 5;
 const SESSION_HASH_HEX_LENGTH = 16;
 const SESSION_HASH_DOMAIN = 'kilo-mcp-session-v1:';
 
+/** Bounded cross-request cache for session correlation hashes. */
+export const SESSION_HASH_CACHE_MAX_ENTRIES = 256;
+export const SESSION_HASH_CACHE_TTL_MS = 60_000;
+/** Identifiers longer than this are hashed normally but never retained in the cache. */
+export const SESSION_HASH_MAX_CACHE_KEY_LENGTH = 256;
+
+type CachedSessionHash = { hash: string; expiresAtMs: number };
+const sessionHashCache = new Map<string, CachedSessionHash>();
+
+/** Drop every cached session correlation hash (tests and explicit reset paths). */
+export function clearSessionHashCache(): void {
+  sessionHashCache.clear();
+}
+
 function sanitizeSchemaLocations(locations: string[] | undefined): string[] | undefined {
   if (!locations || locations.length === 0) return undefined;
   const safe: string[] = [];
@@ -174,26 +191,53 @@ function sanitizeSchemaLocations(locations: string[] | undefined): string[] | un
 /**
  * Derive a non-reversible, domain-separated 64-bit hex correlation hash from a
  * raw MCP session identifier so multi-step retry loops can be grouped without
- * logging raw session tokens or headers.
+ * logging raw session tokens or headers. Uses the synchronous nodejs_compat
+ * SHA-256 and a bounded TTL/LRU cache; failures and oversized identifiers are
+ * never cached.
  */
-export async function hashSessionId(raw: string | null | undefined): Promise<string | undefined> {
+export function hashSessionIdSync(raw: string | null | undefined): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
+  const nowMs = Date.now();
   try {
-    const digest = await crypto.subtle.digest(
-      'SHA-256',
-      new TextEncoder().encode(`${SESSION_HASH_DOMAIN}${trimmed}`)
-    );
-    const bytes = new Uint8Array(digest);
-    let hex = '';
-    for (let i = 0; i < SESSION_HASH_HEX_LENGTH / 2; i += 1) {
-      hex += bytes[i].toString(16).padStart(2, '0');
+    // Hash the identifier before keying the cache so raw session IDs never sit
+    // in module-level state across requests.
+    const cacheKey =
+      trimmed.length <= SESSION_HASH_MAX_CACHE_KEY_LENGTH ? sha256Hex(trimmed) : undefined;
+    if (cacheKey !== undefined) {
+      const cached = sessionHashCache.get(cacheKey);
+      if (cached) {
+        if (cached.expiresAtMs > nowMs) {
+          sessionHashCache.delete(cacheKey);
+          sessionHashCache.set(cacheKey, cached);
+          return cached.hash;
+        }
+        sessionHashCache.delete(cacheKey);
+      }
+    }
+    const hex = createHash('sha256')
+      .update(`${SESSION_HASH_DOMAIN}${trimmed}`, 'utf8')
+      .digest('hex')
+      .slice(0, SESSION_HASH_HEX_LENGTH);
+    if (cacheKey !== undefined) {
+      sessionHashCache.delete(cacheKey);
+      sessionHashCache.set(cacheKey, { hash: hex, expiresAtMs: nowMs + SESSION_HASH_CACHE_TTL_MS });
+      while (sessionHashCache.size > SESSION_HASH_CACHE_MAX_ENTRIES) {
+        const oldest = sessionHashCache.keys().next().value;
+        if (oldest === undefined) break;
+        sessionHashCache.delete(oldest);
+      }
     }
     return hex;
   } catch {
     return undefined;
   }
+}
+
+/** Async-compatible wrapper around the synchronous cached hash helper. */
+export async function hashSessionId(raw: string | null | undefined): Promise<string | undefined> {
+  return hashSessionIdSync(raw);
 }
 
 /**
@@ -448,67 +492,152 @@ export type McpAnalytics = {
   searchPerformed(input: SearchPerformedInput): void;
   callRejected(input: CallRejectedInput): void;
   oauthSignIn(input: OAuthSignInInput): void;
+  /**
+   * Optional per-request batching scope. The MCP handler calls this once per
+   * request and flushes the returned scope in a finally path; standalone
+   * emitters keep delivering each event immediately without a flush.
+   */
+  beginRequest?(): McpAnalytics;
+  /** Flush buffered events for a request-scoped emitter; absent on standalone emitters. */
+  flush?(): void;
 };
 
+/** One event prepared once: its local log line and batch item share the serialized properties. */
+type PreparedAnalyticsEvent = {
+  event: string;
+  distinctId: string;
+  propertiesJson: string;
+  timestamp: string;
+};
+
+function prepareEvent(event: McpAnalyticsEvent): PreparedAnalyticsEvent {
+  const propertiesJson = JSON.stringify(captureProperties(event)) ?? '{}';
+  return {
+    event: event.event,
+    distinctId: event.identity?.kiloUserId ?? ANONYMOUS_DISTINCT_ID,
+    propertiesJson,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+/** Serialize the exact PostHog batch capture body without re-serializing event properties. */
+function serializeBatchBody(apiKey: string, events: PreparedAnalyticsEvent[]): string {
+  const items = events.map(
+    prepared =>
+      `{"event":${JSON.stringify(prepared.event)},"distinct_id":${JSON.stringify(prepared.distinctId)},"properties":${prepared.propertiesJson},"timestamp":${JSON.stringify(prepared.timestamp)}}`
+  );
+  return `{"api_key":${JSON.stringify(apiKey)},"batch":[${items.join(',')}]}`;
+}
+
 /**
- * POST one capture with a 5s timeout and consume the body. The fetch runs
+ * POST one capture batch with a 5s timeout and consume the body. The fetch runs
  * inside an async function with a local try/catch so a `fetchImpl` that throws
  * synchronously, rejects, or times out can never surface. Non-2xx responses,
- * timeouts, and transport failures emit one bounded delivery-failure line.
+ * timeouts, and transport failures emit one bounded delivery-failure line per
+ * attributed event.
  */
 async function sendCapture(
-  payload: CapturePayload,
+  body: string,
+  eventNames: readonly string[],
   fetchImpl: typeof fetch,
   log: (line: string) => void
 ): Promise<void> {
+  const attributeFailure = (reason: DeliveryFailureReason, httpStatus?: number): void => {
+    const bounded = eventNames.slice(0, MAX_DELIVERY_FAILURE_EVENTS);
+    for (const event of bounded) {
+      logDeliveryFailure(log, event, reason, httpStatus);
+    }
+  };
   try {
     const response = await fetchImpl(POSTHOG_CAPTURE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(POSTHOG_TIMEOUT_MS),
-      body: JSON.stringify(payload),
+      body,
     });
     // Consume the body so the Worker does not warn about a leaked response.
     await response.text().catch(() => '');
     if (!response.ok) {
-      logDeliveryFailure(log, payload.event, 'http_error', response.status);
+      attributeFailure('http_error', response.status);
     }
   } catch (error) {
     // Best-effort: a failed capture must never surface to the caller.
-    logDeliveryFailure(log, payload.event, deliveryFailureReason(error));
+    attributeFailure(deliveryFailureReason(error));
   }
 }
 
 /**
- * Create the analytics emitter for one request. Every method always logs the
- * decisive local-proof line, then either stops (no key: consent / non-prod
- * gate) or schedules a capture through `waitUntil`. It can never throw.
+ * Create the analytics emitter. Every method always logs the decisive
+ * local-proof line, then either stops (no key: consent / non-prod gate) or
+ * schedules a capture through `waitUntil`. Request-scoped emitters buffer
+ * events until `flush`, which sends one PostHog batch. It can never throw.
  */
 export function createMcpAnalytics(deps: McpAnalyticsDeps): McpAnalytics {
   const log = deps.log ?? console.log;
   const fetchImpl = deps.fetchImpl ?? fetch;
 
-  function emit(event: McpAnalyticsEvent): void {
+  function deliver(prepared: PreparedAnalyticsEvent[]): void {
+    if (prepared.length === 0) return;
+    const apiKey = deps.env.NEXT_PUBLIC_POSTHOG_KEY;
+    if (!apiKey) return;
+    const promise = sendCapture(
+      serializeBatchBody(apiKey, prepared),
+      prepared.map(item => item.event),
+      fetchImpl,
+      log
+    ).catch(() => {});
+    if (deps.ctx) deps.ctx.waitUntil(promise);
+    else void promise;
+  }
+
+  function emitStandalone(event: McpAnalyticsEvent): void {
     try {
-      const serialized = JSON.stringify(captureProperties(event)) ?? '{}';
-      log(`[kilo-mcp] analytics ${event.event} ${serialized}`);
-      const apiKey = deps.env.NEXT_PUBLIC_POSTHOG_KEY;
-      if (!apiKey) return;
-      const promise = sendCapture(buildCapturePayload(event, apiKey), fetchImpl, log).catch(
-        () => {}
-      );
-      if (deps.ctx) deps.ctx.waitUntil(promise);
-      else void promise;
+      const prepared = prepareEvent(event);
+      log(`[kilo-mcp] analytics ${event.event} ${prepared.propertiesJson}`);
+      if (!deps.env.NEXT_PUBLIC_POSTHOG_KEY) return;
+      deliver([prepared]);
     } catch {
       // Analytics is best-effort and must never break an MCP response.
     }
   }
 
+  function beginRequest(): McpAnalytics {
+    let pending: PreparedAnalyticsEvent[] = [];
+    function emitScoped(event: McpAnalyticsEvent): void {
+      try {
+        const prepared = prepareEvent(event);
+        log(`[kilo-mcp] analytics ${event.event} ${prepared.propertiesJson}`);
+        if (!deps.env.NEXT_PUBLIC_POSTHOG_KEY) return;
+        pending.push(prepared);
+      } catch {
+        // Analytics is best-effort and must never break an MCP response.
+      }
+    }
+    return {
+      sessionStarted: input => emitScoped(sessionStartedEvent(input)),
+      toolCalled: input => emitScoped(toolCalledEvent(input)),
+      searchPerformed: input => emitScoped(searchPerformedEvent(input)),
+      callRejected: input => emitScoped(callRejectedEvent(input)),
+      oauthSignIn: input => emitScoped(oauthSignInEvent(input)),
+      flush: () => {
+        try {
+          const events = pending;
+          pending = [];
+          if (events.length === 0) return;
+          deliver(events);
+        } catch {
+          // Analytics is best-effort and must never break an MCP response.
+        }
+      },
+    };
+  }
+
   return {
-    sessionStarted: input => emit(sessionStartedEvent(input)),
-    toolCalled: input => emit(toolCalledEvent(input)),
-    searchPerformed: input => emit(searchPerformedEvent(input)),
-    callRejected: input => emit(callRejectedEvent(input)),
-    oauthSignIn: input => emit(oauthSignInEvent(input)),
+    sessionStarted: input => emitStandalone(sessionStartedEvent(input)),
+    toolCalled: input => emitStandalone(toolCalledEvent(input)),
+    searchPerformed: input => emitStandalone(searchPerformedEvent(input)),
+    callRejected: input => emitStandalone(callRejectedEvent(input)),
+    oauthSignIn: input => emitStandalone(oauthSignInEvent(input)),
+    beginRequest,
   };
 }

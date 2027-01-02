@@ -1,3 +1,9 @@
+import { z } from 'zod';
+import {
+  controlPlaneGitHubAppTypeSchema,
+  type ControlPlaneGitHubAppType,
+} from './github-app-type.js';
+
 /**
  * Shared contract for the trusted GitHub code-review publication target.
  *
@@ -79,16 +85,28 @@ export function createCouncilVerdictBlockPattern(): RegExp {
   );
 }
 
-export type GitHubReviewAppType = 'standard' | 'lite';
+export const githubReviewTargetSchema = z
+  .object({
+    /** Repository in `owner/repo` form. */
+    repo: z
+      .string()
+      .regex(
+        /^[a-zA-Z0-9_.-]{1,100}\/[a-zA-Z0-9_.-]{1,100}$/,
+        'Repository must be in owner/repo form'
+      )
+      .refine(
+        value => value.split('/').every(segment => segment !== '.' && segment !== '..'),
+        'Repository path segments must not be . or ..'
+      ),
+    pullRequestNumber: z.number().int().positive(),
+    appType: controlPlaneGitHubAppTypeSchema,
+    /** Numeric GitHub App bot user id trusted to own the summary comment. */
+    botUserId: z.string().min(1).max(256),
+  })
+  .strict();
 
-export type GitHubReviewTarget = {
-  /** Repository in `owner/repo` form. */
-  repo: string;
-  pullRequestNumber: number;
-  appType: GitHubReviewAppType;
-  /** Numeric GitHub App bot user id trusted to own the summary comment. */
-  botUserId: string;
-};
+export type GitHubReviewAppType = ControlPlaneGitHubAppType;
+export type GitHubReviewTarget = z.infer<typeof githubReviewTargetSchema>;
 
 export function serializeGitHubReviewTarget(target: GitHubReviewTarget): string {
   return JSON.stringify(target);
@@ -102,21 +120,6 @@ export function parseGitHubReviewTarget(raw: string | undefined | null): GitHubR
   } catch {
     return null;
   }
-  if (typeof value !== 'object' || value === null) return null;
-  const record = value as Record<string, unknown>;
-  const repo = record.repo;
-  const pullRequestNumber = record.pullRequestNumber;
-  const appType = record.appType;
-  const botUserId = record.botUserId;
-  if (typeof repo !== 'string' || repo.split('/').length !== 2 || repo.startsWith('/')) return null;
-  if (
-    typeof pullRequestNumber !== 'number' ||
-    !Number.isInteger(pullRequestNumber) ||
-    pullRequestNumber <= 0
-  ) {
-    return null;
-  }
-  if (appType !== 'standard' && appType !== 'lite') return null;
-  if (typeof botUserId !== 'string' || botUserId.length === 0) return null;
-  return { repo, pullRequestNumber, appType, botUserId };
+  const result = githubReviewTargetSchema.safeParse(value);
+  return result.success ? result.data : null;
 }

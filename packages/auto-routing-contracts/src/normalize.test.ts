@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   detectRequiredInputModalities,
   ENFORCED_INPUT_MODALITIES,
@@ -1305,6 +1305,27 @@ describe('estimateJsonLength', () => {
     for (const value of values) {
       expect(estimateJsonLength(value), JSON.stringify(value)).toBe(JSON.stringify(value).length);
     }
+  });
+
+  it('scans each string once by char code without RegExp match allocations', () => {
+    const value = `a"b\\c\n\u0000\u001f\ud800\udc00\udfff${'x'.repeat(1024)}`;
+    const highSurrogates = 1;
+    const execSpy = vi.spyOn(RegExp.prototype, 'exec');
+    const charCodeSpy = vi.spyOn(String.prototype, 'charCodeAt');
+    let length = 0;
+    let execCalls = 0;
+    let charCodeCalls = 0;
+    try {
+      length = estimateJsonLength(value);
+      execCalls = execSpy.mock.calls.length;
+      charCodeCalls = charCodeSpy.mock.calls.length;
+    } finally {
+      execSpy.mockRestore();
+      charCodeSpy.mockRestore();
+    }
+    expect(execCalls).toBe(0);
+    expect(charCodeCalls).toBeLessThanOrEqual(value.length + highSurrogates);
+    expect(length).toBe(JSON.stringify(value).length);
   });
 
   it('counts nested Anthropic tool_use and Gemini tool payloads exactly', () => {

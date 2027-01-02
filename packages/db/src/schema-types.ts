@@ -2424,6 +2424,9 @@ export const StoredAgentConfigSchema = z
 export type AgentVisibility = z.infer<typeof AgentVisibilitySchema>;
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;
 
+export const SKILL_SOURCE_TYPES = ['marketplace', 'custom', 'skills-sh'] as const;
+export type SkillSourceType = (typeof SKILL_SOURCE_TYPES)[number];
+
 export { OrganizationSettingsSchema };
 
 // --- AuditLogAction ---
@@ -5386,6 +5389,25 @@ export const EndpointsSchema = z.object({
 export type StripeSubscriptionStatus =
   | (typeof STRIPE_SUBSCRIPTION_STATUSES)[number]
   | (string & {});
+
+// --- Cloud Agent session run statuses ---
+
+/** Canonical active/terminal partition of cloud_agent_session_runs.status. */
+export const CLOUD_AGENT_ACTIVE_RUN_STATUSES = ['queued', 'accepted'] as const;
+export const CLOUD_AGENT_TERMINAL_RUN_STATUSES = ['completed', 'failed', 'interrupted'] as const;
+export const CLOUD_AGENT_SESSION_RUN_STATUSES = [
+  ...CLOUD_AGENT_ACTIVE_RUN_STATUSES,
+  ...CLOUD_AGENT_TERMINAL_RUN_STATUSES,
+] as const;
+
+export type CloudAgentSessionRunStatus = (typeof CLOUD_AGENT_SESSION_RUN_STATUSES)[number];
+export type CloudAgentTerminalRunStatus = (typeof CLOUD_AGENT_TERMINAL_RUN_STATUSES)[number];
+
+export function isCloudAgentTerminalRunStatus(
+  status: string
+): status is CloudAgentTerminalRunStatus {
+  return (CLOUD_AGENT_TERMINAL_RUN_STATUSES as readonly string[]).includes(status);
+}
 
 // --- Code review terminal reasons ---
 

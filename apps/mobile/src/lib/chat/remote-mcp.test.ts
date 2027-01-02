@@ -1,8 +1,17 @@
 import { Effect } from 'effect';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RemoteMcpError } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
+import { resetNetworkErrorReports } from '@/lib/telemetry/network-errors';
+
+import { remoteMcpFetch } from './remote-mcp-fetch';
 import { place, server, stateOf, tool } from './remote-mcp.test-helpers';
 import {
   discovery,
@@ -20,8 +29,33 @@ import {
   world,
 } from './remote-mcp.world.test-helpers';
 
+const { expoFetchMock } = vi.hoisted(() => ({
+  expoFetchMock: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
+}));
+vi.mock('expo/fetch', () => ({ fetch: expoFetchMock }));
+
+let events: TelemetryEvent[] = [];
+let breadcrumbs: TelemetryBreadcrumb[] = [];
+
 beforeEach(() => {
   resetWorld();
+  expoFetchMock.mockReset();
+  events = [];
+  breadcrumbs = [];
+  resetNetworkErrorReports();
+  setTelemetrySink(event => {
+    events.push(event);
+  });
+  setBreadcrumbSink(breadcrumb => {
+    breadcrumbs.push(breadcrumb);
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  setTelemetrySink(null);
+  setBreadcrumbSink(null);
+  resetNetworkErrorReports();
 });
 
 /** The stored remote MCP servers, discovered for the tools they offer. */
@@ -398,6 +432,233 @@ describe('the discovered state', () => {
     ]);
     expect(remoteServerTools()).toEqual([]);
     expect(remoteServerToolNames()).toEqual([]);
+  });
+});
+
+describe('the outbound remote MCP fetch', () => {
+  it('routes through the Expo fetch with manual redirects and no cookies, returning 3xx responses untouched', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const call = world.calls[0];
+    if (call === undefined) {
+      throw new Error('expected a discovery call');
+    }
+
+    const globalFetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://example.test/next' },
+      })
+    );
+    vi.stubGlobal('fetch', globalFetchMock);
+    expoFetchMock.mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://example.test/next' },
+      })
+    );
+
+    const response = await call.deps.fetch('https://alpha.example.test/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body: '{}',
+      redirect: 'follow',
+      credentials: 'include',
+    });
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get('location')).toBe('https://example.test/next');
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(expoFetchMock).toHaveBeenCalledTimes(1);
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { accept: 'application/json' },
+        body: '{}',
+        redirect: 'manual',
+        credentials: 'omit',
+      })
+    );
+  });
+
+  it('preserves legitimate requests through the Expo fetch', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const call = world.calls[0];
+    if (call === undefined) {
+      throw new Error('expected a discovery call');
+    }
+
+    const globalFetchMock = vi.fn();
+    vi.stubGlobal('fetch', globalFetchMock);
+    expoFetchMock.mockResolvedValue(Response.json({ ok: true }));
+
+    const response = await call.deps.fetch('https://alpha.example.test/mcp', {
+      method: 'POST',
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({ method: 'POST', redirect: 'manual', credentials: 'omit' })
+    );
+  });
+
+  it('extracts a Request input rather than stringifying it', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+
+    const globalFetchMock = vi.fn();
+    vi.stubGlobal('fetch', globalFetchMock);
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const controller = new AbortController();
+    const request = new Request('https://alpha.example.test/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json' },
+      body: '{"jsonrpc":"2.0"}',
+      signal: controller.signal,
+    });
+
+    const response = await remoteMcpFetch(request, { redirect: 'follow' });
+
+    expect(response.status).toBe(204);
+    expect(globalFetchMock).not.toHaveBeenCalled();
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({
+        method: 'POST',
+        headers: request.headers,
+        signal: request.signal,
+        redirect: 'manual',
+        credentials: 'omit',
+      })
+    );
+    const forwarded = expoFetchMock.mock.calls[0]?.[1]?.body;
+    expect(forwarded).toBeInstanceOf(ArrayBuffer);
+    expect(new TextDecoder().decode(forwarded as ArrayBuffer)).toBe('{"jsonrpc":"2.0"}');
+  });
+
+  it('omits the body for a body-less Request and for GET or HEAD overrides', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+
+    await remoteMcpFetch(new Request('https://alpha.example.test/mcp', { method: 'POST' }));
+    expect(expoFetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+
+    const post = () =>
+      new Request('https://alpha.example.test/mcp', {
+        method: 'POST',
+        body: '{"jsonrpc":"2.0"}',
+      });
+
+    const skipped = post();
+    await remoteMcpFetch(skipped, { method: 'GET' });
+    expect(expoFetchMock.mock.calls[1]?.[1]).toEqual(
+      expect.objectContaining({ method: 'GET', body: undefined })
+    );
+    expect(skipped.bodyUsed).toBe(false);
+
+    const skippedHead = post();
+    await remoteMcpFetch(skippedHead, { method: 'Head' });
+    expect(expoFetchMock.mock.calls[2]?.[1]).toEqual(
+      expect.objectContaining({ method: 'Head', body: undefined })
+    );
+    expect(skippedHead.bodyUsed).toBe(false);
+  });
+
+  it('lets init.body, including null, override the Request body', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const post = () =>
+      new Request('https://alpha.example.test/mcp', {
+        method: 'POST',
+        body: '{"from":"request"}',
+      });
+
+    await remoteMcpFetch(post(), { body: '{"from":"init"}' });
+    expect(expoFetchMock.mock.calls[0]?.[1]?.body).toBe('{"from":"init"}');
+
+    await remoteMcpFetch(post(), { body: null });
+    expect(expoFetchMock.mock.calls[1]?.[1]?.body).toBeNull();
+  });
+
+  it('keeps init body, headers, and signal ahead of the Request values', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const requestSignal = new AbortController();
+    const initSignal = new AbortController();
+    const request = new Request('https://alpha.example.test/mcp', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'x-origin': 'request' },
+      body: '{"from":"request"}',
+      signal: requestSignal.signal,
+    });
+
+    await remoteMcpFetch(request, {
+      body: '{"from":"init"}',
+      headers: { accept: 'text/event-stream', 'x-origin': 'init' },
+      signal: initSignal.signal,
+    });
+
+    expect(request.bodyUsed).toBe(false);
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { accept: 'text/event-stream', 'x-origin': 'init' },
+        body: '{"from":"init"}',
+        signal: initSignal.signal,
+      })
+    );
+  });
+
+  it('normalizes a URL input to its href', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+
+    await remoteMcpFetch(new URL('https://alpha.example.test/mcp?x=1'), { method: 'GET' });
+
+    expect(expoFetchMock).toHaveBeenCalledWith(
+      'https://alpha.example.test/mcp?x=1',
+      expect.objectContaining({ method: 'GET' })
+    );
+  });
+
+  it('rejects an already-consumed Request instead of forwarding it without its body', async () => {
+    expoFetchMock.mockResolvedValue(new Response(null, { status: 204 }));
+    const request = new Request('https://alpha.example.test/mcp', {
+      method: 'POST',
+      body: '{"jsonrpc":"2.0"}',
+    });
+    await request.text();
+    expect(request.bodyUsed).toBe(true);
+
+    await expect(remoteMcpFetch(request)).rejects.toThrow(TypeError);
+    expect(expoFetchMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps marked third-party 4xx answers as breadcrumbs and reports 5xx answers', async () => {
+    const alpha = server({ id: 'alpha', url: 'https://alpha.example.test/mcp' });
+    world.servers = [alpha];
+    await ensureRemoteMcp(place);
+    const call = world.calls[0];
+    if (call === undefined) {
+      throw new Error('expected a discovery call');
+    }
+
+    expoFetchMock.mockResolvedValue(new Response('', { status: 405 }));
+    await call.deps.fetch('https://alpha.example.test/mcp', { method: 'POST' });
+    expect(events).toEqual([]);
+    expect(breadcrumbs).toHaveLength(1);
+    expect(breadcrumbs[0]?.data).toMatchObject({ 'error.source': 'fetch' });
+
+    expoFetchMock.mockResolvedValue(new Response('', { status: 500 }));
+    await call.deps.fetch('https://alpha.example.test/mcp', { method: 'POST' });
+    expect(events).toHaveLength(1);
+    expect(events[0]?.tags).toMatchObject({ 'error.source': 'fetch' });
+    expect(breadcrumbs).toHaveLength(1);
   });
 });
 

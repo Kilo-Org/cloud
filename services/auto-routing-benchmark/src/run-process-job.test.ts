@@ -4,6 +4,7 @@ import {
   DEFAULT_BENCHMARK_USER_ID,
   TAXONOMY_ROUTE_KEYS,
   benchmarkPairKey,
+  type BenchmarkConfig,
 } from '@kilocode/auto-routing-contracts';
 import { classifyWithSystemOne } from '@kilocode/auto-routing-contracts/classifier';
 import {
@@ -24,6 +25,7 @@ import {
 import type * as ClassifierModule from '@kilocode/auto-routing-contracts/classifier';
 import type * as CliRunnerModule from './cli-runner';
 import type * as DbModule from './db';
+import type * as ExecutableModelsModule from './executable-models';
 import type * as PaidStoreModule from './paid-case-store';
 import { DECIDER_CASES } from './datasets/decider-cases';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
@@ -31,29 +33,51 @@ import type * as ConfigModule from './config';
 
 import type * as SchedulerModule from './scheduler';
 import type * as SubscriptionsModule from './subscriptions';
+import { currentProfileContextFromConfig } from './profiles';
 import type * as EligibilityModule from './probe/eligibility';
 
-vi.mock('./subscriptions', () => ({
-  PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
-  classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
-    if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
-    if (entry.resolutionError !== null)
-      return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
-    const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
-    const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
-    return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
-  },
-  snapshotPairs: (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
+vi.mock('./subscriptions', () => {
+  const snapshotPairs = (snapshot: SubscriptionsModule.SubscriptionSnapshot, serving = false) => [
     ...new Map(
       snapshot
         .flatMap(entry => (serving ? entry.servingPairs : entry.pairs))
         .map(pair => [benchmarkPairKey(pair), pair])
     ).values(),
-  ],
-  syncSubscriptionSnapshot: vi.fn(),
-  servingSubscriptionSnapshot: vi.fn(),
-  readPlatformSubscriptionPublishHold: vi.fn().mockResolvedValue(null),
-}));
+  ];
+  const servingSubscriptionSnapshot = vi.fn();
+  return {
+    PLATFORM_SUBSCRIPTION_OWNER: { ownerType: 'platform', ownerId: '' },
+    classifyPlatformPublishHold: (entry: SubscriptionsModule.SubscriptionSnapshot[number]) => {
+      if (!entry.model.startsWith('~') || entry.servingPairs.length === 0) return null;
+      if (entry.resolutionError !== null)
+        return { model: entry.model, reason: 'resolution_error', error: entry.resolutionError };
+      const targetKeys = new Set(entry.pairs.map(benchmarkPairKey));
+      const held = entry.servingPairs.filter(pair => !targetKeys.has(benchmarkPairKey(pair)));
+      return held.length > 0 ? { model: entry.model, reason: 'replacement_pending', held } : null;
+    },
+    snapshotPairs,
+    syncSubscriptionSnapshot: vi.fn(),
+    servingSubscriptionSnapshot,
+    servingSubscriptionSnapshotWithReadyProfiles: vi.fn(
+      async (
+        db: D1Database,
+        config: BenchmarkConfig,
+        owner: SubscriptionsModule.SubscriptionOwner
+      ) => {
+        const snapshot = await servingSubscriptionSnapshot(db, config, owner);
+        return {
+          snapshot,
+          readyRows: await listReadyCurrentProfilesForEntries(
+            db,
+            currentProfileContextFromConfig(config),
+            snapshotPairs(snapshot, false)
+          ),
+        };
+      }
+    ),
+    readPlatformSubscriptionPublishHold: vi.fn().mockResolvedValue(null),
+  };
+});
 
 vi.mock('./scheduler', async importOriginal => {
   const actual = await importOriginal<typeof SchedulerModule>();
@@ -92,6 +116,18 @@ vi.mock('./openrouter', () => ({ createSystemOneClient: vi.fn() }));
 vi.mock('@kilocode/auto-routing-contracts/classifier', async importOriginal => {
   const actual = await importOriginal<typeof ClassifierModule>();
   return { ...actual, classifyWithSystemOne: vi.fn() };
+});
+
+const executableModelsActual = vi.hoisted(() => ({
+  module: undefined as typeof ExecutableModelsModule | undefined,
+}));
+vi.mock('./executable-models', async importOriginal => {
+  const actual = await importOriginal<typeof ExecutableModelsModule>();
+  executableModelsActual.module = actual;
+  return {
+    ...actual,
+    fetchExecutableBenchmarkModelCatalog: vi.fn(actual.fetchExecutableBenchmarkModelCatalog),
+  };
 });
 
 // These suites publish a fully measured pool; the ineligible branch is covered by
@@ -251,9 +287,16 @@ import {
   acceptContainerCaseResult,
   computeEngineIdentity,
   invalidateBenchmarkCutoverCache,
+  invalidateScheduledRunSnapshotCache,
   publishPlatformRoutingTable,
+  SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES,
+  SCHEDULED_RUN_SNAPSHOT_CACHE_TTL_MS,
   PAID_OUTPUT_WAIT_MS,
 } from './run';
+import {
+  fetchExecutableBenchmarkModelCatalog,
+  invalidateExecutableBenchmarkModelCatalogCache,
+} from './executable-models';
 import { createDeciderJudge } from './decider-judge';
 import { createSystemOneClient } from './openrouter';
 import type { DeciderJudge } from './grading';
@@ -582,6 +625,7 @@ const API_CATALOG_MINT_KEY = `${KILO_API_AUDIENCE}\0${KILO_API_BENCHMARK_CATALOG
 
 let gatewayCatalogToken = '';
 let apiCatalogToken = '';
+let catalogSources: Array<'cache' | 'fresh'> = [];
 
 /**
  * Stubs UTS with one fixed answer per benchmark audience for one test, so the tokens the CLI
@@ -605,6 +649,28 @@ function stubBenchmarkMints(handle?: (url: URL, init: RequestInit) => Response |
 beforeEach(async () => {
   vi.clearAllMocks();
   invalidateBenchmarkCutoverCache();
+  invalidateScheduledRunSnapshotCache();
+  invalidateExecutableBenchmarkModelCatalogCache();
+  catalogSources = [];
+  const executableModels = executableModelsActual.module;
+  if (!executableModels) throw new Error('executable-models module was not loaded');
+  vi.mocked(fetchExecutableBenchmarkModelCatalog).mockImplementation(
+    async (fetchEnv, identity, fetchImpl, mintedToken, ctx, options = {}) =>
+      executableModels.fetchExecutableBenchmarkModelCatalog(
+        fetchEnv,
+        identity,
+        fetchImpl,
+        mintedToken,
+        ctx,
+        {
+          ...options,
+          onSource: source => {
+            catalogSources.push(source);
+            options.onSource?.(source);
+          },
+        }
+      )
+  );
   // The cutover predates the fixture run, so its claims are post-cutover work.
   vi.mocked(readBenchmarkCutover).mockResolvedValue('2026-01-01T00:00:00.000Z');
   // `processScheduledChunk` fences on the admission marker already loaded by
@@ -943,6 +1009,83 @@ afterEach(() => {
 });
 
 describe('processJob — scheduler-owned execution', () => {
+  it('reuses the fenced run snapshot within the TTL and isolates bindings and failures', async () => {
+    vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set([benchCase.id]));
+    const snapshot = await getRunWithModels(env.BENCH_DB, runId);
+    if (!snapshot) throw new Error('Run snapshot missing');
+    vi.mocked(getRunWithModels).mockClear();
+    const now = Date.now();
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      await processJob(env, deciderMessage());
+      expect(getRunWithModels).toHaveBeenCalledTimes(1);
+      await processJob(env, deciderMessage());
+      expect(getRunWithModels).toHaveBeenCalledTimes(1);
+
+      nowSpy.mockReturnValue(now + SCHEDULED_RUN_SNAPSHOT_CACHE_TTL_MS + 1);
+      await processJob(env, deciderMessage());
+      expect(getRunWithModels).toHaveBeenCalledTimes(2);
+
+      const otherBindingEnv = {
+        ...env,
+        BENCH_DB: { prepare: schedulerPrepare, batch: dbBatch } as unknown as D1Database,
+      } as Env;
+      await processJob(otherBindingEnv, deciderMessage());
+      expect(getRunWithModels).toHaveBeenCalledTimes(3);
+
+      const failingBindingEnv = {
+        ...env,
+        BENCH_DB: { prepare: schedulerPrepare, batch: dbBatch } as unknown as D1Database,
+      } as Env;
+      vi.mocked(getRunWithModels).mockRejectedValueOnce(new Error('snapshot read failed'));
+      await processJob(failingBindingEnv, deciderMessage());
+      expect(getRunWithModels).toHaveBeenCalledTimes(4);
+      vi.mocked(getRunWithModels).mockResolvedValueOnce(snapshot);
+      await processJob(failingBindingEnv, deciderMessage());
+      expect(getRunWithModels).toHaveBeenCalledTimes(5);
+      await processJob(failingBindingEnv, deciderMessage());
+      expect(getRunWithModels).toHaveBeenCalledTimes(5);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('bounds the scheduled run snapshot cache with eviction', async () => {
+    vi.mocked(getExistingCaseResultIds).mockResolvedValue(new Set([benchCase.id]));
+    const claim = mockClaim();
+    for (let index = 0; index <= SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES; index += 1) {
+      const indexedRunId = `snapshot-run-${index}`;
+      vi.mocked(getChunk).mockResolvedValueOnce({
+        ...claim,
+        id: `chunk-${index}`,
+        token: `token-${index}`,
+        run_id: indexedRunId,
+      });
+      await processJob(env, {
+        runId: indexedRunId,
+        kind: 'decider',
+        model,
+        claimId: `chunk-${index}`,
+        claimToken: `token-${index}`,
+      });
+    }
+    expect(getRunWithModels).toHaveBeenCalledTimes(SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES + 1);
+    vi.mocked(getChunk).mockResolvedValueOnce({
+      ...claim,
+      id: 'chunk-0',
+      token: 'token-0',
+      run_id: 'snapshot-run-0',
+    });
+    await processJob(env, {
+      runId: 'snapshot-run-0',
+      kind: 'decider',
+      model,
+      claimId: 'chunk-0',
+      claimToken: 'token-0',
+    });
+    expect(getRunWithModels).toHaveBeenCalledTimes(SCHEDULED_RUN_SNAPSHOT_CACHE_MAX_ENTRIES + 2);
+  });
+
   it('mints the CLI tokens as the run bot user and org at UTS', async () => {
     mockClaim();
 
@@ -1196,6 +1339,106 @@ describe('processJob — scheduler-owned execution', () => {
       isProbeCase(candidate)
     );
     if (!probeCase) throw new Error('dataset lacks probe cases');
+
+    it('reuses the parsed executable catalog across repeated probe messages', async () => {
+      mockClaim({ case_ids: JSON.stringify([probeCase.id]) });
+      stubAudienceMints();
+      vi.mocked(runCancellableProbeCase).mockResolvedValue({
+        ...successfulCliResult,
+        text: '',
+        costUsd: 0.0011,
+        tools: { calls: 1, names: ['bash'], steps: 1, finalFinishReason: 'tool-calls' },
+      });
+
+      await processJob(env, deciderMessage());
+      caseStartedAt.clear();
+      await processJob(env, deciderMessage());
+
+      const catalogCalls = vi
+        .mocked(fetch)
+        .mock.calls.filter(([url]) => (url as URL).href.endsWith('/models'));
+      expect(catalogCalls).toHaveLength(1);
+      expect(runCancellableProbeCase).toHaveBeenCalledTimes(2);
+    });
+
+    it('refreshes a cached catalog before permanently rejecting a missing probe model', async () => {
+      mockClaim({ case_ids: JSON.stringify([probeCase.id]) });
+      let catalogCalls = 0;
+      stubBenchmarkMints(url => {
+        if (!url.href.endsWith('/models')) return undefined;
+        catalogCalls += 1;
+        return Response.json({
+          data:
+            catalogCalls === 1
+              ? []
+              : [{ id: model, opencode: { variants: { max: { reasoning: { effort: 'max' } } } } }],
+        });
+      });
+      vi.mocked(runCancellableProbeCase).mockResolvedValue({
+        ...successfulCliResult,
+        text: '',
+        costUsd: 0.0011,
+        tools: { calls: 1, names: ['bash'], steps: 1, finalFinishReason: 'tool-calls' },
+      });
+      await fetchExecutableBenchmarkModelCatalog(
+        env,
+        {
+          benchmarkUserId: DEFAULT_BENCHMARK_USER_ID,
+          benchmarkOrgId: DEFAULT_BENCHMARK_ORG_ID,
+        },
+        fetch,
+        apiCatalogToken,
+        undefined,
+        { cache: true }
+      );
+      catalogSources = [];
+
+      await processJob(env, deciderMessage());
+
+      expect(catalogCalls).toBe(2);
+      expect(catalogSources).toEqual(['cache', 'fresh']);
+      expect(runCancellableProbeCase).toHaveBeenCalledTimes(1);
+      expect(failChunk).not.toHaveBeenCalled();
+      expect(markProfilesFailedForEntries).not.toHaveBeenCalled();
+    });
+
+    it('keeps a catalog refresh failure retryable instead of rejecting the probe lane', async () => {
+      mockClaim({ case_ids: JSON.stringify([probeCase.id]) });
+      let catalogCalls = 0;
+      stubBenchmarkMints(url => {
+        if (!url.href.endsWith('/models')) return undefined;
+        catalogCalls += 1;
+        return catalogCalls === 1
+          ? Response.json({ data: [] })
+          : new Response('unavailable', { status: 503 });
+      });
+      await fetchExecutableBenchmarkModelCatalog(
+        env,
+        {
+          benchmarkUserId: DEFAULT_BENCHMARK_USER_ID,
+          benchmarkOrgId: DEFAULT_BENCHMARK_ORG_ID,
+        },
+        fetch,
+        apiCatalogToken,
+        undefined,
+        { cache: true }
+      );
+      catalogSources = [];
+
+      await processJob(env, deciderMessage());
+
+      expect(catalogCalls).toBe(2);
+      expect(catalogSources).toEqual(['cache']);
+      expect(runCancellableProbeCase).not.toHaveBeenCalled();
+      expect(deferCatalogChunk).toHaveBeenCalledWith(
+        env.BENCH_DB,
+        'chunk-1',
+        'token-1',
+        expect.any(Number)
+      );
+      expect(failChunk).not.toHaveBeenCalled();
+      expect(markProfilesFailedForEntries).not.toHaveBeenCalled();
+    });
 
     it('sends the probe through the gateway without the container and scores a tool call as continuing', async () => {
       mockClaim({ case_ids: JSON.stringify([probeCase.id]) });
@@ -2970,6 +3213,7 @@ describe('processJob — scheduler waits and paid-call safety', () => {
     await processJob(env, deciderMessage());
     mockRunSnapshot([{ model: 'other/model', variant: '' }]);
     mockClaim({ id: 'other-chunk', model: 'other/model' });
+    invalidateScheduledRunSnapshotCache(env.BENCH_DB, runId);
 
     await processJob(env, { ...deciderMessage(), claimId: 'other-chunk', model: 'other/model' });
 
@@ -4353,7 +4597,6 @@ describe('processJob — canonical registry publication', () => {
     vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
       copiedSlots: new Set(),
       rows: cases.map(c => ({
-        run_id: runId,
         model,
         variant,
         case_id: c.id,
@@ -4366,20 +4609,10 @@ describe('processJob — canonical registry publication', () => {
         output_tokens: null,
         reasoning_tokens: null,
         error: null,
-        fallback_reason: null,
         route_hit: null,
-        retried: null,
         exit_code: 0,
-        output_prefix: 'ok',
-        event_count: 1,
-        last_event_types: 'x',
-        tool_calls: 1,
-        tool_names: '["bash"]',
-        step_count: 2,
-        final_finish_reason: 'stop',
         rep: 0,
         timed_out: 0,
-        prompt_revision: MEASUREMENT_REVISION,
         copied_from_prior: 0,
       })),
     });
@@ -5247,5 +5480,82 @@ describe('processJob — R17 funding decisions on the production path (real D1)'
     expect(
       (sqlite.prepare('SELECT COUNT(*) AS c FROM case_results').get() as { c: number }).c
     ).toBe(0);
+  });
+
+  it('reads the run snapshot once for repeated scheduled chunk messages and keeps live status fresh', async () => {
+    seedRun();
+    sqlite
+      .prepare(
+        `INSERT INTO case_results (run_id, model, variant, case_id, score, latency_ms, rep)
+         VALUES (?, ?, '', ?, 1, 1, 0)`
+      )
+      .run(runId, model, benchCase.id);
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks
+          (id, run_id, model, variant, providers, rep, chunk, case_ids, status, token, slot,
+            lease_until, available_at, attempts, throttle_deferrals, catalog_deferrals)
+        VALUES ('chunk-2', ?, ?, '', '[]', 0, 1, ?, 'active', 'token-2', 9,
+          9999999999999, 0, 1, 0, 0)`
+      )
+      .run(runId, model, JSON.stringify([benchCase.id]));
+
+    const baseDb = sqliteD1(sqlite);
+    let snapshotSelects = 0;
+    const countingDb = {
+      prepare(sql: string) {
+        if (/^\s*select\b[\s\S]*\bfrom\s+"?(?:benchmark_runs|run_models)"?\s+where\b/i.test(sql)) {
+          snapshotSelects += 1;
+        }
+        return baseDb.prepare(sql);
+      },
+      batch: (statements: D1PreparedStatement[]) => baseDb.batch(statements),
+      exec: (sql: string) => baseDb.exec(sql),
+    } as D1Database;
+    const realEnvWithDb = { ...realEnv(), BENCH_DB: countingDb } as Env;
+    const { processJob: job, getRunState: liveRunState } = await realRunModule();
+
+    await job(realEnvWithDb, {
+      runId,
+      kind: 'decider',
+      model,
+      claimId: 'chunk-1',
+      claimToken: 'token-1',
+    });
+    await job(realEnvWithDb, {
+      runId,
+      kind: 'decider',
+      model,
+      claimId: 'chunk-2',
+      claimToken: 'token-2',
+    });
+    expect(snapshotSelects).toBe(2);
+
+    const completedAt = new Date().toISOString();
+    sqlite
+      .prepare(`UPDATE benchmark_runs SET status = 'cancelled', completed_at = ? WHERE id = ?`)
+      .run(completedAt, runId);
+    const selectsBeforeCancelledChunk = snapshotSelects;
+    sqlite
+      .prepare(
+        `INSERT INTO scheduler_chunks
+          (id, run_id, model, variant, providers, rep, chunk, case_ids, status, token, slot,
+            lease_until, available_at, attempts, throttle_deferrals, catalog_deferrals)
+        VALUES ('chunk-3', ?, ?, '', '[]', 0, 2, ?, 'active', 'token-3', 10,
+          9999999999999, 0, 1, 0, 0)`
+      )
+      .run(runId, model, JSON.stringify([benchCase.id]));
+    await job(realEnvWithDb, {
+      runId,
+      kind: 'decider',
+      model,
+      claimId: 'chunk-3',
+      claimToken: 'token-3',
+    });
+    expect(snapshotSelects).toBe(selectsBeforeCancelledChunk);
+    expect(
+      sqlite.prepare(`SELECT status FROM scheduler_chunks WHERE id = 'chunk-3'`).get()
+    ).toEqual({ status: 'active' });
+    expect((await liveRunState(realEnvWithDb, runId)).status).toBe('cancelled');
   });
 });

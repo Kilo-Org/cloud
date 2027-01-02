@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
+import { collectText } from '@/test/mounted-tree.test-helpers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
@@ -105,23 +106,6 @@ async function renderRoute(): Promise<TestRenderer.ReactTestRenderer> {
   return renderer;
 }
 
-function allText(renderer: TestRenderer.ReactTestRenderer): string {
-  const texts: string[] = [];
-  const walk = (instance: TestRenderer.ReactTestInstance): void => {
-    for (const child of instance.children) {
-      if (typeof child === 'string') {
-        texts.push(child);
-      } else if (typeof child === 'number') {
-        texts.push(String(child));
-      } else {
-        walk(child);
-      }
-    }
-  };
-  walk(renderer.root);
-  return texts.join(' ');
-}
-
 function nodesOfType(
   renderer: TestRenderer.ReactTestRenderer,
   type: string
@@ -162,7 +146,7 @@ describe('KiloPassReferralsRoute', () => {
   it('shows the error state and retries the query', async () => {
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.errorTitle'));
+    expect(collectText(renderer.root)).toContain(i18n.t('kiloPass.referrals.errorTitle'));
     const retry = nodesOfType(renderer, 'Button')[0];
     expect(retry?.props.accessibilityLabel).toBe(i18n.t('common.retry'));
     if (!retry) {
@@ -189,7 +173,9 @@ describe('KiloPassReferralsRoute', () => {
     });
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.eligibilityNoPassTitle'));
+    expect(collectText(renderer.root)).toContain(
+      i18n.t('kiloPass.referrals.eligibilityNoPassTitle')
+    );
     const empty = nodesOfType(renderer, 'EmptyState')[0];
     expect(empty?.props.title).toBe(i18n.t('kiloPass.referrals.noRewardsTitle'));
     expect(nodesOfType(renderer, 'KvRow').some(row => row.props.value === '0')).toBe(true);
@@ -199,7 +185,9 @@ describe('KiloPassReferralsRoute', () => {
     mocks.summary.data = summary();
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.eligibilityActiveTitle'));
+    expect(collectText(renderer.root)).toContain(
+      i18n.t('kiloPass.referrals.eligibilityActiveTitle')
+    );
     const rows = nodesOfType(renderer, 'KvRow');
     const rewardRow = rows.find(
       row => row.props.label === i18n.t('kiloPass.referrals.roleReferrer')
@@ -221,7 +209,9 @@ describe('KiloPassReferralsRoute', () => {
       tone: 'good',
     });
     expect(rewardRow?.props.caption).toContain('Nov 5, 2026');
-    expect(allText(renderer)).not.toContain(i18n.t('kiloPass.referrals.referrerCapReachedTitle'));
+    expect(collectText(renderer.root)).not.toContain(
+      i18n.t('kiloPass.referrals.referrerCapReachedTitle')
+    );
   });
 
   it('calls router.back once when the sheet close control finishes', async () => {
@@ -348,8 +338,10 @@ describe('KiloPassReferralsRoute', () => {
     });
     const renderer = await renderRoute();
     mounted = renderer;
-    expect(allText(renderer)).toContain(i18n.t('kiloPass.referrals.referrerCapReachedTitle'));
-    expect(allText(renderer)).toContain(
+    expect(collectText(renderer.root)).toContain(
+      i18n.t('kiloPass.referrals.referrerCapReachedTitle')
+    );
+    expect(collectText(renderer.root)).toContain(
       i18n.t('kiloPass.referrals.referrerCapReachedDescription', { granted: 5, limit: 5 })
     );
     const capRow = nodesOfType(renderer, 'KvRow').find(

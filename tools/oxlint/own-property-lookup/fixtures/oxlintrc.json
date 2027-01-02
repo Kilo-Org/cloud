@@ -1,0 +1,5 @@
+{
+  "jsPlugins": [{ "name": "own-property-lookup", "specifier": "../index.ts" }],
+  "categories": { "correctness": "off" },
+  "rules": { "own-property-lookup/require-own-property-guard": "error" }
+}

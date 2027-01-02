@@ -6,18 +6,21 @@ import type {
   RecordAck,
   StopDetails,
 } from './contracts';
+import { billingEpochMsSchema, billingSeqSchema } from './contracts';
 import {
   ContainerUsageAdmissionError,
   ContainerUsageContractError,
   isNonRetryableAdmissionError,
+  type ClientUsageContext,
   type ContainerUsageClient,
 } from './client';
 import {
+  billingPendingHeartbeatSchema,
+  billingPendingStopSchema,
   clearBillingContext,
   getBillingContext,
   isSameBillingGeneration,
-  updateBillingContext,
-  usageContextFromBillingContext,
+  writeBillingContext,
   type BillingContext,
   type BillingContextStorage,
 } from './context';
@@ -72,9 +75,24 @@ export type BillingHeartbeatController = {
   ) => Promise<BillingContext | undefined>;
 };
 
-function contextForHeartbeat(context: BillingContext) {
-  const { service: _service, ...usage } = usageContextFromBillingContext(context);
-  return usage;
+function contextForHeartbeat(context: BillingContext): ClientUsageContext {
+  return {
+    instanceId: context.instanceId,
+    sku: context.sku,
+    subject: { type: context.subject.type, id: context.subject.id },
+    actor: { type: context.actor.type, id: context.actor.id },
+    ...(context.onBehalfOf
+      ? {
+          onBehalfOf: {
+            type: context.onBehalfOf.type,
+            id: context.onBehalfOf.id,
+          },
+        }
+      : {}),
+    ...(context.sessionId !== undefined ? { sessionId: context.sessionId } : {}),
+    ...(context.workspaceId !== undefined ? { workspaceId: context.workspaceId } : {}),
+    ...(context.metadata !== undefined ? { metadata: context.metadata } : {}),
+  };
 }
 
 export function installBillingHeartbeat(
@@ -141,10 +159,11 @@ export function installBillingHeartbeat(
     if (!context.measurementStarted) {
       const current = await getBillingContext(dependencies.storage);
       if (!current || !isSameBillingGeneration(current, context)) return;
-      await updateBillingContext(dependencies.storage, {
+      const usageMeasuredAtMs = billingEpochMsSchema.parse(startedContext.usageMeasuredAtMs);
+      await writeBillingContext(dependencies.storage, {
         ...current,
         measurementStarted: true,
-        usageMeasuredAtMs: startedContext.usageMeasuredAtMs,
+        usageMeasuredAtMs,
       });
     }
   };
@@ -184,6 +203,24 @@ export function installBillingHeartbeat(
       usageMeasuredAtMs: context.pendingHeartbeat.measuredAtMs,
       pendingHeartbeat: undefined,
     };
+  };
+
+  const writePendingStopContext = async (context: BillingContext): Promise<void> => {
+    billingPendingStopSchema.parse(context.pendingStop);
+    if (context.stoppedObservedAtMs !== undefined) {
+      billingEpochMsSchema.parse(context.stoppedObservedAtMs);
+    }
+    await writeBillingContext(dependencies.storage, context);
+  };
+
+  const settlePendingHeartbeatContext = async (
+    context: BillingContext
+  ): Promise<BillingContext> => {
+    const updated = contextAfterPendingHeartbeat(context);
+    billingSeqSchema.parse(updated.nextSeq);
+    billingEpochMsSchema.parse(updated.usageMeasuredAtMs);
+    await writeBillingContext(dependencies.storage, updated);
+    return updated;
   };
 
   const notifyGenerationClosed = async (
@@ -350,7 +387,7 @@ export function installBillingHeartbeat(
   ): Promise<BillingContext> => {
     if (context.pendingStop) return context;
     const updated = contextWithPendingStop(context, params, usageEndedAtMs);
-    await updateBillingContext(dependencies.storage, updated);
+    await writePendingStopContext(updated);
     return updated;
   };
 
@@ -373,9 +410,7 @@ export function installBillingHeartbeat(
       if (!isSamePendingHeartbeat(current.pendingHeartbeat, pendingHeartbeat)) {
         return current;
       }
-      const updated = contextAfterPendingHeartbeat(current);
-      await updateBillingContext(dependencies.storage, updated);
-      return updated;
+      return settlePendingHeartbeatContext(current);
     });
   };
 
@@ -445,7 +480,7 @@ export function installBillingHeartbeat(
       if (!context) return undefined;
       if (context.pendingStop) return context;
       const updated = contextWithPendingStop(context, params, usageEndedAtMs);
-      await updateBillingContext(dependencies.storage, updated);
+      await writePendingStopContext(updated);
       return updated;
     });
 
@@ -521,8 +556,11 @@ export function installBillingHeartbeat(
               ? stateLastChange
               : observedAtMs);
           if (context.stoppedObservedAtMs === undefined) {
-            context = { ...context, stoppedObservedAtMs };
-            await updateBillingContext(dependencies.storage, context);
+            context = {
+              ...context,
+              stoppedObservedAtMs: billingEpochMsSchema.parse(stoppedObservedAtMs),
+            };
+            await writeBillingContext(dependencies.storage, context);
           }
           if (Date.now() - stoppedObservedAtMs < stoppedStateGraceSeconds * 1_000) {
             await rearmHeartbeat(context.generation);
@@ -542,7 +580,7 @@ export function installBillingHeartbeat(
       }
       if (context.stoppedObservedAtMs !== undefined) {
         context = { ...context, stoppedObservedAtMs: undefined };
-        await updateBillingContext(dependencies.storage, context);
+        await writeBillingContext(dependencies.storage, context);
       }
       const pendingHeartbeat =
         context.pendingHeartbeat ??
@@ -558,7 +596,8 @@ export function installBillingHeartbeat(
           };
         })();
       if (!context.pendingHeartbeat) {
-        await updateBillingContext(dependencies.storage, { ...context, pendingHeartbeat });
+        billingPendingHeartbeatSchema.parse(pendingHeartbeat);
+        await writeBillingContext(dependencies.storage, { ...context, pendingHeartbeat });
       }
       return { kind: 'heartbeat', pendingHeartbeat };
     });
@@ -602,7 +641,7 @@ export function installBillingHeartbeat(
           ) {
             return false;
           }
-          await updateBillingContext(dependencies.storage, contextAfterPendingHeartbeat(current));
+          await settlePendingHeartbeatContext(current);
           await rearmHeartbeat(context.generation);
           return true;
         });
@@ -635,7 +674,7 @@ export function installBillingHeartbeat(
         if (!isSamePendingHeartbeat(current.pendingHeartbeat, pendingHeartbeat)) {
           return 'none' as const;
         }
-        await updateBillingContext(dependencies.storage, contextAfterPendingHeartbeat(current));
+        await settlePendingHeartbeatContext(current);
         if (budgetVerdict === 'stop' || budgetVerdict === 'continue') {
           await rearmHeartbeat(context.generation);
         }

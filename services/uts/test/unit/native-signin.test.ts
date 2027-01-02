@@ -27,7 +27,12 @@ import {
   standInAppAttestDevice,
 } from '../../scripts/attest-standins';
 import { authorityUnavailable } from '../../src/signin/identity-settlement';
-import { handleNativeSignInRequest, type NativeSignInDeps } from '../../src/signin/native/routes';
+import {
+  handleNativeSignInRequest,
+  NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS,
+  NATIVE_SETTLING_CHALLENGE_LEASE_MS,
+  type NativeSignInDeps,
+} from '../../src/signin/native/routes';
 import type { EmailNetworkStartCount } from '../../src/signin/rate-store';
 import type { SignInStore } from '../../src/signin/store';
 import type {
@@ -37,10 +42,20 @@ import type {
 } from '../../src/signin/providers/store';
 import type { SignInMailer } from '../../src/signin/email/mailer';
 import type { SignInMethods } from '../../src/signin/flows';
-import { ssoAuthorityForDomain, type SsoAuthority } from '../../src/sso-authority/ports';
+import {
+  AUTHORITY_CALL_DEADLINE_MS,
+  ssoAuthorityForDomain,
+  type SsoAuthority,
+} from '../../src/sso-authority/ports';
 import { sha256 } from '../../src/token/credentials';
 import { exemptOnlyStore, fakeGrants, storeFailure, testScopes } from '../runtime/oauth-support';
-import { IdentityStoreError } from '../../src/db/client';
+import {
+  CONNECT_DEADLINE_MS,
+  IdentityStoreError,
+  OPERATION_DEADLINE_MS,
+  SHARED_OPERATION_DEADLINE_MS,
+} from '../../src/db/client';
+import { PROVIDER_TIMEOUT_MS } from '../../src/notices/transports';
 import { fakeSignIn } from '../runtime/signin-support';
 import { config } from '../runtime/test-env';
 import { signInInput } from '../secrets-support';
@@ -222,7 +237,7 @@ async function verifiedAttestation(
     decode,
     store,
     ...(releaseStore === undefined ? {} : { releaseStore }),
-    inFlight: new Set(),
+    inFlight: new Map(),
     now: Date.now,
   };
   const attestation: AttestationService = { kind: 'verified', gate };
@@ -357,13 +372,14 @@ function emailStartBody(
  */
 let caller = 0;
 
-function jsonRequest(path: string, body: unknown, method = 'POST'): Request {
+function jsonRequest(path: string, body: unknown, method = 'POST', signal?: AbortSignal): Request {
   caller += 1;
   const clientIp = `10.${(caller >> 16) & 0xff}.${(caller >> 8) & 0xff}.${caller & 0xff}`;
   return new Request(`${config.endpoints.issuer}${path}`, {
     method,
     body: method === 'GET' ? undefined : JSON.stringify(body),
     headers: { 'Content-Type': 'application/json', 'CF-Connecting-IP': clientIp },
+    ...(signal === undefined ? {} : { signal }),
   });
 }
 
@@ -376,6 +392,24 @@ async function call(deps: NativeSignInDeps, path: string, body: unknown, method 
   if (typeof value !== 'object' || value === null)
     throw new Error('the answer is not a JSON object');
   return { status: response.status, body: value as JsonBody };
+}
+
+async function callWithSignal(
+  deps: NativeSignInDeps,
+  path: string,
+  body: unknown,
+  signal?: AbortSignal
+) {
+  const response = await handleNativeSignInRequest(
+    jsonRequest(path, body, 'POST', signal),
+    path,
+    deps
+  );
+  if (response === null) throw new Error(`no native handler for ${path}`);
+  const value: unknown = await response.json();
+  if (typeof value !== 'object' || value === null)
+    throw new Error('the answer is not a JSON object');
+  return { status: response.status, headers: response.headers, body: value as JsonBody };
 }
 
 /** A response field as a string, or a readable failure. */
@@ -3059,5 +3093,339 @@ describe('native sign-in identity-store connection scope', () => {
     expect(tracker.state.releases).toBe(1);
     expect(tracker.state.events[0]).toBe('scope:start');
     expect(tracker.state.events.at(-1)).toBe('scope:end');
+  });
+});
+
+describe('native sign-in in-flight lease recovery', () => {
+  const STORED_EMAIL = {
+    outcome: 'stored' as const,
+    id: '11111111-1111-4111-8111-111111111111',
+    withCode: true,
+    expiresAt: new Date('2030-01-01T00:00:00Z'),
+  };
+
+  function emailInFlightDeps(options: {
+    consumeEmailChallenge: SignInStore['consumeEmailChallenge'];
+    startEmail: ProviderSignInStore['startEmail'];
+    mailer?: SignInMailer;
+  }) {
+    const signIn = fakeSignIn({
+      consumeEmailChallenge: options.consumeEmailChallenge,
+      countEmailNetworkStart: async () => ({ allowed: true }),
+      countEmailStartAttestationAttempt: async () => ({ allowed: true }),
+    });
+    const provider = fakeProviderStore({ startEmail: options.startEmail });
+    const deps = nativeDeps({
+      signIn,
+      providerStore: provider.store,
+      email: {
+        status: 'on',
+        hashKey: new Uint8Array(32),
+        delivery: { kind: 'recording', mailer: options.mailer ?? (async () => 'sent') },
+      },
+      attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+    });
+    return { deps, signIn, provider };
+  }
+
+  function emailInFlightBody(challengeId: string) {
+    return {
+      client_id: KILO_MOBILE_CLIENT_ID,
+      email: EMAIL,
+      challenge_id: challengeId,
+      challenge: 'B'.repeat(43),
+    };
+  }
+
+  function googleInFlightBody(challengeId: string) {
+    return tokenBody({
+      method: 'google',
+      id_token: 'not.a.token',
+      challenge_id: challengeId,
+      challenge: 'C'.repeat(43),
+    });
+  }
+
+  it('releases an email start lease on abort and returns invalid_grant for the consumed challenge', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let consumeCalls = 0;
+    let mails = 0;
+    const { deps, provider } = emailInFlightDeps({
+      consumeEmailChallenge: async () => {
+        consumeCalls += 1;
+        return consumeCalls === 1;
+      },
+      startEmail: async () => {
+        started.resolve();
+        await gate.promise;
+        return STORED_EMAIL;
+      },
+      mailer: async () => {
+        mails += 1;
+        return 'sent';
+      },
+    });
+    const body = emailInFlightBody('Q'.repeat(43));
+    const controller = new AbortController();
+    const first = callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body, controller.signal);
+    await started.promise;
+
+    const duplicate = await callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+    expect(duplicate.status).toBe(503);
+    expect(duplicate.body).toMatchObject({ error: 'temporarily_unavailable' });
+    expect(duplicate.headers.get('Retry-After')).not.toBeNull();
+
+    controller.abort();
+    const retry = await callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+    expect(retry).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(consumeCalls).toBe(2);
+
+    gate.resolve();
+    const firstResult = await first;
+    expect(firstResult).toMatchObject({
+      status: 503,
+      body: { error: 'temporarily_unavailable' },
+    });
+    expect(provider.calls.filter(entry => entry.method === 'startEmail')).toHaveLength(1);
+    expect(mails).toBe(0);
+  });
+
+  it('reclaims a silently canceled email start lease after its TTL', async () => {
+    const base = Date.now();
+    let now = base;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      let consumeCalls = 0;
+      const { deps } = emailInFlightDeps({
+        consumeEmailChallenge: async () => {
+          consumeCalls += 1;
+          return consumeCalls === 1;
+        },
+        startEmail: async () => {
+          started.resolve();
+          await gate.promise;
+          return STORED_EMAIL;
+        },
+      });
+      const body = emailInFlightBody('R'.repeat(43));
+      const first = callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+      await started.promise;
+
+      now = base + NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS - 1;
+      const held = await callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+      expect(held.status).toBe(503);
+      expect(consumeCalls).toBe(1);
+
+      now = base + NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS;
+      const reclaimed = await callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+      expect(reclaimed).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+      expect(consumeCalls).toBe(2);
+
+      gate.resolve();
+      expect((await first).status).toBe(200);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('keeps a newer email start lease when a stale request releases late', async () => {
+    const base = Date.now();
+    let now = base;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const firstStarted = Promise.withResolvers<void>();
+      const firstGate = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const secondGate = Promise.withResolvers<void>();
+      let startCalls = 0;
+      let consumeCalls = 0;
+      const { deps } = emailInFlightDeps({
+        consumeEmailChallenge: async () => {
+          consumeCalls += 1;
+          return true;
+        },
+        startEmail: async () => {
+          const index = startCalls++;
+          if (index === 0) {
+            firstStarted.resolve();
+            await firstGate.promise;
+          } else if (index === 1) {
+            secondStarted.resolve();
+            await secondGate.promise;
+          }
+          return STORED_EMAIL;
+        },
+      });
+      const body = emailInFlightBody('S'.repeat(43));
+      const first = callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+      await firstStarted.promise;
+
+      now = base + NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS;
+      const second = callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+      await secondStarted.promise;
+
+      now = base + NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS + 10;
+      firstGate.resolve();
+      expect((await first).status).toBe(200);
+
+      const third = await callWithSignal(deps, UTS_NATIVE_EMAIL_START_PATH, body);
+      expect(third.status).toBe(503);
+      expect(third.body).toMatchObject({ error: 'temporarily_unavailable' });
+      expect(consumeCalls).toBe(2);
+      expect(startCalls).toBe(2);
+
+      secondGate.resolve();
+      expect((await second).status).toBe(200);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('releases a settling challenge lease on abort and stops after the flow read', async () => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let readCalls = 0;
+    const provider = fakeProviderStore({
+      readFlow: async () => {
+        const index = readCalls++;
+        if (index === 0) {
+          started.resolve();
+          await gate.promise;
+        }
+        return null;
+      },
+    });
+    const deps = nativeDeps({ providerStore: provider.store });
+    const body = googleInFlightBody('T'.repeat(43));
+    const controller = new AbortController();
+    const first = callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body, controller.signal);
+    await started.promise;
+
+    const duplicate = await callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+    expect(duplicate).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(readCalls).toBe(1);
+
+    controller.abort();
+    const replay = await callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+    expect(replay).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect(readCalls).toBe(2);
+
+    gate.resolve();
+    expect(await first).toMatchObject({
+      status: 503,
+      body: { error: 'temporarily_unavailable' },
+    });
+  });
+
+  it('reclaims a silently canceled settling challenge lease after its TTL', async () => {
+    const base = Date.now();
+    let now = base;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const started = Promise.withResolvers<void>();
+      const gate = Promise.withResolvers<void>();
+      let readCalls = 0;
+      const provider = fakeProviderStore({
+        readFlow: async () => {
+          const index = readCalls++;
+          if (index === 0) {
+            started.resolve();
+            await gate.promise;
+          }
+          return null;
+        },
+      });
+      const deps = nativeDeps({ providerStore: provider.store });
+      const body = googleInFlightBody('U'.repeat(43));
+      const first = callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+      await started.promise;
+
+      now = base + NATIVE_SETTLING_CHALLENGE_LEASE_MS - 1;
+      const held = await callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+      expect(held).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+      expect(readCalls).toBe(1);
+
+      now = base + NATIVE_SETTLING_CHALLENGE_LEASE_MS;
+      const reclaimed = await callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+      expect(reclaimed).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+      expect(readCalls).toBe(2);
+
+      gate.resolve();
+      expect(await first).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('keeps a newer settling challenge lease when a stale request releases late', async () => {
+    const base = Date.now();
+    let now = base;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const firstStarted = Promise.withResolvers<void>();
+      const firstGate = Promise.withResolvers<void>();
+      const secondStarted = Promise.withResolvers<void>();
+      const secondGate = Promise.withResolvers<void>();
+      let readCalls = 0;
+      const provider = fakeProviderStore({
+        readFlow: async () => {
+          const index = readCalls++;
+          if (index === 0) {
+            firstStarted.resolve();
+            await firstGate.promise;
+          } else if (index === 1) {
+            secondStarted.resolve();
+            await secondGate.promise;
+          }
+          return null;
+        },
+      });
+      const deps = nativeDeps({ providerStore: provider.store });
+      const body = googleInFlightBody('V'.repeat(43));
+      const first = callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+      await firstStarted.promise;
+
+      now = base + NATIVE_SETTLING_CHALLENGE_LEASE_MS;
+      const second = callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+      await secondStarted.promise;
+
+      now = base + NATIVE_SETTLING_CHALLENGE_LEASE_MS + 10;
+      firstGate.resolve();
+      expect(await first).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+
+      const third = await callWithSignal(deps, UTS_NATIVE_SIGNIN_TOKEN_PATH, body);
+      expect(third).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+      expect(readCalls).toBe(2);
+
+      secondGate.resolve();
+      expect(await second).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('bounds native in-flight leases within handler deadlines and challenge lifetimes', () => {
+    expect(NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS).toBe(
+      SHARED_OPERATION_DEADLINE_MS +
+        2 * CONNECT_DEADLINE_MS +
+        (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+        PROVIDER_TIMEOUT_MS
+    );
+    expect(NATIVE_SETTLING_CHALLENGE_LEASE_MS).toBe(
+      3 * (CONNECT_DEADLINE_MS + OPERATION_DEADLINE_MS) +
+        PROVIDER_TIMEOUT_MS +
+        AUTHORITY_CALL_DEADLINE_MS
+    );
+    expect(NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS).toBe(70_000);
+    expect(NATIVE_SETTLING_CHALLENGE_LEASE_MS).toBe(88_000);
+    expect(NATIVE_EMAIL_START_IN_FLIGHT_LEASE_MS).toBeLessThan(
+      UTS_NATIVE_EMAIL_CHALLENGE_LIFETIME_SECONDS * 1000
+    );
+    expect(NATIVE_SETTLING_CHALLENGE_LEASE_MS).toBeLessThan(
+      UTS_NATIVE_OIDC_CHALLENGE_LIFETIME_SECONDS * 1000
+    );
   });
 });

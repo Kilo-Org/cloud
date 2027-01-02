@@ -25,12 +25,13 @@ import {
   type PrMergeMethod,
   type PrOverviewDto,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import { isValidHeadSha, normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { useMergeBlockedReasons } from '@/lib/pr-review/merge/use-merge-blocked-reasons';
 import {
   useDisableAutoMergeMutation,
   useUpdateBranchMutation,
 } from '@/lib/pr-review/merge/use-pr-merge-mutations';
-import { githubPrRef, type ProviderPrTriple } from '@/lib/pr-review/provider-pr-ref';
+import { githubPrRef } from '@/lib/pr-review/provider-pr-ref';
 import {
   AutoMergeEnabledBanner,
   BlockedPanel,
@@ -64,20 +65,22 @@ function ignoreRejection(promise: Promise<unknown>): void {
   })();
 }
 
-function mergeSheetHref(
-  args: ProviderPrTriple & {
-    mode: 'merge' | 'enable-auto-merge';
-    method: PrMergeMethod;
-  }
-): Href {
+function mergeSheetHref(args: {
+  owner: string;
+  repo: string;
+  overview: PrOverviewDto;
+  mode: 'merge' | 'enable-auto-merge';
+  method: PrMergeMethod;
+}): Href {
   const href: Href = {
     pathname: '/(app)/pr-review/[owner]/[repo]/[number]/merge',
     params: {
       owner: args.owner,
       repo: args.repo,
-      number: String(args.number),
+      number: String(args.overview.number),
       mode: args.mode,
       method: args.method,
+      expectedHeadSha: normalizeHeadSha(args.overview.headSha),
     },
   };
   return href;
@@ -205,17 +208,11 @@ export function PrMergeSection({
           }}
           isDisabling={disableAutoMerge.isPending}
         />
-        {status === 'mergeable' ? (
+        {status === 'mergeable' && isValidHeadSha(overview.headSha) ? (
           <Button
             onPress={() => {
               router.push(
-                mergeSheetHref({
-                  owner,
-                  repo,
-                  number: overview.number,
-                  mode: 'merge',
-                  method: 'merge',
-                })
+                mergeSheetHref({ owner, repo, overview, mode: 'merge', method: 'merge' })
               );
             }}
             accessibilityLabel={t('prReview.merge.mergeNow')}
@@ -253,7 +250,7 @@ export function PrMergeSection({
             );
           }}
         />
-        {overview.repo.allowAutoMerge ? (
+        {overview.repo.allowAutoMerge && isValidHeadSha(overview.headSha) ? (
           <Button
             variant="outline"
             onPress={() => {
@@ -263,7 +260,7 @@ export function PrMergeSection({
                 mergeSheetHref({
                   owner,
                   repo,
-                  number: overview.number,
+                  overview,
                   mode: 'enable-auto-merge',
                   method: prMethod,
                 })
@@ -278,14 +275,16 @@ export function PrMergeSection({
     );
   }
 
+  if (!isValidHeadSha(overview.headSha)) {
+    return null;
+  }
+
   // Mergeable — single "Merge" CTA.
   return (
     <Button
       onPress={() => {
         const m: PrMergeMethod = defaultMergeMethodFor(overview.repo);
-        router.push(
-          mergeSheetHref({ owner, repo, number: overview.number, mode: 'merge', method: m })
-        );
+        router.push(mergeSheetHref({ owner, repo, overview, mode: 'merge', method: m }));
       }}
       accessibilityLabel={t('prReview.merge.mergePullRequest')}
     >

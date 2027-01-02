@@ -98,14 +98,25 @@ export async function planPromptTransportRemeasure(
   const cases = deciderCasesForRouter(params.router, params.revision);
   const affected = cases.filter(benchCase => benchCase.id in minimums);
   const casesById = new Map<string, MeasuredCase>(affected.map(c => [c.id, c]));
-  // Materializing a snapshot builds a few hundred KB, so price each case once. A probe case
-  // has no prompt to materialize: it replays a recorded history.
-  const snapshotTokensByCase = new Map(
+  // Materializing a snapshot builds a few hundred KB, so price each long-context case once
+  // per plan and only after it appears in a priced result row. A probe case has no prompt to
+  // materialize: it replays a recorded history.
+  const longContextCasesById = new Map<string, DeciderCase>(
     affected
       .filter((benchCase): benchCase is DeciderCase => !isProbeCase(benchCase))
       .filter(benchCase => benchCase.longContext)
-      .map(benchCase => [benchCase.id, snapshotPromptTokens(benchCase)])
+      .map(benchCase => [benchCase.id, benchCase])
   );
+  const snapshotTokensByCase = new Map<string, number>();
+  const snapshotTokensFor = (caseId: string): number => {
+    const memoized = snapshotTokensByCase.get(caseId);
+    if (memoized !== undefined) return memoized;
+    const benchCase = longContextCasesById.get(caseId);
+    if (!benchCase) return 0;
+    const tokens = snapshotPromptTokens(benchCase);
+    snapshotTokensByCase.set(caseId, tokens);
+    return tokens;
+  };
   const pairBindings = [params.router, params.engineIdentity, params.repetitions];
   // An explicit pair list measures exactly those pairs, so the operator can request the
   // probe measurement of a chosen set instead of the whole pool — and a `cancel` with one
@@ -175,9 +186,13 @@ export async function planPromptTransportRemeasure(
   for (const row of results) {
     const pair = pairOf(row);
     pair.affectedResults += 1;
-    const snapshotTokens = snapshotTokensByCase.get(row.case_id) ?? 0;
+    if (row.cost_usd === null) {
+      unknownCostResults += 1;
+      continue;
+    }
+    const snapshotTokens = snapshotTokensFor(row.case_id);
     const promptPrice = params.prices.get(row.model)?.promptUsdPerToken;
-    if (row.cost_usd === null || (snapshotTokens > 0 && promptPrice === undefined)) {
+    if (snapshotTokens > 0 && promptPrice === undefined) {
       unknownCostResults += 1;
       continue;
     }

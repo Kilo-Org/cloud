@@ -30,7 +30,6 @@ import {
   readSessionObligations,
   rememberSessionObligations,
 } from '../kilo-api.js';
-import { resetSessionDirectoryState } from '../control/session-directories.js';
 import {
   resetDirectoryOperationState,
   runDirectoryOperation,
@@ -64,7 +63,6 @@ function deletionRequest(
 
 afterEach(() => {
   resetDirectoryOperationState();
-  resetSessionDirectoryState();
   invalidateChangesRemoteRefreshCache(directory);
 });
 
@@ -72,10 +70,7 @@ function fixture() {
   const sessions = new Map<string, { id: string; directory: string }>();
   const retired: string[] = [];
   const client: WorktreeKiloCleanupClient = {
-    listSessionIds: async dir =>
-      [...sessions.values()]
-        .filter(session => session.directory === dir)
-        .map(session => session.id),
+    listSessions: async () => [],
     getSession: async (_dir, id) => sessions.get(id) ?? null,
     children: async () => [],
     abortSession: async () => undefined,
@@ -555,7 +550,6 @@ describe('direct worktree deletion batches', () => {
     const getCalls: string[] = [];
     const childrenCalls: string[] = [];
     const client: WorktreeKiloCleanupClient = {
-      listSessionIds: async () => [listed],
       listSessions: async () => [{ id: listed, directory }],
       getSession: async (_dir, id) => {
         getCalls.push(id);
@@ -585,7 +579,6 @@ describe('direct worktree deletion batches', () => {
     const otherDirectory = `/workspace/other/worktrees/${worktreeId}`;
     const calls: string[] = [];
     const client: WorktreeKiloCleanupClient = {
-      listSessionIds: async () => [id],
       listSessions: async () => [{ id, directory: otherDirectory }],
       getSession: async () => {
         calls.push('get');
@@ -645,7 +638,6 @@ describe('direct worktree deletion batches', () => {
     ]) {
       const calls: string[] = [];
       const client: WorktreeKiloCleanupClient = {
-        listSessionIds: async () => [id],
         listSessions: async () => sessions,
         getSession: async () => null,
         children: async () => [],
@@ -848,6 +840,10 @@ describe('direct worktree deletion batches', () => {
 describe('control-plane wrapper worktree deletion (R2)', () => {
   test('answers a prepareDeletion with the discovered session manifest', async () => {
     const { adapter, frames, fixture: f } = harness();
+    f.client.listSessions = async dir =>
+      [...f.sessions.values()]
+        .filter(session => session.directory === dir)
+        .map(session => ({ id: session.id, directory: session.directory }));
     f.sessions.set(sessionId(0), { id: sessionId(0), directory });
     f.sessions.set(sessionId(1), { id: sessionId(1), directory });
 
@@ -1036,13 +1032,12 @@ test('lists worktree session metadata from paginated session responses', async (
   });
   try {
     const client = createWorktreeKiloCleanupClient({ url: server.url.toString() });
-    expect(await client.listSessions?.(directory)).toEqual([
+    expect(await client.listSessions(directory)).toEqual([
       { id: first, directory },
       { id: first, directory: conflicting },
       { id: second, directory, parentID: first },
     ]);
-    expect(await client.listSessionIds(directory)).toEqual([first, second]);
-    expect(listRequests).toBe(4);
+    expect(listRequests).toBe(2);
   } finally {
     await server.stop(true);
   }

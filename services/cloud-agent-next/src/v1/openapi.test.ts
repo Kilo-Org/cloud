@@ -4,7 +4,10 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { environmentBuildAcceptedSchema } from '../../../../packages/sandbox-sdk/src/environment-build-status';
 import * as wire from '../../../../packages/sandbox-sdk/src/v1-wire-schemas';
-import { input as sdkInput } from '../../../../packages/sandbox-sdk/src/types';
+import {
+  execResult as sdkExecResult,
+  input as sdkInput,
+} from '../../../../packages/sandbox-sdk/src/types';
 import { registerV1Routes } from './routes.js';
 import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
 import {
@@ -197,6 +200,7 @@ describe('the cached /v1 OpenAPI document', () => {
     for (const body of [
       { platform: 'unknown', fullName: 'acme/repo' },
       { platform: 'github', fullName: 'acme/../repo' },
+      { platform: 'github', fullName: 'acme/./repo' },
     ]) {
       expect(repositorySchema.safeParse(body).success).toBe(false);
       expect(sdkInput.sandbox.safeParse({ repositories: [body] }).success).toBe(false);
@@ -242,6 +246,8 @@ describe('the cached /v1 OpenAPI document', () => {
     expect(wire.sandboxV1ExecResultFields.timedOut.safeParse(null).success).toBe(false);
     expect(execResultSchema.safeParse({ ...base, timedOut: true }).success).toBe(true);
     expect(execResultSchema.safeParse({ ...base, timedOut: null }).success).toBe(false);
+    expect(sdkExecResult.safeParse({ ...base, timedOut: true }).success).toBe(true);
+    expect(sdkExecResult.safeParse({ ...base, timedOut: null }).success).toBe(true);
   });
 
   it('freezes the cached document so callers cannot mutate shared state', () => {

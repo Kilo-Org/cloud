@@ -87,6 +87,60 @@ const HIGHER_SEVERITIES: Record<AlertSeverity, AlertSeverity[]> = {
 };
 
 /**
+ * Check whether alerts should be suppressed for many dimensions in bounded KV
+ * multi-get batches. Each dimension checks its own severity and every higher
+ * severity that suppresses it, preferring canonical markers over legacy
+ * fallbacks. Returns a map keyed by `alertMarkerKey`; a missing marker is false.
+ */
+export async function readAlertSuppression(
+  kv: KVNamespace,
+  severity: AlertSeverity,
+  alertType: string,
+  dimensions: Iterable<AlertMarkerDimension>
+): Promise<Map<string, boolean>> {
+  const list = Array.from(dimensions);
+  const severities = [severity, ...HIGHER_SEVERITIES[severity]];
+  const variants = list.flatMap(dimension =>
+    severities.map(checkSeverity =>
+      alertMarkerKeyVariants(
+        checkSeverity,
+        alertType,
+        dimension.provider,
+        dimension.model,
+        dimension.clientName
+      )
+    )
+  );
+  const markers = await readDimensionKeysBulk(kv, variants, raw => Boolean(raw));
+  const suppressed = new Map<string, boolean>();
+  for (const dimension of list) {
+    const key = alertMarkerKey(
+      severity,
+      alertType,
+      dimension.provider,
+      dimension.model,
+      dimension.clientName
+    );
+    let result = false;
+    for (const checkSeverity of severities) {
+      const { canonical } = alertMarkerKeyVariants(
+        checkSeverity,
+        alertType,
+        dimension.provider,
+        dimension.model,
+        dimension.clientName
+      );
+      if (markers.get(canonical) === true) {
+        result = true;
+        break;
+      }
+    }
+    suppressed.set(key, result);
+  }
+  return suppressed;
+}
+
+/**
  * Check whether an alert should be suppressed.
  *
  * Returns true if the alert should be suppressed (i.e. we already fired

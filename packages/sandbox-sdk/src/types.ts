@@ -216,7 +216,7 @@ export const execFrame = z.discriminatedUnion('type', [
   z.object({ type: z.literal('heartbeat') }),
   exit,
 ]);
-const execResult = z.object({
+export const execResult = z.object({
   ...sandboxV1ExecResultFields,
   // Disconnect recovery via process polling may not know whether the command timed out.
   timedOut: z.boolean().nullable(),

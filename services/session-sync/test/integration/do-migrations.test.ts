@@ -336,6 +336,34 @@ describe('SessionSyncDO blob attempt upgrade', () => {
     });
     expect(result).toBe(true);
   });
+
+  it('indexes pending blobs by producer epoch as a covering index', async () => {
+    const principal = personal(`migrate-blob-index-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+
+    const result = await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage);
+      await migrate(db, sessionMigrations);
+
+      const index = db.get<{ sql: string }>(
+        sql`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'blobs_pending_epoch_idx'`
+      );
+      expect(index?.sql).toContain('(`producer_epoch`,`bytes`)');
+      expect(index?.sql).toContain(`WHERE "blobs"."state" = 'pending'`);
+
+      const plan = db
+        .all<{ detail: string }>(
+          sql`EXPLAIN QUERY PLAN SELECT bytes FROM blobs WHERE state = 'pending' AND producer_epoch < 2`
+        )
+        .map(row => row.detail)
+        .join('\n');
+      expect(plan).toContain('blobs_pending_epoch_idx');
+      expect(plan).toContain('COVERING INDEX');
+      return true;
+    });
+    expect(result).toBe(true);
+  });
 });
 
 describe('SessionSyncDO receipt tail upgrade', () => {

@@ -3,7 +3,9 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 
 export const MAX_RELEASE_BYTES = 16 * 1024 * 1024;
 
-const KEY_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+export const KEY_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+export const PROXY_RELEASE_SIGNING_ALGORITHMS = ['ed25519', 'ml-dsa-87'] as const;
+export type ProxyReleaseSigningAlgorithm = (typeof PROXY_RELEASE_SIGNING_ALGORITHMS)[number];
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const SHA512_PATTERN = /^[a-f0-9]{128}$/;
 const ED25519_SIGNATURE_MAX_LENGTH = 1024;
@@ -171,7 +173,7 @@ export function verifyProxyReleaseSignature(
   keys: ReleaseKeySet
 ): boolean {
   const payload = canonicalProxyReleasePayload(manifest);
-  function valid(keyId: string, algorithm: 'ed25519' | 'ml-dsa-87', signature: string) {
+  function valid(keyId: string, algorithm: ProxyReleaseSigningAlgorithm, signature: string) {
     if (!Object.hasOwn(keys, keyId)) return false;
     try {
       const bytes = decodeCanonicalBase64(signature);

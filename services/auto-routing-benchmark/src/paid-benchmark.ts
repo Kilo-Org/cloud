@@ -1471,6 +1471,10 @@ export async function reconcilePaidUsageReceipts(
       summary.mismatched += 1;
       continue;
     }
+    if (expectedPayerType === null || expectedPayerId === null) {
+      summary.mismatched += 1;
+      continue;
+    }
     if (
       receipt.payerType !== expectedPayerType ||
       receipt.payerId !== expectedPayerId ||
@@ -1491,12 +1495,8 @@ export async function reconcilePaidUsageReceipts(
         microdollars: receipt.microdollars,
         expected: {
           owner: {
-            ownerType: platformCovered
-              ? 'organization'
-              : row.owner_type === 'organization'
-                ? 'organization'
-                : 'user',
-            ownerId: platformCovered ? (platformOrgId as string) : (row.owner_id as string),
+            ownerType: platformCovered ? 'organization' : expectedPayerType,
+            ownerId: expectedPayerId,
           },
           model: row.model,
           variant: row.variant,

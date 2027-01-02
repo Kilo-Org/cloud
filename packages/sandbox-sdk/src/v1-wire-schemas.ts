@@ -12,10 +12,11 @@ export const SANDBOX_V1_SCOPES = {
   config: 'cloud-agent-next:sandboxes.v1.config',
 } as const;
 export type SandboxV1Scope = (typeof SANDBOX_V1_SCOPES)[keyof typeof SANDBOX_V1_SCOPES];
-export const SANDBOX_V1_SCOPE_VALUES = Object.values(SANDBOX_V1_SCOPES) as unknown as readonly [
-  SandboxV1Scope,
-  ...SandboxV1Scope[],
-];
+export const SANDBOX_V1_SCOPE_VALUES = [
+  SANDBOX_V1_SCOPES.read,
+  SANDBOX_V1_SCOPES.use,
+  SANDBOX_V1_SCOPES.config,
+] as const;
 
 /** The clean public provider vocabulary of the `/v1` API. */
 export const SANDBOX_V1_PUBLIC_PROVIDERS = ['aws-ec2', 'kilo-managed'] as const;

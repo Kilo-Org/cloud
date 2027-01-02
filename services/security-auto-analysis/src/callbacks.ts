@@ -25,7 +25,7 @@ import {
   getActiveAnalysisAttemptToken,
   getAnalysisActorById,
   getSecurityFindingById,
-  type SecurityFindingRecord,
+  type AnalysisCallbackFindingRecord,
 } from './db/queries.js';
 import {
   persistSandboxAnalysisForAttempt,
@@ -328,26 +328,26 @@ export function classifyAnalysisCallbackError(
 }
 
 type ExtractSandboxAnalysis = (params: {
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
   rawMarkdown: string;
 }) => Promise<SecurityFindingSandboxAnalysis>;
 
 type MaybeAutoDismissAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
 }) => Promise<void>;
 
 type TrackCompletedAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
 }) => Promise<void>;
 
 type MaybeAutoRemediateAnalysis = (params: {
   findingId: string;
   analysis: SecurityFindingAnalysis;
-  finding: NonNullable<Awaited<ReturnType<typeof getSecurityFindingById>>>;
+  finding: AnalysisCallbackFindingRecord;
 }) => Promise<void>;
 
 const COMPLETED_CALLBACK_MAX_ATTEMPTS = 3;
@@ -438,13 +438,13 @@ export async function resolveCompletedCallbackMarkdown(params: {
 }
 
 export type PreloadedAnalysisCallbackState = {
-  finding: SecurityFindingRecord;
+  finding: AnalysisCallbackFindingRecord;
   activeAttemptToken: string | null;
 };
 
 export type AnalysisCallbackPreludeResult =
   | { status: 'missing' | Exclude<CallbackDisposition, 'process'> }
-  | { status: 'process'; finding: SecurityFindingRecord; attemptToken: string };
+  | { status: 'process'; finding: AnalysisCallbackFindingRecord; attemptToken: string };
 
 export async function resolveAnalysisCallbackPrelude(params: {
   db: WorkerDb;
@@ -508,7 +508,7 @@ export async function finalizeCompletedAnalysisCallback(params: {
   fetchLatestAssistantText?: (params: {
     kiloSessionId: string;
     claim: string;
-    analysis: SecurityFindingRecord['analysis'];
+    analysis: AnalysisCallbackFindingRecord['analysis'];
   }) => Promise<AnalysisResultRead>;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<{

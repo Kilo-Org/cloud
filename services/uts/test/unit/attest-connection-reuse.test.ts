@@ -198,7 +198,7 @@ function gateFor(
       events.push('releaseStore');
       session.release();
     },
-    inFlight: new Set(),
+    inFlight: new Map(),
     now: Date.now,
   };
 }

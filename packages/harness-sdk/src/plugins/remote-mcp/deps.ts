@@ -1,7 +1,12 @@
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { ContentBlock } from '@modelcontextprotocol/sdk/types.js';
 import type { jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
-import type { RemoteMcpAbort, RemoteMcpHostResolver, RemoteMcpRequest } from './http.js';
+import type {
+  RemoteMcpAbort,
+  RemoteMcpHostResolver,
+  RemoteMcpPinnedFetch,
+  RemoteMcpRequest,
+} from './http.js';
 import type { RemoteMcpToken } from './credential.js';
 import type { RemoteMcpError } from './server.js';
 
@@ -24,6 +29,12 @@ interface RemoteMcpClientDeps {
    * a request leaves.
    */
   resolveHostAddresses?: RemoteMcpHostResolver;
+  /**
+   * A `fetch` that connects only to the addresses `resolveHostAddresses`
+   * validated. Required whenever the resolver returns addresses for an outbound
+   * request, so the runtime cannot re-resolve the hostname past the policy.
+   */
+  fetchPinned?: RemoteMcpPinnedFetch;
   /**
    * The credential for one call, asked each time so a refreshed token is used
    * instead of the one the process started with. It fails with a
@@ -78,4 +89,9 @@ interface RemoteMcpCallAnswered {
   readonly structuredContent: Readonly<Record<string, unknown>> | undefined;
 }
 
-export type { RemoteMcpCallAnswered, RemoteMcpClientDeps, RemoteMcpHostResolver };
+export type {
+  RemoteMcpCallAnswered,
+  RemoteMcpClientDeps,
+  RemoteMcpHostResolver,
+  RemoteMcpPinnedFetch,
+};

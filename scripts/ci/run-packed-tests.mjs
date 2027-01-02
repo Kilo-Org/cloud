@@ -120,7 +120,7 @@ const RUNNER_FILE_ENV = [
 // keeps its lower limit: VITEST_MAX_WORKERS would otherwise replace it.
 // cloudflare-uts caps its Workerd config at 2 so parallel workerd runtimes
 // do not starve cold Durable Object calls on busy runners. That limit covers
-// only the Workerd shards: the `repo-script-1..4` shards run the Node vitest
+// only the Workerd shards: the `repo-script-1..8` shards run the Node vitest
 // projects (vitest.node.config.ts), which have no workerd runtime and keep
 // the packed Node cap. The config-scan test fails when a packable workspace
 // gains a lower limit that is not listed here.
@@ -132,12 +132,17 @@ export const NODE_RUNTIME_SUITES = new Set([
   'cloudflare-uts#repo-script-2',
   'cloudflare-uts#repo-script-3',
   'cloudflare-uts#repo-script-4',
+  'cloudflare-uts#repo-script-5',
+  'cloudflare-uts#repo-script-6',
+  'cloudflare-uts#repo-script-7',
+  'cloudflare-uts#repo-script-8',
 ]);
 
 export function packedWorkerCap(member) {
   if (
     member.name === 'event-service' ||
-    (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'))
+    (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-')) ||
+    (member.name === 'notifications' && member.suite === 'node')
   )
     return 1;
   if (NODE_RUNTIME_SUITES.has(logicalId(member))) return PACKED_WORKER_CAP;

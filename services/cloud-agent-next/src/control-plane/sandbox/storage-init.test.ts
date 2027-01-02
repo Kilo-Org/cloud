@@ -23,6 +23,7 @@ import {
   listRoutes,
   listRouteSessionIds,
 } from './routes.js';
+import { createSqliteStorage } from './sqlite-test-storage.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
 import {
   CONTROL_PLANE_STORAGE_GENERATION,
@@ -136,64 +137,13 @@ async function fixture(
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
   const kvStore = new Map<string, unknown>(Object.entries(input.kv ?? {}));
   const kvDeletes: string[] = [];
-  const storage = {
-    kv: {
-      get<T>(key: string): T | undefined {
-        return kvStore.get(key) as T | undefined;
-      },
-      put(key: string, value: unknown): void {
-        kvStore.set(key, value);
-      },
-      delete(key: string): boolean {
-        kvDeletes.push(key);
-        return kvStore.delete(key);
-      },
-      list(): Iterable<[string, unknown]> {
-        return kvStore.entries();
-      },
-    },
-    sql: {
-      exec(query: string, ...params: SQLInputValue[]) {
-        statements.push({ sql: query, params });
-        const statement = sqlite.prepare(query);
-        const columns = statement.columns();
-        const rows = statement.all(...params);
-        return {
-          toArray: () => rows,
-          raw: () => ({ toArray: () => rows.map(row => columns.map(column => row[column.name])) }),
-          [Symbol.iterator]: () => rows[Symbol.iterator](),
-        };
-      },
-    },
-    transactionSync<T>(action: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = action();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (error) {
-        sqlite.exec('ROLLBACK');
-        throw error;
-      }
-    },
-    get: async (key: string) =>
-      key === CONTROL_PLANE_STORAGE_GENERATION_KEY && !kvStore.has(key)
-        ? CONTROL_PLANE_STORAGE_GENERATION
-        : kvStore.get(key),
-    put: async (key: string, value: unknown) => {
-      kvStore.set(key, value);
-    },
-    delete: async (key: string) => kvStore.delete(key),
-    list: async (options?: { prefix?: string }) => {
-      const prefix = options?.prefix;
-      return [...kvStore.entries()].filter(
-        ([key]) => prefix === undefined || key.startsWith(prefix)
-      );
-    },
-    deleteAll: async () => kvStore.clear(),
-    getAlarm: async () => null,
-    setAlarm: async () => {},
-  } as unknown as DurableObjectStorage;
+  const storage = createSqliteStorage(sqlite, {
+    kvStore,
+    onExec: (sql, params) => statements.push({ sql, params }),
+    onKvDelete: key => kvDeletes.push(key),
+    getDefault: key =>
+      key === CONTROL_PLANE_STORAGE_GENERATION_KEY ? CONTROL_PLANE_STORAGE_GENERATION : undefined,
+  });
   const db = drizzle(storage);
   await migrate(db, migrations);
   if (input.allocation !== false) {

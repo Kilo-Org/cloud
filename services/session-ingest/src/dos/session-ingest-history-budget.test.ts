@@ -21,6 +21,9 @@ vi.mock('@kilocode/sts-contracts', async importOriginal => ({
 import {
   KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES,
   MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES,
+  PERSONAL_DIFF_VERIFICATION_CACHE_MAX_BYTES,
+  PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS,
+  PersonalDiffVerificationCache,
   createKiloSdkHistoryReadBudget,
   readKiloSdkHistoryCandidate,
   readKiloSdkHistoryItem,
@@ -260,6 +263,45 @@ describe('Kilo SDK history materialization budget', () => {
     expect(get).not.toHaveBeenCalled();
   });
 
+  it('re-resolves a preselected reference when no mutation generation is provided', async () => {
+    const stale = {
+      id: 'prt_001',
+      sessionID: 'ses_test',
+      messageID: 'msg_1',
+      type: 'text',
+      text: 'stale',
+    };
+    const fresh = {
+      id: 'prt_001',
+      sessionID: 'ses_test',
+      messageID: 'msg_1',
+      type: 'text',
+      text: 'fresh',
+    };
+    const resolveItem = vi.fn(() => ({
+      item_data: JSON.stringify(fresh),
+      item_data_r2_key: null,
+    }));
+
+    await expect(
+      readKiloSdkHistoryCandidate(
+        1,
+        resolveItem,
+        {} as R2Bucket,
+        createKiloSdkHistoryReadBudget(4096),
+        'message_scan',
+        undefined,
+        {
+          selectedItem: {
+            item: { item_data: JSON.stringify(stale), item_data_r2_key: null },
+            generation: 0,
+          },
+        }
+      )
+    ).resolves.toEqual({ kind: 'value', value: fresh });
+    expect(resolveItem).toHaveBeenCalledTimes(1);
+  });
+
   it('returns a retryable failure when a missing R2-backed part row disappears', async () => {
     const resolveItem = vi
       .fn<(_rowId: number) => { item_data: string; item_data_r2_key: string } | undefined>()
@@ -329,7 +371,10 @@ function createSqliteDatabase(): DatabaseSync {
   return sqlite;
 }
 
-function asDrizzleDb(sqlite: DatabaseSync): DrizzleSqliteDODatabase {
+function asDrizzleDb(
+  sqlite: DatabaseSync,
+  onStatement?: (statement: string) => void
+): DrizzleSqliteDODatabase {
   const dialect = new SQLiteSyncDialect();
   const compile = (expression: unknown) => {
     const isSql = typeof expression === 'object' && expression !== null && 'toQuery' in expression;
@@ -362,6 +407,7 @@ function asDrizzleDb(sqlite: DatabaseSync): DrizzleSqliteDODatabase {
           ...compiled.params,
           ...compiledOrders.flatMap(entry => entry.params),
         ] as SQLInputValue[];
+        onStatement?.(statement);
         const prepared = sqlite.prepare(statement);
         return mode === 'get' ? prepared.get(...params) : prepared.all(...params);
       };
@@ -1195,5 +1241,514 @@ describe('Kilo SDK page R2 prefetch', () => {
     } finally {
       sqlite.close();
     }
+  });
+});
+
+describe('Kilo SDK history structural work', () => {
+  it('reuses preselected R2 references and retained lookahead rows without point selects or rescans', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const bodies = new Map<string, unknown>();
+      const messages = Array.from({ length: 6 }, (_, index) => {
+        const messageId = `msg_work_${index}`;
+        const parts = Array.from({ length: 2 }, (__, partIndex) => {
+          const partId = `prt_00${partIndex}`;
+          const r2Key = `work/${messageId}/${partId}`;
+          bodies.set(r2Key, partInfo(messageId, partId, `${messageId}-${partId}`));
+          return { partId, text: 'r2', r2Key };
+        });
+        return { id: messageId, created: 100 + index, parts };
+      });
+      seedSession(sqlite, messages);
+      const statements: string[] = [];
+      const db = asDrizzleDb(sqlite, statement => statements.push(statement));
+      const r2 = createR2Mock({ bodies });
+
+      const result = await readKiloSdkMessages(
+        db,
+        r2.bucket,
+        { limit: 10 },
+        {
+          getMutationGeneration: () => 7,
+        }
+      );
+      if (!result || !('messages' in result)) throw new Error('Expected messages');
+      expect(result.messages).toHaveLength(6);
+      expect(result.messages.flatMap(message => message.parts)).toHaveLength(12);
+      // Message page + layout probe + one part range read per message. Point selects or
+      // duplicate lookahead range scans would push this well above the bound.
+      expect(statements.length).toBeLessThanOrEqual(10);
+      const pointSelects = statements.filter(statement =>
+        /WHERE\s+"ingest_items"\."id"\s*=\s*\?/u.test(statement)
+      );
+      expect(pointSelects).toEqual([]);
+
+      const unboundedStatements: string[] = [];
+      const unboundedDb = asDrizzleDb(sqlite, statement => unboundedStatements.push(statement));
+      const unboundedR2 = createR2Mock({ bodies });
+      const unbounded = await readKiloSdkMessages(
+        unboundedDb,
+        unboundedR2.bucket,
+        {},
+        { getMutationGeneration: () => 7 }
+      );
+      if (!unbounded || !('messages' in unbounded)) throw new Error('Expected messages');
+      expect(unbounded.messages).toHaveLength(6);
+      expect(unboundedStatements.length).toBeLessThanOrEqual(10);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('restarts a lookahead part read without a mutation generation callback', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const bodies = new Map<string, unknown>([
+        ['trigger-key', partInfo('msg_trigger', 'prt_001', 'trigger')],
+        ['victim-r2', partInfo('msg_victim', 'prt_002', 'victim r2')],
+      ]);
+      seedSession(sqlite, [
+        {
+          id: 'msg_victim',
+          created: 100,
+          parts: [
+            { partId: 'prt_001', text: 'inline old' },
+            { partId: 'prt_002', text: 'victim r2', r2Key: 'victim-r2' },
+          ],
+        },
+        {
+          id: 'msg_trigger',
+          created: 200,
+          parts: [{ partId: 'prt_001', text: 'trigger', r2Key: 'trigger-key' }],
+        },
+      ]);
+      const insertedPart = partInfo('msg_victim', 'prt_003', 'inserted');
+      const r2 = createR2Mock({
+        bodies,
+        onHead: key => {
+          if (key !== 'victim-r2') return;
+          insertIngestItem(sqlite, {
+            itemId: 'part/msg_victim/prt_003',
+            itemType: 'part',
+            itemData: JSON.stringify(insertedPart),
+            ingestedAt: 99,
+          });
+        },
+      });
+
+      await expect(
+        readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 })
+      ).resolves.toEqual({
+        messages: [
+          {
+            info: messageInfo('msg_victim', 100),
+            parts: [
+              partInfo('msg_victim', 'prt_001', 'inline old'),
+              partInfo('msg_victim', 'prt_002', 'victim r2'),
+              insertedPart,
+            ],
+          },
+          {
+            info: messageInfo('msg_trigger', 200),
+            parts: [partInfo('msg_trigger', 'prt_001', 'trigger')],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('re-reads inline page rows held in the part stream buffer across prefetch awaits', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const triggerPart = partInfo('msg_trigger', 'prt_001', 'trigger');
+      const bodies = new Map<string, unknown>([['trigger-key', triggerPart]]);
+      seedSession(sqlite, [
+        { id: 'msg_victim', created: 100, parts: [] },
+        {
+          id: 'msg_trigger',
+          created: 300,
+          parts: [{ partId: 'prt_001', text: 'trigger', r2Key: 'trigger-key' }],
+        },
+      ]);
+      // The victim has more inline part rows than one lookahead peek buffers, split across
+      // both part layouts so one fetch fills each layout's internal stream buffer.
+      let targetItemId: string | undefined;
+      let targetPartId: string | undefined;
+      for (let index = 0; index < 80; index += 1) {
+        const previousLayout = index % 2 === 1;
+        const partId = `prt_${String(index).padStart(3, '0')}`;
+        const itemId = previousLayout ? `msg_victim/${partId}` : `part/msg_victim/${partId}`;
+        insertIngestItem(sqlite, {
+          itemId,
+          itemType: 'part',
+          itemData: JSON.stringify(partInfo('msg_victim', partId, `old-${index}`)),
+          ingestedAt: index + 1,
+        });
+        if (index === 79) {
+          targetItemId = itemId;
+          targetPartId = partId;
+        }
+      }
+      if (targetItemId === undefined || targetPartId === undefined) {
+        throw new Error('missing target part');
+      }
+      const victimKeys = Array.from({ length: 8 }, (_, index) => `victim-${index}`);
+      for (const [index, key] of victimKeys.entries()) {
+        const partId = `prt_b${String(index).padStart(2, '0')}`;
+        bodies.set(key, partInfo('msg_other', partId, `other-${index}`));
+      }
+      // The older message carries the R2 keys that trigger the lookahead prefetch await.
+      insertIngestItem(sqlite, {
+        itemId: 'message/msg_other',
+        itemType: 'message',
+        itemData: JSON.stringify(messageInfo('msg_other', 50)),
+        ingestedAt: 500,
+      });
+      for (const [index, key] of victimKeys.entries()) {
+        const partId = `prt_b${String(index).padStart(2, '0')}`;
+        insertIngestItem(sqlite, {
+          itemId: `part/msg_other/${partId}`,
+          itemType: 'part',
+          itemData: '{}',
+          itemDataR2Key: key,
+          ingestedAt: 501 + index,
+        });
+      }
+      const updatedPart = partInfo('msg_victim', targetPartId, 'updated-79');
+      const r2 = createR2Mock({
+        bodies,
+        onHead: key => {
+          if (key !== victimKeys[0]) return;
+          sqlite
+            .prepare('UPDATE ingest_items SET item_data = ? WHERE item_id = ?')
+            .run(JSON.stringify(updatedPart), targetItemId);
+        },
+      });
+
+      const result = await readKiloSdkMessages(
+        asDrizzleDb(sqlite),
+        r2.bucket,
+        { limit: 10 },
+        { getMutationGeneration: () => 1 }
+      );
+      if (!result || !('messages' in result)) throw new Error('Expected messages');
+      const victim = result.messages.find(message => message.info.id === 'msg_victim');
+      expect(victim?.parts.find(part => part.id === targetPartId)).toEqual(updatedPart);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('charges inline rows against the lookahead R2 prefetch maximum', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const triggerPart = partInfo('msg_trigger', 'prt_001', 'trigger');
+      const victimInfo = messageInfo('msg_victim', 100);
+      const triggerInfo = messageInfo('msg_trigger', 200);
+      const bodies = new Map<string, unknown>([['trigger-key', triggerPart]]);
+      seedSession(sqlite, [
+        {
+          id: 'msg_victim',
+          created: 100,
+          parts: [
+            { partId: 'prt_001', text: 'inline' },
+            { partId: 'prt_002', text: 'huge', r2Key: 'huge-key' },
+          ],
+        },
+        {
+          id: 'msg_trigger',
+          created: 200,
+          parts: [{ partId: 'prt_001', text: 'trigger', r2Key: 'trigger-key' }],
+        },
+      ]);
+      const encoder = new TextEncoder();
+      const consumedBeforeVictim = [triggerInfo, victimInfo, triggerPart].reduce(
+        (sum, value) =>
+          sum +
+          KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES +
+          encoder.encode(JSON.stringify(value)).byteLength,
+        0
+      );
+      const remaining = MAX_KILO_SDK_HISTORY_MATERIALIZATION_BYTES - consumedBeforeVictim;
+      // Fits the old bound (remaining - one overhead) but not the bound that charges the
+      // preceding inline row's overhead too (remaining - two overheads).
+      const hugeSize = remaining - KILO_SDK_HISTORY_CANDIDATE_OVERHEAD_BYTES - 44;
+      const r2 = createR2Mock({
+        bodies,
+        headSizes: new Map([['huge-key', hugeSize]]),
+      });
+
+      const result = await readKiloSdkMessages(asDrizzleDb(sqlite), r2.bucket, { limit: 10 });
+      expect(result).toMatchObject({ nextCursor: null, omittedItemCount: 1 });
+      expect(r2.getCalls).not.toContain('huge-key');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('falls back to a fresh read when a mutation generation changes during prefetch', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      const oldPart = partInfo('msg_old', 'prt_001', 'old body');
+      const newPart = partInfo('msg_old', 'prt_001', 'new body');
+      const bodies = new Map<string, unknown>([
+        ['trigger-key', partInfo('msg_new', 'prt_001', 'trigger')],
+        ['old-key', oldPart],
+        ['new-key', newPart],
+      ]);
+      seedSession(sqlite, [
+        {
+          id: 'msg_old',
+          created: 100,
+          parts: [{ partId: 'prt_001', text: 'old', r2Key: 'old-key' }],
+        },
+        {
+          id: 'msg_new',
+          created: 200,
+          parts: [{ partId: 'prt_001', text: 't', r2Key: 'trigger-key' }],
+        },
+      ]);
+      let generation = 0;
+      const r2 = createR2Mock({
+        bodies,
+        onHead: key => {
+          if (key !== 'old-key') return;
+          generation += 1;
+          sqlite
+            .prepare('UPDATE ingest_items SET item_data_r2_key = ? WHERE item_id = ?')
+            .run('new-key', 'part/msg_old/prt_001');
+        },
+      });
+      await expect(
+        readKiloSdkMessages(
+          asDrizzleDb(sqlite),
+          r2.bucket,
+          { limit: 10 },
+          {
+            getMutationGeneration: () => generation,
+          }
+        )
+      ).resolves.toEqual({
+        messages: [
+          {
+            info: messageInfo('msg_old', 100),
+            parts: [newPart],
+          },
+          {
+            info: messageInfo('msg_new', 200),
+            parts: [partInfo('msg_new', 'prt_001', 'trigger')],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      });
+      expect(r2.getCalls).toContain('new-key');
+      expect(r2.cancelCounts.get('old-key')).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('Kilo SDK R2 byte length validation', () => {
+  it('uses exact decoded UTF-8 bytes for BOM, multibyte, and malformed text', async () => {
+    const validText = JSON.stringify({ text: 'é' });
+    const validBytes = new TextEncoder().encode(validText).byteLength;
+    const bomStrippedBody = {
+      size: validBytes + 3,
+      text: async () => validText,
+      body: { cancel: vi.fn(async () => undefined) },
+    };
+    const bomBudget = createKiloSdkHistoryReadBudget(validBytes + 3);
+    await expect(
+      readKiloSdkHistoryItem(
+        { item_data: '{}', item_data_r2_key: 'bom' },
+        {
+          head: async () => ({ size: validBytes + 3 }),
+          get: async () => bomStrippedBody,
+        } as unknown as R2Bucket,
+        bomBudget,
+        'message_scan'
+      )
+    ).resolves.toEqual({ kind: 'value', value: { text: 'é' } });
+    expect(bomBudget.consumedBytes).toBe(validBytes);
+
+    const replacementText = JSON.stringify({ text: '\uFFFD' });
+    const replacementBytes = new TextEncoder().encode(replacementText).byteLength;
+    const malformedBody = {
+      // A malformed input can report the UTF-16 length even though re-encoding is larger.
+      size: replacementText.length,
+      text: async () => replacementText,
+      body: { cancel: vi.fn(async () => undefined) },
+    };
+    await expect(
+      readKiloSdkHistoryItem(
+        { item_data: '{}', item_data_r2_key: 'malformed' },
+        {
+          head: async () => ({ size: replacementText.length }),
+          get: async () => malformedBody,
+        } as unknown as R2Bucket,
+        createKiloSdkHistoryReadBudget(replacementBytes - 1),
+        'message_scan'
+      )
+    ).resolves.toEqual({ kind: 'intrinsically_too_large' });
+  });
+
+  it('rejects a body whose get size exceeds the limit without reading it', async () => {
+    const text = vi.fn(async () => '{}');
+    const cancel = vi.fn(async () => undefined);
+    await expect(
+      readKiloSdkHistoryItem(
+        { item_data: '{}', item_data_r2_key: 'changed-size' },
+        {
+          head: async () => ({ size: 2 }),
+          get: async () => ({ size: 33, text, body: { cancel } }),
+        } as unknown as R2Bucket,
+        createKiloSdkHistoryReadBudget(32),
+        'message_scan'
+      )
+    ).resolves.toEqual({ kind: 'intrinsically_too_large' });
+    expect(text).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('latest assistant result structural work', () => {
+  it('prefetches message and part bodies in bounded concurrent waves and preserves order', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      insertIngestItem(sqlite, {
+        itemId: 'message/msg_assistant',
+        itemType: 'message',
+        itemData: '{}',
+        itemDataR2Key: 'assistant-info',
+        ingestedAt: 2,
+      });
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_assistant/prt_001',
+        itemType: 'part',
+        itemData: '{"type":"text"}',
+        itemDataR2Key: 'part-a',
+        ingestedAt: 4,
+      });
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_assistant/prt_002',
+        itemType: 'part',
+        itemData: '{"type":"text"}',
+        itemDataR2Key: 'part-b',
+        ingestedAt: 3,
+      });
+      const bodies = new Map<string, unknown>([
+        ['assistant-info', { role: 'assistant' }],
+        ['part-a', partInfo('msg_assistant', 'prt_001', 'B')],
+        ['part-b', partInfo('msg_assistant', 'prt_002', 'A')],
+      ]);
+      const r2 = createR2Mock({ bodies });
+      await expect(readLatestAssistantResult(asDrizzleDb(sqlite), r2.bucket)).resolves.toEqual({
+        kind: 'value',
+        text: 'AB',
+      });
+      expect(r2.maxInFlight()).toBeGreaterThanOrEqual(2);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('cancels unused prefetched bodies and defers later errors until their row is applied', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      insertIngestItem(sqlite, {
+        itemId: 'message/msg_assistant',
+        itemType: 'message',
+        itemData: JSON.stringify({ role: 'assistant' }),
+        ingestedAt: 2,
+      });
+      for (const [partId, key] of [
+        ['prt_001', 'first'],
+        ['prt_002', 'error'],
+        ['prt_003', 'unused'],
+      ] as const) {
+        insertIngestItem(sqlite, {
+          itemId: `part/msg_assistant/${partId}`,
+          itemType: 'part',
+          itemData: JSON.stringify({ type: 'text' }),
+          itemDataR2Key: key,
+          ingestedAt: 3,
+        });
+      }
+      const bodies = new Map<string, unknown>([
+        ['first', partInfo('msg_assistant', 'prt_001', '12345678901')],
+        ['error', partInfo('msg_assistant', 'prt_002', 'x')],
+        ['unused', partInfo('msg_assistant', 'prt_003', 'y')],
+      ]);
+      const r2 = createR2Mock({ bodies, getErrors: new Set(['error']) });
+      await expect(readLatestAssistantResult(asDrizzleDb(sqlite), r2.bucket)).resolves.toEqual({
+        kind: 'too_large',
+      });
+      expect(r2.cancelCounts.get('unused')).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  it('rejects oversized R2 parts and unclassified blobs before consuming their bodies', async () => {
+    const sqlite = createSqliteDatabase();
+    try {
+      insertIngestItem(sqlite, {
+        itemId: 'message/msg_assistant',
+        itemType: 'message',
+        itemData: JSON.stringify({ role: 'assistant' }),
+        ingestedAt: 2,
+      });
+      insertIngestItem(sqlite, {
+        itemId: 'part/msg_assistant/prt_001',
+        itemType: 'part',
+        itemData: '{}',
+        itemDataR2Key: 'unclassified-oversized',
+        ingestedAt: 3,
+      });
+      const r2 = createR2Mock({
+        headSizes: new Map([['unclassified-oversized', 2 * 1024 * 1024]]),
+      });
+      await expect(readLatestAssistantResult(asDrizzleDb(sqlite), r2.bucket)).resolves.toEqual({
+        kind: 'unavailable',
+      });
+      expect(r2.getCalls).not.toContain('unclassified-oversized');
+    } finally {
+      sqlite.close();
+    }
+  });
+});
+
+describe('personal diff verification cache', () => {
+  it('caches one inline reference with a finite TTL, size bound, and epoch invalidation', () => {
+    let now = 1_000;
+    const cache = new PersonalDiffVerificationCache(() => now);
+    const ref = { item_data: '[]', item_data_r2_key: null };
+    cache.setVerifiedInline(ref.item_data, 10, 'v1', 2, cache.currentEpoch());
+    expect(cache.getByteLength(ref, 10, 'v1')).toBe(2);
+    expect(cache.getByteLength({ ...ref, item_data: '[1]' }, 10, 'v1')).toBeUndefined();
+    expect(cache.getByteLength({ ...ref, item_data_r2_key: 'key' }, 10, 'v1')).toBeUndefined();
+
+    now += PERSONAL_DIFF_VERIFICATION_CACHE_TTL_MS;
+    expect(cache.getByteLength(ref, 10, 'v1')).toBeUndefined();
+
+    const epoch = cache.currentEpoch();
+    cache.invalidate();
+    cache.setVerifiedInline(ref.item_data, 10, 'v1', 2, epoch);
+    expect(cache.getByteLength(ref, 10, 'v1')).toBeUndefined();
+
+    cache.setVerifiedInline(
+      ref.item_data,
+      10,
+      'v1',
+      PERSONAL_DIFF_VERIFICATION_CACHE_MAX_BYTES + 1,
+      cache.currentEpoch()
+    );
+    expect(cache.getByteLength(ref, 10, 'v1')).toBeUndefined();
   });
 });

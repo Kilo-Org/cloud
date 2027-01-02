@@ -1145,7 +1145,6 @@ export const adminRouter = createTRPCRouter({
 
         await maybeIssueKiloPassBonusFromUsageThreshold({
           kiloUserId: input.userId,
-          nowIso: new Date().toISOString(),
         });
 
         const after = await db.query.kilocode_users.findFirst({

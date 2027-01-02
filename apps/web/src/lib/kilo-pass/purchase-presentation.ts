@@ -1,7 +1,7 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { KiloPassPaymentProvider } from '@kilocode/web-shared/lib/kilo-pass/enums';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
-import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
+import { isKiloPassSubscriptionEndedStatus } from '@kilocode/worker-utils/kilo-pass-bonus-projection';
 import type { DrizzleTransaction, db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   KILO_PASS_MANAGE_CTA_LABEL,
@@ -57,7 +57,7 @@ export function buildPurchasePresentation(params: {
   const hasStripeManagedPass =
     subscription != null &&
     subscription.paymentProvider === KiloPassPaymentProvider.Stripe &&
-    !isStripeSubscriptionEnded(subscription.status);
+    !isKiloPassSubscriptionEndedStatus(subscription.status);
 
   const statusClass = subscription
     ? mapKiloPassStatusToClass(subscription.status, { hasSubscription: true })

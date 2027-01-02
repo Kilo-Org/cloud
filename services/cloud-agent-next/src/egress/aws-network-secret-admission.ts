@@ -49,18 +49,7 @@ export function admitAwsNetworkSecret<C extends AwsScopedEgressContext<SessionCr
     const workspace = deps.workspace();
     if (workspace === null) return null;
     return matchNetworkSecret(
-      [
-        {
-          userId: context.ownerId ?? '',
-          sandboxId: context.sandboxId,
-          provider: context.provider,
-          outboundContainerId: context.outboundContainerId ?? '',
-          preparedAt: 0,
-          expiresAt: Number.MAX_SAFE_INTEGER,
-          members: [{ sessionId: workspace.memberId }],
-          networkSecrets: workspace.grants,
-        },
-      ],
+      [{ networkSecrets: workspace.grants }],
       request.credential,
       deps.excludedUrls,
       request.url

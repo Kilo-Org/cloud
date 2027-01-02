@@ -8,6 +8,27 @@ vi.mock('./sync.js', () => ({
   createPromotionStore: vi.fn(),
   syncPromotionsFromBench: vi.fn(),
 }));
+vi.mock('@kilocode/worker-utils/internal-service-receiver', () => ({
+  createInternalServiceReceiver: () => ({
+    admitSts: async () => null,
+    stsProtectedResourceMetadata: () => null,
+  }),
+}));
+
+const MAX_SYNC_REQUEST_BODY_BYTES = 64 * 1024;
+
+function streamBody(bytes: Uint8Array): RequestInit {
+  return {
+    method: 'POST',
+    body: new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes);
+        controller.close();
+      },
+    }) as unknown as BodyInit,
+    duplex: 'half',
+  } as RequestInit;
+}
 
 const syncResult = {
   fetched: 3,
@@ -29,6 +50,55 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(getWorkerDb).mockReturnValue({} as never);
   vi.mocked(syncPromotionsFromBench).mockResolvedValue(syncResult);
+});
+
+describe('sync request body', () => {
+  it('rejects a declared Content-Length above the body limit with 413', async () => {
+    const response = await worker.fetch(
+      new Request('https://model-eval-ingest/internal/sync', {
+        method: 'POST',
+        headers: { 'content-length': String(MAX_SYNC_REQUEST_BODY_BYTES + 1) },
+      }),
+      env()
+    );
+
+    expect(response.status).toBe(413);
+    expect(syncPromotionsFromBench).not.toHaveBeenCalled();
+  });
+
+  it('rejects a streamed body above the body limit without Content-Length with 413', async () => {
+    const response = await worker.fetch(
+      new Request(
+        'https://model-eval-ingest/internal/sync',
+        streamBody(new Uint8Array(MAX_SYNC_REQUEST_BODY_BYTES + 1))
+      ),
+      env()
+    );
+
+    expect(response.status).toBe(413);
+    expect(syncPromotionsFromBench).not.toHaveBeenCalled();
+  });
+
+  it('still returns 400 for malformed JSON and schema mismatches', async () => {
+    const invalidJson = await worker.fetch(
+      new Request('https://model-eval-ingest/internal/sync', {
+        method: 'POST',
+        body: 'not json',
+      }),
+      env()
+    );
+    expect(invalidJson.status).toBe(400);
+
+    const invalidSchema = await worker.fetch(
+      new Request('https://model-eval-ingest/internal/sync', {
+        method: 'POST',
+        body: JSON.stringify({ promotionName: 123 }),
+      }),
+      env()
+    );
+    expect(invalidSchema.status).toBe(400);
+    expect(syncPromotionsFromBench).not.toHaveBeenCalled();
+  });
 });
 
 describe('scheduled sync', () => {

@@ -38,6 +38,7 @@ import {
   type AdminCredentialEnv,
 } from './util/admin-credential';
 import {
+  AdminAttributionEventsQueryParams,
   AdminAttributionsQueryParams,
   AdminDebugDataQueryParams,
   AdminDeleteAttributionParams,
@@ -430,17 +431,20 @@ adminGet(app, '/admin/attributions', async c => {
 adminGet(app, '/admin/attribution-events', async c => {
   const parsed = parseAdminQuery(
     c,
-    AdminAttributionsQueryParams,
+    AdminAttributionEventsQueryParams,
     query => ({
       organization_id: query.organization_id,
       project_id: query.project_id,
       file_path: query.file_path,
       branch: query.branch || undefined,
+      limit: query.limit || undefined,
+      cursor: query.cursor ? (JSON.parse(query.cursor) as unknown) : undefined,
     }),
     'Invalid query parameters:\n'
   );
   if (!parsed.ok) return parsed.response;
   const { params } = parsed;
+  const paginated = params.limit !== undefined || params.cursor !== undefined;
 
   return runAdminTracker(
     c,
@@ -448,6 +452,16 @@ adminGet(app, '/admin/attribution-events', async c => {
     'Failed to get attribution events',
     'get_attribution_events',
     async (stub, target) => {
+      if (paginated) {
+        const page = await stub.getAttributionEventsPage(target, {
+          branch: params.branch,
+          limit: params.limit,
+          cursor: params.cursor,
+        });
+        const validatedEvents = page.events.map(e => AttributionEventResponse.parse(e));
+        return c.json(resSuccess({ events: validatedEvents, nextCursor: page.nextCursor }));
+      }
+
       const events = await stub.getAttributionEvents(target, params.branch);
       const validatedEvents = events.map(e => AttributionEventResponse.parse(e));
       return c.json(resSuccess({ events: validatedEvents }));

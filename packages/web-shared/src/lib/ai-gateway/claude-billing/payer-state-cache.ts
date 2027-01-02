@@ -136,7 +136,8 @@ export function writeClaudeBillingPayerStateCache(
  */
 export function getOrLoadClaudeBillingPayerState(
   ownerKey: string,
-  load: () => Promise<ClaudeBillingPayerState | null>
+  load: () => Promise<ClaudeBillingPayerState | null>,
+  shouldCache?: (state: ClaudeBillingPayerState | null) => boolean
 ): Promise<ClaudeBillingPayerState | null> {
   const entry = entries.get(ownerKey);
   if (entry !== undefined) {
@@ -160,7 +161,10 @@ export function getOrLoadClaudeBillingPayerState(
       // all-owner invalidation clears the map. Either way, only the read that
       // is still current may cache its result, so invalidating one owner does
       // not discard another owner's in-flight write.
-      if (inflight.get(ownerKey) === inflightEntry) {
+      if (
+        inflight.get(ownerKey) === inflightEntry &&
+        (shouldCache === undefined || shouldCache(state))
+      ) {
         storeClaudeBillingPayerState(ownerKey, state, Date.now());
       }
       return state;

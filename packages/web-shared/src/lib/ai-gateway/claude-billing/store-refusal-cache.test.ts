@@ -2,14 +2,33 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
   const db = {
     update: jest.fn(),
     select: jest.fn(),
+    transaction: jest.fn(),
   };
   return { db, readDb: db };
 });
 
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const replicaReadClient = { mget: jest.fn() };
+  const deferredRedisClient = { set: jest.fn() };
+  return {
+    replicaReadClient,
+    deferredRedisClient,
+    getDeferredRedisClient: jest.fn(async () => deferredRedisClient),
+    getReplicaReadRedisClient: jest.fn(async () => replicaReadClient),
+  };
+});
+
 import { beforeEach, describe, expect, it } from '@jest/globals';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { claudeBillingPayerStateInvalidatedRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { sessionCacheDigest } from '../session-cache';
 import type { ClaudeBillingOwner } from './owner';
-import { clearClaudeBillingRefusal, recordClaudeBillingRefusal } from './store';
+import { CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS } from './payer-state-invalidation';
+import {
+  clearClaudeBillingRefusal,
+  recordClaudeBillingRefusal,
+  retireClaudeBillingPayerForAdmin,
+} from './store';
 import {
   claudeBillingPayerStateCacheGeneration,
   claudeBillingPayerStateOwnerKey,
@@ -22,6 +41,7 @@ import {
 type MockDb = {
   update: jest.Mock;
   select: jest.Mock;
+  transaction: jest.Mock;
 };
 
 type PayerIdentity = {
@@ -31,6 +51,10 @@ type PayerIdentity = {
 };
 
 const mockDb = db as unknown as MockDb;
+const { deferredRedisClient } = jest.requireMock<{ deferredRedisClient: { set: jest.Mock } }>(
+  '@kilocode/web-shared/lib/redis'
+);
+const mockedSet = deferredRedisClient.set;
 const owner: ClaudeBillingOwner = { kind: 'personal', kiloUserId: 'owner' };
 const ORGANIZATION_ID = '123e4567-e89b-12d3-a456-426614174000';
 const UNRELATED_ORGANIZATION_ID = '00000000-0000-0000-0000-000000000000';
@@ -101,10 +125,48 @@ function mockConnectionLookup(payer: PayerIdentity | null | Error): void {
   });
 }
 
+function mockRetireTransaction(
+  retiredGrants: Array<{ kilo_user_id: string | null; organization_id: string | null }>
+): void {
+  const payer = {
+    id: 'payer',
+    userProfileId: 'uprof_owner',
+    connectionId: 'ocon_owner',
+    updatedAt: '2026-01-01T00:00:00Z',
+    kilo_user_id: 'owner',
+    organization_id: null,
+  };
+  const tx = {
+    select: jest
+      .fn()
+      .mockReturnValueOnce({
+        from: () => ({ where: () => ({ limit: async () => [{ id: payer.id }] }) }),
+      })
+      .mockReturnValueOnce({
+        from: () => ({ where: () => ({ limit: async () => [payer] }) }),
+      }),
+    execute: jest.fn(async () => undefined),
+    update: jest
+      .fn()
+      .mockReturnValueOnce({
+        set: () => ({ where: () => ({ returning: async () => retiredGrants }) }),
+      })
+      .mockReturnValueOnce({
+        set: () => ({ where: async () => undefined }),
+      }),
+  };
+  mockDb.transaction.mockImplementationOnce(async (callback: (transaction: typeof tx) => unknown) =>
+    callback(tx)
+  );
+}
+
 describe('Claude billing refusal cache invalidation', () => {
   beforeEach(() => {
     mockDb.update.mockReset();
     mockDb.select.mockReset();
+    mockDb.transaction.mockReset();
+    mockedSet.mockReset();
+    mockedSet.mockResolvedValue('OK');
     resetClaudeBillingPayerStateCacheForTest();
   });
 
@@ -239,5 +301,62 @@ describe('Claude billing refusal cache invalidation', () => {
     expect(cached(owner)).toEqual({ hit: false });
     expect(cached(unrelatedOrganization)).toEqual({ hit: false });
     expect(claudeBillingPayerStateCacheGeneration()).toBe(generation + 1);
+  });
+
+  it('retireClaudeBillingPayerForAdmin invalidates local and remote payer state for every affected owner', async () => {
+    mockRetireTransaction([
+      { kilo_user_id: null, organization_id: ORGANIZATION_ID },
+      { kilo_user_id: 'owner', organization_id: null },
+    ]);
+    seed(owner, false);
+    seed(organization, false);
+    seed(unrelatedOrganization, false);
+
+    const result = await retireClaudeBillingPayerForAdmin('uprof_owner', {
+      id: 'payer',
+      connectionId: 'ocon_owner',
+      updatedAt: '2026-01-01T00:00:00Z',
+    });
+
+    expect(result.kind).toBe('retired');
+    expect(cached(owner)).toEqual({ hit: false });
+    expect(cached(organization)).toEqual({ hit: false });
+    expect(cached(unrelatedOrganization)).toEqual({ hit: true, state: cacheState(false) });
+    expect(mockedSet).toHaveBeenCalledTimes(2);
+    expect(mockedSet).toHaveBeenCalledWith(
+      claudeBillingPayerStateInvalidatedRedisKey(
+        sessionCacheDigest([claudeBillingPayerStateOwnerKey(owner)])
+      ),
+      '1',
+      { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
+    );
+    expect(mockedSet).toHaveBeenCalledWith(
+      claudeBillingPayerStateInvalidatedRedisKey(
+        sessionCacheDigest([claudeBillingPayerStateOwnerKey(organization)])
+      ),
+      '1',
+      { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
+    );
+  });
+
+  it('retireClaudeBillingPayerForAdmin skips remote publish on a caller transaction connection', async () => {
+    mockRetireTransaction([{ kilo_user_id: null, organization_id: ORGANIZATION_ID }]);
+    seed(owner, false);
+    seed(organization, false);
+
+    const result = await retireClaudeBillingPayerForAdmin(
+      'uprof_owner',
+      {
+        id: 'payer',
+        connectionId: 'ocon_owner',
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+      { transaction: mockDb.transaction } as unknown as DrizzleConnection
+    );
+
+    expect(result.kind).toBe('retired');
+    expect(cached(owner)).toEqual({ hit: false });
+    expect(cached(organization)).toEqual({ hit: false });
+    expect(mockedSet).not.toHaveBeenCalled();
   });
 });

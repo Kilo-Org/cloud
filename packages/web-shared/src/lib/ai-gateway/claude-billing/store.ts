@@ -49,6 +49,10 @@ import {
   invalidateClaudeBillingPayerState,
   readClaudeBillingPayerStateCache,
 } from './payer-state-cache';
+import {
+  publishAllClaudeBillingPayerStateInvalidation,
+  publishClaudeBillingPayerStateInvalidation,
+} from './payer-state-invalidation';
 
 export type { ClaudeBillingOwner } from './owner';
 
@@ -544,6 +548,9 @@ export async function insertClaudeBillingProfile(
     }
   }
   await activateClaudeBillingGrant(owner, row.id, createdBy, onDb);
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([claudeBillingPayerStateOwnerKey(owner)]);
+  }
   return row;
 }
 
@@ -638,6 +645,12 @@ export async function shareClaudeBillingConnection(
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(targetOwner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(sourceOwner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(targetOwner));
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([
+      claudeBillingPayerStateOwnerKey(sourceOwner),
+      claudeBillingPayerStateOwnerKey(targetOwner),
+    ]);
+  }
   return shared;
 }
 
@@ -807,6 +820,11 @@ export async function completeClaudeBillingConnection(
   });
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(input.owner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(input.owner));
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([
+      claudeBillingPayerStateOwnerKey(input.owner),
+    ]);
+  }
   return payer;
 }
 
@@ -872,6 +890,9 @@ export async function removeClaudeBillingGrant(
   );
   invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
   invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation([claudeBillingPayerStateOwnerKey(owner)]);
+  }
   return removed;
 }
 
@@ -1008,6 +1029,12 @@ export async function retireClaudeBillingPayerForAdmin(
   if (result.kind !== 'retired') return result;
   for (const owner of result.affectedOwners) {
     invalidateClaudeBillingByokEligibility(claudeBillingByokEligibilityOwnerKey(owner));
+    invalidateClaudeBillingPayerState(claudeBillingPayerStateOwnerKey(owner));
+  }
+  if (onDb === db) {
+    await publishClaudeBillingPayerStateInvalidation(
+      result.affectedOwners.map(owner => claudeBillingPayerStateOwnerKey(owner))
+    );
   }
   return {
     kind: 'retired',
@@ -1360,6 +1387,7 @@ export async function removeUserClaudeBillingGrants(
   });
   invalidateAllClaudeBillingByokEligibility();
   invalidateAllClaudeBillingPayerState();
+  await publishAllClaudeBillingPayerStateInvalidation();
 }
 
 /**
@@ -1505,6 +1533,9 @@ export async function markClaudeBillingUnavailable(
   );
   invalidateAllClaudeBillingByokEligibility();
   invalidateAllClaudeBillingPayerState();
+  if (onDb === db) {
+    await publishAllClaudeBillingPayerStateInvalidation();
+  }
 }
 
 /** Records a refusal that leaves the connection usable, such as a spend limit. */

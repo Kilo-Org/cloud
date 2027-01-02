@@ -12,8 +12,11 @@ import { claudeBillingOwnerMatches } from './owner';
 import {
   claudeBillingPayerStateOwnerKey,
   getOrLoadClaudeBillingPayerState,
+  invalidateClaudeBillingPayerState,
+  readClaudeBillingPayerStateCache,
   type ClaudeBillingPayerState,
 } from './payer-state-cache';
+import { isClaudeBillingPayerStateRemotelyInvalidated } from './payer-state-invalidation';
 import type { ConnectionConnector } from '../connector';
 
 export type { ClaudeBillingPayerState } from './payer-state-cache';
@@ -45,26 +48,61 @@ export function claudeBillingPayerState(
     : null;
 }
 
+function isConnectedPayerState(state: ClaudeBillingPayerState | null): boolean {
+  return state?.status === 'connected';
+}
+
+async function loadClaudeBillingPayerState(
+  owner: ClaudeBillingOwner
+): Promise<ClaudeBillingPayerState | null> {
+  const granted = await getGrantedClaudeBillingConnection(owner, readDb);
+  if (!granted) return null;
+  const connection = claudeBillingEffectiveConnection(granted);
+  return claudeBillingOwnerMatches(connection, owner)
+    ? claudeBillingPayerState(connection, granted.connector)
+    : null;
+}
+
 /**
  * The owner's Claude payer state, read from the replica (`readDb`) in every
  * region like the gateway's other route and payer settings. Replica lag can delay
  * a link, unlink or status change by a moment, which is accepted. A failed read
  * rejects, and the router refuses the request retryably instead of treating it
  * as no link. Resolved states (including `null` for no link) are cached briefly
- * with single-flight coalescing; billing mutations invalidate the cache.
+ * with single-flight coalescing; billing mutations invalidate the cache locally
+ * and publish a marker other instances observe before serving a cached connected
+ * state.
  */
 export async function getClaudeBillingPayerState(
   owner: ClaudeBillingOwner
 ): Promise<ClaudeBillingPayerState | null> {
-  return await getOrLoadClaudeBillingPayerState(
-    claudeBillingPayerStateOwnerKey(owner),
-    async () => {
-      const granted = await getGrantedClaudeBillingConnection(owner, readDb);
-      if (!granted) return null;
-      const connection = claudeBillingEffectiveConnection(granted);
-      return claudeBillingOwnerMatches(connection, owner)
-        ? claudeBillingPayerState(connection, granted.connector)
-        : null;
+  const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+  let invalidation: Promise<boolean> | undefined;
+
+  const cached = readClaudeBillingPayerStateCache(ownerKey);
+  if (cached.hit) {
+    // Cached non-connected states cannot authorize a charge and need no remote check.
+    if (!isConnectedPayerState(cached.state)) return cached.state;
+    if (!(await isClaudeBillingPayerStateRemotelyInvalidated(ownerKey))) {
+      return cached.state;
     }
+    invalidateClaudeBillingPayerState(ownerKey);
+    invalidation = Promise.resolve(true);
+  }
+
+  let remotelyInvalidated = false;
+  return await getOrLoadClaudeBillingPayerState(
+    ownerKey,
+    async () => {
+      const checkInvalidation =
+        invalidation ?? isClaudeBillingPayerStateRemotelyInvalidated(ownerKey);
+      const [state, invalidated] = await Promise.all([
+        loadClaudeBillingPayerState(owner),
+        checkInvalidation,
+      ]);
+      remotelyInvalidated = invalidated;
+      return state;
+    },
+    state => !(remotelyInvalidated && isConnectedPayerState(state))
   );
 }

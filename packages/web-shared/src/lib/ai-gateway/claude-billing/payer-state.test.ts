@@ -2,12 +2,38 @@ jest.mock('./store', () => ({
   ...jest.requireActual('./store'),
   getGrantedClaudeBillingConnection: jest.fn(),
 }));
+jest.mock('next/server', () => ({ after: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const replicaReadClient = { mget: jest.fn() };
+  const deferredRedisClient = { set: jest.fn() };
+  return {
+    replicaReadClient,
+    deferredRedisClient,
+    getRedisClient: jest.fn(async () => {
+      throw new Error('payer state invalidation uses the replica read and deferred clients');
+    }),
+    getReplicaReadRedisClient: jest.fn(async () => replicaReadClient),
+    getDeferredRedisClient: jest.fn(async () => deferredRedisClient),
+  };
+});
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { ClaudeBillingConnectionRow } from '@kilocode/db/schema';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getGrantedClaudeBillingConnection, type ClaudeBillingGrantedConnection } from './store';
 import type { ConnectionConnector } from '../connector';
+import { sessionCacheDigest } from '../session-cache';
+import { resetReportWindowsForTest } from '../report-window';
+import {
+  CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS,
+  isClaudeBillingPayerStateRemotelyInvalidated,
+  publishAllClaudeBillingPayerStateInvalidation,
+  publishClaudeBillingPayerStateInvalidation,
+} from './payer-state-invalidation';
+import {
+  CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY,
+  claudeBillingPayerStateInvalidatedRedisKey,
+} from '@kilocode/web-shared/lib/redis-keys';
 import { getClaudeBillingPayerState, type ClaudeBillingPayerState } from './payer-state';
 import {
   CLAUDE_BILLING_PAYER_STATE_CACHE_MAX_ENTRIES,
@@ -52,10 +78,21 @@ function grantedTo(
   };
 }
 
+const { replicaReadClient, deferredRedisClient } = jest.requireMock<{
+  replicaReadClient: { mget: jest.Mock };
+  deferredRedisClient: { set: jest.Mock };
+}>('@kilocode/web-shared/lib/redis');
+const mockedMget = replicaReadClient.mget;
+const mockedSet = deferredRedisClient.set;
 const granted = jest.mocked(getGrantedClaudeBillingConnection);
 
 beforeEach(() => {
   granted.mockReset();
+  mockedMget.mockReset();
+  mockedMget.mockResolvedValue([null, null]);
+  mockedSet.mockReset();
+  mockedSet.mockResolvedValue('OK');
+  resetReportWindowsForTest();
   resetClaudeBillingPayerStateCacheForTest();
 });
 
@@ -87,6 +124,175 @@ describe('Claude payer state', () => {
     expect(granted.mock.calls[0]?.[0]).toEqual(owner);
     expect(granted.mock.calls[0]?.[1]).toBe(readDb);
   });
+
+  it('reloads a cached connected state after another instance invalidates the owner', async () => {
+    const ownerKey = claudeBillingPayerStateOwnerKey(owner);
+    granted
+      .mockResolvedValueOnce(
+        grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
+      )
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { status: 'removed' }
+        )
+      );
+    mockedMget.mockResolvedValueOnce([null, null]).mockResolvedValueOnce(['1', null]);
+
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      status: 'connected',
+    });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      status: 'removed',
+    });
+
+    expect(granted).toHaveBeenCalledTimes(2);
+    expect(mockedMget).toHaveBeenCalledWith([
+      claudeBillingPayerStateInvalidatedRedisKey(sessionCacheDigest([ownerKey])),
+      CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY,
+    ]);
+  });
+
+  it('reloads a cached connected state after a global remote invalidation', async () => {
+    granted
+      .mockResolvedValueOnce(
+        grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
+      )
+      .mockResolvedValueOnce(
+        grantedTo(
+          { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+          { status: 'removed' }
+        )
+      );
+    mockedMget.mockResolvedValueOnce([null, null]).mockResolvedValueOnce([null, '1']);
+
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      status: 'connected',
+    });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      status: 'removed',
+    });
+
+    expect(granted).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache a connected state loaded while a remote invalidation is active', async () => {
+    mockedMget.mockResolvedValue(['1', null]);
+    granted.mockResolvedValue(
+      grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
+    );
+
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      status: 'connected',
+    });
+    await expect(getClaudeBillingPayerState(owner)).resolves.toMatchObject({
+      status: 'connected',
+    });
+
+    expect(granted).toHaveBeenCalledTimes(2);
+  });
+
+  it('publishes deduplicated hashed invalidation markers with a cache-outliving TTL', async () => {
+    const firstOwnerKey = 'user:owner';
+    const secondOwnerKey = `org:${ORGANIZATION_ID}`;
+    await publishClaudeBillingPayerStateInvalidation([
+      firstOwnerKey,
+      firstOwnerKey,
+      secondOwnerKey,
+    ]);
+
+    expect(mockedSet).toHaveBeenCalledTimes(2);
+    expect(mockedSet).toHaveBeenNthCalledWith(
+      1,
+      claudeBillingPayerStateInvalidatedRedisKey(sessionCacheDigest([firstOwnerKey])),
+      '1',
+      { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
+    );
+    expect(mockedSet).toHaveBeenNthCalledWith(
+      2,
+      claudeBillingPayerStateInvalidatedRedisKey(sessionCacheDigest([secondOwnerKey])),
+      '1',
+      { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
+    );
+    for (const [key] of mockedSet.mock.calls) {
+      expect(key).not.toContain(firstOwnerKey);
+      expect(key).not.toContain(secondOwnerKey);
+    }
+    expect(CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS).toBeGreaterThanOrEqual(
+      (CLAUDE_BILLING_PAYER_STATE_CACHE_TTL_MS / 1000) * 2
+    );
+  });
+
+  it('publishes a global invalidation marker', async () => {
+    await publishAllClaudeBillingPayerStateInvalidation();
+
+    expect(mockedSet).toHaveBeenCalledWith(
+      CLAUDE_BILLING_PAYER_STATE_INVALIDATED_ALL_REDIS_KEY,
+      '1',
+      { ex: CLAUDE_BILLING_PAYER_STATE_INVALIDATION_TTL_SECONDS }
+    );
+  });
+
+  it('does not publish when no owner keys are given', async () => {
+    await publishClaudeBillingPayerStateInvalidation([]);
+    expect(mockedSet).not.toHaveBeenCalled();
+  });
+
+  it('swallows invalidation write failures and logs only the error name once per window', async () => {
+    mockedSet.mockRejectedValue(new Error('sensitive redis detail'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        publishClaudeBillingPayerStateInvalidation(['user:owner'])
+      ).resolves.toBeUndefined();
+      await expect(
+        publishClaudeBillingPayerStateInvalidation(['user:owner'])
+      ).resolves.toBeUndefined();
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        '[claude-billing-payer-state-invalidation] write failed',
+        'Error'
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('treats a failed invalidation read as not invalidated', async () => {
+    mockedMget.mockRejectedValue(new Error('sensitive redis detail'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(isClaudeBillingPayerStateRemotelyInvalidated('user:owner')).resolves.toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        '[claude-billing-payer-state-invalidation] read failed',
+        'Error'
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it.each([null, 'removed', 'billing_unavailable'] as const)(
+    'skips remote invalidation checks for a cached %s state',
+    async status => {
+      granted.mockResolvedValue(
+        status === null
+          ? null
+          : grantedTo(
+              { kilo_user_id: 'owner', organization_id: null, created_by: 'owner' },
+              { status }
+            )
+      );
+
+      await getClaudeBillingPayerState(owner);
+      mockedMget.mockClear();
+      await getClaudeBillingPayerState(owner);
+
+      expect(mockedMget).not.toHaveBeenCalled();
+      expect(granted).toHaveBeenCalledTimes(1);
+    }
+  );
 
   it('caches a null result for an owner without a connection', async () => {
     granted.mockResolvedValue(null);
@@ -128,6 +334,20 @@ describe('Claude payer state', () => {
     const [a, b] = await Promise.all([first, second]);
     expect(a).toEqual(b);
     expect(a).toMatchObject({ status: 'connected' });
+  });
+
+  it('checks remote invalidation once for coalesced misses', async () => {
+    const pending = deferred<ClaudeBillingGrantedConnection | null>();
+    granted.mockReturnValue(pending.promise);
+    const first = getClaudeBillingPayerState(owner);
+    const second = getClaudeBillingPayerState(owner);
+    await Promise.resolve();
+    pending.resolve(
+      grantedTo({ kilo_user_id: 'owner', organization_id: null, created_by: 'owner' })
+    );
+    await Promise.all([first, second]);
+    expect(granted).toHaveBeenCalledTimes(1);
+    expect(mockedMget).toHaveBeenCalledTimes(1);
   });
 
   it('coalesces concurrent misses that resolve to no connection', async () => {

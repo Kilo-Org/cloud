@@ -129,7 +129,7 @@ export function isSelectedModelUnavailableMessage(message?: string | null): bool
 // Matches only a structured JSON `error_type` field (optionally whitespace-padded
 // and with JSON-escaped quotes for nested payloads), never a bare substring.
 const PROVIDER_NOT_ALLOWED_ERROR_TYPE_PATTERN =
-  /(?:^|[{,\s])\\?"error_type\\?"\s*:\s*\\?"provider_not_allowed\\?"/;
+  /(?:^|[{,\s])\\*"error_type\\*"\s*:\s*\\*"provider_not_allowed\\*"/;
 
 export function isSelectedModelActionRequiredMessage(message?: string | null): boolean {
   if (!message) return false;
@@ -208,10 +208,7 @@ export function classifyCodeReviewActionRequiredFailure(
     return 'gitlab_project_access_required';
   }
 
-  if (
-    normalized.includes(GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FAILURE_FRAGMENT.toLowerCase()) ||
-    normalized.includes(GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FRAGMENT.toLowerCase())
-  ) {
+  if (normalized.includes(GITLAB_CODE_REVIEW_PROJECT_ACCESS_TOKEN_FAILURE_FRAGMENT.toLowerCase())) {
     return null;
   }
 

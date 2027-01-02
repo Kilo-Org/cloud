@@ -249,7 +249,18 @@ describe('action-required failure contract', () => {
         'Not Found: {\\"error_type\\":\\"provider_not_allowed\\"}'
       )
     ).toBe(true);
+    expect(
+      isSelectedModelActionRequiredMessage(
+        'Not Found: {\\\\"error_type\\\\":\\\\"provider_not_allowed\\\\"}'
+      )
+    ).toBe(true);
+    expect(isSelectedModelActionRequiredMessage('  "error_type": "provider_not_allowed"')).toBe(
+      true
+    );
     expect(isSelectedModelActionRequiredMessage('gitlab/group/provider_not_allowed')).toBe(false);
+    expect(
+      isSelectedModelActionRequiredMessage('{"unexpected_error_type":"provider_not_allowed"}')
+    ).toBe(false);
     expect(isSelectedModelActionRequiredMessage('"provider_not_allowed"')).toBe(false);
     expect(isSelectedModelActionRequiredMessage('"error_type":"provider_not_allowed_extra"')).toBe(
       false
@@ -288,6 +299,16 @@ describe('action-required failure contract', () => {
     expect(
       classifyCodeReviewActionRequiredFailure(
         buildGitLabProjectAccessTokenDisabledMessage('owner/provider_not_allowed')
+      )
+    ).toBe('gitlab_project_access_required');
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Cannot create Project Access Token for GitLab code review for owner/provider_not_allowed. Error: 502 Bad Gateway'
+      )
+    ).toBe('gitlab_project_access_required');
+    expect(
+      classifyCodeReviewActionRequiredFailure(
+        'Failed to create Project Access Token for GitLab code review on owner/provider_not_allowed. Error: Cannot create Project Access Token for GitLab code review.'
       )
     ).toBe('gitlab_project_access_required');
   });

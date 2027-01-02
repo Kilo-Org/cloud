@@ -4182,11 +4182,13 @@ describe('browser tool session scripting backend', () => {
           ok: true,
           value: 'No matches for /go/.',
         });
-        const flagged = await session.callTool('browser_find', { regex: '/go/i' });
+        const flaggedText = JSON.stringify(
+          await session.callTool('browser_find', { regex: '/go/i' })
+        );
 
-        expect(flagged.ok).toBe(true);
-        expect(flagged.ok ? String(flagged.value) : '').toContain('Found 1 matching line(s)');
-        expect(flagged.ok ? String(flagged.value) : '').toContain('- button "Go"');
+        expect(flaggedText).toContain('"ok":true');
+        expect(flaggedText).toContain('Found 1 matching line(s)');
+        expect(flaggedText).toContain('- button \\"Go\\"');
       }
     );
   });

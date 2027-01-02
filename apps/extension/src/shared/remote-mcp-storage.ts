@@ -896,7 +896,8 @@ export const updateRemoteMcpStore = <Result>(
           ? previous === undefined ||
             !cachedToolValueEqual(previous.cachedTools, boundedTools) ||
             (source === 'inline' && boundedTools.length > 0) ||
-            (source === 'legacy' && hadStoredTools && server.cachedTools.length === 0)
+            (source === 'legacy' && hadStoredTools && server.cachedTools.length === 0) ||
+            (source === 'legacy' && resetIds.has(server.id) && boundedTools.length > 0)
           : !cachedToolValueEqual(previousValue, boundedTools);
         if (toolsChanged) {
           if (source === 'legacy') {

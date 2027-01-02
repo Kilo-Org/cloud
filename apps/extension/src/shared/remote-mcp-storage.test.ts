@@ -407,6 +407,34 @@ describe('remote MCP storage', () => {
     });
   });
 
+  it('moves legacy cached tools to the item key before pruning when a reset keeps them', async () => {
+    const storage = createStorage({ servers: [savedServerRecord] });
+    storage.values.set(REMOTE_MCP_TOOLS_STORAGE_KEY, {
+      tools: { [savedServer.id]: savedServer.cachedTools },
+    });
+    storage.writes.length = 0;
+
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server => ({
+          ...server,
+          url: 'https://other.example/mcp',
+        })),
+      },
+    }));
+
+    expect(storage.writes).toStrictEqual([
+      savedServerToolsKey,
+      REMOTE_MCP_TOOLS_STORAGE_KEY,
+      REMOTE_MCP_STORAGE_KEY,
+    ]);
+    expect(storage.values.get(REMOTE_MCP_TOOLS_STORAGE_KEY)).toBeNull();
+    await expect(loadRemoteMcpStore(storage)).resolves.toStrictEqual({
+      servers: [{ ...savedServer, url: 'https://other.example/mcp' }],
+    });
+  });
+
   it('removes the target item key and legacy entry when switching auth to OAuth', async () => {
     const sibling = {
       ...savedServer,

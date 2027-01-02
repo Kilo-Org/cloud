@@ -988,6 +988,39 @@ test('light rows keep stable first-fit lane grouping across workspace constraint
   ]);
 });
 
+test('mixed placement keeps a light row beside a heavy row in the free lane', () => {
+  // 191 heavy rows fill the paired bins past the ceiling, so placement falls
+  // back to mixed mode with one free lane in the last bin. A light row must
+  // scan past the heavy lane and use that free lane instead of opening bin 97.
+  const heavyRows = Array.from({ length: 2 * MAX_BINS - 1 }, (_, index) =>
+    row(
+      `mixed-heavy-${String(index + 1).padStart(3, '0')}`,
+      `services/mixed-heavy-${index + 1}`,
+      null,
+      DEF
+    )
+  );
+  const light = row('@kilocode/encryption', 'packages/encryption', null, DEF);
+  for (const member of heavyRows)
+    assert.ok(weightFor(member) > TARGET_LANE_SECONDS, `${member.name} is heavy`);
+  const rows = [...heavyRows, light];
+  const { matrix, bins } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    weights: { '@kilocode/encryption': 3 },
+  });
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  assert.equal(bins.length, MAX_BINS);
+  const lightBin = bins.find(bin => bin.members.some(m => m.name === light.name));
+  assert.ok(lightBin, 'light row is packed');
+  assert.equal(lightBin.members.length, 2);
+  const heavyMember = lightBin.members.find(m => m.name !== light.name);
+  const lightMember = lightBin.members.find(m => m.name === light.name);
+  assert.notEqual(heavyMember.lane, lightMember.lane);
+  assert.equal(lightBin.predictedSeconds, UNKNOWN_WEIGHT_SECONDS);
+});
+
 test('missing duplicate and malformed members fail planning', () => {
   assert.throws(() => packMatrix([{ name: 'x' }], { enabled: true }), /dir|runner/);
   const dup = [

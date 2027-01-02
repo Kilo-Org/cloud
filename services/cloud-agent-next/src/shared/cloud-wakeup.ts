@@ -56,6 +56,7 @@ export const cloudWakeupStateSchema = z
   .strict();
 export type CloudWakeupState = z.infer<typeof cloudWakeupStateSchema>;
 
+export const CLOUD_WAKEUP_INSTRUCTION_KEY = 'cloud-wakeup';
 export const CLOUD_WAKEUP_EXPIRED = 'Runtime authorization expired. Send a message to continue.';
 
 export function cloudWakeupInstruction(wakeup: CloudWakeup): string {

@@ -187,7 +187,7 @@ const normalizePathCompatibility = (value: string): string =>
     .replaceAll(/[\u2A0F\u2AEE\u2AFB\u2AFD\u2E4A]/g, '/')
     .replaceAll(/[\u00F7\u2298\u22C7\u2797\u29BC\u2A38\uA718]/g, '/')
     .replaceAll(
-      /[\u{1D194}\u{1D195}\u{1D199}\u{1D1A9}\u{1F10D}\u{1F10F}\u{1F16E}\u{1F67C}\u{1F67D}]/gu,
+      /[\u{1D194}\u{1D195}\u{1D199}\u{1D1A9}\u{1F10D}\u{1F10F}\u{1F16E}\u{1F67C}\u{1F67D}\u{E002F}\u{E005C}]/gu,
       '/'
     );
 

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { sessionIdSchema } from './kilo-session-id';
+import { storedSessionIdSchema } from './kilo-session-id';
 import { kilo2ConversationSourceSchema } from './kilo2-conversation';
 
 const nativeId = z.string().min(1).max(256);
@@ -11,7 +11,7 @@ const nativeId = z.string().min(1).max(256);
  * `expectedRootKiloSessionId`) onto this contract so a request field cannot drift.
  */
 export const toolPartDetailRequestSchema = z.object({
-  kiloSessionId: sessionIdSchema.optional(),
+  kiloSessionId: storedSessionIdSchema.optional(),
   messageId: nativeId,
   partId: nativeId,
   /** Native v2 tool entries are addressed by call ID inside their message. */

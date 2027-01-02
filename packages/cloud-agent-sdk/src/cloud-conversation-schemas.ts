@@ -3,7 +3,7 @@ import {
   kiloSdkAssistantMessageSchema,
   kiloSdkUserMessageSchema,
   kiloSdkPartSchema,
-  sessionIdSchema,
+  storedSessionIdSchema,
   cloudAgentSessionIdSchema as canonicalCloudAgentSessionIdSchema,
   kilo2ConversationSourceSchema,
   kilo2MessageSchema,
@@ -212,7 +212,7 @@ export const cloudMessagePartSchema = z.preprocess(
 
 export const cloudSessionMessagesPageInputSchema = z.object({
   sessionId: z.string().pipe(canonicalCloudAgentSessionIdSchema),
-  kiloSessionId: sessionIdSchema.optional(),
+  kiloSessionId: storedSessionIdSchema.optional(),
   cursor: z.string().min(1).optional(),
   limit: z.number().int().min(1).max(100).optional(),
   /** `preview` bounds completed tool bodies; read them with the tool-detail procedure. */

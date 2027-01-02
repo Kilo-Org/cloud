@@ -3,7 +3,7 @@ import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import {
   MESSAGE_ITEM_ID_RANGE,
-  sessionIdSchema,
+  storedSessionIdSchema,
   toolDisplayModeSchema,
 } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
@@ -46,8 +46,8 @@ export const sessionHistoryPageInputSchema = z
   .object({
     cursor: z.string().min(1).max(MAX_CURSOR_LENGTH).optional(),
     limit: z.number().int().min(1).max(100).default(50),
-    kiloSessionId: sessionIdSchema.optional(),
-    expectedRootKiloSessionId: sessionIdSchema.optional(),
+    kiloSessionId: storedSessionIdSchema.optional(),
+    expectedRootKiloSessionId: storedSessionIdSchema.optional(),
     /** `preview` bounds completed tool bodies; the tool-detail read returns them whole. */
     toolDisplay: toolDisplayModeSchema.default('full'),
   })
@@ -57,8 +57,8 @@ const cursorSchema = z
   .object({
     version: z.literal(1),
     sessionId: z.string().min(1).max(256),
-    rootKiloSessionId: sessionIdSchema,
-    kiloSessionId: sessionIdSchema,
+    rootKiloSessionId: storedSessionIdSchema,
+    kiloSessionId: storedSessionIdSchema,
     createdAt: z.number().finite(),
     messageId: z.string().max(256),
     rowId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),

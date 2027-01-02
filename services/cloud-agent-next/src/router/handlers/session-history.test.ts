@@ -12,6 +12,10 @@ const { requireAccess, getStub, getPage, getDetail } = vi.hoisted(() => ({
 vi.mock('../../session-access.js', () => ({ requireCurrentSessionAccess: requireAccess }));
 vi.mock('../../sandbox-session/session-stub.js', () => ({ getSandboxSessionStub: getStub }));
 import { router } from '../auth.js';
+import {
+  decodeSessionHistoryCursor,
+  sessionHistoryPageInputSchema,
+} from '../../control-plane/session/history.js';
 import { getSessionMessagesPage, getSessionToolPartDetail } from './session-history.js';
 
 const SESSION_ID = 'workspace_11111111-1111-4111-8111-111111111111';
@@ -92,6 +96,103 @@ describe('workspace history route', () => {
       expectedRootKiloSessionId: ROOT,
       toolDisplay: 'full',
     });
+  });
+
+  it('accepts pre-canonical stored Kilo session ids on reads', async () => {
+    await caller().getSessionMessagesPage({
+      sessionId: SESSION_ID,
+      kiloSessionId: 'legacy-session-id',
+    });
+    expect(getPage).toHaveBeenCalledWith(
+      expect.objectContaining({ kiloSessionId: 'legacy-session-id' })
+    );
+
+    requireAccess.mockResolvedValueOnce({ kiloSessionId: 'legacy-root-id', organizationId: null });
+    const cursor = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        sessionId: SESSION_ID,
+        rootKiloSessionId: 'legacy-root-id',
+        kiloSessionId: 'legacy-session-id',
+        createdAt: 1,
+        messageId: 'msg_history',
+        rowId: 1,
+      })
+    ).toString('base64url');
+    await caller().getSessionMessagesPage({
+      sessionId: SESSION_ID,
+      kiloSessionId: 'legacy-session-id',
+      cursor,
+    });
+    expect(getPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kiloSessionId: 'legacy-session-id',
+        expectedRootKiloSessionId: 'legacy-root-id',
+      })
+    );
+
+    requireAccess.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    await expect(
+      caller().getSessionMessagesPage({
+        sessionId: SESSION_ID,
+        kiloSessionId: 'legacy-session-id',
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('validates pre-canonical and unsafe ids in history read input and cursor schemas', () => {
+    expect(
+      sessionHistoryPageInputSchema.parse({
+        kiloSessionId: 'legacy-session-id',
+        expectedRootKiloSessionId: 'legacy-root-id',
+      })
+    ).toMatchObject({
+      kiloSessionId: 'legacy-session-id',
+      expectedRootKiloSessionId: 'legacy-root-id',
+    });
+
+    const cursor = {
+      version: 1,
+      sessionId: SESSION_ID,
+      rootKiloSessionId: 'legacy-root-id',
+      kiloSessionId: 'legacy-session-id',
+      createdAt: 1,
+      messageId: 'msg_history',
+      rowId: 1,
+    };
+    expect(
+      decodeSessionHistoryCursor(Buffer.from(JSON.stringify(cursor)).toString('base64url'))
+    ).toEqual(cursor);
+
+    for (const unsafe of ['', 'x'.repeat(256), 'legacy/session', 'legacy session', '..']) {
+      expect(() => sessionHistoryPageInputSchema.parse({ kiloSessionId: unsafe })).toThrow();
+      expect(() =>
+        sessionHistoryPageInputSchema.parse({ expectedRootKiloSessionId: unsafe })
+      ).toThrow();
+      for (const field of ['rootKiloSessionId', 'kiloSessionId'] as const) {
+        const encoded = Buffer.from(JSON.stringify({ ...cursor, [field]: unsafe })).toString(
+          'base64url'
+        );
+        expect(() => decodeSessionHistoryCursor(encoded)).toThrow('Invalid session history cursor');
+      }
+    }
+  });
+
+  it('rejects unsafe Kilo session ids on history reads before resolving the DO', async () => {
+    for (const kiloSessionId of ['', 'x'.repeat(256), 'legacy/session', 'legacy session', '..']) {
+      await expect(
+        caller().getSessionMessagesPage({ sessionId: SESSION_ID, kiloSessionId })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      await expect(
+        caller().getSessionToolPartDetail({
+          sessionId: SESSION_ID,
+          kiloSessionId,
+          messageId: 'msg_1',
+          partId: 'prt_1',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    }
+    expect(getStub).not.toHaveBeenCalled();
   });
 
   it('forwards child selection without replacing the ledger-authorized root', async () => {
@@ -251,6 +352,19 @@ describe('workspace tool detail route', () => {
       code: 'FORBIDDEN',
     });
     expect(getStub).not.toHaveBeenCalled();
+  });
+
+  it('accepts pre-canonical stored Kilo session ids on tool detail reads', async () => {
+    getDetail.mockResolvedValue({
+      kind: 'found',
+      source: { version: 'v1' },
+      revision: 3,
+      part: {},
+    });
+    await caller().getSessionToolPartDetail({ ...input, kiloSessionId: 'legacy-session-id' });
+    expect(getDetail).toHaveBeenCalledWith(
+      expect.objectContaining({ kiloSessionId: 'legacy-session-id' })
+    );
   });
 
   it('rejects caller-supplied root authorization', async () => {

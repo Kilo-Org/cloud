@@ -64,25 +64,78 @@ export const ENABLED_SYSTEMD_UNITS = SYSTEMD_UNITS.filter(({ mode }) => mode ===
   ({ unit }) => unit
 );
 
-/** Every file of the release layer, installed by `install` on a base image build host. */
+export const RELEASE_FILES_MANIFEST = 'release-files.manifest';
+const RELEASE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const RELEASE_SOURCE = new Set(['bundle', 'runtime', 'built']);
+const RELEASE_MODE = /^[0-7]{4}$/;
+const RELEASE_DEST = /^\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const validReleaseDest = dest =>
+  RELEASE_DEST.test(dest) && !dest.split('/').some(segment => segment === '.' || segment === '..');
+
+/** Parse the four-column release-layer manifest and reject any entry drift. */
+export function parseReleaseFiles(content, source = RELEASE_FILES_MANIFEST) {
+  if (content.includes('\r')) throw new Error(`${source}: CRLF line endings are not supported`);
+  if (content && !content.endsWith('\n'))
+    throw new Error(`${source}: last line has no trailing newline`);
+  const files = [];
+  const seen = new Set();
+  for (const [index, raw] of content.split('\n').entries()) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split(/\s+/);
+    if (parts.length !== 4)
+      throw new Error(`${source}:${index + 1}: expected "<file> <source> <mode> <dest>"`);
+    const [file, kind, mode, dest] = parts;
+    if (!RELEASE_FILE_NAME.test(file))
+      throw new Error(`${source}:${index + 1}: invalid filename: ${file}`);
+    if (!RELEASE_SOURCE.has(kind))
+      throw new Error(`${source}:${index + 1}: invalid source: ${kind}`);
+    if (mode === '-' || dest === '-') {
+      if (kind !== 'bundle' || mode !== '-' || dest !== '-')
+        throw new Error(`${source}:${index + 1}: bundle-only entries use "- -"`);
+    } else {
+      if (!RELEASE_MODE.test(mode))
+        throw new Error(`${source}:${index + 1}: invalid mode: ${mode}`);
+      if (!validReleaseDest(dest))
+        throw new Error(`${source}:${index + 1}: invalid destination: ${dest}`);
+    }
+    if (seen.has(file)) throw new Error(`${source}:${index + 1}: duplicate file: ${file}`);
+    seen.add(file);
+    files.push({ file, source: kind, mode, dest });
+  }
+  if (files.length === 0) throw new Error(`${source}: no release files listed`);
+  return files;
+}
+
+const releaseManifestSource = readFileSync(new URL(RELEASE_FILES_MANIFEST, image), 'utf8');
+/** Every non-systemd file of the release layer with its source and install destination. */
+export const RELEASE_FILES = parseReleaseFiles(releaseManifestSource);
+/** Bundle files included in the release archive. */
 export const BUNDLE_FILES = [
-  'install',
-  'kilo-role',
-  'netplan.yaml',
-  'pin-resolver',
-  'run-proxy',
-  'release-keys.json',
-  'sysctl-kilo-proxy.conf',
-  'timesyncd.conf',
-  SYSTEMD_UNITS_MANIFEST,
+  ...RELEASE_FILES.filter(({ source }) => source === 'bundle').map(({ file }) => file),
   ...SYSTEMD_UNITS.map(({ unit }) => unit),
 ];
-export const RUNTIME_FILES = [
-  'aws-stack-proxy-constants.mjs',
-  'launch-document.mjs',
-  'sandbox-launch.mjs',
-];
-const BUILT_FILES = ['stack-proxy.mjs', 'proxy-claim.mjs', 'proxy-updater.mjs'];
+/** Runtime files copied from the workspace into the release archive. */
+export const RUNTIME_FILES = RELEASE_FILES.filter(({ source }) => source === 'runtime').map(
+  ({ file }) => file
+);
+/** Proxy scripts built from TypeScript into the release archive. */
+export const BUILT_FILES = RELEASE_FILES.filter(({ source }) => source === 'built').map(
+  ({ file }) => file
+);
+const BUILT_SOURCES = new Map([
+  ['stack-proxy.mjs', proxyEntry],
+  ['proxy-claim.mjs', claimEntry],
+  ['proxy-updater.mjs', updaterEntry],
+]);
+for (const file of BUILT_FILES) {
+  if (!BUILT_SOURCES.has(file))
+    throw new Error(`${RELEASE_FILES_MANIFEST}: unknown built file: ${file}`);
+}
+for (const file of BUILT_SOURCES.keys()) {
+  if (!BUILT_FILES.includes(file))
+    throw new Error(`${RELEASE_FILES_MANIFEST}: missing built file: ${file}`);
+}
 const runtimeFileSource = name =>
   name === 'aws-stack-proxy-constants.mjs' ? proxyConstantsEntry : new URL(name, runtime);
 async function hash(path, includeSha512 = false) {
@@ -182,11 +235,8 @@ export async function buildBundle(output, runtimeStore, options = {}) {
     await Promise.all(
       [...archives].map(([name, source]) => copyFile(source, join(temporary, name)))
     );
-    for (const [source, outName] of [
-      [proxyEntry, 'stack-proxy.mjs'],
-      [claimEntry, 'proxy-claim.mjs'],
-      [updaterEntry, 'proxy-updater.mjs'],
-    ]) {
+    for (const { file: outName } of RELEASE_FILES.filter(({ source }) => source === 'built')) {
+      const source = BUILT_SOURCES.get(outName);
       execFileSync(
         'bun',
         ['build', source, '--target=node', '--outfile=' + join(temporary, outName)],

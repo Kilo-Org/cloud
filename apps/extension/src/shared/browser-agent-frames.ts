@@ -6,7 +6,6 @@ import {
   createSensitiveValueMasker,
   maskSnapshotLineName,
   normalizeFrameOrigin,
-  OPAQUE_ORIGIN,
   originPatternMatches,
   toBrowserOrigin,
 } from './browser-agent-checks';
@@ -231,7 +230,7 @@ export const readAgentFrames = async (session: AgentFrameSession): Promise<Agent
     frames.push({
       id: frameId,
       // A URL no origin can be read from is opaque, so no grant matches it until the frame's own document names one.
-      origin: root?.origin ?? toBrowserOrigin(child.url) ?? OPAQUE_ORIGIN,
+      origin: root?.origin ?? normalizeFrameOrigin(undefined, child.url, true),
       parentId: root?.parentId ?? main.id,
       url,
     });

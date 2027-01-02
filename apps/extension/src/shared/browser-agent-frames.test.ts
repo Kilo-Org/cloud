@@ -2035,6 +2035,71 @@ describe('out-of-process iframes', () => {
     ]);
   });
 
+  it('resolves an out-of-process iframe origin from its own URL when the declared origin is absent', async () => {
+    const frameTrees = new Map<string, Record<string, unknown>>([
+      [
+        ':tree',
+        {
+          frameTree: {
+            frame: {
+              id: 'main',
+              securityOrigin: MAIN_ORIGIN,
+              url: `${MAIN_ORIGIN}/`,
+            },
+          },
+        },
+      ],
+      [
+        `${OOPIF_SESSION}:tree`,
+        {
+          frameTree: {
+            frame: {
+              id: OOPIF_ID,
+              parentId: 'main',
+              url: 'https://Example.com/ad',
+            },
+          },
+        },
+      ],
+    ]);
+    const session = oopifSession({
+      'Page.getFrameTree': (_params, sessionId) =>
+        frameTrees.get(sessionScopedKey(sessionId, 'tree')),
+    });
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.frames).toStrictEqual([
+      { id: 'main', origin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+      {
+        id: OOPIF_ID,
+        origin: 'https://example.com',
+        parentId: 'main',
+        url: 'https://Example.com/ad',
+      },
+    ]);
+  });
+
+  it('resolves an out-of-process iframe origin from its attached URL when its child tree is unreadable', async () => {
+    const session = oopifSession(
+      {},
+      new Map([[OOPIF_ID, { sessionId: OOPIF_SESSION, url: 'https://Example.com/ad' }]]),
+      true
+    );
+
+    const inventory = await readAgentFrames(session);
+
+    expect(inventory.frames).toStrictEqual([
+      { id: 'main', origin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/` },
+      {
+        id: OOPIF_ID,
+        origin: 'https://example.com',
+        parentId: 'main',
+        url: 'https://Example.com/ad',
+      },
+    ]);
+  });
+
   it('discovers same-process subframes hosted inside an out-of-process iframe', async () => {
     const frameTrees = new Map<string, Record<string, unknown>>([
       [

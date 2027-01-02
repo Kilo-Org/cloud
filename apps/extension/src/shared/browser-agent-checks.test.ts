@@ -15,6 +15,8 @@ import {
   isUploadCall,
   maskSensitiveValues,
   MASKED_VALUE,
+  normalizeFrameOrigin,
+  OPAQUE_ORIGIN,
   originPatternMatches,
   runsPageCode,
   SENSITIVE_REASON,
@@ -47,6 +49,25 @@ describe('origin normalisation', () => {
     expect(toBrowserOrigin('chrome-extension://abc/sidepanel.html')).toBeUndefined();
     expect(toBrowserOrigin('about:blank')).toBeUndefined();
     expect(toBrowserOrigin(absentUrl)).toBeUndefined();
+  });
+
+  it('normalizes frame origins, keeping opaque spellings opaque only for child frames', () => {
+    expect(normalizeFrameOrigin('null', 'https://Example.com/ad', false)).toBe(
+      'https://example.com'
+    );
+    expect(normalizeFrameOrigin('://', 'https://Example.com/ad', false)).toBe(
+      'https://example.com'
+    );
+    for (const origin of ['', '://', 'null']) {
+      expect(normalizeFrameOrigin(origin, 'https://Example.com/ad', true)).toBe(OPAQUE_ORIGIN);
+    }
+    expect(normalizeFrameOrigin(undefined, 'https://Example.com/ad', true)).toBe(
+      'https://example.com'
+    );
+    expect(normalizeFrameOrigin('https://pay.example.com', 'about:blank', true)).toBe(
+      'https://pay.example.com'
+    );
+    expect(normalizeFrameOrigin(absentUrl, 'about:blank', true)).toBe(OPAQUE_ORIGIN);
   });
 });
 

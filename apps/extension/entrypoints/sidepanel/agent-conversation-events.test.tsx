@@ -1073,6 +1073,8 @@ describe('incremental streaming markdown rendering', () => {
       '> -\t\t```\n>        code\n>        ```\n> para\nlazy',
       '> > ```\n> text\nlazy',
       '> > ```\n> ```\n> foo\nlazy',
+      '> - ```\n>\n>   code\n>   ```\n> para\nlazy',
+      '> - foo\n>   ```\n> code\n> para\nlazy',
     ];
 
     cases.forEach((finalText, index) => {

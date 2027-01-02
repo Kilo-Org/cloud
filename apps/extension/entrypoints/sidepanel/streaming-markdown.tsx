@@ -615,13 +615,26 @@ const matchFenceContainers = (
       matched.push(container);
       continue;
     }
-    if (leadingIndentColumns(current) < container.indent) {
+    if (!isBlankLine(current) && leadingIndentColumns(current) < container.indent) {
       return { allMatched: false, leaf: current, matched };
     }
     current = removeLeadingIndentColumns(current, container.indent);
     matched.push(container);
   }
   return { allMatched: true, leaf: current, matched };
+};
+
+const advanceQuoteLeaf = (
+  line: string,
+  previousContainers: readonly QuoteContainer[]
+): QuoteLeafInfo => {
+  const match = matchFenceContainers(line, previousContainers);
+  const inner = parseQuoteLeaf(match.leaf);
+  return {
+    containers: [...match.matched, ...inner.containers],
+    hasListMarker: inner.hasListMarker,
+    leaf: inner.leaf,
+  };
 };
 
 const completeBlock = (
@@ -799,6 +812,7 @@ const scanFence = (text: string, start: number, finalized: boolean): ScanResult 
 const scanBlockquote = (text: string, start: number, finalized: boolean): ScanResult => {
   let cursor = start;
   let lastContentEnd = start;
+  let quoteContainers: readonly QuoteContainer[] = [];
   let quoteParagraphOpen = false;
   let quoteFence: QuoteFenceState | undefined = undefined;
   const applyQuoteLeaf = (info: QuoteLeafInfo, paragraphOpen: boolean): QuoteLeafResult => {
@@ -852,12 +866,15 @@ const scanBlockquote = (text: string, start: number, finalized: boolean): ScanRe
         return completeBlock(text, start, lastContentEnd, line.start, 'block');
       }
     } else if (quoteFence === undefined) {
-      const next = applyQuoteLeaf(parseQuoteLeaf(content), quoteParagraphOpen);
+      const info = advanceQuoteLeaf(content, quoteContainers);
+      quoteContainers = info.containers;
+      const next = applyQuoteLeaf(info, quoteParagraphOpen);
       quoteFence = next.fence;
       quoteParagraphOpen = next.paragraphOpen;
     } else {
       const match = matchFenceContainers(content, quoteFence.containers);
       if (match.allMatched) {
+        quoteContainers = quoteFence.containers;
         if (isFenceClose(match.leaf, quoteFence.info)) {
           quoteFence = undefined;
         }
@@ -866,14 +883,13 @@ const scanBlockquote = (text: string, start: number, finalized: boolean): ScanRe
         // The fence's container closed on this line; re-evaluate the line in the surviving outer containers.
         quoteFence = undefined;
         const inner = parseQuoteLeaf(match.leaf);
-        const next = applyQuoteLeaf(
-          {
-            containers: [...match.matched, ...inner.containers],
-            hasListMarker: inner.hasListMarker,
-            leaf: inner.leaf,
-          },
-          quoteParagraphOpen
-        );
+        const info: QuoteLeafInfo = {
+          containers: [...match.matched, ...inner.containers],
+          hasListMarker: inner.hasListMarker,
+          leaf: inner.leaf,
+        };
+        quoteContainers = info.containers;
+        const next = applyQuoteLeaf(info, quoteParagraphOpen);
         quoteFence = next.fence;
         quoteParagraphOpen = next.paragraphOpen;
       }
@@ -1092,9 +1108,15 @@ interface RowState {
 
 const cacheKeyPrefixFor = (scopeId: number, rowKey: string): string => `${scopeId}|${rowKey}|`;
 
+interface InlineDelimiter {
+  readonly char: string;
+  readonly start: number;
+  count: number;
+}
+
 interface InlineScanState {
   codeTicks: number | undefined;
-  delimiters: { readonly char: string; count: number }[];
+  delimiters: InlineDelimiter[];
   bracketDepth: number;
   parenDepth: number;
   parenQuote: '"' | "'" | undefined;
@@ -1225,17 +1247,17 @@ const advanceInlineScanner = (
       }
       if (matched) {
         if (remaining > 0 && canOpen) {
-          state.delimiters.push({ char, count: remaining });
+          state.delimiters.push({ char, count: remaining, start: index });
         }
         return { nextIndex: index + run, safe: false };
       }
       if (canOpen) {
-        state.delimiters.push({ char, count: run });
+        state.delimiters.push({ char, count: run, start: index });
       }
       return { nextIndex: index + run, safe: false };
     }
     if (canOpen) {
-      state.delimiters.push({ char, count: run });
+      state.delimiters.push({ char, count: run, start: index });
     }
     return { nextIndex: index + run, safe: false };
   }
@@ -1426,7 +1448,7 @@ const constructClosesInText = (text: string, start: number): boolean => {
 
   if (opener === '*' || opener === '_' || opener === '~') {
     let index = start;
-    let tracked: { readonly char: string; count: number } | undefined = undefined;
+    let tracked: InlineDelimiter | undefined = undefined;
     while (index < text.length) {
       const step = advanceInlineScanner(text, index, state);
       index = step.nextIndex;
@@ -1437,7 +1459,7 @@ const constructClosesInText = (text: string, start: number): boolean => {
         }
         continue;
       }
-      if (!state.delimiters.includes(tracked)) {
+      if (state.delimiters[0] !== tracked) {
         return true;
       }
     }
@@ -1632,7 +1654,6 @@ const advanceParagraphPieces = (
     let contentEnd = -1;
     let whitespaceEnd = -1;
     let unclosedSince = -1;
-    const delimiterStarts = new WeakMap<{ readonly char: string; count: number }, number>();
     const bracketStarts: number[] = [];
     const parenStarts: number[] = [];
     let codeStart: number | undefined = undefined;
@@ -1658,11 +1679,6 @@ const advanceParagraphPieces = (
       const hadPendingAngle = scanState.pendingAngle;
       const hadPendingAmp = scanState.pendingAmp;
       const step = advanceInlineScanner(paragraphText, index, scanState);
-      for (const delimiter of scanState.delimiters) {
-        if (!delimiterStarts.has(delimiter)) {
-          delimiterStarts.set(delimiter, index);
-        }
-      }
 
       if (scanState.bracketDepth > oldBracketDepth) {
         bracketStarts.push(index);
@@ -1693,16 +1709,7 @@ const advanceParagraphPieces = (
       if (isInlineClosed(scanState)) {
         unclosedSince = -1;
       } else {
-        let earliestOpen: number | undefined = undefined;
-        for (const delimiter of scanState.delimiters) {
-          const delimiterStart = delimiterStarts.get(delimiter);
-          if (
-            delimiterStart !== undefined &&
-            (earliestOpen === undefined || delimiterStart < earliestOpen)
-          ) {
-            earliestOpen = delimiterStart;
-          }
-        }
+        let earliestOpen: number | undefined = scanState.delimiters[0]?.start;
         const bracketOpen = bracketStarts[0];
         if (
           bracketOpen !== undefined &&

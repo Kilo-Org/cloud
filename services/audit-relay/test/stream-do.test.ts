@@ -707,6 +707,33 @@ describe('StreamDO legacy drain', () => {
     expect(counts.get('dead_letter_backup_conflict:')).toBe(1);
   });
 
+  it('surfaces a failed wake probe through the awaited path and recovers afterwards', async () => {
+    const stream = uniqueStream('legacy-wake-probe-failure');
+    const stub = getStreamDOStub(env, stream);
+    await runInDurableObject(stub, async (instance, state) => {
+      // Detach the constructor's successful snapshot before installing the failing list.
+      await instance.resumeLegacyDrain(stream);
+      let owner: object = state.storage;
+      while (!Object.prototype.hasOwnProperty.call(owner, 'list')) {
+        const parent = Object.getPrototypeOf(owner) as object | null;
+        if (parent === null) break;
+        owner = parent;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(owner, 'list');
+      Object.defineProperty(owner, 'list', {
+        configurable: true,
+        value: () => Promise.reject(new Error('storage list failed')),
+      });
+      try {
+        await expect(instance.resumeLegacyDrain(stream)).rejects.toThrow('storage list failed');
+      } finally {
+        if (descriptor === undefined) Reflect.deleteProperty(owner, 'list');
+        else Object.defineProperty(owner, 'list', descriptor);
+      }
+      await expect(instance.resumeLegacyDrain(stream)).resolves.toBeUndefined();
+    });
+  });
+
   it('discards a stale wake snapshot when a concurrent hold adds legacy work during resume', async () => {
     const stream = uniqueStream('legacy-wake-concurrent-hold');
     const stub = getStreamDOStub(env, stream);

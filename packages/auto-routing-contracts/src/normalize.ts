@@ -437,6 +437,9 @@ const BLOCK_PASSES: BlockPass[] = [
 
 const TASK_OPEN = /<task>/i;
 const TASK_CLOSE = /<\/task>/gi;
+// Superset of every opener the task extractor and block passes can consume.
+// Stateless so `.test` never carries a lastIndex across prompts.
+const BLOCK_OPENER_MARKER = /<(?:task|thinking|environment_details|file|read_file|search_files)/i;
 // Same character set as `\s`, and as the set `String.prototype.trim` strips.
 const WHITESPACE = /\s/;
 
@@ -926,12 +929,20 @@ function* finalizePromptLazy(source: Iterator<string>): Generator<string, void, 
 }
 
 function cleanPromptText(text: string): string {
-  const taskText = extractTaskText(text);
-  let stream: Iterator<string> = chunkedText(taskText);
-  for (const pass of BLOCK_PASSES) {
-    stream = stripBlocksLazy(stream, pass);
+  let stream: Iterator<string>;
+  if (BLOCK_OPENER_MARKER.test(text)) {
+    const taskText = extractTaskText(text);
+    stream = chunkedText(taskText);
+    for (const pass of BLOCK_PASSES) {
+      stream = stripBlocksLazy(stream, pass);
+    }
+    stream = stripLeadingResultLazy(stream);
+  } else {
+    stream = chunkedText(text);
+    if (text.charCodeAt(0) === 91) {
+      stream = stripLeadingResultLazy(stream);
+    }
   }
-  stream = stripLeadingResultLazy(stream);
   stream = finalizePromptLazy(stream);
 
   let result = '';

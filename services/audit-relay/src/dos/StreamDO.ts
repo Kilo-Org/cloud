@@ -8,7 +8,7 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
 import { isStalePastAlarm, shouldReplaceAlarm } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
-import { auditStreamNs } from '../env';
+import { auditDoJurisdiction, auditStreamNs } from '../env';
 import {
   ARCHIVE_RETENTION_MS,
   archiveObjectKey,
@@ -17,7 +17,12 @@ import {
 } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
-import { AckConflictError, noteAxiomAcked, noteCustodyStream } from './RegistryDO';
+import {
+  AckConflictError,
+  isEligibleCustodyStream,
+  noteAxiomAcked,
+  noteCustodyStream,
+} from './RegistryDO';
 import { assertDoCapability } from './capability-auth';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
@@ -30,6 +35,8 @@ export const LEGACY_DRAIN_BUDGET_MS = 5_000;
 export const LEGACY_DRAIN_WATCHDOG_MS = 5 * 60 * 1000;
 /** A failed legacy delivery is retried from the alarm this long after the failed run. */
 export const LEGACY_DRAIN_RETRY_MS = 60 * 1000;
+/** Lifetime of the one-entry custody registration checkpoint, in memory and storage. */
+export const CUSTODY_REGISTRATION_TTL_MS = 24 * 60 * 60 * 1000;
 
 const HOT_STATE_KEY = 'hot_state';
 const UNREADABLE_KEY = 'unreadable';
@@ -45,6 +52,7 @@ const PENDING_PARKED_PREFIX = 'pending_parked:';
 const LEGACY_CURSOR_KEY = 'legacy_cursor';
 const LEGACY_STREAM_KEY = 'legacy_stream';
 const LEGACY_DRAINED_KEY = 'legacy_drained';
+const CUSTODY_REGISTRATION_KEY = 'custody_registration';
 /** Retained pending rows inspected by one bounded expiry sweep per wake. */
 export const RETENTION_SWEEP_ROWS = 64;
 const PENDING_SWEEP_KEY = 'pending_sweep_cursor';
@@ -111,9 +119,19 @@ type LegacyDrained = { stream: string; at: number };
 /** One cold-wake plan shared by the constructor watchdog and the following resume. */
 type WakeSnapshot = {
   version: number;
-  legacyWork: Promise<boolean>;
-  pendingEmpty: Promise<boolean>;
+  probe: Promise<{ hasLegacyWork: boolean; pendingEmpty: boolean }>;
   retentionWake: Promise<number | null> | null;
+};
+
+/**
+ * The single bounded custody registration checkpoint this actor keeps: proof that the registry
+ * accepted `stream` under `jurisdiction` at `registeredAt`. Replaced in place, expired after
+ * `CUSTODY_REGISTRATION_TTL_MS`, and never written until the registry RPC succeeds.
+ */
+type CustodyRegistrationCheckpoint = {
+  stream: string;
+  jurisdiction: ReturnType<typeof auditDoJurisdiction>;
+  registeredAt: number;
 };
 
 /**
@@ -160,6 +178,10 @@ export class StreamDO extends DurableObject<Env> {
   private wakeSnapshot: WakeSnapshot | null = null;
   /** Advances on every concurrent storage mutation that can invalidate a wake snapshot. */
   private wakeVersion = 0;
+  /** When `registeredStream` was accepted, or null for an ineligible name with no checkpoint. */
+  private registeredAt: number | null = null;
+  /** At most one in-flight registration per actor, shared by overlapping callers. */
+  private registrationInFlight: { stream: string; promise: Promise<boolean> } | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -169,7 +191,7 @@ export class StreamDO extends DurableObject<Env> {
     void ctx.blockConcurrencyWhile(async () => {
       const snapshot = this.#takeWakeSnapshot();
       if (
-        (await snapshot.legacyWork) ||
+        (await snapshot.probe).hasLegacyWork ||
         ((await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== undefined &&
           (await this.ctx.storage.get(LEGACY_DRAINED_KEY)) === undefined)
       ) {
@@ -210,7 +232,7 @@ export class StreamDO extends DurableObject<Env> {
         if (!(await this.#registerCustodyStreams())) throw new Error('custody_registration_failed');
         for (;;) {
           if (snapshot.version !== this.wakeVersion) snapshot = this.#newWakeSnapshot();
-          const legacyWork = await snapshot.legacyWork;
+          const { hasLegacyWork: legacyWork } = await snapshot.probe;
           if (snapshot.version !== this.wakeVersion) {
             snapshot = this.#newWakeSnapshot();
             continue;
@@ -434,10 +456,12 @@ export class StreamDO extends DurableObject<Env> {
   /** Creates a wake plan pinned to the current mutation version. */
   #newWakeSnapshot(): WakeSnapshot {
     const probe = this.#probeLegacyWork();
+    // Keep the single shared promise's rejection observed even when a caller only awaits one
+    // branch, so a failed storage scan never becomes an unhandled rejection.
+    void probe.catch(() => {});
     return {
       version: this.wakeVersion,
-      legacyWork: probe.then(result => result.hasLegacyWork),
-      pendingEmpty: probe.then(result => result.pendingEmpty),
+      probe,
       retentionWake: null,
     };
   }
@@ -458,7 +482,7 @@ export class StreamDO extends DurableObject<Env> {
   #snapshotRetentionWake(snapshot: WakeSnapshot): Promise<number | null> {
     if (snapshot.retentionWake === null) {
       snapshot.retentionWake = (async () => {
-        const pendingEmpty = await snapshot.pendingEmpty;
+        const { pendingEmpty } = await snapshot.probe;
         const [pending, backupExpiry] = await Promise.all([
           this.#earliestPendingExpiry(pendingEmpty),
           backup.earliestBackupExpiry(this.ctx.storage),
@@ -1042,17 +1066,76 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * Registers `stream` in the registry's custody inventory (no DO storage write), so the
+   * Registers `stream` in the registry's custody inventory, restoring a valid
+   * `custody_registration` checkpoint or persisting a new one after the RPC, so the
    * delete-gate sweep cannot miss a stream whose rows live only in this object. A failed
    * registration never blocks a drain: the row stays owed here and a later wake registers again.
    */
   async #registerCustody(stream: string): Promise<boolean> {
-    if (this.registeredStream === stream) return true;
+    if (this.#inMemoryRegistrationValid(stream)) return true;
+    // A name the registry would silently reject is never checkpointed; keep the old local
+    // success behavior without pretending the registry accepted it.
+    if (!isEligibleCustodyStream(stream)) {
+      this.registeredStream = stream;
+      this.registeredAt = null;
+      return true;
+    }
+    for (;;) {
+      if (this.#inMemoryRegistrationValid(stream)) return true;
+      const checkpoint = await this.ctx.storage.get<unknown>(CUSTODY_REGISTRATION_KEY);
+      if (this.#validCheckpoint(checkpoint, Date.now()) && checkpoint.stream === stream) {
+        this.registeredStream = checkpoint.stream;
+        this.registeredAt = checkpoint.registeredAt;
+        return true;
+      }
+      const inFlight = this.registrationInFlight;
+      if (inFlight !== null) {
+        if (inFlight.stream === stream) return inFlight.promise;
+        await inFlight.promise;
+        continue;
+      }
+      const attempt = this.#performCustodyRegistration(stream);
+      this.registrationInFlight = { stream, promise: attempt };
+      try {
+        return await attempt;
+      } finally {
+        if (this.registrationInFlight?.promise === attempt) this.registrationInFlight = null;
+      }
+    }
+  }
+
+  /** True while this instance holds a live registration for `stream`; expires the fast path. */
+  #inMemoryRegistrationValid(stream: string): boolean {
+    if (this.registeredStream !== stream) return false;
+    if (this.registeredAt === null) return true;
+    if (Date.now() - this.registeredAt < CUSTODY_REGISTRATION_TTL_MS) return true;
+    this.registeredStream = null;
+    this.registeredAt = null;
+    return false;
+  }
+
+  async #performCustodyRegistration(stream: string): Promise<boolean> {
     try {
       await noteCustodyStream(this.env, stream);
+      const checkpoint: CustodyRegistrationCheckpoint = {
+        stream,
+        jurisdiction: auditDoJurisdiction(this.env),
+        registeredAt: Date.now(),
+      };
+      // The durable checkpoint proves registration across eviction, so persist it before the
+      // in-memory success state. A failed local write leaves registration retryable.
+      await this.ctx.storage.put(CUSTODY_REGISTRATION_KEY, checkpoint);
       this.registeredStream = stream;
+      this.registeredAt = checkpoint.registeredAt;
       return true;
     } catch (error) {
+      this.registeredStream = null;
+      this.registeredAt = null;
+      try {
+        await this.ctx.storage.delete(CUSTODY_REGISTRATION_KEY);
+      } catch {
+        // The checkpoint is only an optimization; keep the original failure and retry path.
+      }
       console.error(
         JSON.stringify({
           event: AUDIT_RELAY_SIGNAL_EVENTS.custodyRegisterFailed,
@@ -1065,8 +1148,36 @@ export class StreamDO extends DurableObject<Env> {
     }
   }
 
+  /** Whether a stored checkpoint still proves this actor's registration of an owned stream. */
+  #validCheckpoint(value: unknown, now: number): value is CustodyRegistrationCheckpoint {
+    if (value === null || typeof value !== 'object') return false;
+    const checkpoint = value as Partial<CustodyRegistrationCheckpoint>;
+    if (!isEligibleCustodyStream(checkpoint.stream) || !this.#ownsStream(checkpoint.stream))
+      return false;
+    if (checkpoint.jurisdiction !== auditDoJurisdiction(this.env)) return false;
+    if (typeof checkpoint.registeredAt !== 'number' || !Number.isFinite(checkpoint.registeredAt))
+      return false;
+    const age = now - checkpoint.registeredAt;
+    return age >= 0 && age < CUSTODY_REGISTRATION_TTL_MS;
+  }
+
   async #registerCustodyStreams(): Promise<boolean> {
-    if (this.registeredStream !== null) return true;
+    if (this.registeredStream !== null && this.#inMemoryRegistrationValid(this.registeredStream)) {
+      return true;
+    }
+    const now = Date.now();
+    const checkpoint = await this.ctx.storage.get<unknown>(CUSTODY_REGISTRATION_KEY);
+    if (this.#validCheckpoint(checkpoint, now)) {
+      this.registeredStream = checkpoint.stream;
+      this.registeredAt = checkpoint.registeredAt;
+      return true;
+    }
+    if (checkpoint !== undefined) {
+      // Expired, misrouted, or from another jurisdiction: invalidate before re-registering.
+      await this.ctx.storage.delete(CUSTODY_REGISTRATION_KEY);
+    }
+    this.registeredStream = null;
+    this.registeredAt = null;
     const noted = await this.ctx.storage.get<string>(LEGACY_STREAM_KEY);
     if (noted !== undefined && this.#ownsStream(noted)) return this.#registerCustody(noted);
     for (const prefix of [
@@ -1118,7 +1229,7 @@ export class StreamDO extends DurableObject<Env> {
     const version = this.wakeVersion;
     let checkedVersion = version;
     if (snapshot !== undefined && snapshot.version === version) {
-      if (await snapshot.legacyWork) return;
+      if ((await snapshot.probe).hasLegacyWork) return;
     } else if (await this.#hasLegacyWork()) {
       return;
     }

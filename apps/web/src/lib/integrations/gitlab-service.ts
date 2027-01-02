@@ -66,7 +66,6 @@ import {
   validatePersonalAccessToken,
   type GitLabProjectAccessToken,
   type GitLabProjectAccessTokenValidation,
-  type GitLabPATValidationResult,
   GitLabAuthenticationError,
   GitLabProjectAccessTokenPermissionError,
   GitLabProjectAccessTokenRequestError,
@@ -2304,7 +2303,7 @@ async function writeStoredProjectAccessToken(
   integration: PlatformIntegration,
   projectId: string,
   providerToken: GitLabProjectAccessToken,
-  expected?: { credentialId: string; credentialVersion: number } | 'absent',
+  expected: { credentialId: string; credentialVersion: number } | 'absent',
   assertLeaseOwned?: () => void,
   unenrolledFence?: GitLabUnenrolledProvisioningFence
 ): Promise<{ credentialId: string; credentialVersion: number }> {
@@ -2349,24 +2348,10 @@ async function writeStoredProjectAccessToken(
     });
 
   // Seal before the locks, so the Cloud KMS round trip never holds the config advisory
-  // lock or the integration row lock. The AAD binds the credential id and next version:
-  // the caller's expectation names them, otherwise an unlocked read does; both are
-  // re-checked under the locks below.
-  const [observed] =
-    expected === 'absent'
-      ? []
-      : expected !== undefined
-        ? [{ id: expected.credentialId, credentialVersion: expected.credentialVersion }]
-        : await db
-            .select({
-              id: platform_access_token_credentials.id,
-              credentialVersion: platform_access_token_credentials.credential_version,
-            })
-            .from(platform_access_token_credentials)
-            .where(projectCredentialCondition)
-            .limit(1);
-  const sealedCredentialId = observed?.id ?? randomUUID();
-  const sealedCredentialVersion = (observed?.credentialVersion ?? 0) + 1;
+  // lock or the integration row lock. The AAD binds the credential id and next version
+  // named by the caller's expectation; both are re-checked under the locks below.
+  const sealedCredentialId = expected === 'absent' ? randomUUID() : expected.credentialId;
+  const sealedCredentialVersion = (expected === 'absent' ? 0 : expected.credentialVersion) + 1;
   const tokenEncrypted = await sealProjectToken(sealedCredentialId, sealedCredentialVersion);
 
   return db.transaction(async tx => {
@@ -2465,9 +2450,8 @@ async function writeStoredProjectAccessToken(
     if (expected === 'absent') {
       if (existingCredential) throw new ProjectCredentialReplacedError();
     } else if (
-      expected !== undefined &&
-      (existingCredential?.id !== expected.credentialId ||
-        existingCredential.credential_version !== expected.credentialVersion)
+      existingCredential?.id !== expected.credentialId ||
+      existingCredential.credential_version !== expected.credentialVersion
     ) {
       throw new ProjectCredentialReplacedError();
     }
@@ -2545,11 +2529,6 @@ async function writeStoredProjectAccessToken(
 // ============================================================================
 // Personal Access Token (PAT) Connection
 // ============================================================================
-
-/**
- * Re-export validatePersonalAccessToken for use in tRPC router
- */
-export { validatePersonalAccessToken, type GitLabPATValidationResult };
 
 const GITLAB_REPOSITORY_SYNC_WARNING =
   'Connected, but the repository list could not be loaded. Refresh the project list from the GitLab integration page.';

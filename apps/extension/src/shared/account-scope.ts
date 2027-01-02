@@ -51,6 +51,15 @@ export const workflowItemStoreKey = (
 
 let currentAccount: string | null = null;
 let scopeGeneration = 0;
+const scopeListeners = new Set<() => void>();
+
+/** Registers a callback for account switches; returns the matching unsubscribe. */
+export const subscribeToAccountScopeChange = (listener: () => void): (() => void) => {
+  scopeListeners.add(listener);
+  return () => {
+    scopeListeners.delete(listener);
+  };
+};
 
 /** The account the panel in this document is showing; `null` before admission. */
 export const setAccountScope = (subject: string | null): void => {
@@ -62,6 +71,10 @@ export const setAccountScope = (subject: string | null): void => {
   // A pending load-modify-save compares this generation before it persists.
   // One account's store can therefore never land under the next account's key.
   scopeGeneration += 1;
+  const listeners = new Set(scopeListeners);
+  for (const listener of listeners) {
+    listener();
+  }
 };
 
 export const accountScope = (): string | null => currentAccount;

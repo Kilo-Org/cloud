@@ -53,7 +53,7 @@ import {
   MESSAGE_SENT_EVENT,
 } from '@/src/shared/analytics';
 import type { SignedInAccount } from '@/src/shared/account-credential';
-import { accountScopeGeneration } from '@/src/shared/account-scope';
+import { accountScopeGeneration, subscribeToAccountScopeChange } from '@/src/shared/account-scope';
 import { EXTENSION_UTS_SCOPES } from '@/src/shared/uts-scopes';
 import {
   closeStoredConversationTab,
@@ -146,6 +146,7 @@ const panelId = readPanelId();
 
 interface ConversationRunState {
   readonly abort: AbortController;
+  readonly scopeGeneration: number;
   readonly selectedTabId: number;
   readonly selectedTabTitle: string;
   readonly selectedTabUrl: string;
@@ -652,6 +653,9 @@ export const AgentChatPanel = ({
 
   useEffect(() => {
     isMountedRef.current = true;
+    const unsubscribeScope = subscribeToAccountScopeChange(() => {
+      cleanupStaleScopeRuns();
+    });
     const runStates = runStatesRef.current;
     const commitStreamingFor = (conversationIds: Iterable<string>): boolean => {
       let committed = false;
@@ -667,6 +671,7 @@ export const AgentChatPanel = ({
         ...runStates.keys(),
       ]);
     return () => {
+      unsubscribeScope();
       isMountedRef.current = false;
       const runConversationIds = new Set(runStates.keys());
       for (const runState of runStates.values()) {
@@ -1038,6 +1043,7 @@ export const AgentChatPanel = ({
 
     runStatesRef.current.set(conversationId, {
       abort,
+      scopeGeneration,
       selectedTabId: runTab.selectedTabId,
       selectedTabTitle: runTab.selectedTab.title,
       selectedTabUrl: runTab.selectedTab.url,
@@ -1068,6 +1074,27 @@ export const AgentChatPanel = ({
     setRunningConversationIds(currentIds =>
       currentIds.filter(currentId => currentId !== conversationId)
     );
+  };
+
+  const cleanupStaleScopeRuns = (): void => {
+    const currentGeneration = accountScopeGeneration();
+    const staleConversationIds: string[] = [];
+    for (const [conversationId, runState] of runStatesRef.current) {
+      if (runState.scopeGeneration !== currentGeneration) {
+        staleConversationIds.push(conversationId);
+      }
+    }
+    if (staleConversationIds.length === 0) {
+      return;
+    }
+    for (const conversationId of staleConversationIds) {
+      runStatesRef.current.get(conversationId)?.abort.abort();
+    }
+    for (const conversationId of staleConversationIds) {
+      clearRunState(conversationId);
+      store.set(queuedMessageAtomFamily(conversationId), undefined);
+    }
+    flushConversationStore();
   };
 
   const dropQueuedMessageIfAborted = (conversationId: string, aborted: boolean): void => {
@@ -1507,10 +1534,12 @@ export const AgentChatPanel = ({
         }
 
         const runState = createRunState(conversationId, runTab);
+        const ownsRunState = (): boolean =>
+          runStatesRef.current.get(conversationId)?.token === runState.runToken;
 
         // Clean up the run state whenever the runner exits before calling startTurn.
         const cleanupUnstartedRun = (): void => {
-          if (!runState.isCurrentRun()) {
+          if (!ownsRunState()) {
             return;
           }
 
@@ -1558,6 +1587,7 @@ export const AgentChatPanel = ({
             runMode === 'dangerous' ? undefined : await loadWorkflowSettings(storage);
           if (!runState.isCurrentRun()) {
             runState.abort.abort();
+            cleanupUnstartedRun();
             return;
           }
           const runPanelCaller: BrowserCaller = { conversationId, kind: 'panel', panelId };
@@ -1578,6 +1608,7 @@ export const AgentChatPanel = ({
         } catch (error) {
           if (!runState.isCurrentRun()) {
             runState.abort.abort();
+            cleanupUnstartedRun();
             return;
           }
           const errorMessage = error instanceof Error ? error.message : String(error);
@@ -1595,6 +1626,7 @@ export const AgentChatPanel = ({
 
         if (!runState.isCurrentRun()) {
           runState.abort.abort();
+          cleanupUnstartedRun();
           return;
         }
 
@@ -1607,6 +1639,7 @@ export const AgentChatPanel = ({
 
         if (!runState.isCurrentRun()) {
           runState.abort.abort();
+          cleanupUnstartedRun();
           return;
         }
 

@@ -99,7 +99,7 @@ function findingsHref(scope: string, overrides: Partial<SecurityFindingFilters> 
   }
   const query = search.toString();
   const base = getSecurityAgentPath(scope, 'findings') as string;
-  return (query ? `${base}?${query}` : base) as Href;
+  return (query ? [base, '?', query].join('') : base) as Href;
 }
 
 /**

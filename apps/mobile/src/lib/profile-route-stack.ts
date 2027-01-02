@@ -110,7 +110,7 @@ export function withRebuiltParents(href: Href): Href {
   // One assertion, below the parse: the path itself is exactly what the router
   // resolves, and `Href`'s typed-route union is a set of literals the compiler
   // cannot derive from a string built at run time.
-  return `${path}${separator}${PROFILE_STACK_REBUILT_PARAM}=1` as Href;
+  return [path, separator, PROFILE_STACK_REBUILT_PARAM, '=1'].join('') as Href;
 }
 
 /**

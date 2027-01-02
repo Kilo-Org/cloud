@@ -94,7 +94,7 @@ test('reports optional identifier query params used without a validator', async 
 });
 
 test('reports raw dynamic segments in route templates and accepts encodeRouteSegment', async () => {
-  assert.equal(expectedReportedLines('encoded-route-segment.tsx').length, 10);
+  assert.equal(expectedReportedLines('encoded-route-segment.tsx').length, 13);
   await assertReportsOnlyMarkedLines('encoded-route-segment.tsx', {
     code: 'validated-route-params(require-encoded-route-segment)',
     message: 'encodeRouteSegment',
@@ -107,6 +107,7 @@ test('accepts parser helpers, safeParse, optional query params, catch-all params
     'valid/optional-id.tsx',
     '[...identity]/index.tsx',
     'custom-hook.tsx',
+    'valid/encoded-route-segment.test-fixture.tsx',
   ]) {
     const { exitCode, stdout } = await runOxlint(fixture);
     const report = JSON.parse(stdout) as OxlintOutput;

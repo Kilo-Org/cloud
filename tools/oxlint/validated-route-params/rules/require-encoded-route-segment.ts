@@ -3,6 +3,7 @@ import type { ESTree, Scope, SourceCode, Variable } from '@oxlint/plugins';
 
 const ENCODERS = new Set(['encodeRouteSegment']);
 const HREF_PREFIX_NAME = /(?:^|_)HREF_PREFIX$/;
+const HREF_NAME = /(?:^|_)HREF$/;
 const PATH_NAME = /(?:^|_)PATH$/;
 const TEST_FILE_PATTERN = /\.(?:test|spec)[.-]|(?:^|[\\/])__(?:tests|mocks)__[\\/]/;
 
@@ -75,12 +76,20 @@ function isHrefPrefixIdentifier(sourceCode: SourceCode, expression: ESTree.Expre
   return isImportedNamedIdentifier(sourceCode, expression, HREF_PREFIX_NAME);
 }
 
+function isHrefIdentifier(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
+  return isImportedNamedIdentifier(sourceCode, expression, HREF_NAME);
+}
+
 function isPathIdentifier(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
   return isImportedNamedIdentifier(sourceCode, expression, PATH_NAME);
 }
 
 function isStaticRoutePrefix(sourceCode: SourceCode, expression: ESTree.Expression): boolean {
-  return isHrefPrefixIdentifier(sourceCode, expression) || isPathIdentifier(sourceCode, expression);
+  return (
+    isHrefPrefixIdentifier(sourceCode, expression) ||
+    isHrefIdentifier(sourceCode, expression) ||
+    isPathIdentifier(sourceCode, expression)
+  );
 }
 
 function memberPropertyName(member: ESTree.MemberExpression): string | null {
@@ -189,7 +198,26 @@ function leadingStaticPath(
 ): string | null {
   const unwrapped = unwrapExpression(expression);
   if (unwrapped.type === 'TemplateLiteral') {
-    return unwrapped.quasis[0]?.value.raw ?? '';
+    let value = '';
+    for (let index = 0; index < unwrapped.quasis.length; index += 1) {
+      const quasi = unwrapped.quasis[index];
+      if (quasi !== undefined) {
+        value += quasi.value.raw;
+      }
+      const part = unwrapped.expressions[index];
+      if (part === undefined) continue;
+      const resolved = resolveStaticString(sourceCode, part, visitedVariables);
+      if (resolved !== null) {
+        value += resolved;
+        continue;
+      }
+      const leadingPart = leadingStaticPath(sourceCode, part, visitedVariables);
+      if (leadingPart !== null) {
+        value += leadingPart;
+      }
+      break;
+    }
+    return value.length > 0 ? value : null;
   }
   if (unwrapped.type !== 'Identifier') return null;
   const variable = resolveVariable(sourceCode, unwrapped as unknown as ESTree.IdentifierReference);
@@ -226,7 +254,12 @@ function isRouteLikeTemplate(sourceCode: SourceCode, template: ESTree.TemplateLi
       if (leading.startsWith('/(')) return true;
       continue;
     }
-    if (isHrefPrefixIdentifier(sourceCode, expression)) return true;
+    if (
+      isHrefPrefixIdentifier(sourceCode, expression) ||
+      isHrefIdentifier(sourceCode, expression)
+    ) {
+      return true;
+    }
     if (
       isPathIdentifier(sourceCode, expression) &&
       (template.quasis[index + 1]?.value.raw ?? '').startsWith('/')
@@ -334,6 +367,7 @@ export const requireEncodedRouteSegmentRule = defineRule({
     const inspectedTemplates = new WeakSet<ESTree.TemplateLiteral>();
 
     const inspectTemplate = (template: ESTree.TemplateLiteral, force = false) => {
+      if (isTestFile()) return;
       if (inspectedTemplates.has(template)) return;
       inspectedTemplates.add(template);
       const routeLike = isRouteLikeTemplate(context.sourceCode, template);
@@ -368,7 +402,7 @@ export const requireEncodedRouteSegmentRule = defineRule({
           endsWithSlash = isHrefPrefixIdentifier(context.sourceCode, expression);
           continue;
         }
-        const reportCandidate = routeLike || endsWithSlash;
+        const reportCandidate = force || routeLike || endsWithSlash;
         endsWithSlash = false;
         if (inQueryOrFragment) continue;
         if (reportCandidate && !isSafeExpression(context.sourceCode, expression)) {
@@ -408,7 +442,6 @@ export const requireEncodedRouteSegmentRule = defineRule({
 
     return {
       TemplateLiteral(template) {
-        if (isTestFile()) return;
         inspectTemplate(template);
       },
       TSAsExpression(node) {

@@ -3319,6 +3319,7 @@ export const adminRouter = createTRPCRouter({
           headers: {
             Authorization: `Bearer ${await readServerSecret('CRON_SECRET')}`,
           },
+          redirect: 'error',
         });
 
         if (!response.ok) {

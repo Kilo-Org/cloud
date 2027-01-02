@@ -50,6 +50,7 @@ async function fetchWithAuth(url: string): Promise<Response> {
     headers: {
       Authorization: `Bearer ${apiKey}`,
     },
+    redirect: 'error',
   });
 
   if (!response.ok) {

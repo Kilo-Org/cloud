@@ -15,8 +15,10 @@ import {
   importIssueViews,
   type ImportSelection,
   importSelectionRequest,
+  MAX_VISIBLE_FIELD_CHANGES,
   selectedImportCount,
   selectedOverwriteCount,
+  selectedReactivatedLabels,
 } from '@/components/profiles/config-import-preview-model';
 import { SheetHeader } from '@/components/sheet-header';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
@@ -50,6 +52,23 @@ type ProfileConfigImportSheetProps = Readonly<{
  */
 function errorMessage(error: unknown): string | null {
   return hasUsableMessage(error) ? error.message : null;
+}
+
+function FieldChanges({
+  changes,
+}: Readonly<{ changes: ImportCategoryView['items'][number]['changes'] }>) {
+  const visible = changes.slice(0, MAX_VISIBLE_FIELD_CHANGES);
+  const overflow = changes.length - visible.length;
+  return (
+    <View className="mt-1 gap-1">
+      {visible.map((change, index) => (
+        <Text key={`${change.field}:${String(index)}`} variant="caption">
+          {`${change.field}: ${change.before} → ${change.after}`}
+        </Text>
+      ))}
+      {overflow > 0 ? <Text variant="caption">{`+${String(overflow)}`}</Text> : null}
+    </View>
+  );
 }
 
 /**
@@ -200,9 +219,17 @@ export function ProfileConfigImportSheet({
       void applySelection();
       return;
     }
+    const reactivatedLabels = selectedReactivatedLabels(views, selection);
+    const overwriteMessage = t('profiles.importConfigOverwriteMessage');
+    const reactivationWarning =
+      reactivatedLabels.length === 0
+        ? ''
+        : `\n\n${reactivatedLabels
+            .map(label => `${label}: ${t('common.disabled')} → ${t('common.enabled')}`)
+            .join('\n')}`;
     confirm({
       title: t('profiles.importConfigOverwriteTitle'),
-      message: t('profiles.importConfigOverwriteMessage'),
+      message: `${overwriteMessage}${reactivationWarning}`,
       confirmLabel: t('profiles.importConfigApplyAction'),
       onConfirm: () => {
         void applySelection();
@@ -314,6 +341,17 @@ export function ProfileConfigImportSheet({
                 <RowFrame
                   key={`${section.category}:${item.id}`}
                   title={item.label}
+                  subtitle={
+                    item.reactivates
+                      ? {
+                          text: `${t('common.disabled')} → ${t('common.enabled')}`,
+                          className: 'text-warn',
+                        }
+                      : undefined
+                  }
+                  footer={
+                    item.changes.length > 0 ? <FieldChanges changes={item.changes} /> : undefined
+                  }
                   // A long skill or agent name truncates instead of pushing the
                   // status out of the row: the value holds its own width.
                   trailing={{

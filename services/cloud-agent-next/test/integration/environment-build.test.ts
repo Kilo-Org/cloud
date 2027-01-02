@@ -2660,6 +2660,120 @@ describe('environment build admission-alarm fault injection', () => {
     await harness.stub.acceptedBuild({ environmentId: harness.environmentId, requestId });
     expect(await currentAlarm(harness)).toBe(earlier);
   });
+
+  it.each(['far-first', 'near-first'] as const)(
+    'serializes concurrent near-term and expiry alarms (%s) and keeps the earlier wakeup',
+    async order => {
+      const harness = await setup();
+      await useRuntimeAlarm(harness);
+      const now = Date.now();
+      const near = now + PREPARING_TICK_MS;
+      const far = now + 120_000;
+      await runInDurableObject(harness.stub, async (instance, state) => {
+        const host = instance as unknown as { armAlarm(at: number): Promise<void> };
+        const originalGet = state.storage.getAlarm.bind(state.storage);
+        const originalSet = state.storage.setAlarm.bind(state.storage);
+        let reads = 0;
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>(resolve => {
+          releaseFirst = resolve;
+        });
+        let firstCaptured!: () => void;
+        const captured = new Promise<void>(resolve => {
+          firstCaptured = resolve;
+        });
+        Object.assign(state.storage, {
+          getAlarm: async () => {
+            const value = await originalGet();
+            if (reads++ === 0) {
+              firstCaptured();
+              await firstGate;
+            }
+            return value;
+          },
+          setAlarm: async (at: number | Date) => {
+            await originalSet(at);
+          },
+        });
+        try {
+          const first = host.armAlarm(order === 'far-first' ? far : near);
+          await captured;
+          const second = host.armAlarm(order === 'far-first' ? near : far);
+          // Let an unsynchronized second schedule finish before releasing the first read.
+          await new Promise(resolve => setTimeout(resolve, 0));
+          releaseFirst();
+          await Promise.all([first, second]);
+        } finally {
+          Object.assign(state.storage, { getAlarm: originalGet, setAlarm: originalSet });
+        }
+      });
+      expect(await currentAlarm(harness)).toBe(near);
+    }
+  );
+
+  it('keeps a queued build wakeup when secret-read expiry races admission', async () => {
+    const harness = await setup();
+    await useRuntimeAlarm(harness);
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve;
+    });
+    let firstCaptured!: () => void;
+    const captured = new Promise<void>(resolve => {
+      firstCaptured = resolve;
+    });
+    let farExpiry = 0;
+    await runInDurableObject(harness.stub, async (instance, state) => {
+      const originalGet = state.storage.getAlarm.bind(state.storage);
+      const originalSet = state.storage.setAlarm.bind(state.storage);
+      let reads = 0;
+      Object.assign(state.storage, {
+        getAlarm: async () => {
+          const value = await originalGet();
+          if (reads++ === 0) {
+            firstCaptured();
+            await firstGate;
+          }
+          return value;
+        },
+        setAlarm: async (at: number | Date) => {
+          await originalSet(at);
+        },
+      });
+      try {
+        const before = Date.now();
+        farExpiry = before + 120_000;
+        const marker = instance.recordSecretRead({
+          ownerType: 'user',
+          ownerId: 'user-1',
+          ttlMs: 120_000,
+        });
+        await captured;
+        const admitted = instance.requestBuild({
+          environmentId: harness.environmentId,
+          owner: OWNER,
+          expectedRevision: harness.environment.revision,
+          requestId: crypto.randomUUID(),
+          trigger: 'manual',
+          actorUserId: 'user-1',
+        });
+        // Let an unsynchronized build admission finish before releasing the expiry read.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        releaseFirst();
+        await marker;
+        await expect(admitted).resolves.toMatchObject({ status: 'accepted', created: true });
+      } finally {
+        Object.assign(state.storage, { getAlarm: originalGet, setAlarm: originalSet });
+      }
+    });
+
+    const alarm = await currentAlarm(harness);
+    // The near-term wakeup may already have fired while the test observed storage.
+    expect(alarm === null || alarm < farExpiry).toBe(true);
+
+    await tick(harness);
+    expect(harness.launches).toHaveLength(1);
+  });
 });
 
 describe('preflight secret-read markers', () => {

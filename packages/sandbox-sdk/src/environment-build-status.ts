@@ -103,6 +103,13 @@ export function classifyEnvironmentBuildStage(
  * plus the runtime and unknown fallbacks, so a new reason cannot silently drift
  * to different copy on one platform.
  */
+export const ENVIRONMENT_BUILD_RUNNER_STEPS = ['clone', 'setup', 'cleanup'] as const;
+export type EnvironmentBuildRunnerStep = (typeof ENVIRONMENT_BUILD_RUNNER_STEPS)[number];
+
+/** Every step a build reports, including the terminal archive step. */
+export const ENVIRONMENT_BUILD_STEPS = [...ENVIRONMENT_BUILD_RUNNER_STEPS, 'archive'] as const;
+export type EnvironmentBuildStep = (typeof ENVIRONMENT_BUILD_STEPS)[number];
+
 export const ENVIRONMENT_BUILD_FAILURE_REASONS = [
   'clone_failed',
   'setup_failed',
@@ -137,6 +144,17 @@ export const ENVIRONMENT_BUILD_FAILURE_REASONS = [
   'network_secret_configuration_invalid',
 ] as const;
 export type EnvironmentBuildFailureReason = (typeof ENVIRONMENT_BUILD_FAILURE_REASONS)[number];
+
+/** Failure reasons a builder reports; each is part of the canonical vocabulary. */
+export const ENVIRONMENT_BUILD_RUNNER_FAILURES = [
+  'input_unavailable',
+  'clone_failed',
+  'setup_failed',
+  'setup_timeout',
+  'cleanup_failed',
+  'canceled',
+] as const satisfies readonly EnvironmentBuildFailureReason[];
+export type EnvironmentBuildRunnerFailure = (typeof ENVIRONMENT_BUILD_RUNNER_FAILURES)[number];
 export const ENVIRONMENT_BUILD_FAILURE_CODES = [
   ...ENVIRONMENT_BUILD_FAILURE_REASONS,
   'runtime',
@@ -191,7 +209,7 @@ export const environmentBuildSummarySchema = z
     state: z.enum(ENVIRONMENT_BUILD_PUBLIC_STATES),
     /** The terminal state a stopping build enters once cleanup is confirmed. */
     outcome: z.enum(ENVIRONMENT_BUILD_OUTCOMES).nullable(),
-    step: z.enum(['clone', 'setup', 'cleanup', 'archive']).nullable(),
+    step: z.enum(ENVIRONMENT_BUILD_STEPS).nullable(),
     failureReason: z.string().nullable(),
     failureDetail: z.string().nullable(),
     sourceCommit: z.string().nullable(),

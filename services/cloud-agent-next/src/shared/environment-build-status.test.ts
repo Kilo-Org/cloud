@@ -13,6 +13,7 @@ import {
 import { describe, expect, it } from 'vitest';
 import * as sdk from '../../../../packages/cloud-agent-sdk/src/environment-build-status';
 import * as canonical from '../../../../packages/sandbox-sdk/src/environment-build-status';
+import * as protocol from './environment-build-protocol.js';
 import * as shared from './environment-build-status.js';
 import { environmentBuildRequestResultSchema } from './environment-build-status.js';
 
@@ -254,6 +255,19 @@ describe('environment build status contracts', () => {
     expect(sdk.classifyEnvironmentBuildStage).toBe(canonical.classifyEnvironmentBuildStage);
     expect(sdk.classifyEnvironmentBuildFailure).toBe(canonical.classifyEnvironmentBuildFailure);
     expect(sdk.classifyEnvironmentBuildAction).toBe(canonical.classifyEnvironmentBuildAction);
+  });
+
+  it('reuses the canonical builder runner step and failure vocabularies', () => {
+    expect(protocol.ENVIRONMENT_BUILD_RUNNER_STEPS).toBe(canonical.ENVIRONMENT_BUILD_RUNNER_STEPS);
+    expect(protocol.ENVIRONMENT_BUILD_RUNNER_FAILURES).toBe(
+      canonical.ENVIRONMENT_BUILD_RUNNER_FAILURES
+    );
+    for (const step of canonical.ENVIRONMENT_BUILD_RUNNER_STEPS) {
+      expect(canonical.ENVIRONMENT_BUILD_STEPS).toContain(step);
+    }
+    for (const reason of canonical.ENVIRONMENT_BUILD_RUNNER_FAILURES) {
+      expect(canonical.ENVIRONMENT_BUILD_FAILURE_REASONS).toContain(reason);
+    }
   });
 
   it('defines one canonical descriptor partition for stages, failures and actions', () => {

@@ -540,6 +540,42 @@ describe('scoped snapshot', () => {
     expect(session.refs.at(-1)?.map(entry => entry.ref)).toStrictEqual(['e2']);
   });
 
+  it('masks configured values in canonical AX attributes and roles on agent snapshots', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers({
+        nodes: [
+          { childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+          {
+            backendDOMNodeId: 31,
+            name: { value: 'Continue' },
+            nodeId: '2',
+            role: { value: 'hunter2' },
+          },
+          {
+            backendDOMNodeId: 32,
+            name: { value: 'Heading' },
+            nodeId: '3',
+            properties: [{ name: 'level', value: { value: 326 } }],
+            role: { value: 'heading' },
+          },
+        ],
+      }),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Runtime.evaluate': () => ({
+        result: { value: JSON.stringify({ hidden: [], values: ['hunter2', '326'] }) },
+      }),
+    });
+
+    const view = await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(view.text).not.toContain('hunter2');
+    expect(view.text).not.toContain('326');
+    expect(view.text).toContain('- [masked] "Continue"');
+    expect(view.text).toContain('- heading "Heading"[level=[masked]]');
+  });
+
   it('leaves out the text of a page too large to check, and says so', async () => {
     const session = createFakeSession({
       ...snapshotHandlers(CHILD_TREE),

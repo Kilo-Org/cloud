@@ -1015,12 +1015,25 @@ export const maskSensitiveValues = (text: string, values: readonly string[]): st
 export interface AgentSnapshotLine {
   /** Rendered verbatim after the ref, e.g. `[origin withheld: https://example.com]`. */
   readonly attributes?: string;
+  readonly box?: string;
   readonly depth: number;
   readonly name: string;
   readonly ref?: string;
   readonly role: string;
   readonly textLeaf?: boolean;
 }
+
+/** Masks every rendered field of a snapshot line, so sensitive values cannot ride through attributes, role or box either. */
+export const maskAgentSnapshotLine = <Line extends AgentSnapshotLine>(
+  line: Line,
+  mask: (text: string) => string
+): Line => ({
+  ...line,
+  ...(line.attributes === undefined ? {} : { attributes: mask(line.attributes) }),
+  ...(line.box === undefined ? {} : { box: mask(line.box) }),
+  name: maskSnapshotLineName(line, mask),
+  role: mask(line.role),
+});
 
 /**
  * Turns one snapshot line into the agent's view of it: a password/payment

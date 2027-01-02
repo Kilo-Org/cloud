@@ -47,7 +47,7 @@ type DisconnectState =
 
 type OrganizationName = { id: string; name: string };
 
-const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+const DATE = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
 
 function formatSignedInDate(epochSeconds: number): string {
   const date = new Date(epochSeconds * 1000);

@@ -1,7 +1,7 @@
 import type { CodingPlanQuotaWindow } from '@/lib/coding-plans/usage-contract';
 import { formatLocalDateTimeLabel } from '@/components/subscriptions/helpers';
 
-const percentageFormatter = new Intl.NumberFormat(undefined, {
+const percentageFormatter = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 

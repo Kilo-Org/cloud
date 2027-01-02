@@ -133,6 +133,10 @@
     {
       "name": "mobile-mutation-invalidation",
       "specifier": "./tools/oxlint/mobile-mutation-invalidation/index.ts"
+    },
+    {
+      "name": "explicit-intl-locale",
+      "specifier": "./tools/oxlint/explicit-intl-locale/index.ts"
     }
   ],
   "options": {
@@ -1424,6 +1428,29 @@
         "@typescript-eslint/no-unsafe-assignment": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // Intl formatter and collator constructors in web components must pass an
+      // explicit locale so formatting never depends on the runtime default locale
+      // and SSR matches the client. Tests and fixtures cover invalid shapes.
+      "files": ["apps/web/src/components/**/*.ts", "apps/web/src/components/**/*.tsx"],
+      "excludeFiles": [
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx",
+        "**/test/**/*.ts",
+        "**/test/**/*.tsx",
+        "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
+        "**/fixtures/**/*.ts",
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
+      ],
+      "rules": {
+        "explicit-intl-locale/require-explicit-locale": "error"
       }
     },
     {

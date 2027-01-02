@@ -36,11 +36,6 @@ export function translate(key: string, options?: TOptions): string {
   return glanceableTranslate(key, options);
 }
 
-/** The authoritative widget snapshot held by native storage. */
-export function lastWidgetSnapshot(): GlanceableAgentsSnapshot | null {
-  return getStoredWidgetSnapshot();
-}
-
 /** Upper bound on reusing freshly built widget props, even with no earlier boundary. */
 const WIDGET_PROPS_CACHE_TTL_MS = 60_000;
 

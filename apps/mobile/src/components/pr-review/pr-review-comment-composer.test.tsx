@@ -155,7 +155,7 @@ vi.mock('@/components/pr-review/pr-review-comment-composer-parts', () => ({
   ContextPreview: 'ContextPreview',
 }));
 
-vi.mock('@/components/pr-review/discussion/reply-input', () => ({
+vi.mock('@/lib/pr-review/ugc-terms-gate', () => ({
   ensureTermsAcceptedOutcome: vi.fn().mockResolvedValue({ kind: 'accepted' as const }),
 }));
 

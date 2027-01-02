@@ -592,7 +592,7 @@ describe('origin grants', () => {
     // The <iframe> e12 sits in frame f1 (shop) and hosts frame f2 (pay).
     const nestedOwnerSession = () =>
       createSession({
-        frameIdForBackendNode: backendNodeId => (backendNodeId === 12 ? 'f1' : 'main'),
+        frameIdForBackendNode: frameIdForTestNode,
         nestedFrames: [
           {
             frameId: 'f1',
@@ -1668,6 +1668,130 @@ describe('sensitive steps', () => {
     expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
   });
 
+  it('classifies OAuth consent in a non-primary fill_form target with that frame\u2019s origin', async () => {
+    const readFrames = async (): Promise<AgentFrameInventory> => ({
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://accounts.google.com',
+          parentId: 'main',
+          url: 'https://accounts.google.com/o/oauth2/v2/auth',
+        },
+      ],
+    });
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'Name', target: 'e11', type: 'textbox', value: 'Igor' },
+          { name: 'Card', target: 'e12', type: 'textbox', value: '4242' },
+        ],
+      },
+      authorized: [...grants, { class: 'act', origin: 'https://accounts.google.com' }],
+      readActionFrames: readFrames,
+      readFrames,
+      session: createSession({ frameIdForBackendNode: frameIdForTestNode }),
+      toolName: 'browser_fill_form',
+    });
+
+    expect(sensitiveOf(result)).toMatchObject({
+      origin: 'https://accounts.google.com',
+      reason: SENSITIVE_REASON.oauthConsent,
+    });
+  });
+
+  it('fails closed when a non-primary fill_form target frame is missing before the action', async () => {
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'Name', target: 'e11', type: 'textbox', value: 'Igor' },
+          { name: 'Card', target: 'e12', type: 'textbox', value: '4242' },
+        ],
+      },
+      readActionFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+      }),
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [
+          { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+          { id: 'f1', origin: 'https://pay.example.com', parentId: 'main', url: FRAME_URL },
+        ],
+      }),
+      session: createSession({ frameIdForBackendNode: frameIdForTestNode }),
+      toolName: 'browser_fill_form',
+    });
+
+    expect(sensitiveOf(result)).toMatchObject({
+      origin: 'https://pay.example.com',
+      reason: SENSITIVE_REASON.frameUnverified,
+    });
+  });
+
+  it('classifies OAuth consent in an iframe owner frame with the owner\u2019s origin', async () => {
+    const inventory: AgentFrameInventory = {
+      childSessions: new Map(),
+      complete: true,
+      frames: [
+        { id: 'main', origin: 'https://app.example.com', url: MAIN_URL },
+        {
+          id: 'f1',
+          origin: 'https://accounts.google.com',
+          parentId: 'main',
+          url: 'https://accounts.google.com/o/oauth2/v2/auth',
+        },
+        {
+          id: 'f2',
+          origin: 'https://pay.example.com',
+          parentId: 'f1',
+          url: FRAME_URL,
+        },
+      ],
+    };
+    const result = await run({
+      args: {
+        fields: [{ name: 'Pay', target: 'e12', type: 'textbox', value: '4242' }],
+      },
+      authorized: [
+        ...grants,
+        { class: 'act', origin: 'https://accounts.google.com' },
+        { class: 'read', origin: 'https://accounts.google.com' },
+      ],
+      readActionFrames: async () => inventory,
+      readFrames: async () => inventory,
+      session: createSession({
+        frameIdForBackendNode: frameIdForTestNode,
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 30,
+            securityOrigin: 'https://accounts.google.com',
+            url: 'https://accounts.google.com/o/oauth2/v2/auth',
+          },
+          {
+            frameId: 'f2',
+            ownerBackendNodeId: 12,
+            parentId: 'f1',
+            securityOrigin: 'https://pay.example.com',
+            url: FRAME_URL,
+          },
+        ],
+        targetNodeName: 'IFRAME',
+      }),
+      toolName: 'browser_fill_form',
+    });
+
+    expect(sensitiveOf(result)).toMatchObject({
+      origin: 'https://accounts.google.com',
+      reason: SENSITIVE_REASON.oauthConsent,
+    });
+  });
+
   it('does not judge a frame target by the top page when this read no longer knows its frame', async () => {
     const frames = [
       { id: 'main', origin: 'https://app.example.com', url: 'https://app.example.com/' },
@@ -1904,6 +2028,82 @@ describe('script calls', () => {
     });
 
     expect(result).toMatchObject({ ok: true });
+  });
+
+  it('refuses browser_evaluate targeting an act-only frame that holds a protected field', async () => {
+    const result = await run({
+      args: { function: '() => 1', target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({
+        frameIdForBackendNode: frameIdForTestNode,
+        presentFieldFrames: ['f1'],
+      }),
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveOf(result)).toMatchObject({
+      origin: 'https://pay.example.com',
+      reason: SENSITIVE_REASON.script,
+    });
+  });
+
+  it('fails closed for browser_evaluate targeting an act-only frame that cannot be inspected', async () => {
+    const result = await run({
+      args: { function: '() => 1', target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://app.example.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({
+        fieldProbeFailureFrames: ['f1'],
+        frameIdForBackendNode: frameIdForTestNode,
+      }),
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveOf(result)).toMatchObject({
+      origin: 'https://pay.example.com',
+      reason: SENSITIVE_REASON.scriptUnverified,
+    });
+  });
+
+  it('probes an act-only iframe owner frame for browser_evaluate', async () => {
+    const result = await run({
+      args: { function: '() => 1', target: 'e12' },
+      authorized: [
+        { class: 'act', origin: 'https://shop.example.com' },
+        { class: 'act', origin: 'https://pay.example.com' },
+      ],
+      session: createSession({
+        frameIdForBackendNode: frameIdForTestNode,
+        nestedFrames: [
+          {
+            frameId: 'f1',
+            ownerBackendNodeId: 30,
+            securityOrigin: 'https://shop.example.com',
+            url: 'https://shop.example.com/cart',
+          },
+          {
+            frameId: 'f2',
+            ownerBackendNodeId: 12,
+            parentId: 'f1',
+            securityOrigin: 'https://pay.example.com',
+            url: FRAME_URL,
+          },
+        ],
+        presentFieldFrames: ['f1'],
+        targetNodeName: 'IFRAME',
+      }),
+      toolName: 'browser_evaluate',
+    });
+
+    expect(sensitiveOf(result)).toMatchObject({
+      origin: 'https://pay.example.com',
+      reason: SENSITIVE_REASON.script,
+    });
   });
 
   it('probes a readable out-of-process frame through its child session', async () => {

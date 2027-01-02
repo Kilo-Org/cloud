@@ -1,6 +1,6 @@
 import { security_findings } from '@kilocode/db/schema';
 
-export const securityFindingSelection = {
+const scalarColumns = {
   id: security_findings.id,
   platform_integration_id: security_findings.platform_integration_id,
   repo_full_name: security_findings.repo_full_name,
@@ -26,10 +26,8 @@ export const securityFindingSelection = {
   first_detected_at: security_findings.first_detected_at,
   fixed_at: security_findings.fixed_at,
   sla_due_at: security_findings.sla_due_at,
-  raw_data: security_findings.raw_data,
   last_synced_at: security_findings.last_synced_at,
   analysis_status: security_findings.analysis_status,
-  analysis: security_findings.analysis,
   analysis_started_at: security_findings.analysis_started_at,
   analysis_completed_at: security_findings.analysis_completed_at,
   session_id: security_findings.session_id,
@@ -37,4 +35,14 @@ export const securityFindingSelection = {
   ignored_reason: security_findings.ignored_reason,
   owned_by_organization_id: security_findings.owned_by_organization_id,
   owned_by_user_id: security_findings.owned_by_user_id,
+};
+
+export const securityFindingSummarySelection = {
+  ...scalarColumns,
+};
+
+export const securityFindingSelection = {
+  ...securityFindingSummarySelection,
+  raw_data: security_findings.raw_data,
+  analysis: security_findings.analysis,
 };

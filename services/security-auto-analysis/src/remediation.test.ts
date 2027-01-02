@@ -22,6 +22,7 @@ import type * as QueriesModule from './db/queries.js';
 import {
   getAnalysisActorById,
   getSecurityFindingById,
+  getSecurityFindingSummaryById,
   resolveAutoAnalysisActor,
 } from './db/queries.js';
 import { logger } from './logger.js';
@@ -44,6 +45,7 @@ import { createEligibleSecurityFinding } from './security-finding.test-fixture.j
 vi.mock('./db/queries.js', async importOriginal => ({
   ...(await importOriginal<typeof QueriesModule>()),
   getSecurityFindingById: vi.fn(),
+  getSecurityFindingSummaryById: vi.fn(),
   getAnalysisActorById: vi.fn(),
   resolveAutoAnalysisActor: vi.fn(),
 }));
@@ -347,7 +349,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('posts the lifecycle body for a personal finding', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
       owned_by_organization_id: null,
@@ -382,7 +384,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('presents a web:security-notifications.lifecycle STS token on the local stack', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
       owned_by_organization_id: null,
@@ -432,7 +434,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('mints the lifecycle token in production', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
       owned_by_organization_id: null,
@@ -481,7 +483,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('drops the push without calling the app when no STS token can be had', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
       owned_by_organization_id: null,
@@ -506,7 +508,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('resolves org owners and posts the org scope', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: null,
       owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -548,7 +550,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('never throws when the POST fails', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
       owned_by_organization_id: null,
@@ -570,7 +572,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('logs a warning when the POST returns a non-OK status', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: 'user-1',
       owned_by_organization_id: null,
@@ -599,7 +601,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('does not POST when the finding is missing', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(null as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(null as never);
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
 
@@ -620,7 +622,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
   });
 
   it('does not POST when the recipient list resolves empty', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue({
       id: findingId,
       owned_by_user_id: null,
       owned_by_organization_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -735,7 +737,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
   });
 
   it('emits remediation_cancelled when an interrupted attempt was cancelled', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding);
     vi.mocked(getWorkerDb).mockReturnValue(
       createFinalizeDb(
         buildAttempt({ cancellation_requested_at: '2026-01-02T00:00:00.000Z' })
@@ -763,7 +765,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
   });
 
   it('emits remediation_failed when an interrupted attempt was not cancelled', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding);
     vi.mocked(getWorkerDb).mockReturnValue(createFinalizeDb(buildAttempt()) as never);
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -787,7 +789,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
   });
 
   it('emits remediation_failed when the callback reports a failed attempt', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding);
     vi.mocked(getWorkerDb).mockReturnValue(createFinalizeDb(buildAttempt()) as never);
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -811,7 +813,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
   });
 
   it('emits remediation_failed when the completed result block is missing', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding);
     vi.mocked(resolveAutoAnalysisActor).mockResolvedValue(null as never);
     vi.mocked(getWorkerDb).mockReturnValue(createFinalizeDb(buildAttempt()) as never);
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
@@ -835,7 +837,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
   });
 
   it('emits the terminal event for a parsed completed disposition', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding);
     vi.mocked(getWorkerDb).mockReturnValue(createFinalizeDb(buildAttempt()) as never);
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -882,7 +884,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
         baseBranch: null,
       });
 
-      vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding);
+      vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding);
       const updatedPayloads: Array<Record<string, unknown>> = [];
       const select = vi
         .fn()
@@ -1144,6 +1146,7 @@ describe('remediation queued lifecycle emit sites', () => {
 
   it('emits remediation_queued from startManualRemediation', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligiblePersonalFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligiblePersonalFinding());
     vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
     vi.mocked(getWorkerDb).mockReturnValue(
       admissionDb({ runtimeConfig: autoPolicyRuntimeConfig() }) as never
@@ -1174,6 +1177,7 @@ describe('remediation queued lifecycle emit sites', () => {
   // so an admit that lands after it leaves the row admitted forever.
   it('admits the remediation ledger row before the queue hand-off', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligiblePersonalFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligiblePersonalFinding());
     vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
     vi.mocked(getWorkerDb).mockReturnValue(
       admissionDb({ runtimeConfig: autoPolicyRuntimeConfig() }) as never
@@ -1219,6 +1223,7 @@ describe('remediation queued lifecycle emit sites', () => {
 
   it('does not fail the manual start when the ledger admit throws', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligiblePersonalFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligiblePersonalFinding());
     vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
     vi.mocked(getWorkerDb).mockReturnValue(
       admissionDb({ runtimeConfig: autoPolicyRuntimeConfig() }) as never
@@ -1242,6 +1247,7 @@ describe('remediation queued lifecycle emit sites', () => {
 
   it('emits remediation_queued from applyAutoRemediationCommand', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligiblePersonalFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligiblePersonalFinding());
     vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
     vi.mocked(getWorkerDb).mockReturnValue(
       admissionDb({
@@ -1425,11 +1431,13 @@ describe('remediation queued lifecycle emit sites', () => {
     ['persisted actorUserId on org command', { actorUserId: 'user-1' }, []],
   ])('admits applyAutoRemediationCommand for %s', async (_label, resultMetadata, orgRoleRows) => {
     const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    const finding = {
       ...(eligiblePersonalFinding() as Record<string, unknown>),
       owned_by_user_id: null,
       owned_by_organization_id: orgId,
-    } as never);
+    };
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(finding as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
     vi.mocked(getWorkerDb).mockReturnValue(
       admissionDb({
@@ -1469,11 +1477,13 @@ describe('remediation queued lifecycle emit sites', () => {
 
   it('matches uppercase organizationId UUID case-insensitively in applyAutoRemediationCommand', async () => {
     const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    vi.mocked(getSecurityFindingById).mockResolvedValue({
+    const finding = {
       ...(eligiblePersonalFinding() as Record<string, unknown>),
       owned_by_user_id: null,
       owned_by_organization_id: orgId,
-    } as never);
+    };
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(finding as never);
     vi.mocked(getAnalysisActorById).mockResolvedValue(actor);
     vi.mocked(getWorkerDb).mockReturnValue(
       admissionDb({
@@ -1511,6 +1521,7 @@ describe('remediation queued lifecycle emit sites', () => {
 
   it('emits remediation_queued from maybeAdmitAutoRemediationForCompletedAnalysis', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligiblePersonalFinding());
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligiblePersonalFinding());
     vi.mocked(admitOperation).mockResolvedValue({
       admission: 'admitted',
       row: { id: 'ledger-row-1' },
@@ -1597,7 +1608,7 @@ describe('cancelRemediation queued-cancel lifecycle emit', () => {
   });
 
   it('emits remediation_cancelled when a queued attempt is cancelled', async () => {
-    vi.mocked(getSecurityFindingById).mockResolvedValue(personalFinding);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(personalFinding);
     vi.mocked(getAnalysisActorById).mockResolvedValue({
       id: 'user-1',
       email: 'user@example.com',

@@ -17,7 +17,11 @@ import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/securit
 import { insertSecurityFindingAuditEvent } from '@kilocode/worker-utils/security-finding-audit';
 import { SecurityCallbackAttemptSchema } from '@kilocode/worker-utils/security-callback-binding';
 import type * as QueriesModule from './db/queries.js';
-import { getAnalysisActorById, getSecurityFindingById } from './db/queries.js';
+import {
+  getAnalysisActorById,
+  getSecurityFindingById,
+  getSecurityFindingSummaryById,
+} from './db/queries.js';
 import {
   finalizeRemediationCallbackFromEnv,
   processRemediationAttempt,
@@ -37,6 +41,7 @@ vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('./db/queries.js', async importOriginal => ({
   ...(await importOriginal<typeof QueriesModule>()),
   getSecurityFindingById: vi.fn(),
+  getSecurityFindingSummaryById: vi.fn(),
   getAnalysisActorById: vi.fn(),
   resolveAutoAnalysisActor: vi.fn(),
 }));
@@ -635,7 +640,7 @@ describe('remediation prelaunch claim recovery', () => {
       },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
-    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleFinding() as never);
 
     await expect(
       recoverStaleRemediationLaunchAttempts(state.db as never, {
@@ -1062,7 +1067,7 @@ describe('remediation prelaunch claim recovery', () => {
       userRow: { google_user_email: 'owner@example.com' },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
-    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleFinding() as never);
     const lifecycleFetch = vi.fn(
       async (_url: string, _init: RequestInit) => new Response(null, { status: 200 })
     );
@@ -1113,7 +1118,7 @@ describe('remediation prelaunch claim recovery', () => {
       userRow: { google_user_email: 'owner@example.com' },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
-    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleFinding() as never);
     const lifecycleFetch = vi.fn(
       async (_url: string, _init: RequestInit) => new Response(null, { status: 200 })
     );
@@ -1185,7 +1190,7 @@ describe('remediation prelaunch claim recovery', () => {
       userRow: { google_user_email: 'owner@example.com' },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
-    vi.mocked(getSecurityFindingById).mockImplementation(async (db, findingId) => {
+    vi.mocked(getSecurityFindingSummaryById).mockImplementation(async (db, findingId) => {
       return eligibleFinding(String(findingId)) as never;
     });
     vi.mocked(insertSecurityFindingAuditEvent).mockImplementation(async (_db, event) => {
@@ -1266,7 +1271,7 @@ describe('remediation prelaunch claim recovery', () => {
       },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
-    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    vi.mocked(getSecurityFindingSummaryById).mockResolvedValue(eligibleFinding() as never);
     const notify = vi.fn(async () => new Response(null, { status: 204 }));
     vi.stubGlobal('fetch', notify);
 

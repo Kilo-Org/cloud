@@ -3,11 +3,16 @@ import type {
   CloudAgentWorktreeId,
 } from '@kilocode/session-ingest-contracts';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
+import {
+  displayablePullRequestCacheRowSql,
+  workspacePullRequestPriorityOrderSql,
+  workspacePullRequestScopeSql,
+} from '@kilocode/db';
 import { FILES_MAX_LISTED, FILES_MAX_PAGES, FILES_PAGE_SIZE } from '@kilocode/app-shared/pr-review';
 import { parseGitHubOwnerRepo } from '@kilocode/worker-utils/git-url';
 import { normalizeGitUrl } from '@kilocode/worker-utils/normalize-git-url';
 import { resolveGitHubEgressRouteForOrganization } from '@kilocode/worker-utils/github-egress-route';
-import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { resolveCloudAgentGitHubAuthForRepo } from '../../services/git-token-service-client.js';
@@ -981,16 +986,10 @@ async function findCachedWorkspacePullRequest(
     return null;
   }
   const gitUrl = normalizeGitUrl(workspace.gitUrl);
-  const tenant =
-    workspace.organizationId === null
-      ? and(
-          isNull(github_branch_pull_requests.owned_by_organization_id),
-          eq(github_branch_pull_requests.owned_by_user_id, workspace.userId)
-        )
-      : and(
-          eq(github_branch_pull_requests.owned_by_organization_id, workspace.organizationId),
-          isNull(github_branch_pull_requests.owned_by_user_id)
-        );
+  const tenant = workspacePullRequestScopeSql({
+    userId: workspace.userId,
+    organizationId: workspace.organizationId,
+  });
   const [row] = await getPgDb(ctx.env)
     .select({
       pr_number: github_branch_pull_requests.pr_number,
@@ -1003,14 +1002,10 @@ async function findCachedWorkspacePullRequest(
         eq(github_branch_pull_requests.git_url, gitUrl),
         eq(github_branch_pull_requests.git_branch, workspace.gitBranch),
         tenant,
-        isNotNull(github_branch_pull_requests.pr_number),
-        isNotNull(github_branch_pull_requests.pr_last_synced_at)
+        displayablePullRequestCacheRowSql()
       )
     )
-    .orderBy(
-      sql`${github_branch_pull_requests.pr_state} IN ('open', 'draft') DESC`,
-      desc(github_branch_pull_requests.pr_number)
-    )
+    .orderBy(workspacePullRequestPriorityOrderSql())
     .limit(1);
   return isWorkspacePullRequestRow(row) ? row : null;
 }

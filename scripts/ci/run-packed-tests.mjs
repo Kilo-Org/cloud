@@ -137,7 +137,8 @@ export const NODE_RUNTIME_SUITES = new Set([
 export function packedWorkerCap(member) {
   if (
     member.name === 'event-service' ||
-    (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-'))
+    (member.name === 'cloudflare-sts' && member.suite?.startsWith('node-')) ||
+    (member.name === 'notifications' && member.suite === 'node')
   )
     return 1;
   if (NODE_RUNTIME_SUITES.has(logicalId(member))) return PACKED_WORKER_CAP;

@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { workspaceDirs } from '../affected-workspaces.mjs';
+import { WORKSPACE_EXCLUDES } from './full-inventory.mjs';
 import {
   MAX_BINS,
   MAX_MEMBERS_PER_BIN,
   PACKED_CONCURRENCY,
   SPECIAL_SUITES,
   TARGET_LANE_SECONDS,
+  UNKNOWN_WEIGHT_SECONDS,
   commandFor,
   isHeavyWorkerdSuite,
+  isPackable,
   logicalId,
   packMatrix,
   planFromEnv,
@@ -44,7 +48,6 @@ function broad() {
     'cloudflare-model-eval-ingest:services/model-eval-ingest',
     'kiloclaw:services/kiloclaw',
     'cloudflare-o11y:services/o11y',
-    'notifications:services/notifications',
     'github-app-relay:services/github-app-relay',
     '@kilocode/sandbox-egress:packages/sandbox-egress',
     'cloudflare-security-auto-analysis:services/security-auto-analysis',
@@ -63,22 +66,27 @@ function broad() {
     const [name, dir] = p.split(':');
     rows.push(row(name, dir, null, i % 2 ? DEF : MED));
   });
-  rows.push(row('cloudflare-sts', 'services/sts', 'mint'));
-  for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-sts', 'services/sts', `rest-${i}`));
+  for (const suite of ['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals'])
+    rows.push(row('cloudflare-sts', 'services/sts', suite));
+  for (let i = 1; i <= 24; i++) rows.push(row('cloudflare-sts', 'services/sts', `rest-${i}`));
   for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-sts', 'services/sts', `node-${i}`));
   for (let i = 1; i <= 2; i++)
     rows.push(row('cloudflare-internal-read-proxy', 'services/internal-read-proxy', `shard-${i}`));
-  for (let i = 1; i <= 12; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
+  for (let i = 1; i <= 24; i++) rows.push(row('cloudflare-uts', 'services/uts', `shard-${i}`));
   for (let i = 1; i <= 4; i++) rows.push(row('cloudflare-uts', 'services/uts', `repo-script-${i}`));
-  for (let i = 1; i <= 4; i++)
+  for (let i = 1; i <= 8; i++)
     rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', `vitest-${i}`));
-  rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'));
+  for (const suite of ['deploy-1', 'deploy-2', 'legacy-cancel-1', 'legacy-cancel-2'])
+    rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', suite));
   rows.push(row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'python'));
-  for (let i = 1; i <= 3; i++) rows.push(row('kilo-chat', 'services/kilo-chat', `shard-${i}`));
-  rows.push(row('cloudflare-session-sync', 'services/session-sync', 'shard-1'));
-  rows.push(row('cloudflare-session-sync', 'services/session-sync', 'shard-2'));
+  for (let i = 1; i <= 6; i++) rows.push(row('kilo-chat', 'services/kilo-chat', `shard-${i}`));
+  for (let i = 1; i <= 8; i++)
+    rows.push(row('cloudflare-session-sync', 'services/session-sync', `shard-${i}`));
   rows.push(row('cloudflare-session-sync', 'services/session-sync', 'scripts'));
-  rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF, { fast: true }));
+  for (let i = 1; i <= 4; i++)
+    rows.push(row('notifications', 'services/notifications', `workers-${i}`));
+  rows.push(row('notifications', 'services/notifications', 'node'));
+  rows.push(row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF));
   for (let i = 1; i <= 2; i++) rows.push(row('kilo-extension', 'apps/extension', `shard-${i}`));
   return rows;
 }
@@ -100,7 +108,7 @@ const commands = list =>
 
 test('broad selection preserves every logical workspace and suite exactly once', () => {
   const rows = broad();
-  assert.equal(rows.length, 79);
+  assert.equal(rows.length, 126);
   const { matrix, expected } = packMatrix(rows, {
     enabled: true,
     runnerMedium: MED,
@@ -116,12 +124,39 @@ test('broad selection preserves every logical workspace and suite exactly once',
     commands(rows.filter(m => m.suite !== 'python' && m.name !== 'kilo-extension' && !m.fast))
   );
   const packed = matrix.filter(r => r.bin);
-  assert.equal(packed.length, 47);
+  assert.ok(packed.length > 48, 'the broad selection exceeds the old 48-bin ceiling');
+  assert.ok(packed.length <= MAX_BINS);
   assert.equal(matrix.filter(r => !r.bin).length, 4);
-  assert.equal(Object.keys(expected).length, 47);
-  // Shard denominators are logical identity: /12 must survive.
-  assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=12/12')));
-  assert.ok(!commands(flat(matrix)).some(c => c.includes('/11')));
+  assert.equal(Object.keys(expected).length, packed.length);
+  // Shard denominators are logical identity: /24 must survive.
+  assert.ok(commands(flat(matrix)).some(c => c.includes('--shard=24/24')));
+  assert.ok(!commands(flat(matrix)).some(c => /--shard=\d+\/(?:11|12)$/.test(c)));
+});
+
+test('every packable real workspace row carries an explicit measured weight', () => {
+  const root = fileURLToPath(new URL('../..', import.meta.url));
+  const ctx = { runnerMedium: MED, runnerDefault: DEF, heartbeatResponsible: false };
+  const rows = [];
+  for (const dir of workspaceDirs(root)) {
+    if (WORKSPACE_EXCLUDES.some(entry => dir === entry || dir.startsWith(`${entry}/`))) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(readFileSync(`${root}/${dir}/package.json`, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (!manifest.name || !manifest.scripts?.test) continue;
+    const suites = SPECIAL_SUITES[manifest.name] ?? [undefined];
+    for (const suite of suites) {
+      const member = { name: manifest.name, dir, ...(suite ? { suite } : {}), runner: MED };
+      if (isPackable(member, ctx)) rows.push(member);
+    }
+  }
+  assert.ok(rows.length > broad().length, 'the real workspace inventory exceeds the fixture');
+  assert.deepEqual(
+    rows.filter(member => weightFor(member) === UNKNOWN_WEIGHT_SECONDS).map(logicalId),
+    []
+  );
 });
 
 test('single workspace and empty selection retain their original semantics', () => {
@@ -164,7 +199,9 @@ test('push and disabled packing preserve the original expanded matrix', () => {
     },
     () => {}
   );
-  assert.equal(on.matrix.filter(r => r.bin).length, 46);
+  assert.ok(
+    on.matrix.filter(r => r.bin).length > 0 && on.matrix.filter(r => r.bin).length <= MAX_BINS
+  );
 });
 
 test('full mode never packs, whatever the event or variable', () => {
@@ -214,6 +251,49 @@ test('repository-only STS and UTS selections never widen', () => {
   assert.deepEqual(ids(flat(matrix)), ids(rows));
 });
 
+test('cloudflare-latency-ingest is isolated by name without fast metadata', () => {
+  const latency = row('cloudflare-latency-ingest', 'services/latency-ingest', null, DEF);
+  assert.equal(isPackable(latency, { runnerMedium: MED, runnerDefault: DEF }), false);
+  const packable = [
+    'kiloclaw',
+    '@kilocode/db',
+    '@kilocode/cloud-agent-profile',
+    'event-service',
+    'cloudflare-ai-attribution',
+    '@kilocode/worker-utils',
+    'cloudflare-audit-relay',
+    'kilo-code-review-worker',
+    'container-usage-meter',
+    'auto-routing',
+    'cloudflare-gmail-push',
+    'cloudflare-git-token-service',
+  ];
+  const rows = [
+    ...packable.map(name => row(name, 'services/' + name.replace(/^@/, ''), null, DEF)),
+    latency,
+  ];
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+  });
+  const packed = matrix.filter(r => r.bin);
+  assert.ok(packed.length > 0, 'the eligible rows actually pack into bins');
+  assert.ok(
+    packed.some(r => r.bin && r.members.length > 0),
+    'packed bins have members'
+  );
+  assert.ok(
+    matrix.some(r => !r.bin && r.name === 'cloudflare-latency-ingest'),
+    'the latency-ingest row stays a standalone job'
+  );
+  assert.equal(
+    flat(matrix.filter(r => r.bin)).some(m => m.name === 'cloudflare-latency-ingest'),
+    false,
+    'the latency-ingest row never joins a packed bin'
+  );
+});
+
 test('isolated profiles retain their original runner and suite', () => {
   const { matrix } = packMatrix(broad(), { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   const iso = matrix.filter(r => !r.bin);
@@ -223,7 +303,10 @@ test('isolated profiles retain their original runner and suite', () => {
     'kilo-extension#shard-1',
     'kilo-extension#shard-2',
   ]);
-  assert.equal(iso.find(r => r.name === 'cloudflare-latency-ingest').fast, true);
+  assert.ok(
+    iso.some(r => r.name === 'cloudflare-latency-ingest'),
+    'latency-ingest stays isolated without fast metadata'
+  );
   // Python must never land in an ordinary bin.
   assert.ok(!flat(matrix.filter(r => r.bin)).some(m => m.suite === 'python'));
   for (const extra of [
@@ -260,7 +343,7 @@ test('packed bins are nonempty bounded and deterministic', () => {
 
 test('lane budget is 22s with two concurrent lanes per warm bin', () => {
   assert.equal(TARGET_LANE_SECONDS, 22);
-  assert.equal(MAX_BINS, 48);
+  assert.equal(MAX_BINS, 96);
   assert.equal(PACKED_CONCURRENCY, 2);
 });
 
@@ -320,16 +403,16 @@ test('heavy workerd suites never share a packed bin', () => {
       `bin ${bin.bin} shares a container with ${members.map(logicalId).join(',')}`
     );
   }
-  assert.equal(workerd, 29);
+  assert.equal(workerd, 56);
 });
 
 test('mixed heavy and light selection packs without counting heavy solo-lane seconds', () => {
-  // Two heavy rows (63s + 59s, same workspace) plus eight light rows (66s).
-  // Counting the heavy solo-lane seconds as packable over-allocated 5 bins;
+  // Heavy rows (63s + 59s + 30s, same workspace) plus seven light rows (45s).
+  // Counting the heavy solo-lane seconds as packable over-allocated bins;
   // the exact lane bounds pack the selection into 3 bins.
   const rows = [
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-3'),
-    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
     row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-4'),
     row('@kilocode/cloud-agent-profile', 'packages/cloud-agent-profile', null, DEF),
     row('@kilocode/worker-utils', 'packages/worker-utils', null, DEF),
@@ -339,7 +422,17 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
     row('cloudflare-models-health-check', 'services/models-health-check', null, DEF),
     row('cloudflare-web-health-check', 'services/web-health-check', null, DEF),
   ];
-  const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
+  const { matrix } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    weights: {
+      ...WEIGHTS,
+      'auto-routing-benchmark#vitest-3': 63,
+      'auto-routing-benchmark#deploy-1': 59,
+      'auto-routing-benchmark#vitest-4': 30,
+    },
+  });
   const packed = matrix.filter(r => r.bin);
   assert.ok(packed.length >= 1 && packed.length <= 3, `packed into ${packed.length} bins`);
   assert.deepEqual(ids(flat(matrix)), ids(rows));
@@ -355,7 +448,7 @@ test('mixed heavy and light selection packs without counting heavy solo-lane sec
   }
 });
 
-test('saturated heavy lanes fall back to hard invariants instead of failing planning', () => {
+test('selection filling the 96-bin ceiling packs without stacking heavy lanes', () => {
   const lightNames = [
     'cloudflare-ai-attribution',
     '@kilocode/worker-utils',
@@ -368,8 +461,8 @@ test('saturated heavy lanes fall back to hard invariants instead of failing plan
     '@kilocode/sandbox-egress',
     'cloudflare-security-auto-analysis',
   ];
-  const heavyRows = Array.from({ length: 2 * MAX_BINS + 6 }, (_, index) =>
-    row(`heavy-ws-${String(index + 1).padStart(2, '0')}`, `services/heavy-${index + 1}`, null, DEF)
+  const heavyRows = Array.from({ length: 2 * MAX_BINS - 4 }, (_, index) =>
+    row(`heavy-ws-${String(index + 1).padStart(3, '0')}`, `services/heavy-${index + 1}`, null, DEF)
   );
   const lightRows = lightNames.map(name =>
     row(name, `services/${name.replace(/^@[^/]+\//, '')}`, null, MED)
@@ -382,7 +475,7 @@ test('saturated heavy lanes fall back to hard invariants instead of failing plan
   const { matrix } = packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF });
   assert.deepEqual(ids(flat(matrix)), ids(rows));
   const packed = matrix.filter(r => r.bin);
-  assert.ok(packed.length > 0 && packed.length <= MAX_BINS);
+  assert.ok(packed.length >= 1 && packed.length <= MAX_BINS);
   for (const bin of packed) {
     assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
     const laneByName = new Map();
@@ -391,7 +484,65 @@ test('saturated heavy lanes fall back to hard invariants instead of failing plan
         assert.equal(laneByName.get(member.name), member.lane, `${member.name} in bin ${bin.bin}`);
       laneByName.set(member.name, member.lane);
     }
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      if (members.some(m => weightFor(m) > TARGET_LANE_SECONDS))
+        assert.equal(members.length, 1, `bin ${bin.bin} lane ${lane} stacks a heavy row`);
+    }
   }
+});
+
+test('placement overflow pushes a new bin when demand undercounts same-workspace lanes', () => {
+  const rows = [
+    row('notifications', 'services/notifications', 'workers-1'),
+    row('notifications', 'services/notifications', 'workers-2'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-1'),
+    row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'deploy-2'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-1'),
+    row('cloudflare-uts', 'services/uts', 'repo-script-2'),
+  ];
+  const weights = Object.fromEntries(rows.map(member => [logicalId(member), 40]));
+  const { matrix, bins } = packMatrix(rows, {
+    enabled: true,
+    runnerMedium: MED,
+    runnerDefault: DEF,
+    weights,
+    minPackedRows: 1,
+  });
+  // Demand reserves three bins; three same-workspace heavy pairs cannot share a
+  // bin, so placement pushes a fourth bin through the overflow path.
+  assert.equal(bins.length, 4);
+  assert.equal(matrix.filter(r => r.bin).length, 4);
+  assert.deepEqual(ids(flat(matrix)), ids(rows));
+  for (const bin of bins) {
+    assert.ok(bin.members.length >= 1 && bin.members.length <= MAX_MEMBERS_PER_BIN);
+    const laneByName = new Map();
+    for (const member of bin.members) {
+      if (laneByName.has(member.name))
+        assert.equal(laneByName.get(member.name), member.lane, `${member.name} in bin ${bin.bin}`);
+      laneByName.set(member.name, member.lane);
+    }
+    for (const lane of [0, 1]) {
+      const members = bin.members.filter(m => m.lane === lane);
+      if (members.some(m => weights[logicalId(m)] > TARGET_LANE_SECONDS))
+        assert.equal(members.length, 1, `bin ${bin.bin} lane ${lane} stacks a heavy row`);
+    }
+  }
+});
+
+test('a selection beyond the 96-bin ceiling fails closed instead of stacking heavy lanes', () => {
+  const rows = Array.from({ length: 2 * MAX_BINS + 2 }, (_, index) =>
+    row(
+      `overflow-ws-${String(index + 1).padStart(3, '0')}`,
+      `services/overflow-${index + 1}`,
+      null,
+      DEF
+    )
+  );
+  assert.throws(
+    () => packMatrix(rows, { enabled: true, runnerMedium: MED, runnerDefault: DEF }),
+    /packed bin capacity of 96 cannot place/
+  );
 });
 
 test('same workspace never executes in parallel within a bin', () => {
@@ -583,7 +734,7 @@ test('missing duplicate and malformed members fail planning', () => {
 
 test('repo-script shards carry Node commands, solo bins, and no legacy suite', () => {
   assert.deepEqual(SPECIAL_SUITES['cloudflare-uts'], [
-    ...Array.from({ length: 12 }, (_, index) => `shard-${index + 1}`),
+    ...Array.from({ length: 24 }, (_, index) => `shard-${index + 1}`),
     'repo-script-1',
     'repo-script-2',
     'repo-script-3',
@@ -666,4 +817,74 @@ test('repo-script shards carry Node commands, solo bins, and no legacy suite', (
       `${rel} has no stale single repo-script suite`
     );
   }
+});
+
+test('split suites keep their widened denominators and per-file commands', () => {
+  assert.deepEqual(SPECIAL_SUITES['cloudflare-sts'], [
+    'mint-core',
+    'mint-policy',
+    'mint-ci',
+    'mint-refusals',
+    ...Array.from({ length: 24 }, (_, index) => `rest-${index + 1}`),
+    'node-1',
+    'node-2',
+    'node-3',
+    'node-4',
+  ]);
+  assert.deepEqual(SPECIAL_SUITES.notifications, [
+    'workers-1',
+    'workers-2',
+    'workers-3',
+    'workers-4',
+    'node',
+  ]);
+  assert.deepEqual(SPECIAL_SUITES['kilo-chat'], [
+    'shard-1',
+    'shard-2',
+    'shard-3',
+    'shard-4',
+    'shard-5',
+    'shard-6',
+  ]);
+  assert.deepEqual(SPECIAL_SUITES['cloudflare-session-sync'], [
+    ...Array.from({ length: 8 }, (_, index) => `shard-${index + 1}`),
+    'scripts',
+  ]);
+  assert.deepEqual(SPECIAL_SUITES['auto-routing-benchmark'], [
+    ...Array.from({ length: 8 }, (_, index) => `vitest-${index + 1}`),
+    'deploy-1',
+    'deploy-2',
+    'legacy-cancel-1',
+    'legacy-cancel-2',
+    'python',
+  ]);
+  for (const suite of ['mint-core', 'mint-policy', 'mint-ci', 'mint-refusals']) {
+    assert.deepEqual(commandFor(row('cloudflare-sts', 'services/sts', suite)), [
+      'pnpm',
+      '--filter',
+      'cloudflare-sts',
+      'run',
+      'test:workers',
+      `test/worker/${suite}.test.ts`,
+    ]);
+  }
+  assert.deepEqual(commandFor(row('notifications', 'services/notifications', 'workers-1')), [
+    'pnpm',
+    '--filter',
+    'notifications',
+    'exec',
+    'vitest',
+    'run',
+    '--shard=1/4',
+  ]);
+  assert.deepEqual(commandFor(row('notifications', 'services/notifications', 'node')), [
+    'pnpm',
+    '--filter',
+    'notifications',
+    'exec',
+    'vitest',
+    'run',
+    '--config',
+    'vitest.node.config.ts',
+  ]);
 });

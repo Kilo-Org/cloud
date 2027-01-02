@@ -702,6 +702,193 @@ describe('SpendAlertsScreen foreground refresh', () => {
     // matches, so the refresh would be a silent no-op.
     expect(vi.mocked(useRouteForegroundRefresh)).toHaveBeenCalledWith([[['spendAlerts']]]);
   });
+
+  it('rebases a clean form onto a newer server payload', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [
+            thresholdRule({
+              threshold: 50,
+              windowHours: 168,
+              emailEnabled: false,
+              pushEnabled: true,
+            }),
+            anomalyRule({
+              multiplierBasisPoints: 350,
+              emailEnabled: false,
+              pushEnabled: true,
+            }),
+          ],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('3.5');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('168');
+    expect(channelSwitches(renderer, i18n.t('common.email'))[0]?.props.value).toBe(false);
+    expect(channelSwitches(renderer, i18n.t('notifications.push'))[0]?.props.value).toBe(true);
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    expect(saveMutationFn.mock.calls[0]?.[0]).toMatchObject({
+      rules: [
+        expect.objectContaining({
+          kind: 'threshold',
+          threshold: 50,
+          windowHours: 168,
+          emailEnabled: false,
+          pushEnabled: true,
+        }),
+        expect.objectContaining({
+          kind: 'anomaly',
+          multiplierBasisPoints: 350,
+          emailEnabled: false,
+          pushEnabled: true,
+        }),
+      ],
+    });
+  });
+
+  it('keeps local edits when a newer server payload arrives', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    type(renderer, LIMIT, '40');
+    toggle(channelSwitches(renderer, i18n.t('common.email'))[0], false);
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [
+            thresholdRule({
+              threshold: 99,
+              windowHours: 720,
+              emailEnabled: true,
+              pushEnabled: true,
+            }),
+            anomalyRule({ multiplierBasisPoints: 500, emailEnabled: true }),
+          ],
+        })
+      );
+    });
+
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('40');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
+    expect(byType(renderer, 'SegmentedControl')[0]?.props.value).toBe('24');
+    expect(channelSwitches(renderer, i18n.t('common.email'))[0]?.props.value).toBe(false);
+
+    press(buttonByVariant(renderer));
+    await waitFor(() => saveMutationFn.mock.calls.length === 1);
+    expect(saveMutationFn.mock.calls[0]?.[0]).toMatchObject({
+      rules: [
+        expect.objectContaining({
+          kind: 'threshold',
+          threshold: 40,
+          windowHours: 24,
+          emailEnabled: false,
+        }),
+        expect.objectContaining({ kind: 'anomaly', multiplierBasisPoints: 200 }),
+      ],
+    });
+  });
+
+  it('rebases a clean form again after a save clears its restored draft', async () => {
+    formDraft.current.value = restoredDraft({ threshold: '99' });
+    const { renderer, queryClient } = await mountLoaded();
+
+    type(renderer, LIMIT, '40');
+    press(buttonByVariant(renderer));
+    await waitFor(() => formDraft.clear.mock.calls.length === 1);
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 50 }), anomalyRule()],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2');
+  });
+
+  it('keeps the form and confirmation when the save response matches the posted values', async () => {
+    saveMutationFn.mockResolvedValue(
+      settingsFixture({
+        rules: [thresholdRule({ threshold: 40 }), anomalyRule({ multiplierBasisPoints: 250 })],
+      })
+    );
+    const { renderer } = await mountLoaded();
+
+    type(renderer, LIMIT, '40.0');
+    type(renderer, MULTIPLIER, '2.50');
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // The save's own cache write is not a foreground refresh: the raw field
+    // text stays put and the confirmation still describes what is on screen.
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBe(
+      i18n.t('spendAlerts.saved')
+    );
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBe('40.0');
+    expect(fieldByLabel(renderer, MULTIPLIER).props.defaultValue).toBe('2.50');
+  });
+
+  it('keeps a cleared field and the confirmation when a disabled rule serializes its fallback', async () => {
+    saveMutationFn.mockResolvedValue(
+      settingsFixture({ rules: [thresholdRule({ enabled: false }), anomalyRule()] })
+    );
+    const { renderer } = await mountLoaded();
+
+    type(renderer, LIMIT, '');
+    toggle(switchByLabel(renderer, i18n.t('spendAlerts.thresholdTitle')), false);
+    press(buttonByVariant(renderer));
+
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBe(
+      i18n.t('spendAlerts.saved')
+    );
+    expect(fieldByLabel(renderer, LIMIT).props.defaultValue).toBeUndefined();
+  });
+
+  it('clears the saved confirmation when a foreground refresh swaps the values', async () => {
+    const { renderer, queryClient } = await mountLoaded();
+
+    press(buttonByVariant(renderer));
+    await waitFor(
+      () => byType(renderer, 'AccessibleStatus')[0]?.props.message === i18n.t('spendAlerts.saved')
+    );
+
+    act(() => {
+      queryClient.setQueryData(
+        ['spendAlerts', 'get', {}],
+        settingsFixture({
+          rules: [thresholdRule({ threshold: 50 }), anomalyRule()],
+        })
+      );
+    });
+
+    await waitFor(() => fieldByLabel(renderer, LIMIT).props.defaultValue === '50');
+    expect(byType(renderer, 'AccessibleStatus')[0]?.props.message).toBeNull();
+  });
 });
 
 describe('SpendAlertsScreen retryable states', () => {
@@ -1116,7 +1303,7 @@ describe('SpendAlertsScreen restored draft', () => {
     // request only holds the earlier values, and dropping the draft on its
     // success would throw the newer text away. The saved confirmation proves
     // the request settled, so the assertion below is not a race with it.
-    const pendingSave = Promise.withResolvers<unknown>();
+    const pendingSave = Promise.withResolvers<Record<string, unknown>>();
     saveMutationFn.mockReturnValueOnce(pendingSave.promise);
     const { renderer } = await mountLoaded();
 
@@ -1124,7 +1311,7 @@ describe('SpendAlertsScreen restored draft', () => {
     press(buttonByVariant(renderer));
     type(renderer, LIMIT, '55');
 
-    pendingSave.resolve(undefined);
+    pendingSave.resolve(settingsFixture());
     // Let the mutation settle and flush its own success path before asserting:
     // the request itself is the proof, not a paint.
     await act(async () => {

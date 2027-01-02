@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
+import { SKILL_SOURCE_TYPES } from '@kilocode/db/schema-types';
 import {
   agent_environment_profile_kilo_commands,
   agent_environment_profiles,
@@ -15,6 +16,7 @@ import {
   applyImport,
   collectFieldChanges,
   configImportPreviewSchema,
+  postImportSkillSchema,
   type ConfigImportPreview,
   type ImportFieldChange,
 } from './profile-import-service';
@@ -189,6 +191,35 @@ describe('configImportPreviewSchema', () => {
       'scripts/run.sh': '#!/bin/sh\necho deploy',
     });
     expect(parsed.skills.changed[0].before.sourceType).toBe('marketplace');
+  });
+
+  test('derives post-import skill source types from the canonical tuple', () => {
+    expect(postImportSkillSchema.shape.sourceType.options).toEqual([...SKILL_SOURCE_TYPES]);
+
+    for (const sourceType of ['marketplace', 'custom', 'skills-sh']) {
+      expect(
+        postImportSkillSchema.safeParse({
+          name: 'deploy',
+          description: null,
+          rawMarkdown: '# Deploy',
+          files: {},
+          enabled: true,
+          sourceType,
+          sourceUrl: null,
+        }).success
+      ).toBe(true);
+    }
+    expect(
+      postImportSkillSchema.safeParse({
+        name: 'deploy',
+        description: null,
+        rawMarkdown: '# Deploy',
+        files: {},
+        enabled: true,
+        sourceType: 'unknown',
+        sourceUrl: null,
+      }).success
+    ).toBe(false);
   });
 });
 

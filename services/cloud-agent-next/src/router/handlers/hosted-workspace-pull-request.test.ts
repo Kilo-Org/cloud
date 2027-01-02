@@ -2,6 +2,7 @@ import type { CloudAgentWorkspaceSummary } from '@kilocode/session-ingest-contra
 import { organizations } from '@kilocode/db/schema';
 import { clearGitHubEgressRouteCacheForTest } from '@kilocode/worker-utils/github-egress-route';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { TRPCContext } from '../../types.js';
 import type * as GitHubEgressModule from '../../scm-broker/github-egress.js';
@@ -135,6 +136,10 @@ function fixture(
     ['11111111-1111-4111-8111-111111111111'],
     Object.assign(new Error('Hyperdrive connection timeout'), { code: 'ETIMEDOUT' })
   );
+  const captured = {
+    where: undefined as unknown,
+    orderBy: [] as unknown[],
+  };
   const select = vi.fn(() => {
     let result: unknown[] = options.rows ?? [];
     let failLookup = false;
@@ -153,12 +158,20 @@ function fixture(
           isOrganizationsLookup = false;
           result = options.rows ?? [];
           failLookup = false;
+          captured.where = undefined;
+          captured.orderBy = [];
         }
         return builder;
       }),
       innerJoin: vi.fn(() => builder),
-      where: vi.fn(() => builder),
-      orderBy: vi.fn(() => builder),
+      where: vi.fn((condition: unknown) => {
+        if (!isOrganizationsLookup) captured.where = condition;
+        return builder;
+      }),
+      orderBy: vi.fn((...conditions: unknown[]) => {
+        if (!isOrganizationsLookup) captured.orderBy = conditions;
+        return builder;
+      }),
       limit: vi.fn(async () => {
         if (isOrganizationsLookup && options.egressLookupGate !== undefined) {
           await options.egressLookupGate;
@@ -224,7 +237,7 @@ function fixture(
     getHostedWorkspacePullRequest,
     getHostedWorkspacePullRequestFile,
   }).createCaller(context);
-  return { caller, getCloudAgentWorkspace, select };
+  return { caller, getCloudAgentWorkspace, select, captured };
 }
 
 const cachedRow = { pr_number: 145, pr_url: prUrl, pr_head_sha: headSha };
@@ -447,6 +460,31 @@ describe('getHostedWorkspacePullRequest', () => {
     );
     expect(mocks.resolveAuth).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('excludes cached PR rows that have no PR URL', async () => {
+    const test = fixture({ rows: [] });
+    fetchMock();
+
+    await test.caller.getHostedWorkspacePullRequest({ workspaceId });
+
+    const where = new PgDialect().sqlToQuery(test.captured.where as never);
+    expect(where.sql).toContain('"github_branch_pull_requests"."pr_number" IS NOT NULL');
+    expect(where.sql).toContain('"github_branch_pull_requests"."pr_url" IS NOT NULL');
+    expect(where.sql).toContain('"github_branch_pull_requests"."pr_last_synced_at" IS NOT NULL');
+  });
+
+  it('ranks open and draft cached PRs ahead of null-state rows', async () => {
+    const test = fixture({ rows: [] });
+    fetchMock();
+
+    await test.caller.getHostedWorkspacePullRequest({ workspaceId });
+
+    const orderBy = new PgDialect().sqlToQuery(test.captured.orderBy[0] as never);
+    expect(orderBy.sql).toContain(
+      `coalesce("github_branch_pull_requests"."pr_state" IN ('open', 'draft'), false) DESC`
+    );
+    expect(orderBy.sql).toContain('"github_branch_pull_requests"."pr_number" DESC');
   });
 
   it('reports credential_required when only a connected-user credential would work', async () => {

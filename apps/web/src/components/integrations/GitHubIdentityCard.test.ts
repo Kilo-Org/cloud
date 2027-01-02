@@ -351,6 +351,30 @@ describe('GitHubIdentityCard commit signing', () => {
     }
   });
 
+  test('falls back to the generic message for inherited signing key error codes', async () => {
+    setIdentity({
+      ...IDENTITY,
+      signingKey: { publicKey: 'ssh-ed25519 AAAA', updatedAt: null },
+    });
+    const { container, cleanup } = await renderCard();
+    try {
+      await act(async () => {
+        mockMutationOptions.generate?.onError?.(new Error('constructor'));
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('The signing key could not be generated.');
+      expect(container.textContent).not.toContain('function Object');
+
+      await act(async () => {
+        mockMutationOptions.remove?.onError?.(new Error('unknown_code'));
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('The signing key could not be removed.');
+    } finally {
+      await cleanup();
+    }
+  });
+
   test('explains that another signing key operation is already in progress', async () => {
     setIdentity({
       ...IDENTITY,

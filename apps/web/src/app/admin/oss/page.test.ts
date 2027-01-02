@@ -48,15 +48,75 @@ let mockProcessOssCsvCalls: unknown[] = [];
 let mockAddExistingOrgCalls: unknown[] = [];
 let mockFetchCalls: string[] = [];
 let mockFetchHandler: (url: string) => Response | Promise<Response>;
+let mockDeferFileReads = false;
+let mockFileReaders: Array<{
+  onload: ((event: { target: { result: string } }) => void) | null;
+  text: string;
+}> = [];
+type MockViewer = {
+  status: 'loading' | 'authenticated' | 'unauthenticated';
+  kiloUserId?: string;
+  identityPending?: boolean;
+  isAdmin?: boolean;
+};
+let mockViewer: MockViewer = {
+  status: 'authenticated',
+  kiloUserId: 'admin-1',
+  identityPending: false,
+  isAdmin: true,
+};
+let mockUtsStatus: { viewerSession?: string | null } = { viewerSession: 'session-1' };
+const mockCancelQueries = jest.fn();
+const mockRemoveQueries = jest.fn();
+const mockInvalidateQueries = jest.fn();
+const mockReload = jest.fn();
+const mockLocalStorage = {
+  getItem: jest.fn(),
+  setItem: jest.fn(),
+  removeItem: jest.fn(),
+  clear: jest.fn(),
+  key: jest.fn(),
+  length: 0,
+};
+const mockMutationOptions: Array<{
+  __mutationName?: string;
+  onSuccess?: (value?: unknown) => void;
+  onError?: (error: { message?: string }) => void;
+}> = [];
 
 const mockToast = {
   success: jest.fn<(message: string) => void>(),
   error: jest.fn<(message: string) => void>(),
   warning: jest.fn<(message: string) => void>(),
 };
+const mockStateUpdates: unknown[] = [];
 
+jest.mock('react', () => {
+  const actual = jest.requireActual<typeof React>('react');
+  const actualWithDefault = actual as typeof React & { default?: typeof React };
+  const useState = actual.useState as (...args: unknown[]) => [unknown, (value: unknown) => void];
+  return {
+    __esModule: true,
+    ...actual,
+    default: actualWithDefault.default ?? actual,
+    useState: (...args: unknown[]) => {
+      const [state, setState] = useState(...args);
+      return [
+        state,
+        (value: unknown) => {
+          mockStateUpdates.push(value);
+          return setState(value);
+        },
+      ];
+    },
+  };
+});
 jest.mock('sonner', () => ({
   toast: mockToast,
+}));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockViewer,
+  useUtsBrowserStatus: () => mockUtsStatus,
 }));
 jest.mock('next/link', () => {
   const react = jest.requireActual<typeof React>('react');
@@ -103,21 +163,30 @@ jest.mock('@tanstack/react-query', () => ({
       isLoading: options.input?.query === 'acme' && mockStaleSearchLoading,
     };
   },
-  useMutation: (options: { __mutationName?: string; onSuccess?: (value?: unknown) => void }) => ({
-    isPending: false,
-    mutate: (value?: unknown) => {
-      if (options.__mutationName === 'processOssCsv') mockProcessOssCsvCalls.push(value);
-      if (options.__mutationName === 'addExistingOrgToOss') mockAddExistingOrgCalls.push(value);
-      options?.onSuccess?.(value);
-    },
-    mutateAsync: async (value?: unknown) => {
-      if (options.__mutationName === 'processOssCsv') mockProcessOssCsvCalls.push(value);
-      if (options.__mutationName === 'addExistingOrgToOss') mockAddExistingOrgCalls.push(value);
-      return options?.onSuccess?.(value);
-    },
-  }),
+  useMutation: (options: {
+    __mutationName?: string;
+    onSuccess?: (value?: unknown) => void;
+    onError?: (error: { message?: string }) => void;
+  }) => {
+    mockMutationOptions.push(options);
+    return {
+      isPending: false,
+      mutate: (value?: unknown) => {
+        if (options.__mutationName === 'processOssCsv') mockProcessOssCsvCalls.push(value);
+        if (options.__mutationName === 'addExistingOrgToOss') mockAddExistingOrgCalls.push(value);
+        options?.onSuccess?.(value);
+      },
+      mutateAsync: async (value?: unknown) => {
+        if (options.__mutationName === 'processOssCsv') mockProcessOssCsvCalls.push(value);
+        if (options.__mutationName === 'addExistingOrgToOss') mockAddExistingOrgCalls.push(value);
+        return options?.onSuccess?.(value);
+      },
+    };
+  },
   useQueryClient: () => ({
-    invalidateQueries: jest.fn(),
+    invalidateQueries: mockInvalidateQueries,
+    cancelQueries: mockCancelQueries,
+    removeQueries: mockRemoveQueries,
     fetchQuery: async (options: { input?: MockListInput }) => {
       const input = options.input ?? {};
       mockListInputs.push(input);
@@ -141,6 +210,7 @@ jest.mock('@/lib/trpc/utils', () => ({
             mockSearchOptionsCalls.push(input);
             return { queryKey: ['oss-search'], input, ...options };
           },
+          pathFilter: () => ({ queryKey: ['oss-search'] }),
         },
         listOssSponsorships: {
           queryOptions: (input: object, options?: Record<string, unknown>) => {
@@ -148,6 +218,7 @@ jest.mock('@/lib/trpc/utils', () => ({
             return { queryKey: ['oss-list'], input };
           },
           queryKey: () => ['oss-list'],
+          pathFilter: () => ({ queryKey: ['oss-list'] }),
         },
         processOssCsv: {
           mutationOptions: (options: object) => ({ ...options, __mutationName: 'processOssCsv' }),
@@ -216,6 +287,21 @@ describe('OssSponsorshipPage organization search', () => {
     mockAddExistingOrgCalls = [];
     mockFetchCalls = [];
     mockFetchHandler = () => new Response('Not found', { status: 404 });
+    mockDeferFileReads = false;
+    mockFileReaders = [];
+    mockStateUpdates.length = 0;
+    mockViewer = {
+      status: 'authenticated',
+      kiloUserId: 'admin-1',
+      identityPending: false,
+      isAdmin: true,
+    };
+    mockUtsStatus = { viewerSession: 'session-1' };
+    mockCancelQueries.mockReset();
+    mockRemoveQueries.mockReset();
+    mockInvalidateQueries.mockReset();
+    mockReload.mockReset();
+    mockMutationOptions.length = 0;
     mockToast.success.mockReset();
     mockToast.error.mockReset();
     const previousFetch = globalThis.fetch;
@@ -228,13 +314,24 @@ describe('OssSponsorshipPage organization search', () => {
     const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
       '<!doctype html><html><body><div id="root"></div></body></html>'
     );
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      value: mockLocalStorage,
+    });
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { reload: mockReload, href: 'https://example.test/admin/oss', search: '' },
+    });
     const DocumentFragment = function DocumentFragment() {
       return document.createDocumentFragment();
     };
     const FakeFileReader = class {
       onload: ((event: { target: { result: string } }) => void) | null = null;
+      text = '';
       readAsText(file: { text: string }) {
-        this.onload?.({ target: { result: file.text } });
+        this.text = file.text;
+        mockFileReaders.push(this);
+        if (!mockDeferFileReads) this.onload?.({ target: { result: file.text } });
       }
     };
     const previousCreateObjectURL = URL.createObjectURL;
@@ -296,6 +393,392 @@ describe('OssSponsorshipPage organization search', () => {
   function render() {
     act(() => root.render(createElement(Page)));
   }
+
+  function dispatchStorageEvent({
+    key,
+    newValue,
+    storageArea,
+  }: {
+    key: string | null;
+    newValue: string | null;
+    storageArea?: unknown;
+  }) {
+    const event = new Event('storage');
+    const properties: Record<string, PropertyDescriptor> = {
+      key: { value: key },
+      newValue: { value: newValue },
+    };
+    if (storageArea !== undefined) properties.storageArea = { value: storageArea };
+    Object.defineProperties(event, properties);
+    window.dispatchEvent(event);
+  }
+
+  function peerSignOutNotice() {
+    return JSON.stringify({ event: 'session', data: { trigger: 'signout' } });
+  }
+
+  function visibleSponsorship() {
+    return {
+      organizationName: 'Visible Org',
+      organizationId: 'org_visible',
+      email: 'owner@example.com',
+      kiloUserId: 'user_visible',
+      hasKiloAccount: true,
+      hasGitHubIntegration: false,
+      hasCodeReviewsEnabled: false,
+      isOnboardingComplete: false,
+      hasCompletedCodeReview: false,
+      hasKiloClawInstance: false,
+      lastCodeReviewDate: null,
+      tier: 1,
+      monthlyCreditsUsd: 500,
+      currentBalanceUsd: 250,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+  }
+
+  it('retires the view, clears admin queries, and reloads on a peer-tab sign-out', async () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+    expect(container.textContent).toContain('Visible Org');
+
+    await act(async () => {
+      dispatchStorageEvent({
+        key: 'nextauth.message',
+        newValue: peerSignOutNotice(),
+        storageArea: mockLocalStorage,
+      });
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain('Visible Org');
+    expect(container.textContent).toBe('');
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockReload).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      dispatchStorageEvent({
+        key: 'nextauth.message',
+        newValue: peerSignOutNotice(),
+        storageArea: mockLocalStorage,
+      });
+      await Promise.resolve();
+    });
+    expect(mockReload).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the view for non-localStorage and non-sign-out storage events', async () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+
+    await act(async () => {
+      dispatchStorageEvent({
+        key: 'nextauth.message',
+        newValue: peerSignOutNotice(),
+        storageArea: { other: true },
+      });
+      dispatchStorageEvent({
+        key: 'unrelated',
+        newValue: peerSignOutNotice(),
+        storageArea: mockLocalStorage,
+      });
+      dispatchStorageEvent({
+        key: 'nextauth.message',
+        newValue: JSON.stringify({ event: 'session', data: { trigger: 'signin' } }),
+        storageArea: mockLocalStorage,
+      });
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain('Visible Org');
+    expect(mockCancelQueries).not.toHaveBeenCalled();
+    expect(mockRemoveQueries).not.toHaveBeenCalled();
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it('retires without reloading when the viewer becomes unauthenticated', () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+    expect(container.textContent).toContain('Visible Org');
+
+    mockViewer = {
+      status: 'unauthenticated',
+      kiloUserId: 'admin-1',
+      identityPending: false,
+      isAdmin: false,
+    };
+    render();
+
+    expect(container.textContent).toBe('');
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it('retires without reloading when the viewer identity changes', () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+
+    mockViewer = { ...mockViewer, kiloUserId: 'admin-2' };
+    render();
+
+    expect(container.textContent).toBe('');
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it('retires without reloading when the viewer session is replaced', () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+
+    mockUtsStatus = { viewerSession: 'session-2' };
+    render();
+
+    expect(container.textContent).toBe('');
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it('retires without reloading when the resolved viewer loses admin role', () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+
+    mockViewer = { ...mockViewer, identityPending: false, isAdmin: false };
+    render();
+
+    expect(container.textContent).toBe('');
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it('survives transient unavailable reads and still retires on a later replacement', () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+    expect(container.textContent).toContain('Visible Org');
+
+    mockViewer = {
+      status: 'authenticated',
+      kiloUserId: undefined,
+      identityPending: true,
+      isAdmin: false,
+    };
+    mockUtsStatus = { viewerSession: null };
+    render();
+    expect(container.textContent).toContain('Visible Org');
+    expect(mockCancelQueries).not.toHaveBeenCalled();
+
+    mockViewer = {
+      status: 'authenticated',
+      kiloUserId: 'admin-1',
+      identityPending: false,
+      isAdmin: true,
+    };
+    mockUtsStatus = { viewerSession: 'session-1' };
+    render();
+    expect(container.textContent).toContain('Visible Org');
+    expect(mockCancelQueries).not.toHaveBeenCalled();
+
+    mockUtsStatus = { viewerSession: 'session-2' };
+    render();
+    expect(container.textContent).toBe('');
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'unauthenticated',
+      {
+        status: 'unauthenticated' as const,
+        kiloUserId: 'admin-1',
+        identityPending: false,
+        isAdmin: false,
+      },
+    ],
+    [
+      'resolved non-admin',
+      {
+        status: 'authenticated' as const,
+        kiloUserId: 'admin-1',
+        identityPending: false,
+        isAdmin: false,
+      },
+    ],
+  ])('does not mount admin queries when mounted %s', (_label, viewer) => {
+    mockViewer = viewer;
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    mockListInputs.length = 0;
+    render();
+    expect(container.textContent).toBe('');
+    expect(mockListInputs).toHaveLength(0);
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it('does not render sponsor table queries on a retirement transition render', () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    render();
+    const listInputsBeforeRetirement = mockListInputs.length;
+
+    mockViewer = { ...mockViewer, kiloUserId: 'admin-2' };
+    render();
+
+    expect(container.textContent).toBe('');
+    expect(mockListInputs).toHaveLength(listInputsBeforeRetirement);
+    expect(mockCancelQueries).toHaveBeenCalledWith({ queryKey: ['oss-list'] });
+    expect(mockRemoveQueries).toHaveBeenCalledWith({ queryKey: ['oss-search'] });
+    expect(mockReload).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late CSV file read after retirement', async () => {
+    render();
+    mockDeferFileReads = true;
+    const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!fileInput) throw new Error('CSV file input missing');
+    const csvText =
+      'github_url,email,credits,tier\nhttps://github.com/acme/repo,owner@example.com,100,1';
+    Object.defineProperty(fileInput, 'files', {
+      value: [{ text: csvText }],
+      configurable: true,
+    });
+    act(() => {
+      fileInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(mockFileReaders).toHaveLength(1);
+
+    await act(async () => {
+      dispatchStorageEvent({
+        key: 'nextauth.message',
+        newValue: peerSignOutNotice(),
+        storageArea: mockLocalStorage,
+      });
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('');
+
+    mockStateUpdates.length = 0;
+    await act(async () => {
+      mockFileReaders[0]?.onload?.({ target: { result: csvText } });
+      await Promise.resolve();
+    });
+    expect(mockStateUpdates).toHaveLength(0);
+  });
+
+  it('ignores a late export failure after retirement', async () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    let rejectFetch: ((error: Error) => void) | undefined;
+    mockFetchHandler = () =>
+      new Promise<Response>((_resolve, reject) => {
+        rejectFetch = reject;
+      });
+    render();
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    await act(async () => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(mockFetchCalls).toHaveLength(1);
+    if (!rejectFetch) throw new Error('Export fetch did not start');
+
+    await act(async () => {
+      dispatchStorageEvent({
+        key: 'nextauth.message',
+        newValue: peerSignOutNotice(),
+        storageArea: mockLocalStorage,
+      });
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('');
+
+    mockToast.success.mockReset();
+    mockToast.error.mockReset();
+    mockStateUpdates.length = 0;
+    await act(async () => {
+      rejectFetch?.(new Error('Network failure'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(mockStateUpdates).toHaveLength(0);
+  });
+
+  it('ignores late export and mutation callbacks after retirement', async () => {
+    mockSponsorships = [visibleSponsorship()];
+    mockTotal = 1;
+    let resolveFetch: ((response: Response) => void) | undefined;
+    mockFetchHandler = () =>
+      new Promise<Response>(resolve => {
+        resolveFetch = resolve;
+      });
+    render();
+
+    const exportButton = Array.from(container.querySelectorAll('button')).find(button =>
+      button.textContent?.includes('Export CSV')
+    );
+    if (!exportButton) throw new Error('Export CSV button missing');
+    await act(async () => {
+      exportButton.dispatchEvent(new Event('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(mockFetchCalls).toHaveLength(1);
+    if (!resolveFetch) throw new Error('Export fetch did not start');
+
+    await act(async () => {
+      dispatchStorageEvent({
+        key: 'nextauth.message',
+        newValue: peerSignOutNotice(),
+        storageArea: mockLocalStorage,
+      });
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('');
+
+    mockToast.success.mockReset();
+    mockToast.error.mockReset();
+    mockInvalidateQueries.mockReset();
+    await act(async () => {
+      resolveFetch?.(new Response(sponsorshipsCsv([visibleSponsorship()]), { status: 200 }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(downloadedBlobs).toHaveLength(0);
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+
+    await act(async () => {
+      for (const options of mockMutationOptions) {
+        options.onSuccess?.([{ success: true, email: 'owner@example.com', orgId: 'org_1' }]);
+        options.onError?.({ message: 'late failure' });
+      }
+      await Promise.resolve();
+    });
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockToast.error).not.toHaveBeenCalled();
+    expect(mockInvalidateQueries).not.toHaveBeenCalled();
+  });
 
   it('neutralizes formula characters and quotes CSV fields in the sponsorships export', async () => {
     mockSponsorships = [

@@ -12,7 +12,10 @@ let RadioGroup: typeof RadioGroupModule.RadioGroup;
 let RadioGroupItem: typeof RadioGroupModule.RadioGroupItem;
 
 beforeAll(async () => {
-  const dom = installLinkedom({ globals: { React } });
+  const dom = installLinkedom({
+    globals: { React },
+    location: new URL('https://example.test/'),
+  });
   try {
     ({ RadioGroup, RadioGroupItem } = await import('./radio-group'));
   } finally {
@@ -45,7 +48,10 @@ describe('RadioGroup', () => {
     onValueChange?: (value: string) => void;
     disabled?: boolean;
   }) {
-    const dom = installLinkedom({ globals: { React } });
+    const dom = installLinkedom({
+      globals: { React },
+      location: new URL('https://example.test/'),
+    });
     container = dom.container;
     cleanup = dom.cleanup;
     root = createRoot(container);

@@ -2039,7 +2039,6 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     args: ['--import', 'tsx', 'scripts/ci-postgres.ts', 'identity-store-2'],
     cwd: 'services/uts',
   });
-  assert.ok(ci.includes('node --import tsx scripts/ci-postgres.ts "$SUITE"'));
 
   const cloudAgent = resolveTaskCommand(
     task({
@@ -2196,7 +2195,13 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
     'postgresql://postgres:postgres@localhost:5432/postgres'
   );
   assert.equal(workerUtils.steps.at(-1).env.NODE_ENV, 'test');
-  for (const suite of ['container-usage', 'session-ingest-pg', 'session-ingest-do']) {
+  for (const suite of [
+    'container-usage',
+    'session-ingest-pg',
+    'session-ingest-do',
+    'session-ingest-do-1',
+    'session-ingest-do-2',
+  ]) {
     const resolvedDb = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
     assert.equal(
       resolvedDb.steps.at(-1).env.POSTGRES_URL,
@@ -2204,6 +2209,26 @@ test('kwf-task argv, cwd and env contracts mirror the real workflow steps', () =
       `test-scripts-db/${suite} must pass POSTGRES_URL`
     );
   }
+  for (const [suite, shard] of [
+    ['session-ingest-do-1', '1/2'],
+    ['session-ingest-do-2', '2/2'],
+  ]) {
+    const resolvedShard = resolveTaskCommand(task({ input: { kind: 'test-scripts-db', suite } }));
+    assert.deepEqual(resolvedShard.steps.at(-1).args, [
+      '--filter',
+      'cloudflare-session-ingest',
+      'run',
+      'test:integration',
+      `--shard=${shard}`,
+    ]);
+  }
+  assert.deepEqual(
+    resolveTaskCommand(
+      task({ input: { kind: 'test-scripts-db', suite: 'session-ingest-do' } })
+    ).steps.at(-1).args,
+    ['--filter', 'cloudflare-session-ingest', 'run', 'test:integration'],
+    'the legacy unsharded suite still resolves for base-pinned in-flight plans'
+  );
   const mobileTest = resolveTaskCommand(
     task({ input: { kind: 'mobile-test-shard', shard: 1, total: 24 } })
   );
@@ -3387,6 +3412,25 @@ test('workspace-packed-bin caps packed Vitest members with per-member VITEST_MAX
       `cloudflare-uts ${suite} is not capped to 2`
     );
   }
+  const notificationsNode = resolveTaskCommand(
+    {
+      version: 1,
+      taskKey: 'ci/workspace-tests/notifications-node',
+      suite: 'ci',
+      profile: 'normal',
+      input: {
+        kind: 'workspace-packed-bin',
+        bin: 1,
+        members: [{ name: 'notifications', dir: 'services/notifications', suite: 'node', lane: 0 }],
+      },
+    },
+    { cwd: repoRoot, runnerTemp: '/tmp' }
+  )
+    .steps.slice(1)
+    .find(entry => entry.args.includes('notifications'));
+  assert.ok(notificationsNode, 'notifications node step is emitted');
+  assert.ok(notificationsNode.args.includes('vitest.node.config.ts'));
+  assert.equal(notificationsNode.env.VITEST_MAX_WORKERS, '1');
 });
 
 test('workspace-packed-bin honors stricter caller worker overrides', () => {

@@ -31,6 +31,7 @@ import { buildBindingOwnerCondition } from './repo-binding-db';
 import { canonicalRepoFullName } from './profile-resolution';
 import {
   assertOwnerProfileLimit,
+  buildEffectiveDefaultLookup,
   buildOwnershipCondition,
   buildProfileCollectionCondition,
   lockProfileCreation,
@@ -763,28 +764,21 @@ export async function getEffectiveDefaultProfileId(
   organizationId: string,
   options?: { includePersonalDefault?: boolean }
 ): Promise<string | null> {
-  const includePersonalDefault = options?.includePersonalDefault ?? true;
   // One ownership-filtered read: the partial unique indexes on (owner,
-  // is_default) guarantee at most one default per owner, and the ordering
-  // keeps the personal default ahead of the organization default.
-  const [defaultProfile] = await db
+  // is_default) guarantee at most one default per owner, and the shared lookup
+  // orders the personal default ahead of the organization default.
+  const lookup = buildEffectiveDefaultLookup({
+    owner: { type: 'organization', id: organizationId },
+    personalUserId: userId,
+    includePersonalDefault: options?.includePersonalDefault,
+  });
+  const query = db
     .select({ id: agent_environment_profiles.id })
     .from(agent_environment_profiles)
-    .where(
-      and(
-        eq(agent_environment_profiles.is_default, true),
-        includePersonalDefault
-          ? or(
-              eq(agent_environment_profiles.owned_by_user_id, userId),
-              eq(agent_environment_profiles.owned_by_organization_id, organizationId)
-            )
-          : eq(agent_environment_profiles.owned_by_organization_id, organizationId)
-      )
-    )
-    .orderBy(
-      sql`case when ${agent_environment_profiles.owned_by_user_id} = ${userId} then 0 else 1 end`
-    )
-    .limit(1);
+    .where(lookup.condition);
+  const [defaultProfile] = lookup.orderBy
+    ? await query.orderBy(lookup.orderBy).limit(1)
+    : await query.limit(1);
 
   return defaultProfile?.id ?? null;
 }
@@ -851,36 +845,18 @@ export async function resolveSessionProfileSelection(
   }
 
   if (args.resolveDefault && !profileId) {
-    if (owner.type === 'organization' && userId) {
-      const includePersonalDefault = args.includePersonalDefault ?? true;
-      const defaultCondition = and(
-        eq(agent_environment_profiles.is_default, true),
-        includePersonalDefault
-          ? or(
-              eq(agent_environment_profiles.owned_by_user_id, userId),
-              eq(agent_environment_profiles.owned_by_organization_id, owner.id)
-            )
-          : eq(agent_environment_profiles.owned_by_organization_id, owner.id)
-      );
-      selections.push(sql`(
-        select ${agent_environment_profiles.id}
-        from ${agent_environment_profiles}
-        where ${defaultCondition}
-        order by case when ${agent_environment_profiles.owned_by_user_id} = ${userId} then 0 else 1 end
-        limit 1
-      ) as "default_profile_id"`);
-    } else {
-      const defaultCondition = and(
-        buildOwnershipCondition(owner),
-        eq(agent_environment_profiles.is_default, true)
-      );
-      selections.push(sql`(
-        select ${agent_environment_profiles.id}
-        from ${agent_environment_profiles}
-        where ${defaultCondition}
-        limit 1
-      ) as "default_profile_id"`);
-    }
+    const lookup = buildEffectiveDefaultLookup({
+      owner,
+      personalUserId: owner.type === 'organization' ? userId : undefined,
+      includePersonalDefault: args.includePersonalDefault,
+    });
+    const ordering = lookup.orderBy ? sql` order by ${lookup.orderBy}` : sql``;
+    selections.push(sql`(
+      select ${agent_environment_profiles.id}
+      from ${agent_environment_profiles}
+      where ${lookup.condition}${ordering}
+      limit 1
+    ) as "default_profile_id"`);
   }
 
   if (selections.length === 0) {

@@ -520,3 +520,101 @@ describe('the App Intents catalog and the privacy lock', () => {
     mounted.unmount();
   });
 });
+
+describe('the OS search index and the privacy lock', () => {
+  it('writes and clears nothing while the launch is still reading the lock preference', async () => {
+    seedSession('Protected title');
+    unlock.status = 'preference-loading';
+
+    const mounted = await mountSync();
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('clears the OS search index and refuses writes while the lock stands', async () => {
+    seedSession('Protected title');
+    unlock.status = 'locked';
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+    await act(async () => {
+      for (const listener of appState.listeners) {
+        listener('active');
+      }
+      await Promise.resolve();
+    });
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    expect(nativeBridge.replaceNativeSessionCatalog).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('refuses OS index writes while unlocked with App Lock enabled but still publishes the App Intents catalog', async () => {
+    seedSession('Protected title');
+    unlock.status = 'unlocked';
+    unlock.enabled = true;
+
+    const mounted = await mountSync();
+    await vi.waitFor(() => {
+      expect(nativeBridge.replaceNativeSessionCatalog).toHaveBeenCalledWith([
+        { id: 'sess-1', title: 'Protected title' },
+      ]);
+    });
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+    mounted.unmount();
+  });
+
+  it('clears the OS search index when App Lock is enabled while unlocked', async () => {
+    seedSession('Protected title');
+    const mounted = await mountSync();
+
+    expect(nativeSearch.clearSystemSearchIndex).not.toHaveBeenCalled();
+    await mounted.setLock(true);
+
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    mounted.unmount();
+  });
+
+  it('re-indexes once an in-flight clear settles after App Lock is turned off', async () => {
+    seedSession('Protected title');
+    unlock.status = 'unlocked';
+    unlock.enabled = true;
+    const clear = Promise.withResolvers<undefined>();
+    nativeSearch.clearSystemSearchIndex.mockReturnValueOnce(clear.promise);
+
+    const mounted = await mountSync();
+    expect(nativeSearch.clearSystemSearchIndex).toHaveBeenCalledOnce();
+    nativeSearch.applySystemSearchUpdate.mockClear();
+    nativeSearch.indexedSystemSearchFingerprints.mockClear();
+
+    await mounted.setLock(false);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(nativeSearch.indexedSystemSearchFingerprints).not.toHaveBeenCalled();
+    expect(nativeSearch.applySystemSearchUpdate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      clear.resolve(undefined);
+      await vi.waitFor(() => {
+        expect(nativeSearch.applySystemSearchUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            add: expect.arrayContaining([expect.objectContaining({ title: 'Protected title' })]),
+          })
+        );
+      });
+    });
+    mounted.unmount();
+  });
+});

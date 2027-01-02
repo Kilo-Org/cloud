@@ -345,6 +345,25 @@ describe('PreviewTunnel relay hot path', () => {
     expect(browser.deserializeCalls).toBe(0);
   });
 
+  it('closes a browser with malformed persisted UTS liveness instead of relaying', async () => {
+    const now = Date.now();
+    const { instance, tunnel, browser } = setup({
+      browserAttachment: {
+        tunnelSeq: 7,
+        expiresAtMs: now + 100_000,
+        utsSid: '00000000-0000-4000-8000-000000000000',
+        utsIssuedAt: 'not-a-number',
+      },
+    });
+    const close = vi.spyOn(browser, 'close');
+    const { message } = binaryFrame([7]);
+
+    await instance.webSocketMessage(tunnel as unknown as WebSocket, message);
+
+    expect(browser.sent).toHaveLength(0);
+    expect(close).toHaveBeenCalledWith(1008, 'Session expired');
+  });
+
   it('closes an expired browser from cached metadata with the existing close reason', async () => {
     const { instance, tunnel, browser, ctx } = setup({ expiresAtMs: Date.now() - 1 });
     const close = vi.spyOn(browser, 'close');

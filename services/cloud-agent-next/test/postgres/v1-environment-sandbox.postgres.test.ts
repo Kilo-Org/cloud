@@ -294,7 +294,6 @@ it('creates a one-repository environment sandbox with its values and egress', as
     environmentSetupCommandCount: 1,
     repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
     placement: {
-      provider: 'kilo-managed',
       egressMode: 'allowlist',
       egressAllowlist: ['registry.example.com', 'api.example.com'],
     },

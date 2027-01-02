@@ -34,7 +34,8 @@ export function resolveDeployGateMode(value) {
 
 export const DB_SUITES = [
   'container-usage',
-  'session-ingest-do',
+  'session-ingest-do-1',
+  'session-ingest-do-2',
   'session-ingest-pg',
   'worker-utils',
 ];

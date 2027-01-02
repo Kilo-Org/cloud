@@ -67,7 +67,7 @@ describe('decideGuidelineSourceRepositoryAdd', () => {
     ).toEqual({ accepted: false, silent: false, error: 'invalid' });
   });
 
-  it('treats an exact case-sensitive duplicate (after trim) as a silent no-op', () => {
+  it('treats a duplicate (after trim) as a silent no-op', () => {
     expect(
       decideGuidelineSourceRepositoryAdd({
         value: ' acme/guidelines ',
@@ -76,13 +76,22 @@ describe('decideGuidelineSourceRepositoryAdd', () => {
     ).toEqual({ accepted: false, silent: true });
   });
 
-  it('accepts a differently cased repository name', () => {
+  it('treats a differently cased duplicate as a silent no-op', () => {
     expect(
       decideGuidelineSourceRepositoryAdd({
         value: 'Acme/Guidelines',
         existingRepositories: ['acme/guidelines'],
       })
-    ).toEqual({ accepted: true, repository: 'Acme/Guidelines' });
+    ).toEqual({ accepted: false, silent: true });
+  });
+
+  it('treats a duplicate of a differently cased existing repository as a silent no-op', () => {
+    expect(
+      decideGuidelineSourceRepositoryAdd({
+        value: 'acme/guidelines',
+        existingRepositories: [' Acme/Guidelines '],
+      })
+    ).toEqual({ accepted: false, silent: true });
   });
 
   it('caps the list at 100 entries', () => {

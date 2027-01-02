@@ -55,7 +55,11 @@ function GuidelineSourcesScreen({
       readConfig()?.reviewGuidelineSourceRepositories ??
       data?.reviewGuidelineSourceRepositories ??
       [];
-    if (current.includes(repository) || current.length >= MAX_GUIDELINE_SOURCE_REPOSITORIES) {
+    const normalized = repository.trim().toLowerCase();
+    if (
+      current.some(item => item.trim().toLowerCase() === normalized) ||
+      current.length >= MAX_GUIDELINE_SOURCE_REPOSITORIES
+    ) {
       return;
     }
     save.mutate({ reviewGuidelineSourceRepositories: [...current, repository] });

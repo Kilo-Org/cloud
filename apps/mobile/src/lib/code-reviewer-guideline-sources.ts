@@ -1,7 +1,7 @@
 /**
  * Allowed REVIEW.md guideline source repository validation, mirroring the
  * persistence schema (`ReviewGuidelineSourceRepositoriesSchema`): trim the
- * input, treat blank input and exact case-sensitive duplicates as silent
+ * input, treat blank input and case-insensitive duplicates as silent
  * no-ops, require `owner/repo` with `[A-Za-z0-9-]+/[A-Za-z0-9_.-]+`, reject
  * entries over 140 characters, and cap the list at 100 entries.
  */
@@ -15,7 +15,7 @@ export type GuidelineSourceAddError = 'invalid' | 'limit';
 
 type GuidelineSourceAddDecision =
   | { accepted: true; repository: string }
-  /** Blank input or an exact case-sensitive duplicate: clear the field, no error. */
+  /** Blank input or a case-insensitive duplicate: clear the field, no error. */
   | { accepted: false; silent: true }
   /** Invalid repository or reached cap: keep the text and show `error`. */
   | { accepted: false; silent: false; error: GuidelineSourceAddError };
@@ -34,7 +34,8 @@ export function decideGuidelineSourceRepositoryAdd(input: {
   ) {
     return { accepted: false, silent: false, error: 'invalid' };
   }
-  if (input.existingRepositories.includes(repository)) {
+  const normalized = repository.toLowerCase();
+  if (input.existingRepositories.some(existing => existing.trim().toLowerCase() === normalized)) {
     return { accepted: false, silent: true };
   }
   if (input.existingRepositories.length >= MAX_GUIDELINE_SOURCE_REPOSITORIES) {

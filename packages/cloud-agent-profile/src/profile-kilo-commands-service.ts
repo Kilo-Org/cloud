@@ -327,29 +327,41 @@ export type KiloCommandForSession = {
   subtask: boolean;
 };
 
+/** Session column projection shared by the per-profile and batched reads. */
+export const profileKiloCommandsSessionColumns = {
+  name: agent_environment_profile_kilo_commands.name,
+  description: agent_environment_profile_kilo_commands.description,
+  template: agent_environment_profile_kilo_commands.template,
+  agent: agent_environment_profile_kilo_commands.agent,
+  model: agent_environment_profile_kilo_commands.model,
+  subtask: agent_environment_profile_kilo_commands.subtask,
+} as const;
+
+/** Session filter shared by the per-profile and batched reads. */
+export const profileKiloCommandsSessionFilter = eq(
+  agent_environment_profile_kilo_commands.enabled,
+  true
+);
+
+/** Session sort order shared by the per-profile and batched reads. */
+export const profileKiloCommandsSessionOrder = [
+  asc(agent_environment_profile_kilo_commands.sort_order),
+  asc(agent_environment_profile_kilo_commands.name),
+];
+
 export async function getKiloCommandsForSession(
   db: WorkerDb,
   profileId: string
 ): Promise<KiloCommandForSession[]> {
   const rows = await db
-    .select({
-      name: agent_environment_profile_kilo_commands.name,
-      description: agent_environment_profile_kilo_commands.description,
-      template: agent_environment_profile_kilo_commands.template,
-      agent: agent_environment_profile_kilo_commands.agent,
-      model: agent_environment_profile_kilo_commands.model,
-      subtask: agent_environment_profile_kilo_commands.subtask,
-    })
+    .select(profileKiloCommandsSessionColumns)
     .from(agent_environment_profile_kilo_commands)
     .where(
       and(
         eq(agent_environment_profile_kilo_commands.profile_id, profileId),
-        eq(agent_environment_profile_kilo_commands.enabled, true)
+        profileKiloCommandsSessionFilter
       )
     )
-    .orderBy(
-      asc(agent_environment_profile_kilo_commands.sort_order),
-      asc(agent_environment_profile_kilo_commands.name)
-    );
+    .orderBy(...profileKiloCommandsSessionOrder);
   return rows;
 }

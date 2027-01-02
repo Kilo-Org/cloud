@@ -6,7 +6,7 @@ import {
 } from '@kilocode/db/schema';
 import { StoredAgentConfigSchema, type AgentConfig } from '@kilocode/db/schema-types';
 import { isReservedAgentSlug } from '@kilocode/app-shared/agent-profile';
-import { and, eq, count, sql } from 'drizzle-orm';
+import { and, asc, eq, count, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import type { ProfileOwner, ProfileAgentResponse } from './types';
 import {
@@ -326,6 +326,16 @@ export function materializeAgentsForSession(rows: StoredAgentForSessionRow[]): S
   };
 }
 
+/** Session column projection shared by the per-profile and batched reads. */
+export const profileAgentsSessionColumns = {
+  slug: agent_environment_profile_agents.slug,
+  name: agent_environment_profile_agents.name,
+  config: agent_environment_profile_agents.config,
+} as const;
+
+/** Session sort order shared by the per-profile and batched reads. */
+export const profileAgentsSessionOrder = [asc(agent_environment_profile_agents.slug)];
+
 /**
  * A stored agent whose id belongs to the CLI stays visible in the profile
  * editor, and a session materializes only the agents that have an id of their
@@ -333,13 +343,9 @@ export function materializeAgentsForSession(rows: StoredAgentForSessionRow[]): S
  */
 export async function getAgentsForSession(db: WorkerDb, profileId: string): Promise<SessionAgents> {
   const rows = await db
-    .select({
-      slug: agent_environment_profile_agents.slug,
-      name: agent_environment_profile_agents.name,
-      config: agent_environment_profile_agents.config,
-    })
+    .select(profileAgentsSessionColumns)
     .from(agent_environment_profile_agents)
     .where(eq(agent_environment_profile_agents.profile_id, profileId))
-    .orderBy(agent_environment_profile_agents.slug);
+    .orderBy(...profileAgentsSessionOrder);
   return materializeAgentsForSession(rows);
 }

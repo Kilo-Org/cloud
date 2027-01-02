@@ -521,6 +521,16 @@ function parseSecretValueRecord(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** Session column projection shared by the per-profile and batched reads. */
+export const profileMcpServersSessionColumns = {
+  id: agent_environment_profile_mcp_servers.id,
+  name: agent_environment_profile_mcp_servers.name,
+  type: agent_environment_profile_mcp_servers.type,
+  enabled: agent_environment_profile_mcp_servers.enabled,
+  timeout: agent_environment_profile_mcp_servers.timeout,
+  config: agent_environment_profile_mcp_servers.config,
+} as const;
+
 /** Raw stored MCP server fields needed to materialize a session entry. */
 export type StoredMcpServerForSessionRow = {
   id: string;
@@ -574,7 +584,7 @@ export async function getMcpServersForSession(
   profileId: string
 ): Promise<McpServerForSession[]> {
   const servers = await db
-    .select()
+    .select(profileMcpServersSessionColumns)
     .from(agent_environment_profile_mcp_servers)
     .where(eq(agent_environment_profile_mcp_servers.profile_id, profileId));
 

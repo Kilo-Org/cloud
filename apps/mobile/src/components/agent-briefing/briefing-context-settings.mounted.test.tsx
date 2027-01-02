@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { toast } from 'sonner-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { act, TestRenderer } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
@@ -60,6 +61,7 @@ const paid = vi.hoisted(() => ({
 }));
 
 beforeEach(() => {
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   paid.estimate.value = undefined;
   paid.answerKey = undefined;
@@ -598,6 +600,10 @@ it('settles the confirm flow when the dialog is dismissed', async () => {
 
 it('routes a failed save through the announcing error toast', () => {
   const mounted = mount(true);
+  vi.spyOn(announcingToast, 'error').mockImplementation(message => {
+    paid.announceError(message);
+    return '';
+  });
   const onError = paid.mutationOptions?.onError;
   if (!onError) {
     throw new Error('missing mutation error handler');
@@ -903,5 +909,23 @@ describe('briefing estimate debounce', () => {
     act(() => {
       mounted.unmount();
     });
+  });
+});
+
+it('announces a failed save through the real toast adapter', () => {
+  const mounted = mount(true);
+  const onError = paid.mutationOptions?.onError;
+  if (!onError) {
+    throw new Error('missing mutation error handler');
+  }
+  act(() => {
+    onError(new Error('save failed'), {}, undefined);
+  });
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(toast.error).toHaveBeenCalledWith('Could not save setting.', undefined);
+  expect(paid.announceForAccessibility).toHaveBeenCalledTimes(1);
+  expect(paid.announceForAccessibility).toHaveBeenCalledWith('Could not save setting.');
+  act(() => {
+    mounted.unmount();
   });
 });

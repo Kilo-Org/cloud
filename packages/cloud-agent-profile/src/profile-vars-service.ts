@@ -297,6 +297,19 @@ export async function listVarsForProfile(
 }
 
 /**
+ * Session column projection shared by the per-profile getter and the batched
+ * session collection query so both read the same fields.
+ */
+export const profileVarsSessionColumns = {
+  key: agent_environment_profile_vars.key,
+  value: agent_environment_profile_vars.value,
+  isSecret: agent_environment_profile_vars.is_secret,
+  delivery: agent_environment_profile_vars.delivery,
+  allowedHosts: agent_environment_profile_vars.allowed_hosts,
+  locations: agent_environment_profile_vars.injection_locations,
+} as const;
+
+/**
  * Internal type for vars returned for session preparation.
  */
 export type VarForSession = {
@@ -317,14 +330,7 @@ export type VarForSession = {
  */
 export async function getVarsForSession(db: WorkerDb, profileId: string): Promise<VarForSession[]> {
   const vars = await db
-    .select({
-      key: agent_environment_profile_vars.key,
-      value: agent_environment_profile_vars.value,
-      isSecret: agent_environment_profile_vars.is_secret,
-      delivery: agent_environment_profile_vars.delivery,
-      allowedHosts: agent_environment_profile_vars.allowed_hosts,
-      locations: agent_environment_profile_vars.injection_locations,
-    })
+    .select(profileVarsSessionColumns)
     .from(agent_environment_profile_vars)
     .where(eq(agent_environment_profile_vars.profile_id, profileId));
 

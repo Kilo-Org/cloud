@@ -345,22 +345,34 @@ export type InstructionForSession = {
   content: string;
 };
 
+/** Session column projection shared by the per-profile and batched reads. */
+export const profileInstructionsSessionColumns = {
+  name: agent_environment_profile_instructions.name,
+  content: agent_environment_profile_instructions.content,
+} as const;
+
+/** Session filter shared by the per-profile and batched reads. */
+export const profileInstructionsSessionFilter = eq(
+  agent_environment_profile_instructions.enabled,
+  true
+);
+
+/** Session sort order shared by the per-profile and batched reads. */
+export const profileInstructionsSessionOrder = [asc(agent_environment_profile_instructions.name)];
+
 export async function getInstructionsForSession(
   db: WorkerDb,
   profileId: string
 ): Promise<InstructionForSession[]> {
   const rows = await db
-    .select({
-      name: agent_environment_profile_instructions.name,
-      content: agent_environment_profile_instructions.content,
-    })
+    .select(profileInstructionsSessionColumns)
     .from(agent_environment_profile_instructions)
     .where(
       and(
         eq(agent_environment_profile_instructions.profile_id, profileId),
-        eq(agent_environment_profile_instructions.enabled, true)
+        profileInstructionsSessionFilter
       )
     )
-    .orderBy(asc(agent_environment_profile_instructions.name));
+    .orderBy(...profileInstructionsSessionOrder);
   return rows;
 }

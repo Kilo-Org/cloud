@@ -45,6 +45,7 @@ import { activePlatformRequestedProfileSql, type PaidCaseRunRowStatus } from './
 import {
   deciderRunScopeSql,
   minimumPromptRevisionFloorSql,
+  minimumPromptRevisionsCteSql,
   pendingOutputUngradedSql,
   profileInvalidationFenceSql,
   reusablePendingOutputPayloadSql,
@@ -389,10 +390,11 @@ export function caseCostMicrodollars(input: {
 type PaidSlotFilters = { caseIds?: boolean; reps?: boolean };
 
 /**
- * Shared slot eligibility predicate for one concrete pair. Placeholders bind in order:
- * router, engine identity, repetitions, model, variant, optional case list, optional
- * repetition list, then the minimum-revision map. Both reuse and pending-output reads use
- * this exact predicate so their guards cannot drift.
+ * Shared slot eligibility predicate for one concrete pair. The minimum-revision map is bound
+ * first by the statement-scope {@link minimumPromptRevisionsCteSql}; the predicate itself binds
+ * router, engine identity, repetitions, model, variant, then the optional case and repetition
+ * lists. Both reuse and pending-output reads use this exact predicate so their guards cannot
+ * drift.
  */
 function paidSlotEligibilityWithPairSql(pairClause: string, filters: PaidSlotFilters = {}): string {
   const caseFilter = filters.caseIds
@@ -412,7 +414,6 @@ function paidSlotEligibilityWithPairSql(pairClause: string, filters: PaidSlotFil
       AND ${minimumPromptRevisionFloorSql({
         sourceCaseIdSql: 'source.case_id',
         sourcePromptRevisionSql: 'source.prompt_revision',
-        minimumRevisionsSql: '?',
       })}`;
 }
 
@@ -432,12 +433,13 @@ const BATCHED_PAIR_ELIGIBILITY =
  * The filters travel as two JSON arrays instead of one bound value per case and repetition: a
  * slice of a wide pool names hundreds of cases, and D1 rejects any statement with more than 100
  * bound parameters. One binding per list keeps the statement's total flat: eight values with
- * both filters (router, engine identity, repetitions, model, variant, the case list, the
- * repetition list and the minimum-revision map), six with no filter, seven with exactly one.
+ * both filters (the minimum-revision map, router, engine identity, repetitions, model, variant,
+ * the case list and the repetition list), six with no filter, seven with exactly one.
  */
 export function paidReuseDrawsSql(filters: PaidSlotFilters = {}): string {
   return `
-  WITH ranked AS (
+  WITH ${minimumPromptRevisionsCteSql()},
+  ranked AS (
     SELECT source.case_id, source.rep, source.cost_usd,
       ROW_NUMBER() OVER (
         PARTITION BY source.case_id, source.rep
@@ -463,6 +465,7 @@ export function paidReuseDrawsSql(filters: PaidSlotFilters = {}): string {
  */
 export function paidPendingOutputsSql(filters: PaidSlotFilters = {}): string {
   return `
+  WITH ${minimumPromptRevisionsCteSql()}
   SELECT DISTINCT source.case_id, source.rep
   FROM pending_decider_outputs AS source
   CROSS JOIN benchmark_runs AS run
@@ -582,7 +585,8 @@ export async function readPairsStoredDraws(
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
   const rows = await db
     .prepare(
-      `WITH ranked AS (
+      `WITH ${minimumPromptRevisionsCteSql()},
+      ranked AS (
         SELECT source.model, source.variant, source.case_id, source.rep, source.cost_usd,
           ROW_NUMBER() OVER (
             PARTITION BY source.model, source.variant, source.case_id, source.rep
@@ -603,12 +607,12 @@ export async function readPairsStoredDraws(
       SELECT model, variant, case_id, rep, cost_usd FROM ranked WHERE reuse_rank = 1`
     )
     .bind(
+      JSON.stringify(input.minimumRevisions),
       JSON.stringify(tuples),
       input.router,
       input.engineIdentity,
       input.repetitions,
-      ...paidPairsSlotFilterBindings(input),
-      JSON.stringify(input.minimumRevisions)
+      ...paidPairsSlotFilterBindings(input)
     )
     .all<StoredDraw & { model: string; variant: string }>();
   for (const row of rows.results) {
@@ -630,7 +634,8 @@ export async function readPairsPendingOutputs(
     byPair.set(exactPairKey(model, variantFromStorage(variant)), []);
   const rows = await db
     .prepare(
-      `SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
+      `WITH ${minimumPromptRevisionsCteSql()}
+      SELECT DISTINCT source.model, source.variant, source.case_id, source.rep
       FROM json_each(?) AS wanted
       CROSS JOIN benchmark_runs AS run INDEXED BY IX_benchmark_runs_decider_settled_engine_started
       CROSS JOIN pending_decider_outputs AS source INDEXED BY sqlite_autoindex_pending_decider_outputs_1
@@ -645,12 +650,12 @@ export async function readPairsPendingOutputs(
         AND ${pendingOutputUngradedSql('source')}`
     )
     .bind(
+      JSON.stringify(input.minimumRevisions),
       JSON.stringify(tuples),
       input.router,
       input.engineIdentity,
       input.repetitions,
-      ...paidPairsSlotFilterBindings(input),
-      JSON.stringify(input.minimumRevisions)
+      ...paidPairsSlotFilterBindings(input)
     )
     .all<{ model: string; variant: string; case_id: string; rep: number }>();
   for (const row of rows.results) {

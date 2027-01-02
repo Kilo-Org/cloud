@@ -10,6 +10,7 @@ import {
 import { openPaidDatabase } from '../test/paid-benchmark-d1';
 import { sqliteD1 } from '../test/sqlite-d1';
 import { exactPairKey } from './db';
+import { minimumPromptRevisionsCteSql } from './case-reuse-predicates';
 import { PARKED_REQUESTED_AT, type PaidCaseRunRowStatus } from './db-schema';
 import type { MeasuredCase } from './measurement-revision';
 import {
@@ -627,24 +628,25 @@ describe('paid benchmark plan', () => {
       )
       .run(ENGINE);
     const predicate = paidSlotEligibilitySql({ caseIds: true, reps: true });
-    expect(predicate.match(/\?/g) ?? []).toHaveLength(8);
+    expect(predicate.match(/\?/g) ?? []).toHaveLength(7);
     const rows = sqlite
       .prepare(
-        `SELECT source.case_id, source.rep
+        `WITH ${minimumPromptRevisionsCteSql()}
+        SELECT source.case_id, source.rep
         FROM case_results AS source
         CROSS JOIN benchmark_runs AS run
         WHERE run.id = source.run_id${predicate}
         ORDER BY source.run_id`
       )
       .all(
+        JSON.stringify({ 'supp-agent-term-pwd-base': 3 }),
         'efficient',
         ENGINE,
         3,
         'vendor/alpha',
         'high',
         JSON.stringify(['supp-agent-term-pwd-base', 'case-b', 'case-a', 'unmapped-low-revision']),
-        JSON.stringify([0, 1]),
-        JSON.stringify({ 'supp-agent-term-pwd-base': 3 })
+        JSON.stringify([0, 1])
       );
     expect(rows).toEqual([
       { case_id: 'case-a', rep: 1 },
@@ -652,27 +654,33 @@ describe('paid benchmark plan', () => {
       { case_id: 'unmapped-low-revision', rep: 0 },
     ]);
     const repBoundaryPredicate = paidSlotEligibilitySql({ caseIds: true });
-    expect(repBoundaryPredicate.match(/\?/g) ?? []).toHaveLength(7);
+    expect(repBoundaryPredicate.match(/\?/g) ?? []).toHaveLength(6);
     const boundaryRows = sqlite
       .prepare(
-        `SELECT source.case_id, source.rep
+        `WITH ${minimumPromptRevisionsCteSql()}
+        SELECT source.case_id, source.rep
         FROM case_results AS source
         CROSS JOIN benchmark_runs AS run
         WHERE run.id = source.run_id${repBoundaryPredicate}
         ORDER BY source.case_id, source.rep`
       )
       .all(
+        JSON.stringify({}),
         'efficient',
         ENGINE,
         3,
         'vendor/alpha',
         'high',
-        JSON.stringify(['boundary-case']),
-        JSON.stringify({})
+        JSON.stringify(['boundary-case'])
       );
     expect(boundaryRows).toEqual([{ case_id: 'boundary-case', rep: 2 }]);
-    expect(paidReuseDrawsSql({ caseIds: true, reps: true })).toContain(predicate);
-    expect(paidPendingOutputsSql({ caseIds: true, reps: true })).toContain(predicate);
+    const reuseSql = paidReuseDrawsSql({ caseIds: true, reps: true });
+    const pendingSql = paidPendingOutputsSql({ caseIds: true, reps: true });
+    expect(reuseSql).toContain(predicate);
+    expect(pendingSql).toContain(predicate);
+    for (const sql of [reuseSql, pendingSql]) {
+      expect(sql.match(/minimum_prompt_revisions AS MATERIALIZED/g)).toHaveLength(1);
+    }
   });
 
   it('invalidates evidence only when an invalidated profile matches every run scope key', () => {
@@ -760,12 +768,13 @@ describe('paid benchmark plan', () => {
         );
       const rows = sqlite
         .prepare(
-          `SELECT source.case_id, source.rep
+          `WITH ${minimumPromptRevisionsCteSql()}
+          SELECT source.case_id, source.rep
           FROM case_results AS source
           CROSS JOIN benchmark_runs AS run
           WHERE run.id = source.run_id${predicate}`
         )
-        .all(scope.router, ENGINE, 3, 'vendor/alpha', 'high', JSON.stringify({}));
+        .all(JSON.stringify({}), scope.router, ENGINE, 3, 'vendor/alpha', 'high');
       expect(rows, fixture.name).toEqual(fixture.expected);
     }
   });

@@ -801,11 +801,35 @@
       }
     },
     {
-      // Incoming HTTP request bodies in cloud-agent-next and web route handlers
-      // must be read through bounded stream helpers. Existing production
-      // handlers below are deferred to separate bounded-body review.
+      // Incoming HTTP request bodies in cloud-agent-next, additional backend
+      // services, and web route handlers must be read through bounded stream
+      // helpers. Existing production handlers below are deferred to separate
+      // bounded-body review.
       "files": [
         "services/cloud-agent-next/src/**/*.ts",
+        "services/ai-attribution/src/**/*.ts",
+        "services/audit-relay/src/**/*.ts",
+        "services/container-usage-meter/src/**/*.ts",
+        "services/git-token-service/src/**/*.ts",
+        "services/github-app-relay/src/**/*.ts",
+        "services/github-egress/src/**/*.ts",
+        "services/gmail-push/src/**/*.ts",
+        "services/internal-read-proxy/src/**/*.ts",
+        "services/kiloclaw-billing/src/**/*.ts",
+        "services/kiloclaw-inbound-email/src/**/*.ts",
+        "services/latency-ingest/src/**/*.ts",
+        "services/model-eval-ingest/src/**/*.ts",
+        "services/models-health-check/src/**/*.ts",
+        "services/notifications/src/**/*.ts",
+        "services/o11y/src/**/*.ts",
+        "services/sandbox-egress/src/**/*.ts",
+        "services/scim-sync/src/**/*.ts",
+        "services/session-sync/src/**/*.ts",
+        "services/sts/src/**/*.ts",
+        "services/usage-ingest/src/**/*.ts",
+        "services/user-data-export/src/**/*.ts",
+        "services/uts-feed/src/**/*.ts",
+        "services/web-health-check/src/**/*.ts",
         "apps/web/src/app/**/*.ts",
         "apps/web/src/app/**/*.tsx"
       ],

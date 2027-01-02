@@ -120,6 +120,129 @@ for (const extension of ['ts', 'tsx'] as const) {
   });
 }
 
+const newlyCoveredServices = [
+  'ai-attribution',
+  'audit-relay',
+  'container-usage-meter',
+  'git-token-service',
+  'github-app-relay',
+  'github-egress',
+  'gmail-push',
+  'internal-read-proxy',
+  'kiloclaw-billing',
+  'kiloclaw-inbound-email',
+  'latency-ingest',
+  'model-eval-ingest',
+  'models-health-check',
+  'notifications',
+  'o11y',
+  'sandbox-egress',
+  'scim-sync',
+  'session-sync',
+  'sts',
+  'usage-ingest',
+  'user-data-export',
+  'uts-feed',
+  'web-health-check',
+] as const;
+
+const boundedServiceSource = [
+  "import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';",
+  'export async function handle(request: Request): Promise<unknown> {',
+  '  if (request.body === null) return null;',
+  '  const bounded = await readBoundedStream(request.body, 64 * 1024);',
+  '  if (!bounded.ok) return Response.json({ error: "too large" }, { status: 413 });',
+  '  return new TextDecoder().decode(bounded.bytes);',
+  '}',
+  '',
+].join('\n');
+
+const unboundedServiceSource = [
+  'type Context = { req: { json(): Promise<unknown> } };',
+  'export async function readText(request: Request): Promise<unknown> {',
+  '  return request.text();',
+  '}',
+  'export async function readJson(c: Context): Promise<unknown> {',
+  '  return c.req.json();',
+  '}',
+  '',
+].join('\n');
+
+test('applies the request body rule to newly covered service src trees', async () => {
+  const fixtureRoots = newlyCoveredServices.map(service => {
+    const root = path.join(repoRoot, 'services', service, 'src', `${fixturePrefix}${randomUUID()}`);
+    mkdirSync(root, { recursive: true });
+    return root;
+  });
+  try {
+    const boundedFixtures: string[] = [];
+    const unboundedFixtures: string[] = [];
+    for (const root of fixtureRoots) {
+      const boundedPath = path.join(root, 'bounded.ts');
+      const unboundedPath = path.join(root, 'unbounded.ts');
+      writeFileSync(boundedPath, boundedServiceSource);
+      writeFileSync(unboundedPath, unboundedServiceSource);
+      boundedFixtures.push(path.relative(repoRoot, boundedPath));
+      unboundedFixtures.push(path.relative(repoRoot, unboundedPath));
+    }
+
+    const bounded = await runOxlintAt(repoRoot, '.oxlintrc.json', boundedFixtures);
+    const boundedReport = JSON.parse(bounded.stdout) as OxlintOutput;
+    assert.deepEqual(boundedReport.diagnostics, []);
+    assert.equal(bounded.exitCode, 0);
+
+    const unbounded = await runOxlintAt(repoRoot, '.oxlintrc.json', unboundedFixtures);
+    const unboundedReport = JSON.parse(unbounded.stdout) as OxlintOutput;
+    assert.equal(unbounded.exitCode, 1);
+    assert.equal(unboundedReport.diagnostics.length, newlyCoveredServices.length * 2);
+    assert.ok(
+      unboundedReport.diagnostics.every(
+        diagnostic => diagnostic.code === 'service-request-body(no-unbounded-request-body-read)'
+      )
+    );
+  } finally {
+    for (const root of fixtureRoots) {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test('excludes test and fixture files from the request body rule in new service trees', async () => {
+  const fixtureRoot = path.join(
+    repoRoot,
+    'services',
+    'model-eval-ingest',
+    'src',
+    `${fixturePrefix}${randomUUID()}`
+  );
+  const fixtures = [
+    'sample.test.ts',
+    '__tests__/fixture.ts',
+    'test/fixture.ts',
+    'tests/fixture.ts',
+    'fixtures/fixture.ts',
+    'sample-fixture.ts',
+  ];
+  try {
+    for (const fixture of fixtures) {
+      const fixturePath = path.join(fixtureRoot, fixture);
+      mkdirSync(path.dirname(fixturePath), { recursive: true });
+      writeFileSync(fixturePath, unboundedServiceSource);
+    }
+    const { exitCode, stdout } = await runOxlintAt(
+      repoRoot,
+      '.oxlintrc.json',
+      fixtures.map(fixture => path.relative(repoRoot, path.join(fixtureRoot, fixture)))
+    );
+    const report = JSON.parse(stdout) as OxlintOutput;
+
+    assert.deepEqual(report.diagnostics, []);
+    assert.equal(exitCode, 0);
+  } finally {
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+});
+
 test('excludes test and fixture files from the request body rule in web app trees', async () => {
   removeStaleFixtures();
   const fixtureRoot = path.join(appDirectory, `${fixturePrefix}${randomUUID()}`);

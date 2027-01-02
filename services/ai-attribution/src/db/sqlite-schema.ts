@@ -59,6 +59,10 @@ export const linesAdded = sqliteTable(
   table => [
     index('idx_attribution_added').on(table.attributions_metadata_id),
     index('idx_hash_added').on(table.line_hash),
+    index('idx_attribution_added_line_number').on(
+      table.attributions_metadata_id,
+      table.line_number
+    ),
   ]
 );
 

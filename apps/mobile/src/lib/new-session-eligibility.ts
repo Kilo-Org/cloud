@@ -1,5 +1,6 @@
 import {
   CLOUD_AGENT_MIN_BALANCE_DOLLARS,
+  isFreeOrByokModel,
   meetsCloudAgentMinimumBalance,
 } from '@kilocode/app-shared/cloud-agent';
 
@@ -48,13 +49,6 @@ export function resolveNewSessionEligibility(input: {
   };
 }
 
-/** Whether a model stays selectable when the account has limited access. */
-export function isModelAllowedWithLimitedAccess(
-  model: Pick<NewSessionEligibilityModelOption, 'isFree' | 'hasUserByokAvailable'>
-): boolean {
-  return model.isFree === true || model.hasUserByokAvailable === true;
-}
-
 /**
  * Why a limited-access Cloud Agent session cannot start with the active model,
  * or null when Start stays allowed. Remote targets are never blocked. The
@@ -79,7 +73,7 @@ export function resolveNewSessionModelBlock(input: {
     return null;
   }
   const option = input.catalog.find(candidate => candidate.id === input.displayModel);
-  if (option !== undefined && isModelAllowedWithLimitedAccess(option)) {
+  if (option !== undefined && isFreeOrByokModel(option)) {
     return null;
   }
   return input.isPinnedAgentModel ? 'pinned' : 'selection';

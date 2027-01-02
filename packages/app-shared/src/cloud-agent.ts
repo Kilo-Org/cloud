@@ -204,6 +204,14 @@ export function meetsCloudAgentMinimumBalance(balanceDollars: number): boolean {
   return balanceDollars >= CLOUD_AGENT_MIN_BALANCE_DOLLARS;
 }
 
+/** Whether a model is free or available through the user's BYOK keys. */
+export function isFreeOrByokModel(model: {
+  isFree?: boolean | undefined;
+  hasUserByokAvailable?: boolean | undefined;
+}): boolean {
+  return model.isFree === true || model.hasUserByokAvailable === true;
+}
+
 /** Maximum date range for compute charges, shared by the web client clamp and server validation. */
 export const COMPUTE_CHARGES_MAX_RANGE_DAYS = 366;
 

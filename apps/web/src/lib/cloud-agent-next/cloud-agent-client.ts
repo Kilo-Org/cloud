@@ -23,7 +23,10 @@ export type { RuntimeAgentInput, RuntimeSkillInput };
 import type { TerminalPty } from '@cloud-agent-shared/sandbox-control-protocol';
 export type { TerminalPty };
 import type { CloudWakeup, CloudWakeupReply } from '@cloud-agent-shared/cloud-wakeup';
-import { CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+import {
+  CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
+  isFreeOrByokModel,
+} from '@kilocode/app-shared/cloud-agent';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
@@ -2115,13 +2118,14 @@ export function createCloudAgentNextClientForModel(
     sidebarParentAdmission?: CloudAgentNextClientOptions['sidebarParentAdmission'];
   }
 ): CloudAgentNextClient {
+  const skipBalanceCheck = isFreeOrByokModel(model);
   if (model.sidebarParentAdmission !== undefined) {
     return createCloudAgentNextClient(authToken, {
       sidebarParentAdmission: model.sidebarParentAdmission,
-      skipBalanceCheck: model.isFree || model.hasUserByokAvailable,
+      skipBalanceCheck,
     });
   }
-  if (model.isFree || model.hasUserByokAvailable) {
+  if (skipBalanceCheck) {
     return createSkippedBalanceCheckCloudAgentNextClient(authToken, model.delegatedAuthority);
   }
   return createCloudAgentNextClient(authToken);

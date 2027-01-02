@@ -49,7 +49,7 @@ jest.mock('@/lib/trpc/utils', () => {
 });
 
 jest.mock('@/lib/hooks/use-openrouter-models', () => ({
-  useModelSelectorList: () => ({ data: { data: [] }, isLoading: false, error: null }),
+  useAliasTargets: () => ({ data: [], isLoading: false, error: null }),
 }));
 
 jest.mock('@/components/ui/button', () => {

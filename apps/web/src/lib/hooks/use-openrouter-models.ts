@@ -77,6 +77,25 @@ export function useModelSelectorList(
   };
 }
 
+/**
+ * The gateway's current alias-to-target mappings, for surfaces that resolve a
+ * `~` model alias without needing an organization's full model catalog.
+ */
+export function useAliasTargets(enabled = true) {
+  const trpc = useTRPC();
+  const query = useQuery({
+    ...trpc.models.aliasTargets.queryOptions(undefined, { enabled }),
+  });
+
+  return {
+    data: query.data,
+    isLoading: query.isLoading,
+    isFetching: query.isFetching,
+    error: query.error,
+    refetch: query.refetch,
+  };
+}
+
 export function useCloudAgentModelSelectorList({
   organizationId,
   enabled,

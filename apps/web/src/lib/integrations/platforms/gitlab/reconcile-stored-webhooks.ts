@@ -11,6 +11,10 @@ import { and, eq, sql } from 'drizzle-orm';
 import { getIntegrationForOwner } from '@/lib/integrations/db/platform-integrations';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import type { Owner } from '@/lib/integrations/core/types';
+import {
+  gitLabSelectionEntries,
+  parseLegacyGitLabProjectId,
+} from '@/lib/code-reviews/core/repository-selection';
 import { deleteProjectWebhook } from './adapter';
 import { mutateGitLabMetadata } from './metadata-mutation';
 import {
@@ -221,46 +225,14 @@ export async function rotateGitLabWebhookSecretAndReconcile(input: {
         hookId: orphan.hookId,
         error: errorMessage,
       });
-      try {
-        await mutateGitLabMetadata(input.integration.id, currentMetadata => {
-          const currentWebhooks = parseConfiguredGitLabWebhooks(
-            currentMetadata.configured_webhooks
-          );
-          const existing = currentWebhooks[projectKey];
-          if (existing) {
-            // Preserve a concurrently recorded entry, but clear its
-            // signing-key version so a later reconcile refreshes its token.
-            if (existing.signing_key_version === undefined) return null;
-            return {
-              set: {
-                configured_webhooks: {
-                  ...currentWebhooks,
-                  [projectKey]: { ...existing, signing_key_version: undefined },
-                },
-              },
-            };
-          }
-          // Keep the orphan entry recorded so a later sync retries cleanup.
-          return {
-            set: {
-              configured_webhooks: {
-                ...currentWebhooks,
-                [projectKey]: orphan.entry,
-              },
-            },
-          };
-        });
-      } catch (recordError) {
-        logExceptInTest(
+      await recordOrphanedWebhookForRetry({
+        integrationId: input.integration.id,
+        projectId: orphan.projectId,
+        hookId: orphan.hookId,
+        entry: orphan.entry,
+        logMessage:
           '[rotateGitLabWebhookSecretAndReconcile] Failed to record orphaned webhook for retry',
-          {
-            integrationId: input.integration.id,
-            projectId: orphan.projectId,
-            hookId: orphan.hookId,
-            error: recordError instanceof Error ? recordError.message : String(recordError),
-          }
-        );
-      }
+      });
       continue;
     }
 
@@ -351,6 +323,136 @@ function clearSigningKeyVersions(
   );
 }
 
+async function recordOrphanedWebhookForRetry(input: {
+  integrationId: string;
+  projectId: number;
+  hookId: number;
+  entry: ConfiguredWebhook;
+  logMessage: string;
+}): Promise<void> {
+  const projectKey = String(input.projectId);
+  try {
+    await mutateGitLabMetadata(input.integrationId, currentMetadata => {
+      const currentWebhooks = parseConfiguredGitLabWebhooks(currentMetadata.configured_webhooks);
+      const existing = currentWebhooks[projectKey];
+      if (existing) {
+        // Preserve a concurrently recorded entry, but clear its
+        // signing-key version so a later reconcile refreshes its token.
+        if (existing.signing_key_version === undefined) return null;
+        return {
+          set: {
+            configured_webhooks: {
+              ...currentWebhooks,
+              [projectKey]: { ...existing, signing_key_version: undefined },
+            },
+          },
+        };
+      }
+      // Keep the orphan entry recorded so a later sync retries cleanup.
+      return {
+        set: {
+          configured_webhooks: {
+            ...currentWebhooks,
+            [projectKey]: input.entry,
+          },
+        },
+      };
+    });
+  } catch (recordError) {
+    logExceptInTest(input.logMessage, {
+      integrationId: input.integrationId,
+      projectId: input.projectId,
+      hookId: input.hookId,
+      error: recordError instanceof Error ? recordError.message : String(recordError),
+    });
+  }
+}
+
+type SyncGitLabWebhooksForIntegrationInput = {
+  integration: { id: string; metadata: unknown };
+  userId: string;
+  organizationId?: string;
+  selectedRepositoryIds: readonly (number | string)[];
+  previousRepositoryIds: readonly (number | string)[];
+  persistConfiguredWebhooks: (webhooks: Record<string, ConfiguredWebhook>) => Promise<void>;
+  logLabel: string;
+  logSuffix?: string;
+  /** Log the missing-secret skip instead of silently returning null. */
+  logMissingSecret?: boolean;
+  /** Summary error message for a non-Error thrown value; defaults to String(error). */
+  nonErrorSummaryMessage?: string;
+};
+
+/**
+ * Fetches the integration token, synchronizes webhooks for the selected
+ * repositories, persists the updated map, and summarizes/logs the outcome.
+ * Sync failures are logged and summarized instead of thrown.
+ */
+export async function syncGitLabWebhooksForIntegration(
+  input: SyncGitLabWebhooksForIntegrationInput
+): Promise<GitLabWebhookSyncSummary | null> {
+  const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
+    input.integration.metadata
+  );
+  if (!webhookSecret) {
+    if (input.logMissingSecret) {
+      logExceptInTest(`[${input.logLabel}] Setup skipped`, {
+        reason: 'missing_webhook_secret',
+      });
+    }
+    return null;
+  }
+
+  const logSuffix = input.logSuffix ?? '';
+  try {
+    const accessToken = await getValidGitLabToken(
+      input.integration,
+      input.organizationId !== undefined
+        ? { userId: input.userId, organizationId: input.organizationId }
+        : { userId: input.userId }
+    );
+
+    const selectedRepositoryIds = input.selectedRepositoryIds.filter(
+      (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+    );
+    const previousSelectedRepositoryIds = input.previousRepositoryIds.filter(
+      (repositoryId): repositoryId is number => typeof repositoryId === 'number'
+    );
+    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
+      accessToken,
+      { secret: webhookSecret, integrationId: input.integration.id },
+      selectedRepositoryIds,
+      previousSelectedRepositoryIds,
+      configuredWebhooks,
+      instanceUrl
+    );
+
+    await input.persistConfiguredWebhooks(updatedWebhooks);
+
+    const summary: GitLabWebhookSyncSummary = {
+      created: result.created.length,
+      updated: result.updated.length,
+      deleted: result.deleted.length,
+      errors: result.errors,
+    };
+    logExceptInTest(`[${input.logLabel}] Webhook sync completed${logSuffix}`, summary);
+    return summary;
+  } catch (error) {
+    const logErrorMessage = error instanceof Error ? error.message : String(error);
+    const summaryErrorMessage =
+      error instanceof Error ? error.message : (input.nonErrorSummaryMessage ?? String(error));
+    logExceptInTest(`[${input.logLabel}] Webhook sync failed${logSuffix}`, {
+      error: logErrorMessage,
+    });
+    return {
+      created: 0,
+      updated: 0,
+      deleted: 0,
+      errors: [{ projectId: 0, error: summaryErrorMessage, operation: 'sync' }],
+    };
+  }
+}
+
 type ReconcileStoredGitLabWebhooksInput = {
   integration: { id: string; metadata: unknown };
   userId: string;
@@ -370,61 +472,20 @@ type ReconcileStoredGitLabWebhooksInput = {
 export async function reconcileStoredGitLabWebhooks(
   input: ReconcileStoredGitLabWebhooksInput
 ): Promise<GitLabWebhookSyncSummary | null> {
-  const selectedRepositoryIds = input.storedSelectedRepositoryIds.filter(
-    (repositoryId): repositoryId is number => typeof repositoryId === 'number'
-  );
-
-  const { webhookSecret, instanceUrl, configuredWebhooks } = parseGitLabWebhookMetadata(
-    input.integration.metadata
-  );
-  if (!webhookSecret) {
-    logExceptInTest('[reconcileStoredGitLabWebhooks] Setup skipped', {
-      reason: 'missing_webhook_secret',
-    });
-    return null;
-  }
-
-  try {
-    const accessToken = await getValidGitLabToken(input.integration, {
-      userId: input.userId,
-      organizationId: input.organizationId,
-    });
-
-    // The same sync a save with an unchanged scope ran before this change: the
-    // stored selection is both the next and the previous selection. A failed
-    // hook has no signing-key version, so it is retried; a legacy bare-URL hook
-    // has none either, so it is upgraded to the scoped URL in place.
-    const { result, updatedWebhooks } = await syncWebhooksForRepositories(
-      accessToken,
-      { secret: webhookSecret, integrationId: input.integration.id },
-      selectedRepositoryIds,
-      selectedRepositoryIds,
-      configuredWebhooks,
-      instanceUrl
-    );
-
-    await input.persistConfiguredWebhooks(updatedWebhooks);
-
-    const summary: GitLabWebhookSyncSummary = {
-      created: result.created.length,
-      updated: result.updated.length,
-      deleted: result.deleted.length,
-      errors: result.errors,
-    };
-    logExceptInTest('[reconcileStoredGitLabWebhooks] Webhook sync completed', summary);
-    return summary;
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    logExceptInTest('[reconcileStoredGitLabWebhooks] Webhook sync failed', {
-      error: errorMessage,
-    });
-    return {
-      created: 0,
-      updated: 0,
-      deleted: 0,
-      errors: [{ projectId: 0, error: errorMessage, operation: 'sync' }],
-    };
-  }
+  // The same sync a save with an unchanged scope ran before this change: the
+  // stored selection is both the next and the previous selection. A failed
+  // hook has no signing-key version, so it is retried; a legacy bare-URL hook
+  // has none either, so it is upgraded to the scoped URL in place.
+  return syncGitLabWebhooksForIntegration({
+    integration: input.integration,
+    userId: input.userId,
+    organizationId: input.organizationId,
+    selectedRepositoryIds: input.storedSelectedRepositoryIds,
+    previousRepositoryIds: input.storedSelectedRepositoryIds,
+    persistConfiguredWebhooks: input.persistConfiguredWebhooks,
+    logLabel: 'reconcileStoredGitLabWebhooks',
+    logMissingSecret: true,
+  });
 }
 
 export type ManagedGitLabWebhookCleanupResult = {
@@ -785,73 +846,16 @@ async function restoreDeletedGitLabWebhooks(input: {
         hookId: discarded.hookId,
         error: errorMessage,
       });
-      try {
-        await mutateGitLabMetadata(input.integration.id, currentMetadata => {
-          const currentWebhooks = parseConfiguredGitLabWebhooks(
-            currentMetadata.configured_webhooks
-          );
-          const existing = currentWebhooks[projectKey];
-          if (existing) {
-            // Preserve a concurrently recorded entry, but clear its
-            // signing-key version so a later reconcile refreshes its token.
-            if (existing.signing_key_version === undefined) return null;
-            return {
-              set: {
-                configured_webhooks: {
-                  ...currentWebhooks,
-                  [projectKey]: { ...existing, signing_key_version: undefined },
-                },
-              },
-            };
-          }
-          // Keep the orphan entry recorded so a later sync retries cleanup.
-          return {
-            set: {
-              configured_webhooks: {
-                ...currentWebhooks,
-                [projectKey]: discarded.entry,
-              },
-            },
-          };
-        });
-      } catch (recordError) {
-        logExceptInTest(
-          '[restoreDeletedGitLabWebhooks] Failed to record discarded hook for retry',
-          {
-            integrationId: input.integration.id,
-            projectId: discarded.projectId,
-            hookId: discarded.hookId,
-            error: recordError instanceof Error ? recordError.message : String(recordError),
-          }
-        );
-      }
+      await recordOrphanedWebhookForRetry({
+        integrationId: input.integration.id,
+        projectId: discarded.projectId,
+        hookId: discarded.hookId,
+        entry: discarded.entry,
+        logMessage: '[restoreDeletedGitLabWebhooks] Failed to record discarded hook for retry',
+      });
     }
   }
   return result.errors;
-}
-
-function readSelectedGitLabProjectIds(config: unknown): number[] {
-  if (
-    config === null ||
-    typeof config !== 'object' ||
-    Array.isArray(config) ||
-    !('selected_repository_ids' in config)
-  ) {
-    return [];
-  }
-  const rawIds = config.selected_repository_ids;
-  if (!Array.isArray(rawIds)) return [];
-  const ids: number[] = [];
-  for (const entry of rawIds) {
-    const parsed =
-      typeof entry === 'number'
-        ? entry
-        : typeof entry === 'string' && /^[1-9][0-9]*$/.test(entry)
-          ? Number(entry)
-          : Number.NaN;
-    if (Number.isSafeInteger(parsed) && parsed > 0) ids.push(parsed);
-  }
-  return ids;
 }
 
 export async function cleanupManagedGitLabWebhooksForOwner(input: {
@@ -945,7 +949,9 @@ export async function cleanupManagedGitLabWebhooksForOwner(input: {
         .where(eq(agent_configs.id, input.agentConfigId))
         .limit(1);
       if (liveConfig && liveConfig.configRevision !== input.expectedConfigRevision) {
-        const liveSelectedIds = readSelectedGitLabProjectIds(liveConfig.config);
+        const liveSelectedIds = gitLabSelectionEntries(liveConfig.config)
+          .selected.map(parseLegacyGitLabProjectId)
+          .filter((projectId): projectId is number => projectId !== null);
         const deletedSet = new Set(result.deletedProjectIds);
         const projectsToRestore = liveSelectedIds.filter(id => deletedSet.has(id));
         if (projectsToRestore.length > 0) {

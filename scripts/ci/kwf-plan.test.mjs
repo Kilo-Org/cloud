@@ -34,7 +34,12 @@ import {
 import { discoverMobileFsReadingTestPaths } from './mobile-fs-reading-tests.mjs';
 import { isMobileRelatedSourceFile } from './mobile-related-input.mjs';
 import { buildSelectedObligations, rowsByFamily } from './selected-obligations.mjs';
-import { GHA_DELEGATED_CI_OBLIGATIONS, buildNativePlan, validateNativePlan } from './kwf-plan.mjs';
+import {
+  GHA_DELEGATED_CI_OBLIGATIONS,
+  POLICY_FILE_RE,
+  buildNativePlan,
+  validateNativePlan,
+} from './kwf-plan.mjs';
 import { resolveTaskCommand } from './kwf-task.mjs';
 import {
   computeWebShardProfiles,
@@ -346,8 +351,8 @@ function runMobileDetect(dir, scratchDir, { event, base, headSha, forceFull }) {
   return parseOutputFile(outFile);
 }
 
-function extensionSelection(changedFiles, event, effectiveFull) {
-  if (effectiveFull) return { extension: true, extensionE2e: true, forceFull: true };
+function extensionSelection(changedFiles, event, forceFull) {
+  if (forceFull) return { extension: true, extensionE2e: true, forceFull: true };
   const hit = name =>
     changedFiles.some(file =>
       EXT_PATTERNS[name].some(pattern => matchesFilterPattern(file, pattern))
@@ -511,12 +516,11 @@ const CASES = [
           `conservative full mobile obligation ${identity}`
         );
       }
-      for (const identity of EXTENSION_IDENTITIES) {
-        assert.ok(
-          suites['extension-ci'].obligations.includes(`extension/${identity}`),
-          `conservative full extension obligation ${identity}`
-        );
-      }
+      assert.deepEqual(
+        suites['extension-ci'].obligations,
+        [],
+        'planner policy changes without extension inputs do not select hosted e2e'
+      );
       for (let shard = 1; shard <= FULL_WEB_SHARDS.length; shard++) {
         assert.ok(
           suites.ci.obligations.includes(`web-test/shard-${shard}`),
@@ -531,7 +535,7 @@ const CASES = [
       }
       assert.ok(suites.ci.obligations.includes('uts-postgres/identity-store-1'));
       assert.equal(suites.ci.disposition, 'execute');
-      assert.equal(suites['extension-ci'].disposition, 'unsupported');
+      assert.equal(suites['extension-ci'].disposition, 'not_applicable');
       assert.equal(suites['kilo-mcp-catalog'].disposition, 'execute');
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
     },
@@ -544,7 +548,7 @@ const CASES = [
     spot: plan => {
       const suites = normalizeSuites(plan);
       assert.equal(suites['kilo-app-ci'].obligations.length, MOBILE_IDENTITIES.length);
-      assert.equal(suites['extension-ci'].obligations.length, EXTENSION_IDENTITIES.length);
+      assert.deepEqual(suites['extension-ci'].obligations, []);
       assert.equal(
         suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
         FULL_WEB_SHARDS.length
@@ -662,11 +666,7 @@ for (const caseDef of CASES) {
       .split('\0')
       .filter(Boolean);
 
-    const policyChanged = changedFiles.some(file =>
-      /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/.test(
-        file
-      )
-    );
+    const policyChanged = changedFiles.some(file => POLICY_FILE_RE.test(file));
     const effectiveFull = caseDef.forceFull === true || policyChanged;
     const input = {
       version: 1,
@@ -743,13 +743,18 @@ for (const caseDef of CASES) {
         mobileInput.testGuardFiles = guardFiles;
       }
     }
-    const extensionInput = extensionSelection(changedFiles, caseDef.event, effectiveFull);
+    const extensionInput = extensionSelection(
+      changedFiles,
+      caseDef.event,
+      caseDef.forceFull === true
+    );
     const expectedDoc = buildSelectedObligations({
       eventName: caseDef.event,
       baseSha: base,
       headSha,
       baseValid: true,
       full: effectiveFull,
+      extensionFull: caseDef.forceFull === true,
       mainReused: false,
       kwfReceiptReused: false,
       fork: false,
@@ -1810,6 +1815,8 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
   const { dir, base, git } = fixture;
   const policyPaths = [
     '.github/actions/pnpm-store/action.yml',
+    '.github/workflows/ci.yml',
+    '.github/workflows/extension-ci.yml',
     'scripts/typecheck-all.sh',
     'scripts/lint-all.sh',
     'services/uts/scripts/ci-postgres.ts',
@@ -1843,10 +1850,30 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
         MOBILE_IDENTITIES.length,
         `${rel} triggers full mobile planning`
       );
+      const extension = extensionSelection([rel], 'pull_request', false);
+      const expectedExtension = [];
+      if (extension.extension)
+        expectedExtension.push('extension/build-firefox', 'extension/verify');
+      if (extension.extensionE2e) {
+        for (const shard of [1, 2, 3, 4]) {
+          expectedExtension.push(`extension/e2e-chrome-${shard}/4`);
+        }
+      }
+      assert.deepEqual(
+        suites['extension-ci'].obligations,
+        expectedExtension.sort(),
+        `${rel} keeps extension selection on its own path filters`
+      );
+      const expectedDisposition =
+        expectedExtension.length === 0
+          ? 'not_applicable'
+          : extension.extensionE2e
+            ? 'unsupported'
+            : 'execute';
       assert.equal(
-        suites['extension-ci'].obligations.length,
-        EXTENSION_IDENTITIES.length,
-        `${rel} triggers full extension planning`
+        suites['extension-ci'].disposition,
+        expectedDisposition,
+        `${rel} extension suite disposition matches its selected profiles`
       );
       assert.equal(
         suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
@@ -1855,6 +1882,199 @@ test('sensitive CI policy paths trigger conservative full planning', () => {
       );
       assert.deepEqual(suites['kilo-mcp-catalog'].obligations, ['catalog/pr']);
     }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('non-CI workflow changes do not force hosted extension e2e planning', () => {
+  const { dir, base, git } = fixture;
+  const workflowPaths = [
+    '.github/workflows/deploy-production.yml',
+    '.github/workflows/deploy-workers.yml',
+  ];
+  try {
+    for (const rel of workflowPaths) {
+      git(['reset', '--quiet', '--hard', base]);
+      git(['clean', '--quiet', '-f']);
+      const target = join(dir, rel);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, '// touched deploy workflow\n');
+      git(['add', '-A']);
+      git(['commit', '--quiet', '-m', `touch ${rel}`]);
+      const headSha = git(['rev-parse', 'HEAD']).trim();
+      const plan = buildNativePlan(
+        {
+          version: 1,
+          event: 'pull_request',
+          repo: 'Kilo-Org/cloud',
+          testedSha: headSha,
+          baseSha: base,
+          policySha: base,
+          prNumber: 1,
+        },
+        { cwd: dir, policyRoot: repoRoot }
+      );
+      assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] }, rel);
+      const suites = normalizeSuites(plan);
+      assert.equal(
+        suites['extension-ci'].disposition,
+        'not_applicable',
+        `${rel} does not select the hosted extension e2e suite`
+      );
+      assert.deepEqual(
+        suites['extension-ci'].obligations,
+        [],
+        `${rel} has no extension obligations`
+      );
+      assert.equal(
+        plan.tasks.some(task => task.suite === 'extension-ci'),
+        false,
+        `${rel} emits no extension tasks`
+      );
+      assert.ok(
+        !MOBILE_IDENTITIES.every(id => suites['kilo-app-ci'].obligations.includes(`mobile/${id}`)),
+        `${rel} does not force full mobile planning`
+      );
+      assert.notEqual(
+        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
+        FULL_WEB_SHARDS.length,
+        `${rel} does not force full web planning`
+      );
+      assert.equal(suites.ci.disposition, 'execute', `${rel} keeps native CI executable`);
+    }
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('pull request planning diffs from the merge base when the base branch advanced', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    mkdirSync(join(dir, 'docs'), { recursive: true });
+    writeFileSync(join(dir, 'docs/pr-note.md'), '# pull request change\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'pull request change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', base]);
+    writeFileSync(join(dir, 'apps/extension/src/index.ts'), 'export const ext = 3;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'main extension change']);
+    const advancedBase = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', headSha]);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: advancedBase,
+        policySha: base,
+        prNumber: 1,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    assert.equal(
+      plan.baseSha,
+      base,
+      'plan diffs against the branch point, not the advanced base tip'
+    );
+    const suites = normalizeSuites(plan);
+    assert.equal(
+      suites['extension-ci'].disposition,
+      'not_applicable',
+      'main branch commits after the branch point do not select the extension suite'
+    );
+    assert.deepEqual(suites['extension-ci'].obligations, []);
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('push rewind plans against the supplied before sha instead of merge base', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const original = git(['show', `${base}:apps/extension/src/index.ts`]);
+    writeFileSync(join(dir, 'apps/extension/src/index.ts'), 'export const ext = 3;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'extension change']);
+    const testedSha = git(['rev-parse', 'HEAD']).trim();
+    writeFileSync(join(dir, 'apps/extension/src/index.ts'), original);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'revert extension change']);
+    const previousTip = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', testedSha]);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'push',
+        repo: 'Kilo-Org/cloud',
+        testedSha,
+        baseSha: previousTip,
+        policySha: base,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    assert.equal(plan.baseSha, previousTip, 'push keeps its supplied before sha as the diff base');
+    const suites = normalizeSuites(plan);
+    assert.ok(
+      suites['extension-ci'].obligations.length > 0,
+      'rewinding to a commit with extension changes still selects the extension suite'
+    );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('pull request planning fails closed when the head is the merge base of an advanced base', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    mkdirSync(join(dir, 'docs'), { recursive: true });
+    writeFileSync(join(dir, 'docs/pr-note.md'), '# pull request change\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'pull request change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+
+    writeFileSync(join(dir, 'docs/base-note.md'), '# base advance\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'base advance']);
+    const advancedBase = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', headSha]);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: advancedBase,
+        policySha: base,
+        prNumber: 2,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    assert.equal(plan.baseSha, null, 'a self-diff base fails closed instead of skipping changes');
+    const suites = normalizeSuites(plan);
+    assert.ok(
+      suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'),
+      'invalid base selection keeps conservative extension e2e coverage'
+    );
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

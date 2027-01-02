@@ -50,8 +50,13 @@ const PROFILE_VALUES = new Set(['fast', 'normal', 'postgres', 'isolated', 'hoste
 const DISPOSITIONS = new Set(['execute', 'not_applicable', 'unsupported']);
 const EVENTS = new Set(['pull_request', 'merge_group', 'push']);
 const SUPPORTED_REPO = 'Kilo-Org/cloud';
-const POLICY_FILE_RE =
-  /^(?:\.github\/(?:workflows|actions)\/.+|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
+// Only workflows that select or call a native CI suite are planner policy
+// inputs. Deployment and release workflows do not gate extension or mobile
+// obligations, and treating every workflow as policy forces hosted Chrome e2e
+// shards into unrelated pull requests whose native extension suite then cannot
+// execute.
+export const POLICY_FILE_RE =
+  /^(?:\.github\/(?:actions\/.+|workflows\/(?:ci|kilo-app-ci|extension-ci|kilo-mcp-catalog|publish-ci-pnpm-seed|uts-production-migrations)\.ya?ml)|scripts\/ci\/.+|scripts\/(?:affected-workspaces|changed-dependencies|ci-wiring-suites|validate|build-key-inputs|harness-sdk-build-key|trpc-declaration-key|ttsc-plugin-key)\.mjs|scripts\/changed-workspaces\.sh|scripts\/(?:typecheck-all|lint-all)\.sh|services\/uts\/scripts\/ci-postgres\.ts)$/;
 const TASK_KEY_RE = /^[a-zA-Z0-9._:/-]{1,256}$/;
 
 const INPUT_KEYS = new Set([
@@ -219,6 +224,25 @@ function verifyTestedCheckout(testedSha, cwd) {
   if (head !== testedSha) {
     fail(`tested checkout HEAD ${head} does not equal testedSha ${testedSha}`);
   }
+}
+
+function resolveDiffBase(baseSha, testedSha, event, cwd) {
+  if (!baseSha || !commitExists(baseSha, cwd)) return baseSha;
+  // Only pull_request maps its supplied base tip to the branch point. Push
+  // supplies PUSH_BEFORE_SHA (a rewind target can be an ancestor of the
+  // previous tip) and merge_group supplies resolve-base-sha.mjs's cumulative
+  // queue base; reducing either to a merge base would hide reverted paths.
+  if (event !== 'pull_request') return baseSha;
+  // A pull request's base branch tip can advance past the branch point. Diffing
+  // against that tip directly reports main's later commits as changes in the
+  // pull request, which can spuriously select unrelated suites. Plan against
+  // the merge base when it is available, and fail closed if the merge base is
+  // the tested commit itself (the head is an ancestor of the base tip) rather
+  // than diffing a commit against itself.
+  const mergeBase = git(['merge-base', baseSha, testedSha], cwd).trim();
+  if (!mergeBase || !commitExists(mergeBase, cwd)) return baseSha;
+  if (mergeBase === testedSha && baseSha !== testedSha) return '';
+  return mergeBase;
 }
 
 function changedFilesFromGit(baseSha, testedSha, cwd) {
@@ -1223,8 +1247,8 @@ export function buildNativePlan(rawInput, options = {}) {
   const repoDir = options.cwd ?? process.cwd();
   const policyRoot =
     options.policyRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-  const baseSha = input.baseSha;
   verifyTestedCheckout(input.testedSha, repoDir);
+  const baseSha = resolveDiffBase(input.baseSha, input.testedSha, input.event, repoDir);
   const baseValid = typeof baseSha === 'string' && commitExists(baseSha, repoDir);
   const changedFiles =
     input.changedFiles !== undefined
@@ -1277,7 +1301,7 @@ export function buildNativePlan(rawInput, options = {}) {
     changedFiles,
     event: input.event,
     baseValid,
-    effectiveFull,
+    effectiveFull: input.forceFull,
   });
   const catalogSelection = selectCatalog({
     policyRoot,
@@ -1293,6 +1317,7 @@ export function buildNativePlan(rawInput, options = {}) {
     headSha: input.testedSha,
     baseValid,
     full: effectiveFull,
+    extensionFull: input.forceFull,
     mainReused: false,
     kwfReceiptReused: false,
     fork: false,

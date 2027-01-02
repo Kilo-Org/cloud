@@ -7,7 +7,7 @@ import { type StoredChatBackend } from './backend-store';
 import { backendTargetId, CREDITS_FAILURE_KEY } from './backend-target';
 import { asMessages } from './turns';
 import { chatFlagBehind, type ChatFlagName } from './chat-flag';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 
@@ -743,6 +743,12 @@ const answerText = (sessionId: string) =>
     .join('');
 
 let opened = '';
+
+afterEach(async () => {
+  /* Every test releases the chats it opened, including synthetic ids a test
+     handed to storedChat/enterChat, so no session or state survives it. */
+  await releaseEveryChat();
+});
 
 beforeEach(async () => {
   /* A test that moved a chat leaves its old id pointing at the new session;
@@ -3801,6 +3807,10 @@ describe('a question asked before the session has opened', () => {
     await settled();
 
     expect(asked).toEqual([{ sessionId: 'later', text: 'typed early' }]);
+
+    await releaseChat('later');
+    expect(released).toContain('later');
+    expect(snapshotOf('later').status).toBe('opening');
   });
 
   it('says so rather than reporting success when the chat is not there', async () => {

@@ -42,6 +42,7 @@ const READY_EXPORT: Export = {
   id: 'export-2',
   status: 'ready',
   requestedAt: '2026-11-11T10:00:00Z',
+  expiresAt: null,
   failureMessage: null,
 };
 

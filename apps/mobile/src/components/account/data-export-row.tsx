@@ -1,4 +1,5 @@
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
+import { getUserDataExportDisplayStatus } from '@kilocode/uts-contracts';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
@@ -31,10 +32,11 @@ export function ExportRow({
   onRequestCode: () => void;
 }>) {
   const { t } = useTranslation();
+  const displayStatus = getUserDataExportDisplayStatus(dataExport);
   // Only a ready artifact has anything to fetch; the export worker owns every
   // other status and no retry here can move it along.
-  const ready = dataExport.status === 'ready';
-  const statusKey = lookup(STATUS_KEYS, dataExport.status) ?? 'common.failed';
+  const ready = displayStatus === 'ready';
+  const statusKey = lookup(STATUS_KEYS, displayStatus) ?? 'common.failed';
 
   return (
     <ConfigureRow

@@ -19,7 +19,13 @@ import { ExportRow } from './data-export-row';
 /** The ready row every download test starts from. */
 function readyExport(): Export[] {
   return [
-    { id: 'export-2', status: 'ready', requestedAt: '2026-11-11T10:00:00Z', failureMessage: null },
+    {
+      id: 'export-2',
+      status: 'ready',
+      requestedAt: '2026-11-11T10:00:00Z',
+      expiresAt: null,
+      failureMessage: null,
+    },
   ];
 }
 
@@ -66,6 +72,7 @@ describe('DataExportScreen', () => {
         id: 'export-1',
         status: 'processing',
         requestedAt: '2026-11-12T10:00:00Z',
+        expiresAt: null,
         failureMessage: null,
       },
       ...readyExport(),
@@ -74,6 +81,28 @@ describe('DataExportScreen', () => {
 
     expect(button(root, 'Get code')).toBeDefined();
     expect(texts(root)).toEqual(expect.arrayContaining(['Preparing', 'Ready to download']));
+  });
+
+  it('shows an expired ready export as expired without a download-code button', async () => {
+    state.exports = [
+      {
+        id: 'export-4',
+        status: 'ready',
+        requestedAt: '2026-11-12T10:00:00Z',
+        expiresAt: '2020-01-01T00:00:00Z',
+        failureMessage: null,
+      },
+    ];
+    const root = await mount();
+
+    expect(texts(root)).toContain('Download expired');
+    expect(
+      root.findAll(
+        node =>
+          Object.is(node.type, BUTTON) &&
+          node.findAll(child => child.props.children === 'Get code').length > 0
+      )
+    ).toHaveLength(0);
   });
 
   it('shows a rejected code request under the list while no challenge is open', async () => {
@@ -124,6 +153,7 @@ describe('DataExportScreen', () => {
         id: 'export-3',
         status: 'failed',
         requestedAt: '2026-11-12T10:00:00Z',
+        expiresAt: null,
         failureMessage: 'The artifact could not be produced',
       },
     ];

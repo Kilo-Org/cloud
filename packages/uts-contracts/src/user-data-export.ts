@@ -30,6 +30,7 @@ export const USER_DATA_EXPORT_UTS_ROUTES = {
 export type UserDataExportUtsRouteName = keyof typeof USER_DATA_EXPORT_UTS_ROUTES;
 
 export {
+  getUserDataExportDisplayStatus,
   isActiveUserDataExportStatus,
   isLeasedUserDataExportStatus,
   USER_DATA_EXPORT_ACTIVE_STATUS_SQL,
@@ -39,6 +40,7 @@ export {
   USER_DATA_EXPORT_STATUS_SQL,
   USER_DATA_EXPORT_STATUSES,
   type UserDataExportActiveStatus,
+  type UserDataExportDisplayStatus,
   type UserDataExportLeasedStatus,
   type UserDataExportStatus,
 } from './user-data-export-status';

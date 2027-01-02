@@ -1,7 +1,9 @@
+import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
 import { describe, expect, it } from 'vitest';
 
 import {
   ACTION_REQUIRED_KEYS,
+  isSupportedActionRequiredReason,
   RECOVERY_KIND,
   resolveActionRequiredPresentation,
 } from './action-required-keys';
@@ -211,6 +213,30 @@ describe('resolveActionRequiredPresentation fixture replay', () => {
     } finally {
       actionableKeys[reason] = savedKeys;
       recoveryKinds[reason] = savedRecoveryKind;
+    }
+  });
+
+  it('accepts only reasons present in the shared classifier and both mobile maps', () => {
+    for (const reason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
+      expect(isSupportedActionRequiredReason(reason)).toBe(true);
+    }
+    for (const fixture of NEWER_SERVER_FIXTURES) {
+      expect(isSupportedActionRequiredReason(fixture.reason)).toBe(false);
+    }
+  });
+
+  it('keeps both mobile catalog maps in lockstep with the shared canonical reason list', () => {
+    const canonicalReasons = [...CODE_REVIEW_ACTION_REQUIRED_REASONS].sort();
+    const actionableReasons = Object.keys(ACTION_REQUIRED_KEYS).sort();
+    const recoveryReasons = Object.keys(RECOVERY_KIND).sort();
+
+    expect(actionableReasons).toEqual(canonicalReasons);
+    expect(recoveryReasons).toEqual(canonicalReasons);
+    for (const reason of CODE_REVIEW_ACTION_REQUIRED_REASONS) {
+      const actual = resolveActionRequiredPresentation(reason);
+      expect(actual.keys).toBe(ACTION_REQUIRED_KEYS[reason]);
+      expect(actual.recoveryKind).toBe(RECOVERY_KIND[reason]);
+      expect(actual.keys.description).toBeDefined();
     }
   });
 

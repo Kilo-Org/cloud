@@ -62,7 +62,7 @@ export const RECOVERY_KIND = {
   repeated_repository_clone_timeout: 'support',
 } satisfies Record<CodeReviewActionRequiredReason, ActionRequiredRecoveryKind>;
 
-export type ActionRequiredKeys = {
+type ActionRequiredKeys = {
   title: string;
   description?: string;
   recoveryLabel: string;
@@ -82,12 +82,18 @@ export type ActionRequiredPresentation = {
   recoveryKind: ActionRequiredRecoveryKind;
 };
 
-export function resolveActionRequiredPresentation(reason: string): ActionRequiredPresentation {
-  if (
+export function isSupportedActionRequiredReason(
+  reason: string
+): reason is CodeReviewActionRequiredReason {
+  return (
     isCodeReviewActionRequiredReason(reason) &&
     Object.hasOwn(ACTION_REQUIRED_KEYS, reason) &&
     Object.hasOwn(RECOVERY_KIND, reason)
-  ) {
+  );
+}
+
+export function resolveActionRequiredPresentation(reason: string): ActionRequiredPresentation {
+  if (isSupportedActionRequiredReason(reason)) {
     return {
       keys: ACTION_REQUIRED_KEYS[reason],
       recoveryKind: RECOVERY_KIND[reason],

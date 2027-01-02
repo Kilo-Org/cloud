@@ -107,7 +107,8 @@ async function shareLookupRead<T>(read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw error;
+    if ((error instanceof Error || error instanceof DOMException) && error.name === 'AbortError')
+      throw error;
     throw new ShareLookupUnavailableError();
   }
 }

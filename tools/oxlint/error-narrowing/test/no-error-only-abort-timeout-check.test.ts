@@ -6,16 +6,50 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
-const oxlintBinary = path.join(
-  fixtureDirectory,
-  '..',
-  '..',
-  '..',
-  '..',
-  'node_modules',
-  '.bin',
-  'oxlint'
-);
+const repositoryRoot = path.join(fixtureDirectory, '..', '..', '..', '..');
+const oxlintBinary = path.join(repositoryRoot, 'node_modules', '.bin', 'oxlint');
+
+const stripJsonComments = (input: string): string => {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index];
+    if (inString) {
+      output += char;
+      if (escaped) {
+        escaped = false;
+      } else if (char === '\\') {
+        escaped = true;
+      } else if (char === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      output += char;
+      continue;
+    }
+    if (char === '/' && input[index + 1] === '/') {
+      while (index < input.length && input[index] !== '\n') {
+        index++;
+      }
+      output += '\n';
+      continue;
+    }
+    if (char === '/' && input[index + 1] === '*') {
+      index += 2;
+      while (index < input.length && !(input[index] === '*' && input[index + 1] === '/')) {
+        index++;
+      }
+      index++;
+      continue;
+    }
+    output += char;
+  }
+  return output;
+};
 
 type OxlintOutput = {
   readonly diagnostics: readonly {
@@ -77,4 +111,31 @@ test('accepts DOMException-aware checks, other names, and non-name properties', 
 
   assert.deepEqual(report.diagnostics, []);
   assert.equal(exitCode, 0);
+});
+
+test('enables the rule across services and packages while excluding tests and fixtures', () => {
+  const config = JSON.parse(
+    stripJsonComments(readFileSync(path.join(repositoryRoot, '.oxlintrc.json'), 'utf8'))
+  ) as {
+    readonly overrides: readonly {
+      readonly files?: readonly string[];
+      readonly excludeFiles?: readonly string[];
+      readonly rules?: Readonly<Record<string, string>>;
+    }[];
+  };
+  const override = config.overrides.find(
+    candidate => candidate.rules?.['error-narrowing/no-error-only-abort-timeout-check'] === 'error'
+  );
+
+  assert.ok(override);
+  assert.deepEqual([...(override.files ?? [])].sort(), ['packages/**/*.ts', 'services/**/*.ts']);
+  for (const pattern of [
+    '**/*.test.ts',
+    '**/__tests__/**/*.ts',
+    '**/test/**/*.ts',
+    '**/tests/**/*.ts',
+    '**/fixtures/**/*.ts',
+  ]) {
+    assert.ok(override.excludeFiles?.includes(pattern), `missing exclusion: ${pattern}`);
+  }
 });

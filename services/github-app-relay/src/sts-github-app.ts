@@ -279,7 +279,8 @@ type BoundedJsonRead =
 function readFailureReason(error: unknown, signal: AbortSignal): 'aborted' | 'stream_error' {
   if (
     signal.aborted ||
-    (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError'))
+    ((error instanceof Error || error instanceof DOMException) &&
+      (error.name === 'AbortError' || error.name === 'TimeoutError'))
   ) {
     return 'aborted';
   }

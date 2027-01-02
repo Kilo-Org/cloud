@@ -343,7 +343,8 @@ export class GithubAppTokens {
         GITHUB_FETCH_TIMEOUT_MS
       );
     } catch (error) {
-      const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      const timedOut =
+        (error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError';
       throw new GithubTransportError(
         timedOut ? 'github request timed out' : 'github request failed'
       );

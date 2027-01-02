@@ -953,7 +953,9 @@ export async function captureIdleWorkspaceSnapshot(input: {
       ? await captureBounded(signal)
       : await withTimeoutSignal(timeoutMs, captureBounded, signal);
   if (outcome.kind === 'aborted') {
-    const timedOut = outcome.reason instanceof Error && outcome.reason.name === 'TimeoutError';
+    const timedOut =
+      (outcome.reason instanceof Error || outcome.reason instanceof DOMException) &&
+      outcome.reason.name === 'TimeoutError';
     logCapture('provider_result', {
       status: 'failed',
       reason: timedOut ? 'timeout' : 'aborted',

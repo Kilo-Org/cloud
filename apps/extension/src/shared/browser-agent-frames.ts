@@ -529,8 +529,6 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       }
     }
 
-    let documentRootSeen = false;
-
     const visit = (node: AxNode, atDepth: number, nested: boolean): void => {
       if (lines.length >= (input.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)) {
         truncated = true;
@@ -540,24 +538,32 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
       const role = collapseWhitespace(axText(node.role));
 
-      // A nested document root belongs to a child frame, never to this tree:
-      // Only the tree's own root, the first top-level document root, may render.
-      if (role === 'RootWebArea') {
-        if (nested || documentRootSeen) {
-          return;
-        }
-
-        documentRootSeen = true;
+      // A nested document root belongs to a child frame, never to this tree.
+      if (nested && role === 'RootWebArea') {
+        return;
       }
       const name = collapseWhitespace(axText(node.name)).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
       const backendNodeId = node.backendDOMNodeId;
       const ownerFrameId = backendNodeId === undefined ? undefined : owners.get(backendNodeId);
       const withheldOrigin =
         ownerFrameId === undefined ? undefined : input.withheld.get(ownerFrameId);
+      const readableTree =
+        ownerFrameId === undefined ? undefined : input.readableTrees.get(ownerFrameId);
       const interactive = INTERACTIVE_ROLES.has(role);
       const textRole = TEXT_ROLES.has(role);
       const ignored = node.ignored === true;
       const linesBefore = lines.length;
+
+      // Neither an unreadable frame node's label nor its inlined children may render.
+      const unreadableFrameNode =
+        (ownerFrameId !== undefined &&
+          readableTree === undefined &&
+          withheldOrigin === undefined) ||
+        (ownerFrameId === undefined && FRAME_ROLES.has(role));
+
+      if (unreadableFrameNode) {
+        return;
+      }
 
       if (!ignored && withheldOrigin === undefined) {
         if (textRole) {
@@ -605,8 +611,6 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       }
 
       if (ownerFrameId !== undefined) {
-        const readableTree = input.readableTrees.get(ownerFrameId);
-
         if (readableTree !== undefined) {
           // A frame read through its own session has its own node-id space; use that session's owner map when present.
           const childOwners =
@@ -621,17 +625,8 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
             depthBudget,
             childDepth
           );
-          return;
         }
 
-        // A known child frame with no tree of its own is not readable.
-        // Its inlined copy in the parent tree must not fall through to the snapshot.
-        return;
-      }
-
-      // A frame node that matches no known frame was never read or withheld.
-      // Its inlined copy in the parent tree must not fall through to the snapshot.
-      if (FRAME_ROLES.has(role)) {
         return;
       }
 
@@ -644,10 +639,13 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
       }
     };
 
-    for (const node of nodes) {
-      if (!childIds.has(node.nodeId)) {
-        visit(node, depth, false);
-      }
+    // Only the tree's own root may render; other top-level nodes belong to another document.
+    const topLevel = nodes.filter(node => !childIds.has(node.nodeId));
+    const root =
+      topLevel.find(node => collapseWhitespace(axText(node.role)) === 'RootWebArea') ?? topLevel[0];
+
+    if (root !== undefined) {
+      visit(root, depth, false);
     }
   };
 

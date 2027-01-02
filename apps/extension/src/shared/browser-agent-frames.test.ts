@@ -928,6 +928,102 @@ describe('scoped snapshot', () => {
     expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
   });
 
+  it('ignores an extra top-level subtree that is not a document root', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+        { backendDOMNodeId: 5, childIds: ['6'], nodeId: '5', role: { value: 'generic' } },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'other document text' },
+          nodeId: '6',
+          role: { value: 'StaticText' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
+  it('ignores an extra top-level subtree that precedes the document root', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        { backendDOMNodeId: 5, childIds: ['6'], nodeId: '5', role: { value: 'generic' } },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'other document text' },
+          nodeId: '6',
+          role: { value: 'StaticText' },
+        },
+        { backendDOMNodeId: 1, childIds: ['2'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
+  it('never renders the label or inlined children of an unknown frame node', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
+      readableTrees: new Map(),
+      topNodes: [
+        { backendDOMNodeId: 1, childIds: ['2', '4'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+        {
+          backendDOMNodeId: 10,
+          childIds: ['5'],
+          name: { value: 'frame label' },
+          nodeId: '4',
+          role: { value: 'Iframe' },
+        },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'frame body' },
+          nodeId: '5',
+          role: { value: 'StaticText' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
+  it('never renders the label or inlined children of a known frame with no tree', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map([[10, 'f1']]),
+      readableTrees: new Map(),
+      topNodes: [
+        { backendDOMNodeId: 1, childIds: ['2', '4'], nodeId: '1', role: { value: 'RootWebArea' } },
+        { backendDOMNodeId: 2, name: { value: 'Submit' }, nodeId: '2', role: { value: 'button' } },
+        {
+          backendDOMNodeId: 10,
+          childIds: ['5'],
+          name: { value: 'frame label' },
+          nodeId: '4',
+          role: { value: 'Iframe' },
+        },
+        {
+          backendDOMNodeId: 11,
+          name: { value: 'frame body' },
+          nodeId: '5',
+          role: { value: 'StaticText' },
+        },
+      ],
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
   it('nests lines, spliced frames and withheld frames only under printed lines', () => {
     const topNodes = [
       {

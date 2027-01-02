@@ -307,6 +307,7 @@ describe('cleanup', () => {
       orgs: [{ organizationId: 'kept-org' }],
       isLoading: false,
       isError: false,
+      selectionStatus: 'organization' as const,
     };
     expect(planOrgFenceAction(fence)).toBe('privacy');
     expect(planOrgFenceAction({ ...fence, isLoading: true })).toBe('none');
@@ -314,7 +315,13 @@ describe('cleanup', () => {
       'confirmed'
     );
     expect(
-      planOrgFenceAction({ organizationId: null, orgs: [], isLoading: false, isError: false })
+      planOrgFenceAction({
+        organizationId: null,
+        orgs: [],
+        isLoading: false,
+        isError: false,
+        selectionStatus: 'organization',
+      })
     ).toBe('confirmed');
     // An offline or not-yet-fetched list (orgs undefined) is not a lost org.
     expect(
@@ -323,6 +330,7 @@ describe('cleanup', () => {
         orgs: undefined,
         isLoading: false,
         isError: false,
+        selectionStatus: 'organization',
       })
     ).toBe('none');
   });
@@ -333,12 +341,14 @@ describe('cleanup', () => {
       orgs: [{ organizationId: 'kept-org' }],
       isLoading: false,
       isError: false,
+      selectionStatus: 'organization' as const,
     };
     const cachedPresent = {
       organizationId: 'kept-org',
       orgs: [{ organizationId: 'kept-org' }],
       isLoading: false,
       isError: false,
+      selectionStatus: 'organization' as const,
     };
     for (const status of ['signed-out', 'reading', 'awaiting-default', 'restored'] as const) {
       expect(planOrgFenceAction({ ...cachedMissing, selectionStatus: status })).toBe('none');
@@ -395,6 +405,7 @@ describe('cleanup', () => {
         orgs: undefined,
         isLoading: false,
         isError: true,
+        selectionStatus: 'restored-unverified',
       })
     ).toBe('stale');
 

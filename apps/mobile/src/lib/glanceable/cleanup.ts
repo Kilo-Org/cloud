@@ -57,8 +57,8 @@ export type GlanceableOrgFenceState = {
   orgs: readonly { organizationId: string }[] | undefined;
   isLoading: boolean;
   isError: boolean;
-  /** Canonical selection phase from organization-context; omitted callers keep prior behavior. */
-  selectionStatus?: OrganizationSelection['status'];
+  /** Canonical selection phase from organization-context. */
+  selectionStatus: OrganizationSelection['status'];
 };
 
 export type GlanceableOrgFenceAction = 'privacy' | 'stale' | 'confirmed' | 'none';
@@ -77,27 +77,25 @@ export function planOrgFenceAction(state: GlanceableOrgFenceState): GlanceableOr
     return 'stale';
   }
   const selectionStatus = state.selectionStatus;
-  if (selectionStatus !== undefined) {
-    switch (selectionStatus) {
-      case 'restored-unverified': {
-        return 'stale';
-      }
-      case 'signed-out':
-      case 'reading':
-      case 'awaiting-default':
-      case 'restored': {
-        // Cached list data can be stale or pending confirmation: never judge
-        // membership, blank, or confirm until the selection itself is settled.
-        return 'none';
-      }
-      case 'organization':
-      case 'personal-defaulted':
-      case 'personal-chosen': {
-        break;
-      }
-      default: {
-        return assertUnhandledSelectionPhase(selectionStatus);
-      }
+  switch (selectionStatus) {
+    case 'restored-unverified': {
+      return 'stale';
+    }
+    case 'signed-out':
+    case 'reading':
+    case 'awaiting-default':
+    case 'restored': {
+      // Cached list data can be stale or pending confirmation: never judge
+      // membership, blank, or confirm until the selection itself is settled.
+      return 'none';
+    }
+    case 'organization':
+    case 'personal-defaulted':
+    case 'personal-chosen': {
+      break;
+    }
+    default: {
+      return assertUnhandledSelectionPhase(selectionStatus);
     }
   }
   if (state.isLoading) {

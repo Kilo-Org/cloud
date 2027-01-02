@@ -846,6 +846,7 @@ function createHarness(
     runSetup?: PrepareDeps['runSetup'];
     releaseCleanupDeadlineMs?: number;
     runtimes?: PrepareRuntimePort;
+    runtimeEnvironment?: PrepareDeps['runtimeEnvironment'];
     runSkillInstall?: typeof processUtils.runProcess;
     spawnSetup?: ProcessSpawn;
     readRecentHistory?: PrepareDeps['readRecentHistory'];
@@ -1050,6 +1051,7 @@ function createHarness(
     onNativeDiagnostic,
     onPreparedRoute: spec => preparedRoutes.push(spec),
     runtimes,
+    runtimeEnvironment: options.runtimeEnvironment,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
     sandboxWorkload: options.sandboxWorkload,
@@ -1574,46 +1576,62 @@ describe('createPreparationManager', () => {
     expect(harness.ensureCalls()).toBe(0);
   });
 
-  it('rejects an overlay that fits until v2 adds its runtime settings before git or setup', async () => {
-    const spec = routeSpec({
-      git: { url: 'https://github.com/example/repo.git', platform: 'github' },
-      setupCommands: ['npm install'],
-    });
-    if (!spec.kilo) throw new Error('Missing Kilo config');
-    const headers = { Authorization: 'x' };
-    spec.mcp = { docs: { type: 'remote', url: 'https://example.test', headers } };
-    const size = () => {
-      const { config } = buildWorktreeKiloEnvironment(
-        spec.directory,
-        '/home/test',
-        spec.kilo!,
-        {},
-        {},
-        spec.mcp,
-        spec
-      );
-      return Buffer.byteLength(JSON.stringify(config));
-    };
-    headers.Authorization += 'x'.repeat(MAX_KILO_CONFIG_BYTES - size());
-    expect(size()).toBe(MAX_KILO_CONFIG_BYTES);
-    const previous = process.env.KILO_RUNTIME_HARNESS;
-    let harness: Harness;
-    try {
-      process.env.KILO_RUNTIME_HARNESS = 'kilo2';
-      harness = createHarness();
-    } finally {
-      if (previous === undefined) delete process.env.KILO_RUNTIME_HARNESS;
-      else process.env.KILO_RUNTIME_HARNESS = previous;
+  it.each([false, true])(
+    'rejects an overlay that fits until v2 adds runtime settings before git or setup (wakeup: %s)',
+    async wakeup => {
+      const spec = routeSpec({
+        git: { url: 'https://github.com/example/repo.git', platform: 'github' },
+        setupCommands: ['npm install'],
+        ...(wakeup ? { cloudWakeup: 'snapshot' } : {}),
+      });
+      if (!spec.kilo) throw new Error('Missing Kilo config');
+      const headers = { Authorization: 'x' };
+      spec.mcp = { docs: { type: 'remote', url: 'https://example.test', headers } };
+      const size = () => {
+        const { config } = buildWorktreeKiloEnvironment(
+          spec.directory,
+          '/home/test',
+          spec.kilo!,
+          {},
+          {},
+          spec.mcp,
+          spec
+        );
+        return Buffer.byteLength(JSON.stringify(config));
+      };
+      const target = MAX_KILO_CONFIG_BYTES - (wakeup ? 2048 : 0);
+      headers.Authorization += 'x'.repeat(target - size());
+      expect(size()).toBe(target);
+      const previous = process.env.KILO_RUNTIME_HARNESS;
+      let harness: Harness;
+      try {
+        process.env.KILO_RUNTIME_HARNESS = 'kilo2';
+        harness = createHarness(FAST_TIMERS, {
+          runtimeEnvironment: async (route, env) =>
+            route.cloudWakeup
+              ? {
+                  ...env,
+                  KILO_CLOUD_WAKEUP_PLUGIN: JSON.stringify({
+                    package: `file:///runtime/${'x'.repeat(2048)}`,
+                    options: { url: 'http://127.0.0.1:1234/wakeups' },
+                  }),
+                }
+              : env,
+        });
+      } finally {
+        if (previous === undefined) delete process.env.KILO_RUNTIME_HARNESS;
+        else process.env.KILO_RUNTIME_HARNESS = previous;
+      }
+      await harness.manager.prepare(spec);
+      expect(harness.frames.at(-1)).toMatchObject({
+        type: 'session.failed',
+        reason: 'invalid_configuration',
+      });
+      expect(harness.gitCalls).toEqual([]);
+      expect(harness.setupCalls).toEqual([]);
+      expect(harness.ensureCalls()).toBe(0);
     }
-    await harness.manager.prepare(spec);
-    expect(harness.frames.at(-1)).toMatchObject({
-      type: 'session.failed',
-      reason: 'invalid_configuration',
-    });
-    expect(harness.gitCalls).toEqual([]);
-    expect(harness.setupCalls).toEqual([]);
-    expect(harness.ensureCalls()).toBe(0);
-  });
+  );
 
   it('preserves a healthy runtime when a credential refresh exceeds the overlay limit', async () => {
     const harness = createHarness();

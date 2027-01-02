@@ -2157,7 +2157,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         }
       );
       const builtEnv = withRuntimeProfileEnvironment(env, spec);
-      validateRuntimeConfig(builtEnv, config);
+      const runtimeEnvironment = deps.runtimeEnvironment;
+      const wakeupEnv =
+        backend.kind === 'kilo2' && spec.cloudWakeup && runtimeEnvironment
+          ? await withOneRetry(
+              () =>
+                withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, () =>
+                  runtimeEnvironment(spec, builtEnv)
+                ),
+              () => !signal.aborted
+            )
+          : undefined;
+      validateRuntimeConfig(wakeupEnv ?? builtEnv, config);
       const redact = createSecretRedactor(
         inheritedEnv,
         [
@@ -2235,7 +2246,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           key,
           () =>
             withinStep('kilo_runtime', timers.kiloRuntimeStartMs, signal, async () => {
-              const env = (await deps.runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv;
+              const env = wakeupEnv ?? (await runtimeEnvironment?.(spec, builtEnv)) ?? builtEnv;
               signal.throwIfAborted();
               return deps.runtimes.ensure({
                 key,

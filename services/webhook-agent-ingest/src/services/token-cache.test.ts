@@ -336,6 +336,33 @@ describe('webhook token cache', () => {
     await waitUntil.mock.calls[0]![0];
   });
 
+  it('awaits the KV put when no waitUntil context is provided', async () => {
+    const binding = makeBinding();
+    const putGate = Promise.withResolvers<void>();
+    const putStarted = Promise.withResolvers<void>();
+    binding.put.mockImplementationOnce(async () => {
+      putStarted.resolve();
+      await putGate.promise;
+    });
+    const env = makeEnv(binding);
+    const config = makeConfig();
+    let settled = false;
+
+    const minted = mintAndCacheToken(env, config).then(result => {
+      settled = true;
+      return result;
+    });
+    await putStarted.promise;
+    // Flush microtasks and timers so an unawaited mint would observe completion.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(binding.put).toHaveBeenCalledTimes(1);
+    expect(settled).toBe(false);
+
+    putGate.resolve();
+    expect(await minted).toEqual({ token: 'minted-1', cached: false });
+    expect(settled).toBe(true);
+  });
+
   it('forwards waitUntil through getOrMintToken without waiting for the KV put', async () => {
     const binding = makeBinding();
     const putGate = Promise.withResolvers<void>();

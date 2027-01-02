@@ -341,13 +341,18 @@ export async function mintAndCacheToken(
           }
         })();
 
-        try {
-          ctx?.waitUntil(kvWrite);
-        } catch (error) {
-          logger.warn('Failed to register token cache write for background completion', {
-            triggerId: triggerConfig.triggerId,
-            errorType: error instanceof Error ? error.name : typeof error,
-          });
+        // Without waitUntil, await the write so it cannot be canceled when the caller returns.
+        if (ctx) {
+          try {
+            ctx.waitUntil(kvWrite);
+          } catch (error) {
+            logger.warn('Failed to register token cache write for background completion', {
+              triggerId: triggerConfig.triggerId,
+              errorType: error instanceof Error ? error.name : typeof error,
+            });
+          }
+        } else {
+          await kvWrite;
         }
       }
 

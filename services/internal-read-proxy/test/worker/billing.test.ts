@@ -35,6 +35,7 @@ import type { RouteExecutionOutput } from '../../src/routes';
 import { invalidateSentryProjectIdCache, SentryProjectIdCache } from '../../src/sentry/client';
 import type * as UpstreamModule from '../../src/upstream';
 import { fakeAuthDeps } from './fake-auth';
+import { parseJsonc } from './jsonc';
 import { createStsVerifier } from './workload-harness';
 import wrangler from '../../wrangler.jsonc?raw';
 
@@ -64,41 +65,6 @@ vi.mock('@kilocode/sts-contracts', async () => {
 
 const CONFIG = readConfig(env);
 const STS_BEARER = 'sts-kwf-scanner-jwt';
-
-function parseJsonc(source: string): unknown {
-  let out = '';
-  let inString = false;
-  for (let i = 0; i < source.length; i += 1) {
-    const char = source[i]!;
-    if (inString) {
-      out += char;
-      if (char === '\\') {
-        out += source[i + 1] ?? '';
-        i += 1;
-      } else if (char === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (char === '"') {
-      inString = true;
-      out += char;
-      continue;
-    }
-    if (char === '/' && source[i + 1] === '/') {
-      while (i < source.length && source[i] !== '\n') i += 1;
-      out += '\n';
-      continue;
-    }
-    if (char === ',') {
-      let next = i + 1;
-      while (next < source.length && /\s/.test(source[next]!)) next += 1;
-      if (source[next] === '}' || source[next] === ']') continue;
-    }
-    out += char;
-  }
-  return JSON.parse(out);
-}
 
 function requestUrlOf(input: RequestInfo | URL): string {
   if (typeof input === 'string') return input;

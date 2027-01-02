@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { readBoundedResponseText } from '@kilocode/app-shared/bounded-response';
 import { FEATURE_HEADER, type FeatureValue } from '@kilocode/app-shared/platforms';
 import { isSupportedLanguage, LANGUAGE_ENDONYMS } from '@/i18n/languages';
 import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
@@ -43,6 +44,8 @@ const PER_TEXT_MAX_TOKENS = 32;
 const MAX_TOKENS_PER_SOURCE_CHAR = 2;
 
 const GATEWAY_CHAT_COMPLETIONS_PATH = '/api/v1/chat/completions';
+/** Upper bound on bytes read from one gateway reply before parsing. */
+const MAX_RESPONSE_BYTES = 64 * 1024;
 const FEATURE_VALUE: FeatureValue = 'tool-summary-translation';
 
 /** Wire contract for the chat-completions response. Untrusted upstream at the entry boundary. */
@@ -174,9 +177,18 @@ async function translateItem(text: string, context: ItemRequestContext): Promise
       signal: controller.signal,
     });
     if (!response.ok) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Canceling a discarded response body may fail once the request closes.
+      }
       return null;
     }
-    const parsed = TranslationResponseSchema.safeParse(await response.json());
+    const bodyText = await readBoundedResponseText(response, MAX_RESPONSE_BYTES);
+    if (bodyText === null) {
+      return null;
+    }
+    const parsed = TranslationResponseSchema.safeParse(JSON.parse(bodyText));
     if (!parsed.success) {
       return null;
     }

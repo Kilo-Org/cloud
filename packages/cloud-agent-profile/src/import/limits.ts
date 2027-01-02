@@ -23,7 +23,8 @@ export const MAX_IMPORT_ARCHIVE_ENTRIES = 1000;
 /**
  * Expanded size allowed for a single archive entry, measured as the bytes the
  * decoder will allocate (the compressed size of a stored member, the
- * uncompressed size otherwise). Over-limit entries are reported, not dropped.
+ * uncompressed size otherwise). Over-limit entries are reported as an
+ * `entry-too-large` error issue and omitted from decoded entries.
  */
 export const MAX_IMPORT_ENTRY_EXPANDED_BYTES = 1024 * 1024;
 

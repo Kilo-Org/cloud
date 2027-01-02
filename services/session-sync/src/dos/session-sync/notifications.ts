@@ -15,6 +15,7 @@ import {
   writable,
   type Db,
   type Meta,
+  type TitleCache,
 } from './session';
 
 export function setStatus(
@@ -97,10 +98,11 @@ export function snapshot(
   type: SessionNotification['type'],
   changedAt: number,
   meta: Meta | undefined = load(db),
-  status: SessionStatus | null = meta?.deleted_at === null ? readStatus(db) : null
+  status: SessionStatus | null = meta?.deleted_at === null ? readStatus(db) : null,
+  titleCache?: TitleCache
 ): SessionNotification {
   if (!meta) throw new Error('Notification requires a stored session');
-  const title = resolveTitle(db, meta);
+  const title = titleCache ? titleCache.resolve(db, meta) : resolveTitle(db, meta);
   return {
     version: 1,
     type,

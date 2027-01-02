@@ -23,7 +23,7 @@ import type * as ChatsModule from '../../src/v1/chats.js';
 import type { V1RouteId } from '../../src/v1/scopes.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
 import { conflict, notFound, unavailable } from '../../src/v1/errors.js';
-import { admitWorkspaceCompute } from '../../src/v1/admission.js';
+import { admitWorkspaceCompute, clearBillingPolicyCache } from '../../src/v1/admission.js';
 import * as containersProvider from '../../src/sandbox-control/cloudflare-containers-provider.js';
 import * as workspaceScm from '../../src/control-plane/sandbox/workspace-scm.js';
 import type { WorkspaceSpecPayload } from '../../src/control-plane/sandbox/workspace-spec.js';
@@ -214,6 +214,7 @@ beforeEach(async () => {
   records.clear();
   clearAccountRevalidationCache();
   clearOrgRevalidationCache();
+  clearBillingPolicyCache();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
@@ -2155,6 +2156,7 @@ it('routes renewed Factory tokens through exact chat claims and the questions-on
   expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
 
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   const notEntitled = await http(fresh, 'POST', replyPath, requestBody, key('new-answer'));
   expect(notEntitled.status).toBe(403);
   await expect(notEntitled.json()).resolves.toMatchObject({
@@ -2380,6 +2382,7 @@ it('replays a settled chat turn without re-running the balance or compute gates'
   mocks.getTurn.mockResolvedValue({ messageId: 'message-1', status: 'completed' });
   mocks.balance.mockResolvedValue({ success: false, status: 402 });
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
 
   const response = await http(token, 'POST', `${CHAT}/messages`, TURN, {
     'idempotency-key': 'replay-1',
@@ -2624,6 +2627,7 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   expect(mocks.createChat).not.toHaveBeenCalled();
 
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   for (const [path, body] of [
     [`${SANDBOX}/start`, {}],
     [`${SANDBOX}/exec`, COMMAND],
@@ -2858,6 +2862,7 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
     freshAdmission: { policy: 'charged', admitted: true },
   });
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
     reason: 'managed_compute_not_paid',
@@ -2872,6 +2877,7 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
     freshAdmission: { policy: 'shadow', admitted: true },
   });
   mocks.billing.mockRejectedValue(new Error('Billing unavailable'));
+  clearBillingPolicyCache();
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
     reason: 'billing_policy_unavailable',
@@ -2911,6 +2917,7 @@ it('refuses a streamed exec replay after the workspace loses its compute entitle
   const { token } = await personalAccessToken();
   const { control } = installWorkspace();
   mocks.billing.mockResolvedValue('shadow');
+  clearBillingPolicyCache();
   mocks.claim.mockResolvedValueOnce({
     kind: 'replay',
     status: 200,

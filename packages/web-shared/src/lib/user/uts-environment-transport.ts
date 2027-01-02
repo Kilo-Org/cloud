@@ -25,6 +25,8 @@ import {
   isLoopbackStsUrl,
 } from '@kilocode/web-shared/lib/sts-deployment';
 
+import { untilAborted } from '../until-aborted';
+
 /**
  * The UTS ports of this deployment's environment, shared by every web verifier of UTS tokens.
  * Every port is the phase 3 transport that serves it; `@kilocode/verify` verifies every key set,
@@ -83,18 +85,7 @@ type ReadToken = () => Promise<string>;
 export function workloadFeedFetch(readToken: ReadToken): FeedFetch {
   return async (url, { signal, headers }) => {
     signal.throwIfAborted();
-    const aborted = Promise.withResolvers<never>();
-    const onAbort = () => aborted.reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    let token: string;
-    const reading = readToken();
-    // An abort leaves the read unfinished, so its rejection must stay handled.
-    void reading.catch(() => undefined);
-    try {
-      token = await Promise.race([reading, aborted.promise]);
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-    }
+    const token = await untilAborted(readToken(), signal);
     signal.throwIfAborted();
     return fetch(url, {
       signal,

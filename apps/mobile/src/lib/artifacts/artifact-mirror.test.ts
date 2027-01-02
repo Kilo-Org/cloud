@@ -67,6 +67,7 @@ const fakeFs = vi.hoisted(() => {
   // Paths whose delete the filesystem refuses, standing in for an entry that
   // another process holds open.
   const refusedDeletes = new Set<string>();
+  let rootLookupThrows = false;
   const appGroup = { id: 'group.com.kilocode.kiloapp', uri: 'file:///app-group' };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- vi.hoisted runs before module scope
@@ -196,6 +197,9 @@ const fakeFs = vi.hoisted(() => {
   }
 
   const Directory = vi.fn(function DirectoryMock(...parts: unknown[]) {
+    if (rootLookupThrows) {
+      throw new Error(`root unavailable: ${parts.map(String).join('/')}`);
+    }
     return entryOf(joinUri(...parts));
   });
   const File = vi.fn(function FileMock(...parts: unknown[]) {
@@ -253,6 +257,14 @@ const fakeFs = vi.hoisted(() => {
     restoreDelete: (uri: string) => {
       refusedDeletes.delete(uri);
     },
+    /** Make mirror root resolution throw until `restoreRootLookup` or a reset. */
+    failRootLookup: () => {
+      rootLookupThrows = true;
+    },
+    /** Let mirror root resolution succeed again. */
+    restoreRootLookup: () => {
+      rootLookupThrows = false;
+    },
     /** Deep, order-independent snapshot of the whole tree. */
     snapshot: () =>
       [...nodes.entries()]
@@ -266,6 +278,7 @@ const fakeFs = vi.hoisted(() => {
       directIndexWrites.length = 0;
       indexReplacements.length = 0;
       refusedDeletes.clear();
+      rootLookupThrows = false;
       paths.document = 'file:///documents';
       // The guard outlives a reset: a case that resets mid-case keeps the
       // protection, so no apply can write the index in place unnoticed.
@@ -937,5 +950,84 @@ describe('clearArtifactMirror', () => {
     expect(() => {
       clearArtifactMirror();
     }).not.toThrow();
+  });
+
+  it('fences reads after a failed clear even when the index cannot be deleted', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.refuseDelete(MIRROR_ROOT);
+    fakeFs.refuseDelete(MANIFEST_URI);
+
+    clearArtifactMirror();
+
+    expect(fakeFs.has(MANIFEST_URI)).toBe(true);
+    expect(readArtifactMirrorSnapshot()).toBeNull();
+    expect(readArtifactMirror()).toBeNull();
+
+    fakeFs.restoreDelete(MIRROR_ROOT);
+    fakeFs.restoreDelete(MANIFEST_URI);
+    applyArtifactSnapshot(snapshot);
+
+    expect(readArtifactMirror()).toEqual(snapshot);
+  });
+
+  it('deletes manifest.json directly when only the root delete fails', () => {
+    applyArtifactSnapshot(snapshotOf([{ id: 's1', files: ['f1'] }]));
+    fakeFs.refuseDelete(MIRROR_ROOT);
+
+    clearArtifactMirror();
+
+    expect(fakeFs.has(MANIFEST_URI)).toBe(false);
+    expect(fakeFs.has(SESSIONS_DIR)).toBe(true);
+    expect(readArtifactMirror()).toBeNull();
+  });
+
+  it('keeps the fence after an incomplete apply and lifts it after a complete one', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['keep', 'stale'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.refuseDelete(MIRROR_ROOT);
+    fakeFs.refuseDelete(MANIFEST_URI);
+    clearArtifactMirror();
+
+    const next = snapshotOf([{ id: 's1', files: ['keep'] }]);
+    fakeFs.seedFile(`${SESSIONS_DIR}/s1/stale`, 'stale');
+    fakeFs.refuseDelete(`${SESSIONS_DIR}/s1/stale`);
+    applyArtifactSnapshot(next);
+
+    expect(readArtifactMirrorSnapshot()).toBeNull();
+
+    fakeFs.restoreDelete(`${SESSIONS_DIR}/s1/stale`);
+    applyArtifactSnapshot(next);
+
+    expect(readArtifactMirror()).toEqual(next);
+  });
+
+  it('lifts the fence when a readable root applies a complete snapshot', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.failRootLookup();
+    clearArtifactMirror();
+    fakeFs.restoreRootLookup();
+
+    expect(readArtifactMirror()).toBeNull();
+
+    applyArtifactSnapshot(snapshot);
+
+    expect(readArtifactMirror()).toEqual(snapshot);
+  });
+
+  it('lifts the fence when a readable root clears successfully', () => {
+    const snapshot = snapshotOf([{ id: 's1', files: ['f1'] }]);
+    applyArtifactSnapshot(snapshot);
+    fakeFs.failRootLookup();
+    clearArtifactMirror();
+    fakeFs.restoreRootLookup();
+
+    expect(readArtifactMirror()).toBeNull();
+
+    clearArtifactMirror();
+    fakeFs.seedFile(MANIFEST_URI, serializeArtifactMirrorManifest(snapshot));
+
+    expect(readArtifactMirror()).toEqual(snapshot);
   });
 });

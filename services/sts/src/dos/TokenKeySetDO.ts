@@ -77,8 +77,9 @@ const KeySetDocumentSchema = z.strictObject({
   stored: z.number().int(),
   /**
    * While background rebuilds of this list fail or come back stale: the alarm retries them until
-   * `until` (the expiry of the document that first needed one), and no refresh of the list, from
-   * a read or an alarm, runs before `next`. Stored, so an eviction keeps the backoff. Null: none.
+   * `until` (the expiry of the document that first needed one), and no alarm refresh of the list
+   * runs before `next`. Stored, so an eviction keeps the background backoff; foreground reads
+   * throttle rebuilds only in memory via `#foregroundRetryAt`. Null: none.
    */
   retry: z.strictObject({ until: z.number().int(), next: z.number().int() }).nullable(),
 });
@@ -433,11 +434,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   /**
-   * The signing key of `version`: the copy this object persisted on first use, else the bootstrap
-   * secret of the configured version, which is stored only after its signature verifies against
-   * `JWKS_SNAPSHOT_PUBLIC_KEY`. The object never generates one: the snapshot verifier pins that
-   * public key, so a replacement key would sign a snapshot no verifier accepts. A restarted
-   * object therefore signs from storage, and the bootstrap secret only seeds a fresh object.
+   * Imports a snapshot signing key from PEM PKCS#8 (Ed25519) or a JSON JWK (Ed25519 OKP or
+   * ML-DSA-87 AKP).
    */
   async #importSnapshotPrivateKey(raw: string): Promise<CryptoKey | null> {
     const trimmed = raw.trim();
@@ -469,6 +467,14 @@ export class TokenKeySetDO extends DurableObject<Env> {
     return imported instanceof CryptoKey ? imported : null;
   }
 
+  /**
+   * The signing key of `version`: the copy this object persisted on first use, else the bootstrap
+   * secret of the configured version, which is stored only after its signature verifies against a
+   * matching-algorithm pin in `JWKS_SNAPSHOT_PUBLIC_KEY` or `JWKS_SNAPSHOT_PUBLIC_KEY_NEXT`. The
+   * object never generates one: the snapshot verifier pins that public key, so a replacement key
+   * would sign a snapshot no verifier accepts. A restarted object therefore signs from storage,
+   * and the bootstrap secret only seeds a fresh object.
+   */
   async #loadSnapshotKey(version: string): Promise<CryptoKey | null> {
     if (this.#snapshotKey?.version === version) return this.#snapshotKey.key;
     const name = `${SNAPSHOT_KEY_PREFIX}${version}`;

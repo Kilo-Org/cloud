@@ -18,8 +18,33 @@ export function cloneSourceRowBytes(row: CloneBatchRow): number {
   return utf8ByteLength(row.itemId) + utf8ByteLength(row.itemType) + bodyBytes;
 }
 
+/**
+ * UTF-8 byte length of `value`, matching `TextEncoder` without allocating an
+ * encoded buffer. Unpaired surrogates count as the 3-byte replacement
+ * character, as they do when encoded.
+ */
 export function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength;
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index);
+    if (codeUnit <= 0x7f) {
+      bytes += 1;
+    } else if (codeUnit <= 0x7ff) {
+      bytes += 2;
+    } else if (
+      codeUnit >= 0xd800 &&
+      codeUnit <= 0xdbff &&
+      index + 1 < value.length &&
+      value.charCodeAt(index + 1) >= 0xdc00 &&
+      value.charCodeAt(index + 1) <= 0xdfff
+    ) {
+      bytes += 4;
+      index += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 /**

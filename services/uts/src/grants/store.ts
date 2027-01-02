@@ -454,6 +454,7 @@ export function identityStoreGrants(
         organization: binding.ssoOrganizationId ?? null,
       },
       meta,
+      ...(options.waitUntil === undefined ? {} : { waitUntil: options.waitUntil }),
     });
     if (options.waitUntil !== undefined) {
       options.waitUntil.waitUntil(probe.catch(() => undefined));

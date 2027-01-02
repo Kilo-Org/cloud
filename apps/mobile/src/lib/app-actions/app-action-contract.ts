@@ -1,6 +1,9 @@
 /* eslint-disable max-lines -- the one description of the four OS actions: ids, URL grammar, payload, destinations and result shape read together */
-// The four app actions the OS surfaces (Siri, Spotlight, Shortcuts, the Action
-// button, Control Center, widget buttons) can run without opening the app.
+// The four app actions the OS surfaces can run. On iOS, the App Intents are
+// surfaced in Shortcuts and their Siri phrases; on Android, the exported
+// `KiloActionActivity` entry point is reachable from launcher shortcuts, the
+// Assistant, and other apps. Running an action brings the app forward, and
+// `StartAgent` asks the person to confirm in the app before starting.
 //
 // This module is the single description of them: their ids, their URL grammar,
 // the JSON-object payload the native bridge sends, the destination each one
@@ -91,6 +94,7 @@ export type AppActionResult =
         | 'no-repository'
         | 'not-a-pull-request'
         | 'unknown-session'
+        | 'cancelled'
         | 'start-cancelled'
         | 'start-failed';
       message: string;
@@ -106,7 +110,7 @@ export function appActionOutcome(result: AppActionResult): AppActionOutcome {
       ? 'started'
       : 'completed';
   }
-  return result.code === 'start-cancelled' ? 'cancelled' : 'refused';
+  return result.code === 'start-cancelled' || result.code === 'cancelled' ? 'cancelled' : 'refused';
 }
 
 /** The four query fields an action URL or payload can carry. */

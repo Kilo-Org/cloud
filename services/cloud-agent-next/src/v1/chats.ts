@@ -147,7 +147,7 @@ function metadataRepository(
   return {
     ...(gitUrl.hostname === 'gitlab.com'
       ? { type: 'gitlab' as const, url: gitUrl.toString() }
-      : { type: 'github' as const, repo: gitUrl.pathname.slice(1).replace(/\.git$/, '') }),
+      : { type: 'github' as const, repo: gitUrl.pathname.slice(1).replace(/\.git$/i, '') }),
     ...(row.gitBranch === null ? {} : { upstreamBranch: row.gitBranch }),
   };
 }
@@ -481,6 +481,7 @@ function queueContext(
     env,
     userId: auth.principal.userId,
     authToken: auth.token,
+    sandboxV1AdmissionVerified: true,
     ...(executionCtx === undefined ? {} : { executionCtx }),
   };
 }

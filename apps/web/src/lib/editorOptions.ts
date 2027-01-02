@@ -246,3 +246,7 @@ export const EDITOR_OPTIONS: EditorOption[] = [
 ];
 
 export const DEFAULT_EDITOR = EDITOR_OPTIONS[0]; // vscode
+
+export function formatEditorUrl(editor: EditorOption, path = ''): string {
+  return `${editor.scheme}://${editor.host}${editor.path}${path}`;
+}

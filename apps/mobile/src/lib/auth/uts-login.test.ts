@@ -207,6 +207,24 @@ describe('authorizeMobile and the optional widget signer', () => {
     expect(url.searchParams.has('login_hint')).toBe(false);
   });
 
+  it('ignores a synchronous widget key cleanup failure after a cancelled sign-in', async () => {
+    mocks.supported.mockResolvedValue(true);
+    mocks.createKey.mockResolvedValue({
+      key: 'native:development:00000000-0000-4000-8000-000000000000',
+      thumbprint: 'native-jkt',
+    });
+    mocks.deleteKey.mockImplementation(() => {
+      throw new Error('keychain unavailable');
+    });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(authorizeMobile(controller.signal)).resolves.toBeNull();
+    expect(mocks.deleteKey).toHaveBeenCalledExactlyOnceWith(
+      'native:development:00000000-0000-4000-8000-000000000000'
+    );
+  });
+
   it('discards the signing key and grant of a session the caller never persisted', async () => {
     mocks.supported.mockResolvedValue(true);
     mocks.createKey.mockResolvedValue({

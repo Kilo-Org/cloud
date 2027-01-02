@@ -6,7 +6,11 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
-import { createLinearBotLinkState } from '@/lib/bot/linear-link-state';
+import {
+  attachLinearBotLinkCookie,
+  createLinearBotLinkState,
+  rememberLinearBotLinkState,
+} from '@/lib/bot/linear-link-state';
 import { verifyLinearLinkToken } from '@/lib/bot/linear-link-token';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -124,11 +128,15 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const state = await createLinearBotLinkState({
+  const record = {
     userId: user.id,
     platformIntegrationId: integration.id,
     organizationId: verifiedToken.organizationId,
-  });
+  };
+  const state = await createLinearBotLinkState(record);
+  await rememberLinearBotLinkState(state, record);
 
-  return NextResponse.redirect(getLinearUserOAuthUrl(state));
+  const response = NextResponse.redirect(getLinearUserOAuthUrl(state));
+  await attachLinearBotLinkCookie(response, { userId: user.id, state });
+  return response;
 }

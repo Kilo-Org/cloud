@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 import { rememberUserSessionTitle } from '@/components/agents/session-detail-rename-state';
 import { __resetUserSessionTitlesForTests } from '@/components/agents/session-user-titles';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { type SshAuthMethod } from '@/lib/ssh/host-form';
 import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
@@ -55,6 +56,8 @@ const state = vi.hoisted(() => ({
   router: { push: vi.fn() },
   confirm: vi.fn(),
   removeMutate: vi.fn(),
+  announceForAccessibility: vi.fn(),
+  toastError: vi.fn(),
 }));
 
 function host(id: string, label: string, extra: Partial<Host> = {}): Host {
@@ -107,6 +110,7 @@ vi.mock('@shopify/flash-list', () => ({
   },
 }));
 vi.mock('react-native', () => ({
+  AccessibilityInfo: { announceForAccessibility: state.announceForAccessibility },
   Pressable: (props: Record<string, unknown>) => {
     const rawLabel = props.accessibilityLabel;
     const label = typeof rawLabel === 'string' ? rawLabel : '';
@@ -125,7 +129,7 @@ vi.mock('react-i18next', () => ({
     },
   }),
 }));
-vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner-native', () => ({ toast: { error: state.toastError } }));
 vi.mock('@/lib/active-sessions-live', async () => {
   const shared = await import('@kilocode/app-shared/cloud-agent');
   return { CLOUD_AGENT_CONNECTION_ID: shared.CLOUD_AGENT_CONNECTION_ID };
@@ -209,6 +213,8 @@ afterEach(() => {
   state.router.push.mockReset();
   state.confirm.mockReset();
   state.removeMutate.mockReset();
+  state.announceForAccessibility.mockReset();
+  state.toastError.mockReset();
 });
 
 function renderScreen(): ReactTestRenderer {
@@ -221,15 +227,18 @@ function renderScreen(): ReactTestRenderer {
   return mounted;
 }
 
+function actionLabel(label: string): string {
+  return `ssh.hosts.rowActions:${isolateLtrBidiText(label)}`;
+}
+
 function rowCount(label: string): number {
-  return state.pressableRenders.get(`ssh.hosts.rowActions:${label}`) ?? 0;
+  return state.pressableRenders.get(actionLabel(label)) ?? 0;
 }
 
 function pressable(renderer: ReactTestRenderer, label: string) {
   return renderer.root.find(
     node =>
-      String(node.type) === 'Pressable' &&
-      node.props.accessibilityLabel === `ssh.hosts.rowActions:${label}`
+      String(node.type) === 'Pressable' && node.props.accessibilityLabel === actionLabel(label)
   );
 }
 
@@ -324,6 +333,34 @@ it('opens a host session on tap and runs files, edit and delete from the long-pr
   expect(state.confirm).toHaveBeenCalledWith(
     expect.objectContaining({ title: 'common.deleteTitle:Alpha' })
   );
+});
+
+it('announces a failed host delete to screen readers while keeping the error toast', () => {
+  state.hosts.data = [host('h1', 'Alpha')];
+  const renderer = renderScreen();
+
+  act(() => {
+    (pressable(renderer, 'Alpha').props.onLongPress as () => void)();
+  });
+  act(() => {
+    (renderer.root.findByType('MenuSheet').props.onSelect as (index: number) => void)(2);
+  });
+  act(() => {
+    (renderer.root.findByType('MenuSheet').props.onDismiss as () => void)();
+  });
+  const options = state.confirm.mock.calls.at(-1)?.[0] as { onConfirm?: () => void } | undefined;
+  act(() => {
+    options?.onConfirm?.();
+  });
+  const mutationOptions = state.removeMutate.mock.calls.at(-1)?.[1] as
+    | { onError?: () => void }
+    | undefined;
+  act(() => {
+    mutationOptions?.onError?.();
+  });
+
+  expect(state.announceForAccessibility).toHaveBeenCalledWith('ssh.hosts.deleteFailed');
+  expect(state.toastError).toHaveBeenCalledWith('ssh.hosts.deleteFailed', undefined);
 });
 
 it('keeps loading, storage error and fully empty states outside the list', () => {

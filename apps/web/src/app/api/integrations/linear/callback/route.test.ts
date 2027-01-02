@@ -18,7 +18,12 @@ import {
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
 import { linkKiloUser, unlinkTeamKiloUsers } from '@/lib/bot-identity';
-import { verifyLinearBotLinkState } from '@/lib/bot/linear-link-state';
+import {
+  clearLinearBotLinkCookie,
+  consumeLinearBotLinkState,
+  verifyLinearBotLinkCookie,
+  verifyLinearBotLinkState,
+} from '@/lib/bot/linear-link-state';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
@@ -150,6 +155,9 @@ jest.mock('@/lib/bot-identity', () => ({
 }));
 jest.mock('@/lib/bot/linear-link-state', () => ({
   verifyLinearBotLinkState: jest.fn(async () => null),
+  verifyLinearBotLinkCookie: jest.fn(async () => true),
+  consumeLinearBotLinkState: jest.fn(async () => true),
+  clearLinearBotLinkCookie: jest.fn(),
 }));
 jest.mock('@/lib/bot/platform-helpers', () => ({
   getPlatformIntegrationById: jest.fn(),
@@ -185,6 +193,9 @@ const mockedRetirePreviousLinearWorkspace = jest.mocked(retirePreviousLinearWork
 const mockedRevokeLinearToken = jest.mocked(revokeLinearToken);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
 const mockedVerifyLinearBotLinkState = jest.mocked(verifyLinearBotLinkState);
+const mockedVerifyLinearBotLinkCookie = jest.mocked(verifyLinearBotLinkCookie);
+const mockedConsumeLinearBotLinkState = jest.mocked(consumeLinearBotLinkState);
+const mockedClearLinearBotLinkCookie = jest.mocked(clearLinearBotLinkCookie);
 const mockedGetPlatformIntegrationById = jest.mocked(getPlatformIntegrationById);
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
   canKiloUserAccessPlatformIntegration
@@ -274,6 +285,8 @@ describe('GET /api/integrations/linear/callback', () => {
     // branch — explicitly null out the bot-link state so the dispatcher
     // falls through.
     mockedVerifyLinearBotLinkState.mockResolvedValue(null);
+    mockedVerifyLinearBotLinkCookie.mockResolvedValue(true);
+    mockedConsumeLinearBotLinkState.mockResolvedValue(true);
 
     mockedGetUserFromAuth.mockResolvedValue({
       user: { id: USER_ID },
@@ -1102,6 +1115,8 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
       organizationId: ORGANIZATION_ID,
       callbackPath: '/linear/link',
     });
+    mockedVerifyLinearBotLinkCookie.mockResolvedValue(true);
+    mockedConsumeLinearBotLinkState.mockResolvedValue(true);
     mockedGetPlatformIntegrationById.mockResolvedValue({
       id: PLATFORM_INTEGRATION_ID,
       platform: PLATFORM.LINEAR,
@@ -1140,6 +1155,45 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     );
 
     expect(response.status).toBe(403);
+    expect(mockedVerifyLinearBotLinkCookie).not.toHaveBeenCalled();
+    expect(mockedConsumeLinearBotLinkState).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('rejects a callback without the initiating browser binding cookie before touching Redis', async () => {
+    mockedVerifyLinearBotLinkCookie.mockResolvedValue(false);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.text()).resolves.toContain('not started in this browser');
+    expect(mockedVerifyLinearBotLinkCookie).toHaveBeenCalledWith(expect.anything(), {
+      userId: USER_ID,
+      state: 'signed-bot-link',
+    });
+    expect(mockedConsumeLinearBotLinkState).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('rejects a replayed or missing Redis state, clears the cookie, and does not exchange the code', async () => {
+    mockedConsumeLinearBotLinkState.mockResolvedValue(false);
+
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?code=abc&state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.text()).resolves.toContain('invalid, expired, or has already been used');
+    expect(mockedConsumeLinearBotLinkState).toHaveBeenCalledWith('signed-bot-link', {
+      userId: USER_ID,
+      platformIntegrationId: PLATFORM_INTEGRATION_ID,
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(mockedClearLinearBotLinkCookie).toHaveBeenCalledWith(response);
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
   });
@@ -1222,8 +1276,28 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     );
 
     expect(response.status).toBe(400);
+    expect(mockedConsumeLinearBotLinkState).toHaveBeenCalledWith('signed-bot-link', {
+      userId: USER_ID,
+      platformIntegrationId: PLATFORM_INTEGRATION_ID,
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(mockedClearLinearBotLinkCookie).toHaveBeenCalledWith(response);
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+  });
+
+  test('consumes the state and clears the cookie when the code is missing', async () => {
+    const response = await callLinearCallback(
+      makeRequest('/api/integrations/linear/callback?state=signed-bot-link')
+    );
+
+    expect(response.status).toBe(400);
+    expect(mockedConsumeLinearBotLinkState).toHaveBeenCalledWith('signed-bot-link', {
+      userId: USER_ID,
+      platformIntegrationId: PLATFORM_INTEGRATION_ID,
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(mockedClearLinearBotLinkCookie).toHaveBeenCalledWith(response);
   });
 
   test('happy path: links the OAuth-verified Linear viewer id, NOT the comment author id', async () => {
@@ -1234,6 +1308,16 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toContain('Linear account linked');
 
+    expect(mockedVerifyLinearBotLinkCookie).toHaveBeenCalledWith(expect.anything(), {
+      userId: USER_ID,
+      state: 'signed-bot-link',
+    });
+    expect(mockedConsumeLinearBotLinkState).toHaveBeenCalledWith('signed-bot-link', {
+      userId: USER_ID,
+      platformIntegrationId: PLATFORM_INTEGRATION_ID,
+      organizationId: ORGANIZATION_ID,
+    });
+    expect(mockedClearLinearBotLinkCookie).toHaveBeenCalledWith(response);
     expect(mockedExchangeLinearOAuthCode).toHaveBeenCalledWith('abc');
     expect(mockedFetchLinearOAuthIdentity).toHaveBeenCalledWith('lin_user_tok');
 
@@ -1550,6 +1634,8 @@ describe('GET /api/integrations/linear/callback bot-link flow', () => {
     expect(response.status).toBe(503);
     await expect(response.text()).resolves.toContain('Organization SSO policy is unavailable');
     expect(response.headers.get('location')).toBeNull();
+    expect(mockedConsumeLinearBotLinkState).not.toHaveBeenCalled();
+    expect(mockedClearLinearBotLinkCookie).not.toHaveBeenCalled();
     expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();
   });

@@ -25,7 +25,7 @@
 import { CONSECUTIVE_BELOW_TO_RESOLVE } from '@kilocode/app-shared/observability';
 import { z } from 'zod';
 import { PAGE_COOLDOWN_SECONDS } from './slo-config';
-import { dimensionKeyVariants } from './alert-keys';
+import { dimensionKeyVariants, readDimensionKeysBulk } from './alert-keys';
 
 export { CONSECUTIVE_BELOW_TO_RESOLVE };
 
@@ -61,8 +61,6 @@ export type AlertEpisodeDimension = {
   model: string;
   clientName: string;
 };
-
-const KV_BULK_GET_LIMIT = 100;
 
 /** `above` means the paging condition held; `below` means it was observed clear. */
 export type EpisodeObservation = 'above' | 'below';
@@ -172,41 +170,13 @@ export async function readAlertEpisodeStates(
   scope: string,
   dimensions: Iterable<AlertEpisodeDimension>
 ): Promise<Map<string, AlertEpisodeRead>> {
-  const legacyByCanonical = new Map<string, string | null>();
-  for (const dimension of dimensions) {
-    const { canonical, legacy } = alertEpisodeKeyVariants(
-      scope,
-      dimension.provider,
-      dimension.model,
-      dimension.clientName
-    );
-    if (!legacyByCanonical.has(canonical)) legacyByCanonical.set(canonical, legacy);
-  }
-
-  const fetchKeys: string[] = [];
-  const seen = new Set<string>();
-  for (const [canonical, legacy] of legacyByCanonical) {
-    for (const key of legacy ? [canonical, legacy] : [canonical]) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-      fetchKeys.push(key);
-    }
-  }
-
-  const rawValues = new Map<string, string | null>();
-  for (let offset = 0; offset < fetchKeys.length; offset += KV_BULK_GET_LIMIT) {
-    const chunk = fetchKeys.slice(offset, offset + KV_BULK_GET_LIMIT);
-    const values = await kv.get(chunk);
-    for (const key of chunk) rawValues.set(key, values.get(key) ?? null);
-  }
-
-  const reads = new Map<string, AlertEpisodeRead>();
-  for (const [canonical, legacy] of legacyByCanonical) {
-    let raw = rawValues.get(canonical) ?? null;
-    if (raw === null && legacy) raw = rawValues.get(legacy) ?? null;
-    reads.set(canonical, parseAlertEpisodeRaw(raw));
-  }
-  return reads;
+  return readDimensionKeysBulk(
+    kv,
+    Array.from(dimensions, dimension =>
+      alertEpisodeKeyVariants(scope, dimension.provider, dimension.model, dimension.clientName)
+    ),
+    parseAlertEpisodeRaw
+  );
 }
 
 export async function writeAlertEpisodeState(

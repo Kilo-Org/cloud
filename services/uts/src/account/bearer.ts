@@ -17,7 +17,6 @@ import {
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
 import {
-  createDpopReplayCache,
   verifyResourceDpopProof,
   type DpopFailureReason,
   type DpopRequestInput,
@@ -46,7 +45,6 @@ import { type MintClient, clientAllowsScope } from '../scopes/policy';
 export const BEARER = /^Bearer +([A-Za-z0-9\-._~+/]+=*)$/i;
 /** RFC 6750 / RFC 9449 §7.1: `Bearer` or `DPoP` (any case), 1*SP, and a b64token. */
 const ACCOUNT_AUTH = /^(Bearer|DPoP) +([A-Za-z0-9\-._~+/]+=*)$/i;
-const accountDpopReplay = createDpopReplayCache();
 
 export type KeyLookup =
   | { status: 'found'; key: UtsPublicJwk }
@@ -72,8 +70,11 @@ export type AccountCaller = {
   decisionBinding?: UtsDecisionBinding;
 };
 
+/** The verified DPoP proof a caller must record as consumed before the route acts. */
+export type AccountDpopProof = { jkt: string; jti: string; iat: number };
+
 export type BearerCheck =
-  | { status: 'ok'; caller: AccountCaller }
+  | { status: 'ok'; caller: AccountCaller; dpop?: AccountDpopProof }
   | { status: 'missing' }
   | { status: 'invalid' }
   | { status: 'invalid_dpop'; reason: DpopFailureReason }
@@ -453,6 +454,7 @@ export async function checkAccountBearer(
   // and a valid `DPoP` proof matching `cnf.jkt`, `htm`, `htu`, `iat`, and `ath`; an unbound token
   // must not be presented with the `DPoP` scheme.
   const expectedJkt = claims.cnf?.jkt;
+  let verifiedDpop: AccountDpopProof | null = null;
   if (expectedJkt !== undefined) {
     if (scheme !== 'dpop') return { status: 'invalid_dpop', reason: 'dpop_required' };
     if (dpop == null || dpop.proof === null) {
@@ -465,9 +467,11 @@ export async function checkAccountBearer(
       accessToken: token,
       expectedJkt,
       nowSeconds,
-      consumeJti: accountDpopReplay,
     });
     if (!checked.ok) return { status: 'invalid_dpop', reason: checked.reason };
+    // Returned to the route to record only after the token's route checks and quota pass, so an
+    // unauthorized or throttled request cannot consume a legitimate proof.
+    verifiedDpop = checked;
   } else if (scheme === 'dpop') {
     return { status: 'invalid_dpop', reason: 'dpop_unbound_token' };
   }
@@ -497,5 +501,6 @@ export async function checkAccountBearer(
         ? {}
         : { decisionBinding: claims.decision_binding }),
     },
+    ...(verifiedDpop === null ? {} : { dpop: verifiedDpop }),
   };
 }

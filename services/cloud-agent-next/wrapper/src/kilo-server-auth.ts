@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EXECUTION_RESERVED_ENV_VAR_PREFIXES } from '../../src/shared/runtime-environment.js';
+import { isStrippedExecutionEnvVar } from './execution-env.js';
 
 /**
  * One reachable `kilo serve` and the credential it requires. The URL and its
@@ -83,30 +83,6 @@ export type PrepareKiloServerSpawnEnvDeps = {
 };
 
 const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
-
-/**
- * Loader and shell-hook variables stripped before launching the privileged
- * `kilo serve` process. `BUN_OPTIONS` is replaced wholesale with the wrapper's
- * own credential-scrubbing preload.
- */
-const KILO_SERVER_STRIPPED_ENV_VARS: Readonly<Record<string, true>> = {
-  BUN_OPTIONS: true,
-  NODE_OPTIONS: true,
-  PROMPT_COMMAND: true,
-  IFS: true,
-  CDPATH: true,
-  SHELLOPTS: true,
-  BASHOPTS: true,
-  ZDOTDIR: true,
-  PYTHONSTARTUP: true,
-  PERL5OPT: true,
-  RUBYOPT: true,
-  GCONV_PATH: true,
-  SHINIT: true,
-  PS4: true,
-  FPATH: true,
-  GLOBIGNORE: true,
-};
 
 function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -265,11 +241,75 @@ function preloadScript(ownOption: string): string {
     '  }',
     `  const credentialNames = ${JSON.stringify(KILO_SERVER_AUTH_ENV_VARS)};`,
     '  const captured = Object.create(null);',
+    '  const presentNames = [];',
     '  for (const name of credentialNames) {',
     '    if (!Object.prototype.hasOwnProperty.call(process.env, name)) continue;',
     '    captured[name] = process.env[name];',
-    '    delete process.env[name];',
+    '    presentNames.push(name);',
     '  }',
+    '  if (presentNames.length > 0 && process.platform === "linux") {',
+    '    let ffi;',
+    '    try {',
+    "      ffi = process.getBuiltinModule?.('bun:ffi');",
+    '    } catch {}',
+    '    if (ffi !== undefined) {',
+    '      const { dlopen, FFIType } = ffi;',
+    '      const libcNames = [',
+    "        'libc.so.6',",
+    "        'libc.so',",
+    "        'libc.musl-x86_64.so.1',",
+    "        'libc.musl-aarch64.so.1',",
+    '      ];',
+    '      let prctl = null;',
+    '      for (const libcName of libcNames) {',
+    '        try {',
+    '          prctl = dlopen(libcName, {',
+    '            prctl: {',
+    '              args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],',
+    '              returns: FFIType.i32,',
+    '            },',
+    '          }).symbols.prctl;',
+    '          break;',
+    '        } catch {}',
+    '      }',
+    '      if (prctl !== null) {',
+    '        try {',
+    '          prctl(4, 0, 0, 0, 0);',
+    '        } catch {}',
+    '      }',
+    '      let envApi = null;',
+    '      for (const libcName of libcNames) {',
+    '        try {',
+    '          envApi = dlopen(libcName, {',
+    '            getenv: { args: [FFIType.ptr], returns: FFIType.ptr },',
+    '            strlen: { args: [FFIType.ptr], returns: FFIType.usize },',
+    '            memset: { args: [FFIType.ptr, FFIType.u8, FFIType.usize], returns: FFIType.ptr },',
+    '            unsetenv: { args: [FFIType.ptr], returns: FFIType.i32 },',
+    '          }).symbols;',
+    '          break;',
+    '        } catch {}',
+    '      }',
+    '      if (envApi !== null) {',
+    '        try {',
+    '          for (const name of presentNames) {',
+    '            const namePtr = Buffer.from(`${name}\\0`);',
+    '            try {',
+    '              const valuePtr = envApi.getenv(namePtr);',
+    '              if (valuePtr) {',
+    '                const length = envApi.strlen(valuePtr);',
+    '                if (length > 0) envApi.memset(valuePtr, 0, length);',
+    '              }',
+    '            } catch {}',
+    '            try {',
+    '              envApi.unsetenv(namePtr);',
+    '            } catch {}',
+    '            void namePtr;',
+    '          }',
+    '        } catch {}',
+    '      }',
+    '    }',
+    '  }',
+    '  for (const name of presentNames) delete process.env[name];',
     '  if (Object.keys(captured).length === 0) return;',
     '  const hasCaptured = name =>',
     "    typeof name === 'string' && Object.prototype.hasOwnProperty.call(captured, name);",
@@ -457,10 +497,7 @@ export function prepareKiloServerSpawnEnv(
   let cleaned = false;
   const sanitizedEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (
-      !Object.hasOwn(KILO_SERVER_STRIPPED_ENV_VARS, name) &&
-      !EXECUTION_RESERVED_ENV_VAR_PREFIXES.some(prefix => name.startsWith(prefix))
-    ) {
+    if (!isStrippedExecutionEnvVar(name)) {
       sanitizedEnv[name] = value;
     }
   }

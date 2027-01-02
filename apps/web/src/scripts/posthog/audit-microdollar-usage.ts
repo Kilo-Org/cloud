@@ -2,6 +2,8 @@ import { POSTHOG_API_BASE, POSTHOG_PROJECT_ID } from '@/lib/web-config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { writeFile } from 'fs/promises';
 import * as z from 'zod';
+import { exitCodeForOutcome } from '@/scripts/lib/script-outcome';
+import type { ScriptOutcome } from '@/scripts/lib/script-outcome';
 
 const SEARCH_TERM = 'microdollar_usage';
 const REPLACEMENT_TERM = 'microdollar_usage_view';
@@ -200,7 +202,7 @@ interface ErrorLog {
 
 // --- Main Logic ---
 
-export async function run(): Promise<void> {
+export async function run(): Promise<ScriptOutcome | void> {
   console.log('🔍 Auditing PostHog for whole-word references to "microdollar_usage"...\n');
 
   const errorLog: ErrorLog[] = [];
@@ -312,6 +314,7 @@ export async function run(): Promise<void> {
       await writeFile(errorLogPath, JSON.stringify(errorLog, null, 2));
       console.log(`\n⚠️  ${errorLog.length} error(s) occurred during patching`);
       console.log(`📝 Error log saved to: ${errorLogPath}`);
+      return { exitCode: 1 };
     } else {
       console.log('\n✅ All items patched successfully with no errors');
     }
@@ -322,5 +325,13 @@ export async function run(): Promise<void> {
 }
 
 if (require.main === module) {
-  run().then(() => console.log('Script finished.'), console.error);
+  run()
+    .then(outcome => {
+      process.exitCode = exitCodeForOutcome(outcome);
+      console.log('Script finished.');
+    })
+    .catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+    });
 }

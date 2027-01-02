@@ -44,6 +44,12 @@ const git = async (args, options) => {
     if (ref === 'HEAD^{commit}') return ok(localHead + '\\n');
     if (ref.endsWith('^^{commit}')) return ok(parent + '\\n');
     if (ref === localHead + '^{tree}') return ok(localTree + '\\n');
+    if (ref === remoteTip + '^{tree}')
+      return ok(
+        (scenario === 'reconcile-missing-oid' || scenario === 'reconcile-invalid-oid'
+          ? localTree
+          : otherTree) + '\\n'
+      );
     if (ref.endsWith('^{tree}'))
       return ok((scenario === 'tree' ? localTree : otherTree) + '\\n');
     if (ref.startsWith('refs/remotes/'))
@@ -56,7 +62,13 @@ const git = async (args, options) => {
   if (args.includes('diff-tree'))
     return raw(':100644 100644 ' + oldBlobSha + ' ' + blobSha + ' M\\0file.ts\\0');
   if (args.includes('cat-file') && args.includes('commit'))
-    return raw('tree ' + localTree + '\\n\\nheadline\\n\\nbody\\n');
+    return raw(
+      'tree ' +
+        localTree +
+        '\\nparent ' +
+        parent +
+        '\\nauthor Test 0 +0000\\ncommitter Test 0 +0000\\ngpgsig test-signature\\n\\nheadline\\n\\nbody\\n'
+    );
   if (args.includes('cat-file') && args.some(arg => arg.startsWith('--batch-check'))) {
     const shas = String(options?.stdin ?? '').trim().split('\\n').filter(Boolean);
     return raw(shas.map(sha => sha + ' blob ' + contents.length + '\\n').join(''));
@@ -91,8 +103,27 @@ const run = async ({ remoteUrl, origin, scenario: runScenario = 'new' }) => {
     env: { GH_TOKEN: 'token' },
     log: () => {},
     fetchImpl: async (url, init) => {
-      requests.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-      return Response.json({ data: { createCommitOnBranch: { commit: { oid: signedOid } } } });
+      const requestUrl = String(url);
+      const headers = new Headers(init?.headers);
+      requests.push({
+        url: requestUrl,
+        method: init?.method,
+        body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+        hasBody: init?.body !== undefined,
+        contentType: headers.get('content-type'),
+      });
+      if (requestUrl.endsWith('/graphql')) {
+        if (scenario === 'reconcile-missing-oid' || scenario === 'reconcile-tree-mismatch')
+          return Response.json({ data: { createCommitOnBranch: { commit: {} } } });
+        if (scenario === 'reconcile-invalid-oid')
+          return Response.json({
+            data: { createCommitOnBranch: { commit: { oid: 'not-a-commit' } } },
+          });
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: signedOid } } } });
+      }
+      if (requestUrl.includes('/commits/'))
+        return Response.json({ commit: { verification: { verified: true } } });
+      return Response.json({ message: 'unexpected request' }, { status: 500 });
     },
   });
   return { outcome, calls, requests };
@@ -112,7 +143,32 @@ const treePublished = await run({
   origin: 'https://github.com/acme/other.git',
   scenario: 'tree',
 });
-console.log(JSON.stringify({ supplied, fallback, headPublished, treePublished }));
+const reconciledMissingOid = await run({
+  remoteUrl: 'https://github.com/kilo-org/reconcile-missing-oid.git',
+  origin: 'https://github.com/acme/other.git',
+  scenario: 'reconcile-missing-oid',
+});
+const reconciledInvalidOid = await run({
+  remoteUrl: 'https://github.com/kilo-org/reconcile-invalid-oid.git',
+  origin: 'https://github.com/acme/other.git',
+  scenario: 'reconcile-invalid-oid',
+});
+const reconciledTreeMismatch = await run({
+  remoteUrl: 'https://github.com/kilo-org/reconcile-mismatch.git',
+  origin: 'https://github.com/acme/other.git',
+  scenario: 'reconcile-tree-mismatch',
+});
+console.log(
+  JSON.stringify({
+    supplied,
+    fallback,
+    headPublished,
+    treePublished,
+    reconciledMissingOid,
+    reconciledInvalidOid,
+    reconciledTreeMismatch,
+  })
+);
 `;
 
 type PublishRun = {
@@ -121,11 +177,16 @@ type PublishRun = {
     commitOid?: string;
     commitMessage?: string;
     localSync?: string;
+    reason?: string;
+    unknown?: boolean;
   };
   calls: string[][];
   requests: Array<{
     url: string;
-    body: { variables: { input: { branch: { repositoryNameWithOwner: string } } } };
+    method?: string;
+    body?: { variables: { input: { branch: { repositoryNameWithOwner: string } } } };
+    hasBody: boolean;
+    contentType: string | null;
   }>;
 };
 
@@ -134,6 +195,9 @@ let result: {
   fallback: PublishRun;
   headPublished: PublishRun;
   treePublished: PublishRun;
+  reconciledMissingOid: PublishRun;
+  reconciledInvalidOid: PublishRun;
+  reconciledTreeMismatch: PublishRun;
 };
 let homeDirectory = '';
 
@@ -188,7 +252,7 @@ describe('publishSignedCommit remote URL resolution', () => {
         '+refs/heads/feature/work:refs/remotes/origin/feature/work',
       ],
     ]);
-    expect(supplied.requests[0]?.body.variables.input.branch.repositoryNameWithOwner).toBe(
+    expect(supplied.requests[0]?.body?.variables.input.branch.repositoryNameWithOwner).toBe(
       'kilo-org/supplied'
     );
   });
@@ -223,7 +287,7 @@ describe('publishSignedCommit remote URL resolution', () => {
         '+refs/heads/feature/work:refs/remotes/origin/feature/work',
       ],
     ]);
-    expect(fallback.requests[0]?.body.variables.input.branch.repositoryNameWithOwner).toBe(
+    expect(fallback.requests[0]?.body?.variables.input.branch.repositoryNameWithOwner).toBe(
       'kilo-org/fallback'
     );
   });
@@ -252,4 +316,46 @@ describe('publishSignedCommit remote URL resolution', () => {
       expect(published.calls).toContainEqual(['branch', '--set-upstream-to=origin/feature/work']);
     });
   }
+});
+
+describe('publishSignedCommit reconciliation', () => {
+  for (const scenario of ['reconciledMissingOid', 'reconciledInvalidOid'] as const) {
+    it(`verifies and syncs the remote commit when the mutation OID is unusable (${scenario})`, () => {
+      const published = result[scenario];
+      expect(published.outcome).toMatchObject({
+        kind: 'committed',
+        commitOid: remoteTip,
+        commitMessage: 'headline\n\nbody',
+        localSync: 'synced',
+      });
+      const verificationRequests = published.requests.filter(request =>
+        request.url.includes(`/commits/${remoteTip}`)
+      );
+      expect(verificationRequests).toHaveLength(1);
+      expect(verificationRequests[0]).toMatchObject({
+        method: 'GET',
+        hasBody: false,
+        contentType: null,
+      });
+      expect(verificationRequests[0]?.body).toBeUndefined();
+      expect(
+        published.calls.some(
+          args =>
+            args[0] === 'update-ref' &&
+            args[3] === 'refs/heads/feature/work' &&
+            args[4] === remoteTip
+        )
+      ).toBe(true);
+      expect(published.calls).toContainEqual(['branch', '--set-upstream-to=origin/feature/work']);
+    });
+  }
+
+  it('rejects a reconciled commit whose tree differs from the local head', () => {
+    const published = result.reconciledTreeMismatch;
+    expect(published.outcome).toMatchObject({ kind: 'failed', unknown: true });
+    expect(published.requests.some(request => request.url.includes('/commits/'))).toBe(false);
+    expect(published.calls.some(args => args[0] === 'update-ref' || args[0] === 'branch')).toBe(
+      false
+    );
+  });
 });

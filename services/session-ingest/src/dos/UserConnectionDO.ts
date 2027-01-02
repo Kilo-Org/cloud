@@ -11,6 +11,7 @@ import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils';
 import { readInteractiveOrganizationAccess } from '@kilocode/worker-utils/organization-sso';
 import { ssoOrganizationIdSchema } from '@kilocode/worker-utils/kilo-token';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
+import { REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE } from '@kilocode/cloud-agent-sdk/remote-session-exit-messages';
 import { z } from 'zod';
 
 import type { Env } from '../env';
@@ -34,8 +35,11 @@ import {
 import { checkLegacyOrganizationSso } from '../services/legacy-organization-sso';
 import { sendWithSessionRetirementFence } from '../services/session-creation-fence';
 import {
+  PersonalRelayLineageCache,
   readPersonalRelayLineage,
+  readPersonalRelayLineageWithWitnesses,
   type PersonalLineage,
+  type PersonalRelayLineage,
 } from '../services/personal-relay-sessions';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
@@ -54,7 +58,7 @@ import {
   WebOutboundMessageSchema,
   WorkspaceUpdateIdsSchema,
 } from '../types/user-connection-protocol';
-import { dbFailureFields, isRetryableTransportFailure } from '../util/db-failure';
+import { dbFailureFields, retryDbOperation } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from '@kilocode/worker-utils/websocket-close';
@@ -80,6 +84,8 @@ import {
 type CliRelayFrame = Extract<CLIOutboundMessage, { type: 'event' }>;
 const MAX_RELAY_BATCH_FRAMES = 64;
 const MAX_RELAY_BATCH_BYTES = 2 * 1024 * 1024;
+const MAX_RELAY_QUEUE_FRAMES = MAX_RELAY_BATCH_FRAMES * 2;
+const MAX_RELAY_QUEUE_BYTES = MAX_RELAY_BATCH_BYTES * 2;
 const oversizedInteractionIdentity = z.object({ id: z.string().min(1).max(256) });
 const RELAY_BATCH_DELAY_MS = 5;
 /**
@@ -91,12 +97,18 @@ const RELAY_BATCH_DELAY_MS = 5;
  */
 const PERSONAL_LINEAGE_READ_ATTEMPTS = 2;
 type CliRelaySender = { ws: WebSocket; attachment: CliAttachment };
-type CliRelayBatch = {
-  frames: { frame: CliRelayFrame; sender: CliRelaySender }[];
+type CliRelayQueueItem = {
+  frame: CliRelayFrame;
+  sender: CliRelaySender;
+  personalLineage?: PersonalRelayLineage;
   wireBytes: number;
   done: PromiseWithResolvers<void>;
 };
-type CliRelay = { generation: number; pending?: CliRelayBatch };
+type CliRelay = {
+  generation: number;
+  queue: CliRelayQueueItem[];
+  queueBytes: number;
+};
 type SocketTag = 'cli' | 'uts-cli' | 'web';
 
 /**
@@ -616,7 +628,7 @@ const INVALID_COMMAND_ERROR = {
 const CLI_UPGRADE_REQUIRED_SLASH_ERROR = {
   source: 'relay',
   code: 'CLI_UPGRADE_REQUIRED',
-  message: 'Remote slash commands require a newer Kilo CLI. Update Kilo CLI and reconnect.',
+  message: REMOTE_SESSION_EXIT_UPGRADE_REQUIRED_MESSAGE,
 };
 
 const CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR = {
@@ -636,6 +648,18 @@ const DURABLE_RESULT_TOO_LARGE_ERROR = {
   code: 'DURABLE_RESULT_TOO_LARGE',
   message: 'Result is too large to store for retries',
 };
+
+function mapCommandError(command: string, error: unknown): unknown {
+  if (typeof error !== 'string') {
+    return error !== undefined ? CLI_COMMAND_ERROR : undefined;
+  }
+  if (CLI_UPGRADE_REQUIRED_COMMANDS.has(command) && error === `unknown command: ${command}`) {
+    return command === 'create_session'
+      ? CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR
+      : CLI_UPGRADE_REQUIRED_SLASH_ERROR;
+  }
+  return error;
+}
 
 const MUTATION_ID_TOO_LONG_ERROR = {
   source: 'relay',
@@ -985,6 +1009,11 @@ export class UserConnectionDO extends DurableObject<Env> {
     string,
     Promise<ReadonlyMap<string, PersonalLineage> | undefined>
   >();
+  private readonly personalEventLineageReadsInFlight = new Map<
+    string,
+    { generation: number; promise: Promise<PersonalRelayLineage | undefined> }
+  >();
+  private readonly personalLineageCache = new PersonalRelayLineageCache();
 
   private getObjectFingerprint(): Promise<string> {
     this.objectFingerprintPromise ??= sha256Hex(this.ctx.id.toString()).then(hash =>
@@ -1624,6 +1653,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       case 'event': {
         const parent = msg.parentSessionId;
         if (attachment.grant && !(await this.authorizeCliSocket(ws, attachment))) return;
+        let personalLineage: PersonalRelayLineage | undefined;
         if (attachment.grant?.personal) {
           // queueCliEvent drops an event no viewer subscribes to. Check that
           // before the lineage read so unsubscribed frames open no connection.
@@ -1632,14 +1662,16 @@ export class UserConnectionDO extends DurableObject<Env> {
             (!parent || !this.webSubscriptions.has(parent))
           )
             return;
-          const lineage = (await this.readPersonalRelaySessions(attachment, [msg.sessionId]))?.get(
-            msg.sessionId
+          personalLineage = await this.readPersonalEventLineage(
+            attachment,
+            msg.sessionId,
+            parent ?? msg.sessionId
           );
-          if (lineage?.root !== (parent ?? msg.sessionId)) return;
+          if (!personalLineage) return;
         }
         if (attachment.grant && !this.isCurrentCliSocket(ws, attachment, msg.sessionId, parent))
           return;
-        return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount);
+        return this.queueCliEvent({ ws, attachment }, msg, raw, binaryByteCount, personalLineage);
       }
       case 'response':
         // Extend the DO lifetime for the async durable write (fix: reply
@@ -2153,7 +2185,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     sender: CliRelaySender,
     frame: CliRelayFrame,
     raw: string,
-    binaryByteCount: number | undefined
+    binaryByteCount: number | undefined,
+    personalLineage?: PersonalRelayLineage
   ): Promise<void> | undefined {
     const { sessionId, parentSessionId } = frame;
     if (
@@ -2193,66 +2226,133 @@ export class UserConnectionDO extends DurableObject<Env> {
         return;
       }
     }
-    const relay: CliRelay = this.cliRelay ?? { generation: 0 };
-    const batch = (relay.pending ??= {
-      frames: [],
-      wireBytes: 0,
-      done: Promise.withResolvers<void>(),
-    });
+    const relay: CliRelay = this.cliRelay ?? { generation: 0, queue: [], queueBytes: 0 };
     if (
-      batch.frames.length >= MAX_RELAY_BATCH_FRAMES ||
-      batch.wireBytes + wireBytes > MAX_RELAY_BATCH_BYTES
+      relay.queue.length >= MAX_RELAY_QUEUE_FRAMES ||
+      relay.queueBytes + wireBytes > MAX_RELAY_QUEUE_BYTES
     ) {
       this.resyncCliViewers();
       return;
     }
-    batch.frames.push({ frame, sender });
-    batch.wireBytes += wireBytes;
+    const done = Promise.withResolvers<void>();
+    relay.queue.push({ frame, sender, personalLineage, wireBytes, done });
+    relay.queueBytes += wireBytes;
     if (this.cliRelay !== relay) {
       this.cliRelay = relay;
       this.ctx.waitUntil(this.drainCliEvents(relay, kiloUserId));
     }
-    return batch.done.promise;
+    return done.promise;
   }
 
   private async drainCliEvents(relay: CliRelay, kiloUserId: string): Promise<void> {
     try {
-      while (relay.pending) {
+      while (relay.queue.length > 0) {
         await scheduler.wait(RELAY_BATCH_DELAY_MS);
-        if (!relay.pending) break;
-        const batch = relay.pending;
-        relay.pending = undefined;
+        if (relay.queue.length === 0) break;
+        const batch: CliRelayQueueItem[] = [];
+        let batchBytes = 0;
+        while (relay.queue.length > 0) {
+          const next = relay.queue[0];
+          if (!next) break;
+          if (
+            batch.length >= MAX_RELAY_BATCH_FRAMES ||
+            (batch.length > 0 && batchBytes + next.wireBytes > MAX_RELAY_BATCH_BYTES)
+          ) {
+            break;
+          }
+          relay.queue.shift();
+          relay.queueBytes -= next.wireBytes;
+          batch.push(next);
+          batchBytes += next.wireBytes;
+        }
         const generation = relay.generation;
         try {
-          const ids = new Set<string>();
-          const prepared: { frame: CliRelayFrame; sender: CliRelaySender; serialized: string }[] =
-            [];
-          for (const { frame, sender } of batch.frames) {
-            ids.add(frame.sessionId);
-            if (frame.parentSessionId) ids.add(frame.parentSessionId);
-            prepared.push({ frame, sender, serialized: JSON.stringify(frame) });
-          }
-          await sendWithSessionRetirementFence(
-            getWorkerDb(this.env.HYPERDRIVE.connectionString, { connectionTimeoutMillis: 2_000 }),
-            kiloUserId,
-            Array.from(ids),
-            retired => {
-              if (relay.generation !== generation) return;
-              try {
-                for (const { frame, sender, serialized } of prepared) {
-                  if (
-                    !retired.has(frame.sessionId) &&
-                    (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
-                    this.isCurrentCliSender(sender, frame)
-                  ) {
-                    this.handleCliEvent(frame, serialized);
-                  }
-                }
-              } catch (error) {
-                throw new RelayFrameDeliveryError(error);
-              }
+          let prepared = batch.map(({ frame, sender, personalLineage }) => ({
+            frame,
+            sender,
+            serialized: JSON.stringify(frame),
+            personalLineage,
+          }));
+          let staleAttempts = 0;
+          while (prepared.length > 0) {
+            const ids = new Set<string>();
+            for (const { frame } of prepared) {
+              ids.add(frame.sessionId);
+              if (frame.parentSessionId) ids.add(frame.parentSessionId);
             }
-          );
+            let staleSessionIds: ReadonlySet<string> | undefined;
+            const witnessRecords: {
+              sessionId: string;
+              witness: PersonalRelayLineage['witness'];
+            }[] = [];
+            const seenLineages = new Set<PersonalRelayLineage>();
+            for (const item of prepared) {
+              const lineage = item.personalLineage;
+              if (!lineage || seenLineages.has(lineage)) continue;
+              seenLineages.add(lineage);
+              witnessRecords.push({
+                sessionId: item.frame.sessionId,
+                witness: lineage.witness,
+              });
+            }
+            await sendWithSessionRetirementFence(
+              getWorkerDb(this.env.HYPERDRIVE.connectionString, {
+                connectionTimeoutMillis: 2_000,
+              }),
+              kiloUserId,
+              Array.from(ids),
+              retired => {
+                if (relay.generation !== generation) return;
+                try {
+                  for (const { frame, sender, serialized } of prepared) {
+                    if (
+                      !retired.has(frame.sessionId) &&
+                      (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
+                      this.isCurrentCliSender(sender, frame)
+                    ) {
+                      this.handleCliEvent(frame, serialized);
+                    }
+                  }
+                } catch (error) {
+                  throw new RelayFrameDeliveryError(error);
+                }
+              },
+              witnessRecords.length > 0
+                ? {
+                    personalLineageWitnesses: witnessRecords,
+                    onStalePersonalLineage: stale => {
+                      staleSessionIds = stale;
+                    },
+                  }
+                : undefined
+            );
+            if (!staleSessionIds || staleSessionIds.size === 0) break;
+            const stale = staleSessionIds;
+            if (staleAttempts >= 1) {
+              this.resyncCliViewers();
+              break;
+            }
+            staleAttempts += 1;
+            const refreshed = await this.resolveStalePersonalLineages(kiloUserId, stale);
+            if (!refreshed) {
+              this.resyncCliViewers();
+              break;
+            }
+            const next: typeof prepared = [];
+            for (const item of prepared) {
+              if (!item.personalLineage || !stale.has(item.frame.sessionId)) {
+                next.push(item);
+                continue;
+              }
+              const lineage = refreshed.get(item.frame.sessionId);
+              if (!lineage) continue;
+              const expectedRoot = item.frame.parentSessionId ?? item.frame.sessionId;
+              if (lineage.root !== expectedRoot) continue;
+              if (!this.isCurrentCliSender(item.sender, item.frame)) continue;
+              next.push({ ...item, personalLineage: lineage });
+            }
+            prepared = next;
+          }
         } catch (error) {
           console.error(
             'Unable to relay live events; viewers must resync',
@@ -2262,11 +2362,11 @@ export class UserConnectionDO extends DurableObject<Env> {
           );
           if (relay.generation === generation) this.resyncCliViewers();
         } finally {
-          batch.done.resolve();
+          for (const item of batch) item.done.resolve();
         }
       }
     } finally {
-      this.cliRelay = undefined;
+      if (this.cliRelay === relay) this.cliRelay = undefined;
     }
   }
 
@@ -2285,8 +2385,9 @@ export class UserConnectionDO extends DurableObject<Env> {
   private resyncCliViewers(): void {
     if (this.cliRelay) {
       this.cliRelay.generation++;
-      this.cliRelay.pending?.done.resolve();
-      this.cliRelay.pending = undefined;
+      for (const item of this.cliRelay.queue) item.done.resolve();
+      this.cliRelay.queue = [];
+      this.cliRelay.queueBytes = 0;
     }
     for (const ws of this.ctx.getWebSockets('cli')) {
       for (const sessionId of this.webSubscriptions.keys()) {
@@ -2561,31 +2662,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       }
 
-      let structuredError: {
-        source: string;
-        code: string;
-        message: string;
-      } | null = null;
-      let stringError: string | null = null;
-      let sanitizeAsFailed = false;
-
-      if (typeof error === 'string' && CLI_UPGRADE_REQUIRED_COMMANDS.has(entry.command)) {
-        if (error === `unknown command: ${entry.command}`) {
-          structuredError =
-            entry.command === 'create_session'
-              ? CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR
-              : CLI_UPGRADE_REQUIRED_SLASH_ERROR;
-        } else {
-          stringError = error;
-        }
-      } else if (typeof error === 'string') {
-        stringError = error;
-      } else if (error !== undefined) {
-        sanitizeAsFailed = true;
-      }
-
-      const terminalError =
-        structuredError ?? stringError ?? (sanitizeAsFailed ? CLI_COMMAND_ERROR : undefined);
+      const terminalError = mapCommandError(entry.command, error);
 
       // Write the terminal outcome durably BEFORE any live response.
       // If storage.put fails, the error propagates to the waitUntil boundary
@@ -2669,13 +2746,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           type: 'response',
           id: entry.originalId,
           ...(result !== undefined ? { result } : {}),
-          ...(structuredError !== null
-            ? { error: structuredError }
-            : stringError !== null
-              ? { error: stringError }
-              : sanitizeAsFailed
-                ? { error: CLI_COMMAND_ERROR }
-                : {}),
+          ...(terminalError !== undefined ? { error: terminalError } : {}),
         });
       } else {
         const targetWebWs = this.findWebByConnectionId(webConnectionId ?? 'unknown');
@@ -2684,13 +2755,7 @@ export class UserConnectionDO extends DurableObject<Env> {
             type: 'response',
             id: entry.originalId,
             ...(result !== undefined ? { result } : {}),
-            ...(structuredError !== null
-              ? { error: structuredError }
-              : stringError !== null
-                ? { error: stringError }
-                : sanitizeAsFailed
-                  ? { error: CLI_COMMAND_ERROR }
-                  : {}),
+            ...(terminalError !== undefined ? { error: terminalError } : {}),
           });
         }
       }
@@ -3874,8 +3939,13 @@ export class UserConnectionDO extends DurableObject<Env> {
     return this.ctx.storage.kv.get(`deletedSession/${sessionId}`) === true;
   }
 
+  async invalidatePersonalRelayLineage(): Promise<void> {
+    this.personalLineageCache.invalidate();
+  }
+
   async clearSession(sessionId: string): Promise<void> {
     this.ensureState();
+    this.personalLineageCache.invalidate();
     this.ctx.storage.kv.put(`deletedSession/${sessionId}`, true);
     this.sessionOwners.delete(sessionId);
     this.webSubscriptions.delete(sessionId);
@@ -3976,6 +4046,9 @@ export class UserConnectionDO extends DurableObject<Env> {
   ): Promise<{ delivered: number }> {
     this.ensureState();
     const parsed = SessionEventPayloadSchema.parse(event);
+    if (retireSession || parsed.type === 'session.deleted') {
+      this.personalLineageCache.invalidate();
+    }
     if (retireSession && parsed.type === 'session.deleted') {
       this.ctx.storage.kv.put(`deletedSession/${parsed.data.sessionId}`, true);
     }
@@ -4416,31 +4489,124 @@ export class UserConnectionDO extends DurableObject<Env> {
     return true;
   }
 
-  private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
-    if (!attachment.kiloUserId) return undefined;
-    for (let attempt = 1; ; attempt += 1) {
-      try {
-        return await readPersonalRelayLineage(
-          getWorkerDb(this.env.HYPERDRIVE.connectionString),
-          attachment.kiloUserId,
-          ids
-        );
-      } catch (error) {
-        if (attempt < PERSONAL_LINEAGE_READ_ATTEMPTS && isRetryableTransportFailure(error)) {
-          console.warn({
-            event: 'db_operation_retry',
+  private async readPersonalRelaySessionsWithWitnesses(kiloUserId: string, ids: string[]) {
+    return retryDbOperation<ReadonlyMap<string, PersonalRelayLineage> | undefined>(
+      'relay_lineage_read',
+      {
+        attempts: PERSONAL_LINEAGE_READ_ATTEMPTS,
+        run: () =>
+          readPersonalRelayLineageWithWitnesses(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString),
+            kiloUserId,
+            ids
+          ),
+        onFinalFailure: (error, attempt) => {
+          console.warn('Relay lineage lookup failed', {
             attempt,
             ...dbFailureFields('relay_lineage_read', error),
           });
-          continue;
-        }
-        console.warn('Relay lineage lookup failed', {
-          attempt,
-          ...dbFailureFields('relay_lineage_read', error),
-        });
-        return undefined;
+          return undefined;
+        },
+      }
+    );
+  }
+
+  private async readPersonalEventLineage(
+    attachment: CliAttachment,
+    sessionId: string,
+    expectedRoot: string
+  ): Promise<PersonalRelayLineage | undefined> {
+    const kiloUserId = attachment.kiloUserId;
+    if (!kiloUserId) return undefined;
+    // A frame admitted for a different expected root must not join a read
+    // started against the old ancestry: include the root in the key.
+    const key = `${kiloUserId}\u0000${sessionId}\u0000${expectedRoot}`;
+    for (let attempt = 0; ; attempt += 1) {
+      const cached = this.personalLineageCache.get(kiloUserId, sessionId);
+      if (cached) {
+        if (cached.root === expectedRoot) return cached;
+        this.personalLineageCache.evict(kiloUserId, sessionId);
+      }
+      const generation = this.personalLineageCache.generationFor(kiloUserId);
+      let inFlight = this.personalEventLineageReadsInFlight.get(key);
+      if (inFlight && inFlight.generation !== generation) inFlight = undefined;
+      let joined = false;
+      if (!inFlight) {
+        const promise = this.readPersonalRelaySessionsWithWitnesses(kiloUserId, [sessionId]).then(
+          lineages => {
+            const lineage = lineages?.get(sessionId);
+            if (lineage && lineage.root === expectedRoot) {
+              this.personalLineageCache.setIfCurrent(kiloUserId, sessionId, lineage, generation);
+            }
+            return lineage;
+          }
+        );
+        const entry = { generation, promise };
+        this.personalEventLineageReadsInFlight.set(key, entry);
+        const clear = () => {
+          if (this.personalEventLineageReadsInFlight.get(key) === entry) {
+            this.personalEventLineageReadsInFlight.delete(key);
+          }
+        };
+        void promise.then(clear, clear);
+        inFlight = entry;
+      } else {
+        joined = true;
+      }
+      const lineage = await inFlight.promise;
+      if (lineage?.root === expectedRoot) return lineage;
+      // A shared read that failed or returned a stale root does not decide
+      // every joined frame: let a joined caller retry once with a fresh
+      // (still single-flight) read.
+      if (!joined || attempt >= 1) return undefined;
+      if (this.personalEventLineageReadsInFlight.get(key) === inFlight) {
+        this.personalEventLineageReadsInFlight.delete(key);
       }
     }
+  }
+
+  private async resolveStalePersonalLineages(
+    kiloUserId: string,
+    staleSessionIds: ReadonlySet<string>
+  ): Promise<ReadonlyMap<string, PersonalRelayLineage> | undefined> {
+    for (const sessionId of staleSessionIds) {
+      this.personalLineageCache.evict(kiloUserId, sessionId);
+    }
+    const generation = this.personalLineageCache.generationFor(kiloUserId);
+    const ids = [...staleSessionIds];
+    const lineages = await this.readPersonalRelaySessionsWithWitnesses(kiloUserId, ids);
+    if (!lineages) return undefined;
+    for (const sessionId of ids) {
+      const lineage = lineages.get(sessionId);
+      if (lineage) {
+        this.personalLineageCache.setIfCurrent(kiloUserId, sessionId, lineage, generation);
+      }
+    }
+    return lineages;
+  }
+
+  private async readPersonalRelaySessions(attachment: CliAttachment, ids: string[]) {
+    const kiloUserId = attachment.kiloUserId;
+    if (!kiloUserId) return undefined;
+    return retryDbOperation<ReadonlyMap<string, PersonalLineage> | undefined>(
+      'relay_lineage_read',
+      {
+        attempts: PERSONAL_LINEAGE_READ_ATTEMPTS,
+        run: () =>
+          readPersonalRelayLineage(
+            getWorkerDb(this.env.HYPERDRIVE.connectionString),
+            kiloUserId,
+            ids
+          ),
+        onFinalFailure: (error, attempt) => {
+          console.warn('Relay lineage lookup failed', {
+            attempt,
+            ...dbFailureFields('relay_lineage_read', error),
+          });
+          return undefined;
+        },
+      }
+    );
   }
 
   /**
@@ -4452,9 +4618,9 @@ export class UserConnectionDO extends DurableObject<Env> {
    *
    * Outbound CLI notice fanout shares the read already in flight for the same
    * user and session; the entry is dropped as soon as the read settles, so no
-   * positive authorization TTL is added. Inbound event frames keep independent
-   * reads: releasing a whole waiting batch at once would trip the relay batch
-   * bound and resync viewers.
+   * positive authorization TTL is added. Inbound event frames use the bounded,
+   * short-lived lineage cache and validate their ancestry witness in the
+   * delivery fence before sending.
    */
   private readPersonalRelayLineageForSession(
     attachment: CliAttachment,
@@ -5253,31 +5419,7 @@ export class UserConnectionDO extends DurableObject<Env> {
       }
     }
 
-    let structuredError: {
-      source: string;
-      code: string;
-      message: string;
-    } | null = null;
-    let stringError: string | null = null;
-    let sanitizeAsFailed = false;
-
-    if (typeof error === 'string' && CLI_UPGRADE_REQUIRED_COMMANDS.has(command)) {
-      if (error === `unknown command: ${command}`) {
-        structuredError =
-          command === 'create_session'
-            ? CLI_UPGRADE_REQUIRED_CREATE_SESSION_ERROR
-            : CLI_UPGRADE_REQUIRED_SLASH_ERROR;
-      } else {
-        stringError = error;
-      }
-    } else if (typeof error === 'string') {
-      stringError = error;
-    } else if (error !== undefined) {
-      sanitizeAsFailed = true;
-    }
-
-    const terminalError =
-      structuredError ?? stringError ?? (sanitizeAsFailed ? CLI_COMMAND_ERROR : undefined);
+    const terminalError = mapCommandError(command, error);
 
     return {
       ...(result !== undefined ? { result } : {}),

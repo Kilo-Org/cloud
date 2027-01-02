@@ -81,6 +81,29 @@ interface ChatModelEvent {
   model: string;
 }
 
+/**
+ * A whole chat frame, in the shapes a normal streamed token takes. One combined
+ * typia check validates the frame once, so the reader can then read every field
+ * it carries without running the individual validators again.
+ *
+ * Frame shapes outside this check fall back to the individual checks below,
+ * which keep the provider tolerances exact.
+ */
+interface ChatFrame {
+  model?: string;
+  choices: {
+    delta: {
+      content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+      refusal?: string | null;
+      tool_calls?: ChatToolCallFragment[];
+    };
+    finish_reason?: string | null;
+  }[];
+  usage?: ChatCounts | null;
+}
+
 const isChatDelta = createIs<ChatDeltaEvent>();
 const isChatReasoning = createIs<ChatReasoningEvent>();
 const isChatFields = createIs<ChatFields>();
@@ -90,11 +113,13 @@ const isChatCall = createIs<ChatCallEvent>();
 const isIndexedChatCall = createIs<IndexedChatCallEvent>();
 const isChatRefusal = createIs<ChatRefusalEvent>();
 const isChatModel = createIs<ChatModelEvent>();
+const isChatFrame = createIs<ChatFrame>();
 
 export type {
   ChatCallEvent,
   ChatCounts,
   ChatFields,
+  ChatFrame,
   ChatRefusalEvent,
   ChatToolCallFragment,
   IndexedChatCallEvent,
@@ -103,6 +128,7 @@ export {
   isChatCall,
   isChatDelta,
   isChatFields,
+  isChatFrame,
   isChatModel,
   isChatReasoning,
   isChatRefusal,

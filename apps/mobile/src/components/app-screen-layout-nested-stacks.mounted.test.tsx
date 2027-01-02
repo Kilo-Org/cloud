@@ -8,7 +8,9 @@ import ChatLayout, {
   unstable_settings as chatUnstableSettings,
 } from '@/app/(app)/(tabs)/(4_chat)/_layout';
 import HomeLayout from '@/app/(app)/(tabs)/(0_home)/_layout';
-import AgentsLayout from '@/app/(app)/(tabs)/(2_agents)/_layout';
+import AgentsLayout, {
+  unstable_settings as agentsUnstableSettings,
+} from '@/app/(app)/(tabs)/(2_agents)/_layout';
 import CodeReviewerEditLayout from '@/app/(app)/code-reviewer/[scope]/[platform]/(edit)/_layout';
 import CodeReviewerPlatformLayout from '@/app/(app)/code-reviewer/[scope]/[platform]/_layout';
 import SecurityAgentScopeLayout from '@/app/(app)/security-agent/[scope]/_layout';
@@ -52,6 +54,13 @@ const creditTransactionsQueryKeySentinel = vi.hoisted(
 );
 vi.mock('@/lib/credit-transactions-query-key', () => ({
   CREDIT_TRANSACTIONS_QUERY_KEY: creditTransactionsQueryKeySentinel,
+}));
+const creditHistoryForegroundRefreshKeysSentinel = vi.hoisted(() => [
+  [['user', 'getCreditDeductionHistorySentinel']] as const,
+  [['user', 'getCreditPurchaseHistorySentinel']] as const,
+]);
+vi.mock('@/lib/credit-history-query-key', () => ({
+  CREDIT_HISTORY_FOREGROUND_REFRESH_KEYS: creditHistoryForegroundRefreshKeysSentinel,
 }));
 // The code-reviewer layouts validate the pair once and publish it to the
 // screens below; the shared shape stands in for both halves so each layout
@@ -182,6 +191,12 @@ it('anchors the chat stack at its index route', () => {
   expect(chatUnstableSettings.anchor).toBe('index');
   expect(chatUnstableSettings).not.toHaveProperty('initialRouteName');
   expect(chatUnstableSettings.screenErrorBoundary).toBeNull();
+});
+
+it('anchors the agents stack at its index route', () => {
+  expect(agentsUnstableSettings.anchor).toBe('index');
+  expect(agentsUnstableSettings).not.toHaveProperty('initialRouteName');
+  expect(agentsUnstableSettings.screenErrorBoundary).toBeNull();
 });
 
 it.each(layouts)('hides a covered %s scene from screen readers', (_name, Layout) => {

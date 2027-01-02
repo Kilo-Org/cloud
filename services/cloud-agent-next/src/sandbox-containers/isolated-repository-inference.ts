@@ -119,10 +119,27 @@ function promptCacheRetention(value: unknown): boolean {
   return typeof value === 'string' && promptCacheRetentionValues.has(value);
 }
 
+const imageMediaTypes = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+const base64DataPattern = /^[a-zA-Z0-9+/=]+$/;
+const base64DataUrlMarker = ';base64,';
+
 function base64Image(value: unknown): boolean {
+  if (typeof value !== 'string' || !value.startsWith('data:')) return false;
+  const markerIndex = value.indexOf(base64DataUrlMarker);
+  if (markerIndex === -1) return false;
+  if (!imageMediaTypes.has(value.slice('data:'.length, markerIndex))) return false;
+  return base64DataPattern.test(value.slice(markerIndex + base64DataUrlMarker.length));
+}
+
+function imageSource(value: unknown): boolean {
   return (
-    typeof value === 'string' &&
-    /^data:image\/(?:jpeg|png|gif|webp);base64,[a-zA-Z0-9+/=]+$/.test(value)
+    isRecord(value) &&
+    value.type === 'base64' &&
+    Object.keys(value).every(key => key === 'type' || key === 'media_type' || key === 'data') &&
+    typeof value.media_type === 'string' &&
+    imageMediaTypes.has(value.media_type) &&
+    typeof value.data === 'string' &&
+    base64DataPattern.test(value.data)
   );
 }
 
@@ -142,17 +159,7 @@ function localModelInput(value: unknown, depth = 0): boolean {
       return false;
   }
   if (value.type === 'image') {
-    if (
-      !isRecord(value.source) ||
-      value.source.type !== 'base64' ||
-      Object.keys(value.source).some(
-        key => key !== 'type' && key !== 'media_type' && key !== 'data'
-      ) ||
-      typeof value.source.media_type !== 'string' ||
-      typeof value.source.data !== 'string' ||
-      !base64Image(`data:${value.source.media_type};base64,${value.source.data}`)
-    )
-      return false;
+    if (!imageSource(value.source)) return false;
   } else if ('source' in value) {
     return false;
   }

@@ -519,6 +519,34 @@ it('does not mark checkBotRuntime retryable', () => {
   expect(retryableMethodNames(SandboxSessionV2.prototype).has('checkBotRuntime')).toBe(false);
 });
 
+it('reads continuation preflight metadata and runtime authorization together', async () => {
+  const metadata = botMetadata();
+  const read = vi.fn(async () => ({
+    lease: { state: 'active' as const },
+    reservation: { deadline: Math.floor(Date.now() / 1000) + 600 },
+  }));
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    metadata,
+    botRuntime: { read },
+    readUtsRuntimeDelegation: async () => undefined,
+    hasFactoryGrant: () => false,
+  }) as unknown as {
+    getContinuationPreflight(): Promise<{
+      metadata: SessionMetadata | null;
+      runtimeAuthorization: { state: string };
+    }>;
+    getRuntimeAuthorizationStatus(): Promise<{ state: string }>;
+  };
+
+  await expect(instance.getContinuationPreflight()).resolves.toEqual({
+    metadata,
+    runtimeAuthorization: { state: 'active' },
+  });
+  await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({ state: 'active' });
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
 it('denies runtime credential proxy grant issuance before reading delegation on an invalid issuer', async () => {
   const get = vi.fn(async () => {
     throw new Error('unexpected storage read');
@@ -767,6 +795,114 @@ it('rolls back the admission transaction when persisting the trace carrier fails
     'prior_message'
   );
   expect(metadata.identity.sessionId).toBe(TRACE_SESSION_ID);
+});
+
+it('publishes a live sandbox status frame and broadcasts it as a non-persisted stream event', async () => {
+  const snapshot = {
+    status: 'active',
+    provider: 'Cloudflare',
+    observedAt: 1_700_000_000_000,
+    detailCode: 'sandbox_ready',
+    inactivityTimeoutMs: null,
+    estimatedSleepAt: null,
+  } as const;
+  const publishSandboxStatus = vi.fn();
+  const broadcastEvent = vi.fn(async () => {});
+  const waitUntil = vi.fn<(task: Promise<unknown>) => void>();
+  const sessionId = 'agent_sandbox_status';
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    sessionId,
+    registration: null,
+    liveState: { publishSandboxStatus },
+    ctx: { waitUntil },
+    streamHandler: () => ({ broadcastEvent }),
+  }) as unknown as { onSandboxStatusFrame(data: unknown): void };
+
+  instance.onSandboxStatusFrame(
+    JSON.stringify({ streamEventType: 'cloud.sandbox.status', data: snapshot })
+  );
+
+  expect(publishSandboxStatus).toHaveBeenCalledExactlyOnceWith(snapshot, null);
+  expect(waitUntil).toHaveBeenCalledOnce();
+  await waitUntil.mock.calls[0]?.[0];
+  expect(broadcastEvent).toHaveBeenCalledExactlyOnceWith({
+    id: 0,
+    execution_id: '',
+    session_id: sessionId,
+    stream_event_type: 'cloud.sandbox.status',
+    payload: JSON.stringify(snapshot),
+    timestamp: expect.any(Number),
+  });
+});
+
+it('ignores an invalid sandbox status frame without publishing or broadcasting', () => {
+  const publishSandboxStatus = vi.fn();
+  const broadcastEvent = vi.fn(async () => {});
+  const waitUntil = vi.fn();
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    sessionId: 'agent_sandbox_status',
+    registration: null,
+    liveState: { publishSandboxStatus },
+    ctx: { waitUntil },
+    streamHandler: () => ({ broadcastEvent }),
+  }) as unknown as { onSandboxStatusFrame(data: unknown): void };
+
+  instance.onSandboxStatusFrame(
+    JSON.stringify({ streamEventType: 'cloud.sandbox.status', data: { status: 'starting' } })
+  );
+
+  expect(publishSandboxStatus).not.toHaveBeenCalled();
+  expect(broadcastEvent).not.toHaveBeenCalled();
+  expect(waitUntil).not.toHaveBeenCalled();
+});
+
+it('bounds a sandbox status snapshot read by the sandbox RPC deadline', async () => {
+  vi.useFakeTimers();
+  const openSandboxStatusSubscription = vi.fn(async () => {});
+  const workspaceId = 'worktree_00000000-0000-4000-8000-000000000001';
+  const getStatusSnapshot = vi.fn(() => new Promise(() => {}));
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    registration: {
+      sandboxId: 'sandbox-1',
+      spec: { directory: '/workspace' },
+      credentials: {
+        userId: 'user-1',
+        kiloSessionId: 'ses_1',
+        orgId: 'org-1',
+        workspaceId,
+        scopeId: workspaceId,
+      },
+    },
+    sessionTimers: () => ({ sandboxRpcDeadlineMs: 1_000 }),
+    sandboxPeer: () => ({ getStatusSnapshot }),
+    openSandboxStatusSubscription,
+    ctx: { waitUntil: vi.fn() },
+  }) as unknown as { getSandboxStatus(): Promise<Record<string, unknown>> };
+
+  const pending = instance.getSandboxStatus();
+  let settled = false;
+  void pending.then(() => {
+    settled = true;
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(getStatusSnapshot).toHaveBeenCalledExactlyOnceWith({
+    sandboxId: 'sandbox-1',
+    directory: '/workspace',
+    workspaceId,
+    userId: 'user-1',
+    orgId: 'org-1',
+  });
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  await expect(pending).resolves.toMatchObject({
+    status: 'unknown',
+    detailCode: 'status_unavailable',
+  });
+  expect(openSandboxStatusSubscription).toHaveBeenCalledOnce();
 });
 
 it('persists the trace carrier through admitAnswerContinuation for the admitted continuation', async () => {

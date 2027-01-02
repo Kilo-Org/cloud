@@ -51,8 +51,10 @@ import {
   type DeploymentRecord,
   type ExtraRefusalSourceId,
   type RefusalBaselineRecord,
+  type RefusalKeyRecord,
   type RefusalKeySighting,
   type RefusalSourceId,
+  type ServedRouteRecord,
   type ServedRouteSighting,
   type SignalBaselineRecord,
   type SignalStateSnapshot,
@@ -182,11 +184,26 @@ export type SignalEvaluation = {
   refusalsCapped?: boolean;
 };
 
+export type SignalHistoryQuery = {
+  routeKeys: string[];
+  refusalKeys: string[];
+};
+
+export type SignalHistory = {
+  servedRoutes: ServedRouteRecord[];
+  refusalKeys: RefusalKeyRecord[];
+};
+
 export type EvaluateSignalsOptions = {
   /** Refusal sources to query; defaults to every source. */
   sources?: readonly RefusalSourceId[];
   /** Run the hourly stuck-job invariant check when the current hour has not completed one. */
   invariantsEnabled?: boolean;
+  /**
+   * Load only the history keys telemetry needs. When provided, the snapshot's history arrays are
+   * ignored and only these records are consulted; an empty key list issues no query.
+   */
+  loadHistory?: (query: SignalHistoryQuery) => Promise<SignalHistory>;
 };
 
 function initialRefusalBaseline(nowMs: number): RefusalBaselineRecord {
@@ -195,6 +212,16 @@ function initialRefusalBaseline(nowMs: number): RefusalBaselineRecord {
 
 function initialBaseline(nowMs: number): SignalBaselineRecord {
   return { ...initialRefusalBaseline(nowMs), lastInvariantCompletedHourMs: null };
+}
+
+function nextBackfillWindow(baseline: RefusalBaselineRecord): TelemetryWindow | null {
+  const historyTargetMs = baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
+  return baseline.backfilledFromMs > historyTargetMs
+    ? {
+        startMs: Math.max(historyTargetMs, baseline.backfilledFromMs - BACKFILL_SLICE_MS),
+        endMs: baseline.backfilledFromMs,
+      }
+    : null;
 }
 
 function statusOf(result: AxiomQueryResult<unknown>): string {
@@ -242,14 +269,7 @@ async function readExtraRefusalSource(args: {
     backfillWindow: null,
   };
   if (!args.enabled) return { ...empty, status: 'skipped' };
-  const historyTargetMs = args.baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
-  const backfillWindow =
-    args.baseline.backfilledFromMs > historyTargetMs
-      ? {
-          startMs: Math.max(historyTargetMs, args.baseline.backfilledFromMs - BACKFILL_SLICE_MS),
-          endMs: args.baseline.backfilledFromMs,
-        }
-      : null;
+  const backfillWindow = nextBackfillWindow(args.baseline);
   const reader = EXTRA_REFUSAL_SOURCE_READERS[args.source];
   try {
     const live = await reader(args.client, args.window);
@@ -334,14 +354,7 @@ export async function evaluateSignals(
   const enabledSources = new Set<RefusalSourceId>(options.sources ?? REFUSAL_SOURCE_IDS);
   const invariantsEnabled = options.invariantsEnabled === true;
   const baseline = state.baseline ?? initialBaseline(nowMs);
-  const historyTargetMs = baseline.startedAtMs - REFUSAL_KEY_RETENTION_MS;
-  const backfillWindow =
-    baseline.backfilledFromMs > historyTargetMs
-      ? {
-          startMs: Math.max(historyTargetMs, baseline.backfilledFromMs - BACKFILL_SLICE_MS),
-          endMs: baseline.backfilledFromMs,
-        }
-      : null;
+  const backfillWindow = nextBackfillWindow(baseline);
   const refusalWindow = windowEndingAt(nowMs, NEW_REFUSAL_WINDOW_MINUTES);
 
   const [routeFailures, actorLoops, refusals, deploymentRows, backfill, ...extraResults] =
@@ -397,12 +410,51 @@ export async function evaluateSignals(
     if (findings.length >= MAX_FINDINGS_PER_DETECTOR) capped.add(detectorId);
   };
 
+  const primaryStatus = !enabledSources.has(PRIMARY_REFUSAL_SOURCE_ID)
+    ? 'skipped'
+    : refusals.status === 'ok'
+      ? 'ok'
+      : 'unavailable';
+  const liveRows: RefusalAggregate[] =
+    primaryStatus === 'ok' && refusals.status === 'ok' ? [...refusals.rows] : [];
+  for (const result of extraResults) {
+    if (result.status === 'ok') liveRows.push(...result.liveRows);
+  }
+  const routeHistoryKeys =
+    routeFailures.status === 'ok' ? [...new Set(routeFailures.rows.map(routeAggregateKey))] : [];
+  const refusalHistoryKeys =
+    liveRows.length === 0
+      ? []
+      : [
+          ...new Set(
+            liveRows.map(row => {
+              const surface = row.surface ?? 'api';
+              return refusalIdentity(surface, refusalKey(row), row.source);
+            })
+          ),
+        ];
+  let servedRoutes = state.servedRoutes;
+  let refusalRecords = state.refusalKeys;
+  if (options.loadHistory !== undefined) {
+    if (routeHistoryKeys.length > 0 || refusalHistoryKeys.length > 0) {
+      const loaded = await options.loadHistory({
+        routeKeys: routeHistoryKeys,
+        refusalKeys: refusalHistoryKeys,
+      });
+      servedRoutes = loaded.servedRoutes;
+      refusalRecords = loaded.refusalKeys;
+    } else {
+      servedRoutes = [];
+      refusalRecords = [];
+    }
+  }
+
   if (routeFailures.status === 'ok') {
-    const served = new Map(state.servedRoutes.map(record => [record.routeKey, record]));
+    const served = new Map(servedRoutes.map(record => [record.routeKey, record]));
     // A stored success can lag the latest one by the history refresh interval.
     const workedCutoffMs = nowMs - SERVED_ROUTE_RETENTION_MS - HISTORY_REFRESH_MS;
     const workedPrior7d = new Set(
-      state.servedRoutes
+      servedRoutes
         .filter(record => record.lastOkAtMs !== null && record.lastOkAtMs >= workedCutoffMs)
         .map(record => record.routeKey)
     );
@@ -485,15 +537,8 @@ export async function evaluateSignals(
     };
   }
 
-  const primaryStatus = !enabledSources.has(PRIMARY_REFUSAL_SOURCE_ID)
-    ? 'skipped'
-    : refusals.status === 'ok'
-      ? 'ok'
-      : 'unavailable';
   sourceStatus[PRIMARY_REFUSAL_SOURCE_ID] = primaryStatus;
   if (primaryStatus !== 'ok') evaluation.unavailableSources.add(PRIMARY_REFUSAL_SOURCE_ID);
-  const liveRows: RefusalAggregate[] =
-    primaryStatus === 'ok' && refusals.status === 'ok' ? [...refusals.rows] : [];
   for (const result of extraResults) {
     sourceStatus[result.source] = result.status;
     if (result.status !== 'ok') {
@@ -521,7 +566,6 @@ export async function evaluateSignals(
         });
       }
     }
-    liveRows.push(...result.liveRows);
   }
 
   const enabledRefusalSources = REFUSAL_SOURCE_IDS.filter(source => enabledSources.has(source));
@@ -555,7 +599,7 @@ export async function evaluateSignals(
     // A key first seen inside the current window is still new: history that
     // includes earlier runs of this same window must not mark it as prior.
     const priorRefusalKeys = new Set(
-      state.refusalKeys
+      refusalRecords
         .filter(record => record.firstSeenAtMs < windowStartMs)
         .map(record => record.refusalKey)
     );
@@ -574,7 +618,7 @@ export async function evaluateSignals(
       const prior = refusalFirstSeenByKey.get(refusalKeyId);
       if (prior === undefined || atMs < prior) refusalFirstSeenByKey.set(refusalKeyId, atMs);
     };
-    for (const record of state.refusalKeys) {
+    for (const record of refusalRecords) {
       rememberFirstSeen(record.refusalKey, record.firstSeenAtMs);
     }
     for (const sighting of evaluation.refusalSightings) {
@@ -785,12 +829,12 @@ export async function runScheduledSignals(
     }
     let committed = false;
     try {
-      const state = await stub.loadSignalState();
+      const state = await stub.loadSignalState({ includeHistory: false });
       const evaluation = await evaluateSignals(
         createAxiomClient(fetchImpl, axiomToken),
         state,
         nowMs,
-        { invariantsEnabled: true }
+        { invariantsEnabled: true, loadHistory: keys => stub.loadSignalHistory(keys) }
       );
 
       let intakeToken: string | undefined;

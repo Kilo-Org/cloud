@@ -142,7 +142,10 @@ function listStillAdmits(current: readonly string[], issued: readonly string[]):
  * identity lacked, dropping `legacySubject`, or rebinding a scalar (repository, its ids,
  * environment, the repo-context caller, whose subject forms are disjoint, or `directWorkflow`,
  * which admits tokens without `job_workflow_ref` but refuses reusable-workflow callers, so adding
- * or removing it admits incomparable callers) no longer does.
+ * or removing it admits incomparable callers) no longer does. For `github-oidc`,
+ * `requireRefProtected` and `runnerEnvironments` are excluded from the comparison, so adding,
+ * removing, or changing either leaves an active lease alone on alarm, matching
+ * `policyIdentityDigest` in `services/sts/src/policy/load.ts`.
  */
 function currentIdentityAdmitsIssued(admitted: PolicyIdentity, issued: PolicyIdentity): boolean {
   switch (issued.kind) {
@@ -345,6 +348,10 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
   readonly #creating = new Set<number>();
   /** Drops in flight, by lease id: concurrent ones (callers and the alarm) share one call. */
   readonly #dropping = new Map<string, Promise<'done' | 'retry'>>();
+  /** True while this instance is running the alarm handler. */
+  #servicingAlarm = false;
+  /** True when a scheduling failure left work without a durable alarm to recover. */
+  #alarmRecoveryNeeded = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -366,6 +373,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
           'CREATE INDEX IF NOT EXISTS `db_migration_lease_pending_drop_retry` ON `db_migration_lease` (`drop_retry_at`,`slot`) WHERE "db_migration_lease"."pending_drop" IS NOT NULL'
         );
       });
+      if (!this.#servicingAlarm) await this.#tryScheduleAlarm(Date.now(), false);
     });
   }
 
@@ -389,6 +397,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       )
     ) {
       return UNAVAILABLE;
+    }
+    if (this.#alarmRecoveryNeeded && !this.#servicingAlarm) {
+      await this.#tryScheduleAlarm(Date.now(), false);
     }
     return await runWithRpcTraceContext(traceContext, () => this.#issue(raw));
   }
@@ -488,7 +499,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       );
     } finally {
       this.#creating.delete(slot);
-      await this.#scheduleAlarm(Date.now(), false);
+      await this.#tryScheduleAlarm(Date.now(), false);
     }
   }
 
@@ -511,6 +522,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       )
     ) {
       return UNAVAILABLE;
+    }
+    if (this.#alarmRecoveryNeeded && !this.#servicingAlarm) {
+      await this.#tryScheduleAlarm(Date.now(), false);
     }
     return await runWithRpcTraceContext(traceContext, () => this.#revoke(raw));
   }
@@ -561,7 +575,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       const outcome = await this.#dropOnce(row.slot, row.leaseId);
       return outcome === 'done' ? { status: 'revoked' } : UNAVAILABLE;
     } finally {
-      await this.#scheduleAlarm(Date.now(), false);
+      await this.#tryScheduleAlarm(Date.now(), false);
     }
   }
 
@@ -583,6 +597,16 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
   readonly #alarmRuns = new AlarmRuns();
 
   async #runAlarm(): Promise<void> {
+    this.#servicingAlarm = true;
+    this.#alarmRecoveryNeeded = true;
+    try {
+      await this.#runAlarmBody();
+    } finally {
+      this.#servicingAlarm = false;
+    }
+  }
+
+  async #runAlarmBody(): Promise<void> {
     const now = Date.now();
     this.#importLegacyPendingDrops();
     // Pending rows whose budget elapsed without updating (isolate crash) become owed drops so any
@@ -714,7 +738,13 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     }
     this.#pruneRows(Date.now());
     this.#audit.pruneIfDue(Date.now());
-    await this.#scheduleAlarm(Date.now(), relayFailed);
+    try {
+      await this.#scheduleAlarm(Date.now(), relayFailed);
+      this.#alarmRecoveryNeeded = false;
+    } catch (error) {
+      this.#alarmRecoveryNeeded = true;
+      throw error;
+    }
   }
 
   async #create(
@@ -1777,6 +1807,19 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     }
   }
 
+  /** Schedules the next alarm; a storage failure is logged and retried by the next call. */
+  async #tryScheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
+    try {
+      await this.#scheduleAlarm(now, relayFailed);
+      this.#alarmRecoveryNeeded = false;
+    } catch (error) {
+      this.#alarmRecoveryNeeded = true;
+      console.warn('sts: db migration lease alarm could not be scheduled', {
+        reason: errorName(error),
+      });
+    }
+  }
+
   async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
     const candidates: number[] = [];
 
@@ -1824,6 +1867,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       .limit(1)
       .get();
     if (nextPendingRetry !== undefined) candidates.push(nextPendingRetry.dropRetryAt ?? now);
+    if ([...this.ctx.storage.kv.list({ prefix: PENDING_DROP_KEY_PREFIX, limit: 1 })].length > 0) {
+      candidates.push(now);
+    }
     const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
     if (auditAt !== null) candidates.push(auditAt);
 

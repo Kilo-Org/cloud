@@ -59,6 +59,7 @@ import {
 } from '@/lib/organizations/guardrails/guardrails-policy';
 import { requireGuardrailsOrganization } from '@/lib/organizations/require-guardrails-organization';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { mapWithConcurrency } from '@/lib/concurrency';
 
 export const MAX_ORGANIZATION_GUARDRAILS = 500;
 
@@ -556,28 +557,6 @@ async function lookupCatalogRequests(
   } finally {
     deadline.clear();
   }
-}
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  task: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  if (items.length === 0) return [];
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const workerCount = Math.min(Math.max(1, limit), items.length);
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (true) {
-        const index = nextIndex;
-        nextIndex += 1;
-        if (index >= items.length) return;
-        results[index] = await task(items[index], index);
-      }
-    })
-  );
-  return results;
 }
 
 function failureFromError(error: TRPCError): AddManyOutcome {
@@ -1106,21 +1085,33 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
       await requireGuardrailsOrganization(input.organizationId);
       const guardrail = await findGuardrail(input.organizationId, input.guardrailId);
       if (guardrail.status === input.status) return serializeGuardrail(guardrail);
-      const [updated] = await db
-        .update(organization_guardrails)
-        .set({ status: input.status })
-        .where(eq(organization_guardrails.id, guardrail.id))
-        .returning();
-      await createAuditLog({
-        action: 'organization.guardrail.update',
-        ...auditEntry(ctx, input.organizationId),
-        details: {
-          id: 'guardrail.status',
-          type: updated.type,
-          name: updated.name,
-          enabled: input.status === 'enabled',
-        },
-        message: `${input.status === 'enabled' ? 'Enabled' : 'Disabled'} ${describeGuardrail(updated)}`,
+      const updated = await db.transaction(async tx => {
+        const [row] = await tx
+          .update(organization_guardrails)
+          .set({ status: input.status })
+          .where(
+            and(
+              eq(organization_guardrails.organization_id, input.organizationId),
+              eq(organization_guardrails.id, guardrail.id)
+            )
+          )
+          .returning();
+        if (!row) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Guardrail not found' });
+        }
+        await createAuditLog({
+          action: 'organization.guardrail.update',
+          ...auditEntry(ctx, input.organizationId),
+          details: {
+            id: 'guardrail.status',
+            type: row.type,
+            name: row.name,
+            enabled: input.status === 'enabled',
+          },
+          message: `${input.status === 'enabled' ? 'Enabled' : 'Disabled'} ${describeGuardrail(row)}`,
+          tx,
+        });
+        return row;
       });
       return serializeGuardrail(updated);
     }),

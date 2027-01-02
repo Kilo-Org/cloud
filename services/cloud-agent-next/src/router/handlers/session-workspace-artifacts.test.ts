@@ -299,8 +299,35 @@ describe('Worker workspace artifact procedures', () => {
       await expect(
         harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect(harness.session.get).not.toHaveBeenCalled();
       expect(harness.control.getByName).not.toHaveBeenCalled();
+    });
+
+    it('starts the session metadata read while access lookup is pending', async () => {
+      const accessGate = Promise.withResolvers<typeof access>();
+      queryAccess.mockReturnValueOnce(accessGate.promise);
+      const harness = setup();
+
+      const pending = harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId });
+      await vi.waitFor(() => expect(harness.sessionStub.getMetadata).toHaveBeenCalledTimes(1));
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+
+      accessGate.resolve(access);
+      await expect(pending).resolves.toEqual(list);
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the access refusal when speculative metadata fails', async () => {
+      const metadataGate = Promise.withResolvers<SessionMetadata | null>();
+      queryAccess.mockResolvedValue(null);
+      const harness = setup();
+      harness.sessionStub.getMetadata.mockReturnValueOnce(metadataGate.promise);
+
+      await expect(
+        harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(harness.control.getByName).not.toHaveBeenCalled();
+      metadataGate.reject(new Error('metadata read failed'));
+      await Promise.resolve();
     });
 
     it('does not reuse validated metadata for a different session', async () => {
@@ -344,7 +371,7 @@ describe('Worker workspace artifact procedures', () => {
       await expect(
         harness.caller.listWorkspaceArtifacts({ cloudAgentSessionId: sessionId })
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-      expect(harness.session.get).not.toHaveBeenCalled();
+      expect(harness.control.getByName).not.toHaveBeenCalled();
     });
 
     it('rejects a session owned by another user before routing to the sandbox', async () => {
@@ -857,6 +884,24 @@ describe('Worker workspace artifact procedures', () => {
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
       expect(harness.controlStub.deleteWorkspaceArtifactForUser).not.toHaveBeenCalled();
+    });
+
+    it('keeps the metadata read after access lookup for deletes', async () => {
+      const accessGate = Promise.withResolvers<typeof access>();
+      queryAccess.mockReturnValueOnce(accessGate.promise);
+      const harness = setup();
+
+      const pending = harness.caller.deleteWorkspaceArtifact({
+        cloudAgentSessionId: sessionId,
+        relativePath: entry.relativePath,
+        expectedHash: entry.contentHash,
+      });
+      await Promise.resolve();
+      expect(harness.sessionStub.getMetadata).not.toHaveBeenCalled();
+
+      accessGate.resolve(access);
+      await expect(pending).resolves.toEqual({ status: 'deleted', revision: 4 });
+      expect(harness.sessionStub.getMetadata).toHaveBeenCalledTimes(1);
     });
 
     it('keeps the not-found refusal for an unregistered session', async () => {

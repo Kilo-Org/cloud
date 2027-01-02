@@ -5,8 +5,17 @@ import type { ProfileVar } from '@/hooks/useCloudAgentProfiles';
 import type { ProfileNetworkSecrets as ProfileNetworkSecretsComponent } from './ProfileNetworkSecrets';
 
 const mockToast = { success: jest.fn(), error: jest.fn() };
+let mockBrowserViewer: { status: string; kiloUserId?: string } = { status: 'loading' };
+let mockUtsStatus: {
+  viewerAttempt: string | null;
+  viewerSession: string | null;
+} | null = null;
 
 jest.mock('sonner', () => ({ toast: mockToast }));
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => mockBrowserViewer,
+  useUtsBrowserStatus: () => mockUtsStatus,
+}));
 
 type LinkedomModule = {
   parseHTML: (html: string) => {
@@ -320,6 +329,182 @@ it('surfaces unexpected save rejections and re-enables saving', async () => {
     expect(mockToast.error).toHaveBeenCalledWith('Network offline');
     expect(saveButton()?.disabled).toBe(false);
   } finally {
+    mounted.cleanup();
+  }
+});
+
+it('clears network secret drafts and blocks saving on a peer sign-out notice', async () => {
+  const saveNetworkSecrets = jest.fn(async () => ({ failures: [], saved: true }));
+  const mounted = await mountProfileNetworkSecrets(networkSecretMutations(saveNetworkSecrets), []);
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const changeInput = (index: number, value: string) =>
+    act(async () => {
+      const input = mounted.container.querySelectorAll<HTMLInputElement>('input')[index];
+      if (!input) throw new Error(`Missing input at index ${index}`);
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      )?.set;
+      if (!setter) throw new Error('Input value setter missing');
+      if (input.getAttribute('type') === null) input.setAttribute('type', 'text');
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  const dispatchStorage = (
+    key: string | null,
+    newValue: string | null,
+    storageArea: unknown = null
+  ) =>
+    act(async () => {
+      const event = new window.Event('storage');
+      Object.assign(event, { key, newValue, storageArea });
+      window.dispatchEvent(event);
+    });
+  const saveButton = () =>
+    Array.from(mounted.container.querySelectorAll('button')).find(
+      element => element.textContent === 'Save network secrets'
+    );
+
+  try {
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+    await changeInput(0, 'NEW_TOKEN');
+    await changeInput(1, 'synthetic-new');
+    await changeInput(2, 'new.example.com');
+    await click('Add network secret');
+    await changeInput(0, 'DRAFT_TOKEN');
+    await changeInput(1, 'synthetic-draft');
+    expect(saveButton()).toBeTruthy();
+
+    await dispatchStorage('unrelated-key', 'changed');
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signin' } })
+    );
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } }),
+      {}
+    );
+    expect(saveButton()).toBeTruthy();
+    expect(mounted.container.textContent).toContain('ORIGINAL_TOKEN');
+    expect(mounted.container.textContent).toContain('NEW_TOKEN');
+    expect(mounted.container.querySelectorAll('input')[0]?.value).toBe('DRAFT_TOKEN');
+
+    await dispatchStorage(
+      'nextauth.message',
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' } })
+    );
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+    expect(mounted.container.textContent).not.toContain('ORIGINAL_TOKEN');
+    expect(mounted.container.textContent).not.toContain('NEW_TOKEN');
+    expect(mounted.container.querySelectorAll('input')).toHaveLength(0);
+    expect(saveButton()).toBeUndefined();
+    expect(saveNetworkSecrets).not.toHaveBeenCalled();
+  } finally {
+    mounted.cleanup();
+  }
+});
+
+it('clears network secret drafts when the resolved viewer account changes', async () => {
+  mockBrowserViewer = { status: 'authenticated', kiloUserId: 'first' };
+  mockUtsStatus = { viewerAttempt: 'attempt-1', viewerSession: 'uts:first' };
+  const saveNetworkSecrets = jest.fn(async () => ({ failures: [], saved: true }));
+  const mounted = await mountProfileNetworkSecrets(networkSecretMutations(saveNetworkSecrets), [
+    networkVar('ORIGINAL_TOKEN'),
+  ]);
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const saveButton = () =>
+    Array.from(mounted.container.querySelectorAll('button')).find(
+      element => element.textContent === 'Save network secrets'
+    );
+
+  try {
+    await click('Delete');
+    expect(saveButton()).toBeTruthy();
+
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'second' };
+    mockUtsStatus = { viewerAttempt: 'attempt-2', viewerSession: 'uts:second' };
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+    expect(mounted.container.textContent).not.toContain('ORIGINAL_TOKEN');
+    expect(saveButton()).toBeUndefined();
+    expect(saveNetworkSecrets).not.toHaveBeenCalled();
+  } finally {
+    mockBrowserViewer = { status: 'loading' };
+    mockUtsStatus = null;
+    mounted.cleanup();
+  }
+});
+
+it('keeps network secret drafts when a session refetch is unavailable', async () => {
+  mockBrowserViewer = { status: 'authenticated', kiloUserId: 'first' };
+  mockUtsStatus = { viewerAttempt: 'attempt-1', viewerSession: 'uts:first' };
+  const saveNetworkSecrets = jest.fn(async () => ({ failures: [], saved: true }));
+  const mounted = await mountProfileNetworkSecrets(networkSecretMutations(saveNetworkSecrets), [
+    networkVar('ORIGINAL_TOKEN'),
+  ]);
+  const click = (label: string) =>
+    act(async () => {
+      const button = Array.from(mounted.container.querySelectorAll('button')).find(
+        element => element.textContent === label
+      );
+      if (!button) throw new Error(`Missing button: ${label}`);
+      button.click();
+    });
+  const saveButton = () =>
+    Array.from(mounted.container.querySelectorAll('button')).find(
+      element => element.textContent === 'Save network secrets'
+    );
+
+  try {
+    await click('Delete');
+    expect(saveButton()).toBeTruthy();
+
+    // A session check settling unavailable drops the viewer fields while status stays authenticated.
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: undefined };
+    mockUtsStatus = { viewerAttempt: null, viewerSession: null };
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).not.toBe(true);
+    expect(saveButton()).toBeTruthy();
+
+    // The same viewer recovering keeps the draft.
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'first' };
+    mockUtsStatus = { viewerAttempt: 'attempt-2', viewerSession: 'uts:first' };
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).not.toBe(true);
+    expect(saveButton()).toBeTruthy();
+
+    // A different resolved viewer still retires the draft.
+    mockBrowserViewer = { status: 'authenticated', kiloUserId: 'second' };
+    mockUtsStatus = { viewerAttempt: 'attempt-3', viewerSession: 'uts:second' };
+    await mounted.render([networkVar('ORIGINAL_TOKEN')]);
+
+    expect(mounted.container.querySelector('fieldset')?.hasAttribute('disabled')).toBe(true);
+    expect(mounted.container.textContent).not.toContain('ORIGINAL_TOKEN');
+    expect(saveButton()).toBeUndefined();
+    expect(saveNetworkSecrets).not.toHaveBeenCalled();
+  } finally {
+    mockBrowserViewer = { status: 'loading' };
+    mockUtsStatus = null;
     mounted.cleanup();
   }
 });

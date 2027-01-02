@@ -13,7 +13,10 @@ import { isControlSession } from './session-identity.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { logger } from './logger.js';
 import { canonicalOrganizationId } from './shared/organization-id.js';
+import { WIDGET_APPROVAL_KEY_BATCH_LIMIT } from './shared/widget-approval-key.js';
 import type { Env } from './types.js';
+
+export { WIDGET_APPROVAL_KEY_BATCH_LIMIT };
 
 /**
  * The Home widget's internal identity read: the trusted web backend names the
@@ -35,9 +38,6 @@ export const widgetApprovalKeyRequestSchema = z
   .strict();
 
 export type WidgetApprovalKeyRequest = z.infer<typeof widgetApprovalKeyRequestSchema>;
-
-/** The most sessions one batched approval-key request may name. */
-export const WIDGET_APPROVAL_KEY_BATCH_LIMIT = 100;
 
 /** Maximum concurrent authorized Session DO reads in the batched read. */
 export const WIDGET_APPROVAL_KEY_BATCH_CONCURRENCY = 8;

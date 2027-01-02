@@ -67,6 +67,20 @@ export async function readRuntimeCredentialProxyGrant(
   return await stub.resolveRuntimeCredentialProxyGrant(...args);
 }
 
+export async function readPresenceRunnerGrant(
+  stub: SessionStub,
+  ...args: Parameters<SessionStub['resolvePresenceRunnerGrant']>
+): Promise<Awaited<ReturnType<SessionStub['resolvePresenceRunnerGrant']>>> {
+  return await stub.resolvePresenceRunnerGrant(...args);
+}
+
+export async function readSessionSyncDescendantState(
+  stub: SessionStub,
+  ...args: Parameters<SessionStub['getSessionSyncDescendantState']>
+): Promise<Awaited<ReturnType<SessionStub['getSessionSyncDescendantState']>>> {
+  return await stub.getSessionSyncDescendantState(...args);
+}
+
 export async function readWorktreeChanges(stub: SessionStub): Promise<GetWorktreeChangesOutput> {
   return await stub.getWorktreeChanges();
 }

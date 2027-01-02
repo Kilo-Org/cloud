@@ -25,6 +25,7 @@ import type {
   ServiceFeeFlow,
   ServiceFeeLineMetadata,
 } from '@kilocode/web-shared/lib/service-fees/types';
+import { listAllStripePages } from '@kilocode/web-shared/lib/service-fees/values';
 
 export { isServiceFeeInvoiceLine, isServiceFeeMetadata };
 
@@ -185,24 +186,15 @@ export async function listAllInvoiceLineItems(input: {
     throw new Error('invoice id is required to list all invoice lines');
   }
 
-  const lines: Stripe.InvoiceLineItem[] = [];
-  let startingAfter: string | undefined;
-
-  for (;;) {
-    const page = await input.stripe.invoices.listLineItems(input.invoice.id, {
-      limit: INVOICE_LINE_PAGE_SIZE,
-      ...(startingAfter ? { starting_after: startingAfter } : {}),
-    });
-    lines.push(...page.data);
-    if (!page.has_more) break;
-    const cursor = page.data.at(-1)?.id;
-    if (!cursor) {
-      throw new Error(`invoice ${input.invoice.id} line page is marked has_more without a cursor`);
-    }
-    startingAfter = cursor;
-  }
-
-  return lines;
+  const invoiceId = input.invoice.id;
+  return listAllStripePages(
+    startingAfter =>
+      input.stripe.invoices.listLineItems(invoiceId, {
+        limit: INVOICE_LINE_PAGE_SIZE,
+        ...(startingAfter ? { starting_after: startingAfter } : {}),
+      }),
+    `invoice ${invoiceId} line page is marked has_more without a cursor`
+  );
 }
 
 export async function getEligibleKiloPassSubtotalMinor(input: {

@@ -12,7 +12,12 @@ import {
 } from '../../session/preparation-history.js';
 import type { PreparingEventDataV2 } from '../../shared/protocol.js';
 import migrations from './drizzle/migrations.js';
-import { BUFFERED_CURSOR_BLOCK_SIZE, createSessionEventQueries } from './event-queries.js';
+import {
+  BUFFERED_CURSOR_BLOCK_SIZE,
+  MATERIALIZED_REMOVAL_EVENT_TYPES,
+  MATERIALIZED_UPDATE_EVENT_TYPES,
+  createSessionEventQueries,
+} from './event-queries.js';
 import { persistSessionEvent } from './native-events.js';
 import { createPartTextBuffer } from './part-text-buffer.js';
 
@@ -32,6 +37,7 @@ async function fixture() {
   const sqlite = new DatabaseSync(':memory:');
   onTestFinished(() => sqlite.close());
   const statements: { sql: string; params: SQLInputValue[] }[] = [];
+  let transactions = 0;
   const storage = {
     sql: {
       exec(query: string, ...params: SQLInputValue[]) {
@@ -47,6 +53,7 @@ async function fixture() {
       },
     },
     transactionSync<T>(action: () => T): T {
+      transactions++;
       sqlite.exec('BEGIN');
       try {
         const result = action();
@@ -73,6 +80,10 @@ async function fixture() {
     sqlite,
     statements,
     partText,
+    transactionCount: () => transactions,
+    resetTransactionCount: () => {
+      transactions = 0;
+    },
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
@@ -109,6 +120,35 @@ function countEnvelopeSerializations<T>(run: () => T): { result: T; count: numbe
   }
 }
 
+function conversationMessageEnvelopeBytes(properties: Record<string, unknown>): number {
+  return new TextEncoder().encode(
+    JSON.stringify({
+      type: 'conversation.message.updated',
+      event: 'conversation.message.updated',
+      properties,
+    })
+  ).byteLength;
+}
+
+function conversationDelta(
+  assistantMessageID: string,
+  eventId: string,
+  delta: string
+): SandboxControlSessionEventInput {
+  return {
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: eventId,
+        type: 'session.text.delta',
+        data: { sessionID: kiloSessionId, assistantMessageID, ordinal: 0, delta },
+      },
+    },
+  };
+}
+
 function assistantUpdate(id: string, text: string, parentID?: string, sessionID = kiloSessionId) {
   return {
     type: 'conversation.message.updated',
@@ -125,6 +165,43 @@ function assistantUpdate(id: string, text: string, parentID?: string, sessionID 
     },
   };
 }
+
+it('snapshot materialized filters include every current session and message update type', async () => {
+  const { queries } = await fixture();
+  const updateTypes = [...MATERIALIZED_UPDATE_EVENT_TYPES];
+  const removalTypes = [...MATERIALIZED_REMOVAL_EVENT_TYPES];
+  for (const type of [...updateTypes, ...removalTypes, 'session.error']) {
+    queries.insert({
+      executionId: 'exec_materialized',
+      sessionId,
+      streamEventType: 'kilocode',
+      payload: JSON.stringify({ event: type, properties: {} }),
+      timestamp: 1,
+    });
+  }
+
+  const storedTypes = (materialized: 'updates' | 'removals') =>
+    queries
+      .findByFilters({ materialized })
+      .map(row => JSON.parse(row.payload).event as string)
+      .sort();
+
+  expect(updateTypes).toEqual(
+    expect.arrayContaining([
+      'session.created',
+      'session.updated',
+      'session.status',
+      'conversation.source',
+      'conversation.message.updated',
+      'message.updated',
+      'message.part.updated',
+      'autocommit_completed',
+    ])
+  );
+  expect(removalTypes).toEqual(expect.arrayContaining(['message.removed', 'message.part.removed']));
+  expect(storedTypes('updates')).toEqual([...updateTypes].sort());
+  expect(storedTypes('removals')).toEqual([...removalTypes].sort());
+});
 
 it('rejects a buffered text update whose row is missing and rolls back its batch', async () => {
   const { queries } = await fixture();
@@ -453,6 +530,43 @@ it('returns the persisted mutation cursor without reading event_mutation_cursor 
     statements.filter(statement => selectFrom(statement.sql, 'event_mutation_cursor'))
   ).toHaveLength(0);
   expect(done?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('writes a batch of entity upserts in one transaction with consecutive cursors', async () => {
+  const { queries, statements, transactionCount, resetTransactionCount } = await fixture();
+  statements.length = 0;
+  resetTransactionCount();
+
+  const written = queries.upsertManyWithCursor([
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test/step/one',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+    {
+      executionId: '',
+      sessionId,
+      streamEventType: 'preparing',
+      entityId: 'preparation/attempt/batch-test',
+      payload: '{"revision":1}',
+      timestamp: 100,
+    },
+  ]);
+
+  expect(transactionCount()).toBe(1);
+  expect(written.map(row => row.cursor)).toEqual([written[0]!.cursor, written[0]!.cursor + 1]);
+  expect(
+    statements.filter(statement => /\bevent_mutation_cursor\b/i.test(statement.sql))
+  ).toHaveLength(1);
+  expect(queries.findByEntityId('preparation/attempt/batch-test/step/one')?.mutation_cursor).toBe(
+    written[0]!.cursor
+  );
+  expect(queries.findByEntityId('preparation/attempt/batch-test')?.mutation_cursor).toBe(
+    written[1]!.cursor
+  );
 });
 
 it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {
@@ -1151,6 +1265,49 @@ it('reads mixed v1 and native turn answers through both partial message indexes'
   expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
   expect(details.some(detail => detail.includes('idx_events_v1_messages'))).toBe(true);
   expect(details.some(detail => detail.includes('idx_events_kilo2_messages'))).toBe(true);
+});
+
+it('seeks prompt and per-shape parentID indexes when finding a turn start', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: 'msg_turn_start_v1',
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish(assistantUpdate('msg_turn_start_v2', 'native answer', userMessageId));
+
+  statements.length = 0;
+  queries.getTurnAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId);
+
+  const turnStart = statements.find(statement => {
+    const { sql } = statement;
+    return (
+      sql.includes('e.entity_id = ?') &&
+      sql.includes(`'$.event') = 'message.updated'`) &&
+      sql.includes(`'$.event') = 'conversation.message.updated'`)
+    );
+  });
+  expect(turnStart).toBeDefined();
+  const details = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${turnStart?.sql}`)
+    .all(...(turnStart?.params ?? []))
+    .map(row => String((row as { detail: unknown }).detail));
+  expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_v1_messages_legacy_parent_id'))).toBe(
+    true
+  );
+  expect(details.some(detail => detail.includes('idx_events_messages_parent_id'))).toBe(true);
+  expect(details.some(detail => detail.includes('idx_events_messages_session_id'))).toBe(false);
+  expect(details.some(detail => /SCAN\s+(?:events|e)\b/i.test(detail))).toBe(false);
 });
 
 it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {
@@ -2035,6 +2192,275 @@ it('keeps serialized work linear in streamed v1 delta length', async () => {
           delta: chunk,
         },
       });
+      if (stored !== null) accepted += 1;
+    }
+  } finally {
+    spy.mockRestore();
+  }
+
+  expect(accepted).toBe(chunks);
+  expect(serializedChars).toBeLessThan(totalTextBytes * 8);
+});
+
+it('tracks the exact Kilo v2 byte limit incrementally with absent content and split surrogate pairs', async () => {
+  const { queries, partText, publish } = await fixture();
+  const id = 'msg_v2_exact_content';
+  const high = String.fromCharCode(0xd83d);
+  const low = String.fromCharCode(0xde00);
+  const special = 'é"\n\\';
+  const messageProperties = (filler: string, content?: unknown[]) => ({
+    sessionID: kiloSessionId,
+    source: { ...source, session: { ...source.session, id: kiloSessionId } },
+    message: {
+      id,
+      type: 'assistant',
+      time: { created: 2 },
+      text: filler,
+      ...(content === undefined ? {} : { content }),
+    },
+  });
+  const finalCore = messageProperties('', [{ type: 'text', text: `${high}${low}${special}` }]);
+  const filler = 'a'.repeat(MAX_INGEST_EVENT_BYTES - conversationMessageEnvelopeBytes(finalCore));
+  expect(
+    conversationMessageEnvelopeBytes(
+      messageProperties(filler, [{ type: 'text', text: `${high}${low}${special}` }])
+    )
+  ).toBe(MAX_INGEST_EVENT_BYTES);
+
+  expect(
+    publish({
+      type: 'conversation.message.updated',
+      properties: messageProperties(filler),
+    })
+  ).not.toBeNull();
+  expect(publish(conversationDelta(id, 'evt_v2_exact_content_high', high))).not.toBeNull();
+  expect(
+    partText.get('message/msg_v2_exact_content', 'message')?.properties.message.content
+  ).toEqual([{ type: 'text', text: high }]);
+
+  let acceptedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_content_low', `${low}${special}`), false, () => {
+      acceptedCallbacks += 1;
+    })
+  ).not.toBeNull();
+  expect(acceptedCallbacks).toBe(1);
+  const buffered = partText.get('message/msg_v2_exact_content', 'message');
+  expect(buffered?.properties.message.content).toEqual([
+    { type: 'text', text: `${high}${low}${special}` },
+  ]);
+  const beforeCursor = queries.getUpdateCursor();
+  let rejectedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_content_extra', 'x'), false, () => {
+      rejectedCallbacks += 1;
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(beforeCursor);
+  expect(partText.get('message/msg_v2_exact_content', 'message')).toBe(buffered);
+  expect(rejectedCallbacks).toBe(0);
+
+  partText.flush();
+  const stored = queries.findByEntityId('message/msg_v2_exact_content');
+  expect(stored).not.toBeNull();
+  expect(new TextEncoder().encode(stored!.payload).byteLength).toBe(MAX_INGEST_EVENT_BYTES);
+  expect(JSON.parse(stored!.payload).properties.message.content).toEqual([
+    { type: 'text', text: `${high}${low}${special}` },
+  ]);
+});
+
+it('tracks the exact Kilo v2 byte limit when a part text field is initially absent', async () => {
+  const { queries, partText, publish } = await fixture();
+  const id = 'msg_v2_exact_text_field';
+  const special = 'é"\n\\';
+  const messageProperties = (filler: string, content: unknown[]) => ({
+    sessionID: kiloSessionId,
+    source: { ...source, session: { ...source.session, id: kiloSessionId } },
+    message: {
+      id,
+      type: 'assistant',
+      time: { created: 2 },
+      text: filler,
+      content,
+    },
+  });
+  const finalCore = messageProperties('', [{ type: 'text', text: special }]);
+  const filler = 'a'.repeat(MAX_INGEST_EVENT_BYTES - conversationMessageEnvelopeBytes(finalCore));
+  expect(
+    conversationMessageEnvelopeBytes(messageProperties(filler, [{ type: 'text', text: special }]))
+  ).toBe(MAX_INGEST_EVENT_BYTES);
+
+  expect(
+    publish({
+      type: 'conversation.message.updated',
+      properties: messageProperties(filler, [{ type: 'text' }]),
+    })
+  ).not.toBeNull();
+  const beforeCursor = queries.getUpdateCursor();
+  let bufferedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_field', special), false, () => {
+      bufferedCallbacks += 1;
+    })
+  ).not.toBeNull();
+  expect(bufferedCallbacks).toBe(1);
+  expect(queries.getUpdateCursor()).toBeGreaterThan(beforeCursor);
+  const buffered = partText.get('message/msg_v2_exact_text_field', 'message');
+  expect(buffered?.properties.message.content).toEqual([{ type: 'text', text: special }]);
+  const afterCursor = queries.getUpdateCursor();
+  let rejectedCallbacks = 0;
+  expect(
+    publish(conversationDelta(id, 'evt_v2_exact_field_extra', 'x'), false, () => {
+      rejectedCallbacks += 1;
+    })
+  ).toBeNull();
+  expect(queries.getUpdateCursor()).toBe(afterCursor);
+  expect(partText.get('message/msg_v2_exact_text_field', 'message')).toBe(buffered);
+  expect(rejectedCallbacks).toBe(0);
+
+  partText.flush();
+  const stored = queries.findByEntityId('message/msg_v2_exact_text_field');
+  expect(stored).not.toBeNull();
+  expect(new TextEncoder().encode(stored!.payload).byteLength).toBe(MAX_INGEST_EVENT_BYTES);
+  expect(JSON.parse(stored!.payload).properties.message.content).toEqual([
+    { type: 'text', text: special },
+  ]);
+});
+
+it('serializes conversation event envelopes once and shares identical live and persisted payloads', async () => {
+  const { publish } = await fixture();
+  const shared = assistantUpdate('msg_v2_shared', 'hello');
+  const sharedRun = countEnvelopeSerializations(() => publish(shared));
+  expect(sharedRun.result).not.toBeNull();
+  expect(sharedRun.count).toBe(1);
+  expect(sharedRun.result!.payload).toBe(
+    JSON.stringify({
+      type: shared.type,
+      event: shared.type,
+      properties: shared.properties,
+    })
+  );
+
+  const projectedBase = assistantUpdate('msg_v2_projected', 'hello');
+  const projected = {
+    type: projectedBase.type,
+    properties: {
+      ...projectedBase.properties,
+      message: {
+        ...projectedBase.properties.message,
+        error: { type: 'api', message: 'request failed' },
+      },
+    },
+  };
+  const projectedRun = countEnvelopeSerializations(() => publish(projected));
+  expect(projectedRun.result).not.toBeNull();
+  expect(projectedRun.count).toBe(2);
+
+  const liveEvent = {
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_v2_live_work',
+        type: 'session.status',
+        data: { sessionID: kiloSessionId },
+      },
+    },
+  };
+  const liveRun = countEnvelopeSerializations(() => publish(liveEvent));
+  expect(liveRun.result).not.toBeNull();
+  expect(liveRun.result!.id).toBe(0);
+  expect(liveRun.count).toBe(1);
+  expect(liveRun.result!.payload).toBe(
+    JSON.stringify({
+      type: liveEvent.type,
+      event: liveEvent.type,
+      properties: liveEvent.properties,
+    })
+  );
+
+  const doneId = 'msg_v2_done_work';
+  const doneBase = assistantUpdate(doneId, 'base');
+  publish({
+    ...doneBase,
+    properties: {
+      ...doneBase.properties,
+      message: { ...doneBase.properties.message, time: { created: 2 } },
+    },
+  });
+  const doneEvent = {
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_v2_done_work',
+        type: 'session.text.done',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: doneId,
+          ordinal: 0,
+          text: 'final',
+        },
+      },
+    },
+  };
+  const doneRun = countEnvelopeSerializations(() => publish(doneEvent));
+  expect(doneRun.result).not.toBeNull();
+  expect(doneRun.count).toBe(2);
+  expect(JSON.parse(doneRun.result!.payload).event).toBe('conversation.event');
+
+  const deltaId = 'msg_v2_delta_work';
+  const deltaBase = assistantUpdate(deltaId, 'base');
+  publish({
+    ...deltaBase,
+    properties: {
+      ...deltaBase.properties,
+      message: { ...deltaBase.properties.message, time: { created: 2 } },
+    },
+  });
+  expect(publish(conversationDelta(deltaId, 'evt_v2_delta_work_1', 'a'))).not.toBeNull();
+  const deltaRun = countEnvelopeSerializations(() =>
+    publish(conversationDelta(deltaId, 'evt_v2_delta_work_2', 'b'))
+  );
+  expect(deltaRun.result).not.toBeNull();
+  expect(deltaRun.count).toBe(1);
+});
+
+it('keeps serialized work linear in streamed v2 conversation delta length', async () => {
+  const { publish } = await fixture();
+  const id = 'msg_v2_linear_work';
+  const base = assistantUpdate(id, 'seed');
+  publish({
+    ...base,
+    properties: {
+      ...base.properties,
+      message: { ...base.properties.message, time: { created: 2 } },
+    },
+  });
+  const chunks = 200;
+  const chunk = 'a'.repeat(128);
+  const totalTextBytes = chunks * chunk.length;
+  const originalStringify = JSON.stringify.bind(JSON) as (
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => string | undefined;
+  let serializedChars = 0;
+  const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((
+    value: unknown,
+    replacer?: unknown,
+    space?: unknown
+  ) => {
+    const result = originalStringify(value, replacer, space);
+    if (typeof result === 'string') serializedChars += result.length;
+    return result;
+  }) as typeof JSON.stringify);
+  let accepted = 0;
+  try {
+    for (let index = 0; index < chunks; index++) {
+      const stored = publish(conversationDelta(id, `evt_v2_linear_${index}`, chunk));
       if (stored !== null) accepted += 1;
     }
   } finally {

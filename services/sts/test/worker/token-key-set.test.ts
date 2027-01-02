@@ -1,5 +1,6 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { JWKS_PATH } from '@kilocode/sts-contracts';
+import { exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TOKEN_JWKS_CACHE_MS,
@@ -9,7 +10,12 @@ import {
   TOKEN_SIGNER_SHARDS,
 } from '../../src/constants';
 import { getTokenSignerStub } from '../../src/dos/stubs';
-import { TokenKeySetDO, documentName, type TokenKeySetRead } from '../../src/dos/TokenKeySetDO';
+import {
+  SNAPSHOT_KEY_PREFIX,
+  TokenKeySetDO,
+  documentName,
+  type TokenKeySetRead,
+} from '../../src/dos/TokenKeySetDO';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
@@ -873,6 +879,13 @@ describe('token key-set object', () => {
   it('refuses to sign a stale snapshot after rebuild failure and throttles foreground rebuilds', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     await read();
+    const { privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+    const pkcs8 = await exportPKCS8(privateKey);
+    await runInDurableObject(keySet(), (_instance, state) =>
+      state.storage.put(`${SNAPSHOT_KEY_PREFIX}v1`, pkcs8)
+    );
+    const fresh = await keySet().signSnapshot('v1', []);
+    expect(fresh.jws).not.toBeNull();
     const spy = vi
       .spyOn(TokenSignerDO.prototype, 'getJwks')
       .mockRejectedValue(new Error('shard down'));
@@ -888,7 +901,9 @@ describe('token key-set object', () => {
     // Second immediate foreground read honors backoff without fanning out to shards again.
     expect(spy.mock.calls.length).toBe(callsAfterFirst);
 
+    const readSpy = vi.spyOn(TokenKeySetDO.prototype, 'read');
     const signed = await keySet().signSnapshot('v1', []);
+    expect(readSpy).toHaveBeenCalledTimes(1);
     expect(signed.jws).toBeNull();
   });
 });

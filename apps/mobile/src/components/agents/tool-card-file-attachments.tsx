@@ -12,6 +12,7 @@ import { selectFilePartShareFailureMessage } from '@/lib/share-failure-message';
 
 import { getToolFileAttachments } from './tool-card-attachments';
 import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
+import { useToolAttachmentSessionId } from './tool-attachment-session-context';
 import { useIsUntrustedTranscript } from './untrusted-transcript-context';
 
 /**
@@ -43,8 +44,10 @@ function FileChip({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const untrusted = useIsUntrustedTranscript();
-  const uri = useToolCardImageUri(partId, !untrusted, 'file');
-  const pending = !untrusted && uri === undefined && isToolCardImagePending(partId, 'file');
+  const sessionId = useToolAttachmentSessionId();
+  const uri = useToolCardImageUri(sessionId, partId, !untrusted, 'file');
+  const pending =
+    !untrusted && uri === undefined && isToolCardImagePending(sessionId, partId, 'file');
 
   // One row body for every cache state: the filename keeps its line, and the
   // subtitle names either the mime type or why the bytes are missing.

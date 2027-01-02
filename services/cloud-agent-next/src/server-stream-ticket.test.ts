@@ -12,6 +12,7 @@ import {
   STREAM_TICKET_NONCE_ALARM_GRACE_MS,
   STREAM_TICKET_NONCE_LEGACY_ROLLOUT_WINDOW_MS,
   STREAM_TICKET_NONCE_SHARD_COUNT,
+  STREAM_TICKET_NONCE_SWEEP_BATCH_SIZE,
   STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS,
   StreamTicketNonceDO,
   consumeStreamTicketNonce,
@@ -963,6 +964,62 @@ describe('StreamTicketNonceDO alarm lifecycle', () => {
       expect(await storage.getAlarm()).toBeNull();
       expect(deleteAlarmCalls()).toBe(1);
       expect(deleteAllCalls()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds each alarm sweep to one oldest-first batch and drains the remainder later', async () => {
+    vi.useFakeTimers();
+    try {
+      const now = 1_700_000_000_000;
+      vi.setSystemTime(now);
+      const futureExpiresAt = now + 1_000_000;
+      const futurePurgeAt = futureExpiresAt + STREAM_TICKET_NONCE_ALARM_GRACE_MS;
+      const expiredCount = STREAM_TICKET_NONCE_SWEEP_BATCH_SIZE + 2;
+      const { instance, alarms, sqlite, statements } = createNonceDO();
+
+      expect((await instance.consume('future-row', futureExpiresAt)).consumed).toBe(true);
+
+      const insert = sqlite.prepare(
+        'INSERT INTO stream_ticket_nonces (nonce, purge_at_ms) VALUES (?, ?)'
+      );
+      sqlite.exec('BEGIN');
+      for (let index = 0; index < expiredCount; index += 1) {
+        insert.run(`expired-${String(index).padStart(5, '0')}`, now - expiredCount + index);
+      }
+      sqlite.exec('COMMIT');
+      const statementsBeforeAlarm = statements.length;
+
+      await instance.alarm();
+
+      const sweepStatements = statements.slice(statementsBeforeAlarm);
+      const deleteStatements = sweepStatements.filter(statement =>
+        /delete[\s\S]*stream_ticket_nonces/i.test(statement.sql)
+      );
+      expect(deleteStatements).toHaveLength(1);
+      expect(deleteStatements[0]?.sql).toMatch(/nonce[\s\S]*in[\s\S]*select[\s\S]*limit/i);
+      expect(deleteStatements[0]?.params).toEqual([now, STREAM_TICKET_NONCE_SWEEP_BATCH_SIZE]);
+
+      const remaining = sqlite
+        .prepare('SELECT nonce, purge_at_ms FROM stream_ticket_nonces ORDER BY purge_at_ms')
+        .all()
+        .map(row => ({ ...row }));
+      expect(remaining).toEqual([
+        { nonce: 'expired-05000', purge_at_ms: now - 2 },
+        { nonce: 'expired-05001', purge_at_ms: now - 1 },
+        { nonce: 'future-row', purge_at_ms: futurePurgeAt },
+      ]);
+      expect(alarms.at(-1)).toBe(now + STREAM_TICKET_NONCE_SWEEP_INTERVAL_MS);
+
+      await instance.alarm();
+      expect(
+        sqlite
+          .prepare('SELECT nonce FROM stream_ticket_nonces ORDER BY purge_at_ms')
+          .all()
+          .map(row => row.nonce)
+      ).toEqual(['future-row']);
+      expect(alarms.at(-1)).toBe(futurePurgeAt);
     } finally {
       vi.useRealTimers();
     }

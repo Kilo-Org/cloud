@@ -55,9 +55,11 @@ type SessionListAnchorReport<T> = {
  */
 export function useSessionListAnchorReport<T>({
   sessionId,
+  resumeAt,
   onAnchorChange,
 }: {
   readonly sessionId: string;
+  readonly resumeAt?: string | null;
   readonly onAnchorChange?: (messageId: string) => void;
 }): SessionListAnchorReport<T> {
   const onAnchorChangeRef = useRef(onAnchorChange);
@@ -105,8 +107,9 @@ export function useSessionListAnchorReport<T>({
     );
   }).current;
 
-  // A new session must not inherit the previous one's report state, and a
-  // trailing report must not outlive the list.
+  // A new session must not inherit the previous one's report state, and an
+  // incoming resume link must cancel any pre-link report before its scroll
+  // runs. A trailing report must not outlive the list either.
   useEffect(() => {
     lastAnchorIdRef.current = null;
     lastAnchorReportAtRef.current = 0;
@@ -115,7 +118,7 @@ export function useSessionListAnchorReport<T>({
       clearTimeout(anchorReportTimerRef.current);
       anchorReportTimerRef.current = null;
     }
-  }, [sessionId]);
+  }, [sessionId, resumeAt]);
   useEffect(
     () => () => {
       if (anchorReportTimerRef.current !== null) {

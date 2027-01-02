@@ -14,6 +14,7 @@ import {
 } from './documents';
 import { readKFactoryJournalPage } from './journal';
 import { createKFactoryTestDatabase, type KFactoryTestDatabase } from '@/tests/helpers/kfactory-db';
+import { memoryStore } from '@/tests/helpers/kfactory.helper';
 import { contentVersions, taskRevisionUnitConditions, taskRevisionUnits, tasks } from './schema';
 import { createKFactoryTask } from './tasks';
 import type { KFactoryWorkflowDefinition } from './workflows';
@@ -104,24 +105,6 @@ function trackPoolQueries(pool: pg.Pool) {
       return { count, maxInFlight, acceptanceOverlappedPublication };
     },
   };
-}
-
-function memoryStore(options: { failPutText?: string } = {}) {
-  const objects = new Map<string, string>();
-  const store: KFactoryBlobStore = {
-    put: async (key, text) => {
-      objects.set(key, text);
-      if (options.failPutText === text) throw new Error('Blob write confirmation failed');
-    },
-    get: async key => {
-      const text = objects.get(key);
-      return text === undefined ? null : new Response(text).body;
-    },
-    delete: async key => {
-      objects.delete(key);
-    },
-  };
-  return { objects, store };
 }
 
 function createWorkTracker(pool: pg.Pool, store: KFactoryBlobStore) {
@@ -732,6 +715,33 @@ describe('KFactory artifacts, handoffs and context links with real PostgreSQL', 
     expect(afterRepin?.consumers.map(consumer => consumer.consumerUnitId)).toEqual(['C']);
     const receiptB = await getKFactoryArtifactConsumption(db, ownerId, task.id, pinB.response.id);
     expect(receiptB?.current).toBe(false);
+    const repinHistoryB = await listKFactoryArtifactConsumptions(db, ownerId, task.id, {
+      consumerUnitId: 'B',
+    });
+    expect(repinHistoryB.status).toBe('ok');
+    if (repinHistoryB.status === 'ok') {
+      expect(
+        repinHistoryB.consumptions.map(consumption => ({
+          version: consumption.version,
+          current: consumption.current,
+        }))
+      ).toEqual([
+        { version: 2, current: true },
+        { version: 1, current: false },
+      ]);
+    }
+    const currentAfterRepinB = await listKFactoryArtifactConsumptions(db, ownerId, task.id, {
+      consumerUnitId: 'B',
+      currentOnly: true,
+    });
+    expect(currentAfterRepinB.status).toBe('ok');
+    if (currentAfterRepinB.status === 'ok') {
+      expect(currentAfterRepinB.consumptions).toHaveLength(1);
+      expect(currentAfterRepinB.consumptions[0]).toMatchObject({
+        version: 2,
+        current: true,
+      });
+    }
     const supersededAckTarget = await acknowledgeKFactoryArtifactConsumption(db, {
       ownerId,
       taskId: task.id,

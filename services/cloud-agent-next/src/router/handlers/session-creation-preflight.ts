@@ -32,7 +32,6 @@ import {
   type ProfileOwner,
   type WebSearchPreference,
 } from '@kilocode/cloud-agent-profile';
-import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import { sameOrganizationId } from '../../shared/organization-id.js';
 import type { EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
@@ -47,7 +46,10 @@ import { SessionProfileBundleSchema } from '../../persistence/schemas.js';
 import type { SessionProfileBundle } from '../../session-profile.js';
 import type { EnvironmentSetupBinding } from '../../shared/environment-setup.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
-import { launchRepositoryIdentity } from '../../session/environment-launch.js';
+import {
+  hostedRepositoryFullName,
+  launchRepositoryIdentity,
+} from '../../session/environment-launch.js';
 import { isPolicyBearingAuthToken } from '../../session/policy-bearing-token.js';
 import {
   assertEnvironmentRepositoriesAccess,
@@ -107,15 +109,6 @@ export function profileResolutionPolicyForSessionCreateOrigin(
         ? 'include-web-defaults'
         : 'explicit-profile-only',
   };
-}
-
-function repoFullNameForBindingLookup(input: SessionCreateRequest): string | undefined {
-  if (input.repository.type === 'github') return input.repository.repo;
-  if (input.repository.type === 'gitlab') {
-    // The repository discriminator establishes this host as GitLab, including self-hosted instances.
-    return repoFullNameFromGitUrl(input.repository.url, input.repository.url);
-  }
-  return undefined;
 }
 
 function environmentOwnerForSession(
@@ -325,7 +318,7 @@ async function resolveProfileForSessionCreateRequest(
       owner,
       userId,
       includePersonalDefault: !isOrganizationScopedCredential(ctx),
-      repoFullName: repoFullNameForBindingLookup(input),
+      repoFullName: hostedRepositoryFullName(input.repository),
       platform:
         input.repository.type === 'gitlab'
           ? 'gitlab'
@@ -728,6 +721,7 @@ export type SessionCreationPolicyOptions = {
   continuationModeResolution?: boolean;
   hostedAdditionalRepositoryIds?: number[] | undefined;
   hostedEnvironmentSelection?: boolean | undefined;
+  verifiedOrganizationId?: string | undefined;
 };
 
 type SessionCreationContext = Pick<
@@ -905,7 +899,9 @@ export async function preflightSessionCreation(
   let db: WorkerDb | undefined;
   if (organizationId) {
     db = getPgDb(ctx.env);
-    await assertOrganizationMembership(db, ctx.userId, organizationId);
+    if (!sameOrganizationId(policyOptions?.verifiedOrganizationId, organizationId)) {
+      await assertOrganizationMembership(db, ctx.userId, organizationId);
+    }
     const automationOrigin = automationAdmissionOrigin({
       ...(ctx.internalServiceWorkload === undefined
         ? {}

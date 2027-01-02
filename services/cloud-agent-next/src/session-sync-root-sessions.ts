@@ -15,6 +15,7 @@ import {
   type CloudAgentRootSessionSummary,
 } from '@kilocode/session-ingest-contracts';
 import {
+  cliSessionUpdatedAtMillisecond,
   cli_sessions_v2,
   cloud_agent_worktrees,
   organization_memberships,
@@ -28,7 +29,7 @@ import {
   parentOrganizationsTable,
   parentOrganizationMembershipsTable,
 } from '@kilocode/worker-utils/organization-membership';
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { isValidGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils/git-url';
 import { getPgDb } from './db/pg.js';
 import { logger } from './logger.js';
@@ -66,6 +67,8 @@ type WorkspacePlacement = {
   gitUrl: string | null;
   gitBranch: string | null;
 };
+
+type RootSessionsCursor = ReturnType<typeof decodeCloudAgentRootSessionsCursor>;
 
 function tenantOf(organizationId: string | null, userId: string): SessionSyncTenant {
   return organizationId === null
@@ -122,10 +125,33 @@ function logUnavailable(reason: string): void {
     .warn('Cloud Agent root sessions are unavailable');
 }
 
+function summaryEligible(
+  summary: { sessionID: string; updatedAt: number },
+  cursor: Readonly<{ sessionId: string; updatedAtMs: number }> | undefined,
+  start: number | undefined
+): boolean {
+  if (start !== undefined && summary.updatedAt < start) return false;
+  if (cursor !== undefined) {
+    if (summary.updatedAt > cursor.updatedAtMs) return false;
+    if (summary.updatedAt === cursor.updatedAtMs && summary.sessionID >= cursor.sessionId) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function summaryOrder(
+  left: { sessionID: string; updatedAt: number },
+  right: { sessionID: string; updatedAt: number }
+): number {
+  return right.updatedAt - left.updatedAt || right.sessionID.localeCompare(left.sessionID);
+}
+
 async function readSummaries(
   env: RootSessionEnv,
   ctx: SecretsExecutionContext | undefined,
-  params: RootSessionsParams
+  params: RootSessionsParams,
+  cursor: RootSessionsCursor | undefined
 ) {
   const binding = env.SESSION_SYNC;
   if (binding === undefined || env.STS === undefined) {
@@ -165,16 +191,26 @@ async function readSummaries(
     logUnavailable('tenant_discovery_failed');
     return null;
   }
+  // Session Sync pages are ordered by last activity, not update time, so a recently updated
+  // summary can sit anywhere in a tenant's index. Every tenant is scanned up to the shared row
+  // cap before the merged rows are ordered by `updatedAt`.
+  const pageLimit = SESSION_SYNC_LIST_MAX_LIMIT;
+  const start = params.start === undefined ? undefined : new Date(params.start).getTime();
+  const cursorBound =
+    cursor === undefined
+      ? undefined
+      : { sessionId: cursor.sessionId, updatedAtMs: new Date(cursor.updatedAt).getTime() };
   const summaries = [];
+  let scannedRows = 0;
   for (const tenant of tenants) {
-    let cursor: string | undefined;
+    let pageCursor: string | undefined;
     for (;;) {
       const page = await client.listSessionSummaries(params.userId, {
         version: 1,
         tenant,
         cloudAgentOnly: true,
-        limit: SESSION_SYNC_LIST_MAX_LIMIT,
-        ...(cursor === undefined ? {} : { cursor }),
+        limit: pageLimit,
+        ...(pageCursor === undefined ? {} : { cursor: pageCursor }),
       });
       if (!page.ok) {
         // A user can inherit a parent-organization role for a child organization that Session
@@ -192,16 +228,22 @@ async function readSummaries(
         logUnavailable(page.code);
         return null;
       }
-      summaries.push(...page.value.summaries);
-      // The cap covers every tenant together, so it also ends a list of many one-page tenants.
-      if (summaries.length >= ROOT_SESSION_ROW_CAP) {
-        logger
-          .withFields({ logTag: 'session_sync_root_sessions', reason: 'row_cap' })
-          .warn('Cloud Agent root sessions are truncated');
-        return summaries;
+      for (const summary of page.value.summaries) {
+        scannedRows++;
+        if (summary.cloudAgentSessionId !== null && summaryEligible(summary, cursorBound, start)) {
+          summaries.push(summary);
+        }
+        // The cap covers every tenant and every scanned row together, so tenants full of
+        // unlistable rows cannot page indefinitely either.
+        if (summaries.length >= ROOT_SESSION_ROW_CAP || scannedRows >= ROOT_SESSION_ROW_CAP) {
+          logger
+            .withFields({ logTag: 'session_sync_root_sessions', reason: 'row_cap' })
+            .warn('Cloud Agent root sessions are truncated');
+          return summaries;
+        }
       }
       if (page.value.nextCursor === null) break;
-      cursor = page.value.nextCursor;
+      pageCursor = page.value.nextCursor;
     }
   }
   return summaries;
@@ -213,22 +255,26 @@ async function readWorkspacePlacements(
   params: RootSessionsParams,
   cloudAgentSessionIds: string[]
 ): Promise<Map<string, WorkspacePlacement>> {
-  if (cloudAgentSessionIds.length === 0) return new Map();
-  const entrySessionId = sql<string>`manifest_entry.value ->> 'cloudAgentSessionId'`;
+  const bindableIds = [
+    ...new Set(cloudAgentSessionIds.filter(id => id.isWellFormed() && !id.includes('\0'))),
+  ];
+  if (bindableIds.length === 0) return new Map();
+  // PostgreSQL rejects lone UTF-16 surrogates and NUL escapes when casting to jsonb; no stored
+  // manifest entry carries either, so such an id matches nothing.
+  const probes = bindableIds.map(id => JSON.stringify([{ cloudAgentSessionId: id }]));
   const manifest = cloud_agent_worktrees.session_manifest;
-  // PostgreSQL raises on a manifest that is not an array; such a workspace lists no session.
-  const entries = sql`CASE WHEN jsonb_typeof(${manifest}) = 'array' THEN ${manifest} ELSE '[]'::jsonb END`;
+  const requestedSessionId = sql<string>`requested.cloud_agent_session_id`;
   const rows = await getPgDb(env)
     .select({
-      cloudAgentSessionId: entrySessionId,
+      cloudAgentSessionId: requestedSessionId,
       worktreeId: cloud_agent_worktrees.worktree_id,
       gitUrl: cloud_agent_worktrees.git_url,
       gitBranch: cloud_agent_worktrees.git_branch,
     })
     .from(cloud_agent_worktrees)
     .innerJoin(
-      sql`jsonb_array_elements(${entries}) AS manifest_entry(value)`,
-      inArray(entrySessionId, cloudAgentSessionIds)
+      sql`unnest(${sql.param(bindableIds)}::text[], ${sql.param(probes)}::jsonb[]) AS requested(cloud_agent_session_id, probe)`,
+      sql`${manifest} @> requested.probe`
     )
     .where(
       and(
@@ -241,6 +287,9 @@ async function readWorkspacePlacements(
                 eq(cloud_agent_worktrees.organization_id, params.organizationId),
                 activeOrganizationAccessSql(cloud_agent_worktrees.organization_id, params.userId)
               ),
+        params.workspaceId === undefined
+          ? undefined
+          : eq(cloud_agent_worktrees.worktree_id, params.workspaceId),
         isNull(cloud_agent_worktrees.deletion_started_at),
         isNull(cloud_agent_worktrees.deletion_completed_at)
       )
@@ -273,8 +322,16 @@ type LegacyRootSession = {
  */
 async function readLegacyRootSessions(
   env: Pick<Env, 'HYPERDRIVE'>,
-  params: RootSessionsParams
+  params: RootSessionsParams,
+  cursor: RootSessionsCursor | undefined
 ): Promise<Map<string, LegacyRootSession>> {
+  const limit = params.limit ?? 100;
+  // Compare and order at the cursor's millisecond precision: `updated_at` stores microseconds,
+  // while the JS merge sorts millisecond-truncated timestamps and breaks ties by session id.
+  // The immutable UTC expression matches `IDX_cli_sessions_v2_user_root_updated_ms_session`.
+  const updatedAtMillisecond = cliSessionUpdatedAtMillisecond(cli_sessions_v2);
+  const cursorUpdatedAt =
+    cursor === undefined ? undefined : new Date(cursor.updatedAt).toISOString();
   const rows = await getPgDb(env)
     .select({
       sessionId: cli_sessions_v2.session_id,
@@ -311,6 +368,23 @@ async function readLegacyRootSessions(
                 eq(cli_sessions_v2.organization_id, params.organizationId),
                 activeOrganizationAccessSql(cli_sessions_v2.organization_id, params.userId)
               ),
+        params.workspaceId === undefined
+          ? undefined
+          : eq(cli_sessions_v2.cloud_agent_worktree_id, params.workspaceId),
+        params.start === undefined
+          ? undefined
+          : gte(cli_sessions_v2.updated_at, new Date(params.start).toISOString()),
+        cursor === undefined || cursorUpdatedAt === undefined
+          ? undefined
+          : and(
+              // The lone range conjunct lets the matching expression index seek to the cursor
+              // and walk in `ORDER BY` order; the second keeps the same-millisecond tie check.
+              sql`${updatedAtMillisecond} <= (${cursorUpdatedAt}::timestamptz AT TIME ZONE 'UTC')`,
+              or(
+                sql`${updatedAtMillisecond} < (${cursorUpdatedAt}::timestamptz AT TIME ZONE 'UTC')`,
+                lt(cli_sessions_v2.session_id, cursor.sessionId)
+              )
+            ),
         // A standalone root has no workspace to guard. A root attached to a workspace stays
         // visible only while that workspace is the same owner and tenant and is not being
         // deleted, so a deletion in progress removes its chats from the root list too.
@@ -324,8 +398,8 @@ async function readLegacyRootSessions(
         )
       )
     )
-    .orderBy(desc(cli_sessions_v2.updated_at))
-    .limit(ROOT_SESSION_ROW_CAP);
+    .orderBy(desc(updatedAtMillisecond), desc(cli_sessions_v2.session_id))
+    .limit(Math.min(limit + 1, ROOT_SESSION_ROW_CAP));
   return new Map(
     rows.flatMap(row =>
       row.cloudAgentSessionId === null
@@ -362,17 +436,28 @@ export async function listHostedRootSessions(
   ctx: SecretsExecutionContext | undefined,
   params: RootSessionsParams
 ): Promise<CloudAgentRootSessionsPage | null> {
-  const summaries = await readSummaries(env, ctx, params);
+  const cursor =
+    params.cursor === undefined ? undefined : decodeCloudAgentRootSessionsCursor(params.cursor);
+  const limit = params.limit ?? 100;
+  const summaries = await readSummaries(env, ctx, params, cursor);
   if (summaries === null) return null;
+  const usableSummaries = summaries.filter(
+    (summary): summary is typeof summary & { cloudAgentSessionId: string } =>
+      summary.cloudAgentSessionId !== null
+  );
+  const listedSummaries =
+    params.workspaceId === undefined
+      ? [...usableSummaries].sort(summaryOrder).slice(0, Math.min(limit + 1, ROOT_SESSION_ROW_CAP))
+      : usableSummaries;
   const cloudAgentSessionIds = [
-    ...new Set(summaries.flatMap(summary => summary.cloudAgentSessionId ?? [])),
+    ...new Set(listedSummaries.flatMap(summary => summary.cloudAgentSessionId ?? [])),
   ];
   let placements: Map<string, WorkspacePlacement>;
   let legacyRoots: Map<string, LegacyRootSession>;
   try {
     [placements, legacyRoots] = await Promise.all([
       readWorkspacePlacements(env, params, cloudAgentSessionIds),
-      readLegacyRootSessions(env, params),
+      readLegacyRootSessions(env, params, cursor),
     ]);
   } catch {
     // A database failure here must not reach the global tail's raw-error logger: the query
@@ -381,13 +466,10 @@ export async function listHostedRootSessions(
     return null;
   }
   const start = params.start === undefined ? undefined : new Date(params.start).getTime();
-  const cursor =
-    params.cursor === undefined ? undefined : decodeCloudAgentRootSessionsCursor(params.cursor);
 
   const items: CloudAgentRootSessionSummary[] = [];
   const listed = new Set<string>();
-  for (const summary of summaries) {
-    if (summary.cloudAgentSessionId === null) continue;
+  for (const summary of listedSummaries) {
     const placement = placements.get(summary.cloudAgentSessionId);
     const legacy = legacyRoots.get(summary.sessionID);
     const workspaceId = placement
@@ -450,7 +532,6 @@ export async function listHostedRootSessions(
         right.updated - left.updated || right.kiloSessionId.localeCompare(left.kiloSessionId)
     );
 
-  const limit = params.limit ?? 100;
   const page = filtered.slice(0, limit);
   const hasMore = filtered.length > limit;
   const last = page.at(-1);

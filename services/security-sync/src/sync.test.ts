@@ -3,6 +3,7 @@ import { SecurityAuditLogAction } from '@kilocode/db/schema-types';
 import { gitHubEgressFetchForOrganization } from './github-egress.js';
 import { gitTokenServiceWithAuth } from './git-token-rpc-auth.js';
 import { GitHubApiError, redactedRepoRef } from './log-redaction.js';
+import { sqlToText } from './sql-to-text-test-helpers.js';
 import {
   MAX_DEPENDABOT_ALERT_PAGES,
   MAX_DEPENDABOT_ALERTS_PER_REPO,
@@ -176,52 +177,6 @@ function isProgressWrite(values: Record<string, unknown>): boolean {
   );
 }
 
-/** Flattens a Drizzle SQL object into text, including bound parameter values. */
-function sqlToText(node: unknown): string {
-  const parts: string[] = [];
-  collectSqlParts(node, parts);
-  return parts.join('');
-}
-
-function collectSqlParts(node: unknown, parts: string[]): void {
-  if (node == null) return;
-  if (typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean') {
-    parts.push(String(node));
-    return;
-  }
-  if (Array.isArray(node)) {
-    for (const item of node) collectSqlParts(item, parts);
-    return;
-  }
-  if (typeof node === 'object') {
-    const record = node as {
-      queryChunks?: unknown;
-      value?: unknown;
-      name?: unknown;
-      [key: symbol]: unknown;
-    };
-    if (Array.isArray(record.queryChunks)) {
-      collectSqlParts(record.queryChunks, parts);
-      return;
-    }
-    if (Array.isArray(record.value)) {
-      collectSqlParts(record.value, parts);
-      return;
-    }
-    if ('value' in record && (record.value == null || typeof record.value !== 'object')) {
-      parts.push(String(record.value));
-      return;
-    }
-    if (typeof record.name === 'string') {
-      parts.push(record.name);
-    }
-    for (const symbol of Object.getOwnPropertySymbols(record)) {
-      const value = record[symbol];
-      if (typeof value === 'string') parts.push(value);
-    }
-  }
-}
-
 function runtimeStateSqlText(entry: Record<string, unknown>): string {
   return sqlToText(entry.runtime_state);
 }
@@ -236,7 +191,7 @@ function stubFetch(response: Response | (() => Response)) {
   return fetchStub;
 }
 
-function createFindingUpsertRow(sourceId: string) {
+function createFindingUpsertRow(sourceId: string, overrides: Record<string, unknown> = {}) {
   return {
     eligible: true,
     matched: false,
@@ -265,6 +220,7 @@ function createFindingUpsertRow(sourceId: string) {
     firstDetectedAt: '2026-05-18T10:00:00.000Z',
     fixedAt: null,
     slaDueAt: '2026-06-17T10:00:00.000Z',
+    ...overrides,
   };
 }
 
@@ -1944,37 +1900,7 @@ describe('Worker GitHub auth-invalid sync', () => {
         return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
       if (text.includes('wasInserted') && text.includes('FROM upserted')) {
         return {
-          rows: [
-            {
-              eligible: true,
-              matched: false,
-              findingId,
-              wasInserted: true,
-              previousStatus: null,
-              previousSeverity: null,
-              effectiveStatus: 'open',
-              effectiveSeverity: 'high',
-              findingCreatedAt: '2026-05-18T10:00:00.000Z',
-              ownedByUserId: 'user-1',
-              ownedByOrganizationId: null,
-              source: 'dependabot',
-              sourceId: '23',
-              repoFullName: 'acme/widgets',
-              title: 'Prototype pollution in lodash',
-              packageName: 'lodash',
-              packageEcosystem: 'npm',
-              manifestPath: 'package.json',
-              patchedVersion: '4.17.21',
-              ghsaId: 'GHSA-1234-5678-90ab',
-              cveId: null,
-              cweIds: ['CWE-1321'],
-              cvssScore: '7.5',
-              dependabotHtmlUrl: 'https://github.com/acme/widgets/security/dependabot/23',
-              firstDetectedAt: '2026-05-18T10:00:00.000Z',
-              fixedAt: null,
-              slaDueAt: '2026-06-17T10:00:00.000Z',
-            },
-          ],
+          rows: [createFindingUpsertRow('23', { findingId })],
         };
       }
       return { rows: [] };
@@ -2114,37 +2040,7 @@ describe('Worker GitHub auth-invalid sync', () => {
         return { rows: [{ adopted: false, eligible: true, legacyPresent: false }] };
       if (text.includes('wasInserted') && text.includes('FROM upserted')) {
         return {
-          rows: [
-            {
-              eligible: true,
-              matched: false,
-              findingId,
-              wasInserted: true,
-              previousStatus: null,
-              previousSeverity: null,
-              effectiveStatus: 'open',
-              effectiveSeverity: 'high',
-              findingCreatedAt: '2026-05-18T10:00:00.000Z',
-              ownedByUserId: 'user-1',
-              ownedByOrganizationId: null,
-              source: 'dependabot',
-              sourceId: '23',
-              repoFullName: 'acme/widgets',
-              title: 'Prototype pollution in lodash',
-              packageName: 'lodash',
-              packageEcosystem: 'npm',
-              manifestPath: 'package.json',
-              patchedVersion: '4.17.21',
-              ghsaId: 'GHSA-1234-5678-90ab',
-              cveId: null,
-              cweIds: ['CWE-1321'],
-              cvssScore: '7.5',
-              dependabotHtmlUrl: 'https://github.com/acme/widgets/security/dependabot/23',
-              firstDetectedAt: '2026-05-18T10:00:00.000Z',
-              fixedAt: null,
-              slaDueAt: '2026-06-17T10:00:00.000Z',
-            },
-          ],
+          rows: [createFindingUpsertRow('23', { findingId })],
         };
       }
       return { rows: [] };
@@ -2211,35 +2107,11 @@ describe('Worker GitHub auth-invalid sync', () => {
       if (text.includes('wasInserted') && text.includes('FROM upserted')) {
         return {
           rows: [
-            {
-              eligible: true,
-              matched: false,
+            createFindingUpsertRow('23', {
               findingId,
-              wasInserted: true,
-              previousStatus: null,
-              previousSeverity: null,
-              effectiveStatus: 'open',
-              effectiveSeverity: 'high',
-              findingCreatedAt: '2026-05-18T10:00:00.000Z',
-              ownedByUserId: 'user-1',
-              ownedByOrganizationId: null,
-              source: 'dependabot',
-              sourceId: '23',
-              repoFullName: 'acme/widgets',
               title: 'Contact security@example.com or support@example.com about lodash',
-              packageName: 'lodash',
-              packageEcosystem: 'npm',
-              manifestPath: 'package.json',
-              patchedVersion: '4.17.21',
-              ghsaId: 'GHSA-1234-5678-90ab',
-              cveId: null,
-              cweIds: ['CWE-1321'],
-              cvssScore: '7.5',
               dependabotHtmlUrl: 'not a valid url',
-              firstDetectedAt: '2026-05-18T10:00:00.000Z',
-              fixedAt: null,
-              slaDueAt: '2026-06-17T10:00:00.000Z',
-            },
+            }),
           ],
         };
       }

@@ -109,7 +109,7 @@ export type GetTokenForRepoResult = GetTokenForRepoSuccess | GetTokenForRepoFail
 export const getTokenForIntegrationParamsSchema = z.object({
   integrationId: z.string().uuid(),
   userId: z.string().min(1),
-  orgId: z.string().uuid().optional(),
+  orgId: z.string().uuid().toLowerCase().optional(),
 });
 
 export type GetTokenForIntegrationParams = z.infer<typeof getTokenForIntegrationParamsSchema>;

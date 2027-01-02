@@ -2,6 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import type { WorkerDb } from '@kilocode/db';
 import {
+  cloud_agent_environment_setup_runs,
   cloud_agent_environments,
   cloud_agent_environment_vars,
   organizations,
@@ -19,9 +20,13 @@ import {
   loadEnvironmentForSession,
   loadEnvironmentForSandbox,
   loadHostedEnvironmentForSession,
+  listEnvironments,
+  listEnvironmentsForOwner,
   listHostedEnvironmentSummaries,
   lockActiveOrganization,
+  readEnvironmentReference,
   updateEnvironment,
+  updateLockedEnvironment,
   type EnvironmentTransaction,
 } from './environment-service';
 import { networkSecretWrites, type AwsNetworkSecretStore } from './network-secret-storage';
@@ -38,6 +43,11 @@ import {
 } from '@kilocode/encryption';
 import type { CloudAgentSecretSealer } from './secret-sealing';
 import { inMemoryKms, inMemoryKmsSealer } from './kms-test-double';
+import {
+  ENVIRONMENT_SETUP_RUN_STATUSES,
+  OPEN_SETUP_RUN_STATUSES,
+} from './environment-setup-contracts';
+import { createTestDatabase, type TestDbConfig, type TestDbStatement } from './environment-test-db';
 
 const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyBase64 = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString(
@@ -46,211 +56,14 @@ const publicKeyBase64 = Buffer.from(publicKey.export({ type: 'spki', format: 'pe
 
 const ENV_ID = '11111111-1111-4111-8111-111111111111';
 const ORG_ID = '22222222-2222-4222-8222-222222222222';
+const RUN_ID = '33333333-3333-4333-8333-333333333333';
 const INSTALLATION = '0b7d1c9e-2f4a-4c8b-9e1d-3a5f7c9b1d2e';
 const PARAMETER = `/kilo/${INSTALLATION}/secrets/00000000-0000-4000-8000-000000000001`;
 const USER_OWNER: EnvironmentOwner = { type: 'user', id: 'user-1' };
 const ORG_OWNER: EnvironmentOwner = { type: 'organization', id: ORG_ID };
 
-type SelectInfo = {
-  table: unknown;
-  selection: unknown;
-  forStrength: string | undefined;
-  selectCount: number;
-};
-
-type RecordedStatement =
-  | {
-      kind: 'select';
-      table: unknown;
-      selection: unknown;
-      forStrength: string | undefined;
-      where: unknown;
-      orderBy: unknown[];
-    }
-  | { kind: 'insert'; table: unknown; rows: unknown }
-  | { kind: 'update'; table: unknown; values: Record<string, unknown> }
-  | { kind: 'delete'; table: unknown }
-  | { kind: 'transaction'; options: unknown };
-
-type FakeDbConfig = {
-  select?: (info: SelectInfo) => unknown[] | Promise<unknown[]>;
-  insert?: (info: { table: unknown; rows: unknown }) => unknown;
-  update?: (info: { table: unknown; values: Record<string, unknown> }) => unknown;
-  delete?: (info: { table: unknown }) => unknown;
-};
-
-function createFakeDatabase(config: FakeDbConfig = {}) {
-  const statements: RecordedStatement[] = [];
-  const events: string[] = [];
-  let selectCount = 0;
-
-  class SelectQuery {
-    private table: unknown = undefined;
-    private forStrength: string | undefined = undefined;
-    private whereClause: unknown = undefined;
-    private orderByClauses: unknown[] = [];
-    private result: Promise<unknown[]> | undefined;
-    constructor(private selection: unknown) {}
-
-    from(table: unknown) {
-      this.table = table;
-      return this;
-    }
-    leftJoin() {
-      return this;
-    }
-    where(clause: unknown) {
-      this.whereClause = clause;
-      return this;
-    }
-    orderBy(...clauses: unknown[]) {
-      this.orderByClauses = clauses;
-      return this;
-    }
-    limit() {
-      return this;
-    }
-    offset() {
-      return this;
-    }
-    groupBy() {
-      return this;
-    }
-    for(strength: string) {
-      this.forStrength = strength;
-      return this;
-    }
-    private run(): Promise<unknown[]> {
-      this.result ??= (async () => {
-        const info = {
-          table: this.table,
-          selection: this.selection,
-          forStrength: this.forStrength,
-          selectCount: ++selectCount,
-        };
-        statements.push({
-          kind: 'select',
-          table: this.table,
-          selection: this.selection,
-          forStrength: this.forStrength,
-          where: this.whereClause,
-          orderBy: this.orderByClauses,
-        });
-        if (this.forStrength) events.push(`lock:${this.forStrength}`);
-        return config.select ? await config.select(info) : [];
-      })();
-      return this.result;
-    }
-    then<TResult1 = unknown[], TResult2 = never>(
-      onfulfilled?: ((value: unknown[]) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class InsertQuery {
-    private rows: unknown = undefined;
-    private result: Promise<unknown> | undefined;
-    constructor(private table: unknown) {}
-    values(rows: unknown) {
-      this.rows = rows;
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    onConflictDoUpdate() {
-      return this;
-    }
-    private run(): Promise<unknown> {
-      this.result ??= (async () => {
-        statements.push({ kind: 'insert', table: this.table, rows: this.rows });
-        events.push('insert');
-        return config.insert
-          ? await config.insert({ table: this.table, rows: this.rows })
-          : undefined;
-      })();
-      return this.result;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class UpdateQuery {
-    private values: Record<string, unknown> = {};
-    private result: Promise<unknown> | undefined;
-    constructor(private table: unknown) {}
-    set(values: Record<string, unknown>) {
-      this.values = values;
-      return this;
-    }
-    where() {
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    private run(): Promise<unknown> {
-      this.result ??= (async () => {
-        statements.push({ kind: 'update', table: this.table, values: this.values });
-        return config.update
-          ? await config.update({ table: this.table, values: this.values })
-          : undefined;
-      })();
-      return this.result;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  class DeleteQuery {
-    private result: Promise<unknown> | undefined;
-    constructor(private table: unknown) {}
-    where() {
-      return this;
-    }
-    returning() {
-      return this;
-    }
-    private run(): Promise<unknown> {
-      this.result ??= (async () => {
-        statements.push({ kind: 'delete', table: this.table });
-        return config.delete ? await config.delete({ table: this.table }) : [];
-      })();
-      return this.result;
-    }
-    then<TResult1 = unknown, TResult2 = never>(
-      onfulfilled?: ((value: unknown) => TResult1 | PromiseLike<TResult1>) | null,
-      onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
-    ): Promise<TResult1 | TResult2> {
-      return this.run().then(onfulfilled, onrejected);
-    }
-  }
-
-  const db = {
-    select: (selection?: unknown) => new SelectQuery(selection),
-    insert: (table: unknown) => new InsertQuery(table),
-    update: (table: unknown) => new UpdateQuery(table),
-    delete: (table: unknown) => new DeleteQuery(table),
-    transaction: async (body: (tx: unknown) => unknown, options?: unknown) => {
-      statements.push({ kind: 'transaction', options });
-      return body(db);
-    },
-  };
-
-  return {
-    db: db as unknown as WorkerDb & EnvironmentTransaction,
-    state: { statements, events },
-  };
+function createFakeDatabase(config: TestDbConfig = {}) {
+  return createTestDatabase<WorkerDb & EnvironmentTransaction>(config);
 }
 
 function environmentRow(overrides: Partial<CloudAgentEnvironment> = {}): CloudAgentEnvironment {
@@ -496,6 +309,15 @@ describe('environment service statement work', () => {
     }
     expect(sessionFake.state.statements).toHaveLength(1);
     expect(sessionFake.state.statements[0]).toMatchObject({ kind: 'select' });
+    const sessionStatement = sessionFake.state.statements[0];
+    if (!sessionStatement || sessionStatement.kind !== 'select') {
+      throw new Error('Expected session select');
+    }
+    const sessionSelection = sessionStatement.selection as { vars?: SQL };
+    const renderedSessionVars = new PgDialect()
+      .sqlToQuery(sessionSelection.vars!)
+      .sql.toLowerCase();
+    expect(renderedSessionVars).toContain('case when count(*) over () = 1');
 
     const sandboxFake = makeFake();
     const sandbox = await loadEnvironmentForSandbox(sandboxFake.db, {
@@ -511,6 +333,174 @@ describe('environment service statement work', () => {
     expect(build?.plainVars).toEqual({ PLAIN: 'plain-value' });
     expect(buildFake.state.statements).toHaveLength(1);
     expect(buildFake.state.statements[0]).toMatchObject({ kind: 'select' });
+  });
+
+  test('list APIs read environments with counts in one statement, including empty results', async () => {
+    const empty = createFakeDatabase();
+    await expect(
+      listEnvironments(empty.db, USER_OWNER, {
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+      })
+    ).resolves.toEqual([]);
+    expect(empty.state.statements).toHaveLength(1);
+    expect(empty.state.statements[0]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+
+    await expect(listEnvironmentsForOwner(empty.db, USER_OWNER)).resolves.toEqual([]);
+    expect(empty.state.statements).toHaveLength(2);
+    expect(empty.state.statements[1]).toMatchObject({
+      kind: 'select',
+      table: cloud_agent_environments,
+    });
+
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments
+          ? [
+              { environment: environmentRow(), plainVarCount: 2, secretCount: 3 },
+              {
+                environment: environmentRow({ id: '33333333-3333-4333-8333-333333333333' }),
+                plainVarCount: null,
+                secretCount: null,
+              },
+            ]
+          : [],
+    });
+
+    const summaries = await listEnvironments(fake.db, USER_OWNER, {
+      platform: 'github',
+      repoFullName: 'acme/widgets',
+    });
+    expect(summaries).toEqual([
+      expect.objectContaining({ id: ENV_ID, plainVarCount: 2, secretCount: 3 }),
+      expect.objectContaining({
+        id: '33333333-3333-4333-8333-333333333333',
+        plainVarCount: 0,
+        secretCount: 0,
+      }),
+    ]);
+    expect(fake.state.statements).toHaveLength(1);
+    expect(
+      fake.state.statements.some(
+        statement => statement.kind === 'select' && statement.table === cloud_agent_environment_vars
+      )
+    ).toBe(false);
+  });
+
+  test('readEnvironmentReference projects only reference columns without ordering', async () => {
+    const selectedColumns = [
+      'id',
+      'owned_by_organization_id',
+      'owned_by_user_id',
+      'configuration_revision',
+      'repositories',
+      'platform',
+      'repo_full_name',
+      'gitlab_clone_url',
+      'bitbucket_workspace_uuid',
+      'bitbucket_repository_uuid',
+    ].sort();
+    const v2Repositories = [{ platform: 'github', repoFullName: 'acme/widgets' }];
+    const fake = createFakeDatabase({
+      select: ({ selection }) => {
+        if (!selection || typeof selection !== 'object') return [];
+        return [
+          {
+            id: ENV_ID,
+            owned_by_organization_id: ORG_ID,
+            owned_by_user_id: null,
+            configuration_revision: 3,
+            repositories: v2Repositories,
+            platform: null,
+            repo_full_name: null,
+            gitlab_clone_url: null,
+            bitbucket_workspace_uuid: null,
+            bitbucket_repository_uuid: null,
+          },
+        ];
+      },
+    });
+
+    const reference = await readEnvironmentReference(fake.db, ENV_ID);
+
+    expect(reference).toEqual({
+      environmentId: ENV_ID,
+      owner: ORG_OWNER,
+      configurationRevision: 3,
+      repositories: [
+        {
+          identity: { platform: 'github', repoFullName: 'acme/widgets' },
+          repoFullName: 'acme/widgets',
+          leaf: 'widgets',
+        },
+      ],
+    });
+    const v1 = await readEnvironmentReference(
+      createFakeDatabase({
+        select: () => [
+          {
+            id: ENV_ID,
+            owned_by_organization_id: null,
+            owned_by_user_id: 'user-1',
+            configuration_revision: 2,
+            repositories: null,
+            platform: 'github',
+            repo_full_name: 'acme/widgets',
+            gitlab_clone_url: null,
+            bitbucket_workspace_uuid: null,
+            bitbucket_repository_uuid: null,
+          },
+        ],
+      }).db,
+      ENV_ID
+    );
+    expect(v1).toEqual({
+      environmentId: ENV_ID,
+      owner: USER_OWNER,
+      configurationRevision: 2,
+      repository: { platform: 'github', repoFullName: 'acme/widgets' },
+    });
+    const statement = fake.state.statements[0];
+    if (!statement || statement.kind !== 'select') throw new Error('Expected select');
+    expect(Object.keys(statement.selection as Record<string, unknown>).sort()).toEqual(
+      selectedColumns
+    );
+    expect(statement.orderBy).toEqual([]);
+    expect(statement.limit).toBe(1);
+    const dialect = new PgDialect();
+    const where = dialect.sqlToQuery(statement.where as SQL);
+    expect(where.params).toContain(ENV_ID);
+    expect(where.params).toContain(false);
+    expect(where.sql).toContain('is_draft');
+    expect(where.sql).toContain('deleted_at');
+  });
+
+  test('readEnvironmentReference returns null for a missing row and rejects corrupt repositories', async () => {
+    const missing = createFakeDatabase();
+    await expect(readEnvironmentReference(missing.db, ENV_ID)).resolves.toBeNull();
+
+    const corrupt = createFakeDatabase({
+      select: () => [
+        {
+          id: ENV_ID,
+          owned_by_organization_id: null,
+          owned_by_user_id: 'user-1',
+          configuration_revision: 1,
+          repositories: [{ platform: 'github' }],
+          platform: 'github',
+          repo_full_name: 'acme/widgets',
+          gitlab_clone_url: null,
+          bitbucket_workspace_uuid: null,
+          bitbucket_repository_uuid: null,
+        },
+      ],
+    });
+    await expect(readEnvironmentReference(corrupt.db, ENV_ID)).rejects.toThrow(
+      'Environment repositories are invalid'
+    );
   });
 
   test('a KMS secret survives a draft fork and publish copy and stays bound to its owner', async () => {
@@ -1665,7 +1655,7 @@ describe('environment secrets sealed with Cloud KMS', () => {
     injection_locations?: string[] | null;
   };
 
-  function insertedVars(statements: RecordedStatement[]): InsertedVar[] {
+  function insertedVars(statements: TestDbStatement[]): InsertedVar[] {
     return statements.flatMap(statement =>
       statement.kind === 'insert' && statement.table === cloud_agent_environment_vars
         ? (statement.rows as InsertedVar[])
@@ -1848,5 +1838,206 @@ describe('environment secrets sealed with Cloud KMS', () => {
     expect(JSON.parse(network?.value ?? '')).toMatchObject({
       network: { algorithm: 'rsa-aes-256-gcm' },
     });
+  });
+});
+
+describe('owner secret updates revoke draft setup run ownership', () => {
+  function setupRunData(keys: string[]) {
+    return {
+      generated_secret_keys: keys,
+      secret_requests: [],
+      network_requests: [],
+    };
+  }
+
+  test('replaced and deleted owner secrets are removed from generated_secret_keys under canonical lock order', async () => {
+    const generated = ['REPLACED', 'DELETED', 'UNTOUCHED'];
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [{ id: ORG_ID, deletedAt: null }];
+        if (table === cloud_agent_environment_setup_runs) {
+          return [{ id: RUN_ID, data: setupRunData(generated) }];
+        }
+        if (table === cloud_agent_environments) {
+          return [
+            environmentRow({
+              owned_by_user_id: null,
+              owned_by_organization_id: ORG_ID,
+              is_draft: true,
+            }),
+          ];
+        }
+        return [];
+      },
+      delete: ({ table }) => (table === cloud_agent_environment_vars ? [{ id: 'var-1' }] : []),
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: ORG_OWNER,
+      environmentId: ENV_ID,
+      secrets: [
+        { key: 'REPLACED', value: 'owner-secret' },
+        { key: 'DELETED', delete: true },
+      ],
+    });
+
+    const locks = fake.state.statements.filter(
+      statement => statement.kind === 'select' && statement.forStrength !== undefined
+    ) as Array<Extract<TestDbStatement, { kind: 'select' }>>;
+    expect(locks.map(lock => [lock.table, lock.forStrength])).toEqual([
+      [organizations, 'share'],
+      [cloud_agent_environment_setup_runs, 'update'],
+      [cloud_agent_environments, 'update'],
+    ]);
+
+    const dialect = new PgDialect();
+    const setupRunLock = locks[1]!;
+    const renderedLock = dialect.sqlToQuery(setupRunLock.where as SQL);
+    expect(renderedLock.sql).toContain('draft_environment_id');
+    expect(renderedLock.sql).toContain('owned_by_organization_id');
+    expect(renderedLock.sql).toContain('"status" in');
+    const statusParams = renderedLock.params.filter(
+      value =>
+        typeof value === 'string' &&
+        (ENVIRONMENT_SETUP_RUN_STATUSES as readonly string[]).includes(value)
+    );
+    expect(statusParams).toEqual([...OPEN_SETUP_RUN_STATUSES]);
+
+    const setupRunUpdates = fake.state.statements.filter(
+      statement =>
+        statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+    ) as Array<Extract<TestDbStatement, { kind: 'update' }>>;
+    expect(setupRunUpdates).toHaveLength(1);
+    const renderedData = dialect.sqlToQuery(setupRunUpdates[0]!.values.data as SQL);
+    expect(renderedData.sql).toContain('||');
+    expect(renderedData.params).toContain(JSON.stringify({ generated_secret_keys: ['UNTOUCHED'] }));
+  });
+
+  test('a stale generated key is revoked on owner delete even when the variable row is absent', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [{ id: RUN_ID, data: setupRunData(['STALE', 'UNTOUCHED']) }];
+        }
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ is_draft: true })];
+        }
+        return [];
+      },
+    });
+
+    const result = await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'STALE', delete: true }],
+    });
+
+    expect(result).toEqual({ configurationRevision: 1 });
+    expect(
+      fake.state.statements.filter(
+        statement => statement.kind === 'update' && statement.table === cloud_agent_environments
+      )
+    ).toEqual([]);
+    const setupRunUpdates = fake.state.statements.filter(
+      statement =>
+        statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+    ) as Array<Extract<TestDbStatement, { kind: 'update' }>>;
+    expect(setupRunUpdates).toHaveLength(1);
+    const renderedData = new PgDialect().sqlToQuery(setupRunUpdates[0]!.values.data as SQL);
+    expect(renderedData.params).toContain(JSON.stringify({ generated_secret_keys: ['UNTOUCHED'] }));
+  });
+
+  test.each([
+    { label: 'no changed key is generated', isDraft: true, generated: ['OTHER'] },
+    { label: 'the environment is not a draft', isDraft: false, generated: ['TOKEN'] },
+  ])('no setup run update is issued when $label', async ({ isDraft, generated }) => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === cloud_agent_environment_setup_runs) {
+          return [{ id: RUN_ID, data: setupRunData(generated) }];
+        }
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ is_draft: isDraft })];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      secrets: [{ key: 'TOKEN', value: 'owner-secret' }],
+    });
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+  });
+
+  test('no setup run lock or update runs when there are no secret changes', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) =>
+        table === cloud_agent_environments ? [environmentRow({ is_draft: true })] : [],
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: USER_OWNER,
+      environmentId: ENV_ID,
+      name: 'Renamed',
+    });
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+  });
+
+  test('locked draft updates leave setup run ownership to the caller', async () => {
+    const lockedEnvironment = environmentRow({ is_draft: true });
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === cloud_agent_environments ? [lockedEnvironment] : []),
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateLockedEnvironment(
+      fake.db,
+      publicKeyBase64,
+      {
+        owner: USER_OWNER,
+        secrets: [{ key: 'TOKEN', value: 'agent-secret' }],
+      },
+      lockedEnvironment
+    );
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'update' && statement.table === cloud_agent_environment_setup_runs
+      )
+    ).toEqual([]);
   });
 });

@@ -21,8 +21,10 @@ import {
 import { z } from 'zod';
 import { createBootstrap, type Bootstrap, type UtsBootstrapSource } from './bootstrap';
 import {
+  DPOP_REPLAY_LIFETIME_SECONDS,
   createDpopReplayCache,
   verifyResourceDpopProof,
+  type DpopReplayCacheOptions,
   type DpopReplayCheck,
   type DpopRequestInput,
 } from './dpop';
@@ -160,6 +162,12 @@ export type VerifierConfig = {
    * per-verifier in-memory TTL cache covering the ±60s `iat` skew window.
    */
   dpopReplay?: DpopReplayCheck;
+  /**
+   * Limits for the default in-memory DPoP replay cache, ignored when `dpopReplay` is set.
+   * `maxEntriesPerKey` defaults to `DEFAULT_DPOP_REPLAY_MAX_ENTRIES_PER_KEY` (bounded by
+   * `maxEntries`), and `maxEntries` defaults to 50,000.
+   */
+  dpopReplayCache?: DpopReplayCacheOptions;
   sts?: {
     /** Exact `iss` of STS tokens, such as `STS_ISSUERS.production`; `https:`, or `http:` on localhost. */
     issuer: string;
@@ -403,6 +411,12 @@ const ConfigSchema = z.object({
     })
     .optional(),
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
+  dpopReplayCache: z
+    .object({
+      maxEntries: z.int().positive().optional(),
+      maxEntriesPerKey: z.int().positive().optional(),
+    })
+    .optional(),
 });
 
 export { MAX_AUTHORIZATION_LENGTH } from './limits';
@@ -647,7 +661,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   const audience = config.audience;
   const environment = config.environment;
   const failures = createFailures(config.resourceMetadataUrl);
-  const dpopReplay = config.dpopReplay ?? createDpopReplayCache();
+  const dpopReplay =
+    config.dpopReplay ??
+    createDpopReplayCache(
+      config.dpopReplayCache?.maxEntries,
+      config.dpopReplayCache?.maxEntriesPerKey
+    );
   const sts: StsIssuer | null =
     config.sts === undefined
       ? null
@@ -1023,7 +1042,11 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
         expectedJkt,
         consumeJti: dpopReplay,
       });
-      return verified.ok ? null : failures.invalidDpopToken(verified.reason);
+      if (verified.ok) return null;
+      if (verified.reason === 'dpop_replay_capacity') {
+        return failures.unavailable('dpop_replay_capacity', DPOP_REPLAY_LIFETIME_SECONDS);
+      }
+      return failures.invalidDpopToken(verified.reason);
     }
     if (scheme === 'dpop') return failures.invalidDpopToken('dpop_unbound_token');
     if (route.requireDpop === true) return failures.invalidDpopToken('dpop_required');
@@ -1225,9 +1248,10 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   /**
    * The decision the PAT and bot-key paths share after their lookup resolves: the feed as it is
    * now (so a revocation installed during the lookup counts), the credential's feed entry, a
-   * blocked-account check (PATs only), the credential's own expiry as of now, then the
-   * audience, scope, org and session rows for its one audience and scope. A revoked PAT's
-   * `forget` runs when the feed entry refuses it, before its failure returns.
+   * blocked-account check (the PAT subject and a bot key's bound `botUserId`, when present), the
+   * credential's own expiry as of now, then the audience, scope, org and session rows for its one
+   * audience and scope. A revoked credential's `forget` runs when the feed entry refuses it, before
+   * its failure returns.
    */
   async function checkResolvedCredential(
     issuer: UtsIssuer,
@@ -1249,7 +1273,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential.forget();
       return failures.invalidToken(credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked');
     }
-    if (credential.kind === 'pat' && read.list.blockedAccounts.has(credential.record.subject)) {
+    const accountId =
+      credential.kind === 'pat' ? credential.record.subject : credential.record.botUserId;
+    if (accountId != null && read.list.blockedAccounts.has(accountId)) {
       return failures.invalidToken('blocked_account');
     }
     const expired =

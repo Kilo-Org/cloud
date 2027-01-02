@@ -6,6 +6,7 @@ import {
 import { BALANCE_BYPASS_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { TRPCError } from '@trpc/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as ModelPreflightModule from '../session/model-preflight.js';
 import { decideBalanceBypass } from '../internal-service-auth.js';
 import {
   serviceToken,
@@ -14,19 +15,26 @@ import {
   type TestSigner,
 } from '../internal-service-auth.test-fixture.js';
 
-const { getPgDbMock, preflightExistingPromptModelMock } = vi.hoisted(() => ({
-  getPgDbMock: vi.fn(),
-  preflightExistingPromptModelMock: vi.fn(),
-}));
+const { getPgDbMock, preflightExistingPromptModelMock, preflightSessionRuntimeMock } = vi.hoisted(
+  () => ({
+    getPgDbMock: vi.fn(),
+    preflightExistingPromptModelMock: vi.fn(),
+    preflightSessionRuntimeMock: vi.fn(),
+  })
+);
 
 vi.mock('../db/pg.js', () => ({
   getPgDb: getPgDbMock,
 }));
 
-vi.mock('../session/model-preflight.js', () => ({
-  preflightSessionRuntime: vi.fn().mockResolvedValue(undefined),
-  preflightExistingPromptModel: preflightExistingPromptModelMock,
-}));
+vi.mock('../session/model-preflight.js', async importOriginal => {
+  const actual = await importOriginal<typeof ModelPreflightModule>();
+  return {
+    ...actual,
+    preflightSessionRuntime: preflightSessionRuntimeMock,
+    preflightExistingPromptModel: preflightExistingPromptModelMock,
+  };
+});
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -40,6 +48,7 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
+import type { BalanceOnlyResult } from '../balance-validation.js';
 import type { KiloSdkStoredMessage } from '../session-ingest-binding';
 import type { Env } from '../types';
 import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
@@ -546,6 +555,7 @@ describe('handleKiloFacadeRequest', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     preflightExistingPromptModelMock.mockResolvedValue(undefined);
+    preflightSessionRuntimeMock.mockResolvedValue(undefined);
     rootSessionList.params = [];
     rootSessionList.unavailable = false;
   });
@@ -1990,6 +2000,7 @@ describe('handleKiloFacadeRequest', () => {
       cloudAgentSessionId: firstWorkspaceSessionId,
       requestedModel: 'anthropic/claude-sonnet-4',
       procedure: 'kilo.prompt_async',
+      replayBudget: expect.any(Object),
     });
     expect(admitPrompt).toHaveBeenCalledWith({
       env,
@@ -2041,6 +2052,48 @@ describe('handleKiloFacadeRequest', () => {
     expect(admitPrompt).not.toHaveBeenCalled();
   });
 
+  it('overlaps balance, metadata, and runtime authorization preflight and keeps balance first', async () => {
+    const balanceGate = Promise.withResolvers<BalanceOnlyResult>();
+    const metadataGate = Promise.withResolvers<undefined>();
+    preflightSessionRuntimeMock.mockReturnValueOnce(metadataGate.promise);
+    const validatePromptBalance = vi.fn(() => balanceGate.promise);
+    const admitPrompt = vi.fn();
+
+    const responsePromise = handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/prompt_async`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ parts: [{ type: 'text', text: 'overlap me' }] }),
+      }),
+      env: envStub(),
+      userId: 'usr_1',
+      authToken: 'validated-bearer',
+      deps: {
+        resolveRootSessionForKiloSession: vi.fn(async () => ({
+          cloudAgentSessionId: firstWorkspaceSessionId,
+        })),
+        validatePromptBalance,
+        admitPrompt,
+      },
+    });
+    await vi.waitFor(() => {
+      expect(validatePromptBalance).toHaveBeenCalledOnce();
+      expect(preflightSessionRuntimeMock).toHaveBeenCalledOnce();
+    });
+    expect(admitPrompt).not.toHaveBeenCalled();
+
+    balanceGate.resolve({ success: false, status: 402, message: 'no credits' });
+    metadataGate.reject(new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'metadata failed' }));
+
+    const response = await responsePromise;
+    expect(response.status).toBe(402);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'KILO_BALANCE_VALIDATION_FAILED',
+    });
+    expect(preflightExistingPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPrompt).not.toHaveBeenCalled();
+  });
+
   it('preflights the stored session model before admitting a new prompt_async message', async () => {
     const env = envStub();
     const admitPrompt = vi.fn().mockResolvedValue({
@@ -2074,6 +2127,7 @@ describe('handleKiloFacadeRequest', () => {
       userId: 'usr_1',
       cloudAgentSessionId: firstWorkspaceSessionId,
       procedure: 'kilo.prompt_async',
+      replayBudget: expect.any(Object),
     });
     expect(preflightExistingPromptModelMock.mock.invocationCallOrder[0]).toBeLessThan(
       admitPrompt.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
@@ -3702,6 +3756,40 @@ describe('hosted native routes', () => {
       );
     }
   );
+
+  it('overlaps command balance with metadata preflight and keeps balance first', async () => {
+    preflightSessionRuntimeMock.mockClear();
+    preflightExistingPromptModelMock.mockClear();
+    const balanceGate = Promise.withResolvers<BalanceOnlyResult>();
+    const metadataGate = Promise.withResolvers<undefined>();
+    preflightSessionRuntimeMock.mockReturnValueOnce(metadataGate.promise);
+    const validatePromptBalance = vi.fn(() => balanceGate.promise);
+    const admitPrompt = vi.fn();
+
+    const responsePromise = handleKiloFacadeRequest({
+      request: new Request(`http://worker.test/kilo/session/${kiloSessionId}/command`, {
+        method: 'POST',
+        body: JSON.stringify({ command: 'commit' }),
+      }),
+      env: envStub(),
+      userId: 'usr_1',
+      authToken: 'caller-bearer',
+      deps: hostedDeps({ admitPrompt, validatePromptBalance }),
+    });
+    await vi.waitFor(() => {
+      expect(validatePromptBalance).toHaveBeenCalledOnce();
+      expect(preflightSessionRuntimeMock).toHaveBeenCalledOnce();
+    });
+    expect(admitPrompt).not.toHaveBeenCalled();
+
+    balanceGate.resolve({ success: false, status: 402, message: 'no credits' });
+    metadataGate.reject(new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'metadata failed' }));
+
+    const response = await responsePromise;
+    expect(response.status).toBe(402);
+    expect(preflightExistingPromptModelMock).not.toHaveBeenCalled();
+    expect(admitPrompt).not.toHaveBeenCalled();
+  });
 
   it('answers a command turn with the payer balance failure', async () => {
     const admitPrompt = vi.fn();

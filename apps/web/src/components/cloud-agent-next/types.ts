@@ -298,20 +298,6 @@ export type StreamEventType =
   | 'session.error'
   | 'session.idle';
 
-export type ResumeConfig = {
-  mode: AgentMode;
-  model: string;
-  envVars?: Record<string, string>;
-  setupCommands?: string[];
-};
-
-export type SessionConfig = {
-  sessionId: string; // Session identifier (agent_xxx)
-  repository: string; // GitHub repo (owner/repo format)
-  mode: string;
-  model: string;
-};
-
 export type SessionStartConfig = {
   githubRepo: string;
   prompt: string;

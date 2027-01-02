@@ -18,7 +18,7 @@ import {
 import type { BatchItem } from 'drizzle-orm/batch';
 import { and, asc, eq, getTableColumns, gte, inArray, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleD1Database } from 'drizzle-orm/d1';
-import { benchmarkProfiles, profileRequestEvents } from './db-schema';
+import { benchmarkProfiles, benchmarkRuns, profileRequestEvents } from './db-schema';
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import { computeEngineIdentity } from './run';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
@@ -40,6 +40,15 @@ export const MISSING_PROFILE_FAILURE_REASON = 'Benchmark profile missing; retry 
 export type ProfileOwnerType = 'user' | 'org';
 
 export type ProfileRow = typeof benchmarkProfiles.$inferSelect;
+export type ProfileRowWithPaidAdmission = ProfileRow & { paid_admitted: number };
+
+/**
+ * Correlated paid-flow admission proof for a profile row's run id: a missing run row or a NULL
+ * marker is not admitted, while an empty but non-null marker is admitted.
+ */
+export function paidAdmissionSql() {
+  return sql<number>`EXISTS (SELECT 1 FROM ${benchmarkRuns} WHERE ${benchmarkRuns.id} = ${benchmarkProfiles.run_id} AND ${benchmarkRuns.admission_marker} IS NOT NULL)`;
+}
 
 export type CurrentProfileContext = {
   router?: AutoRouter;
@@ -273,6 +282,30 @@ export async function loadProfileRowsForPairs(
   return profileRowsForPairsStatement(drizzle(db), router, pairs);
 }
 
+/** Profile rows for table assembly, carrying paid-flow admission inline for alias candidates. */
+export async function loadProfileRowsWithPaidAdmissionForPairs(
+  db: D1Database,
+  router: AutoRouter,
+  pairs: readonly BenchmarkPair[]
+): Promise<ProfileRowWithPaidAdmission[]> {
+  if (pairs.length === 0) return [];
+  const wanted = requestedPairsJson(pairs);
+  return drizzle(db)
+    .select({
+      ...getTableColumns(benchmarkProfiles),
+      paid_admitted: paidAdmissionSql(),
+    })
+    .from(sql`json_each(${wanted}) AS wanted`)
+    .crossJoin(benchmarkProfiles)
+    .where(
+      and(
+        eq(benchmarkProfiles.router, router),
+        sql`${benchmarkProfiles.model} = wanted.value ->> 0`,
+        sql`${benchmarkProfiles.variant} = wanted.value ->> 1`
+      )
+    );
+}
+
 type ProfileReadRow = Omit<ProfileRow, 'model' | 'router' | 'variant'> & {
   model: string | null;
   router: string | null;
@@ -293,43 +326,13 @@ function profileReadJoinSql(router: AutoRouter, current: CurrentProfileContext) 
 }
 
 /**
- * The admission pre-read returns only current-engine rows that can affect the
- * admission verdict for a requested pair: the current repetition row (whatever
- * its status) plus permanent (`unavailable`) siblings at any repetition count.
- * A short-circuited EXISTS probe records whether any retained history exists for
- * the exact pair when no such row joined, so stale history stays free without
- * hydrating historical rows.
+ * Pre-read one row per requested pair for admission and status lookups: the
+ * current-engine row (whatever its status) plus permanent (`unavailable`)
+ * siblings at any repetition count. A short-circuited EXISTS probe records
+ * whether any retained history exists for the exact pair when no such row
+ * joined, so stale history stays free without hydrating historical rows.
  */
-function admissionReadStatement(
-  orm: DrizzleD1Database,
-  router: AutoRouter,
-  current: CurrentProfileContext,
-  pairs: readonly BenchmarkPair[]
-) {
-  const wanted = requestedPairsJson(pairs);
-  return orm
-    .select({
-      ...getTableColumns(benchmarkProfiles),
-      requested_model: sql<string>`wanted.value ->> 0`.as('requested_model'),
-      requested_variant: sql<string>`wanted.value ->> 1`.as('requested_variant'),
-      has_history: sql<number>`CASE WHEN ${benchmarkProfiles.model} IS NOT NULL THEN 1 ELSE EXISTS (
-        SELECT 1 FROM benchmark_profiles AS history
-        WHERE history.router = ${router}
-          AND history.model = wanted.value ->> 0
-          AND history.variant = wanted.value ->> 1
-      ) END`.as('has_history'),
-    })
-    .from(sql`json_each(${wanted}) AS wanted`)
-    .leftJoin(benchmarkProfiles, profileReadJoinSql(router, current));
-}
-
-/**
- * Status pre-read: one LEFT JOIN row per requested pair carrying the current row
- * (when present), permanent (`unavailable`) siblings at any repetition count, and
- * the existence of any retained history for stale detection. The history probe is
- * short-circuited when any row joined.
- */
-function statusReadStatement(
+function profileReadStatement(
   orm: DrizzleD1Database,
   router: AutoRouter,
   current: CurrentProfileContext,
@@ -767,7 +770,7 @@ export async function registerProfiles(
     windowStartIso,
   };
   const [preReadProfileRows, recentEvents] = await orm.batch([
-    admissionReadStatement(orm, router, current, input.pairs),
+    profileReadStatement(orm, router, current, input.pairs),
     recentAdmissionEvents(orm, quotaScope),
   ]);
   const { byEntry, historyKeys } = groupProfileReadRows(preReadProfileRows as ProfileReadRow[]);
@@ -919,7 +922,7 @@ export async function lookupProfileStatuses(
   const nowIso = (input.now ?? new Date()).toISOString();
 
   const orm = drizzle(db);
-  const preReadRows = await statusReadStatement(orm, router, current, input.pairs);
+  const preReadRows = await profileReadStatement(orm, router, current, input.pairs);
   const { byEntry, historyKeys } = groupProfileReadRows(preReadRows as ProfileReadRow[]);
 
   const staleToAdmit: BenchmarkPair[] = [];

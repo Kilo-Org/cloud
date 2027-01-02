@@ -1,20 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BENCHMARK_ADMISSION_HEADERS } from '@kilocode/auto-routing-contracts';
 import {
-  BENCHMARK_CASE_STOP_HEADER as RUNNER_CASE_STOP_HEADER,
-  BENCHMARK_CASE_STOP_REASONS as RUNNER_CASE_STOP_REASONS,
   PROBE_BODY_MAX_BYTES,
-  PROBE_GATEWAY_ENDPOINTS,
   BenchmarkCaseCancelledError,
   BenchmarkCaseNotStartedError,
   CONTAINER_SCOPE_HEADER,
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
+  CANCEL_DECIDER_CASE_TIMEOUT_MS,
   cancelDeciderCase,
   caseInferenceProxyProblem,
   catalogLoadFailureDetail,
   checkPaidCaseAdmission,
-  containerRunBody,
   containerScopeKey,
   debugRunCli,
   decodeContainerScopeHeader,
@@ -245,30 +241,6 @@ describe('runDeciderCaseViaCli', () => {
     await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'xhigh' });
   });
 
-  it('accepts legacy reasoningEffort alias for the same body field', async () => {
-    const fetch = vi.fn(async (_request: Request) =>
-      Response.json({
-        exitCode: 0,
-        durationMs: 10,
-        stdoutLines: [],
-        stderrTail: '',
-      })
-    );
-    const { env } = createEnv(fetch);
-
-    await runDeciderCaseViaCli(env, {
-      instanceName: 'run:model:0',
-      model: 'vendor/model',
-      benchCase,
-      kiloToken: 'kilo-user-token',
-      kiloApiUrl: 'http://host.docker.internal:3000',
-      reasoningEffort: 'high',
-    });
-
-    const request = fetch.mock.calls[0]?.[0];
-    await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
-  });
-
   it('preserves response fields through the shared /run contract', async () => {
     const fetch = vi.fn(async (_request: Request) =>
       Response.json({
@@ -294,43 +266,6 @@ describe('runDeciderCaseViaCli', () => {
       inferenceAttempted: true,
       stop: { reason: 'infra_unavailable', status: 503 },
     });
-  });
-
-  it('containerRunBody resolves legacy reasoningEffort when variant is absent', () => {
-    expect(
-      containerRunBody({
-        model: 'vendor/model',
-        benchCase,
-        kiloToken: 'kilo-user-token',
-        kiloApiUrl: 'https://example.test',
-        reasoningEffort: 'high',
-      }).variant
-    ).toBe('high');
-  });
-
-  it('falls back to legacy reasoningEffort when the request variant is explicitly null', async () => {
-    const fetch = vi.fn(async (_request: Request) =>
-      Response.json({
-        exitCode: 0,
-        durationMs: 10,
-        stdoutLines: [],
-        stderrTail: '',
-      })
-    );
-    const { env } = createEnv(fetch);
-
-    await runDeciderCaseViaCli(env, {
-      instanceName: 'run:model:0',
-      model: 'vendor/model',
-      benchCase,
-      kiloToken: 'kilo-user-token',
-      kiloApiUrl: 'https://example.test',
-      variant: null,
-      reasoningEffort: 'high',
-    });
-
-    const request = fetch.mock.calls[0]?.[0];
-    await expect(readJsonBody(request)).resolves.toMatchObject({ variant: 'high' });
   });
 
   it('surfaces structured CLI rate-limit events without changing the measured result', async () => {
@@ -998,6 +933,24 @@ describe('cancelDeciderCase', () => {
       cancelDeciderCase(env, { instanceName: 'run:model:2', execution: paidExecution })
     ).rejects.toThrow('container /cancel returned an unexpected body');
   });
+
+  it('bounds a slow cancellation request and treats it as retryable', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi.fn(() => new Promise<Response>(() => {}));
+      const { env } = createEnv(fetch);
+      const pending = cancelDeciderCase(env, {
+        instanceName: 'run:model:2',
+        execution: paidExecution,
+      });
+      const expectation = expect(pending).rejects.toThrow('container /cancel timed out');
+      await vi.advanceTimersByTimeAsync(CANCEL_DECIDER_CASE_TIMEOUT_MS);
+      await expectation;
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('runDeciderCaseViaCli cancellation', () => {
@@ -1229,26 +1182,6 @@ const probeParams = {
 };
 
 describe('trusted case stop', () => {
-  it('lists exactly the reasons the Worker router emits', () => {
-    expect([...RUNNER_CASE_STOP_REASONS]).toEqual([
-      'paused',
-      'no_payer',
-      'cancelled',
-      'not_live',
-      'case_limit_exceeded',
-      'infra_unavailable',
-      'server_misconfigured',
-      'model_permanently_failed',
-    ]);
-    expect(RUNNER_CASE_STOP_HEADER).toBe('x-kilo-benchmark-stop');
-    expect([...PROBE_GATEWAY_ENDPOINTS]).toEqual(['chat/completions', 'messages', 'responses']);
-    expect([...BENCHMARK_ADMISSION_HEADERS]).toEqual([
-      'x-kilo-benchmark-admission',
-      'x-kilo-benchmark-usage-id',
-      'x-kilo-benchmark-model-request-id',
-    ]);
-  });
-
   it.each([
     ['paused', 409],
     ['no_payer', 402],

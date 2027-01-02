@@ -5,7 +5,9 @@ import { foldForSearch } from '@/i18n/fold-for-search';
 import {
   filterRepositoryOptions,
   mergeRepositoryOptions,
+  nextRepositoryPageOffset,
   PROFILE_REPO_PINS_PAGE_SIZE,
+  REPO_PICKER_PAGE_SIZE,
   repoPlatformBadge,
   repositoryOptionKey,
   selectRepoPickerView,
@@ -74,6 +76,12 @@ describe('filterRepositoryOptions', () => {
     }
   });
 
+  it('returns the input array without copying it for a blank query', () => {
+    const merged = mergeRepositoryOptions(GITHUB, GITLAB);
+    expect(filterRepositoryOptions(merged, '')).toBe(merged);
+    expect(filterRepositoryOptions(merged, '   ')).toBe(merged);
+  });
+
   it('folds repository names once at build time and only folds the query per search', () => {
     const repos = mergeRepositoryOptions(
       [
@@ -102,6 +110,28 @@ describe('filterRepositoryOptions', () => {
       'Acme/Manual',
     ]);
     expect(foldForSearchSpy).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('nextRepositoryPageOffset', () => {
+  it('advances offsets past the second page from the previous page parameter', () => {
+    const page = { hasMore: true, repositories: ['acme/repo-0'] };
+
+    expect(nextRepositoryPageOffset(page, [page], 0)).toBe(REPO_PICKER_PAGE_SIZE);
+    expect(nextRepositoryPageOffset(page, [page], undefined)).toBe(REPO_PICKER_PAGE_SIZE);
+    expect(nextRepositoryPageOffset(page, [page, page], REPO_PICKER_PAGE_SIZE)).toBe(
+      REPO_PICKER_PAGE_SIZE * 2
+    );
+    expect(nextRepositoryPageOffset(page, [page, page, page], REPO_PICKER_PAGE_SIZE * 2)).toBe(
+      REPO_PICKER_PAGE_SIZE * 3
+    );
+  });
+
+  it('stops when the server reports no more pages or an empty page', () => {
+    expect(
+      nextRepositoryPageOffset({ hasMore: false, repositories: ['acme/api'] }, [], 20)
+    ).toBeUndefined();
+    expect(nextRepositoryPageOffset({ hasMore: true, repositories: [] }, [], 20)).toBeUndefined();
   });
 });
 

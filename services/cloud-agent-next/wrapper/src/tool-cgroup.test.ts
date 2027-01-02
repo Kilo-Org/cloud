@@ -9,6 +9,7 @@ import {
   isKiloServerProcess,
   isTrustedKiloServerExe,
   kiloServerBasenames,
+  parseTcpListeners,
   pidStillMatches,
   readListenerIdentities,
   readListenerOwnership,
@@ -226,6 +227,42 @@ describe('readProcessEntries', () => {
     expect((await readProcessEntries(join(makeTempDir(), 'missing'), [])).size).toBe(0);
   });
 
+  it('reads only stat fields in stat-only mode and rejects partial entries for identity checks', async () => {
+    const procRoot = makeProcRoot([
+      {
+        pid: 42,
+        ppid: 7,
+        argv: ['git', 'status'],
+        exe: '/usr/bin/git',
+        startTime: '123',
+      },
+    ]);
+    let cmdlineReads = 0;
+    let exeReads = 0;
+    const table = await readProcessEntries(procRoot, [42], {
+      statOnly: true,
+      readFile: async path => {
+        if (path.endsWith('/cmdline')) cmdlineReads += 1;
+        return readFile(path, 'utf8');
+      },
+      readLink: async () => {
+        exeReads += 1;
+        throw new Error('stat-only read accessed exe');
+      },
+    });
+    const entry = table.get(42);
+    expect(entry).toEqual({
+      pid: 42,
+      ppid: 7,
+      argv: [],
+      startTime: '123',
+      statOnly: true,
+    });
+    expect(cmdlineReads).toBe(0);
+    expect(exeReads).toBe(0);
+    expect(await pidStillMatches(procRoot, entry!)).toBe(false);
+  });
+
   it('bounds peak in-flight readFile concurrency to PROC_READ_CONCURRENCY', async () => {
     const processes: FakeProcess[] = Array.from({ length: 48 }, (_, index) => ({
       pid: 1000 + index,
@@ -304,6 +341,30 @@ describe('readProcessEntries', () => {
     });
     expect([...table.keys()]).toEqual([10]);
     expect(statReads.get(join(procRoot, '10', 'stat'))).toBe(1);
+  });
+
+  it('parses only listening TCP entries with hex ports and positive inodes', () => {
+    const header =
+      '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode';
+    const line = (local: string, state: string, inode: string) =>
+      `   0: ${local} 00000000:0000 ${state} 00000000:00000000 00:00000000 00000000 0 0 ${inode} 1 0000000000000000 100 0 0 10 0`;
+    expect(
+      parseTcpListeners(
+        [
+          header,
+          line('0100007F:1388', '0A', '30'),
+          line('00000000000000000000000000000000:1F90', '0A', '31'),
+          line('0100007F:1388', '01', '32'),
+          line('0100007F:0000', '0A', '33'),
+          line('0100007F:10000', '0A', '34'),
+          line('0100007F:1388', '0A', '0'),
+          'malformed',
+        ].join('\n')
+      )
+    ).toEqual([
+      { inode: 30, port: 5000 },
+      { inode: 31, port: 8080 },
+    ]);
   });
 
   it('reads listening socket inodes for the requested port only', async () => {

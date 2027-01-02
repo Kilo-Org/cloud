@@ -243,9 +243,7 @@ export function SshFilesScreen({ sessionId, initialPath = null, dev = null }: Ss
           actions.closePreview();
         }}
         onPreviewShare={() => {
-          if (actions.preview !== null) {
-            actions.shareFile(actions.preview.name);
-          }
+          void actions.sharePreview();
         }}
         onPreviewRetry={() => {
           actions.retryPreview();

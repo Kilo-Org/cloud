@@ -844,6 +844,7 @@ export function discoverRESTRoutes(): DiscoveredRoute[] {
           source.includes('getAuthorizedOrgContextOrSupport(') ||
           source.includes('ensureOrganizationAccess(') ||
           source.includes('ensureMemberOrganizationAccess(') ||
+          source.includes('enforceGoogleOAuthOrganizationAccess(') ||
           source.includes('ensureOrganizationAccessAndFetchOrg('),
         staffAdmission:
           source.includes('getCodeIndexOrganizationId(') ||

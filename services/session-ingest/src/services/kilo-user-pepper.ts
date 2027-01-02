@@ -5,11 +5,7 @@ import {
   type KiloUserPepperResult,
 } from '@kilocode/worker-utils/kilo-token-auth';
 
-import {
-  dbFailureFields,
-  isRetryableTransportFailure,
-  reportDbFailureOnce,
-} from '../util/db-failure';
+import { reportDbFailureOnce, retryDbOperation } from '../util/db-failure';
 
 /**
  * Bearer verification reads the account row before every authenticated request. A
@@ -128,20 +124,12 @@ export function readKiloUserAuthWithDeviceSession(
 }
 
 async function readAccountRow<T>(read: () => Promise<T>): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await read();
-    } catch (error) {
-      if (attempt < USER_PEPPER_READ_ATTEMPTS && isRetryableTransportFailure(error)) {
-        console.warn({
-          event: 'db_operation_retry',
-          attempt,
-          ...dbFailureFields('kilo_user_pepper_read', error),
-        });
-        continue;
-      }
+  return retryDbOperation('kilo_user_pepper_read', {
+    attempts: USER_PEPPER_READ_ATTEMPTS,
+    run: read,
+    onFinalFailure: (error, attempt) => {
       reportDbFailureOnce('kilo_user_pepper_read', error, { attempt });
       throw error;
-    }
-  }
+    },
+  });
 }

@@ -29,6 +29,7 @@ const TARGET = {
 
 const mocks = vi.hoisted(() => ({
   store: undefined as unknown as IdentityStore,
+  lastSession: undefined as undefined | { release: ReturnType<typeof vi.fn> },
   inspectPreviewEntry: vi.fn(),
   issuePreviewSession: vi.fn(),
   verifyPreviewSession: vi.fn(),
@@ -42,11 +43,17 @@ vi.mock('../../src/db/client', async importOriginal => {
   const actual = await importOriginal<typeof DbClient>();
   return {
     ...actual,
-    withIdentityStore: async (
-      _connectionString: string,
-      _context: unknown,
-      work: (store: IdentityStore) => Promise<unknown>
-    ) => work(mocks.store),
+    createIdentityStoreSession: () => {
+      const session = {
+        scope: async <Result>(work: () => Promise<Result>) => work(),
+        access: async <Result>(work: (store: IdentityStore) => Promise<Result>) =>
+          work(mocks.store),
+        track: <Result>(work: Promise<Result>) => work,
+        release: vi.fn(),
+      };
+      mocks.lastSession = session;
+      return session;
+    },
   };
 });
 vi.mock('../../src/local-credentials/preview-session-store', () => ({
@@ -201,6 +208,7 @@ function previewRequest(body: unknown, verify = false) {
 }
 
 beforeEach(() => {
+  mocks.lastSession = undefined;
   mocks.inspectPreviewEntry.mockReset().mockResolvedValue({ userId: 'acc-1' });
   mocks.issuePreviewSession.mockReset().mockResolvedValue(12345);
   mocks.verifyPreviewSession.mockReset().mockResolvedValue({
@@ -556,10 +564,12 @@ describe('ticket and preview-session authority prefetch', () => {
       const connectionGate = deferred<ReturnType<typeof connectionAuthority>>();
       const orgs = vi.fn<OrgsDirectory>(() => {
         events.push('orgs:start');
+        expect(mocks.lastSession?.release).toHaveBeenCalled();
         return orgsGate.promise;
       });
       const sso = vi.fn<SsoAuthority>(() => {
         events.push('connection:start');
+        expect(mocks.lastSession?.release).toHaveBeenCalled();
         return connectionGate.promise;
       });
       const { store, txCalls } = fakeStore(
@@ -635,10 +645,12 @@ describe('ticket and preview-session authority prefetch', () => {
     const connectionGate = deferred<ReturnType<typeof connectionAuthority>>();
     const orgs = vi.fn<OrgsDirectory>(() => {
       events.push('orgs:start');
+      expect(mocks.lastSession?.release).toHaveBeenCalled();
       return orgsGate.promise;
     });
     const sso = vi.fn<SsoAuthority>(() => {
       events.push('connection:start');
+      expect(mocks.lastSession?.release).toHaveBeenCalled();
       return connectionGate.promise;
     });
     const { store, txCalls } = fakeStore(
@@ -713,6 +725,7 @@ describe('ticket and preview-session authority prefetch', () => {
 
       expect(response.status).toBe(403);
       await expect(response.json()).resolves.toEqual({ error: 'access_denied' });
+      expect(mocks.lastSession?.release).not.toHaveBeenCalled();
       expect(queries).toHaveLength(1);
       expect(txCalls()).toBe(0);
       expect(orgs).not.toHaveBeenCalled();
@@ -913,6 +926,7 @@ describe('ticket and preview-session authority prefetch', () => {
       deps(inspectOrgs, inspectSso)
     );
     expect(inspectResponse.status).toBe(200);
+    expect(mocks.lastSession?.release).not.toHaveBeenCalled();
     expect(inspectQueries).toHaveLength(1);
     expect(inspect.txCalls()).toBe(0);
     expect(inspectOrgs).not.toHaveBeenCalled();
@@ -936,6 +950,7 @@ describe('ticket and preview-session authority prefetch', () => {
       deps(verifyOrgs, verifySso)
     );
     expect(verifyResponse.status).toBe(200);
+    expect(mocks.lastSession?.release).not.toHaveBeenCalled();
     expect(verifyQueries).toHaveLength(1);
     expect(verify.txCalls()).toBe(0);
     expect(verifyOrgs).not.toHaveBeenCalled();

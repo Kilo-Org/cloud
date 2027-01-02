@@ -81,6 +81,13 @@ function isJunkPath(path: string): boolean {
   return segments.some(segment => isExcludedArchiveDirectoryName(segment));
 }
 
+function isSymlinkEntry(entry: CentralDirectoryEntry): boolean {
+  const hostOs = entry.versionMadeBy >>> 8;
+  if (hostOs !== 3 && hostOs !== 19) return false;
+  const mode = entry.externalFileAttributes >>> 16;
+  return (mode & 0o170000) === 0o120000;
+}
+
 /**
  * The sole top-level directory of `paths`, and only when every path is nested
  * inside it.
@@ -121,6 +128,8 @@ export function resolveSkillBundleRoot(paths: string[]): string | null {
 
 type CentralDirectoryEntry = {
   rawName: string;
+  versionMadeBy: number;
+  externalFileAttributes: number;
   flags: number;
   compression: number;
   compressedSize: number;
@@ -192,6 +201,7 @@ function readCentralDirectory(zipBytes: Uint8Array): CentralDirectory {
       throw invalidArchive('ZIP central directory entry is invalid');
     }
 
+    const versionMadeBy = view.getUint16(cursor + 4, true);
     const flags = view.getUint16(cursor + 8, true);
     const compression = view.getUint16(cursor + 10, true);
     const compressedSize = view.getUint32(cursor + 20, true);
@@ -199,6 +209,7 @@ function readCentralDirectory(zipBytes: Uint8Array): CentralDirectory {
     const nameLength = view.getUint16(cursor + 28, true);
     const extraLength = view.getUint16(cursor + 30, true);
     const commentLength = view.getUint16(cursor + 32, true);
+    const externalFileAttributes = view.getUint32(cursor + 38, true);
     const localHeaderOffset = view.getUint32(cursor + 42, true);
     if (
       compressedSize === 0xffffffff ||
@@ -213,6 +224,8 @@ function readCentralDirectory(zipBytes: Uint8Array): CentralDirectory {
     const rawName = nameDecoder.decode(zipBytes.subarray(cursor + 46, cursor + 46 + nameLength));
     entries.push({
       rawName,
+      versionMadeBy,
+      externalFileAttributes,
       flags,
       compression,
       compressedSize,
@@ -351,6 +364,17 @@ function decodeArchive(
 
     const path = normalized.path;
     if (isJunkPath(path)) continue;
+    if (isSymlinkEntry(entry)) {
+      issues.push(
+        archiveIssue(
+          'warning',
+          'invalid-entry-path',
+          path,
+          `Skipped ${path}: symbolic links are not supported`
+        )
+      );
+      continue;
+    }
 
     // Detect duplicates from the ordered entry inventory before decoding.
     if (seenPaths.has(path)) {

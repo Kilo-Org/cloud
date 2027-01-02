@@ -21,7 +21,9 @@ Copy `.dev.vars.example` to `.dev.vars` for local development. Required values a
 - `CALLBACK_TOKEN_SECRET`: HMAC secret used to derive review-attempt proofs.
 - `CLOUD_AGENT_NEXT_URL`: Cloud Agent Next service URL.
 
-Production secrets are set with `wrangler secret put`; public URLs are configured in `wrangler.jsonc`.
+Provision production secrets in Infisical and deliver them through STS using the
+`kilo-code-review-worker` policy in `services/sts/policy/kilo-code-review-worker.yaml`, not
+`wrangler secret put`. Public URLs are configured in `wrangler.jsonc`.
 Production always reads its runtime secrets from the bundle over the `STS` SecretsBroker binding and
 never falls back to the legacy bindings. Outside production, `SECRETS_SOURCE` selects the source:
 `secrets-store` (the bindings above) or `sts` (the bundle); an absent value means `secrets-store`,

@@ -23,7 +23,7 @@ import {
 import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { MessageSquare, RotateCcw } from '@/components/ui/icons';
 import { DirectionalArrowLeft } from '@/components/ui/directional-icons';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as Haptics from 'expo-haptics';
 import { notificationHaptic } from '@/lib/haptics';
 import { Platform, type TextInstance, View } from 'react-native';
@@ -201,7 +201,9 @@ import {
   releaseChildSessionSheet,
 } from '@/components/agents/child-session-sheet-state';
 import { PartDetailSheetHost } from '@/components/agents/part-detail-sheet-host';
+import { ToolAttachmentSessionContext } from '@/components/agents/tool-attachment-session-context';
 import { ToolDetailScopeContext } from '@/components/agents/tool-detail-scope-context';
+import { type ToolDetailScope } from '@/components/agents/tool-part-detail-state';
 import { PartRenderer } from '@/components/agents/part-renderer';
 import { CondensedToolRunRow } from '@/components/agents/tool-run-rows';
 import { ToolRunSheetHost } from '@/components/agents/tool-run-sheet-host';
@@ -352,6 +354,22 @@ export const CONTINUE_SCOPE_WAIT_MS = 10_000;
 type ContinueOpen = 'idle' | 'pending' | 'failed';
 
 const EMPTY_IDS: ReadonlySet<string> = new Set();
+
+function DetailScopeProviders({
+  sessionId,
+  scope,
+  children,
+}: Readonly<{
+  sessionId: KiloSessionId;
+  scope: ToolDetailScope | null;
+  children: ReactNode;
+}>) {
+  return (
+    <ToolAttachmentSessionContext.Provider value={sessionId}>
+      <ToolDetailScopeContext.Provider value={scope}>{children}</ToolDetailScopeContext.Provider>
+    </ToolAttachmentSessionContext.Provider>
+  );
+}
 
 export function SessionDetailContent({
   sessionId,
@@ -909,9 +927,12 @@ export function SessionDetailContent({
       ? { sessionId, ownerConnectionId: remoteModelState.ownerConnectionId }
       : null
   );
+  // Read the session's recorded profile when it has one; otherwise let the
+  // server resolve the effective default under the omitted-`profileId` key,
+  // instead of switching keys when the profile list resolves that default.
   const { profileAgents: reportedProfileAgents } = useEffectiveProfileCustomModes(
     organizationId,
-    activeSessionProfileId,
+    recordedSessionProfileId ?? undefined,
     { enabled: sessionDataLoaded }
   );
   // The profile hook rebuilds its projection array on every render even when
@@ -3126,7 +3147,7 @@ export function SessionDetailContent({
   );
 
   return (
-    <ToolDetailScopeContext.Provider value={toolDetailScope}>
+    <DetailScopeProviders sessionId={sessionId} scope={toolDetailScope}>
       <PartDetailSheetHost messages={messages}>
         <ToolRunSheetHost messages={messages}>
           <View className="flex-1 bg-background">
@@ -3355,7 +3376,7 @@ export function SessionDetailContent({
         </ToolRunSheetHost>
         {dialog}
       </PartDetailSheetHost>
-    </ToolDetailScopeContext.Provider>
+    </DetailScopeProviders>
   );
 
   function renderKeyboardBody() {

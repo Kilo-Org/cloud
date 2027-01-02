@@ -3123,7 +3123,7 @@ describe('remote session attention notifications', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
-  it.skip('dispatches signals collected from earlier chunks when a later chunk fails', async () => {
+  it('dispatches signals collected from earlier chunks when a later chunk fails', async () => {
     // 129 items force a mid-stream flush at the 128-item chunk cap; the leftover item
     // flushes at the end as a second DO call. The first call commits and reports a
     // signal, the second fails — the signal must still be dispatched because the retry

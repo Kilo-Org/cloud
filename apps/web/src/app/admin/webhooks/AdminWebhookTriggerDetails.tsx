@@ -142,11 +142,7 @@ export function AdminWebhookTriggerDetails({ params, scope }: AdminWebhookTrigge
           <CardContent className="grid gap-4 md:grid-cols-2">
             <div>
               <p className="text-muted-foreground text-sm">Inbound URL</p>
-              <div className="flex items-center gap-2">
-                <code className="bg-muted flex-1 truncate rounded-md border px-2 py-1 text-xs">
-                  {data.inboundUrl}
-                </code>
-              </div>
+              <p className="text-muted-foreground text-xs">Hidden in read-only admin view</p>
             </div>
             <div>
               <p className="text-muted-foreground text-sm">Status</p>

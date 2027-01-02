@@ -1,3 +1,4 @@
+import { createPrivateKey, createPublicKey } from 'node:crypto';
 import type { GcpFederatedBinding } from '@kilocode/encryption';
 import {
   createWorkerBrokerProof,
@@ -46,6 +47,51 @@ export function readDevRsaPrivateKey(
 ): string | Promise<string> {
   if (env.KMS_GCP) throw new Error('Legacy RSA keys are not supported with Cloud KMS');
   return readLegacyBinding(env, name);
+}
+
+export type BitbucketRsaCredentialKeyPairEnv = DevRsaPrivateKeyEnv & {
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
+  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
+};
+
+export async function loadActiveBitbucketRsaCredentialKeyPair(
+  env: BitbucketRsaCredentialKeyPairEnv
+) {
+  const keyId = env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID;
+  const encodedPublicKey = env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY;
+  let encodedPrivateKey: string;
+  try {
+    encodedPrivateKey = await readDevRsaPrivateKey(
+      env,
+      'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY'
+    );
+  } catch {
+    return { status: 'unavailable', reason: 'secret_resolution_failed' } as const;
+  }
+  if (!keyId || !encodedPublicKey || !encodedPrivateKey) {
+    return { status: 'unavailable', reason: 'secret_missing' } as const;
+  }
+
+  try {
+    const publicKeyPem = Buffer.from(encodedPublicKey, 'base64').toString('utf8');
+    const privateKeyPem = Buffer.from(encodedPrivateKey, 'base64').toString('utf8');
+    if (publicKeyPem.includes('PRIVATE KEY')) {
+      return { status: 'unavailable', reason: 'public_key_contains_private_key' } as const;
+    }
+    const publicKey = createPublicKey(publicKeyPem);
+    const privateKey = createPrivateKey(privateKeyPem);
+    if (publicKey.asymmetricKeyType !== 'rsa' || privateKey.asymmetricKeyType !== 'rsa') {
+      return { status: 'unavailable', reason: 'non_rsa_key_material' } as const;
+    }
+    const publicKeyDer = publicKey.export({ type: 'spki', format: 'der' });
+    const derivedPublicKey = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+    if (!publicKeyDer.equals(derivedPublicKey)) {
+      return { status: 'unavailable', reason: 'key_pair_mismatch' } as const;
+    }
+    return { status: 'available', keyId, publicKeyPem, privateKeyPem, publicKeyDer } as const;
+  } catch {
+    return { status: 'unavailable', reason: 'key_material_invalid' } as const;
+  }
 }
 
 export type GitTokenServiceSecretsEnv = StsBrokerEnv &

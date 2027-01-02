@@ -612,6 +612,207 @@ it('skips a queued clear when a newer pending wakeup replaced the ended one', as
   }
 });
 
+async function setupPlugin(subscription: {
+  [Symbol.asyncIterator](): {
+    next(): Promise<IteratorResult<unknown>>;
+    return?(): Promise<IteratorResult<unknown>>;
+  };
+}) {
+  const wakeups = createWrapperWakeups({
+    clear: () => undefined,
+    report: () => undefined,
+    send: () => false,
+  });
+  const previousSecret = process.env.KILO_CLOUD_WAKEUP_SECRET;
+  try {
+    const installed = await wakeups.environment(spec, 'workspace', {});
+    const config = JSON.parse(installed.KILO_CLOUD_WAKEUP_PLUGIN ?? 'null') as {
+      package: string;
+      options: { url: string };
+    };
+    process.env.KILO_CLOUD_WAKEUP_SECRET = installed.KILO_CLOUD_WAKEUP_SECRET;
+    const plugin = (await import(`${config.package}/server.mjs`)).default as {
+      setup(ctx: unknown): Promise<() => void>;
+    };
+    const createTool = (): PluginTool => ({
+      description: '',
+      options: {},
+      input: { mapFields: map => map({ delay: '', prompt: '', id: '' }) },
+      execute: async () => ({ output: '', content: '' }),
+    });
+    return await plugin.setup({
+      options: config.options,
+      event: { subscribe: () => subscription },
+      tool: {
+        transform: async (
+          transform: (tools: {
+            update(name: string, update: (tool: PluginTool) => void): void;
+          }) => void
+        ) => {
+          transform({
+            update(_name, update) {
+              update(createTool());
+            },
+          });
+        },
+      },
+      session: {
+        get: async () => ({ parentID: null }),
+        instructions: {
+          entry: {
+            put: async () => undefined,
+            remove: async () => undefined,
+          },
+        },
+      },
+    });
+  } finally {
+    if (previousSecret === undefined) delete process.env.KILO_CLOUD_WAKEUP_SECRET;
+    else process.env.KILO_CLOUD_WAKEUP_SECRET = previousSecret;
+    await wakeups.stop();
+  }
+}
+
+it('reports an unexpected wakeup event subscription failure without private payloads', async () => {
+  const marker = 'PRIVATE_EVENT_PAYLOAD';
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+  let cleanup: (() => void) | undefined;
+  try {
+    cleanup = await setupPlugin({
+      [Symbol.asyncIterator]() {
+        let delivered = false;
+        return {
+          async next() {
+            if (!delivered) {
+              delivered = true;
+              return {
+                done: false,
+                value: {
+                  type: 'rpc.opencode.goal.changed',
+                  data: { sessionID: marker, goal: { status: 'active', reason: marker } },
+                },
+              };
+            }
+            throw new Error(`subscription failed with ${marker}`);
+          },
+          async return() {
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0]?.[0])).toBe('Cloud wakeup event subscription failed.');
+    expect(JSON.stringify(errors)).not.toContain(marker);
+  } finally {
+    console.error = original;
+    cleanup?.();
+  }
+});
+
+it('closes the wakeup event subscription when a malformed event throws outside cleanup', async () => {
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+  let returnCalls = 0;
+  let cleanup: (() => void) | undefined;
+  try {
+    cleanup = await setupPlugin({
+      [Symbol.asyncIterator]() {
+        let delivered = false;
+        return {
+          async next() {
+            if (!delivered) {
+              delivered = true;
+              return {
+                done: false,
+                value: { type: 'rpc.opencode.goal.changed', data: null },
+              };
+            }
+            return { done: true, value: undefined };
+          },
+          async return() {
+            returnCalls += 1;
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(errors).toEqual([['Cloud wakeup event subscription failed.']]);
+    expect(returnCalls).toBe(1);
+    cleanup();
+    cleanup?.();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(returnCalls).toBe(1);
+    expect(errors).toEqual([['Cloud wakeup event subscription failed.']]);
+  } finally {
+    console.error = original;
+    cleanup?.();
+  }
+});
+
+it('reports an unexpected end of the wakeup event subscription stream', async () => {
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+  let cleanup: (() => void) | undefined;
+  try {
+    cleanup = await setupPlugin({
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            return { done: true, value: undefined };
+          },
+        };
+      },
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(errors).toEqual([['Cloud wakeup event subscription failed.']]);
+  } finally {
+    console.error = original;
+    cleanup?.();
+  }
+});
+
+it('closes an idle wakeup event subscription promptly on cleanup and stays idempotent', async () => {
+  const errors: unknown[][] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => errors.push(args);
+  let returnCalls = 0;
+  let closed = false;
+  let releaseNext: (result: IteratorResult<unknown>) => void = () => undefined;
+  const pendingNext = new Promise<IteratorResult<unknown>>(resolve => {
+    releaseNext = resolve;
+  });
+  const iterator = {
+    next: () => pendingNext,
+    return: async () => {
+      returnCalls += 1;
+      closed = true;
+      releaseNext({ done: true, value: undefined });
+      return { done: true, value: undefined };
+    },
+  };
+  let cleanup: (() => void) | undefined;
+  try {
+    cleanup = await setupPlugin({ [Symbol.asyncIterator]: () => iterator });
+    expect(returnCalls).toBe(0);
+    cleanup();
+    cleanup();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(returnCalls).toBe(1);
+    expect(closed).toBe(true);
+    expect(errors).toEqual([]);
+  } finally {
+    console.error = original;
+    cleanup?.();
+  }
+});
+
 it('reports a failed instruction cleanup without the error contents', async () => {
   const lines: string[] = [];
   const wakeups = createWrapperWakeups({

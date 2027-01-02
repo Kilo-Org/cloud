@@ -104,45 +104,41 @@ function parseGitLabMrUrl(url: SplitUrl): ProviderPrRef | null {
     return null;
   }
   const { segments } = url;
-  let best: ProviderPrRef | null = null;
-  let bestIsModern = false;
-  for (let i = 1; i < segments.length; i += 1) {
-    if (segments[i] === MERGE_REQUESTS_SEGMENT) {
-      const ref = gitLabRefAtMarker(url, segments, i);
-      if (ref) {
-        // The `-/` separator is GitLab's own marker; a match without it is
-        // the legacy shape and must never override a modern one.
-        const isModern = segments[i - 1] === '-';
-        if (best === null || isModern || isModern === bestIsModern) {
-          best = ref;
-          bestIsModern = isModern;
+  let bestPathEnd = -1;
+  let bestMrIid: number | null = null;
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
+    if (segment === undefined) {
+      break;
+    }
+    if (!isGitLabPathSegment(segment)) {
+      // `-` is the only invalid segment a modern marker can contain. Since
+      // no path after an invalid segment can have a valid prefix, a valid
+      // modern marker here is the unique winner; anything else ends the scan.
+      if (segment === '-' && i >= 2 && segments[i + 1] === MERGE_REQUESTS_SEGMENT) {
+        const mrIid = parseProviderPrNumber(segments[i + 2]);
+        if (mrIid !== null) {
+          bestPathEnd = i;
+          bestMrIid = mrIid;
         }
+      }
+      break;
+    }
+    if (segment === MERGE_REQUESTS_SEGMENT && i >= 2) {
+      const mrIid = parseProviderPrNumber(segments[i + 1]);
+      if (mrIid !== null) {
+        bestPathEnd = i;
+        bestMrIid = mrIid;
       }
     }
   }
-  return best;
-}
-
-/** The ref named by `merge_requests/<n>` at `segments[markerAt]`, or null. */
-function gitLabRefAtMarker(
-  url: SplitUrl,
-  segments: string[],
-  markerAt: number
-): ProviderPrRef | null {
-  const modern = segments[markerAt - 1] === '-';
-  const pathEnd = modern ? markerAt - 1 : markerAt;
-  const mrIid = parseProviderPrNumber(segments[markerAt + 1]);
-  if (mrIid === null || pathEnd < 2) {
-    return null;
-  }
-  const projectPath = segments.slice(0, pathEnd);
-  if (!projectPath.every(segment => isGitLabPathSegment(segment))) {
+  if (bestPathEnd < 0 || bestMrIid === null) {
     return null;
   }
   return {
     platform: 'gitlab',
-    projectPath: projectPath.join('/'),
-    mrIid,
+    projectPath: segments.slice(0, bestPathEnd).join('/'),
+    mrIid: bestMrIid,
     instanceHint: `${url.scheme}://${url.host}`,
   };
 }

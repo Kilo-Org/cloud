@@ -2,7 +2,9 @@
 
 Shared usage request/response schemas, inferred types, and enum definitions for
 the gateway, usage-ingest Worker, and usage writer. Runtime dependencies are
-limited to Zod; keep this package independent of Next.js and database packages.
+limited to Zod and `@kilocode/auto-routing-contracts` (which also provides the
+re-exported `GATEWAY_HEADER_VALUE_MAX_LENGTH` from `src/index.ts`); keep this
+package independent of Next.js and database packages.
 
 Import contracts and usage enums directly from this package. Database/type
 alignment checks belong in web-shared
@@ -38,10 +40,13 @@ nothing was written and the record must not be sent again.
 unknown keys, accepts any GUID as `organizationId`, and defaults an omitted
 `guardrail` to `input` so older senders stay compatible. Senders omit
 `detectorsFired` when no detector fired, so only writes with a detection need a
-writer that knows the field. `scannedCharacters` and `totalCharacters` are
-optional so writes from older senders stay valid. A sender that includes them
-on every write must deploy only after the writer and the usage-ingest Worker
-accept them. `id` and `occurredAt`
+writer that knows the field. `scannedCharacters` is optional so writes from
+older senders stay valid; it is stored as `scanned_characters`. A sender that
+includes it on every write must deploy only after the writer and the
+usage-ingest Worker accept it. `totalCharacters` is obsolete and not stored:
+the writer accepts it only for backward compatibility with gateways deployed
+before its removal, and each scan's `total_characters` is kept in the guardrail
+report in the request's provider metadata. `id` and `occurredAt`
 are the writer's idempotency key. Its enum literals are checked against the
 database types in `usage-record-contract-alignment.ts`.
 

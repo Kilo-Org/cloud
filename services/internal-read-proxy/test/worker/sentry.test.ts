@@ -1564,12 +1564,21 @@ describe('Sentry internal read proxy', () => {
       'Authorization: Bearer [secret]]tail',
       `token: ${syntheticKey}]]]tail`,
       `token: ${']'.repeat(5000)}tail`,
+      'token: [prefix]mid]secret-tail',
+      'token: [part1]]part2',
+      'token: [prefix]mid]secret-tail, next: ok',
     ]) {
       const scrubbed = projectText(raw);
       expect(scrubbed, raw).not.toContain('tail');
       expect(scrubbed, raw).not.toContain('aaa');
+      expect(scrubbed, raw).not.toContain('prefix');
+      expect(scrubbed, raw).not.toContain('mid');
+      expect(scrubbed, raw).not.toContain('part');
     }
     expect(projectText('token: [secret]]]tail, next: ok')).toBe(
+      '[redacted-header]=[secret], next: ok'
+    );
+    expect(projectText('token: [prefix]mid]secret-tail, next: ok')).toBe(
       '[redacted-header]=[secret], next: ok'
     );
   });

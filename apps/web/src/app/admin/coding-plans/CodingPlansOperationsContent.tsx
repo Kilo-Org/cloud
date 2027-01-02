@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useReducer, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, ExternalLink, RefreshCw, Search, ShieldAlert, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -92,6 +92,8 @@ import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/pro
 import type { CodingPlanId } from '@/lib/coding-plans/pricing';
 import { useTRPC } from '@/lib/trpc/utils';
 import { useRetireSecretDrafts } from '@/components/auth/useRetireSecretDrafts';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 
 type OperationsState = {
   providerId: UserByokProviderId;
@@ -160,6 +162,87 @@ function updateOperationsState(state: OperationsState, update: Partial<Operation
 }
 
 export function CodingPlansOperationsContent() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const viewer = useBrowserViewer();
+  const utsStatus = useUtsBrowserStatus();
+  const status = viewer.status;
+  const kiloUserId = viewer.kiloUserId;
+  const identityPending = viewer.identityPending;
+  const isAdmin = viewer.isAdmin;
+  const viewerSession = utsStatus?.viewerSession;
+  const codingPlans = trpc.codingPlans;
+  const retiredRef = useRef(false);
+  const reloadedRef = useRef(false);
+  const [retired, setRetired] = useState(false);
+  const lastKiloUserIdRef = useRef<string | undefined>(undefined);
+  const lastViewerSessionRef = useRef<string | null>(null);
+
+  const cancelAndRemoveQueries = useCallback(() => {
+    const filters = getCodingPlanQueryFilters(codingPlans);
+    for (const filter of Object.values(filters)) {
+      void queryClient.cancelQueries(filter);
+      queryClient.removeQueries(filter);
+    }
+  }, [queryClient, codingPlans]);
+
+  const retire = useCallback(
+    (reload: boolean) => {
+      retiredRef.current = true;
+      cancelAndRemoveQueries();
+      setRetired(true);
+      if (reload && !reloadedRef.current) {
+        reloadedRef.current = true;
+        window.location.reload();
+      }
+    },
+    [cancelAndRemoveQueries]
+  );
+
+  useLayoutEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      retire(true);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [retire]);
+
+  useLayoutEffect(() => {
+    const previousKiloUserId = lastKiloUserIdRef.current;
+    const previousViewerSession = lastViewerSessionRef.current;
+    // Unavailable session/viewer reads publish no established identity; keep the last signed-in
+    // values so a transient gap neither retires the view nor hides a later real replacement.
+    if (kiloUserId !== undefined) lastKiloUserIdRef.current = kiloUserId;
+    if (viewerSession !== null && viewerSession !== undefined) {
+      lastViewerSessionRef.current = viewerSession;
+    }
+    const userIdChanged =
+      previousKiloUserId !== undefined &&
+      kiloUserId !== undefined &&
+      previousKiloUserId !== kiloUserId;
+    const viewerSessionChanged =
+      previousViewerSession !== null &&
+      viewerSession !== null &&
+      viewerSession !== undefined &&
+      previousViewerSession !== viewerSession;
+    const lostAdminRole =
+      status === 'authenticated' && identityPending === false && isAdmin === false;
+    if (status === 'unauthenticated' || userIdChanged || viewerSessionChanged || lostAdminRole) {
+      retire(false);
+    }
+  }, [status, kiloUserId, viewerSession, identityPending, isAdmin, retire]);
+
+  useLayoutEffect(() => {
+    if (retired) cancelAndRemoveQueries();
+  }, [retired, cancelAndRemoveQueries]);
+
+  if (retired || retiredRef.current) return null;
+  return <CodingPlansOperationsView isRetiredRef={retiredRef} />;
+}
+
+function CodingPlansOperationsView({ isRetiredRef }: { isRetiredRef: { current: boolean } }) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const [state, updateState] = useReducer(updateOperationsState, INITIAL_OPERATIONS_STATE);
@@ -255,6 +338,7 @@ export function CodingPlansOperationsContent() {
   const refreshOperations = async (
     targets: readonly CodingPlanOperationsQueryKey[] = CODING_PLAN_TAB_REFRESH_TARGETS[activeTab]
   ) => {
+    if (isRetiredRef.current) return;
     const filters = getCodingPlanQueryFilters(trpc.codingPlans);
     await Promise.all(targets.map(target => queryClient.invalidateQueries(filters[target])));
   };
@@ -262,73 +346,98 @@ export function CodingPlansOperationsContent() {
   const uploadMutation = useMutation(
     trpc.codingPlans.adminUploadKeys.mutationOptions({
       onSuccess: async result => {
+        if (isRetiredRef.current) return;
         setEntriesText('');
         toast.success(
           `${result.inserted} validated credential${result.inserted === 1 ? '' : 's'} added to inventory.`
         );
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.uploadKeys);
       },
-      onError: error => toast.error(error.message || 'Credential validation or upload failed.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Credential validation or upload failed.');
+      },
     })
   );
   const completeMutation = useMutation(
     trpc.codingPlans.adminMarkRevocationComplete.mutationOptions({
       onSuccess: async () => {
+        if (isRetiredRef.current) return;
         const providerDisplayName = completeSelection?.providerDisplayName ?? null;
         setCompleteSelection(null);
         toast.success(getRevocationCompleteToast(providerDisplayName));
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.markRevocationComplete);
       },
-      onError: error => toast.error(error.message || 'Unable to mark credential revoked.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to mark credential revoked.');
+      },
     })
   );
   const replacementMutation = useMutation(
     trpc.codingPlans.adminReplaceRevocationCredential.mutationOptions({
       onSuccess: async () => {
+        if (isRetiredRef.current) return;
         const providerDisplayName = replacementSelection?.providerDisplayName ?? null;
         setReplacementSelection(null);
         setReplacementApiKey('');
         toast.success(getReplacementCompleteToast(providerDisplayName));
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.replaceRevocationCredential);
       },
-      onError: error => toast.error(error.message || 'Unable to replace credential.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to replace credential.');
+      },
     })
   );
   const inventoryReplacementMutation = useMutation(
     trpc.codingPlans.adminReplaceInventoryCredential.mutationOptions({
       onSuccess: async () => {
+        if (isRetiredRef.current) return;
         setInventoryReplacementId('');
         setInventoryReplacementApiKey('');
         setInventoryReplacementConfirmOpen(false);
         toast.success(getInventoryReplacementCompleteToast());
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.replaceInventoryCredential);
       },
-      onError: error => toast.error(error.message || 'Unable to replace inventory credential.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to replace inventory credential.');
+      },
     })
   );
   const cancelMutation = useMutation(
     trpc.codingPlans.adminCancelSubscription.mutationOptions({
       onSuccess: async () => {
+        if (isRetiredRef.current) return;
         setCancelSelection(null);
         toast.success('Subscription cancellation scheduled at period end.');
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.cancelSubscription);
       },
-      onError: error => toast.error(error.message || 'Unable to cancel subscription.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to cancel subscription.');
+      },
     })
   );
   const terminateMutation = useMutation(
     trpc.codingPlans.adminTerminateSubscription.mutationOptions({
       onSuccess: async () => {
+        if (isRetiredRef.current) return;
         setTerminateSelection(null);
         toast.success(getTerminateSubscriptionCompleteToast());
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.terminateSubscription);
       },
-      onError: error => toast.error(error.message || 'Unable to terminate subscription.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to terminate subscription.');
+      },
     })
   );
   const extendMutation = useMutation(
     trpc.codingPlans.adminExtendSubscriptionPeriod.mutationOptions({
       onSuccess: async result => {
+        if (isRetiredRef.current) return;
         setExtendSelection(null);
         setExtendDays('7');
         toast.success(
@@ -336,24 +445,32 @@ export function CodingPlansOperationsContent() {
         );
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.extendSubscriptionPeriod);
       },
-      onError: error => toast.error(error.message || 'Unable to extend subscription.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to extend subscription.');
+      },
     })
   );
   const swapMutation = useMutation(
     trpc.codingPlans.adminReassignSubscriptionCredential.mutationOptions({
       onSuccess: async () => {
+        if (isRetiredRef.current) return;
         setSwapSelection(null);
         toast.success(getSwapCredentialCompleteToast());
         await refreshOperations(
           CODING_PLAN_MUTATION_REFRESH_TARGETS.reassignSubscriptionCredential
         );
       },
-      onError: error => toast.error(error.message || 'Unable to swap the subscription credential.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to swap the subscription credential.');
+      },
     })
   );
   const reduceMutation = useMutation(
     trpc.codingPlans.adminReduceInventory.mutationOptions({
       onSuccess: async (result, variables) => {
+        if (isRetiredRef.current) return;
         setReduceSelection(null);
         setReduceCount('1');
         toast.success(
@@ -365,7 +482,10 @@ export function CodingPlansOperationsContent() {
         );
         await refreshOperations(CODING_PLAN_MUTATION_REFRESH_TARGETS.reduceInventory);
       },
-      onError: error => toast.error(error.message || 'Unable to queue inventory for removal.'),
+      onError: error => {
+        if (isRetiredRef.current) return;
+        toast.error(error.message || 'Unable to queue inventory for removal.');
+      },
     })
   );
   const submittedEntries = entriesText

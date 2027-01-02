@@ -9,6 +9,7 @@ import { Text as renderText } from '@/components/ui/text';
 import { RemainingCharactersCounter as renderCounter } from '@/components/ui/remaining-characters-counter';
 import { VoiceInputButton, VoiceInputStatus } from '@/components/voice-input-control';
 import { ICON_TARGET_BOX_CLASS } from '@/lib/a11y/tap-target';
+import type * as VoiceInputDraftModule from '@/lib/voice-input/voice-input-draft';
 
 import '@/i18n';
 import * as ReactI18next from 'react-i18next';
@@ -199,21 +200,34 @@ const sharePrefillControl = vi.hoisted(() => ({
 
 vi.mock('@/lib/share-prefill', () => ({ useSharePrefill: () => sharePrefillControl.current }));
 
-vi.mock('@/lib/voice-input/use-voice-input', () => ({
-  useVoiceInput: () => ({
-    abort: vi.fn(),
-    available: voiceInputAvailable.current,
-    isActive: false,
-    settleBeforeSubmit: vi.fn(),
-    status: 'idle' as const,
-    toggle: vi.fn(),
-  }),
+const voiceHookOptions = vi.hoisted(() => ({
+  current: null as {
+    getDraft: () => string;
+    onTranscript: (transcript: string) => void;
+  } | null,
 }));
 
-vi.mock('@/lib/voice-input/voice-input-draft', () => ({
-  applyVoiceDraftToInput: vi.fn(),
-  prepareVoiceInsertion: vi.fn(),
+vi.mock('@/lib/voice-input/use-voice-input', () => ({
+  useVoiceInput: (options: {
+    getDraft: () => string;
+    onTranscript: (transcript: string) => void;
+  }) => {
+    voiceHookOptions.current = options;
+    return {
+      abort: vi.fn(),
+      available: voiceInputAvailable.current,
+      isActive: false,
+      settleBeforeSubmit: vi.fn(),
+      status: 'idle' as const,
+      toggle: vi.fn(),
+    };
+  },
 }));
+
+vi.mock('@/lib/voice-input/voice-input-draft', async importOriginal => {
+  const actual = await importOriginal<typeof VoiceInputDraftModule>();
+  return { ...actual };
+});
 
 // ── helpers ────────────────────────────────────────────────────────
 type Node = { props?: Record<string, unknown> } | null | undefined | string | number | boolean;
@@ -493,6 +507,50 @@ describe('NewSessionPrompt initialPrompt seed', () => {
     expect(textInputProps).not.toBeNull();
     // eslint-disable-next-line typescript-eslint/no-non-null-assertion -- guarded by expect above
     expect(textInputProps!.defaultValue).toBeUndefined();
+  });
+
+  it('inserts a newline after a dictated transcript at the post-dictation caret', async () => {
+    const { NewSessionPrompt } = await import('./new-session-prompt');
+
+    onChangeTextMock.mockClear();
+    const previousReturnSends = returnSendsMessage.current;
+    returnSendsMessage.current = true;
+    try {
+      // eslint-disable-next-line new-cap -- plain function call, matching repo test convention
+      const element = NewSessionPrompt({
+        ...defaultProps(),
+        initialPrompt: 'hello',
+      }) as Node;
+
+      const textInputProps = findElementByType(element, 'TextInput') ?? {};
+      const reportSelection = textInputProps.onSelectionChange as (event: {
+        nativeEvent: { selection: { start: number; end: number } };
+      }) => void;
+      reportSelection({ nativeEvent: { selection: { start: 0, end: 0 } } });
+
+      const voice = voiceHookOptions.current;
+      if (voice === null) {
+        throw new Error('useVoiceInput options were not captured');
+      }
+      voice.getDraft();
+      voice.onTranscript('world');
+      expect(onChangeTextMock).toHaveBeenLastCalledWith('world hello');
+
+      const newlineProps = findElementByType(
+        element,
+        'Pressable',
+        ReactI18next.getI18n().t('agentChat.composer.insertNewline')
+      );
+      const onPress = newlineProps?.onPress as (() => void) | undefined;
+      if (onPress === undefined) {
+        throw new Error('newline control did not expose an onPress handler');
+      }
+      onPress();
+
+      expect(onChangeTextMock).toHaveBeenLastCalledWith('world\n hello');
+    } finally {
+      returnSendsMessage.current = previousReturnSends;
+    }
   });
 
   it('pastes clipboard text at the reported caret, not at the draft end', async () => {

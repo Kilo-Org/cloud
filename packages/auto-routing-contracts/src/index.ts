@@ -63,6 +63,28 @@ export const RoutingConstraintsSchema = z.object({
 });
 export type RoutingConstraints = z.infer<typeof RoutingConstraintsSchema>;
 
+// Builds the optional `constraints` payload attached to a mirrored request.
+// Returns undefined when neither field carries information so callers can omit
+// the whole key and preserve the text-only payload shape.
+export function buildRoutingConstraints(input: {
+  requiredInputModalities?: string[];
+  promptTokensEstimate?: number;
+}): RoutingConstraints | undefined {
+  const requiredInputModalities =
+    input.requiredInputModalities?.filter(modality => modality.trim().length > 0) ?? [];
+  const hasModalities = requiredInputModalities.length > 0;
+  const promptTokensEstimate = input.promptTokensEstimate;
+  const hasPromptTokensEstimate =
+    promptTokensEstimate !== undefined &&
+    Number.isInteger(promptTokensEstimate) &&
+    promptTokensEstimate > 0;
+  if (!hasModalities && !hasPromptTokensEstimate) return undefined;
+  return {
+    ...(hasModalities ? { requiredInputModalities } : {}),
+    ...(hasPromptTokensEstimate ? { promptTokensEstimate } : {}),
+  };
+}
+
 export { isVirtualAutoModelId } from './virtual-auto-model';
 export {
   AUTO_ROUTING_BILLING_MODEL_PREFIX,

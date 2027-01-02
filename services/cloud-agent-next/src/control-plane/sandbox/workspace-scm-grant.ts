@@ -180,7 +180,9 @@ function targetOf(url: string, platform: string | undefined): WorkspaceScmTarget
   if (kind === 'github') {
     if (parsed.host !== 'github.com') throw new WorkspaceScmRefusal('unsupported_repository_host');
     // The exact clone URL the wrapper uses names the repository, never a display name.
-    const repo = new URL(canonicalRepositoryUrl(url, true)).pathname.slice(1).replace(/\.git$/, '');
+    const repo = new URL(canonicalRepositoryUrl(url, true)).pathname
+      .slice(1)
+      .replace(/\.git$/i, '');
     return {
       url,
       platform: 'github',

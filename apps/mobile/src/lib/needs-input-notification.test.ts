@@ -8,7 +8,6 @@ import {
   applyNeedsInputNotifications,
   type NeedsInputNotificationRow,
   planNeedsInputNotifications,
-  reconcileNotifiedAfterApply,
   shouldPublishForSession,
 } from './needs-input-notification';
 import {
@@ -1165,8 +1164,9 @@ describe('applyNeedsInputNotifications', () => {
   });
 
   it('posts the shared category, channel, payload and time-sensitive level', async () => {
+    const raiseId = '2026-09-18T21:00:00.000Z';
     await applyNeedsInputNotifications({
-      publish: [notifiedRow({ title: 'Fix the bug', previews: 'full' })],
+      publish: [notifiedRow({ title: 'Fix the bug', previews: 'full', raiseId })],
       dismiss: [],
       updates: [],
     });
@@ -1181,6 +1181,7 @@ describe('applyNeedsInputNotifications', () => {
           cliSessionId: 'ses_1',
           category: 'attention',
           attentionKind: 'question',
+          raiseId,
         },
         categoryIdentifier: 'kilo-needs-input:question',
         interruptionLevel: 'timeSensitive',
@@ -1210,6 +1211,7 @@ describe('applyNeedsInputNotifications', () => {
       publish: [
         notifiedRow({
           kind: 'permission',
+          raiseId: '2026-09-18T21:00:00.000Z',
           prUrl: 'https://github.com/org/repo/pull/7',
         }),
       ],
@@ -1254,6 +1256,117 @@ describe('applyNeedsInputNotifications', () => {
     expect(request.content.data.raiseId).toBe(raiseId);
   });
 
+  it('omits the raise and actionable category from an undated notification', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown>; categoryIdentifier?: string } },
+    ];
+    expect(request.content.data).not.toHaveProperty('raiseId');
+    expect(request.content).not.toHaveProperty('categoryIdentifier');
+  });
+
+  it('omits the raise and actionable category from a stored row with a blank raise id', async () => {
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ raiseId: '   ', prUrl: 'https://github.com/org/repo/pull/7' })],
+      dismiss: [],
+      updates: [],
+    });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown>; categoryIdentifier?: string } },
+    ];
+    expect(request.content.data).not.toHaveProperty('raiseId');
+    expect(request.content).not.toHaveProperty('categoryIdentifier');
+  });
+
+  it('normalizes a blank statusUpdatedAt to no raise', () => {
+    for (const statusUpdatedAt of ['', '   ']) {
+      const plan = planNeedsInputNotifications({
+        previous: [],
+        next: [
+          makeCached({
+            id: 'ses_1',
+            title: 'Fix the bug',
+            status: 'question',
+            statusUpdatedAt,
+          }),
+        ],
+        pathname: AWAY,
+        appState: ACTIVE,
+        attentionEnabled: true,
+      });
+      expect(plan.publish).toEqual([notifiedRow()]);
+    }
+  });
+
+  it('adds the raise and actionable category quietly when the raise id arrives', async () => {
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow()],
+      dismiss: [],
+      updates: [],
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+    const raiseId = '2026-09-18T21:00:00.000Z';
+    const plan = planNeedsInputNotifications({
+      previous: getPostedNeedsInputRows(),
+      next: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          statusUpdatedAt: raiseId,
+        }),
+      ],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+    expect(plan.publish).toEqual([notifiedRow({ raiseId })]);
+    expect(plan.updates).toEqual(['ses_1']);
+
+    await applyNeedsInputNotifications(plan);
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({
+        identifier: 'needs-input:ses_1',
+        content: expect.objectContaining({
+          data: expect.objectContaining({ raiseId }),
+          categoryIdentifier: 'kilo-needs-input:question',
+          sound: false,
+        }),
+      })
+    );
+  });
+
+  it('removes the raise and actionable category when a raise becomes undated', async () => {
+    const raiseId = '2026-09-18T21:00:00.000Z';
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ raiseId })],
+      dismiss: [],
+      updates: [],
+    });
+    mocks.scheduleNotificationAsync.mockClear();
+    const plan = planNeedsInputNotifications({
+      previous: getPostedNeedsInputRows(),
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+    expect(plan.publish).toEqual([notifiedRow()]);
+    expect(plan.updates).toEqual(['ses_1']);
+
+    await applyNeedsInputNotifications(plan);
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown>; categoryIdentifier?: string; sound?: boolean } },
+    ];
+    expect(request.content.data).not.toHaveProperty('raiseId');
+    expect(request.content).not.toHaveProperty('categoryIdentifier');
+    expect(request.content.sound).toBe(false);
+  });
+
   it('re-posts the standing notification when the row presents a new raise', () => {
     const plan = planNeedsInputNotifications({
       previous: [notifiedRow({ raiseId: '2026-09-18T21:00:00.000Z' })],
@@ -1275,11 +1388,22 @@ describe('applyNeedsInputNotifications', () => {
   });
 
   it('re-posts an already-posted raise quietly so a status change never alerts again', async () => {
-    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ raiseId: '2026-09-18T21:00:00.000Z' })],
+      dismiss: [],
+      updates: [],
+    });
     mocks.scheduleNotificationAsync.mockClear();
     const plan = planNeedsInputNotifications({
       previous: getPostedNeedsInputRows(),
-      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'permission' })],
+      next: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'permission',
+          statusUpdatedAt: '2026-09-18T21:05:00.000Z',
+        }),
+      ],
       pathname: AWAY,
       appState: ACTIVE,
       attentionEnabled: true,
@@ -1689,85 +1813,6 @@ describe('applyNeedsInputNotifications', () => {
 
     expect(mocks.dismissNotificationAsync).toHaveBeenCalledWith('needs-input:ses_old');
     expect(mocks.getPermissionsAsync).not.toHaveBeenCalled();
-  });
-});
-
-describe('reconcileNotifiedAfterApply', () => {
-  it('keeps a failed dismissal so the next plan retries it', () => {
-    const row = notifiedRow();
-    const plan = { publish: [], dismiss: [notificationIdentifierForSession(row.sessionId)] };
-    // The optimistic commit already removed the row.
-    expect(
-      reconcileNotifiedAfterApply([], {
-        plan,
-        dropped: [row],
-        result: { published: [], dismissed: [] },
-      })
-    ).toEqual([row]);
-  });
-
-  it('drops a failed post so the next plan re-posts it', () => {
-    const row = notifiedRow();
-    const plan = { publish: [row], dismiss: [] };
-    // The optimistic commit already added the row.
-    expect(
-      reconcileNotifiedAfterApply([row], {
-        plan,
-        dropped: [],
-        result: { published: [], dismissed: [] },
-      })
-    ).toEqual([]);
-  });
-
-  it('keeps a successful post and a successful dismissal', () => {
-    const posted = notifiedRow();
-    const dismissed = notifiedRow({ sessionId: 'ses_old' });
-    const plan = {
-      publish: [posted],
-      dismiss: [notificationIdentifierForSession(dismissed.sessionId)],
-    };
-    expect(
-      reconcileNotifiedAfterApply([posted], {
-        plan,
-        dropped: [dismissed],
-        result: {
-          published: [posted],
-          dismissed: [notificationIdentifierForSession(dismissed.sessionId)],
-        },
-      })
-    ).toEqual([posted]);
-  });
-
-  it('restores the replaced row when its re-publish failed', () => {
-    const previous = notifiedRow({ prUrl: null });
-    const replacement = notifiedRow({ prUrl: 'https://github.com/org/repo/pull/7' });
-    const plan = { publish: [replacement], dismiss: [] };
-    // The optimistic commit replaced the old row with the new shape, which then
-    // failed to post; the old notification still carries the session's
-    // identifier, so the previous row must stay dismissible in the memory.
-    expect(
-      reconcileNotifiedAfterApply([replacement], {
-        plan,
-        dropped: [previous],
-        result: { published: [], dismissed: [] },
-      })
-    ).toEqual([previous]);
-  });
-
-  it('does not restore a replaced row whose dismissal landed and post did not', () => {
-    const previous = notifiedRow({ prUrl: null });
-    const replacement = notifiedRow({ prUrl: 'https://github.com/org/repo/pull/7' });
-    const identifier = notificationIdentifierForSession(previous.sessionId);
-    const plan = { publish: [replacement], dismiss: [identifier] };
-    // The dismissal removed the old notification; the failed replacement post
-    // left nothing on screen, so nothing is remembered.
-    expect(
-      reconcileNotifiedAfterApply([replacement], {
-        plan,
-        dropped: [previous],
-        result: { published: [], dismissed: [identifier] },
-      })
-    ).toEqual([]);
   });
 });
 

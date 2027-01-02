@@ -16,6 +16,22 @@ const BILLING_CONTEXT_STORAGE_KEY = 'container-usage:billing-context:v1';
 const persistedBillingSubjectSchema = billingSubjectSchema.loose();
 const persistedBillingActorSchema = billingActorSchema.loose();
 
+export const billingPendingHeartbeatSchema = z
+  .object({
+    seq: billingSeqSchema,
+    usageSinceLast: billingUsageSinceLastSchema,
+    measuredAtMs: billingEpochMsSchema,
+  })
+  .loose();
+
+export const billingPendingStopSchema = stopDetailsSchema
+  .extend({
+    seq: billingSeqSchema,
+    usageSinceLast: billingUsageSinceLastSchema,
+    measuredAtMs: billingEpochMsSchema,
+  })
+  .loose();
+
 export const billingContextSchema = usageContextSchema
   .safeExtend({
     subject: persistedBillingSubjectSchema,
@@ -27,22 +43,8 @@ export const billingContextSchema = usageContextSchema
     nextSeq: billingSeqSchema.default(1),
     usageMeasuredAtMs: billingEpochMsSchema,
     stoppedObservedAtMs: billingEpochMsSchema.optional(),
-    pendingHeartbeat: z
-      .object({
-        seq: billingSeqSchema,
-        usageSinceLast: billingUsageSinceLastSchema,
-        measuredAtMs: billingEpochMsSchema,
-      })
-      .loose()
-      .optional(),
-    pendingStop: stopDetailsSchema
-      .extend({
-        seq: billingSeqSchema,
-        usageSinceLast: billingUsageSinceLastSchema,
-        measuredAtMs: billingEpochMsSchema,
-      })
-      .loose()
-      .optional(),
+    pendingHeartbeat: billingPendingHeartbeatSchema.optional(),
+    pendingStop: billingPendingStopSchema.optional(),
   })
   .loose();
 export type BillingContext = z.infer<typeof billingContextSchema>;
@@ -127,6 +129,13 @@ export async function updateBillingContext(
     }
   }
   await storage.put(BILLING_CONTEXT_STORAGE_KEY, next);
+}
+
+export async function writeBillingContext(
+  storage: BillingContextStorage,
+  context: BillingContext
+): Promise<void> {
+  await storage.put(BILLING_CONTEXT_STORAGE_KEY, context);
 }
 
 export async function clearBillingContext(storage: BillingContextStorage): Promise<void> {

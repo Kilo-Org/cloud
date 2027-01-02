@@ -304,6 +304,7 @@ beforeEach(() => {
   _setHomeWidgetStoreForTests(secureStoreMock);
   _resetWaitingAskForTests();
   _resetGlanceablePersistForTests();
+  rememberSnapshotRows(buildOpaqueScopeKey(CTX), []);
   secureStore.clear();
   _setSecureStoreForTests(secureStoreMock);
   mockAppState.currentState = 'active';
@@ -342,7 +343,7 @@ describe('iosSink start and update', () => {
     expect(mockState.snapshots.at(-1)).toMatchObject({ statusLine: 'No agents waiting' });
     expect(subscriptions).toEqual(new Set(['scope']));
 
-    publisher.applySnapshot(snapshotFor([{ status: 'busy' }], 1), CTX);
+    publisher.handleSessions([{ status: 'busy' }], CTX);
     expect(mockState.started).toMatchObject([{ ended: false, props: { running: 1 } }]);
     expect(subscriptions).toEqual(new Set(['scope', 'activity']));
     publisher.dispose();

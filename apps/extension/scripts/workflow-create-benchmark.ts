@@ -53,7 +53,7 @@ import {
   conversationItemStoreKey,
 } from '../src/shared/account-scope';
 import {
-  conversationEventSchema,
+  conversationEventsSchema,
   hydrateConversationRecord,
   normalizeParsedConversationEvents,
   storedConversationIndexSchema,
@@ -782,7 +782,7 @@ export const snapshotTurn = async (
   // contract at the storage-read boundary, before any poll ingests it. Unknown
   // keys are dropped and a malformed record becomes a storage-parse failure
   // instead of poisoning the collector.
-  const parsedEvents = conversationEventSchema.array().safeParse(conversation['events']);
+  const parsedEvents = conversationEventsSchema.safeParse(conversation['events']);
   if (!parsedEvents.success) {
     throw new StorageParseError('conversation storage contains an event that failed validation');
   }

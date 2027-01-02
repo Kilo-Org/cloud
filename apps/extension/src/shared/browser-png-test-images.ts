@@ -1,8 +1,6 @@
 /* eslint-disable import/no-nodejs-modules -- test-only images: Node's zlib writes the speed-compressed PNGs Chrome's screencast returns, and reads them back */
 import { crc32, deflateSync, inflateSync } from 'node:zlib';
-import { readPngChunks } from './browser-png';
-
-export { pngCompressionLevelOf } from './browser-png';
+import { PNG_SIGNATURE, readPngChunks } from './browser-png';
 
 const DEFAULT_SIZE = { height: 48, width: 64 } as const;
 
@@ -80,7 +78,7 @@ export const writeRgbPng = (options: {
 
   return new Uint8Array(
     Buffer.concat([
-      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+      Buffer.from([...PNG_SIGNATURE]),
       pngChunk('IHDR', header),
       ...(options.extraChunks ?? []),
       ...Array.from({ length: parts }, (_unused, part) =>

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { toBrowserOrigin } from './browser-agent-checks';
 import { browserCallerSchema } from './browser-caller';
 import type { BrowserCaller } from './browser-caller';
-import { parsePngDimensionsFromDataUrl } from './browser-png';
+import { parsePngDimensionsFromDataUrl, PNG_DATA_URL_PREFIX } from './browser-png';
 import { createSerialAsyncChain } from './serial-async-chain';
 
 export const DEBUGGER_PROTOCOL_VERSION = '1.3';
@@ -667,7 +667,7 @@ export const getInspectableTab = async ({
 const screenshotCaptureChain = createSerialAsyncChain();
 
 const viewportScreenshotOf = (dataUrl: string): EvalTabResult => {
-  if (!dataUrl.startsWith('data:image/png;base64,')) {
+  if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
     return { error: 'Viewport screenshot API returned an invalid image.', ok: false };
   }
   const dimensions = parsePngDimensionsFromDataUrl(dataUrl);

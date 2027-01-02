@@ -250,9 +250,9 @@ const screencastFrameSchema = z.object({
 });
 
 /**
- * How many base64 characters of a frame are decoded to read its pixel size:
- * a PNG header sits in the first 24 bytes, and a JPEG's frame header follows
- * its application segments, which fit well inside this prefix.
+ * How many base64 characters of a JPEG frame are decoded to read its pixel
+ * size: its frame header follows the application segments, which fit well
+ * inside this prefix.
  */
 const IMAGE_HEADER_BASE64_CHARS = 8192;
 /** `SOF0`..`SOF15` as decimal bytes, minus 196, 200 and 204, which carry something other than a frame. */

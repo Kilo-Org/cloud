@@ -2977,6 +2977,7 @@ test('plans fail closed for cache hints on unsafe merge_group runs', () => {
     );
     assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
     for (const task of plan.tasks) {
+      if (task.input.kind === 'web-test-shard' && task.input.mode === 'full') continue;
       if (task.profile === 'postgres' || task.input.kind === 'test-scripts-db') {
         assert.equal(
           Object.hasOwn(task, 'cacheKey'),

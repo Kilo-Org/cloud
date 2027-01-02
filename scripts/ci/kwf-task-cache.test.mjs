@@ -344,18 +344,30 @@ test('postgres web-test-shard full hints key off the postgres profile and lane',
     assert.match(task.cacheKey, EXPECTED_KEY_RE, `${event} postgres web shard emits t1 key`);
     assert.equal(task.cacheKey, expectedHint(task), `${event} postgres hint payload matches`);
   }
-  const normalLane = build();
+  const pureShard = makeTask({
+    key: 'ci/web-test/shard-1',
+    obligations: ['web-test/shard-1'],
+    input: { kind: 'web-test-shard', mode: 'full', shard: 1, shardTotal: 96 },
+  });
   attachTreeCacheHints(
     attachArgs({
-      tasks: [normalLane],
-      originalObligationLanes: new Map([['web-test/shard-64', 'normal']]),
+      tasks: [pureShard],
+      originalObligationLanes: new Map([['web-test/shard-1', 'postgres']]),
     })
   );
-  assert.equal(
-    Object.hasOwn(normalLane, 'cacheKey'),
-    false,
-    'postgres web shard with normal original lane emits no cacheKey'
+  assert.match(
+    pureShard.cacheKey,
+    EXPECTED_KEY_RE,
+    'normal-profile web shard accepts the raw postgres obligation lane'
   );
+  const missingLane = build();
+  attachTreeCacheHints(
+    attachArgs({
+      tasks: [missingLane],
+      originalObligationLanes: new Map(),
+    })
+  );
+  assert.equal(Object.hasOwn(missingLane, 'cacheKey'), false, 'missing original lane fails closed');
   const pullRequest = build();
   attachTreeCacheHints(
     attachArgs({

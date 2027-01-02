@@ -120,7 +120,6 @@ async function mount(props: {
       createElement(IdleAuth, {
         start: props.start ?? vi.fn<StartFn>(),
         pendingLink: props.pendingLink,
-        onPendingLink: vi.fn<(link: PendingLinkOffer) => void>(),
         onClearPendingLink: props.onClearPendingLink ?? vi.fn<() => void>(),
       })
     );

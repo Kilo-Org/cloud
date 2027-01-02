@@ -41,7 +41,6 @@ export function IdleAuth({
   onBusyChange,
   onSignInStart,
   pendingLink = null,
-  onPendingLink,
   onClearPendingLink,
   onBelowFieldHeightChange,
 }: Readonly<{
@@ -56,8 +55,6 @@ export function IdleAuth({
   onSignInStart?: () => void;
   /** The pending link being resolved. The shell owns it so a browser attempt cannot lose it. */
   pendingLink?: PendingLinkOffer | null;
-  /** Without it a `DIFFERENT-OAUTH` refusal stays a toast, as before pending links existed. */
-  onPendingLink?: (offer: PendingLinkOffer) => void;
   onClearPendingLink?: () => void;
   /**
    * Reports the height of what the current step renders below its focused
@@ -82,10 +79,9 @@ export function IdleAuth({
     pendingLinkFailure,
     clearPendingLinkFailure,
   } = useNativeAuth(
-    onPendingLink
+    pendingLink
       ? {
           pendingLink,
-          onPendingLinkOffer: onPendingLink,
           onPendingLinkResolved: () => onClearPendingLink?.(),
         }
       : undefined

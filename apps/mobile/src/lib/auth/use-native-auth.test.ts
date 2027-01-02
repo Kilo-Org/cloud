@@ -984,7 +984,6 @@ describe('useNativeAuth pending account link', () => {
     mockCompleteSignIn.mockRejectedValue(new Error('network'));
     const resultRef = await mountNativeAuth({
       pendingLink: PENDING_OFFER,
-      onPendingLinkOffer: vi.fn<(offer: PendingLinkOffer) => void>(),
       onPendingLinkResolved,
     });
 
@@ -1016,7 +1015,6 @@ describe('useNativeAuth pending account link', () => {
     mockCompleteSignIn.mockResolvedValue(SESSION);
     const resultRef = await mountNativeAuth({
       pendingLink: PENDING_OFFER,
-      onPendingLinkOffer: vi.fn<(offer: PendingLinkOffer) => void>(),
       onPendingLinkResolved,
     });
 

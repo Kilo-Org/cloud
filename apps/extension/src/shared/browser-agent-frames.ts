@@ -441,6 +441,8 @@ const TEXT_ROLES: ReadonlySet<string> = new Set([
   'text',
 ]);
 
+const FRAME_ROLES: ReadonlySet<string> = new Set(['Iframe', 'frame', 'iframe']);
+
 const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
 
 const axText = (value: z.infer<typeof axValueSchema> | undefined): string =>
@@ -612,6 +614,12 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
 
         // A known child frame with no tree of its own is not readable.
         // Its inlined copy in the parent tree must not fall through to the snapshot.
+        return;
+      }
+
+      // A frame node that matches no known frame was never read or withheld.
+      // Its inlined copy in the parent tree must not fall through to the snapshot.
+      if (FRAME_ROLES.has(role)) {
         return;
       }
 

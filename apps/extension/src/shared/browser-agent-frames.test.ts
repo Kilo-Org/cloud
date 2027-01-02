@@ -455,6 +455,19 @@ describe('a page that changes while it is read', () => {
     expect(capture.withheldFrames).toStrictEqual(['https://pay.example.com']);
   });
 
+  it('omits inlined nodes when a frame detached before the inventory was re-read', async () => {
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'Page.getFrameTree': () => frameTreePayload(FRAMES.slice(0, 1)),
+    });
+
+    const capture = await captureAgentAriaSnapshot(session, grants);
+
+    expect(capture.text).toContain('- button "Submit" [ref=e2]');
+    expect(capture.text).not.toContain('leaked inner text');
+    expect(capture.withheldFrames).toStrictEqual([]);
+  });
+
   const quotedMainTree = (params?: Record<string, unknown>): Record<string, unknown> =>
     params?.['frameId'] === 'main'
       ? {
@@ -838,6 +851,17 @@ describe('scoped snapshot', () => {
   it('never falls through to inlined child nodes when a known frame has no tree', () => {
     const snapshot = buildScopedSnapshot({
       ownerFrameByBackendNodeId: new Map([[10, 'f1']]),
+      readableTrees: new Map(),
+      topNodes: MAIN_TREE.nodes,
+      withheld: new Map(),
+    });
+
+    expect(snapshot.lines).toStrictEqual([{ depth: 0, name: 'Submit', ref: 'e2', role: 'button' }]);
+  });
+
+  it('never falls through to inlined child nodes when an iframe matches no known frame', () => {
+    const snapshot = buildScopedSnapshot({
+      ownerFrameByBackendNodeId: new Map(),
       readableTrees: new Map(),
       topNodes: MAIN_TREE.nodes,
       withheld: new Map(),

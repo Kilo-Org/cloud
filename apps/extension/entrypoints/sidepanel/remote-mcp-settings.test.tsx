@@ -17,7 +17,6 @@ vi.mock('./remote-mcp-client', () => ({
   invalidateRemoteMcpSession: vi.fn(),
 }));
 
-import { REMOTE_MCP_AUTH_TYPES } from '../../src/shared/remote-mcp';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
@@ -89,13 +88,16 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     const select = screen.getByLabelText<HTMLSelectElement>('Auth');
     const options = Array.from(select.options, option => [option.value, option.textContent]);
     const bearerLabel = ['Bearer', 'token'].join(' ');
-    expect(options.map(([value]) => value)).toStrictEqual(REMOTE_MCP_AUTH_TYPES);
+    expect(options.map(([value]) => value)).toStrictEqual(['none', 'bearer', 'header', 'oauth']);
     expect(options.map(([, label]) => label)).toStrictEqual([
       'None',
       bearerLabel,
       'Custom header',
       'OAuth',
     ]);
+
+    fireEvent.change(select, { target: { value: 'bearer' } });
+    expect(screen.getByLabelText(bearerLabel)).toBeTruthy();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Edit Late server' }));
     expect(screen.getByLabelText<HTMLSelectElement>('Auth').value).toBe('header');

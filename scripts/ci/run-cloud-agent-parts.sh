@@ -199,7 +199,9 @@ run_wrapper_other_part() {
     echo "::error::no other wrapper tests found for shard $SHARD" >&2
     return 1
   fi
-  run_cloud_agent_child_in "$wrapper_dir" "$logical" bun test "${files[@]}"
+  # Each wrapper test file isolates its state; running the shard's files in
+  # four worker processes cuts the heaviest shard below the 25s row target.
+  run_cloud_agent_child_in "$wrapper_dir" "$logical" bun test --parallel=4 "${files[@]}"
 }
 
 build_wrapper_bundles() {

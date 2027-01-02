@@ -115,7 +115,8 @@ const fullRows = [
   'wrapper-other-3',
   'wrapper-other-4',
   'wrapper-other-5',
-  'wrapper-other-7+wrapper-other-8',
+  'wrapper-other-7',
+  'wrapper-other-8',
   'other',
   'other-pg-1',
   'other-pg-2',
@@ -494,7 +495,7 @@ test('main push selection is unchanged', () => {
 
 const plannerScript = fileURLToPath(new URL('./cloud-agent-plan.mjs', import.meta.url));
 
-test('a change only to the Cloud Agent runner script selects all 83 rows for every event', () => {
+test('a change only to the Cloud Agent runner script selects all 84 rows for every event', () => {
   const root = mkdtempSync(join(tmpdir(), 'cloud-agent-runner-filter-'));
   const scriptFile = 'scripts/ci/run-cloud-agent-parts.sh';
   try {
@@ -1156,7 +1157,7 @@ test('full expansion is unchanged', () => {
     '${{ fromJSON(needs.changes.outputs.cloud_agent_next_rows) }}'
   );
   assert.equal(job.name, 'cloud-agent-next (${{ matrix.part }})');
-  assert.equal(fullRows.length, 83);
+  assert.equal(fullRows.length, 84);
   assert.equal(new Set(logicalPartsFromRows(fullRows)).size, 85);
   assert.deepEqual(
     [...new Set(logicalPartsFromRows(fullRows))].sort(),
@@ -1205,7 +1206,7 @@ test('full expansion is unchanged', () => {
     'bun run build.ts --install-dir "$build_dir/bin"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
-    'bun test "${files[@]}"',
+    'bun test --parallel=4 "${files[@]}"',
     '"$repo_root/scripts/ci/cloud-agent-plan.mjs" --validate-row "$row"',
   ]) {
     assert.ok(runnerScript.includes(command), `shared runner contains ${command}`);
@@ -1274,7 +1275,7 @@ test('planner row validator rejects non-arrays, malformed rows, and duplicate lo
   }
 });
 
-test('cloud-agent-next full plan exposes 83 physical rows for 85 logical obligations', () => {
+test('cloud-agent-next full plan exposes 84 physical rows for 85 logical obligations', () => {
   const plan = planCloudAgentParts({
     eventName: 'merge_group',
     baseValid: true,
@@ -1283,8 +1284,8 @@ test('cloud-agent-next full plan exposes 83 physical rows for 85 logical obligat
     affected: {},
   });
   assert.deepEqual(plan.rows, fullRows);
-  assert.equal(plan.rows.length, 83);
-  assert.deepEqual(new Set(plan.rows).size, 83);
+  assert.equal(plan.rows.length, 84);
+  assert.deepEqual(new Set(plan.rows).size, 84);
   assert.deepEqual(logicalPartsFromRows(plan.rows).sort(), [...CLOUD_AGENT_FULL_PARTS].sort());
   assert.equal(new Set(logicalPartsFromRows(plan.rows)).size, 85);
 });
@@ -1312,7 +1313,10 @@ test('partial cloud-agent-next selections never widen a pair partner', () => {
       ['other-pg-1', 'other-pg-2', 'other-pg-3'],
       ['other-pg-1', 'other-pg-2', 'other-pg-3'],
     ],
-    [['wrapper-other-8', 'wrapper-other-7'], ['wrapper-other-7+wrapper-other-8']],
+    [
+      ['wrapper-other-8', 'wrapper-other-7'],
+      ['wrapper-other-7', 'wrapper-other-8'],
+    ],
     [
       ['workers-47', 'workers-48', 'wrapper-process', 'other'],
       ['workers-47', 'workers-48', 'wrapper-process', 'other'],
@@ -1456,7 +1460,7 @@ test('Cloud Agent planner command line validates CLOUD_AGENT_LANES and selects l
   }
 });
 
-test('full planner CLI emits 83 physical rows covering 85 logical obligations', () => {
+test('full planner CLI emits 84 physical rows covering 85 logical obligations', () => {
   const result = spawnSync(process.execPath, [plannerScript], {
     input: '{}',
     encoding: 'utf8',
@@ -1478,9 +1482,9 @@ test('full planner CLI emits 83 physical rows covering 85 logical obligations', 
   const parts = JSON.parse(outputs.parts);
   const rows = JSON.parse(outputs.rows);
   assert.equal(parts.length, 85);
-  assert.equal(rows.length, 83);
+  assert.equal(rows.length, 84);
   assert.deepEqual(rows, fullRows);
-  assert.equal(new Set(rows).size, 83);
+  assert.equal(new Set(rows).size, 84);
   const logical = logicalPartsFromRows(rows);
   assert.equal(logical.length, 85);
   assert.equal(new Set(logical).size, 85);
@@ -1558,13 +1562,16 @@ test('duration packing covers each part once within the cap and its family', () 
   assert.equal(cloudAgentRowSeconds('workers-1+workers-2+workers-3'), Number.POSITIVE_INFINITY);
 });
 
-test('wrapper-other packs into six rows under its 35s target', () => {
+test('wrapper-other packs into seven rows under its 35s target', () => {
   assert.equal(CLOUD_AGENT_WRAPPER_PACK_TARGET_SECONDS, 35);
   assert.equal(CLOUD_AGENT_PACK_TARGET_SECONDS, 22);
   const wrapperParts = CLOUD_AGENT_FULL_PARTS.filter(part => part.startsWith('wrapper-other-'));
   const rows = packCloudAgentParts(wrapperParts);
-  assert.equal(rows.length, 6);
+  assert.equal(rows.length, 7);
   assert.ok(rows.includes('wrapper-other-2'), 'wrapper-other-2 runs solo');
+  assert.ok(rows.includes('wrapper-other-7'), 'wrapper-other-7 runs solo');
+  assert.ok(rows.includes('wrapper-other-8'), 'wrapper-other-8 runs solo');
+  assert.ok(!rows.includes('wrapper-other-7+wrapper-other-8'), '7 and 8 never share a row');
   for (const row of rows) {
     if (!row.includes('+')) continue;
     assert.ok(

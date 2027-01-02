@@ -2709,7 +2709,7 @@ test('the cloud-agent-next parts install the closures their suites read', () => 
     '--shard="$SHARD/3"',
     "find src -name '*.test.ts' ! -name 'process.test.ts'",
     'awk -v shard="$SHARD" \'(NR - 1) % 8 == shard - 1\'',
-    'bun test "${files[@]}"',
+    'bun test --parallel=4 "${files[@]}"',
     'bun test ./src/control-plane/process.test.ts',
     'NODE_ENV=development pnpm drizzle migrate',
   ]) {
@@ -3047,7 +3047,9 @@ test('packed cloud-agent-next rows run every logical part with its original comm
     assert.equal(run.result.status, 0, run.result.stderr);
     assert.deepEqual(
       run.calls,
-      [1, 3, 5].map(shard => `wrapper-other-${shard}\tbun\ttest ${shardFiles(shard).join(' ')}`)
+      [1, 3, 5].map(
+        shard => `wrapper-other-${shard}\tbun\ttest --parallel=4 ${shardFiles(shard).join(' ')}`
+      )
     );
     for (const shard of [1, 3, 5]) {
       assert.match(
@@ -3295,8 +3297,8 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       for (const call of run.calls) {
         const [logical, binary, rest] = call.split('\t');
         assert.equal(binary, 'bun');
-        assert.ok(rest.startsWith('test '));
-        recordedByLogical.set(logical, rest.slice('test '.length).split(' '));
+        assert.ok(rest.startsWith('test --parallel=4 '));
+        recordedByLogical.set(logical, rest.slice('test --parallel=4 '.length).split(' '));
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -3403,7 +3405,7 @@ test('packed cloud-agent-next rows keep wrapper files unique and singleton PG se
       rmSync(malformedRoot, { recursive: true, force: true });
     }
   }
-  assert.equal(cloudAgentFullRows.length, 83);
+  assert.equal(cloudAgentFullRows.length, 84);
   assert.ok(cloudAgentFullRows.every(row => !/^other-pg-.*\+/.test(row)));
   assert.equal(cloudAgentFullRows.filter(row => row.startsWith('other-pg-')).length, 3);
 });

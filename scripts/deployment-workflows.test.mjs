@@ -12008,7 +12008,10 @@ test('the production db-gate lease lifetime covers the job timeout', () => {
       'utf8'
     )
   );
-  const [grant] = compiledPolicies['ci-db-migrate-app.yaml'].dynamic;
+  const grant = compiledPolicies['ci-db-migrate-app.yaml'].dynamic.find(
+    entry => entry.grant === 'db-migration-lease' && entry.target === 'app'
+  );
+  assert.ok(grant, 'ci-db-migrate-app.yaml has the app db-migration-lease grant');
   const gate = workflow('deploy-production').jobs['db-gate'];
   assert.ok(
     grant.ttlSeconds / 60 >= gate['timeout-minutes'],

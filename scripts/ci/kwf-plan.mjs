@@ -226,14 +226,23 @@ function verifyTestedCheckout(testedSha, cwd) {
   }
 }
 
-function resolveDiffBase(baseSha, testedSha, cwd) {
+function resolveDiffBase(baseSha, testedSha, event, cwd) {
   if (!baseSha || !commitExists(baseSha, cwd)) return baseSha;
+  // Only pull_request maps its supplied base tip to the branch point. Push
+  // supplies PUSH_BEFORE_SHA (a rewind target can be an ancestor of the
+  // previous tip) and merge_group supplies resolve-base-sha.mjs's cumulative
+  // queue base; reducing either to a merge base would hide reverted paths.
+  if (event !== 'pull_request') return baseSha;
   // A pull request's base branch tip can advance past the branch point. Diffing
   // against that tip directly reports main's later commits as changes in the
-  // pull request, which can spuriously select unrelated suites. Always plan
-  // against the merge base when it is available.
+  // pull request, which can spuriously select unrelated suites. Plan against
+  // the merge base when it is available, and fail closed if the merge base is
+  // the tested commit itself (the head is an ancestor of the base tip) rather
+  // than diffing a commit against itself.
   const mergeBase = git(['merge-base', baseSha, testedSha], cwd).trim();
-  return mergeBase && commitExists(mergeBase, cwd) ? mergeBase : baseSha;
+  if (!mergeBase || !commitExists(mergeBase, cwd)) return baseSha;
+  if (mergeBase === testedSha && baseSha !== testedSha) return '';
+  return mergeBase;
 }
 
 function changedFilesFromGit(baseSha, testedSha, cwd) {
@@ -1239,7 +1248,7 @@ export function buildNativePlan(rawInput, options = {}) {
   const policyRoot =
     options.policyRoot ?? resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
   verifyTestedCheckout(input.testedSha, repoDir);
-  const baseSha = resolveDiffBase(input.baseSha, input.testedSha, repoDir);
+  const baseSha = resolveDiffBase(input.baseSha, input.testedSha, input.event, repoDir);
   const baseValid = typeof baseSha === 'string' && commitExists(baseSha, repoDir);
   const changedFiles =
     input.changedFiles !== undefined

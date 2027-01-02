@@ -1388,8 +1388,10 @@ export const DB_MIGRATION_LEASE_MAX_PER_HOUR_CEILING = 120;
  * Q71 carve-out for CI database migration leases (decided by Igor 2026-12-05):
  * `deploy-production.yml` runs `db-gate` on `workflow_run`, `schedule`, and
  * `workflow_dispatch` on `refs/heads/main` inside its protected GitHub environment, where it
- * previously read a long-lived `POSTGRES_URL`. Replacing that password with a 15-minute
- * migration-only login is strictly narrower than the stored secret it replaces. A policy uses
+ * previously read a long-lived `POSTGRES_URL`. Replacing that password with a bounded,
+ * migration-only login (the 15-minute schema default, raised to 30 minutes to cover
+ * deploy-production.yml's db-gate timeout) is strictly narrower than the stored secret it
+ * replaces. A policy uses
  * this carve-out only when it matches the exact Kilo-Org/cloud ids, environment, main ref,
  * workflow file, and holds ONLY the `db-migration-lease` grant for that entry's target.
  */

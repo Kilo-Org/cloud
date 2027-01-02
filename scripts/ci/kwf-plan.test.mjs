@@ -1933,6 +1933,15 @@ test('non-CI workflow changes do not force hosted extension e2e planning', () =>
         false,
         `${rel} emits no extension tasks`
       );
+      assert.ok(
+        !MOBILE_IDENTITIES.every(id => suites['kilo-app-ci'].obligations.includes(`mobile/${id}`)),
+        `${rel} does not force full mobile planning`
+      );
+      assert.notEqual(
+        suites.ci.obligations.filter(id => id.startsWith('web-test/shard-')).length,
+        FULL_WEB_SHARDS.length,
+        `${rel} does not force full web planning`
+      );
       assert.equal(suites.ci.disposition, 'execute', `${rel} keeps native CI executable`);
     }
   } finally {
@@ -1984,6 +1993,88 @@ test('pull request planning diffs from the merge base when the base branch advan
       'main branch commits after the branch point do not select the extension suite'
     );
     assert.deepEqual(suites['extension-ci'].obligations, []);
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('push rewind plans against the supplied before sha instead of merge base', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    const original = git(['show', `${base}:apps/extension/src/index.ts`]);
+    writeFileSync(join(dir, 'apps/extension/src/index.ts'), 'export const ext = 3;\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'extension change']);
+    const testedSha = git(['rev-parse', 'HEAD']).trim();
+    writeFileSync(join(dir, 'apps/extension/src/index.ts'), original);
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'revert extension change']);
+    const previousTip = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', testedSha]);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'push',
+        repo: 'Kilo-Org/cloud',
+        testedSha,
+        baseSha: previousTip,
+        policySha: base,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    assert.equal(plan.baseSha, previousTip, 'push keeps its supplied before sha as the diff base');
+    const suites = normalizeSuites(plan);
+    assert.ok(
+      suites['extension-ci'].obligations.length > 0,
+      'rewinding to a commit with extension changes still selects the extension suite'
+    );
+  } finally {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+  }
+});
+
+test('pull request planning fails closed when the head is the merge base of an advanced base', () => {
+  const { dir, base, git } = fixture;
+  try {
+    git(['reset', '--quiet', '--hard', base]);
+    git(['clean', '--quiet', '-f']);
+    mkdirSync(join(dir, 'docs'), { recursive: true });
+    writeFileSync(join(dir, 'docs/pr-note.md'), '# pull request change\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'pull request change']);
+    const headSha = git(['rev-parse', 'HEAD']).trim();
+
+    writeFileSync(join(dir, 'docs/base-note.md'), '# base advance\n');
+    git(['add', '-A']);
+    git(['commit', '--quiet', '-m', 'base advance']);
+    const advancedBase = git(['rev-parse', 'HEAD']).trim();
+
+    git(['reset', '--quiet', '--hard', headSha]);
+    const plan = buildNativePlan(
+      {
+        version: 1,
+        event: 'pull_request',
+        repo: 'Kilo-Org/cloud',
+        testedSha: headSha,
+        baseSha: advancedBase,
+        policySha: base,
+        prNumber: 2,
+      },
+      { cwd: dir, policyRoot: repoRoot }
+    );
+    assert.deepEqual(validateNativePlan(plan), { ok: true, problems: [] });
+    assert.equal(plan.baseSha, null, 'a self-diff base fails closed instead of skipping changes');
+    const suites = normalizeSuites(plan);
+    assert.ok(
+      suites['extension-ci'].obligations.includes('extension/e2e-chrome-1/4'),
+      'invalid base selection keeps conservative extension e2e coverage'
+    );
   } finally {
     git(['reset', '--quiet', '--hard', base]);
     git(['clean', '--quiet', '-f']);

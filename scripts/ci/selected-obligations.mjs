@@ -1013,12 +1013,15 @@ export function buildSelectedObligations(input = {}) {
     add(row);
   }
 
-  // Mobile and extension: a supplied selection is projected exactly,
-  // except in full mode, which emits every identity and ignores narrow
-  // companion selections. When no selection is supplied, emit every
-  // identity (a superset). Companion reuse is verified per workflow, so
-  // ci.yml's reuse state alone never proves a companion published nothing;
-  // a reused companion is reflected in its supplied selection.
+  // Mobile and extension: a supplied selection is projected exactly. Mobile
+  // emits every identity in full mode (ignoring narrow companion selections).
+  // Extension emits every identity on an unknown event, or when extensionFull
+  // is supplied explicitly (otherwise it defaults to full mode); an explicit
+  // `extensionFull: false` keeps it narrow on a full run. When no selection is
+  // supplied, emit every identity (a superset). Companion reuse
+  // is verified per workflow, so ci.yml's reuse state alone never proves a
+  // companion published nothing; a reused companion is reflected in its
+  // supplied selection.
   if (mobileInput == null || full) {
     for (const id of MOBILE_IDENTITIES) {
       add(

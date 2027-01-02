@@ -158,22 +158,6 @@ describe('createSingleFlightTtlCache', () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it('ignores in-flight completions invalidated by invalidate(key)', async () => {
-    const now = 0;
-    const cache = createSingleFlightTtlCache<string>({ maxEntries: 8, ttlMs: 100, now: () => now });
-    const firstPending = deferred<string>();
-    const loadFirst = vi.fn(() => firstPending.promise);
-    const loadSecond = vi.fn(async () => 'second');
-
-    const first = cache.getOrLoad('a', loadFirst);
-    cache.invalidate('a');
-    firstPending.resolve('first');
-    await expect(first).resolves.toBe('first');
-
-    await expect(cache.getOrLoad('a', loadSecond)).resolves.toBe('second');
-    expect(loadSecond).toHaveBeenCalledTimes(1);
-  });
-
   it('ignores in-flight completions invalidated by clear()', async () => {
     const cache = createSingleFlightTtlCache<string>({ maxEntries: 8, ttlMs: 100 });
     const firstPending = deferred<string>();

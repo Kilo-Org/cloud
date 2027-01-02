@@ -14,8 +14,13 @@ vi.mock('../environment-secret-reads.js', () => ({
   hasRecentEnvironmentSecretRead: (...args: unknown[]) => recentRead(...args),
 }));
 
-const { collectEnvironmentSecretPins, environmentSecretPins } =
-  await import('./environment-secret-pins.js');
+const {
+  WORKSPACE_ENVIRONMENT_CACHE_MAX_ENTRIES,
+  WORKSPACE_ENVIRONMENT_CACHE_TTL_MS,
+  collectEnvironmentSecretPins,
+  environmentSecretPins,
+  invalidateWorkspaceEnvironmentCache,
+} = await import('./environment-secret-pins.js');
 
 const environmentId = '00000000-0000-4000-8000-000000000001';
 
@@ -44,6 +49,7 @@ const owner = { type: 'user' as const, id: 'user-1' };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  invalidateWorkspaceEnvironmentCache();
   recentRead.mockResolvedValue(false);
   getStub.mockImplementation((_env: unknown, sandboxId: string) => ({
     workspaceNetworkSecretPins: () => pins(sandboxId),
@@ -259,5 +265,141 @@ describe('environmentSecretPins', () => {
     const filter = environmentSecretPins(env, dbOf([]), owner, environmentId);
     await expect(filter([])).resolves.toEqual([]);
     expect(pins).not.toHaveBeenCalled();
+  });
+
+  it('skips unrelated workspaces on later lookups while re-reading matching ones', async () => {
+    const otherEnvironmentId = '00000000-0000-4000-8000-000000000002';
+    const rows = [
+      { version: 2, runtimeLocations: placed('sbx-match') },
+      { version: 2, runtimeLocations: placed('sbx-other') },
+    ];
+    pins.mockImplementation(async (sandboxId: string) =>
+      sandboxId === 'sbx-match'
+        ? { environmentId, parameters: ['/kilo/i/secrets/match'] }
+        : { environmentId: otherEnvironmentId, parameters: ['/kilo/i/secrets/other'] }
+    );
+
+    await expect(
+      collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId)
+    ).resolves.toEqual({ safe: true, parameters: ['/kilo/i/secrets/match'] });
+    expect(pins).toHaveBeenCalledTimes(2);
+
+    pins.mockClear();
+    pins.mockImplementation(async (sandboxId: string) =>
+      sandboxId === 'sbx-match'
+        ? { environmentId, parameters: ['/kilo/i/secrets/updated'] }
+        : { environmentId: otherEnvironmentId, parameters: ['/kilo/i/secrets/other'] }
+    );
+    await expect(
+      collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId)
+    ).resolves.toEqual({ safe: true, parameters: ['/kilo/i/secrets/updated'] });
+    expect(pins).toHaveBeenCalledTimes(1);
+    expect(pins).toHaveBeenCalledWith('sbx-match');
+  });
+
+  it('never caches a workspace with no recorded environment', async () => {
+    const rows = [{ version: 2, runtimeLocations: placed('sbx-null') }];
+    pins.mockResolvedValue({ environmentId: null, parameters: ['/kilo/i/secrets/legacy'] });
+
+    await expect(
+      collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId)
+    ).resolves.toEqual({ safe: true, parameters: ['/kilo/i/secrets/legacy'] });
+    await expect(
+      collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId)
+    ).resolves.toEqual({ safe: true, parameters: ['/kilo/i/secrets/legacy'] });
+    expect(pins).toHaveBeenCalledTimes(2);
+  });
+
+  it('never caches a failed workspace pin read', async () => {
+    const rows = [{ version: 2, runtimeLocations: placed('sbx-failing') }];
+    pins.mockRejectedValue(new Error('Durable Object unavailable'));
+
+    await expect(
+      collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId)
+    ).resolves.toEqual({ safe: false, parameters: [] });
+    await expect(
+      collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId)
+    ).resolves.toEqual({ safe: false, parameters: [] });
+    expect(pins).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates a cached workspace environment on demand', async () => {
+    const otherEnvironmentId = '00000000-0000-4000-8000-000000000002';
+    const rows = [{ version: 2, runtimeLocations: placed('sbx-other') }];
+    pins.mockResolvedValue({ environmentId: otherEnvironmentId, parameters: [] });
+
+    await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+    await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+    expect(pins).toHaveBeenCalledTimes(1);
+
+    invalidateWorkspaceEnvironmentCache('sbx-other');
+    await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+    expect(pins).toHaveBeenCalledTimes(2);
+
+    invalidateWorkspaceEnvironmentCache();
+    await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+    expect(pins).toHaveBeenCalledTimes(3);
+  });
+
+  it('expires a cached workspace environment after the TTL', async () => {
+    const otherEnvironmentId = '00000000-0000-4000-8000-000000000002';
+    const rows = [{ version: 2, runtimeLocations: placed('sbx-other') }];
+    pins.mockResolvedValue({ environmentId: otherEnvironmentId, parameters: [] });
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+    try {
+      await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+      await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+      expect(pins).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + WORKSPACE_ENVIRONMENT_CACHE_TTL_MS - 1);
+      await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+      expect(pins).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + WORKSPACE_ENVIRONMENT_CACHE_TTL_MS);
+      await collectEnvironmentSecretPins(env, dbOf(rows), owner, environmentId);
+      expect(pins).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it('evicts the least recently used workspace environment past the cache bound', async () => {
+    const otherEnvironmentId = '00000000-0000-4000-8000-000000000002';
+    pins.mockImplementation(async () => ({
+      environmentId: otherEnvironmentId,
+      parameters: [],
+    }));
+    const collectSandbox = (sandboxId: string) =>
+      collectEnvironmentSecretPins(
+        env,
+        dbOf([{ version: 2, runtimeLocations: placed(sandboxId) }]),
+        owner,
+        environmentId
+      );
+
+    const sandboxIds = Array.from(
+      { length: WORKSPACE_ENVIRONMENT_CACHE_MAX_ENTRIES },
+      (_, index) => `sbx-${index}`
+    );
+    for (let index = 0; index < sandboxIds.length; index += 100) {
+      const batch = sandboxIds.slice(index, index + 100);
+      await collectEnvironmentSecretPins(
+        env,
+        dbOf(batch.map(sandboxId => ({ version: 2, runtimeLocations: placed(sandboxId) }))),
+        owner,
+        environmentId
+      );
+    }
+    expect(pins).toHaveBeenCalledTimes(WORKSPACE_ENVIRONMENT_CACHE_MAX_ENTRIES);
+
+    await collectSandbox('sbx-new');
+
+    pins.mockClear();
+    await collectSandbox('sbx-1');
+    expect(pins).not.toHaveBeenCalled();
+
+    await collectSandbox('sbx-0');
+    expect(pins).toHaveBeenCalledTimes(1);
+    expect(pins).toHaveBeenCalledWith('sbx-0');
   });
 });

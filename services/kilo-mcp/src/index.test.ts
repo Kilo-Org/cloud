@@ -541,7 +541,7 @@ describe('routing and transport', () => {
     expect(((await response.json()) as { error: { code: number } }).error.code).toBe(-32020);
   });
 
-  it('rejects a parse error and a batch request', async () => {
+  it('rejects a parse error and a batch request with HTTP 400', async () => {
     const handler = makeHandler();
     const bad = await handler(
       new Request('https://kilo-mcp.test/mcp', {
@@ -551,14 +551,21 @@ describe('routing and transport', () => {
       }),
       AUTH
     );
-    expect(bad.status).toBe(200);
-    expect(((await bad.json()) as { error: { code: number } }).error.code).toBe(-32700);
+    expect(bad.status).toBe(400);
+    expect(bad.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const badBody = (await bad.json()) as { id: unknown; error: { code: number } };
+    expect(badBody.id).toBeNull();
+    expect(badBody.error.code).toBe(-32700);
 
     const batch = await rpc(handler, [
       { jsonrpc: '2.0', id: 1, method: 'ping' },
       { jsonrpc: '2.0', id: 2, method: 'ping' },
     ]);
-    expect(((await batch.json()) as { error: { code: number } }).error.code).toBe(-32600);
+    expect(batch.status).toBe(400);
+    expect(batch.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const batchBody = (await batch.json()) as { id: unknown; error: { code: number } };
+    expect(batchBody.id).toBeNull();
+    expect(batchBody.error.code).toBe(-32600);
   });
 
   it('returns 413 for oversized POST /mcp bodies by declared Content-Length and chunked stream before JSON.parse', async () => {
@@ -633,33 +640,42 @@ describe('routing and transport', () => {
 describe('JSON-RPC envelope validation (zod)', () => {
   it('rejects a non-object message and a message without a method', async () => {
     const nonObject = await rpcResult('just a string');
-    expect(nonObject.response.status).toBe(200);
+    expect(nonObject.response.status).toBe(400);
     expect((nonObject.json as { error: { code: number } }).error.code).toBe(-32600);
 
     const noMethod = await rpcResult({ jsonrpc: '2.0', id: 5 });
+    expect(noMethod.response.status).toBe(400);
     expect((noMethod.json as { error: { code: number } }).error.code).toBe(-32600);
     expect((noMethod.json as { id: number }).id).toBe(5);
   });
 
   it('rejects an empty or non-string method', async () => {
     const empty = await rpcResult({ jsonrpc: '2.0', id: 6, method: '   ' });
+    expect(empty.response.status).toBe(400);
     expect((empty.json as { error: { code: number } }).error.code).toBe(-32600);
+    expect((empty.json as { id: number }).id).toBe(6);
   });
 
   it('requires jsonrpc "2.0" and non-null string/integer id on requests', async () => {
     const wrongVersion = await rpcResult({ jsonrpc: '1.0', id: 1, method: 'ping' });
+    expect(wrongVersion.response.status).toBe(400);
     expect((wrongVersion.json as { error: { code: number } }).error.code).toBe(-32600);
 
     const missingVersion = await rpcResult({ id: 2, method: 'ping' });
+    expect(missingVersion.response.status).toBe(400);
     expect((missingVersion.json as { error: { code: number } }).error.code).toBe(-32600);
 
     const nullId = await rpcResult({ jsonrpc: '2.0', id: null, method: 'ping' });
+    expect(nullId.response.status).toBe(400);
     expect((nullId.json as { error: { code: number } }).error.code).toBe(-32600);
 
     const floatId = await rpcResult({ jsonrpc: '2.0', id: 1.5, method: 'ping' });
+    expect(floatId.response.status).toBe(400);
     expect((floatId.json as { error: { code: number } }).error.code).toBe(-32600);
+    expect((floatId.json as { id: unknown }).id).toBeNull();
 
     const missingId = await rpcResult({ jsonrpc: '2.0', method: 'ping' });
+    expect(missingId.response.status).toBe(400);
     expect((missingId.json as { error: { code: number } }).error.code).toBe(-32600);
   });
 });

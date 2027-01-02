@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, useRef, useCallback, memo } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState, useRef, useCallback, memo } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -32,6 +32,8 @@ import {
   type SessionMessagesEntriesAdapter,
   type SessionMessagesResult,
 } from '@kilocode/app-shared/code-review';
+import { useUtsBrowserStatus } from '@/components/auth/uts-browser-status-context';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { fetchStreamTicket } from './fetch-stream-ticket';
 import {
   applyIncrementalTranscriptEntries,
@@ -79,6 +81,60 @@ type SessionMessagesData = SessionMessagesResult<DisplayEvent, StreamInfoData>;
 const transcriptEntriesAdapter: SessionMessagesEntriesAdapter<DisplayEvent> = {
   create: createPersistentTranscriptEntries,
   applyIncremental: applyIncrementalTranscriptEntries,
+};
+
+type ViewerScope = {
+  viewerId: string | null;
+  viewerSession: string | null;
+  identityReset: number;
+};
+
+const lastStreamViewerScopeByClient = new WeakMap<object, string>();
+
+function encodeViewerScope(scope: ViewerScope): string {
+  return JSON.stringify([scope.identityReset, scope.viewerId, scope.viewerSession]);
+}
+
+function decodeViewerScope(value: string): ViewerScope | null {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!Array.isArray(parsed) || parsed.length !== 3) return null;
+    const [identityReset, viewerId, viewerSession] = parsed;
+    if (
+      typeof identityReset !== 'number' ||
+      (typeof viewerId !== 'string' && viewerId !== null) ||
+      (typeof viewerSession !== 'string' && viewerSession !== null)
+    ) {
+      return null;
+    }
+    return { identityReset, viewerId, viewerSession };
+  } catch {
+    return null;
+  }
+}
+
+function viewerScopeChanged(previous: string, current: ViewerScope): boolean {
+  const previousScope = decodeViewerScope(previous);
+  if (previousScope === null) return true;
+  return (
+    previousScope.identityReset !== current.identityReset ||
+    previousScope.viewerId !== current.viewerId ||
+    previousScope.viewerSession !== current.viewerSession
+  );
+}
+
+function stripQueryKeyInput(queryKey: readonly unknown[]): readonly unknown[] {
+  const head = queryKey[0];
+  if (Array.isArray(head)) return [head];
+  return queryKey.slice(0, 2);
+}
+
+type ViewerTracker = {
+  initialized: boolean;
+  viewerId: string | null;
+  viewerSession: string | null;
+  identityReset: number;
+  everEstablished: boolean;
 };
 
 export function mergeSessionMessages(
@@ -501,11 +557,31 @@ export function CodeReviewStreamView({
   const queryClient = useQueryClient();
   const pathname = usePathname();
   const searchParams = useSearchParams();
+  const utsStatus = useUtsBrowserStatus();
+  const viewerId = utsStatus?.viewerUser?.id ?? null;
+  const viewerSession = utsStatus?.viewerSession ?? null;
+  const identityReset = utsStatus?.identityReset ?? 0;
+  const browserStatus = utsStatus?.status;
+  const viewerRetained = utsStatus?.viewerRetained;
+  const checkSettled = utsStatus?.checkSettled === true;
+  const currentViewerScope: ViewerScope = { viewerId, viewerSession, identityReset };
+  const currentViewerScopeKey = encodeViewerScope(currentViewerScope);
+  const [sessionRetired, setSessionRetired] = useState(false);
+  const sessionRetiredRef = useRef(false);
+  const viewerGenerationRef = useRef(0);
+  const viewerIdRef = useRef(viewerId);
+  viewerIdRef.current = viewerId;
+  const [cacheScopePending, setCacheScopePending] = useState(() => {
+    const previous = lastStreamViewerScopeByClient.get(queryClient);
+    return previous !== undefined && viewerScopeChanged(previous, currentViewerScope);
+  });
   const [events, setEvents] = useState<{
     reviewId: string;
     attemptId?: string;
     entries: DisplayEvent[];
-  }>({ reviewId, entries: [] });
+    viewerId: string | null;
+    viewerGeneration: number;
+  }>({ reviewId, entries: [], viewerId, viewerGeneration: 0 });
   const [accessDenied, setAccessDenied] = useState(false);
   const [connectionState, setConnectionState] = useState<ConnectionState>({
     status: 'disconnected',
@@ -544,12 +620,61 @@ export function CodeReviewStreamView({
     reviewId: string;
     attemptId?: string;
     entries: DisplayEvent[];
+    viewerId: string | null;
+    viewerGeneration: number;
   } | null>(null);
   const heightIndexRef = useRef<TranscriptHeightIndex | null>(null);
   if (heightIndexRef.current === null) heightIndexRef.current = new TranscriptHeightIndex();
   const heightIndex = heightIndexRef.current;
   const heightCacheRef = useRef<RowHeightCache>(new Map());
   const heightSyncRef = useRef<HeightSyncState>({ identityKey: '', entries: undefined });
+  const viewerTrackerRef = useRef<ViewerTracker>({
+    initialized: false,
+    viewerId: null,
+    viewerSession: null,
+    identityReset,
+    everEstablished: false,
+  });
+  const viewerTracker = viewerTrackerRef.current;
+  let contextRetireTrigger = false;
+  let contextTransientBlock = false;
+  if (utsStatus) {
+    if (browserStatus === 'unauthenticated') {
+      contextRetireTrigger = true;
+    } else if (!viewerTracker.initialized) {
+      if (viewerRetained === false && checkSettled) contextTransientBlock = true;
+    } else {
+      if (viewerTracker.identityReset !== identityReset) contextRetireTrigger = true;
+      if (
+        viewerTracker.viewerId !== null &&
+        viewerId !== null &&
+        viewerId !== viewerTracker.viewerId
+      ) {
+        contextRetireTrigger = true;
+      }
+      if (
+        viewerTracker.viewerSession !== null &&
+        viewerSession !== null &&
+        viewerSession !== viewerTracker.viewerSession
+      ) {
+        contextRetireTrigger = true;
+      }
+      const retentionLost =
+        viewerRetained === false && (viewerTracker.everEstablished || checkSettled);
+      const viewerIdentityLost =
+        (viewerTracker.viewerId !== null && viewerId === null) ||
+        (viewerTracker.viewerSession !== null && viewerSession === null);
+      if (retentionLost || viewerIdentityLost) contextTransientBlock = true;
+    }
+  }
+  const streamBlocked =
+    sessionRetired ||
+    sessionRetiredRef.current ||
+    cacheScopePending ||
+    contextRetireTrigger ||
+    contextTransientBlock;
+  const streamBlockedRef = useRef(streamBlocked);
+  streamBlockedRef.current = streamBlocked;
 
   const orderedAttempts = [...attempts].sort((a, b) => a.attempt_number - b.attempt_number);
   const attemptIds = orderedAttempts.map(attempt => attempt.id).join('|');
@@ -566,6 +691,123 @@ export function CodeReviewStreamView({
   const effectiveAttemptId = queryAttemptExists ? (queryAttemptId ?? undefined) : defaultAttemptId;
   const selectedAttempt = orderedAttempts.find(attempt => attempt.id === effectiveAttemptId);
   const isSelectedLatestAttempt = !selectedAttempt || selectedAttempt.id === latestAttempt?.id;
+
+  const cancelReviewQueries = useCallback(() => {
+    const streamInfoKey = trpc.codeReviews.getReviewStreamInfo.queryKey({
+      reviewId,
+      attemptId: effectiveAttemptId,
+    });
+    const sessionMessagesKey = trpc.codeReviews.getSessionMessages.queryKey({
+      reviewId,
+      attemptId: effectiveAttemptId,
+    });
+    for (const queryKey of [streamInfoKey, sessionMessagesKey]) {
+      const prefix = stripQueryKeyInput(queryKey);
+      void queryClient.cancelQueries({ queryKey: prefix });
+      queryClient.removeQueries({ queryKey: prefix });
+    }
+  }, [queryClient, trpc, reviewId, effectiveAttemptId]);
+
+  const retireTranscript = useCallback(() => {
+    if (sessionRetiredRef.current) return;
+    sessionRetiredRef.current = true;
+    viewerGenerationRef.current += 1;
+    transcriptPollGenerationRef.current += 1;
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    wsManagerRef.current?.disconnect();
+    wsManagerRef.current = null;
+    eventBufferRef.current = null;
+    retainedTranscriptRef.current = null;
+    previousStatusRef.current = null;
+    previousTranscriptPollRef.current = null;
+    idleTranscriptPollsRef.current = 0;
+    wasRunningRef.current = false;
+    reconcileUntilRef.current = 0;
+    awaitingTerminalStatusRef.current = false;
+    streamInfoFailureCountRef.current = 0;
+    latestStreamInfoFailureCountRef.current = 0;
+    heightIndex.reset();
+    heightCacheRef.current.clear();
+    heightSyncRef.current = { identityKey: '', entries: undefined };
+    lastSearchScrollKeyRef.current = null;
+    setEvents({
+      reviewId,
+      attemptId: effectiveAttemptId,
+      entries: [],
+      viewerId: viewerIdRef.current,
+      viewerGeneration: viewerGenerationRef.current,
+    });
+    setAccessDenied(false);
+    setConnectionState({ status: 'disconnected' });
+    setWsError(null);
+    setAutoScroll(true);
+    setScrollTop(0);
+    setSearchQuery('');
+    setSearchMatchCursor(0);
+    setSearchNavigationNonce(0);
+    setCopyStatus('idle');
+    cancelReviewQueries();
+    setSessionRetired(true);
+  }, [reviewId, effectiveAttemptId, viewerId, heightIndex, cancelReviewQueries, setEvents]);
+
+  const retireTranscriptRef = useRef(retireTranscript);
+  useLayoutEffect(() => {
+    retireTranscriptRef.current = retireTranscript;
+  }, [retireTranscript]);
+
+  useLayoutEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      retireTranscriptRef.current();
+    };
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) retireTranscriptRef.current();
+    };
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (contextRetireTrigger) {
+      retireTranscript();
+      return;
+    }
+    const tracker = viewerTrackerRef.current;
+    tracker.initialized = true;
+    if (viewerId !== null) tracker.viewerId = viewerId;
+    if (viewerSession !== null) tracker.viewerSession = viewerSession;
+    tracker.identityReset = identityReset;
+    if (
+      browserStatus === 'authenticated' ||
+      viewerRetained === true ||
+      viewerId !== null ||
+      viewerSession !== null
+    ) {
+      tracker.everEstablished = true;
+    }
+  });
+
+  useLayoutEffect(() => {
+    if (cacheScopePending) {
+      cancelReviewQueries();
+      lastStreamViewerScopeByClient.set(queryClient, currentViewerScopeKey);
+      setCacheScopePending(false);
+      return;
+    }
+    lastStreamViewerScopeByClient.set(queryClient, currentViewerScopeKey);
+  }, [cancelReviewQueries, cacheScopePending, currentViewerScopeKey, queryClient]);
 
   const updateAttemptParam = useCallback(
     (attemptId: string | undefined) => {
@@ -591,6 +833,7 @@ export function CodeReviewStreamView({
   }, [attemptIds, effectiveAttemptId, orderedAttempts.length, queryAttemptId, updateAttemptParam]);
 
   useEffect(() => {
+    if (sessionRetiredRef.current) return;
     if (flushTimerRef.current !== null) {
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
@@ -600,7 +843,13 @@ export function CodeReviewStreamView({
       copyResetTimerRef.current = null;
     }
     eventBufferRef.current = createCodeReviewEventBuffer();
-    setEvents({ reviewId, attemptId: effectiveAttemptId, entries: [] });
+    setEvents({
+      reviewId,
+      attemptId: effectiveAttemptId,
+      entries: [],
+      viewerId: viewerIdRef.current,
+      viewerGeneration: viewerGenerationRef.current,
+    });
     setAccessDenied(false);
     setConnectionState({ status: 'disconnected' });
     setWsError(null);
@@ -644,6 +893,9 @@ export function CodeReviewStreamView({
   } = useQuery({
     ...streamInfoOptions,
     queryFn: async context => {
+      if (sessionRetiredRef.current) {
+        return { success: false as const, error: 'Session ended' };
+      }
       if (!streamInfoOptions.queryFn) {
         throw new Error('Stream info query is unavailable');
       }
@@ -652,6 +904,9 @@ export function CodeReviewStreamView({
           ...context,
           queryKey: streamInfoOptions.queryKey,
         } as never);
+        if (sessionRetiredRef.current) {
+          return { success: false as const, error: 'Session ended' };
+        }
         if (result?.success) {
           streamInfoFailureCountRef.current = 0;
         } else {
@@ -659,6 +914,9 @@ export function CodeReviewStreamView({
         }
         return result;
       } catch (error) {
+        if (sessionRetiredRef.current) {
+          return { success: false as const, error: 'Session ended' };
+        }
         if (!isAccessDeniedError(error)) {
           streamInfoFailureCountRef.current = Math.min(streamInfoFailureCountRef.current + 1, 3);
         }
@@ -684,7 +942,7 @@ export function CodeReviewStreamView({
       return CODE_REVIEW_TRANSCRIPT_POLL_BASE_INTERVAL_MS;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
-    enabled: !!reviewId && !accessDenied,
+    enabled: !!reviewId && !accessDenied && !streamBlocked,
   });
 
   const shouldTrackLatestAttemptStatus =
@@ -696,6 +954,9 @@ export function CodeReviewStreamView({
   const { data: latestStreamInfo } = useQuery({
     ...latestStreamInfoOptions,
     queryFn: async context => {
+      if (sessionRetiredRef.current) {
+        return { success: false as const, error: 'Session ended' };
+      }
       if (!latestStreamInfoOptions.queryFn) {
         throw new Error('Latest stream info query is unavailable');
       }
@@ -704,6 +965,9 @@ export function CodeReviewStreamView({
           ...context,
           queryKey: latestStreamInfoOptions.queryKey,
         } as never);
+        if (sessionRetiredRef.current) {
+          return { success: false as const, error: 'Session ended' };
+        }
         if (result?.success) {
           latestStreamInfoFailureCountRef.current = 0;
         } else {
@@ -714,6 +978,9 @@ export function CodeReviewStreamView({
         }
         return result;
       } catch (error) {
+        if (sessionRetiredRef.current) {
+          return { success: false as const, error: 'Session ended' };
+        }
         if (!isAccessDeniedError(error)) {
           latestStreamInfoFailureCountRef.current = Math.min(
             latestStreamInfoFailureCountRef.current + 1,
@@ -738,7 +1005,7 @@ export function CodeReviewStreamView({
         : false;
     },
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
-    enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied,
+    enabled: !!reviewId && shouldTrackLatestAttemptStatus && !accessDenied && !streamBlocked,
   });
 
   useEffect(() => {
@@ -789,7 +1056,11 @@ export function CodeReviewStreamView({
     ...sessionMessagesOptions,
     structuralSharing: false,
     queryFn: async context => {
+      if (sessionRetiredRef.current) {
+        return { success: false as const, error: 'Session ended' };
+      }
       const transcriptPollGeneration = transcriptPollGenerationRef.current;
+      const viewerGeneration = viewerGenerationRef.current;
       const cached = queryClient.getQueryData<SessionMessagesData>(sessionMessagesOptions.queryKey);
       const cursor = cached?.success ? cached.nextCursor : undefined;
       const requestOptions = cursor
@@ -810,6 +1081,9 @@ export function CodeReviewStreamView({
           queryKey: requestOptions.queryKey,
         } as never)) as SessionMessagesData;
       } catch (error) {
+        if (sessionRetiredRef.current || viewerGeneration !== viewerGenerationRef.current) {
+          return { success: false as const, error: 'Session ended' };
+        }
         if (transcriptPollGeneration === transcriptPollGenerationRef.current) {
           if (previousTranscriptPollRef.current === null) {
             previousTranscriptPollRef.current = {
@@ -823,9 +1097,15 @@ export function CodeReviewStreamView({
         }
         throw error;
       }
+      if (sessionRetiredRef.current || viewerGeneration !== viewerGenerationRef.current) {
+        return { success: false as const, error: 'Session ended' };
+      }
       const merged = mergeSessionMessages(cached, result);
       if (transcriptPollGeneration !== transcriptPollGenerationRef.current) {
         return merged;
+      }
+      if (sessionRetiredRef.current) {
+        return { success: false as const, error: 'Session ended' };
       }
       const previous = previousTranscriptPollRef.current;
       const status = merged.streamInfo?.status ?? previous?.status;
@@ -876,7 +1156,8 @@ export function CodeReviewStreamView({
     enabled:
       !!reviewId &&
       (queryDisplayBehavior?.shouldLoadMessages ?? false) &&
-      !accessDeniedBeforeSession,
+      !accessDeniedBeforeSession &&
+      !streamBlocked,
     refetchInterval: query => {
       if (isAccessDeniedError(query.state.error)) return false;
       const queryStreamInfo =
@@ -897,6 +1178,18 @@ export function CodeReviewStreamView({
     retry: (failureCount, error) => isRetryableQueryError(error) && failureCount < 3,
   });
 
+  useEffect(() => {
+    if (!streamBlockedRef.current) return;
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    eventBufferRef.current = null;
+    wsManagerRef.current?.disconnect();
+    wsManagerRef.current = null;
+    cancelReviewQueries();
+  });
+
   const sessionStreamInfo =
     sessionMessages && 'streamInfo' in sessionMessages ? sessionMessages.streamInfo : undefined;
   const selectedStreamInfo = sessionStreamInfo ?? initialStreamInfo;
@@ -912,14 +1205,19 @@ export function CodeReviewStreamView({
   const sessionMessagesAccessDenied = isAccessDeniedError(sessionMessagesError);
   const accessDeniedNow = accessDeniedBeforeSession || sessionMessagesAccessDenied;
   const useWebSocket =
-    !!displayBehavior && !shouldLoadMessages && isSelectedLatestAttempt && !accessDeniedNow;
-  const reportedStatus = accessDeniedNow
-    ? undefined
-    : isSelectedLatestAttempt
-      ? reviewStatus
-      : latestStreamInfo?.success
-        ? latestStreamInfo.status
-        : undefined;
+    !!displayBehavior &&
+    !shouldLoadMessages &&
+    isSelectedLatestAttempt &&
+    !accessDeniedNow &&
+    !streamBlocked;
+  const reportedStatus =
+    streamBlocked || accessDeniedNow
+      ? undefined
+      : isSelectedLatestAttempt
+        ? reviewStatus
+        : latestStreamInfo?.success
+          ? latestStreamInfo.status
+          : undefined;
 
   useEffect(() => {
     if (!reportedStatus) return;
@@ -933,14 +1231,17 @@ export function CodeReviewStreamView({
   }, [reportedStatus, onComplete, onStatusChange]);
 
   useEffect(() => {
+    if (sessionRetiredRef.current || streamBlocked) return;
     if (sessionMessages?.success && sessionMessages.entries.length > 0) {
       retainedTranscriptRef.current = {
         reviewId,
         attemptId: effectiveAttemptId,
         entries: sessionMessages.entries,
+        viewerId,
+        viewerGeneration: viewerGenerationRef.current,
       };
     }
-  }, [reviewId, effectiveAttemptId, sessionMessages]);
+  }, [reviewId, effectiveAttemptId, sessionMessages, streamBlocked, viewerId]);
 
   const getTicket = useCallback(
     async (
@@ -954,6 +1255,7 @@ export function CodeReviewStreamView({
 
   const handleEvent = useCallback(
     (event: CloudAgentEvent) => {
+      if (sessionRetiredRef.current || streamBlockedRef.current) return;
       setWsError(null);
       const displayEvent = toCodeReviewDisplayEvent(event);
       if (displayEvent) {
@@ -961,10 +1263,25 @@ export function CodeReviewStreamView({
         eventBufferRef.current = buffer;
         buffer.append(displayEvent);
         if (flushTimerRef.current === null) {
+          const flushViewerGeneration = viewerGenerationRef.current;
+          const flushViewerId = viewerIdRef.current;
           flushTimerRef.current = setTimeout(() => {
             flushTimerRef.current = null;
             if (eventBufferRef.current !== buffer) return;
-            setEvents({ reviewId, attemptId: effectiveAttemptId, entries: buffer.snapshot() });
+            if (
+              sessionRetiredRef.current ||
+              streamBlockedRef.current ||
+              flushViewerGeneration !== viewerGenerationRef.current
+            ) {
+              return;
+            }
+            setEvents({
+              reviewId,
+              attemptId: effectiveAttemptId,
+              entries: buffer.snapshot(),
+              viewerId: flushViewerId,
+              viewerGeneration: flushViewerGeneration,
+            });
           }, 0);
         }
       }
@@ -977,11 +1294,12 @@ export function CodeReviewStreamView({
   );
 
   const handleWsError = useCallback((error: StreamError) => {
+    if (sessionRetiredRef.current) return;
     setWsError(`${error.code}: ${error.message}`);
   }, []);
 
   useEffect(() => {
-    if (!useWebSocket || !cloudAgentSessionId) return;
+    if (!useWebSocket || !cloudAgentSessionId || streamBlocked) return;
     if (!CLOUD_AGENT_NEXT_WS_URL) {
       setWsError('Live stream is unavailable.');
       return;
@@ -989,13 +1307,27 @@ export function CodeReviewStreamView({
 
     let cancelled = false;
     const abortController = new AbortController();
+    const connectionViewerGeneration = viewerGenerationRef.current;
     setWsError(null);
 
     async function connect() {
-      if (cancelled || !cloudAgentSessionId) return;
+      if (
+        cancelled ||
+        !cloudAgentSessionId ||
+        sessionRetiredRef.current ||
+        connectionViewerGeneration !== viewerGenerationRef.current
+      ) {
+        return;
+      }
       try {
         const result = await getTicket(cloudAgentSessionId, abortController.signal);
-        if (cancelled) return;
+        if (
+          cancelled ||
+          sessionRetiredRef.current ||
+          connectionViewerGeneration !== viewerGenerationRef.current
+        ) {
+          return;
+        }
 
         const url = new URL('/stream', CLOUD_AGENT_NEXT_WS_URL);
         url.searchParams.set('cloudAgentSessionId', cloudAgentSessionId);
@@ -1004,17 +1336,41 @@ export function CodeReviewStreamView({
           url: url.toString(),
           ticket: result.ticket,
           onEvent: event => {
-            if (!cancelled) handleEvent(event);
+            if (
+              !cancelled &&
+              !sessionRetiredRef.current &&
+              connectionViewerGeneration === viewerGenerationRef.current
+            ) {
+              handleEvent(event);
+            }
           },
           onError: error => {
-            if (!cancelled) handleWsError(error);
+            if (
+              !cancelled &&
+              !sessionRetiredRef.current &&
+              connectionViewerGeneration === viewerGenerationRef.current
+            ) {
+              handleWsError(error);
+            }
           },
           onStateChange: state => {
-            if (!cancelled) setConnectionState(state);
+            if (
+              !cancelled &&
+              !sessionRetiredRef.current &&
+              connectionViewerGeneration === viewerGenerationRef.current
+            ) {
+              setConnectionState(state);
+            }
           },
           onRefreshTicket: async () => {
             const refreshed = await getTicket(cloudAgentSessionId, abortController.signal);
-            if (cancelled) throw new Error('Review stream disconnected');
+            if (
+              cancelled ||
+              sessionRetiredRef.current ||
+              connectionViewerGeneration !== viewerGenerationRef.current
+            ) {
+              throw new Error('Review stream disconnected');
+            }
             return refreshed.ticket;
           },
         });
@@ -1022,7 +1378,11 @@ export function CodeReviewStreamView({
         wsManagerRef.current = manager;
         manager.connect();
       } catch (err) {
-        if (!cancelled) {
+        if (
+          !cancelled &&
+          !sessionRetiredRef.current &&
+          connectionViewerGeneration === viewerGenerationRef.current
+        ) {
           setWsError(err instanceof Error ? err.message : 'Failed to connect');
         }
       }
@@ -1044,6 +1404,7 @@ export function CodeReviewStreamView({
     getTicket,
     handleEvent,
     handleWsError,
+    streamBlocked,
   ]);
 
   const isTrackingLiveReview =
@@ -1067,34 +1428,58 @@ export function CodeReviewStreamView({
   ]);
 
   useEffect(() => {
+    if (streamBlocked && accessDenied) {
+      setAccessDenied(false);
+    }
+  }, [streamBlocked, accessDenied]);
+
+  useEffect(() => {
+    if (streamBlocked) return;
     if (streamInfoAccessDenied || sessionMessagesAccessDenied) {
       setAccessDenied(true);
       retainedTranscriptRef.current = null;
     }
-  }, [streamInfoAccessDenied, sessionMessagesAccessDenied]);
+  }, [streamBlocked, streamInfoAccessDenied, sessionMessagesAccessDenied]);
 
-  const retainedTranscript = retainedTranscriptRef.current;
+  const sessionEnded = sessionRetired || sessionRetiredRef.current;
+  const currentViewerGeneration = viewerGenerationRef.current;
+  const retainedTranscript = streamBlocked || sessionEnded ? null : retainedTranscriptRef.current;
   const retainedMatchesIdentity =
     retainedTranscript !== null &&
     retainedTranscript.reviewId === reviewId &&
-    retainedTranscript.attemptId === effectiveAttemptId;
+    retainedTranscript.attemptId === effectiveAttemptId &&
+    retainedTranscript.viewerId === viewerId &&
+    retainedTranscript.viewerGeneration === currentViewerGeneration;
   const persistedEvents =
-    shouldLoadMessages && sessionMessages?.success && sessionMessages.entries.length > 0
+    !streamBlocked &&
+    !sessionEnded &&
+    shouldLoadMessages &&
+    sessionMessages?.success &&
+    sessionMessages.entries.length > 0
       ? sessionMessages.entries
       : null;
   const liveEvents =
-    events.reviewId === reviewId && events.attemptId === effectiveAttemptId ? events.entries : [];
-  const displayEvents: DisplayEvent[] = accessDeniedNow
-    ? []
-    : (persistedEvents ??
-      (retainedMatchesIdentity && retainedTranscript ? retainedTranscript.entries : liveEvents));
-  const displayError =
-    streamInfoError?.message ??
-    (streamInfo && !streamInfo.success ? streamInfo.error : null) ??
-    (shouldLoadMessages || sessionMessagesAccessDenied
-      ? (sessionMessagesError?.message ??
-        (sessionMessages && !sessionMessages.success ? sessionMessages.error : null))
-      : (wsError ?? (connectionState.status === 'error' ? connectionState.error : null)));
+    !streamBlocked &&
+    !sessionEnded &&
+    events.reviewId === reviewId &&
+    events.attemptId === effectiveAttemptId &&
+    (events.viewerId === null || events.viewerId === viewerId) &&
+    events.viewerGeneration === currentViewerGeneration
+      ? events.entries
+      : [];
+  const displayEvents: DisplayEvent[] =
+    accessDeniedNow || streamBlocked || sessionEnded
+      ? []
+      : (persistedEvents ??
+        (retainedMatchesIdentity && retainedTranscript ? retainedTranscript.entries : liveEvents));
+  const displayError = streamBlocked
+    ? null
+    : (streamInfoError?.message ??
+      (streamInfo && !streamInfo.success ? streamInfo.error : null) ??
+      (shouldLoadMessages || sessionMessagesAccessDenied
+        ? (sessionMessagesError?.message ??
+          (sessionMessages && !sessionMessages.success ? sessionMessages.error : null))
+        : (wsError ?? (connectionState.status === 'error' ? connectionState.error : null))));
   const showLiveIndicator =
     !displayError && displayEvents.length > 0 && !isComplete && !isHistoricalReview;
   const liveIndicatorHeight = showLiveIndicator ? 28 : 0;
@@ -1173,13 +1558,13 @@ export function CodeReviewStreamView({
     viewportHeight,
   ]);
 
-  const isLoadingCard = !streamInfo?.success && !displayError;
+  const isLoadingCard = (streamBlocked || !streamInfo?.success) && !displayError;
   const accessDeniedCard =
     !!displayError &&
     (accessDeniedNow ||
       isAccessDeniedError(streamInfoError) ||
       isAccessDeniedError(sessionMessagesError));
-  const logVisible = !isLoadingCard && !accessDeniedCard;
+  const logVisible = !streamBlocked && !sessionEnded && !isLoadingCard && !accessDeniedCard;
 
   useEffect(() => {
     if (!logVisible) return;
@@ -1301,6 +1686,24 @@ export function CodeReviewStreamView({
     },
     [boundedSearchCursor, searchMatches.length]
   );
+
+  if (sessionEnded) {
+    return (
+      <Card className="border-l-4 border-l-slate-500">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <AlertCircle className="h-4 w-4" />
+            Session ended
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="pt-0">
+          <p className="text-muted-foreground text-sm">
+            Sign in again to view this review transcript.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
 
   if (isLoadingCard) {
     return (

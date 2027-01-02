@@ -183,7 +183,7 @@ export function utf8Bytes(text: string): number {
   return bytes;
 }
 
-type InlineEncoding = { readonly value: string; readonly bytes: number };
+type InlineEncoding = { readonly source: Json; readonly value: string; readonly bytes: number };
 
 const inlineEncodings = new WeakMap<object, InlineEncoding>();
 
@@ -193,9 +193,9 @@ const inlineEncodings = new WeakMap<object, InlineEncoding>();
  */
 export function encodeInlineValue(change: object, value: Json): InlineEncoding {
   const cached = inlineEncodings.get(change);
-  if (cached) return cached;
+  if (cached && Object.is(cached.source, value)) return cached;
   const valueText = JSON.stringify(value);
-  const encoding = { value: valueText, bytes: utf8Bytes(valueText) };
+  const encoding = { source: value, value: valueText, bytes: utf8Bytes(valueText) };
   inlineEncodings.set(change, encoding);
   return encoding;
 }

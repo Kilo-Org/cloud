@@ -91,6 +91,18 @@ describe('inline value encoding', () => {
     expect(first).toBe(second);
     expect(first.bytes).toBe(LIMITS.inlineBytes);
 
+    let replacementSerializations = 0;
+    const replacementText = JSON.stringify({ text: `${filler}a` });
+    const replacementPlain: Record<string, Json> = { text: `${filler}a` };
+    const replacement = trackedValue(replacementPlain, () => replacementSerializations++);
+    const third = encodeInlineValue(direct, replacement);
+    expect(replacementSerializations).toBe(1);
+    expect(third).not.toBe(first);
+    expect(third.value).toBe(replacementText);
+    expect(third.bytes).toBe(LIMITS.inlineBytes + 1);
+    expect(encodeInlineValue(direct, replacement)).toBe(third);
+    expect(replacementSerializations).toBe(1);
+
     const valid = batchRequestSchema.safeParse({
       version: 1,
       sourceID: '00000000-0000-4000-8000-000000000001',

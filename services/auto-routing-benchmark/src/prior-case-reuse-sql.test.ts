@@ -6,6 +6,7 @@ import { scheduleRunChunks } from './scheduler';
 import {
   ADOPT_CASE_RESULT_SQL,
   ADOPT_PENDING_OUTPUT_SQL,
+  adoptReusableCaseResult,
   getPendingDeciderOutput,
   markRunCompleted,
   markRunFailed,
@@ -724,10 +725,10 @@ describe('reuseDeciderCaseResults (real SQLite)', () => {
     expect(await reuseDeciderCaseResults(adapter.binding, { ...reuseParams, entries })).toBe(35);
     expect(results(sqlite, 'destination')).toHaveLength(35);
     expect(pending(sqlite, 'destination')).toHaveLength(35);
-    expect(adapter.batchSizes).toEqual([30, 30, 30, 15]);
+    expect(adapter.batchSizes).toEqual([90, 15]);
     expect(Math.max(...adapter.boundCounts)).toBeLessThanOrEqual(100);
     expect(await reuseDeciderCaseResults(adapter.binding, { ...reuseParams, entries: [] })).toBe(0);
-    expect(adapter.batchSizes).toEqual([30, 30, 30, 15]);
+    expect(adapter.batchSizes).toEqual([90, 15]);
   });
 
   it('retains pending outputs when runs complete, fail or become stale', async () => {
@@ -801,44 +802,50 @@ describe('reuse statements on production migrations', () => {
       .run(runId, model, caseId, score, error);
   }
 
-  it('filters the prior runs first and seeks each run for the exact pair', () => {
+  it('walks settled runs newest-first and seeks each run by its row primary key', () => {
     const casesPlan = plan(PRIOR_CASE_RESULTS_REUSE_SQL);
     const pendingPlan = plan(PRIOR_PENDING_OUTPUTS_REUSE_SQL);
-    // The slot-keyed source index drives directly, then probes the run by primary key:
-    // historical runs are never scanned, only compatible source slots are sought.
-    expect(casesPlan).toContain(
-      'SEARCH source USING INDEX IX_case_results_slot (model=? AND variant=? AND rep<?)'
-    );
-    expect(pendingPlan).toContain(
-      'SEARCH source USING INDEX IX_pending_decider_outputs_slot (model=? AND variant=? AND rep<?)'
-    );
     for (const statementPlan of [casesPlan, pendingPlan]) {
-      expect(statementPlan).toMatch(
-        /SEARCH run USING (?:PRIMARY KEY|INDEX sqlite_autoindex_benchmark_runs_1) \(id=\?\)/
+      expect(statementPlan).toContain(
+        'SEARCH run USING INDEX IX_benchmark_runs_decider_settled_engine_started ' +
+          '(router=? AND engine_identity=?)'
       );
       expect(statementPlan).not.toMatch(/^SCAN source\b/m);
+      expect(statementPlan).not.toContain('IX_case_results_slot');
+      expect(statementPlan).not.toContain('IX_pending_decider_outputs_slot');
+      expect(statementPlan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
     }
+    expect(casesPlan).toContain(
+      'SEARCH source USING INDEX sqlite_autoindex_case_results_1 ' +
+        '(run_id=? AND model=? AND variant=?)'
+    );
+    expect(pendingPlan).toContain(
+      'SEARCH source USING INDEX sqlite_autoindex_pending_decider_outputs_1 ' +
+        '(run_id=? AND model=? AND variant=?)'
+    );
   });
 
-  it('inverts adoption joins and guards pending adoption on a destination graded row', async () => {
+  it('seeks settled and running candidates newest-first and guards pending adoption', async () => {
     const gradedPlan = plan(ADOPT_CASE_RESULT_SQL);
     const pendingPlan = plan(ADOPT_PENDING_OUTPUT_SQL);
     for (const statementPlan of [gradedPlan, pendingPlan]) {
       expect(statementPlan).not.toMatch(/^SCAN source\b/m);
-      expect(statementPlan).toMatch(
-        /SEARCH run USING (?:PRIMARY KEY|INDEX sqlite_autoindex_benchmark_runs_1) \(id=\?\)/
+      expect(statementPlan).toContain(
+        'SEARCH run USING INDEX IX_benchmark_runs_decider_settled_engine_started ' +
+          '(router=? AND engine_identity=?)'
       );
-      expect(statementPlan).toMatch(
-        /SEARCH destination USING (?:PRIMARY KEY|(?:COVERING )?INDEX sqlite_autoindex_case_results_1)/
-      );
+      expect(statementPlan).toMatch(/SEARCH destination USING .*sqlite_autoindex_case_results_1/);
+      expect(statementPlan).not.toContain('IX_case_results_slot');
+      expect(statementPlan).not.toContain('IX_pending_decider_outputs_slot');
+      expect(statementPlan).not.toContain('USE TEMP B-TREE FOR ORDER BY');
     }
     expect(gradedPlan).toContain(
-      'SEARCH source USING INDEX IX_case_results_slot ' +
-        '(model=? AND variant=? AND rep=? AND case_id=?)'
+      'SEARCH source USING INDEX sqlite_autoindex_case_results_1 ' +
+        '(run_id=? AND model=? AND variant=? AND case_id=? AND rep=?)'
     );
     expect(pendingPlan).toContain(
-      'SEARCH source USING INDEX IX_pending_decider_outputs_slot ' +
-        '(model=? AND variant=? AND rep=? AND case_id=?)'
+      'SEARCH source USING INDEX sqlite_autoindex_pending_decider_outputs_1 ' +
+        '(run_id=? AND model=? AND variant=? AND case_id=? AND rep=?)'
     );
 
     // Guarded pending adoption: a destination that already holds a graded row does no
@@ -956,5 +963,195 @@ describe('reuse statements on production migrations', () => {
       { rep: 1, status: 'pending' },
       { rep: 2, status: 'pending' },
     ]);
+  });
+
+  it('adopts the newest eligible result across settled and running runs', async () => {
+    const db = sqliteD1(sqlite);
+
+    // A newer running run beats an older settled run.
+    insertProductionRun('dest-running-newer', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('settled-old', 'completed', '2026-10-01T00:00:00.000Z');
+    insertProductionRun('running-new', 'running', '2026-10-03T00:00:00.000Z');
+    insertProductionCase('settled-old', 'm', 'graded', 0.1);
+    insertProductionCase('running-new', 'm', 'graded', 0.9);
+    insertPending(sqlite, 'settled-old', 'pending', JSON.stringify(pendingPayload('settled-old')), {
+      model: 'm',
+      variant: '',
+    });
+    insertPending(sqlite, 'running-new', 'pending', JSON.stringify(pendingPayload('running-new')), {
+      model: 'm',
+      variant: '',
+    });
+    await expect(
+      adoptReusableCaseResult(db, {
+        runId: 'dest-running-newer',
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId: 'graded',
+        minimumRevision: 1,
+      })
+    ).resolves.toBe('graded');
+    await expect(
+      adoptReusableCaseResult(db, {
+        runId: 'dest-running-newer',
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId: 'pending',
+        minimumRevision: 1,
+      })
+    ).resolves.toBe('pending');
+    expect(
+      sqlite.prepare("SELECT score FROM case_results WHERE run_id = 'dest-running-newer'").get()
+    ).toEqual({ score: 0.9 });
+    expect(
+      await getPendingDeciderOutput(db, {
+        run_id: 'dest-running-newer',
+        model: 'm',
+        variant: '',
+        case_id: 'pending',
+        rep: 0,
+      })
+    ).toEqual({ ...pendingPayload('running-new'), promptRevision: 1 });
+
+    // A newer settled run beats an older running run.
+    insertProductionRun('dest-settled-newer', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('running-old', 'running', '2026-10-01T00:00:00.000Z');
+    insertProductionRun('settled-new', 'completed', '2026-10-03T00:00:00.000Z');
+    insertProductionCase('running-old', 'm', 'graded-newer', 0.2);
+    insertProductionCase('settled-new', 'm', 'graded-newer', 0.8);
+    insertPending(
+      sqlite,
+      'running-old',
+      'pending-newer',
+      JSON.stringify(pendingPayload('running-old')),
+      { model: 'm', variant: '' }
+    );
+    insertPending(
+      sqlite,
+      'settled-new',
+      'pending-newer',
+      JSON.stringify(pendingPayload('settled-new')),
+      { model: 'm', variant: '' }
+    );
+    await expect(
+      adoptReusableCaseResult(db, {
+        runId: 'dest-settled-newer',
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId: 'graded-newer',
+        minimumRevision: 1,
+      })
+    ).resolves.toBe('graded');
+    await expect(
+      adoptReusableCaseResult(db, {
+        runId: 'dest-settled-newer',
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId: 'pending-newer',
+        minimumRevision: 1,
+      })
+    ).resolves.toBe('pending');
+    expect(
+      sqlite.prepare("SELECT score FROM case_results WHERE run_id = 'dest-settled-newer'").get()
+    ).toEqual({ score: 0.8 });
+    expect(
+      await getPendingDeciderOutput(db, {
+        run_id: 'dest-settled-newer',
+        model: 'm',
+        variant: '',
+        case_id: 'pending-newer',
+        rep: 0,
+      })
+    ).toEqual({ ...pendingPayload('settled-new'), promptRevision: 1 });
+
+    // Ineligible newer rows fall back to the older eligible result.
+    insertProductionRun('dest-fallback', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('settled-eligible', 'completed', '2026-10-01T00:00:00.000Z');
+    insertProductionRun('running-ineligible', 'running', '2026-10-03T00:00:00.000Z');
+    insertProductionCase('settled-eligible', 'm', 'fallback', 0.25);
+    insertProductionCase('running-ineligible', 'm', 'fallback', 0.95, 'failed');
+    insertPending(
+      sqlite,
+      'settled-eligible',
+      'pending-fallback',
+      JSON.stringify(pendingPayload('settled-eligible')),
+      { model: 'm', variant: '' }
+    );
+    const failedPending = pendingPayload('failed-pending');
+    failedPending.result.exitCode = 1;
+    insertPending(sqlite, 'running-ineligible', 'pending-fallback', JSON.stringify(failedPending), {
+      model: 'm',
+      variant: '',
+    });
+    await expect(
+      adoptReusableCaseResult(db, {
+        runId: 'dest-fallback',
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId: 'fallback',
+        minimumRevision: 1,
+      })
+    ).resolves.toBe('graded');
+    await expect(
+      adoptReusableCaseResult(db, {
+        runId: 'dest-fallback',
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId: 'pending-fallback',
+        minimumRevision: 1,
+      })
+    ).resolves.toBe('pending');
+    expect(
+      sqlite.prepare("SELECT score FROM case_results WHERE run_id = 'dest-fallback'").get()
+    ).toEqual({ score: 0.25 });
+    expect(
+      await getPendingDeciderOutput(db, {
+        run_id: 'dest-fallback',
+        model: 'm',
+        variant: '',
+        case_id: 'pending-fallback',
+        rep: 0,
+      })
+    ).toEqual({ ...pendingPayload('settled-eligible'), promptRevision: 1 });
+
+    // Same started_at ties break by run id descending.
+    insertProductionRun('dest-tie', 'running', '2026-10-05T00:00:00.000Z');
+    insertProductionRun('tie-a', 'completed', '2026-10-02T00:00:00.000Z');
+    insertProductionRun('tie-z', 'completed', '2026-10-02T00:00:00.000Z');
+    insertProductionCase('tie-a', 'm', 'tie', 0.3);
+    insertProductionCase('tie-z', 'm', 'tie', 0.7);
+    await expect(
+      adoptReusableCaseResult(db, {
+        runId: 'dest-tie',
+        router: 'efficient',
+        engineIdentity: 'dataset:engine',
+        model: 'm',
+        variant: '',
+        rep: 0,
+        caseId: 'tie',
+        minimumRevision: 1,
+      })
+    ).resolves.toBe('graded');
+    expect(
+      sqlite.prepare("SELECT score FROM case_results WHERE run_id = 'dest-tie'").get()
+    ).toEqual({ score: 0.7 });
   });
 });

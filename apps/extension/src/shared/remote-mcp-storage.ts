@@ -1,11 +1,20 @@
 /* eslint-disable max-lines */
-import { z } from 'zod';
 import { ACCOUNT_STORE_KEYS, accountScopeGeneration, scopedStoreKey } from './account-scope';
+import {
+  authSchema,
+  cachedToolSchema,
+  legacyServerSchema,
+  serverRecordSchema,
+  storeSchema,
+  toolsStoreSchema,
+} from './remote-mcp';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
+  RemoteMcpLegacyServer,
   RemoteMcpOAuthState,
   RemoteMcpServer,
+  RemoteMcpServerRecord,
   RemoteMcpStatus,
   RemoteMcpStore,
 } from './remote-mcp';
@@ -45,88 +54,15 @@ export type RemoteMcpServerDraft = Pick<
     >
   >;
 
-type RemoteMcpServerRecord = Omit<RemoteMcpServer, 'cachedTools'>;
 interface StoredRemoteMcpServerStore {
   servers: RemoteMcpServerRecord[];
 }
 interface RemoteMcpToolsStore {
   tools: Record<string, readonly RemoteMcpCachedTool[]>;
 }
-type OAuthServerRecord = RemoteMcpServerRecord & { readonly cachedTools?: unknown };
 interface NormalizedOAuthStore {
-  readonly servers: readonly OAuthServerRecord[];
+  readonly servers: readonly RemoteMcpLegacyServer[];
 }
-
-const nonEmptyStringSchema = z.string().min(1);
-// SDK OAuthClientInformation: client_id is required; other fields are optional.
-const oauthClientInformationSchema = z
-  .object({
-    client_id: nonEmptyStringSchema,
-    client_id_issued_at: z.number().optional(),
-    client_secret: nonEmptyStringSchema.optional(),
-    client_secret_expires_at: z.number().optional(),
-  })
-  .loose();
-// SDK OAuthTokens: access_token and token_type are required.
-const oauthTokensSchema = z
-  .object({
-    access_token: nonEmptyStringSchema,
-    expires_in: z.number().optional(),
-    id_token: nonEmptyStringSchema.optional(),
-    refresh_token: nonEmptyStringSchema.optional(),
-    scope: nonEmptyStringSchema.optional(),
-    token_type: nonEmptyStringSchema,
-  })
-  .loose();
-const oauthStateSchema = z
-  .object({
-    clientInformation: oauthClientInformationSchema.optional(),
-    codeVerifier: nonEmptyStringSchema.optional(),
-    tokens: oauthTokensSchema.optional(),
-  })
-  .strip();
-const authSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('none') }).strip(),
-  z.object({ token: nonEmptyStringSchema.optional(), type: z.literal('bearer') }).strip(),
-  z
-    .object({
-      headerName: nonEmptyStringSchema,
-      headerValue: nonEmptyStringSchema.optional(),
-      type: z.literal('header'),
-    })
-    .strip(),
-  z.object({ oauth: z.unknown().optional(), type: z.literal('oauth') }).strip(),
-]);
-const cachedToolSchema = z
-  .object({
-    description: z.string().optional(),
-    inputSchema: z.record(z.string(), z.unknown()),
-    name: nonEmptyStringSchema,
-  })
-  .strip();
-const statusSchema = z.enum(['connected', 'needs_auth', 'unavailable', 'untested']);
-const serverBaseShape = {
-  allowInSafeMode: z.boolean(),
-  auth: authSchema,
-  displayName: nonEmptyStringSchema,
-  enabled: z.boolean(),
-  id: nonEmptyStringSchema,
-  lastConnectedAt: nonEmptyStringSchema.optional(),
-  lastError: nonEmptyStringSchema.optional(),
-  slug: nonEmptyStringSchema,
-  status: statusSchema,
-  url: nonEmptyStringSchema,
-};
-const serverRecordSchema = z.object(serverBaseShape).strip();
-/*
- * Legacy blobs and OAuth-only updates preserve inline cached tools without validating
- * them, so a sign-in write can never drop tools before the next full-store migration.
- */
-const legacyServerSchema = z
-  .object({ ...serverBaseShape, cachedTools: z.unknown().optional() })
-  .strip();
-const storeSchema = z.object({ servers: z.array(z.unknown()) }).strip();
-const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown()) }).strip();
 
 const storeUpdateChain = createSerialAsyncChain();
 let storeMutationVersion = 0;
@@ -254,38 +190,6 @@ const markNormalizedToolList = (
   return tools;
 };
 
-const toRemoteMcpAuth = (auth: z.infer<typeof authSchema>): RemoteMcpAuth => {
-  switch (auth.type) {
-    case 'bearer': {
-      return auth.token === undefined ? { type: 'bearer' } : { token: auth.token, type: 'bearer' };
-    }
-    case 'header': {
-      return auth.headerValue === undefined
-        ? { headerName: auth.headerName, type: 'header' }
-        : { headerName: auth.headerName, headerValue: auth.headerValue, type: 'header' };
-    }
-    case 'oauth': {
-      /*
-       * Malformed persisted OAuth state degrades to "no oauth state" rather than
-       * dropping the whole server, matching the normalize-drops-bad-entries behavior.
-       */
-      const parsedOauth = oauthStateSchema.safeParse(auth.oauth);
-      return parsedOauth.success && auth.oauth !== undefined
-        ? { oauth: parsedOauth.data, type: 'oauth' }
-        : { type: 'oauth' };
-    }
-    case 'none': {
-      return auth;
-    }
-  }
-};
-
-const toRemoteMcpCachedTool = (tool: z.infer<typeof cachedToolSchema>): RemoteMcpCachedTool => ({
-  inputSchema: tool.inputSchema,
-  name: tool.name,
-  ...(tool.description === undefined ? {} : { description: tool.description }),
-});
-
 interface NormalizedCachedTools {
   readonly bytes: number;
   readonly tools: readonly RemoteMcpCachedTool[];
@@ -320,7 +224,7 @@ const normalizeCachedToolsInput = (
   for (let index = 0; index < limit; index += 1) {
     const parsed = cachedToolSchema.safeParse(entries[index]);
     if (parsed.success) {
-      const bounded = boundCachedTool(toRemoteMcpCachedTool(parsed.data));
+      const bounded = boundCachedTool(parsed.data);
       if (bounded !== undefined) {
         if (bytes + bounded.bytes > maxBytes) {
           break;
@@ -344,26 +248,11 @@ const normalizeStoredUrl = (url: string): string | undefined => {
 };
 
 const toRemoteMcpServerRecord = (
-  server: z.infer<typeof serverRecordSchema>
+  server: RemoteMcpServerRecord & { readonly cachedTools?: unknown }
 ): RemoteMcpServerRecord | undefined => {
+  const { cachedTools: _cachedTools, ...record } = server;
   const url = normalizeStoredUrl(server.url);
-
-  if (url === undefined) {
-    return undefined;
-  }
-
-  return {
-    allowInSafeMode: server.allowInSafeMode,
-    auth: toRemoteMcpAuth(server.auth),
-    displayName: server.displayName,
-    enabled: server.enabled,
-    id: server.id,
-    slug: server.slug,
-    status: server.status,
-    url,
-    ...(server.lastConnectedAt === undefined ? {} : { lastConnectedAt: server.lastConnectedAt }),
-    ...(server.lastError === undefined ? {} : { lastError: server.lastError }),
-  };
+  return url === undefined ? undefined : { ...record, url };
 };
 
 const normalizeLegacyStore = (value: unknown): RemoteMcpStore => {
@@ -779,7 +668,7 @@ export const updateRemoteMcpOAuthState = (
 
     const existing = current.auth.type === 'oauth' ? current.auth.oauth : undefined;
     const oauth = patch === undefined ? undefined : { ...existing, ...patch };
-    const auth = toRemoteMcpAuth(authSchema.parse({ oauth, type: 'oauth' }));
+    const auth = authSchema.parse({ oauth, type: 'oauth' });
     const changedFromOtherAuth = current.auth.type !== 'oauth';
     const updatedServer = changedFromOtherAuth
       ? (() => {
@@ -878,7 +767,7 @@ export const updateRemoteMcpServerStatus = (
       return { result: undefined, status: 'applied' };
     }
     const { cachedTools, lastError: _previousError, ...record } = current;
-    const updatedServer: OAuthServerRecord = {
+    const updatedServer: RemoteMcpLegacyServer = {
       ...record,
       status: nextStatus,
       ...(nextLastError === undefined ? {} : { lastError: nextLastError }),
@@ -961,7 +850,7 @@ export const upsertRemoteMcpServer = (
     throw new Error('Remote MCP URL is already saved.');
   }
 
-  const auth = toRemoteMcpAuth(authSchema.parse(draft.auth));
+  const auth = authSchema.parse(draft.auth);
   const connectionChanged =
     existing !== undefined && (existing.url !== url || authChanged(existing.auth, auth));
   const draftCachedTools = draft.cachedTools ?? existing?.cachedTools ?? [];

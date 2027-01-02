@@ -180,6 +180,28 @@ function rawMessage(overrides: Record<string, unknown> = {}) {
   };
 }
 
+/** Counts RegExp-replacement work deterministically for structural hot-path assertions. */
+function measureRegexReplaceWork<T>(run: () => T): { result: T; calls: number; chars: number } {
+  const original = RegExp.prototype[Symbol.replace] as (
+    this: RegExp,
+    input: string,
+    replacement: unknown
+  ) => string;
+  let calls = 0;
+  let chars = 0;
+  const patched = function (this: RegExp, input: string, replacement: unknown): string {
+    calls += 1;
+    chars += input.length;
+    return original.call(this, input, replacement);
+  };
+  Reflect.set(RegExp.prototype, Symbol.replace, patched);
+  try {
+    return { result: run(), calls, chars };
+  } finally {
+    Reflect.set(RegExp.prototype, Symbol.replace, original);
+  }
+}
+
 describe('Pylon HTML-to-text projection', () => {
   it('turns block tags into newlines, drops scripts and styles, decodes entities', () => {
     expect(
@@ -480,6 +502,46 @@ describe('Pylon HTML-to-text projection', () => {
     expect(shortGroups.startsWith('OK OK OK')).toBe(true);
   });
 
+  it('preserves normalization, entities, and astral format characters across markup', () => {
+    expect(htmlToText('a\r\n\r\nb\r\n')).toBe('a\n\nb');
+    expect(htmlToText('<p>one</p><p>two</p><!--x--><script>y</script>three')).toBe(
+      'one\ntwo\nthree'
+    );
+    expect(htmlToText('x&nbsp;&amp;&#65;&#x42;&#8203;y')).toBe('x &ABy');
+    for (const gap of ['<b></b>', '<!-- gap -->', '&shy;', '&#8203;']) {
+      expect(htmlToText(`a\uDB40${gap}\uDC01b`)).toBe('ab');
+    }
+    expect(htmlToText('<b>word</b> &unknown; < 3')).toBe('word &unknown; < 3');
+  });
+
+  it('widens by observed redaction shrinkage without changing multiline secret projection', () => {
+    const emails = 'jane.doe@customer.example.com '.repeat(30);
+    const input = `${emails}\napi_key="line one\nsecret${'X'.repeat(40)}"\n${'tail '.repeat(800)}`;
+    const expected = scrubPylonText(htmlToText(input)).slice(0, 300);
+    let work: { scannedHtmlChars: number; scrubbedChars: number } | undefined;
+    const out = projectPylonHtml(input, 300, observed => {
+      work = observed;
+    });
+    expect(out).toBe(expected);
+    expect(out).not.toContain('X'.repeat(20));
+    expect(work?.scrubbedChars).toBeLessThan(input.length);
+  });
+
+  it('skips wasted scrub passes while widening across a token-truncated prefix', () => {
+    const input = 'a'.repeat(20_000);
+    let work: { scannedHtmlChars: number; scrubbedChars: number } | undefined;
+    const measured = measureRegexReplaceWork(() =>
+      projectPylonHtml(input, 300, observed => {
+        work = observed;
+      })
+    );
+    expect(measured.result).toBe('a'.repeat(300));
+    expect(work?.scrubbedChars).toBe(20_000);
+    // Intermediate budget-doubling passes are token-truncated, so only the final scrub runs.
+    expect(measured.calls).toBe(1);
+    expect(measured.chars).toBe(20_000);
+  });
+
   it('stays linear on adversarial tag and entity runs', () => {
     const started = Date.now();
     htmlToText('<'.repeat(200_000));
@@ -542,6 +604,22 @@ describe('Pylon PII and secret scrubber', () => {
     ['PEM key', FAKE_PEM, 'MIIsyntheticOnly'],
   ])('redacts %s', (_label, input, leaked) => {
     expect(scrubPylonText(input)).not.toContain(leaked);
+  });
+
+  it('skips irrelevant regex passes while preserving every scrub pattern', () => {
+    const plain = 'plain support reply with ordinary lowercase words and no digits';
+    const measured = measureRegexReplaceWork(() => scrubPylonText(plain));
+    expect(measured.result).toBe(plain);
+    // Only the provider-key pass runs when no digit, currency marker, or keyword is present.
+    expect(measured.calls).toBe(1);
+    expect(measured.chars).toBe(plain.length);
+
+    expect(scrubPylonText('invoice 12345')).toBe('invoice [invoice-id]');
+    expect(scrubPylonText('charge 120 usd')).toBe('charge [amount]');
+    expect(scrubPylonText('pay 5 dollars')).toBe('pay [amount]');
+    expect(scrubPylonText('call 415-555-0100')).toBe('call [phone]');
+    expect(scrubPylonText('wire DE89370400440532013000')).toBe('wire [iban]');
+    expect(scrubPylonText('WEST ERROR')).toBe('WEST ERROR');
   });
 
   it('keeps ordinary support prose readable', () => {

@@ -95,9 +95,17 @@ function matchesAsciiCI(source: string, index: number, lowerNeedle: string, end:
 
 /** Index of the next ASCII case-insensitive `needle` in `[from, end)`, or `-1`. */
 function indexOfAsciiCI(source: string, lowerNeedle: string, from: number, end: number): number {
+  if (lowerNeedle.length === 0 || from >= end) return -1;
+  const lowerFirst = lowerNeedle[0];
+  const firstCode = lowerFirst.charCodeAt(0);
+  const upperFirst = firstCode >= 97 && firstCode <= 122 ? String.fromCharCode(firstCode - 32) : '';
   let index = from;
   for (;;) {
-    index = source.indexOf('<', index);
+    const lowerIndex = source.indexOf(lowerFirst, index);
+    const upperIndex = upperFirst === '' ? -1 : source.indexOf(upperFirst, index);
+    if (lowerIndex === -1) index = upperIndex;
+    else if (upperIndex === -1) index = lowerIndex;
+    else index = Math.min(lowerIndex, upperIndex);
     if (index === -1 || index >= end) return -1;
     if (matchesAsciiCI(source, index, lowerNeedle, end)) return index;
     index += 1;
@@ -180,6 +188,20 @@ function isAsciiLetter(char: string | undefined): boolean {
   if (char === undefined) return false;
   const code = char.charCodeAt(0);
   return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isTagStartCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 47 ||
+    code === 33 ||
+    code === 63
+  );
+}
+
+function isTagNameCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57);
 }
 
 const TAG_NAME = 0;
@@ -335,6 +357,12 @@ class NormalizedTextSink {
   }
 
   feedChar(char: string): void {
+    if (char.length === 1 && char.charCodeAt(0) < 0x80) {
+      // No ASCII code point is a Unicode format character (the lowest Cf is U+00AD), so
+      // BMP ASCII always takes the allocation-free path.
+      this.feedAsciiCode(char.charCodeAt(0));
+      return;
+    }
     // Drop format characters without breaking a surrogate pair around them: a high surrogate
     // followed by a removed Cf (or zero-output markup) and then a low surrogate must still be
     // tested together as the astral code point it becomes in the assembled output.
@@ -362,6 +390,84 @@ class NormalizedTextSink {
       }
     }
     this.feedCodePoint(char);
+  }
+
+  /**
+   * Appends a prefix of printable ASCII `run` without reaching `limit` (when provided), using
+   * the same whitespace/space/state transitions as feeding the characters one by one. Returns
+   * the number of characters consumed; `0` leaves the sink untouched.
+   */
+  feedAsciiWord(run: string, limit?: number): number {
+    const runLength = run.length;
+    if (runLength === 0) return 0;
+    let count = runLength;
+    const hasPendingHigh = this.pendingHigh !== '';
+    const spaceBeforeHigh = this.pendingSpace;
+    if (limit !== undefined) {
+      let projected = this.lengthCount;
+      if (hasPendingHigh) {
+        projected += (spaceBeforeHigh ? 1 : 0) + 1;
+      }
+      if (!hasPendingHigh && this.pendingSpace) projected += 1;
+      const room = limit - projected;
+      count = room <= 0 ? 0 : Math.min(runLength, room - 1);
+      if (count <= 0) return 0;
+    }
+    if (hasPendingHigh) {
+      const high = this.pendingHigh;
+      this.pendingHigh = '';
+      this.feedCodePoint(high);
+    }
+    this.skipLF = false;
+    if (this.pendingSpace) {
+      this.append(' ');
+      this.pendingSpace = false;
+    }
+    this.started = true;
+    this.newlineRun = 0;
+    this.append(count === runLength ? run : run.slice(0, count));
+    return count;
+  }
+
+  private feedAsciiCode(code: number): void {
+    if (this.pendingHigh !== '') {
+      const high = this.pendingHigh;
+      this.pendingHigh = '';
+      this.feedCodePoint(high);
+    }
+    if (code === 13) {
+      this.skipLF = true;
+      this.pendingSpace = false;
+      if (!this.started || this.newlineRun >= 2) return;
+      this.append('\n');
+      this.newlineRun += 1;
+      return;
+    }
+    if (code === 10) {
+      if (this.skipLF) {
+        this.skipLF = false;
+        return;
+      }
+      this.skipLF = false;
+      this.pendingSpace = false;
+      if (!this.started || this.newlineRun >= 2) return;
+      this.append('\n');
+      this.newlineRun += 1;
+      return;
+    }
+    this.skipLF = false;
+    if (code === 32 || code === 9 || code === 11 || code === 12) {
+      if (!this.started || this.newlineRun > 0) return;
+      this.pendingSpace = true;
+      return;
+    }
+    if (this.pendingSpace) {
+      this.append(' ');
+      this.pendingSpace = false;
+    }
+    this.started = true;
+    this.newlineRun = 0;
+    this.append(String.fromCharCode(code));
   }
 
   private feedCodePoint(char: string): void {
@@ -565,46 +671,59 @@ class HtmlConverter {
     let tokenTruncated = false;
 
     const drainPending = (atEnd: boolean): void => {
-      while (!stopped && this.pending.length > 0) {
-        const first = this.pending.charCodeAt(0);
-        if (!atEnd && first >= 0xd800 && first <= 0xdbff && this.pending.length === 1) {
+      const pending = this.pending;
+      const pendingLength = pending.length;
+      let pendingOffset = 0;
+      while (!stopped && pendingOffset < pendingLength) {
+        const first = pending.charCodeAt(pendingOffset);
+        if (!atEnd && first >= 0xd800 && first <= 0xdbff && pendingLength - pendingOffset === 1) {
           // Wait for the next character: it may complete an astral code point (e.g. a Cf
           // character split by a zero-output tag, comment, or empty entity).
+          this.pending = pending.slice(pendingOffset);
           return;
         }
         let charEnd = 1;
-        if (first >= 0xd800 && first <= 0xdbff && this.pending.length > 1) {
-          const low = this.pending.charCodeAt(1);
+        if (first >= 0xd800 && first <= 0xdbff && pendingLength - pendingOffset > 1) {
+          const low = pending.charCodeAt(pendingOffset + 1);
           if (low >= 0xdc00 && low <= 0xdfff) charEnd = 2;
         }
-        const char = charEnd === 1 ? this.pending[0] : this.pending.slice(0, 2);
+        const char =
+          charEnd === 1 ? pending[pendingOffset] : pending.slice(pendingOffset, pendingOffset + 2);
         if (finishing) {
           if (isTokenSeparator(char)) {
             stopped = true;
+            this.pending = pendingOffset >= pendingLength ? '' : pending.slice(pendingOffset);
             return;
           }
           if (FORMAT_CHAR_ONE_RE.test(char)) {
-            this.pending = this.pending.slice(charEnd);
+            pendingOffset += charEnd;
             this.sink.feedChar(char);
             continue;
           }
           if (continued >= PYLON_TOKEN_CONTINUATION_MAX) {
             tokenTruncated = true;
             stopped = true;
+            this.pending = pendingOffset >= pendingLength ? '' : pending.slice(pendingOffset);
             return;
           }
           continued += 1;
-          this.pending = this.pending.slice(charEnd);
+          pendingOffset += charEnd;
           this.sink.feedChar(char);
           continue;
         }
-        this.pending = this.pending.slice(charEnd);
+        pendingOffset += charEnd;
         this.sink.feedChar(char);
         if (limit !== undefined && this.sink.length >= limit) {
           finishing = true;
           continued = 0;
         }
       }
+      this.pending =
+        pendingOffset >= pendingLength
+          ? ''
+          : pendingOffset > 0
+            ? pending.slice(pendingOffset)
+            : pending;
     };
 
     const drainEntity = (atEnd: boolean): void => {
@@ -697,8 +816,8 @@ class HtmlConverter {
           continue;
         }
         // Only `<` followed by a tag-name start opens a tag; `a < b` keeps its literal `<`.
-        const next = pos + 1 < this.end ? source[pos + 1] : undefined;
-        if (next === undefined || !/[A-Za-z/!?]/.test(next)) {
+        const nextCode = pos + 1 < this.end ? source.charCodeAt(pos + 1) : -1;
+        if (nextCode === -1 || !isTagStartCode(nextCode)) {
           this.advance(pos + 1);
           feedRawChar('<');
           continue;
@@ -723,7 +842,7 @@ class HtmlConverter {
         const closing = source[pos + 1] === '/';
         const nameStart = closing ? pos + 2 : pos + 1;
         let nameEnd = nameStart;
-        while (nameEnd < close && /[A-Za-z0-9]/.test(source[nameEnd])) nameEnd += 1;
+        while (nameEnd < close && isTagNameCode(source.charCodeAt(nameEnd))) nameEnd += 1;
         const name = source.slice(nameStart, nameEnd).toLowerCase();
         this.advance(close);
         // Inline tags (`<b>`, `<a>`, `<span>`) vanish so `<b>x</b>,` stays `x,`.
@@ -731,6 +850,34 @@ class HtmlConverter {
         else if (Object.hasOwn(BLOCK_TAGS, name)) feedRawChar(closing ? '\n' : ' ');
         else if (Object.hasOwn(CELL_TAGS, name)) feedRawChar(' ');
         continue;
+      }
+      const code = source.charCodeAt(pos);
+      if (
+        !finishing &&
+        this.pending.length === 0 &&
+        this.entity.length === 0 &&
+        code >= 0x21 &&
+        code <= 0x7e &&
+        code !== 60 &&
+        code !== 38
+      ) {
+        let runEnd = pos + 1;
+        while (runEnd < this.end) {
+          const runCode = source.charCodeAt(runEnd);
+          if (runCode < 0x21 || runCode > 0x7e || runCode === 60 || runCode === 38) {
+            break;
+          }
+          runEnd += 1;
+        }
+        if (limit !== undefined) {
+          const remaining = limit - this.sink.length;
+          if (runEnd - pos > remaining) runEnd = pos + remaining;
+        }
+        const consumed = this.sink.feedAsciiWord(source.slice(pos, runEnd), limit);
+        if (consumed > 0) {
+          this.advance(pos + consumed);
+          continue;
+        }
       }
       this.advance(pos + 1);
       feedRawChar(char);
@@ -761,12 +908,14 @@ export function htmlToText(html: string): string {
 }
 
 const PYLON_HOST_RE = /usepylon\.com/gi;
+const PYLON_HOST_CHECK_RE = /usepylon\.com/i;
 
 /**
  * Every `usepylon.com` URL or host reference (app, portal, attachment links) whole. Matches run
  * case-insensitively on `text` itself, so every index slices the same string it came from.
  */
 function redactPylonUrls(text: string): string {
+  if (!PYLON_HOST_CHECK_RE.test(text)) return text;
   const host = PYLON_HOST_RE;
   host.lastIndex = 0;
   const chunks: string[] = [];
@@ -890,6 +1039,40 @@ const CURRENCY_RE =
 const PHONE_RE =
   /(?<![\w.])(?:\+\d{1,3}[ .-]?)?(?:\(\d{1,4}\)[ .-]?)?\d{2,4}[ .-]\d{3,4}[ .-]\d{3,5}(?![\w.])|(?<![\w.])\+\d{8,15}(?![\w.])|(?<![\w(])\(\d{3}\)[ \t]?\d{3}[ .-]\d{4}(?![\w.])/g;
 
+const SCRUB_DIGIT_RE = /\d/g;
+const IBAN_HEAD_RE = /[A-Z]{2}\d{2}/;
+const INVOICE_KEYWORD_RE = /invoice|receipt|order/i;
+const CURRENCY_SYMBOL_RE = /[$€£¥]/;
+const CURRENCY_KEYWORD_RE = /usd|eur|gbp|cad|aud|dollar|bucks/i;
+
+interface ScrubSignals {
+  /** ASCII digit count, capped at the card minimum because every gate is at or below it. */
+  digits: number;
+  hasIbanHead: boolean;
+  hasCurrencySymbol: boolean;
+  hasInvoiceKeyword: boolean;
+  hasCurrencyKeyword: boolean;
+}
+
+/** Single early-exiting pass collecting the cheap necessary conditions for the scrub passes. */
+function scanScrubSignals(text: string): ScrubSignals {
+  let digits = 0;
+  const digitRe = SCRUB_DIGIT_RE;
+  digitRe.lastIndex = 0;
+  while (digits < CARD_MIN_DIGITS) {
+    if (digitRe.exec(text) === null) break;
+    digits += 1;
+  }
+  const hasDigits = digits >= 1;
+  return {
+    digits,
+    hasIbanHead: digits >= 2 && IBAN_HEAD_RE.test(text),
+    hasCurrencySymbol: hasDigits && CURRENCY_SYMBOL_RE.test(text),
+    hasInvoiceKeyword: hasDigits && INVOICE_KEYWORD_RE.test(text),
+    hasCurrencyKeyword: hasDigits && CURRENCY_KEYWORD_RE.test(text),
+  };
+}
+
 /**
  * Scrubs credentials, third-party provider keys, secrets, emails, IPs, Pylon URLs, IBANs,
  * Luhn-valid card numbers, UUIDs, Kilo session IDs, Stripe IDs, receipt and invoice references,
@@ -899,14 +1082,20 @@ const PHONE_RE =
 export function scrubPylonText(text: string): string {
   let out = projectText(redactPylonUrls(text)).replace(PROVIDER_KEY_RE, '[secret]');
   if (out.indexOf('-') !== -1) out = out.replace(UUID_RE, '[uuid]');
-  out = out.replace(IBAN_RE, '[iban]');
-  out = redactCards(out);
+  const signals = scanScrubSignals(out);
+  if (signals.hasIbanHead) out = out.replace(IBAN_RE, '[iban]');
+  if (signals.digits >= CARD_MIN_DIGITS) out = redactCards(out);
   if (out.indexOf('ses_') !== -1) out = out.replace(KILO_SESSION_RE, '[session]');
   if (out.indexOf('_') !== -1) out = out.replace(STRIPE_ID_RE, '[stripe-id]');
   if (out.indexOf('#') !== -1) out = out.replace(RECEIPT_ID_RE, '[receipt-id]');
-  out = out.replace(INVOICE_REF_RE, '$1 [invoice-id]');
-  out = out.replace(CURRENCY_RE, '[amount]');
-  return out.replace(PHONE_RE, '[phone]');
+  if (signals.hasInvoiceKeyword) {
+    out = out.replace(INVOICE_REF_RE, '$1 [invoice-id]');
+  }
+  if (signals.hasCurrencySymbol || signals.hasCurrencyKeyword) {
+    out = out.replace(CURRENCY_RE, '[amount]');
+  }
+  if (signals.digits >= 8) out = out.replace(PHONE_RE, '[phone]');
+  return out;
 }
 
 function truncate(text: string, max: number): string {
@@ -1063,12 +1252,21 @@ export function projectPylonHtml(
       onWork?.({ scannedHtmlChars, scrubbedChars: scrubInput.length });
       return truncate(scrubbed, max);
     }
+    if (conversion.tokenTruncated) {
+      // The scrubbed result would be discarded before widening, so skip the wasted pass.
+      budget = Math.min(RAW_TEXT_MAX_CHARS, budget * 2);
+      continue;
+    }
     const scrubbed = scrubPylonText(conversion.text);
-    if (!conversion.tokenTruncated && scrubbed.length >= max + PYLON_TAIL_GUARD) {
+    if (scrubbed.length >= max + PYLON_TAIL_GUARD) {
       onWork?.({ scannedHtmlChars, scrubbedChars: conversion.text.length });
       return truncate(scrubbed, max);
     }
-    budget = Math.min(RAW_TEXT_MAX_CHARS, budget * 2);
+    // Heavy redaction shrank the plain text well below the scrub budget; widen by the observed
+    // raw-to-scrubbed ratio so filling the projection takes fewer full-prefix re-scrubs.
+    const shrinkage =
+      scrubbed.length === 0 ? 2 : Math.ceil(budget * (conversion.text.length / scrubbed.length));
+    budget = Math.min(RAW_TEXT_MAX_CHARS, Math.max(budget * 2, shrinkage));
   }
 }
 

@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   setGlanceableActionNotice: vi.fn(),
   setGlanceableActionApproving: vi.fn(),
   renderStoredSnapshotWithNotice: vi.fn(),
+  openURL: vi.fn(),
   changeLanguage: vi.fn(),
   findSessionCard: vi.fn<(id: string) => unknown>(() => null),
   renderSessionCardPress: vi.fn(),
@@ -51,6 +52,9 @@ vi.mock('./ios-sink', () => ({
   renderStoredSnapshotWithNotice: mocks.renderStoredSnapshotWithNotice,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: mocks.toastError } }));
+vi.mock('react-native', () => ({
+  Linking: { openURL: mocks.openURL },
+}));
 vi.mock('@/i18n', () => ({
   i18n: { t: (key: string) => key, language: 'en', changeLanguage: mocks.changeLanguage },
 }));
@@ -138,6 +142,7 @@ describe('handleGlanceableInteraction', () => {
     mocks.getInstances.mockReturnValue([{ getId: () => ACTIVITY_ID }]);
     mocks.readWaitingAsk.mockResolvedValue(ASK);
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+    mocks.openURL.mockResolvedValue(undefined);
     mocks.refreshGlanceableSnapshot.mockResolvedValue(undefined);
     mocks.setGlanceableActionApproving.mockImplementation((value: boolean) => {
       mocks.approving = value;
@@ -157,6 +162,7 @@ describe('handleGlanceableInteraction', () => {
     ).resolves.toEqual({ kind: 'ignored' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
@@ -166,9 +172,10 @@ describe('handleGlanceableInteraction', () => {
     ).resolves.toEqual({ kind: 'ignored' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.openURL).not.toHaveBeenCalled();
   });
 
-  it('accepts a press from an ended-but-visible card', async () => {
+  it('accepts a press from an ended-but-visible card and opens the waiting session', async () => {
     // A terminal card stays on screen until ActivityKit dismisses it, so the
     // press has to route: `getInstances()` omits ended instances unless it is
     // asked for them. A dismissed card is still no press source.
@@ -176,8 +183,10 @@ describe('handleGlanceableInteraction', () => {
       includeEnded === true ? [{ getId: () => ACTIVITY_ID }] : []
     );
 
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'approved' });
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
     expect(mocks.getInstances).toHaveBeenCalledWith(true);
+    expect(mocks.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/session-7');
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
   it('ignores a press when the running activities cannot be read', async () => {
@@ -187,20 +196,22 @@ describe('handleGlanceableInteraction', () => {
 
     await expect(approveFromCard()).resolves.toEqual({ kind: 'ignored' });
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.openURL).not.toHaveBeenCalled();
   });
 
   it('accepts the registered name as this surface too', async () => {
     await expect(
       handleGlanceableInteraction(event('ActiveAgentsLiveActivity', ASK_TARGET))
-    ).resolves.toEqual({ kind: 'approved' });
+    ).resolves.toEqual({ kind: 'none' });
+    expect(mocks.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/session-7');
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 
   it('refuses a bare legacy approve target on the aggregate card', async () => {
     await expect(approveFromCard(GLANCEABLE_APPROVE_TARGET)).resolves.toEqual({ kind: 'none' });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
-    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
   });
 
@@ -223,16 +234,16 @@ describe('handleGlanceableInteraction', () => {
     );
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.openURL).not.toHaveBeenCalled();
   });
 
-  it('refuses a stale target without showing Approving or answering', async () => {
+  it('refuses a stale target by redrawing without opening or answering', async () => {
     const stale = encodeAggregateApproveTarget('session-7', 'perm_old');
 
     await expect(approveFromCard(stale)).resolves.toEqual({ kind: 'gone', replaced: true });
 
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
-    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
     expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
       userId: 'user-1',
@@ -252,112 +263,42 @@ describe('handleGlanceableInteraction', () => {
     expect(mocks.whenLiveActivityPreferenceLoaded).not.toHaveBeenCalled();
   });
 
-  it('routes Approve through the shared flow and republishes the tray', async () => {
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'approved' });
+  it('routes a matching aggregate press into the waiting session without approving it', async () => {
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
 
-    expect(mocks.runGlanceableApprove).toHaveBeenCalledTimes(1);
-    expect(mocks.runGlanceableApprove).toHaveBeenCalledWith({
-      now: expect.any(Function),
-      aggregateTarget: { kiloSessionId: 'session-7', permissionId: 'perm_1' },
-      onAggregateMismatch: expect.any(Function),
-    });
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: true,
-    });
+    expect(mocks.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/session-7');
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
+    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
-  it('shows Approving… on the card before the answer runs', async () => {
-    let approvingDuringAnswer = false;
-    mocks.runGlanceableApprove.mockImplementation(async () => {
-      approvingDuringAnswer = mocks.approving;
-      await Promise.resolve();
-      return { kind: 'approved' };
-    });
+  it('contains a failure to open the session deep link', async () => {
+    mocks.openURL.mockRejectedValue(new Error('host refused'));
 
-    await approveFromCard();
+    await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
 
-    expect(approvingDuringAnswer).toBe(true);
-    // The first render carries the pill.
-    expect(mocks.renderedApproving[0]).toBe(true);
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
+    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
   });
 
-  it('overlaps the approving render with the answer and clears the card before the tray poll', async () => {
-    const optimistic = Promise.withResolvers<undefined>();
-    const renders: { approving: boolean; options?: { skipRestore?: boolean } }[] = [];
-    mocks.renderStoredSnapshotWithNotice.mockImplementation(
-      async (options?: { skipRestore?: boolean }) => {
-        renders.push({ approving: mocks.approving, options });
-        if (renders.length === 1) {
-          await optimistic.promise;
-        }
-      }
-    );
-    let answerStarted = false;
-    mocks.runGlanceableApprove.mockImplementation(() => {
-      answerStarted = true;
-      return Promise.resolve({ kind: 'approved' });
-    });
-
-    const press = approveFromCard();
-    await vi.waitFor(() => {
-      expect(answerStarted).toBe(true);
-    });
-
-    // The pill is set before the answer starts, and its render overlaps the
-    // answer instead of blocking it.
-    expect(mocks.approving).toBe(true);
-    expect(renders).toEqual([{ approving: true, options: { skipRestore: true } }]);
-
-    optimistic.resolve(undefined);
-    await expect(press).resolves.toEqual({ kind: 'approved' });
-
-    // The cleared state is drawn before the multi-poll tray refresh runs.
-    expect(renders.map(render => render.approving)).toEqual([true, false]);
-    expect(renders.every(render => render.options?.skipRestore === true)).toBe(true);
-    expect(callOrder(mocks.renderStoredSnapshotWithNotice, 1)).toBeLessThan(
-      callOrder(mocks.refreshGlanceableSnapshot)
-    );
-  });
-
-  it.each([
-    ['approved', ASK],
-    ['gone', ASK],
-    ['none', ASK],
-    ['retryable', ASK],
-  ] as const)('ends Approving… for a %s answer (ask %#)', async (kind, ask) => {
-    mocks.readWaitingAsk.mockResolvedValue(ask);
-    mocks.runGlanceableApprove.mockResolvedValue({ kind });
-
-    await approveFromCard();
-
-    expect(mocks.approving).toBe(false);
-    // The last thing the card was handed no longer carries the pill.
-    expect(mocks.renderedApproving.at(-1)).toBe(false);
-  });
-
-  it('refuses to approve when the Live Activity switch is off', async () => {
+  it('refuses to open when the Live Activity switch is off', async () => {
     mocks.liveActivityEnabled = false;
 
     await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
 
     expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
-    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
   });
 
-  it('refuses to approve when the stored Live Activity switch cannot be confirmed', async () => {
+  it('refuses when the stored Live Activity switch cannot be confirmed', async () => {
     mocks.whenLiveActivityPreferenceLoaded.mockResolvedValue(false);
 
     await expect(approveFromCard()).resolves.toEqual({ kind: 'retryable' });
 
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
@@ -372,182 +313,22 @@ describe('handleGlanceableInteraction', () => {
     await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
 
     expect(mocks.whenLiveActivityPreferenceLoaded).toHaveBeenCalledTimes(1);
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
-  });
-
-  it('clears Approving… silently and keeps Approve when the answer is locked', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'locked' });
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'locked' });
-
-    expect(mocks.approving).toBe(false);
-    expect(mocks.renderedApproving.at(-1)).toBe(false);
-    expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
-  });
-
-  it('ends Approving… when the answer throws or the republish fails', async () => {
-    mocks.runGlanceableApprove.mockRejectedValue(new Error('network'));
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'retryable' });
-    expect(mocks.approving).toBe(false);
-    expect(mocks.renderedApproving.at(-1)).toBe(false);
-
-    mocks.renderedApproving = [];
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
-    mocks.refreshGlanceableSnapshot.mockRejectedValue(new Error('offline'));
-    // The republish settles on its own; the pill still ends.
-    await approveFromCard();
-    expect(mocks.approving).toBe(false);
-    expect(mocks.renderedApproving.at(-1)).toBe(false);
-  });
-
-  it('surfaces the retryable copy and leaves Approve in place', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'retryable' });
-
-    expect(mocks.toastError).toHaveBeenCalledWith('glanceable.approveFailed');
-    // The card itself carries the failure line: the toast is only on screen
-    // with the app up, and this press can arrive with it closed.
-    expect(mocks.setGlanceableActionNotice).toHaveBeenLastCalledWith('glanceable.approveFailed');
-    // One render for the pill, one for the failure line.
-    expect(mocks.renderStoredSnapshotWithNotice).toHaveBeenCalledTimes(2);
-    // The record stays, and the card is not republished as if it had changed.
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
-  });
-
-  it('applies the stored language before the press translates anything', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
-
-    await approveFromCard();
-
-    // A press can launch this process in the background, where nothing has
-    // applied the stored language yet: the same wait the Android headless task
-    // performs. Both the toast and the card's notice are translated after it,
-    // so a non-English user never reads the English copy.
-    expect(mocks.language.whenLanguagePreferenceLoaded).toHaveBeenCalledTimes(1);
-    expect(mocks.changeLanguage).toHaveBeenCalledWith('de');
-    expect(callOrder(mocks.changeLanguage)).toBeLessThan(callOrder(mocks.toastError));
-    expect(callOrder(mocks.changeLanguage)).toBeLessThan(
-      callOrder(mocks.setGlanceableActionNotice)
-    );
-  });
-
-  it('keeps the retryable press when the card cannot be re-rendered', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'retryable' });
-    mocks.renderStoredSnapshotWithNotice.mockRejectedValue(new Error('surface unavailable'));
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'retryable' });
-
-    // The notice was still offered to the sink, and the record still stands for
-    // another tap: a failed re-render is not a second failure the user sees.
-    expect(mocks.setGlanceableActionNotice).toHaveBeenLastCalledWith('glanceable.approveFailed');
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    expect(mocks.approving).toBe(false);
-  });
-
-  it('drops an answered-elsewhere ask and still refreshes', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone' });
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'gone' });
-
-    expect(mocks.recordWaitingAsk).toHaveBeenCalledWith(null);
-    // Gone ends the ask, so its stale tray row is skipped like an answered one.
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: true,
-    });
-    expect(mocks.toastError).not.toHaveBeenCalled();
-  });
-
-  it('drops a replaced request without ending the raise', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone', replaced: true });
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'gone', replaced: true });
-
-    // The record goes so the card re-reads the live request.
-    expect(mocks.recordWaitingAsk).toHaveBeenCalledWith(null);
-    // The session still waits on that live request, so its tray row is not a
-    // stale one to skip.
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: false,
-    });
-    expect(mocks.toastError).not.toHaveBeenCalled();
-  });
-
-  it('keeps a newer ask when the request is replaced mid-flight', async () => {
-    const newerAsk: WaitingAsk = { ...ASK, boundPermissionId: 'perm_new' };
-    mocks.readWaitingAsk.mockResolvedValueOnce(ASK).mockResolvedValue(newerAsk);
-    mocks.runGlanceableApprove.mockImplementation(
-      (options: { onAggregateMismatch?: () => void }) => {
-        options.onAggregateMismatch?.();
-        return Promise.resolve({ kind: 'gone', replaced: true });
-      }
-    );
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'gone', replaced: true });
-
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: false,
-    });
-  });
-
-  it('re-reads the record to preserve a replacement without a mismatch callback', async () => {
-    const newerAsk: WaitingAsk = { ...ASK, boundPermissionId: 'perm_new' };
-    mocks.readWaitingAsk.mockResolvedValueOnce(ASK).mockResolvedValue(newerAsk);
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'gone', replaced: true });
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'gone', replaced: true });
-
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: false,
-    });
-  });
-
-  it('refreshes without touching the record when nothing is approvable', async () => {
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'none' });
-
-    await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
-
-    expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
-    // `none` leaves the ask as it is, so the republish re-selects that row.
-    expect(mocks.refreshGlanceableSnapshot).toHaveBeenCalledWith({
-      userId: 'user-1',
-      organizationId: 'org-1',
-      answeredKiloSessionId: 'session-7',
-      askEnded: false,
-    });
   });
 
   it('does nothing on Approve without a record', async () => {
     mocks.readWaitingAsk.mockResolvedValue(null);
-    mocks.runGlanceableApprove.mockResolvedValue({ kind: 'none' });
 
     await expect(approveFromCard()).resolves.toEqual({ kind: 'none' });
 
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
     expect(mocks.refreshGlanceableSnapshot).not.toHaveBeenCalled();
     expect(mocks.recordWaitingAsk).not.toHaveBeenCalled();
   });
 
-  it('restores the persisted scope before Approve reads the mirrored ask', async () => {
+  it('restores the persisted scope before the press reads the mirrored ask', async () => {
     await approveFromCard();
 
     // A press can launch this process in the background, before any app root
@@ -565,13 +346,9 @@ describe('handleGlanceableInteraction', () => {
 
     await expect(approveFromCard()).resolves.toEqual({ kind: 'retryable' });
 
-    // With no readable ask there is nothing to name and no approvable action to
-    // promise, so the card carries no notice and never showed the pill.
+    expect(mocks.openURL).not.toHaveBeenCalled();
     expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
     expect(mocks.toastError).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionNotice).not.toHaveBeenCalled();
-    expect(mocks.setGlanceableActionApproving).not.toHaveBeenCalled();
-    expect(mocks.renderStoredSnapshotWithNotice).not.toHaveBeenCalled();
   });
 });
 
@@ -617,6 +394,7 @@ describe('handleGlanceableInteraction on a session card', () => {
       new Map([['session-3', { userId: 'user-1', organizationId: 'org-1', revision: 1 }]])
     );
     mocks.runGlanceableApprove.mockResolvedValue({ kind: 'approved' });
+    mocks.openURL.mockResolvedValue(undefined);
     mocks.renderSessionCardPress.mockResolvedValue(undefined);
     mocks.beginSessionCardPress.mockReturnValue(pressAttempt);
     mocks.changeLanguage.mockResolvedValue(undefined);
@@ -877,15 +655,11 @@ describe('handleGlanceableInteraction on a session card', () => {
     mocks.readWaitingAsk.mockResolvedValue(ASK);
     mocks.refreshGlanceableSnapshot.mockResolvedValue(undefined);
     mocks.restorePersistedGlanceable.mockResolvedValue(undefined);
-    mocks.renderStoredSnapshotWithNotice.mockResolvedValue(undefined);
 
     await approveFromCard();
 
     expect(mocks.findSessionCard).not.toHaveBeenCalled();
-    expect(mocks.runGlanceableApprove).toHaveBeenCalledWith({
-      now: expect.any(Function),
-      aggregateTarget: { kiloSessionId: 'session-7', permissionId: 'perm_1' },
-      onAggregateMismatch: expect.any(Function),
-    });
+    expect(mocks.openURL).toHaveBeenCalledWith('kiloapp:///cloud/sessions/session-7');
+    expect(mocks.runGlanceableApprove).not.toHaveBeenCalled();
   });
 });

@@ -480,11 +480,10 @@ describe('needs input', () => {
     ]);
   });
 
-  it.each(HOME_FAMILIES)('opens the app to approve the displayed request in %s', family => {
+  it.each(HOME_FAMILIES)('renders no blind Approve button in %s', family => {
     const tree = render(propsFor([PERMISSION]), family);
-    expect(buttons(tree).filter(press => press.pendingAction === 'approve')).toMatchObject([
-      { pendingApprovalKey: APPROVAL_KEY, openAppWhenRun: true },
-    ]);
+    expect(buttons(tree).some(press => press.pendingAction === 'approve')).toBe(false);
+    expect(texts(tree)).not.toContain('Approve');
   });
 
   it('places the medium card with two waiting rows', () => {
@@ -499,7 +498,7 @@ describe('needs input', () => {
       ['Checked', 151],
     ]);
     expect(texts(tree)).not.toContain('Recover the interrupted build');
-    expect(texts(tree)).toContain('Approve');
+    expect(texts(tree)).not.toContain('Approve');
   });
 
   it('places the large card with counts, Waiting for you, and three rows', () => {
@@ -529,33 +528,32 @@ describe('needs input', () => {
     expect(buttons(tree)).toContainEqual(expect.objectContaining({ pendingAction: 'new-agent' }));
   });
 
-  it.each(HOME_FAMILIES)('shows Approving… in the Approve slot without a button in %s', family => {
+  it.each(HOME_FAMILIES)('renders no Approving… control in %s', family => {
     const tree = render(propsFor([PERMISSION], { feedback: 'approving' }), family);
     expect(buttons(tree).some(press => press.pendingAction === 'approve')).toBe(false);
-    if (family === 'systemSmall') {
-      expect(collect(tree).some(node => node.props.systemName === 'ellipsis')).toBe(true);
-    } else {
-      expect(texts(tree)).toContain('Approving…');
-    }
+    expect(texts(tree)).not.toContain('Approving…');
   });
 
-  it.each(HOME_FAMILIES)('keeps Approve and says it failed in %s', family => {
-    const tree = render(propsFor([PERMISSION], { feedback: 'couldNotApprove' }), family);
-    expect(buttons(tree)).toContainEqual(expect.objectContaining({ pendingAction: 'approve' }));
-    if (family === 'systemSmall') {
-      // The failure replaces the detail line; the footer keeps the checked time.
-      expectBaselines(tree, family, [
-        ['Could not approve', 121],
-        ['Checked', 151],
-      ]);
-    } else {
-      // The failure replaces the footer.
-      const footer = "Couldn't approve. Tap Approve to try again.";
-      expectBaselines(tree, family, [[footer, family === 'systemLarge' ? 363 : 151]]);
-      expect(texts(tree)).not.toContain('Checked');
-      expect(modifier(textNode(tree, footer), 'foregroundStyle')).toBe('#956011');
+  it.each(HOME_FAMILIES)(
+    'keeps no Approve button when stale failure feedback is present in %s',
+    family => {
+      const tree = render(propsFor([PERMISSION], { feedback: 'couldNotApprove' }), family);
+      expect(buttons(tree).some(press => press.pendingAction === 'approve')).toBe(false);
+      if (family === 'systemSmall') {
+        // The failure replaces the detail line; the footer keeps the checked time.
+        expectBaselines(tree, family, [
+          ['Could not approve', 121],
+          ['Checked', 151],
+        ]);
+      } else {
+        // The failure replaces the footer.
+        const footer = "Couldn't approve. Tap Approve to try again.";
+        expectBaselines(tree, family, [[footer, family === 'systemLarge' ? 363 : 151]]);
+        expect(texts(tree)).not.toContain('Checked');
+        expect(modifier(textNode(tree, footer), 'foregroundStyle')).toBe('#956011');
+      }
     }
-  });
+  );
 });
 
 describe('working, idle, mixed', () => {

@@ -1,11 +1,9 @@
 /* eslint-disable max-lines -- the 'widget' layout function is stringified whole, so its helpers cannot be extracted to module scope; the surface stays in one function */
-import { Button, Circle, HStack, Image, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
+import { Circle, HStack, Image, Spacer, Text, VStack, ZStack } from '@expo/ui/swift-ui';
 import {
   accessibilityElement,
   accessibilityLabel,
   activityBackgroundTint,
-  background,
-  buttonStyle,
   cornerRadius,
   dynamicTypeSize,
   environment,
@@ -18,7 +16,6 @@ import {
   monospacedDigit,
   padding,
   resizable,
-  shapes,
 } from '@expo/ui/swift-ui/modifiers';
 import {
   createLiveActivity,
@@ -30,7 +27,6 @@ import { ACTIVE_AGENTS_LIVE_ACTIVITY_NAME } from '@kilocode/app-shared/glanceabl
 
 import { LAUNCHER_SESSION_URL_PREFIX } from '@/lib/launcher-surfaces';
 
-import { type WidgetButtonProps } from './active-agents-widget';
 import { withGlanceableCopy } from './layout-copy';
 import { type GlanceableLiveActivityProps } from './view-props';
 import { withWidgetLogo } from './widget-logo';
@@ -77,22 +73,6 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
   const copySource: string = '__KILO_GLANCEABLE_COPY__';
   const COPY = JSON.parse(copySource.startsWith('{') ? copySource : '{}') as Record<string, string>;
   const locale = COPY.locale ?? 'en';
-  const approveTarget = COPY.approveTarget ?? 'approve';
-  // The aggregate Approve must name the exact request this card displays.
-  // Server-pushed content states carry no binding, so their Approve stays
-  // hidden; the ids are encoded so a colon in either value cannot shift the
-  // segments apart on the press side.
-  const hasApproveBinding =
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
-    typeof props.approveSessionId === 'string' &&
-    props.approveSessionId.length > 0 &&
-    // eslint-disable-next-line anti-slop/no-runtime-typeof -- the live activity reads raw pushed content-state JSON, not the typed props vitest renders
-    typeof props.approvePermissionId === 'string' &&
-    props.approvePermissionId.length > 0;
-  const approveRequestTarget = hasApproveBinding
-    ? `${approveTarget}:${encodeURIComponent(props.approveSessionId as string)}:${encodeURIComponent(props.approvePermissionId as string)}`
-    : null;
-  const WidgetButton = Button as (props: WidgetButtonProps) => React.JSX.Element;
   // Mirrors @kilocode/app-shared parseTimestamp: the stringified 'widget'
   // layout cannot call imported helpers, so Hermes parsing semantics stay
   // local. Backend timestamps may be PostgreSQL or date-only values.
@@ -260,24 +240,10 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     countSize: 32,
     labelSize: 15,
   };
-  // Approval is offered only while an ask actually waits, the app recorded one
-  // Approve can answer, and the card carries the exact request binding it
-  // displays. `needsInput` counts questions and retried asks too, so the wait
-  // count alone must not offer a control that cannot act; the pushed
-  // `needsApproval` — the `permission` rows — narrows it. Server-pushed APNs
-  // states carry no session or permission ids, so they render no unbound
-  // Approve control at all. A lapsed frame blanks both counts in the same
-  // transition, so an expired card offers nothing either way.
-  const canApprove =
-    (props.needsInput ?? 0) > 0 &&
-    (props.needsApproval ?? 0) > 0 &&
-    props.canApprove !== false &&
-    approveRequestTarget !== null;
-  // The press in flight replaces Approve with a muted Approving… pill; a
-  // failure brings Approve back with its line under the counts.
-  const approving = props.approving === true && (props.needsInput ?? 0) > 0;
-  // A retry in flight hides the failure line it answers.
-  const notice = approving ? null : (props.notice ?? null);
+  // The aggregate card shows only counts, never the session or command, so it
+  // never renders an Approve control. A press on the card deep-links into the
+  // app for informed review and confirmation.
+  const notice = props.notice ?? null;
   const scheduledAt =
     primary?.kind === 'scheduled' && others.length === 0 && props.scheduledAt != null
       ? parseTimestamp(props.scheduledAt)
@@ -372,50 +338,6 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
     </HStack>
   );
 
-  // The Approve pill, or the muted Approving… pill while the press is in
-  // flight. The target starts from the baked `approveTarget` copy, which
-  // `layout-copy.ts` sources from `GLANCEABLE_APPROVE_TARGET` in
-  // `approve-target.ts`, and appends the encoded request binding above.
-  const pill = (label: string, width: number, tone: { fill: string; color: string }) => (
-    <Text
-      modifiers={[
-        scaledFont(13, 'semibold'),
-        lineLimit(1),
-        foregroundStyle(tone.color),
-        fixedSize({ horizontal: true, vertical: false }),
-        padding({ horizontal: 14 }),
-        frame({ minWidth: width }),
-        frame({ height: 32 }),
-        background(tone.fill, shapes.capsule()),
-      ]}
-    >
-      {label}
-    </Text>
-  );
-  const approveControl = (scheme: Scheme) => {
-    if (approving) {
-      return pill(COPY.approving ?? 'Approving…', 104, {
-        fill: scheme.secondary,
-        color: scheme.muted,
-      });
-    }
-    if (!canApprove) {
-      return null;
-    }
-    return (
-      <WidgetButton
-        openAppWhenRun
-        target={approveRequestTarget}
-        modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-      >
-        {pill(COPY.approve ?? 'Approve', 96, {
-          fill: scheme.primary,
-          color: scheme.primaryFg,
-        })}
-      </WidgetButton>
-    );
-  };
-
   // The status row: count, dot, label; or the status line when nothing counts.
   // The spoken label sits on this block alone, so the Approve control after it
   // stays its own focusable element.
@@ -506,7 +428,6 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         <HStack alignment="center" spacing={0} modifiers={[padding({ top: 18.7 })]}>
           {statusBlock(card)}
           <Spacer minLength={10} />
-          {approveControl(card)}
         </HStack>
         {cardLine === null ? null : (
           <VStack alignment="leading" spacing={0} modifiers={[padding({ top: 9.9 })]}>
@@ -567,42 +488,6 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
             {dot(8, island.dots[primary.kind])}
             {notice === null ? null : text(notice, 11, island.warn, 'semibold')}
             <Spacer minLength={6} />
-            {approving ? (
-              <Text
-                modifiers={[
-                  font({ size: 12, weight: 'semibold' }),
-                  lineLimit(1),
-                  fixedSize({ horizontal: true, vertical: false }),
-                  foregroundStyle(island.muted),
-                  padding({ horizontal: 10 }),
-                  frame({ height: 26 }),
-                  background(island.secondary, shapes.capsule()),
-                ]}
-              >
-                {COPY.approving ?? 'Approving…'}
-              </Text>
-            ) : null}
-            {!approving && canApprove ? (
-              <WidgetButton
-                openAppWhenRun
-                target={approveRequestTarget}
-                modifiers={[buttonStyle('plain'), accessibilityLabel(COPY.approve ?? 'Approve')]}
-              >
-                <Text
-                  modifiers={[
-                    font({ size: 12, weight: 'semibold' }),
-                    lineLimit(1),
-                    fixedSize({ horizontal: true, vertical: false }),
-                    foregroundStyle(island.primaryFg),
-                    padding({ horizontal: 12 }),
-                    frame({ height: 26 }),
-                    background(island.primary, shapes.capsule()),
-                  ]}
-                >
-                  {COPY.approve ?? 'Approve'}
-                </Text>
-              </WidgetButton>
-            ) : null}
           </HStack>
         )}
       </VStack>
@@ -671,7 +556,6 @@ const layout: LiveActivityComponent<ContentState> = (props, activityEnvironment)
         <HStack alignment="center" spacing={0} modifiers={[padding({ top: 15.5 })]}>
           {statusBlock(island)}
           <Spacer minLength={10} />
-          {approveControl(island)}
         </HStack>
         {islandLine === null ? null : (
           <VStack alignment="leading" spacing={0} modifiers={[padding({ top: 13.9 })]}>

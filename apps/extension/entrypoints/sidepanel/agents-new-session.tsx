@@ -38,7 +38,7 @@ import { isGatewayModelId } from '@/src/shared/model-picker-rows';
 import {
   activeSessionsQueryKey,
   cliInstancesQueryKey,
-  MODEL_PREFERENCES_QUERY_ROOT,
+  getModelPreferencesQueryKey,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
 } from '@/src/shared/side-panel-query-options';
@@ -49,6 +49,8 @@ import { useExtensionAgents } from './agents-provider';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import { useAccountCredential } from './account-credential-context';
 import { ModelPicker } from './model-picker';
+import { updateModelPreferencesLastSelected } from './model-preferences-state';
+import type { ModelPreferencesCache } from './model-preferences-state';
 import { useGatewayModels } from './use-gateway-models';
 import { useModelPreferences } from './use-model-preferences';
 
@@ -570,7 +572,19 @@ export const AgentsNewSession = ({
     mutationFn: (input: { model: string; variant?: string }) =>
       // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC mutation input union
       trpcClient.modelPreferences.setLastSelected.mutate(input as never),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: MODEL_PREFERENCES_QUERY_ROOT }),
+    onSuccess: (_data, variables) => {
+      const lastSelected =
+        variables.variant === undefined
+          ? { model: variables.model }
+          : { model: variables.model, variant: variables.variant };
+      const preferencesQueryKey = getModelPreferencesQueryKey({
+        organizationId: organizationId ?? undefined,
+        token: auth.identity,
+      });
+      queryClient.setQueryData<ModelPreferencesCache>(preferencesQueryKey, previous =>
+        updateModelPreferencesLastSelected(previous, lastSelected)
+      );
+    },
   });
 
   const {

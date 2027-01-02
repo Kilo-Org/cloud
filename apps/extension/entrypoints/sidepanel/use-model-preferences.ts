@@ -74,6 +74,8 @@ export const useModelPreferences = ({
   }));
   /* One serial chain for the hook lifetime (favorites are user-global). */
   const chainRef = useRef(createSerialAsyncChain());
+  /* Pending toggles per enqueued key; the last settle reconciles via one GET. */
+  const pendingToggleCountsRef = useRef(new Map<string, number>());
 
   const query = useQuery({
     enabled: enabled && auth.identity !== '',
@@ -140,52 +142,75 @@ export const useModelPreferences = ({
       /* Capture at enqueue: stale-guard UI; cache ops keep this query key. */
       const enqueuedFingerprint = keyFingerprint;
       const enqueuedQueryKey = [...queryKey];
+      const pendingToggleCounts = pendingToggleCountsRef.current;
+      pendingToggleCounts.set(
+        enqueuedFingerprint,
+        (pendingToggleCounts.get(enqueuedFingerprint) ?? 0) + 1
+      );
 
       void chainRef.current.enqueue(async () => {
-        const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(enqueuedQueryKey);
-        const isFavorite = (cached?.favorites ?? []).includes(model.id);
-        const result = await runOptimisticFavoriteToggle({
-          modelId: model.id,
-          mutate: async () => {
-            const token = await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesWrite);
-            return isFavorite
-              ? removeModelFavorite({
-                  apiBaseUrl: credential.apiBaseUrl,
-                  fetch: fetchFromWindow,
-                  model: model.id,
-                  token,
-                })
-              : addModelFavorite({
-                  apiBaseUrl: credential.apiBaseUrl,
-                  fetch: fetchFromWindow,
-                  model: model.id,
-                  token,
-                });
-          },
-          queryClient,
-          queryKey: enqueuedQueryKey,
-        });
-
-        const outcome: FavoriteToggleCompletionOutcome = result.ok
-          ? { ok: true }
-          : {
-              classification: classifyModelPreferencesError(result.error),
-              ok: false,
-            };
-
-        setUiState(previous => {
-          const next = applyFavoriteToggleCompletionUi({
-            activeKeyFingerprint: previous.keyFingerprint,
-            enqueuedKeyFingerprint: enqueuedFingerprint,
-            outcome,
-            ui: previous,
+        try {
+          const cached = queryClient.getQueryData<{ favorites: readonly string[] }>(
+            enqueuedQueryKey
+          );
+          const isFavorite = (cached?.favorites ?? []).includes(model.id);
+          const result = await runOptimisticFavoriteToggle({
+            modelId: model.id,
+            mutate: async () => {
+              const token = await credential.tokenFor(EXTENSION_UTS_SCOPES.modelPreferencesWrite);
+              return isFavorite
+                ? removeModelFavorite({
+                    apiBaseUrl: credential.apiBaseUrl,
+                    fetch: fetchFromWindow,
+                    model: model.id,
+                    token,
+                  })
+                : addModelFavorite({
+                    apiBaseUrl: credential.apiBaseUrl,
+                    fetch: fetchFromWindow,
+                    model: model.id,
+                    token,
+                  });
+            },
+            queryClient,
+            queryKey: enqueuedQueryKey,
           });
-          return next.applied &&
-            (next.terminalLatched !== previous.terminalLatched ||
-              next.toggleError !== previous.toggleError)
-            ? { ...previous, terminalLatched: next.terminalLatched, toggleError: next.toggleError }
-            : previous;
-        });
+
+          const outcome: FavoriteToggleCompletionOutcome = result.ok
+            ? { ok: true }
+            : {
+                classification: classifyModelPreferencesError(result.error),
+                ok: false,
+              };
+
+          setUiState(previous => {
+            const next = applyFavoriteToggleCompletionUi({
+              activeKeyFingerprint: previous.keyFingerprint,
+              enqueuedKeyFingerprint: enqueuedFingerprint,
+              outcome,
+              ui: previous,
+            });
+            return next.applied &&
+              (next.terminalLatched !== previous.terminalLatched ||
+                next.toggleError !== previous.toggleError)
+              ? {
+                  ...previous,
+                  terminalLatched: next.terminalLatched,
+                  toggleError: next.toggleError,
+                }
+              : previous;
+          });
+        } finally {
+          const remaining = (pendingToggleCounts.get(enqueuedFingerprint) ?? 1) - 1;
+          if (remaining > 0) {
+            pendingToggleCounts.set(enqueuedFingerprint, remaining);
+          } else {
+            pendingToggleCounts.delete(enqueuedFingerprint);
+            /* Reconcile outside the serial chain (app parity): awaiting the
+               refetch would delay the next queued toggle by its retry/backoff. */
+            void queryClient.invalidateQueries({ queryKey: enqueuedQueryKey });
+          }
+        }
       });
     },
     [credential, keyFingerprint, queryClient, queryKey, status]

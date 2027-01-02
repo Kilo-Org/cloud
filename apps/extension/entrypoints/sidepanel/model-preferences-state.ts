@@ -22,6 +22,13 @@ export const emptyFavoriteIds: ReadonlySet<string> = new Set();
 export const applyFavoriteToggle = (favorites: readonly string[], modelId: string): string[] =>
   favorites.includes(modelId) ? favorites.filter(id => id !== modelId) : [...favorites, modelId];
 
+/** Update the cached last-selection without materializing an unfetched cache entry. */
+export const updateModelPreferencesLastSelected = (
+  previous: ModelPreferencesCache | undefined,
+  lastSelected: ModelPreferencesLastSelected
+): ModelPreferencesCache | undefined =>
+  previous === undefined ? undefined : { ...previous, lastSelected };
+
 export const reduceTerminalLatch = (latched: boolean, event: TerminalLatchEvent): boolean => {
   switch (event.type) {
     case 'key-changed':
@@ -129,10 +136,7 @@ export const runOptimisticFavoriteToggle = async ({
 }: {
   readonly modelId: string;
   readonly mutate: () => Promise<void>;
-  readonly queryClient: Pick<
-    QueryClient,
-    'cancelQueries' | 'getQueryData' | 'invalidateQueries' | 'setQueryData'
-  >;
+  readonly queryClient: Pick<QueryClient, 'cancelQueries' | 'getQueryData' | 'setQueryData'>;
   readonly queryKey: QueryKey;
 }): Promise<{ readonly ok: true } | { readonly error: unknown; readonly ok: false }> => {
   await queryClient.cancelQueries({ queryKey });
@@ -152,9 +156,5 @@ export const runOptimisticFavoriteToggle = async ({
       previous ?? { favorites: [...snapshot] }
     );
     return { error, ok: false };
-  } finally {
-    /* Reconcile outside the serial chain (app parity): awaiting the refetch
-       would delay the next queued toggle by the refetch's retry/backoff. */
-    void queryClient.invalidateQueries({ queryKey });
   }
 };

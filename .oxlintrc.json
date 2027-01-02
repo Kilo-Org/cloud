@@ -837,9 +837,13 @@
         "**/__tests__/**/*.ts",
         "**/__tests__/**/*.tsx",
         "**/test/**/*.ts",
+        "**/test/**/*.tsx",
         "**/tests/**/*.ts",
+        "**/tests/**/*.tsx",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/fixtures/**/*.tsx",
+        "**/*-fixture.ts",
+        "**/*-fixture.tsx"
       ],
       "rules": {
         "service-request-body/no-unbounded-request-body-read": "error"

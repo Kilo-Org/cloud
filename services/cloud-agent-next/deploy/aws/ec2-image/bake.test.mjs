@@ -427,3 +427,26 @@ test('the EC2 image sysctl config and release bake explicitly pin ip_unprivilege
     /grep -qxF 'net\.ipv4\.ip_unprivileged_port_start = 1024' \/etc\/sysctl\.d\/90-kilo-proxy\.conf/
   );
 });
+
+test('release-account IAM and SSM ARNs reference AWS::Region instead of hardcoding us-east-1', () => {
+  const template = JSON.parse(
+    readFileSync(new URL('../template.release-account.json', import.meta.url), 'utf8')
+  );
+  const arns = [];
+  const visit = value => {
+    if (Array.isArray(value)) {
+      value.forEach(visit);
+    } else if (value && typeof value === 'object') {
+      if (typeof value['Fn::Sub'] === 'string' && value['Fn::Sub'].startsWith('arn:')) {
+        arns.push(value['Fn::Sub']);
+      }
+      Object.values(value).forEach(visit);
+    }
+  };
+  visit(template.Resources);
+  assert.ok(arns.length >= 15, 'template declares the expected IAM and SSM resource ARNs');
+  for (const arn of arns) {
+    assert.doesNotMatch(arn, /:us-east-1:/, `ARN must not hardcode us-east-1: ${arn}`);
+    assert.match(arn, /\$\{AWS::Region\}/, `ARN must use the region pseudo-parameter: ${arn}`);
+  }
+});

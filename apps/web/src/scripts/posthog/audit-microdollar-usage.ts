@@ -51,6 +51,7 @@ async function fetchWithAuth(url: string, options?: RequestInit): Promise<Respon
 
   const response = await fetch(url, {
     ...options,
+    signal: options?.signal ?? AbortSignal.timeout(30_000),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       'Content-Type': 'application/json',

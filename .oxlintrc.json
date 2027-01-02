@@ -862,10 +862,17 @@
       }
     },
     {
-      // Outbound fetch calls in the git-token-service and web integrations must
-      // carry an unconditional abort deadline signal so an unresponsive upstream
-      // cannot hang the request.
-      "files": ["services/git-token-service/src/**/*.ts", "apps/web/src/lib/integrations/**/*.ts"],
+      // Outbound fetch calls in covered services, shared web code, web scripts,
+      // and web routers must carry an unconditional abort deadline signal so an
+      // unresponsive upstream cannot hang the request.
+      "files": [
+        "services/git-token-service/src/**/*.ts",
+        "apps/web/src/lib/integrations/**/*.ts",
+        "packages/web-shared/src/**/*.ts",
+        "services/o11y/src/**/*.ts",
+        "apps/web/src/scripts/**/*.ts",
+        "apps/web/src/routers/**/*.ts"
+      ],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -874,7 +881,27 @@
         "**/test/**/*.ts",
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/*-fixture.ts",
+        // Pre-existing production call sites below are deferred for separate
+        // review; keep this exclusion list limited to those verified sites.
+        "packages/web-shared/src/lib/ai-gateway/auto-routing-decision.ts",
+        "packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/detect.ts",
+        "packages/web-shared/src/lib/ai-gateway/o11y/api-metrics.server.ts",
+        "packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts",
+        "packages/web-shared/src/lib/ai-gateway/providers/direct-byok/index.ts",
+        "packages/web-shared/src/lib/ai-gateway/worker-admin-fetch.ts",
+        "packages/web-shared/src/lib/auth/claude/http.ts",
+        "packages/web-shared/src/lib/user/uts-environment-transport.ts",
+        "packages/web-shared/src/lib/user/uts-pat-lookup.ts",
+        "packages/web-shared/src/lib/uts-bff/grant-liveness.ts",
+        "services/o11y/src/alerting/query.ts",
+        "apps/web/src/routers/admin-router.ts",
+        "apps/web/src/routers/byok-router.ts",
+        "apps/web/src/routers/cloud-agent-next-feedback-router.ts",
+        "apps/web/src/scripts/ai-attribution/test-admin-attributions.ts",
+        "apps/web/src/scripts/managed-indexing/test.ts",
+        "apps/web/src/scripts/openrouter/test-inference.ts",
+        "apps/web/src/scripts/posthog/fetch-event-definitions.ts"
       ],
       "rules": {
         "service-fetch-deadline/require-abort-deadline": "error"

@@ -3,6 +3,7 @@ import {
   SshSigningError,
   signGitCommitSshSigWithRawSigner,
 } from '@kilocode/encryption/ssh-signing';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { awsRegion, AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   createAwsKmsClient,
@@ -159,7 +160,13 @@ export function createGitHubCommitSignerFromEnv(env: KmsSigningEnv): KmsCommitSi
     throw new KmsCommitSigningError('signing_unavailable', 'KmsConfigurationUnavailable');
   }
   const kms = createAwsKmsClient({
-    federatedFetch: request => binding.fetch(request),
+    federatedFetch: request =>
+      fetchWithTimeout(
+        binding.fetch.bind(binding),
+        request,
+        undefined,
+        COMMIT_SIGNING_KMS_BUDGET_MS
+      ),
   });
   return createKmsCommitSigner({
     allowedAccountId,

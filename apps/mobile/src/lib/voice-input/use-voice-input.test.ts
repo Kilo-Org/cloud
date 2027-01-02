@@ -146,6 +146,7 @@ type ActionHarness = {
   onTranscript: ReturnType<typeof vi.fn>;
   openTranscriptionModelPicker: ReturnType<typeof vi.fn>;
   owner: string;
+  setDisabled: (disabled: boolean) => void;
   setOwnerAlive: (alive: boolean) => void;
   setUserId: (next: string | undefined) => void;
 };
@@ -162,7 +163,8 @@ function buildActions(
   const owner = overrides.owner ?? 'owner-A';
   const draft = vi.fn<() => string>(() => overrides.draft ?? 'draft text');
   const onTranscript = vi.fn<(nextTranscript: string) => void>();
-  const disabled = vi.fn<() => boolean>(() => overrides.disabled ?? false);
+  const disabledState = { current: overrides.disabled ?? false };
+  const disabled = vi.fn<() => boolean>(() => disabledState.current);
   // Mutable so a test can change the account while an alert is open.
   const account = { current: overrides.userId };
   const userId = vi.fn<() => string | undefined>(() => account.current);
@@ -189,6 +191,9 @@ function buildActions(
     onTranscript,
     openTranscriptionModelPicker,
     owner,
+    setDisabled: (next: boolean) => {
+      disabledState.current = next;
+    },
     setOwnerAlive: (alive: boolean) => {
       ownerAlive.current = alive;
     },
@@ -1217,6 +1222,223 @@ describe('useVoiceInput integration', () => {
 
         expect(mockController.start).toHaveBeenCalledTimes(1);
         expect(mockController.start.mock.calls[0]?.[0]?.requiresOnDeviceRecognition).toBe(true);
+      });
+    });
+
+    describe('pending pre-start lookups', () => {
+      function deferredLocales(): PromiseWithResolvers<{
+        locales: string[];
+        installedLocales: string[];
+      }> {
+        return Promise.withResolvers<{
+          locales: string[];
+          installedLocales: string[];
+        }>();
+      }
+
+      it('does not start after the surface unmounts during the locale lookup', async () => {
+        const { actions, setOwnerAlive, draft } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        const pendingLocales = deferredLocales();
+        getSupportedLocalesMock.mockReturnValueOnce(pendingLocales.promise);
+
+        const pendingToggle = actions.toggle();
+        setOwnerAlive(false);
+        pendingLocales.resolve({
+          locales: ['en-US'],
+          installedLocales: ['en-US'],
+        });
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start after abort() during the locale lookup', async () => {
+        const { actions, draft } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        const pendingLocales = deferredLocales();
+        getSupportedLocalesMock.mockReturnValueOnce(pendingLocales.promise);
+
+        const pendingToggle = actions.toggle();
+        await actions.abort();
+        pendingLocales.resolve({
+          locales: ['en-US'],
+          installedLocales: ['en-US'],
+        });
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start after settleBeforeSubmit() during the locale lookup', async () => {
+        const { actions, draft } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        const pendingLocales = deferredLocales();
+        getSupportedLocalesMock.mockReturnValueOnce(pendingLocales.promise);
+
+        const pendingToggle = actions.toggle();
+        await actions.settleBeforeSubmit();
+        pendingLocales.resolve({
+          locales: ['en-US'],
+          installedLocales: ['en-US'],
+        });
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start after disabled changes during the locale lookup', async () => {
+        const { actions, draft, setDisabled } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        const pendingLocales = deferredLocales();
+        getSupportedLocalesMock.mockReturnValueOnce(pendingLocales.promise);
+
+        const pendingToggle = actions.toggle();
+        setDisabled(true);
+        pendingLocales.resolve({
+          locales: ['en-US'],
+          installedLocales: ['en-US'],
+        });
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start after the account changes during the locale lookup', async () => {
+        const { actions, draft, setUserId } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        const pendingLocales = deferredLocales();
+        getSupportedLocalesMock.mockReturnValueOnce(pendingLocales.promise);
+
+        const pendingToggle = actions.toggle();
+        setUserId('user-2');
+        pendingLocales.resolve({
+          locales: ['en-US'],
+          installedLocales: ['en-US'],
+        });
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('gateway mode: does not start after the surface unmounts across the locale yield', async () => {
+        const { actions, draft, setOwnerAlive } = buildActions({
+          languageTag: 'de-DE',
+          userId: 'user-1',
+        });
+        mockController.setSnapshot(idleSnapshot());
+        gatewayPreferenceMock.isGatewayTranscriptionEnabled.mockReturnValue(true);
+
+        const pendingToggle = actions.toggle();
+        setOwnerAlive(false);
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('gateway mode: does not start after abort() across the locale yield', async () => {
+        const { actions, draft } = buildActions({
+          languageTag: 'de-DE',
+          userId: 'user-1',
+        });
+        mockController.setSnapshot(idleSnapshot());
+        gatewayPreferenceMock.isGatewayTranscriptionEnabled.mockReturnValue(true);
+
+        const pendingToggle = actions.toggle();
+        await actions.abort();
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not show consent or start after abort() during the consent read', async () => {
+        const { actions, draft } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        mockController.supportsOnDevice.mockReturnValue(false);
+        const pendingConsent = Promise.withResolvers<'granted' | 'declined' | 'unset'>();
+        voiceNetworkConsentMock.readVoiceNetworkConsent.mockReturnValueOnce(pendingConsent.promise);
+
+        const pendingToggle = actions.toggle();
+        await flushPendingTasks();
+        expect(voiceNetworkConsentMock.readVoiceNetworkConsent).toHaveBeenCalledTimes(1);
+        await actions.abort();
+        pendingConsent.resolve('unset');
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+        expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).not.toHaveBeenCalled();
+      });
+
+      it('does not start after the surface unmounts during the installed-locale check', async () => {
+        const { actions, draft, setOwnerAlive } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        mockController.supportsOnDevice.mockReturnValue(true);
+        voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('granted');
+        getSupportedLocalesMock.mockRejectedValueOnce(new Error('temporarily unavailable'));
+        const pendingLocales = deferredLocales();
+        getSupportedLocalesMock.mockReturnValueOnce(pendingLocales.promise);
+
+        const pendingToggle = actions.toggle();
+        await flushPendingTasks();
+        expect(getSupportedLocalesMock).toHaveBeenCalledTimes(2);
+        setOwnerAlive(false);
+        pendingLocales.resolve({
+          locales: ['en-US'],
+          installedLocales: ['en-US'],
+        });
+        await pendingToggle;
+
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
+        expect(alertMock.alert).not.toHaveBeenCalled();
+      });
+
+      it('does not start from a deferred consent Allow after abort() during the consent write', async () => {
+        const { actions, draft } = buildActions({ userId: 'user-1' });
+        mockController.setSnapshot(idleSnapshot());
+        mockController.supportsOnDevice.mockReturnValue(false);
+        voiceNetworkConsentMock.readVoiceNetworkConsent.mockResolvedValue('unset');
+        const pendingWrite = Promise.withResolvers<boolean>();
+        voiceNetworkConsentMock.writeVoiceNetworkConsent.mockReturnValueOnce(pendingWrite.promise);
+
+        await actions.toggle();
+        const buttons = alertMock.alert.mock.calls[0]?.[2] as
+          | { text: string; onPress?: () => void }[]
+          | undefined;
+        buttons?.find(button => button.text === 'Allow')?.onPress?.();
+        await actions.abort();
+        pendingWrite.resolve(true);
+        await flushPendingTasks();
+
+        expect(voiceNetworkConsentMock.writeVoiceNetworkConsent).toHaveBeenCalledWith(
+          'user-1',
+          'granted'
+        );
+        expect(draft).not.toHaveBeenCalled();
+        expect(mockController.start).not.toHaveBeenCalled();
       });
     });
 

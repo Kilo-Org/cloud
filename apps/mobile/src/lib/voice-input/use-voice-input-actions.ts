@@ -1,189 +1,45 @@
-import { AccessibilityInfo, Alert, Linking, Platform } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { ExpoSpeechRecognitionModule } from 'expo-speech-recognition';
-import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { impactHaptic } from '@/lib/haptics';
 
+import { type VoiceInputStartOptions } from './voice-input-controller';
 import {
-  type VoiceInputControllerSnapshot,
-  type VoiceInputStartOptions,
-} from './voice-input-controller';
-import {
-  resolveVoiceInputFeedbackPresentation,
-  shouldAnnounceListeningTransition,
-} from './voice-input-feedback';
+  publishVoiceInputFeedback,
+  readVoiceInputFeedback,
+  runVoiceInputListeningFeedback,
+  shouldAbortVoiceInputForOwner,
+  showFeedback,
+  subscribeVoiceInputFeedback,
+  type VoiceInputActions,
+  type VoiceInputActionsConfig,
+  type VoiceInputFeedbackNavigation,
+} from './voice-input-actions-helpers';
 import {
   clearVoiceRecognitionLocalesCache,
   isVoiceInputLanguageInstalledOnDevice,
   resolveVoiceInputSessionLanguageTag,
   voiceInputLanguageDisplayName,
 } from './voice-input-language';
-import {
-  classifyVoiceInputError,
-  shouldAbortVoiceInput,
-  type VoiceInputFeedback,
-  type VoiceInputLifecycleInput,
-  type VoiceInputStatus,
-} from './voice-input-state';
+import { classifyVoiceInputError } from './voice-input-state';
 import { resolveVoiceInputRouting } from './voice-input-recognition-mode';
 import { readVoiceNetworkConsent, writeVoiceNetworkConsent } from './voice-network-consent';
 import { resolveOwnerVoiceInputView } from './voice-input-view-state';
 import { isGatewayTranscriptionEnabled } from './gateway/gateway-transcription-preference';
-import { resolveVoiceInputEngineName, type VoiceInputEngineName } from './voice-input-engine-mode';
+import { resolveVoiceInputEngineName } from './voice-input-engine-mode';
 
-type VoiceInputControllerLike = {
-  abort: (owner?: string) => Promise<boolean>;
-  getSnapshot: () => VoiceInputControllerSnapshot;
-  refreshAvailability: (engine?: VoiceInputEngineName) => void;
-  start: (options: VoiceInputStartOptions) => Promise<boolean>;
-  stop: (owner: string) => Promise<boolean>;
-  subscribe: (listener: (snapshot: VoiceInputControllerSnapshot) => void) => () => void;
-  supportsOnDevice: (engine?: VoiceInputEngineName) => boolean;
+export {
+  publishVoiceInputFeedback,
+  readVoiceInputFeedback,
+  runVoiceInputListeningFeedback,
+  shouldAbortVoiceInputForOwner,
+  showFeedback,
+  subscribeVoiceInputFeedback,
+  type VoiceInputActions,
 };
-
-export type VoiceInputActions = {
-  abort: () => Promise<boolean>;
-  settleBeforeSubmit: () => Promise<boolean>;
-  toggle: () => Promise<void>;
-};
-
-type VoiceInputActionsConfig = {
-  controller: VoiceInputControllerLike;
-  getDisabled: () => boolean;
-  getDraft: () => string;
-  getLanguageTag?: () => string | null;
-  getOnTranscript: () => (transcript: string) => void;
-  getOwner: () => string;
-  getUserId: () => string | undefined;
-  // Whether the surface that raised an alert is still mounted.
-  isOwnerAlive: () => boolean;
-  openTranscriptionModelPicker: () => void;
-};
-
-/**
- * Navigation the feedback alert needs, supplied by the surface that owns the
- * voice input.
- *
- * An alert outlives the render that raised it, so its action button must not
- * reach for the module-level `router` from `expo-router`. That object is a
- * shell that the navigation container rebinds when it mounts and unbinds to a
- * throwing stub when it unmounts, so a press after an Activity recreation can
- * throw while the bridge is between roots. A router taken from `useRouter()`
- * instead belongs to the root that rendered this surface, so a press from a
- * surface that is gone writes into that gone root and opens nothing.
- */
-type VoiceInputFeedbackNavigation = {
-  openTranscriptionModelPicker: () => void;
-};
-
-function announceVoiceInputListening(): void {
-  impactHaptic(Haptics.ImpactFeedbackStyle.Light);
-  AccessibilityInfo.announceForAccessibility(i18n.t('voiceInput.listening'));
-}
-
-export function runVoiceInputListeningFeedback(
-  previousOwnStatus: VoiceInputStatus | null,
-  nextOwnStatus: VoiceInputStatus
-): void {
-  if (shouldAnnounceListeningTransition(previousOwnStatus, nextOwnStatus)) {
-    announceVoiceInputListening();
-  }
-}
-
-/**
- * One stable toast id for every voice-input message. sonner-native updates a
- * visible toast in place when a new toast carries the same id, so two errors
- * in a row never render as two stacked toasts whose copy overlaps. A
- * dismiss-then-add pair would animate both at once (the outgoing toast still
- * on screen as the new one lands), which is why the replacement rides the id,
- * not a dismiss.
- */
-const VOICE_INPUT_TOAST_ID = 'voice-input-feedback';
-
-/**
- * Last voice-input feedback, mirrored for surfaces that render it inline.
- * sonner-native toasts are drawn outside the accessibility hierarchy, so a
- * toast-only error is invisible to assistive tech (and to the on-device
- * hierarchy digest the e2 scenario reads). `showFeedback` publishes here as
- * well as showing the toast, and a voice surface renders the message inline
- * via `AccessibleStatus` — a real Text node with a live region.
- */
-let currentFeedback: VoiceInputFeedback | null = null;
-const feedbackListeners = new Set<(feedback: VoiceInputFeedback | null) => void>();
-
-export function publishVoiceInputFeedback(feedback: VoiceInputFeedback | null): void {
-  currentFeedback = feedback;
-  for (const listener of feedbackListeners) {
-    listener(feedback);
-  }
-}
-
-export function readVoiceInputFeedback(): VoiceInputFeedback | null {
-  return currentFeedback;
-}
-
-export function subscribeVoiceInputFeedback(
-  listener: (feedback: VoiceInputFeedback | null) => void
-): () => void {
-  feedbackListeners.add(listener);
-  return () => {
-    feedbackListeners.delete(listener);
-  };
-}
-
-export function showFeedback(
-  feedback: VoiceInputFeedback,
-  navigation: VoiceInputFeedbackNavigation
-): void {
-  publishVoiceInputFeedback(feedback);
-  const presentation = resolveVoiceInputFeedbackPresentation(feedback);
-  if (presentation.kind === 'alert') {
-    // The alert is the message now; clear the toast channel with it.
-    toast.dismiss(VOICE_INPUT_TOAST_ID);
-    if (presentation.destination === 'transcription-model-picker') {
-      Alert.alert(
-        presentation.title,
-        presentation.message,
-        [
-          { text: i18n.t('common.cancel'), style: 'cancel' },
-          {
-            text: presentation.actionLabel,
-            onPress: navigation.openTranscriptionModelPicker,
-          },
-        ],
-        // Android back dismisses, which equals Cancel: nothing opens.
-        { cancelable: true }
-      );
-      return;
-    }
-    Alert.alert(
-      presentation.title,
-      presentation.message,
-      [
-        { text: i18n.t('common.cancel'), style: 'cancel' },
-        { text: presentation.actionLabel, onPress: () => void Linking.openSettings() },
-      ],
-      // Android back dismisses, which equals the no-op Cancel.
-      { cancelable: true }
-    );
-    return;
-  }
-  // One stable toast id so a later message replaces an earlier one in place:
-  // the user reads exactly one voice-input message at a time.
-  toast.error(presentation.message, { id: VOICE_INPUT_TOAST_ID });
-}
-
-export function shouldAbortVoiceInputForOwner(
-  snapshot: VoiceInputControllerSnapshot,
-  owner: string,
-  input: VoiceInputLifecycleInput
-): boolean {
-  const view = resolveOwnerVoiceInputView(snapshot, owner);
-  return view.isActive && shouldAbortVoiceInput(input);
-}
 
 export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceInputActions {
   const {
@@ -201,13 +57,16 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
   // One navigation channel for every message this owner raises, so an alert's
   // action button and the engine's own feedback reach the same root.
   const feedbackNavigation: VoiceInputFeedbackNavigation = { openTranscriptionModelPicker };
+  let attemptGeneration = 0;
 
   const abort = async (): Promise<boolean> => {
+    attemptGeneration += 1;
     const result = await controller.abort(getOwner());
     return result;
   };
 
   const settleBeforeSubmit = async (): Promise<boolean> => {
+    attemptGeneration += 1;
     const owner = getOwner();
     const result = await controller.stop(owner);
     return result;
@@ -253,13 +112,24 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
       return;
     }
 
+    const userId = getUserId();
+    const attempt = attemptGeneration;
+    const stillBoundToSurface = (): boolean =>
+      attempt === attemptGeneration && isOwnerAlive() && !getDisabled() && getUserId() === userId;
+
     // A persisted tag is reconciled against the active engine's list before it
     // starts: a tag saved for the other engine (gateway `zh-Hans` in OS mode)
     // matches no option and would fail with `language-not-supported`.
     const storedTag = getLanguageTag?.() ?? null;
     const languageTag = await resolveVoiceInputSessionLanguageTag(storedTag, engine, i18n.language);
+    if (!stillBoundToSurface()) {
+      return;
+    }
 
     const startWith = async (requiresOnDeviceRecognition: boolean): Promise<void> => {
+      if (!stillBoundToSurface()) {
+        return;
+      }
       // Capture the draft and prepare the surface's insertion cuts at session start.
       getDraft();
       const startOptions: VoiceInputStartOptions = {
@@ -287,8 +157,10 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     // Device mode: the OS recogniser runs, so the consent flow below decides
     // the recognition mode.
     const supportsOnDeviceByService = controller.supportsOnDevice(engine);
-    const userId = getUserId();
     const consent = userId ? await readVoiceNetworkConsent(userId) : 'unset';
+    if (!stillBoundToSurface()) {
+      return;
+    }
     // One disclosure serves both unanswered and previously declined consent:
     // the microphone is where the answer can change, so a declined record
     // must not turn the button into a dead end. Allow stores the grant and
@@ -346,6 +218,9 @@ export function createVoiceInputActions(config: VoiceInputActionsConfig): VoiceI
     const languageInstalledOnDevice = supportsOnDeviceByService
       ? await isVoiceInputLanguageInstalledOnDevice(languageTag)
       : false;
+    if (!stillBoundToSurface()) {
+      return;
+    }
     const routing = resolveVoiceInputRouting({
       engine,
       serviceSupportsOnDevice: supportsOnDeviceByService,

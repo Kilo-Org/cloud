@@ -18,8 +18,9 @@ describe('control-derivations', () => {
     expect(resolvePersonalView('stale-org-id', orgs)).toBe(PERSONAL_VIEW_PERSONAL_ONLY);
   });
 
-  it('clamps all-usage to personal-only when there are no organizations', () => {
-    expect(resolvePersonalView(PERSONAL_VIEW_ALL_USAGE, [])).toBe(PERSONAL_VIEW_PERSONAL_ONLY);
+  it('keeps an explicit all-usage selection when there are no organizations', () => {
+    expect(resolvePersonalView(PERSONAL_VIEW_ALL_USAGE, [])).toBe(PERSONAL_VIEW_ALL_USAGE);
+    expect(resolvePersonalView('stale-org-id', [])).toBe(PERSONAL_VIEW_PERSONAL_ONLY);
   });
 
   it('never labels an unresolved child organization scope as the parent organization', () => {

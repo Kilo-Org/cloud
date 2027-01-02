@@ -34,6 +34,11 @@ export function resolvePersonalView(
   personalView: PersonalView,
   organizations: readonly OrganizationSummary[]
 ): PersonalView {
+  // Web keeps an explicit All Usage deep link even while the organization list
+  // is empty; the shared helper clamps it for selectors that offer no choices.
+  if (personalView === PERSONAL_VIEW_ALL_USAGE && organizations.length === 0) {
+    return personalView;
+  }
   return resolvePersonalScopeSelection(personalView, organizations);
 }
 

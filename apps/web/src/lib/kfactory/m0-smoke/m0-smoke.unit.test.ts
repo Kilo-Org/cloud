@@ -20,7 +20,12 @@ import {
   writeSmokeReport,
 } from './report';
 import { createSmokeRunner, SmokeFlowAbort } from './runner';
-import { listAllTasks, paginateTaskList } from './flow-helpers';
+import {
+  listAllTasks,
+  paginateTaskList,
+  readConfigurationJournal,
+  readTaskJournal,
+} from './flow-helpers';
 import { buildLocalAiSessionEnv } from './local-ai';
 import type { SmokeCaseResult, SmokeTaskManifest } from './types';
 
@@ -534,6 +539,34 @@ describe('KFactory M0 smoke harness unit behavior', () => {
       })
     ).rejects.toThrow(/exceeded 50 pages/);
     expect(pagesSeen).toBe(50);
+    expect(calls).toBe(50);
+  });
+
+  it('fails journal reads when nextCursor never clears', async () => {
+    let calls = 0;
+    const loopingJournalFetch: SmokeFetch = async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ entries: [{ id: `j${calls}` }], nextCursor: 'again' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    const loopingClient = createSmokeClient({
+      baseUrl: 'https://app.kilo.ai',
+      token: TOKEN_A,
+      actorKey: 'a',
+      scope: { kind: 'personal' },
+      fetchImpl: loopingJournalFetch,
+      retryDelayMs: 0,
+    });
+
+    await expect(readTaskJournal(loopingClient, 'task-1')).rejects.toThrow(/exceeded 50 pages/);
+    expect(calls).toBe(50);
+
+    calls = 0;
+    await expect(readConfigurationJournal(loopingClient, 'config-1')).rejects.toThrow(
+      /exceeded 50 pages/
+    );
     expect(calls).toBe(50);
   });
 

@@ -77,7 +77,21 @@ export const GHA_DELEGATED_CI_OBLIGATIONS = Object.freeze([
   'dedicated/mobile-ssh-rust',
 ]);
 
-const GHA_DELEGATED_CI_OBLIGATION_SET = new Set(GHA_DELEGATED_CI_OBLIGATIONS);
+// Extension Chrome e2e obligations need a hosted Chromium/xvfb runner the
+// native sandbox does not provide. extension-ci.yml still enforces them on
+// GHA; the native plan keeps the build-firefox and verify tasks executable.
+export const GHA_DELEGATED_EXTENSION_OBLIGATIONS = Object.freeze([
+  'extension/e2e-chrome-1/4',
+  'extension/e2e-chrome-2/4',
+  'extension/e2e-chrome-3/4',
+  'extension/e2e-chrome-4/4',
+]);
+
+const GHA_DELEGATED_OBLIGATIONS = Object.freeze([
+  ...GHA_DELEGATED_CI_OBLIGATIONS,
+  ...GHA_DELEGATED_EXTENSION_OBLIGATIONS,
+]);
+const GHA_DELEGATED_OBLIGATION_SET = new Set(GHA_DELEGATED_OBLIGATIONS);
 
 const TIMEOUT_SECONDS = Object.freeze({
   repoChecks: 900,
@@ -619,7 +633,7 @@ function buildTasksFromObligations({
   repoDir,
   changedFiles,
 }) {
-  const rows = doc.obligations.filter(row => !GHA_DELEGATED_CI_OBLIGATION_SET.has(row.id));
+  const rows = doc.obligations.filter(row => !GHA_DELEGATED_OBLIGATION_SET.has(row.id));
   const tasks = [];
   const usedKeys = new Set();
   const seenRawKeys = new Set();

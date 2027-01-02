@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as canonical from '@kilocode/session-ingest-contracts';
 import type * as SessionIngestContracts from '@kilocode/session-ingest-contracts';
-import { MAX_GIT_BRANCH_LENGTH as mirrored } from './git-branch.js';
+import { branchNameSchema, MAX_GIT_BRANCH_LENGTH as mirrored } from './git-branch.js';
 
 describe('git branch max length parity', () => {
   it('keeps the wrapper-safe mirror equal to the canonical constant', () => {
@@ -29,5 +29,43 @@ describe('git branch max length parity', () => {
       vi.doUnmock('@kilocode/session-ingest-contracts');
       vi.resetModules();
     }
+  });
+});
+
+describe('git branch validation parity', () => {
+  const cases = [
+    { branch: 'feature/alex+metadata@v2,fix=1#manual', valid: true },
+    { branch: 'release/v1.2.3', valid: true },
+    { branch: 'a'.repeat(255), valid: true },
+    { branch: '', valid: false },
+    { branch: 'a'.repeat(256), valid: false },
+    { branch: '@', valid: false },
+    { branch: '-leading-dash', valid: false },
+    { branch: '/leading-slash', valid: false },
+    { branch: 'trailing-slash/', valid: false },
+    { branch: 'trailing-dot.', valid: false },
+    { branch: 'double..dot', valid: false },
+    { branch: 'double//slash', valid: false },
+    { branch: 'at@{brace', valid: false },
+    { branch: 'feature/unsafe space', valid: false },
+    { branch: 'feature/del\u007fchar', valid: false },
+    { branch: 'feature/unsafe~tilde', valid: false },
+    { branch: 'feature/unsafe^caret', valid: false },
+    { branch: 'feature/unsafe:colon', valid: false },
+    { branch: 'feature/unsafe?question', valid: false },
+    { branch: 'feature/unsafe*star', valid: false },
+    { branch: 'feature/unsafe[bracket', valid: false },
+    { branch: 'feature/unsafe\\backslash', valid: false },
+    { branch: "feature/unsafe'quote", valid: false },
+    { branch: 'feature/.hidden', valid: false },
+    { branch: 'feature/name.lock', valid: false },
+  ];
+
+  it.each(cases)('matches the canonical validator for $branch', ({ branch, valid }) => {
+    expect(branchNameSchema.safeParse(branch).success).toBe(valid);
+    expect(canonical.shellSafeGitBranchNameSchema.safeParse(branch).success).toBe(valid);
+    expect(branchNameSchema.safeParse(branch).success).toBe(
+      canonical.shellSafeGitBranchNameSchema.safeParse(branch).success
+    );
   });
 });

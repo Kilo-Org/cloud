@@ -928,6 +928,12 @@ describe('Cloud Agent authority contract', () => {
     {
       requestedEnvironment: {
         id: organizationId,
+        repositories: [{ repoFullName: 'acme/other', branch: "feature/unsafe'quote" }],
+      },
+    },
+    {
+      requestedEnvironment: {
+        id: organizationId,
         repositories: Array.from({ length: 101 }, () => ({ repoFullName: 'acme/other' })),
       },
     },

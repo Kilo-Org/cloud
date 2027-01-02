@@ -306,7 +306,292 @@ const liveLengths = new WeakMap<StoredMessage, number>();
 const entryLengths = new WeakMap<NativeSnapshotMessage, number>();
 
 /** Live characters held by one transcript array, tracked as projection results pass through. */
-const transcriptLengths = new WeakMap<readonly NativeSnapshotMessage[], number>();
+const transcriptLengths = new WeakMap<object, number>();
+
+/** Bounded, time-limited index caches for immutable projection arrays. */
+type ProjectionLookup = {
+  at: number;
+  messageIndices?: Map<string, number>;
+  textOrdinals?: Map<number, number>;
+  reasoningOrdinals?: Map<number, number>;
+  tools?: Map<string, number>;
+};
+
+const PROJECTION_LOOKUP_MAX_ENTRIES = 128;
+const PROJECTION_LOOKUP_TTL_MS = 30_000;
+const projectionLookups = new Map<object, ProjectionLookup>();
+
+function invalidateProjectionLookup(array: object | undefined): void {
+  if (array !== undefined) projectionLookups.delete(array);
+}
+
+function readProjectionLookup(array: object | undefined): ProjectionLookup | undefined {
+  if (array === undefined) return undefined;
+  const entry = projectionLookups.get(array);
+  if (entry === undefined) return undefined;
+  if (Date.now() - entry.at > PROJECTION_LOOKUP_TTL_MS) {
+    projectionLookups.delete(array);
+    return undefined;
+  }
+  // Refresh the least-recently-used position.
+  projectionLookups.delete(array);
+  projectionLookups.set(array, entry);
+  return entry;
+}
+
+function writeProjectionLookup(array: object, entry: Omit<ProjectionLookup, 'at'>): void {
+  projectionLookups.delete(array);
+  projectionLookups.set(array, { at: Date.now(), ...entry });
+  while (projectionLookups.size > PROJECTION_LOOKUP_MAX_ENTRIES) {
+    const oldest = projectionLookups.keys().next().value;
+    if (oldest === undefined) break;
+    projectionLookups.delete(oldest);
+  }
+}
+
+/**
+ * Structural sharing for immutable projection arrays. A proxy over a shared snapshot base plus
+ * sparse overrides keeps previous projections intact and makes single-entry updates cheap,
+ * while remaining an ordinary array for indexing, iteration, serialization and array methods.
+ */
+type ArrayOverlayState = {
+  base: readonly unknown[];
+  overrides: Map<number, unknown>;
+  holes: Set<number>;
+  length: number;
+  target: unknown[];
+};
+
+const arrayOverlays = new WeakMap<object, ArrayOverlayState>();
+
+function arrayIndexKey(key: string): number | undefined {
+  if (key.length === 0 || key.length > 10) return undefined;
+  const first = key.charCodeAt(0);
+  if (first < 48 || first > 57) return undefined;
+  if (key.length > 1 && first === 48) return undefined;
+  const index = Number(key);
+  if (!Number.isSafeInteger(index) || index >= 4294967295) return undefined;
+  return index;
+}
+
+function createOverlayArray<T>(
+  base: readonly T[],
+  overrides: Map<number, T>,
+  holes: Set<number>,
+  length: number
+): T[] {
+  const target: T[] = [];
+  target.length = length;
+  const state = {
+    base: base as readonly unknown[],
+    overrides: overrides as Map<number, unknown>,
+    holes,
+    length,
+    target: target as unknown[],
+  };
+  const invalidate = () => {
+    invalidateProjectionLookup(proxy);
+    transcriptLengths.delete(proxy);
+  };
+  const present = (index: number): boolean => {
+    if (index < 0 || index >= state.length || state.holes.has(index)) return false;
+    if (state.overrides.has(index)) return true;
+    return index < state.base.length && index in state.base;
+  };
+  const valueAt = (index: number): T | undefined => {
+    if (index < 0 || index >= state.length || state.holes.has(index)) return undefined;
+    if (state.overrides.has(index)) return state.overrides.get(index) as T;
+    if (index < state.base.length) return state.base[index] as T;
+    return undefined;
+  };
+  const setLength = (next: number) => {
+    if (next < state.length) {
+      for (const index of [...state.overrides.keys()]) {
+        if (index >= next) state.overrides.delete(index);
+      }
+      for (const index of [...state.holes]) {
+        if (index >= next) state.holes.delete(index);
+      }
+    }
+    state.length = next;
+    if (state.target.length !== next) state.target.length = next;
+  };
+  const handler: ProxyHandler<T[]> = {
+    get(t, key, receiver) {
+      if (key === 'length') return state.length;
+      if (typeof key === 'string') {
+        const index = arrayIndexKey(key);
+        if (index !== undefined) return valueAt(index);
+      }
+      return Reflect.get(t, key, receiver);
+    },
+    has(t, key) {
+      if (key === 'length') return true;
+      if (typeof key === 'string') {
+        const index = arrayIndexKey(key);
+        if (index !== undefined) return present(index);
+      }
+      return Reflect.has(t, key);
+    },
+    ownKeys(t) {
+      const keys: (string | symbol)[] = [];
+      for (let index = 0; index < state.length; index++) {
+        if (present(index)) keys.push(String(index));
+      }
+      keys.push('length');
+      for (const key of Reflect.ownKeys(t)) {
+        if (key !== 'length') keys.push(key);
+      }
+      return keys;
+    },
+    getOwnPropertyDescriptor(t, key) {
+      if (key === 'length') return Reflect.getOwnPropertyDescriptor(t, 'length');
+      if (typeof key === 'string') {
+        const index = arrayIndexKey(key);
+        if (index !== undefined) {
+          if (!present(index)) return undefined;
+          return {
+            value: valueAt(index),
+            writable: true,
+            enumerable: true,
+            configurable: true,
+          };
+        }
+      }
+      return Reflect.getOwnPropertyDescriptor(t, key);
+    },
+    defineProperty(t, key, descriptor) {
+      if (key === 'length') {
+        if (descriptor.value === undefined) return false;
+        const next = Number(descriptor.value);
+        if (!Number.isInteger(next) || next < 0 || next >= 4294967296) return false;
+        setLength(next);
+        invalidate();
+        return true;
+      }
+      if (typeof key === 'string') {
+        const index = arrayIndexKey(key);
+        if (index !== undefined) {
+          if (!('value' in descriptor)) return false;
+          state.holes.delete(index);
+          state.overrides.set(index, descriptor.value as T);
+          if (index >= state.length) {
+            state.length = index + 1;
+            state.target.length = state.length;
+          }
+          invalidate();
+          return true;
+        }
+      }
+      return Reflect.defineProperty(t, key, descriptor);
+    },
+    set(t, key, value) {
+      if (key === 'length') {
+        if (!Number.isInteger(value) || (value as number) < 0 || (value as number) >= 4294967296)
+          return false;
+        setLength(value as number);
+        invalidate();
+        return true;
+      }
+      if (typeof key === 'string') {
+        const index = arrayIndexKey(key);
+        if (index !== undefined) {
+          state.holes.delete(index);
+          state.overrides.set(index, value);
+          if (index >= state.length) {
+            state.length = index + 1;
+            state.target.length = state.length;
+          }
+          invalidate();
+          return true;
+        }
+      }
+      return Reflect.set(t, key, value);
+    },
+    deleteProperty(t, key) {
+      if (typeof key === 'string') {
+        const index = arrayIndexKey(key);
+        if (index !== undefined) {
+          if (index >= state.length) return true;
+          state.overrides.delete(index);
+          if (index < state.base.length) state.holes.add(index);
+          else state.holes.delete(index);
+          invalidate();
+          return true;
+        }
+      }
+      return Reflect.deleteProperty(t, key);
+    },
+  };
+  const proxy = new Proxy(target, handler);
+  arrayOverlays.set(proxy, state);
+  return proxy;
+}
+
+function isOverlayArray(array: readonly unknown[]): boolean {
+  return arrayOverlays.has(array);
+}
+
+/** Copies an array through its shared overlay when possible, snapshotting external arrays once. */
+function createOverlayCopy<T>(source: readonly T[] | undefined): T[] {
+  if (source === undefined) return createOverlayArray<T>([], new Map(), new Set(), 0);
+  const state = arrayOverlays.get(source);
+  if (state !== undefined) {
+    return createOverlayArray<T>(
+      state.base as readonly T[],
+      new Map(state.overrides as Map<number, T>),
+      new Set(state.holes),
+      state.length
+    );
+  }
+  const base = Array.prototype.slice.call(source) as T[];
+  return createOverlayArray<T>(base, new Map(), new Set(), base.length);
+}
+
+/** Replaces one entry in an immutable projection array without copying its shared base. */
+function replaceOverlayEntry<T>(source: readonly T[], index: number, value: T): T[] {
+  const state = arrayOverlays.get(source);
+  if (state !== undefined) {
+    const overrides = new Map(state.overrides as Map<number, T>);
+    overrides.set(index, value);
+    const holes = new Set(state.holes);
+    holes.delete(index);
+    return createOverlayArray<T>(state.base as readonly T[], overrides, holes, state.length);
+  }
+  const base = Array.prototype.slice.call(source) as T[];
+  const overrides = new Map<number, T>();
+  overrides.set(index, value);
+  return createOverlayArray<T>(base, overrides, new Set(), base.length);
+}
+
+function cloneMap<K, V>(map: Map<K, V> | undefined): Map<K, V> {
+  return map === undefined ? new Map() : new Map(map);
+}
+
+function copyMessageLookup(messages: readonly NativeSnapshotMessage[]): Map<string, number> {
+  const entry = readProjectionLookup(messages);
+  return cloneMap(entry?.messageIndices);
+}
+
+type ContentLookup = {
+  textOrdinals: Map<number, number>;
+  reasoningOrdinals: Map<number, number>;
+  tools: Map<string, number>;
+};
+
+function copyContentLookup(content: readonly StoredContentPart[] | undefined): ContentLookup {
+  const entry = readProjectionLookup(content);
+  return {
+    textOrdinals: cloneMap(entry?.textOrdinals),
+    reasoningOrdinals: cloneMap(entry?.reasoningOrdinals),
+    tools: cloneMap(entry?.tools),
+  };
+}
+
+function writeContentLookup(content: readonly StoredContentPart[], lookup: ContentLookup): void {
+  if (!isOverlayArray(content)) return;
+  writeProjectionLookup(content, lookup);
+}
 
 /** Copies an entry with its new message, recording the live length without reading the message. */
 function withLiveMessage(
@@ -1059,10 +1344,13 @@ export function projectNativeEvent(
       const { data } = event;
       if (data.content.length > NATIVE_MESSAGE_MAX_PARTS) return item;
       const content = boundContentParts(data.content);
+      // Authoritative replacement invalidates indexes for the previous content array.
+      invalidateProjectionLookup(message.content);
       next['content'] = content;
       contentToKeep = content;
     } else {
-      const content = [...(message.content ?? [])];
+      const content = createOverlayCopy(message.content);
+      const contentLookup = copyContentLookup(message.content);
       const kind = event.type.startsWith('session.reasoning.') ? 'reasoning' : 'text';
       if (
         event.type === 'session.text.started' ||
@@ -1073,12 +1361,17 @@ export function projectNativeEvent(
         event.type === 'session.reasoning.ended'
       ) {
         const ordinal = event.data.ordinal;
-        let index: number | undefined;
+        const ordinalLookup =
+          kind === 'reasoning' ? contentLookup.reasoningOrdinals : contentLookup.textOrdinals;
+        let index: number | undefined = ordinalLookup.get(ordinal);
         let seen = 0;
-        for (let position = 0; position < content.length; position++) {
-          if (content[position]?.type === kind && seen++ === ordinal) {
-            index = position;
-            break;
+        if (index === undefined) {
+          for (let position = 0; position < content.length; position++) {
+            if (content[position]?.type === kind && seen++ === ordinal) {
+              index = position;
+              ordinalLookup.set(ordinal, index);
+              break;
+            }
           }
         }
         if (index === undefined) {
@@ -1120,6 +1413,7 @@ export function projectNativeEvent(
                 : boundJson(frontierNative, budget);
             content.push({ ...basePart, native: bounded.value });
           }
+          ordinalLookup.set(ordinal, index);
         }
         touched = index;
         const previous = content[index];
@@ -1181,11 +1475,14 @@ export function projectNativeEvent(
         event.type === 'session.tool.success' ||
         event.type === 'session.tool.failed'
       ) {
-        let index = -1;
-        for (let position = content.length - 1; position >= 0; position--) {
-          if (content[position]?.type === 'tool' && content[position]?.id === event.data.id) {
-            index = position;
-            break;
+        let index = contentLookup.tools.get(event.data.id) ?? -1;
+        if (index === -1) {
+          for (let position = content.length - 1; position >= 0; position--) {
+            if (content[position]?.type === 'tool' && content[position]?.id === event.data.id) {
+              index = position;
+              contentLookup.tools.set(event.data.id, index);
+              break;
+            }
           }
         }
         // A tool whose start was dropped at the part limit has no part to update.
@@ -1204,6 +1501,7 @@ export function projectNativeEvent(
             time: { created: requireCreated(created) },
             state: { status: 'streaming', input: '' },
           });
+          contentLookup.tools.set(started.id, index);
         }
         touched = index;
         const previous = content[index];
@@ -1323,6 +1621,7 @@ export function projectNativeEvent(
       next['content'] = content;
       contentToKeep = content;
       contentReplacement = content;
+      writeContentLookup(content, contentLookup);
     }
     const validated =
       contentReplacement !== undefined
@@ -1345,28 +1644,62 @@ export function projectNativeEvent(
     entryLengths.set(updated, liveLengths.get(validated) ?? 0);
     return updated;
   };
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const item = messages[index];
-    if (!item || item.message.id !== messageID || item.message.type !== 'assistant') continue;
-    const updated = update(item);
-    if (updated === item) return { messages, changed: [] };
-    const oldLength = liveLengths.get(item.message) ?? 0;
-    const newLength = liveLengths.get(updated.message) ?? 0;
-    const baseTotal = transcriptLength(messages);
-    const replaced = mutable ? messages : messages.slice();
-    replaced[index] = updated;
-    const total = Math.max(0, baseTotal - (entryLengths.get(item) ?? oldLength) + newLength);
-    transcriptLengths.set(replaced, total);
-    if (newLength <= oldLength) return { messages: replaced, changed: [updated] };
-    const fitted = fitTranscript(replaced, total);
-    if (fitted.messages === replaced) return { messages: replaced, changed: [updated] };
-    if (mutable) {
-      replaced.splice(0, replaced.length - fitted.messages.length);
-      transcriptLengths.set(replaced, fitted.total);
+  const messageLookup = copyMessageLookup(messages);
+  let index: number | undefined = messageLookup.get(messageID);
+  let item: NativeSnapshotMessage | undefined;
+  if (index !== undefined) {
+    item = messages[index];
+    if (!item || item.message.id !== messageID || item.message.type !== 'assistant') {
+      messageLookup.delete(messageID);
+      index = undefined;
+      item = undefined;
     }
-    return { messages: mutable ? replaced : fitted.messages, changed: undefined };
+  } else {
+    for (let position = messages.length - 1; position >= 0; position--) {
+      const candidate = messages[position];
+      if (
+        !candidate ||
+        candidate.message.id !== messageID ||
+        candidate.message.type !== 'assistant'
+      )
+        continue;
+      index = position;
+      item = candidate;
+      messageLookup.set(messageID, index);
+      break;
+    }
   }
-  return { messages, changed: [] };
+  if (index === undefined || !item) return { messages, changed: [] };
+  const updated = update(item);
+  if (updated === item) return { messages, changed: [] };
+  const oldLength = liveLengths.get(item.message) ?? 0;
+  const newLength = liveLengths.get(updated.message) ?? 0;
+  const baseTotal = transcriptLength(messages);
+  const replaced = mutable ? messages : replaceOverlayEntry(messages, index, updated);
+  if (mutable) replaced[index] = updated;
+  const total = Math.max(0, baseTotal - (entryLengths.get(item) ?? oldLength) + newLength);
+  transcriptLengths.set(replaced, total);
+  const recordTranscriptLookup = () => {
+    if (isOverlayArray(replaced)) {
+      writeProjectionLookup(replaced, { messageIndices: messageLookup });
+    }
+  };
+  if (newLength <= oldLength) {
+    recordTranscriptLookup();
+    return { messages: replaced, changed: [updated] };
+  }
+  const fitted = fitTranscript(replaced, total);
+  if (fitted.messages === replaced) {
+    recordTranscriptLookup();
+    return { messages: replaced, changed: [updated] };
+  }
+  if (mutable) {
+    replaced.splice(0, replaced.length - fitted.messages.length);
+    transcriptLengths.set(replaced, fitted.total);
+    // Trimming shifts every index.
+    invalidateProjectionLookup(replaced);
+  }
+  return { messages: mutable ? replaced : fitted.messages, changed: undefined };
 }
 
 /** Native public events use the runtime's message-updater semantics, not Cloud cursors. */

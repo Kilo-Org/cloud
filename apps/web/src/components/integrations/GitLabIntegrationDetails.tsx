@@ -633,7 +633,7 @@ export function GitLabIntegrationDetails({
                         authType === 'pat'
                           ? `${gitlabInstanceUrl}/-/user_settings/personal_access_tokens`
                           : `${gitlabInstanceUrl}/-/profile/applications`;
-                      window.open(targetUrl, '_blank');
+                      window.open(targetUrl, '_blank', 'noopener,noreferrer');
                     }}
                   >
                     {authType === 'pat' ? (

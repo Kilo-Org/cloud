@@ -519,7 +519,7 @@
       // New-tab links and popups must keep noopener and noreferrer so opened
       // pages cannot reach window.opener. Tests and fixtures exercise invalid
       // shapes and stay outside this rule.
-      "files": ["apps/web/src/components/organizations/**/*.tsx"],
+      "files": ["apps/web/src/components/**/*.tsx"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/*.test.tsx",

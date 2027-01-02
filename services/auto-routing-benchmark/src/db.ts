@@ -2869,18 +2869,22 @@ export async function getRunSummariesForRouter(
   runId: string,
   router: AutoRouter
 ): Promise<BenchmarkModelSummary[] | null> {
-  const run = await drizzle(db)
-    .select({ id: benchmarkRuns.id })
-    .from(benchmarkRuns)
-    .where(
-      and(
-        eq(benchmarkRuns.id, runId),
-        or(eq(benchmarkRuns.router, router), eq(benchmarkRuns.kind, 'classifier'))
+  const orm = drizzle(db);
+  const [runs, summaryRows] = await orm.batch([
+    orm
+      .select({ id: benchmarkRuns.id })
+      .from(benchmarkRuns)
+      .where(
+        and(
+          eq(benchmarkRuns.id, runId),
+          or(eq(benchmarkRuns.router, router), eq(benchmarkRuns.kind, 'classifier'))
+        )
       )
-    )
-    .get();
-  if (!run) return null;
-  return getSummaries(db, runId);
+      .limit(1),
+    orm.select().from(modelSummaries).where(eq(modelSummaries.run_id, runId)),
+  ]);
+  if (!runs[0]) return null;
+  return summaryRows.map(mapSummaryRow);
 }
 
 type RunListFilter = { router?: AutoRouter; kind?: BenchmarkKind; purpose?: BenchmarkRunPurpose };

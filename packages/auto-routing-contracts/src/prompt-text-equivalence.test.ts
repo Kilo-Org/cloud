@@ -39,6 +39,20 @@ function currentPrefix(text: string): string | null {
   return result.userPromptPrefix;
 }
 
+function regexScannedChars<T>(fn: () => T): { result: T; scannedChars: number } {
+  const originalExec = RegExp.prototype.exec;
+  let scannedChars = 0;
+  RegExp.prototype.exec = function (this: RegExp, value: string) {
+    scannedChars += value.length;
+    return originalExec.call(this, value);
+  };
+  try {
+    return { result: fn(), scannedChars };
+  } finally {
+    RegExp.prototype.exec = originalExec;
+  }
+}
+
 const FIXTURE_DIRS = ['apps/web/src/lib/utils/testdata', 'apps/web/src/tests/req_sample'];
 
 function fixtureStrings(): string[] {
@@ -104,6 +118,28 @@ const TOKENS = [
 
 describe('cleanPromptText equivalence with the previous pipeline', () => {
   const previous = previousCleanPromptText();
+
+  it('skips block-stripping regex scans for marker-free prompts', () => {
+    const prompt =
+      'Refactor the billing retry path. ' + 'All retry states stay observable. '.repeat(100);
+    expect(prompt.length).toBeGreaterThan(1000);
+    expect(prompt.startsWith('[')).toBe(false);
+    expect(prompt).not.toMatch(
+      /<(?:task|thinking|environment_details|file|read_file|search_files)/i
+    );
+
+    const plain = regexScannedChars(() => currentPrefix(prompt));
+    expect(plain.result).toBe(prefixFrom(prompt, previous));
+    // One marker precheck and the finalize error-marker scan, plus per-character
+    // finalize checks; the previous task-extraction and six block-stripping
+    // passes would each scan the whole text.
+    expect(plain.scannedChars).toBeLessThanOrEqual(prompt.length * 4);
+
+    const labeledPrompt = `[cmd] Result: ${prompt}`;
+    const labeled = regexScannedChars(() => currentPrefix(labeledPrompt));
+    expect(labeled.result).toBe(prefixFrom(labeledPrompt, previous));
+    expect(labeled.scannedChars).toBeLessThanOrEqual(labeledPrompt.length * 4);
+  });
 
   it('agrees on the request fixtures', () => {
     const strings = fixtureStrings();

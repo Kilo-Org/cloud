@@ -43,10 +43,10 @@ import {
 } from './auth';
 import { AUTH_PATHS, MCP_SCOPE } from './auth/http';
 import {
+  cappedSearchResults,
   callCatalogEndpoint,
   decodeStringifiedInput,
   executeProtectedCall,
-  MAX_RESULT_BYTES,
   requestProtectedCall,
 } from './call';
 import { resourceMetadataUrlOf } from './uts/reader';
@@ -190,7 +190,6 @@ import {
   type OtpSubmitOutcome,
   type ProtectedRequestsApi,
   type SearchAllowance,
-  type SearchResult,
   type SemanticCandidates,
 } from './types';
 import { exceedsDeclaredContentLength, readBoundedReaderBytes } from './bounded-body';
@@ -804,47 +803,6 @@ function toolErrorResult(error: JsonRpcFailure, includeFeedback: boolean): ToolR
       },
     },
   };
-}
-
-/** UTF-8 byte length, the unit `MAX_RESULT_BYTES` measures. */
-function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
-}
-
-/**
- * Serialize search hits so an over-cap payload is still valid JSON.
- *
- * Every hit carries its published input schema, so a 50-row result can pass the
- * tool-result cap. Cutting the serialized text at a byte boundary (what
- * `serializeWithCap` does for the call tool's opaque upstream data) leaves the
- * agent with unparseable JSON and no count of what was dropped. Drop hits from
- * the end instead — the ranking already puts the best matches first — and say
- * in the payload how many were dropped, so nothing is lost silently.
- */
-function cappedSearchResults(results: SearchResult[]): {
-  text: string;
-  truncated: boolean;
-  payload: Record<string, unknown>;
-} {
-  const fullPayload = { results };
-  const full = JSON.stringify(fullPayload);
-  if (utf8ByteLength(full) <= MAX_RESULT_BYTES) {
-    return { text: full, truncated: false, payload: fullPayload };
-  }
-  for (let kept = results.length - 1; kept >= 0; kept -= 1) {
-    const dropped = results.length - kept;
-    const payload = {
-      results: results.slice(0, kept),
-      truncated: true,
-      message: `Dropped ${dropped} of ${results.length} results to stay within the ${MAX_RESULT_BYTES}-byte tool-result cap. Use a narrower query or a lower "limit" to see them.`,
-    };
-    const text = JSON.stringify(payload);
-    if (utf8ByteLength(text) <= MAX_RESULT_BYTES) return { text, truncated: true, payload };
-  }
-  // Unreachable in practice: an empty result list with the drop notice is far
-  // under the cap.
-  const emptyPayload = { results: [], truncated: true };
-  return { text: JSON.stringify(emptyPayload), truncated: true, payload: emptyPayload };
 }
 
 /** JSON object guard used only to recover the JSON-RPC `id` from a malformed envelope. */

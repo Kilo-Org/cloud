@@ -8,6 +8,7 @@ import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/or
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getPlatformIntegrationById, isBotUserAccountAvailable } from '@/lib/bot/platform-helpers';
 import {
+  COMPARE_AND_DELETE_SCRIPT,
   hashLinearBotLinkPepper,
   isStoredLinearBotLinkExpired,
   parseStoredLinearBotLink,
@@ -21,15 +22,6 @@ const LINEAR_LINK_SCAN_PREFIX = 'chat-sdk:cache:identity:linear:';
 const LINEAR_LINK_SCAN_BATCH_SIZE = 100;
 const LINEAR_LINK_SCAN_BUDGET_MS = 2000;
 const LINEAR_LINK_SCAN_MAX_KEYS = 1000;
-const LINEAR_LINK_COMPARE_AND_DELETE_SCRIPT = `
-local deleted = 0
-for i = 1, #KEYS do
-  if redis.call('GET', KEYS[i]) == ARGV[i] then
-    deleted = deleted + redis.call('DEL', KEYS[i])
-  end
-end
-return deleted
-`;
 
 /**
  * Thrown when a Linear link is missing, legacy, expired, revoked, bound to a
@@ -208,7 +200,7 @@ async function deleteLinearLinkIfUnchanged(
   if (observed.rawSnapshot !== null) {
     const client = await getLinearLinkClient(state);
     if (client && typeof client.eval === 'function') {
-      await client.eval(LINEAR_LINK_COMPARE_AND_DELETE_SCRIPT, {
+      await client.eval(COMPARE_AND_DELETE_SCRIPT, {
         keys: [`chat-sdk:cache:${key}`],
         arguments: [observed.rawSnapshot],
       });

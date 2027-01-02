@@ -8,7 +8,7 @@ import {
   ensureMemberOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
-import { captureException, captureMessage } from '@sentry/nextjs';
+import { captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   exchangeLinearOAuthCode,
@@ -55,7 +55,7 @@ import {
   buildIntegrationOAuthRedirectPathFromOwner,
   parseOAuthStateOwner,
   cancelMissingCodeProviderOAuthAttempt,
-  organizationAccessDenialErrorCode,
+  handleOAuthCallbackFailure,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
@@ -562,43 +562,6 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
 
     return install.response;
   } catch (error) {
-    const searchParams = request.nextUrl.searchParams;
-    const state = searchParams.get('state');
-    const verified = state ? await verifyOAuthState(state) : null;
-
-    const denialCode = organizationAccessDenialErrorCode(error);
-    if (denialCode) {
-      return NextResponse.redirect(
-        new URL(
-          buildIntegrationOAuthRedirectPathFromOwner(
-            PLATFORM.LINEAR,
-            verified?.owner,
-            `error=${denialCode}`,
-            verified?.returnTo
-          ),
-          APP_URL
-        )
-      );
-    }
-
-    captureException(error, {
-      tags: {
-        endpoint: 'linear/callback',
-        source: 'linear_oauth',
-      },
-      extra: safeCallbackContext(searchParams),
-    });
-
-    return NextResponse.redirect(
-      new URL(
-        buildIntegrationOAuthRedirectPathFromOwner(
-          PLATFORM.LINEAR,
-          verified?.owner,
-          'error=installation_failed',
-          verified?.returnTo
-        ),
-        APP_URL
-      )
-    );
+    return handleOAuthCallbackFailure(request, PLATFORM.LINEAR, error, 'linear_oauth');
   }
 }

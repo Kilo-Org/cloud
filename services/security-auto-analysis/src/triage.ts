@@ -202,6 +202,8 @@ export async function triageSecurityFinding(params: {
   model: string;
   backendBaseUrl: string;
   organizationId?: string;
+  /** Stable payer identity so the gateway model request can reuse cached catalogs. */
+  payerUserId?: string;
   trace?: TraceContext;
   /** Optional catalog snapshot already fetched by the caller for this launch. */
   prefetchedCatalog?: GatewayCatalog | null;
@@ -221,6 +223,7 @@ export async function triageSecurityFinding(params: {
       backendBaseUrl: params.backendBaseUrl,
       authToken: params.authToken,
       headers,
+      payerUserId: params.payerUserId,
     },
     params.prefetchedCatalog
   );

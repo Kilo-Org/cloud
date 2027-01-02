@@ -179,6 +179,34 @@ const CLASSIFIER_QUESTIONS = {
   },
 } as const;
 
+// The taxonomy is static and large, so serialize it once instead of traversing it
+// on every classifier request.
+const CLASSIFIER_QUESTIONS_JSON = JSON.stringify(CLASSIFIER_QUESTIONS);
+
+function serializeSystemOneRequest(request: unknown): string {
+  if (
+    typeof request !== 'object' ||
+    request === null ||
+    Array.isArray(request) ||
+    (request as { toJSON?: unknown }).toJSON !== undefined ||
+    (request as { questions?: unknown }).questions !== CLASSIFIER_QUESTIONS
+  ) {
+    return JSON.stringify(request);
+  }
+
+  const record = request as Record<string, unknown>;
+  const fields: string[] = [];
+  for (const key of Object.keys(record)) {
+    const value = record[key];
+    if (value === undefined || typeof value === 'function' || typeof value === 'symbol') continue;
+    const serializedValue =
+      value === CLASSIFIER_QUESTIONS ? CLASSIFIER_QUESTIONS_JSON : JSON.stringify(value);
+    if (serializedValue === undefined) continue;
+    fields.push(`${JSON.stringify(key)}:${serializedValue}`);
+  }
+  return `{${fields.join(',')}}`;
+}
+
 export function buildClassifierState(input: NormalizedClassifierInput) {
   return {
     apiKind: input.apiKind,
@@ -405,7 +433,7 @@ async function sendSystemOne(
   model: string,
   options: SystemOneRequestOptions
 ): Promise<Response> {
-  const body = JSON.stringify(request);
+  const body = serializeSystemOneRequest(request);
   const timeoutMs = options.timeoutMs ?? ATTEMPT_TIMEOUT_MS;
   const startedAt = performance.now();
   const firstAttemptTimeoutMs = Math.floor(

@@ -23,7 +23,8 @@ import * as sessionOps from '../../src/dos/session-sync/session';
 import type { Meta } from '../../src/dos/session-sync/session';
 import { initialSummaryFields } from '../../src/dos/session-sync/summary';
 import type { Env } from '../../src/env';
-import type { Principal, SessionStatus, Tenant } from '../../src/protocol';
+import type { SessionNotification } from '../../src/notifications/protocol';
+import type { Change, Principal, SessionStatus, Tenant } from '../../src/protocol';
 import { batch, member, newSessionID, personal, sha256, testEnv } from '../helpers';
 import {
   eraseStsConfig,
@@ -650,6 +651,237 @@ describe('summary delivery guarantees', () => {
         sessionID: fixture.sessionID,
       })
     ).toMatchObject({ ok: true, value: { title: 'Native title' } });
+  });
+
+  it('drops a speculative batch title when a leased attempt rolls back', async () => {
+    const principal = personal(`cache-rollback-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    expect(
+      await stub.register({ principal, sessionID, request: { version: 1, sourceID } })
+    ).toMatchObject({ ok: true });
+
+    const outcome = await runInDurableObject(stub, async instance => {
+      const events: SessionNotification[] = [];
+      const previousNotify = Reflect.get(instance, 'notify');
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      installTenantStubOverrides(instance, {
+        reserve: async () => ({
+          ok: false,
+          error: { code: 'tenant_unavailable', message: 'Synthetic reserve failure' },
+        }),
+      });
+      try {
+        const rejected = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: sessionID,
+                value: { title: 'Speculative title' },
+              },
+            ])
+          ),
+        });
+        const applied = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(batch(sourceID, 0, 1, [])),
+        });
+        return { rejected, applied, events };
+      } finally {
+        Reflect.set(instance, 'notify', previousNotify);
+      }
+    });
+
+    expect(outcome.rejected).toMatchObject({
+      ok: false,
+      error: { code: 'tenant_unavailable' },
+    });
+    expect(outcome.applied).toMatchObject({ ok: true });
+    expect(outcome.events).toHaveLength(1);
+    expect(outcome.events[0]?.session).not.toHaveProperty('title');
+  });
+
+  it('refreshes cached batch titles across hosted rename, clear and generated fallback', async () => {
+    const principal = personal(`cache-hosted-${crypto.randomUUID()}`);
+    const fixture = await hosted(principal, 'Initial override');
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, {
+      tenant: principal.tenant,
+      sessionID: fixture.sessionID,
+    });
+    expect(
+      await stub.register(
+        {
+          principal,
+          sessionID: fixture.sessionID,
+          request: { version: 1, sourceID },
+        },
+        { allocationID: ALLOCATION, producerEpoch: 1 }
+      )
+    ).toMatchObject({ ok: true });
+
+    const titles = await runInDurableObject(stub, async instance => {
+      const events: SessionNotification[] = [];
+      const previousNotify = Reflect.get(instance, 'notify');
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      try {
+        const apply = async (after: number, through: number, changes: Change[]) => {
+          const before = events.length;
+          const applied = await instance.applyBatch(
+            {
+              principal,
+              sessionID: fixture.sessionID,
+              body: JSON.stringify(batch(sourceID, after, through, changes)),
+            },
+            { allocationID: ALLOCATION, producerEpoch: 1 }
+          );
+          expect(applied).toMatchObject({ ok: true });
+          return {
+            event: events.slice(before).find(event => event.type === 'session.updated'),
+          };
+        };
+        const observed: Array<{ title?: string | null; hasTitle: boolean }> = [];
+        const record = async (after: number, through: number, changes: Change[]) => {
+          const { event } = await apply(after, through, changes);
+          observed.push({
+            ...(event?.session.title === undefined ? {} : { title: event.session.title }),
+            hasTitle: event ? 'title' in event.session : false,
+          });
+        };
+
+        await record(0, 1, []);
+        expect(
+          await instance.updateHostedMetadata({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal, title: 'Renamed override' },
+          })
+        ).toMatchObject({ ok: true });
+        await record(1, 2, []);
+
+        expect(
+          await instance.updateHostedMetadata({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal, title: null },
+          })
+        ).toMatchObject({ ok: true });
+        await record(2, 3, []);
+
+        await record(3, 4, [
+          {
+            op: 'put',
+            kind: 'session',
+            id: fixture.sessionID,
+            value: { title: 'CLI title' },
+          },
+        ]);
+
+        await record(4, 5, [
+          {
+            op: 'put',
+            kind: 'session',
+            id: fixture.sessionID,
+            value: { title: 'New session - 2026-01-01T00:00:00.000Z' },
+          },
+        ]);
+
+        expect(
+          await instance.updateHostedMetadata({
+            sessionID: fixture.sessionID,
+            request: { version: 1, principal, generatedTitle: 'Generated title' },
+          })
+        ).toMatchObject({ ok: true });
+        await record(5, 6, []);
+        return observed;
+      } finally {
+        Reflect.set(instance, 'notify', previousNotify);
+      }
+    });
+
+    expect(titles).toEqual([
+      { title: 'Initial override', hasTitle: true },
+      { title: 'Renamed override', hasTitle: true },
+      { hasTitle: false },
+      { title: 'CLI title', hasTitle: true },
+      { title: 'New session - 2026-01-01T00:00:00.000Z', hasTitle: true },
+      { title: 'Generated title', hasTitle: true },
+    ]);
+  });
+
+  it('refreshes the cached batch title when a local session is adopted', async () => {
+    const principal = personal(`cache-adopt-${crypto.randomUUID()}`);
+    const sessionID = newSessionID();
+    const sourceID = crypto.randomUUID();
+    const stub = getSessionSyncDOStub(testEnv, { tenant: principal.tenant, sessionID });
+    expect(
+      await stub.register({ principal, sessionID, request: { version: 1, sourceID } })
+    ).toMatchObject({ ok: true });
+
+    const outcome = await runInDurableObject(stub, async instance => {
+      const events: SessionNotification[] = [];
+      const previousNotify = Reflect.get(instance, 'notify');
+      Reflect.set(instance, 'notify', (_userID: string, event: SessionNotification | undefined) => {
+        if (event) events.push(event);
+      });
+      try {
+        const beforeAdopt = await instance.applyBatch({
+          principal,
+          sessionID,
+          body: JSON.stringify(
+            batch(sourceID, 0, 1, [
+              {
+                op: 'put',
+                kind: 'session',
+                id: sessionID,
+                value: { title: 'Local title' },
+              },
+            ])
+          ),
+        });
+        const adopted = await instance.precreateHostedSession({
+          sessionID,
+          request: {
+            version: 1,
+            principal,
+            allocationID: ALLOCATION,
+            adoptExisting: true,
+            title: 'Adopted title',
+          },
+        });
+        const afterAdopt = await instance.applyBatch(
+          {
+            principal,
+            sessionID,
+            body: JSON.stringify(batch(sourceID, 1, 2, [])),
+          },
+          { allocationID: ALLOCATION, producerEpoch: 1 }
+        );
+        return {
+          beforeAdopt,
+          adopted,
+          afterAdopt,
+          enteredTitle: events[0]?.session.title,
+          adoptedTitle: events.at(-1)?.session.title,
+        };
+      } finally {
+        Reflect.set(instance, 'notify', previousNotify);
+      }
+    });
+
+    expect(outcome.beforeAdopt).toMatchObject({ ok: true });
+    expect(outcome.adopted).toMatchObject({ ok: true, value: { adopted: true } });
+    expect(outcome.afterAdopt).toMatchObject({ ok: true });
+    expect(outcome.enteredTitle).toBe('Local title');
+    expect(outcome.adoptedTitle).toBe('Adopted title');
   });
 
   it('retries a failed summary delivery through the alarm without a new mutation', async () => {

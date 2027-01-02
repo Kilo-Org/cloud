@@ -27,10 +27,18 @@ export async function sessionRetirementForCreation(
   // lock. The parent is shared so sibling writers under one parent do not
   // serialize. Deletion keeps every key exclusive, in the same sorted order.
   await lockWriterRetirementFence(tx, kiloUserId, sessionId, parentSessionId);
-  for (const id of ids) {
-    if (await isSessionRetired(tx, kiloUserId, id)) return { kind: 'retired' };
-  }
-  return { kind: 'available' };
+  const [row] = await tx
+    .select({ sessionId: cli_session_retirements.session_id })
+    .from(cli_session_retirements)
+    .where(
+      and(
+        eq(cli_session_retirements.kilo_user_id, kiloUserId),
+        sql`${cli_session_retirements.session_id} = ANY(${sql.param(ids)}::text[])`
+      )
+    )
+    .limit(1)
+    .for('key share');
+  return row === undefined ? { kind: 'available' } : { kind: 'retired' };
 }
 
 /**

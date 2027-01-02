@@ -32,6 +32,7 @@ import {
   type CatalogRow,
   type ForwardedAuth,
   type ProtectedRequestsApi,
+  type SearchResult,
 } from './types';
 import { traceHeaders, type TraceContext } from './trace';
 import { exceedsDeclaredContentLength, readBoundedReaderBytes } from './bounded-body';
@@ -332,6 +333,59 @@ function fitArrayPrefix(
     candidate = build(array.slice(0, kept), kept);
   }
   return UTF8_ENCODER.encode(candidate).byteLength <= maxBytes ? candidate : null;
+}
+
+/**
+ * Serialize search hits so an over-cap payload is still valid JSON.
+ *
+ * Every hit carries its published input schema, so a 50-row result can pass the
+ * tool-result cap. Cutting the serialized text at a byte boundary (what
+ * `serializeWithCap` does for the call tool's opaque upstream data) leaves the
+ * agent with unparseable JSON and no count of what was dropped. Drop hits from
+ * the end instead — the ranking already puts the best matches first — and say
+ * in the payload how many were dropped, so nothing is lost silently.
+ *
+ * The prefix size is found by binary search: each probe serializes one
+ * candidate, so an over-cap result performs a logarithmic number of bounded
+ * probes instead of rescanning every shorter prefix from the end.
+ */
+export function cappedSearchResults(results: SearchResult[]): {
+  text: string;
+  truncated: boolean;
+  payload: Record<string, unknown>;
+} {
+  const fullPayload = { results };
+  const full = JSON.stringify(fullPayload);
+  if (UTF8_ENCODER.encode(full).byteLength <= MAX_RESULT_BYTES) {
+    return { text: full, truncated: false, payload: fullPayload };
+  }
+  const buildPayload = (kept: number): Record<string, unknown> => {
+    const dropped = results.length - kept;
+    return {
+      results: results.slice(0, kept),
+      truncated: true,
+      message: `Dropped ${dropped} of ${results.length} results to stay within the ${MAX_RESULT_BYTES}-byte tool-result cap. Use a narrower query or a lower "limit" to see them.`,
+    };
+  };
+  let low = 0;
+  let high = results.length - 1;
+  let best: { text: string; payload: Record<string, unknown> } | null = null;
+  while (low <= high) {
+    const kept = Math.floor((low + high) / 2);
+    const payload = buildPayload(kept);
+    const text = JSON.stringify(payload);
+    if (UTF8_ENCODER.encode(text).byteLength <= MAX_RESULT_BYTES) {
+      best = { text, payload };
+      low = kept + 1;
+    } else {
+      high = kept - 1;
+    }
+  }
+  if (best !== null) return { text: best.text, truncated: true, payload: best.payload };
+  // Unreachable in practice: an empty result list with the drop notice is far
+  // under the cap.
+  const emptyPayload = { results: [], truncated: true };
+  return { text: JSON.stringify(emptyPayload), truncated: true, payload: emptyPayload };
 }
 
 /**

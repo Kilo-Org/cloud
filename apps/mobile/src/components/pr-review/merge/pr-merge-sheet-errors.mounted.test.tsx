@@ -125,6 +125,35 @@ describe('PrMergeSheet mounted errors', () => {
     expect(state.merge.mutateAsync).toHaveBeenCalledOnce();
   });
 
+  it('keeps the head-changed notice and block after a connection check settles', async () => {
+    state.merge.error = errorWithCode('revoked', 'PRECONDITION_FAILED');
+    const renderer = await mount({ prRef: gitlab, mergeState: allowed });
+    expect(hosts(renderer, 'PrReviewReconnectNotice')).toHaveLength(1);
+
+    await update(renderer, {
+      prRef: gitlab,
+      mergeState: allowed,
+      headSha: 'b'.repeat(40),
+    });
+    expect(visibleText(renderer)).toContain(
+      'This changed while you were working on it. Reload it and try again.'
+    );
+    expect(button(renderer, 'Merge').props.disabled).toBe(true);
+
+    const notice = hosts(renderer, 'PrReviewReconnectNotice')[0];
+    const onConnectionRestored = notice?.props.onConnectionRestored as (() => void) | undefined;
+    if (typeof onConnectionRestored !== 'function') {
+      throw new TypeError('Reconnect notice has no onConnectionRestored prop');
+    }
+    await act(() => {
+      onConnectionRestored();
+    });
+    expect(visibleText(renderer)).toContain(
+      'This changed while you were working on it. Reload it and try again.'
+    );
+    expect(button(renderer, 'Merge').props.disabled).toBe(true);
+  });
+
   it('localizes the persistence-failure copy instead of showing the raw wire marker', async () => {
     await i18n.changeLanguage('fr');
     const localized = i18n.t(PR_OPERATION_NOT_RECORDED_COPY_KEY);

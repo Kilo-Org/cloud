@@ -330,9 +330,14 @@ export function createVoiceInputController(
     owner: startOwner,
     ...options
   }: VoiceInputStartOptions): Promise<boolean> => {
-    const request: PendingVoiceInputStart = { cancelled: false, owner: startOwner };
+    const engine = options.engine ?? getEngine();
+    const request: PendingVoiceInputStart = {
+      cancelled: false,
+      engine,
+      owner: startOwner,
+    };
     const result = await startQueue.run(request, async current => {
-      const started = await runStart({ ...options, owner: startOwner }, current);
+      const started = await runStart({ ...options, engine, owner: startOwner }, current);
       return started;
     });
     return result;
@@ -389,6 +394,14 @@ export function createVoiceInputController(
       return false;
     }
     return outcome.ok;
+  };
+
+  const abortEngine = (engine: VoiceInputEngineName): void => {
+    startQueue.cancelEngine(engine);
+    if (phase.kind === 'idle' || phase.session.engine !== engine) {
+      return;
+    }
+    abortActive(phase.session);
   };
 
   const abort = async (ownerArg?: string): Promise<boolean> => {
@@ -456,6 +469,7 @@ export function createVoiceInputController(
 
   return {
     abort,
+    abortEngine,
     dispose,
     getSnapshot: () => snapshot,
     refreshAvailability,

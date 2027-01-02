@@ -193,6 +193,7 @@ const isIgnorableSegmentCharacter = (character: string): boolean => {
     code <= 31 ||
     (code >= 127 && code <= 159) ||
     /\s/u.test(character) ||
+    /\p{Cf}/u.test(character) ||
     /\p{Default_Ignorable_Code_Point}/u.test(character)
   );
 };
@@ -221,7 +222,7 @@ const resolveDotSegments = (value: string): string => {
       } else if (stem === '..') {
         resolved.pop();
         lastWasDotSegment = true;
-      } else {
+      } else if (stem !== '') {
         resolved.push(segment);
         lastWasDotSegment = false;
       }

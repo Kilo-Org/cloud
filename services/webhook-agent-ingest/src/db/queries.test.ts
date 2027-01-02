@@ -25,14 +25,6 @@ type AuthorizationRow = {
   membershipId: string | null;
 };
 
-type OrgBotLookupRow = {
-  botUserId: string | null;
-  api_token_pepper: string | null;
-  blocked_at: string | null;
-  blocked_reason: string | null;
-  membershipId: string | null;
-};
-
 function fakeDb<T = AuthorizationRow>(rows: T[]) {
   const chain = {
     select: vi.fn((..._args: unknown[]) => chain),
@@ -98,6 +90,9 @@ describe('findCreatorExecutionAuthorization', () => {
 
     await findCreatorExecutionAuthorization(db, 'org-1', 'user-1');
 
+    const userJoin = renderSql(chain.leftJoin.mock.calls[0]?.[1]);
+    expect(userJoin).toContain('"kilocode_users"."id" =');
+    expect(userJoin).not.toContain('"kilocode_users"."is_bot"');
     const joinCondition = renderSql(chain.leftJoin.mock.calls[1]?.[1]);
     expectActiveServiceAccountExclusion(joinCondition);
     expect(renderSql(chain.where.mock.calls[0]?.[0])).toContain(LIVE_ORGANIZATION_SQL);
@@ -125,9 +120,9 @@ describe('findOrgBotTokenLookup', () => {
   const LOOKUP_ORG_ID = '00000000-0000-4000-8000-000000000001';
 
   it('resolves the live organization, bot user, and direct membership in a single query', async () => {
-    const { db, chain } = fakeDb<OrgBotLookupRow>([
+    const { db, chain } = fakeDb<AuthorizationRow>([
       {
-        botUserId: 'bot-1',
+        userId: 'bot-1',
         api_token_pepper: 'pepper-1',
         blocked_at: null,
         blocked_reason: null,
@@ -148,7 +143,7 @@ describe('findOrgBotTokenLookup', () => {
     });
     expect(chain.select).toHaveBeenCalledTimes(1);
     expect(chain.select.mock.calls[0]?.[0]).toEqual({
-      botUserId: kilocode_users.id,
+      userId: kilocode_users.id,
       api_token_pepper: kilocode_users.api_token_pepper,
       blocked_at: kilocode_users.blocked_at,
       blocked_reason: kilocode_users.blocked_reason,
@@ -163,7 +158,7 @@ describe('findOrgBotTokenLookup', () => {
   });
 
   it('scopes the bot and membership joins to the deterministic bot id', async () => {
-    const { db, chain } = fakeDb<OrgBotLookupRow>([]);
+    const { db, chain } = fakeDb<AuthorizationRow>([]);
 
     await findOrgBotTokenLookup(db, LOOKUP_ORG_ID);
 
@@ -180,15 +175,15 @@ describe('findOrgBotTokenLookup', () => {
   });
 
   it('returns null when the active organization is absent', async () => {
-    const { db } = fakeDb<OrgBotLookupRow>([]);
+    const { db } = fakeDb<AuthorizationRow>([]);
 
     await expect(findOrgBotTokenLookup(db, LOOKUP_ORG_ID)).resolves.toBeNull();
   });
 
   it('reports a missing bot user and missing membership from the organization row', async () => {
-    const { db } = fakeDb<OrgBotLookupRow>([
+    const { db } = fakeDb<AuthorizationRow>([
       {
-        botUserId: null,
+        userId: null,
         api_token_pepper: null,
         blocked_at: null,
         blocked_reason: null,
@@ -203,9 +198,9 @@ describe('findOrgBotTokenLookup', () => {
   });
 
   it('reports a bot user without a direct membership or usable pepper', async () => {
-    const { db } = fakeDb<OrgBotLookupRow>([
+    const { db } = fakeDb<AuthorizationRow>([
       {
-        botUserId: 'bot-1',
+        userId: 'bot-1',
         api_token_pepper: null,
         blocked_at: null,
         blocked_reason: null,

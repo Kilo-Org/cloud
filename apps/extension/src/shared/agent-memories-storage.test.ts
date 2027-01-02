@@ -376,13 +376,17 @@ describe('agent memories storage', () => {
       await loadAgentMemories(storage);
       expect(getItem).toHaveBeenCalledTimes(6);
 
-      invalidateAgentMemoriesCache(storage);
+      callbacks.get(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY)?.();
       await loadAgentMemories(storage);
       expect(getItem).toHaveBeenCalledTimes(8);
 
-      now.mockReturnValue(1_000_000 + AGENT_MEMORIES_CACHE_TTL_MS + 1);
+      invalidateAgentMemoriesCache(storage);
       await loadAgentMemories(storage);
       expect(getItem).toHaveBeenCalledTimes(10);
+
+      now.mockReturnValue(1_000_000 + AGENT_MEMORIES_CACHE_TTL_MS + 1);
+      await loadAgentMemories(storage);
+      expect(getItem).toHaveBeenCalledTimes(12);
     } finally {
       now.mockRestore();
     }
@@ -460,11 +464,15 @@ describe('agent memories storage', () => {
 
       setAccountScope('account-b');
       await expect(loadAgentMemories(storage)).resolves.toStrictEqual([accountBMemory]);
-      // eslint-disable-next-line vitest/prefer-called-times -- Legacy and index watchers both tear down.
-      expect(unwatch).toHaveBeenCalledTimes(2);
+      // eslint-disable-next-line vitest/prefer-called-times -- Legacy, index, and revision watchers all tear down.
+      expect(unwatch).toHaveBeenCalledTimes(3);
       expect(watch).toHaveBeenCalledWith('local:kiloAgentMemories:account-b', expect.any(Function));
       expect(watch).toHaveBeenCalledWith(
         'local:kiloAgentMemoriesIndex:account-b',
+        expect.any(Function)
+      );
+      expect(watch).toHaveBeenCalledWith(
+        'local:kiloAgentMemoriesIndexRevision:account-b',
         expect.any(Function)
       );
       expect(getItem).toHaveBeenCalledTimes(4);
@@ -495,8 +503,8 @@ describe('agent memories storage', () => {
 
     await loadAgentMemories(storages[AGENT_MEMORIES_CACHE_MAX_SIZE]!.storage);
 
-    // eslint-disable-next-line vitest/prefer-called-times -- Legacy and index watchers both tear down.
-    expect(storages[1]?.unwatch).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-times -- Legacy, index, and revision watchers all tear down.
+    expect(storages[1]?.unwatch).toHaveBeenCalledTimes(3);
     expect(storages[0]?.unwatch).not.toHaveBeenCalled();
     expect(storages.at(-1)?.unwatch).not.toHaveBeenCalled();
   });
@@ -525,6 +533,7 @@ describe('agent memories storage', () => {
     expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
       AGENT_MEMORIES_INDEX_STORAGE_KEY,
       AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY,
+      AGENT_MEMORIES_STORAGE_KEY,
     ]);
     expect(setItem.mock.calls.map(([key]) => key)).toStrictEqual([
       memoryItemStoreKey(null, third.id),
@@ -546,6 +555,7 @@ describe('agent memories storage', () => {
     expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
       AGENT_MEMORIES_INDEX_STORAGE_KEY,
       AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY,
+      AGENT_MEMORIES_STORAGE_KEY,
       memoryItemStoreKey(null, 'legacy-2'),
     ]);
     expect(setItem.mock.calls.map(([key]) => key)).toStrictEqual([
@@ -573,13 +583,78 @@ describe('agent memories storage', () => {
     await expect(loadAgentMemoryById(storage, 'missing')).resolves.toBeUndefined();
     expect(getItem.mock.calls.map(([key]) => key)).toStrictEqual([
       memoryItemStoreKey(null, 'missing'),
-      AGENT_MEMORIES_STORAGE_KEY,
+      AGENT_MEMORIES_INDEX_STORAGE_KEY,
     ]);
 
     const legacy: AgentMemory = { ...baseInput, id: 'legacy-only' };
     const legacyStorage = createStorage();
     legacyStorage.values.set(AGENT_MEMORIES_STORAGE_KEY, [legacy]);
     await expect(loadAgentMemoryById(legacyStorage, legacy.id)).resolves.toStrictEqual(legacy);
+  });
+
+  it('recovers from an index whose revision marker lags behind', async () => {
+    const storage = createStorage();
+    const first = await addAgentMemory(storage, { ...baseInput, text: 'first' });
+    const second = await addAgentMemory(storage, { ...baseInput, text: 'second' });
+    storage.values.set(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY, 'stale-revision');
+    invalidateAgentMemoriesCache(storage);
+
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([first, second]);
+    await expect(loadAgentMemoryById(storage, second.id)).resolves.toStrictEqual(second);
+
+    const third = await addAgentMemory(storage, { ...baseInput, text: 'third' });
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([first, second, third]);
+
+    storage.values.set(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY, 'stale-revision');
+    invalidateAgentMemoriesCache(storage);
+    await deleteAgentMemory(storage, first.id);
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([second, third]);
+  });
+
+  it('does not resurrect a deleted memory from a lingering legacy blob', async () => {
+    const storage = createStorage();
+    const kept: AgentMemory = { ...baseInput, id: 'kept' };
+    const deleted: AgentMemory = { ...baseInput, id: 'deleted', text: 'stale copy' };
+    const revision = 'revision-1';
+    storage.values.set(AGENT_MEMORIES_INDEX_STORAGE_KEY, { ids: [kept.id], revision });
+    storage.values.set(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY, revision);
+    storage.values.set(memoryItemStoreKey(null, kept.id), kept);
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [kept, deleted]);
+
+    await expect(loadAgentMemoryById(storage, deleted.id)).resolves.toBeUndefined();
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([kept]);
+
+    const added = await addAgentMemory(storage, { ...baseInput, text: 'added' });
+    await expect(loadAgentMemories(storage)).resolves.toStrictEqual([kept, added]);
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+  });
+
+  it('retries legacy blob cleanup on a later write after removal fails', async () => {
+    const storage = createStorage();
+    const existing: AgentMemory = { ...baseInput, id: 'existing' };
+    const revision = 'revision-1';
+    storage.values.set(AGENT_MEMORIES_INDEX_STORAGE_KEY, { ids: [existing.id], revision });
+    storage.values.set(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY, revision);
+    storage.values.set(memoryItemStoreKey(null, existing.id), existing);
+    storage.values.set(AGENT_MEMORIES_STORAGE_KEY, [existing]);
+
+    const removeItem = storage.removeItem.bind(storage);
+    let failLegacyRemoval = true;
+    storage.removeItem = key => {
+      if (key === AGENT_MEMORIES_STORAGE_KEY && failLegacyRemoval) {
+        throw new Error('legacy removal failed');
+      }
+      return removeItem(key);
+    };
+
+    const added = await addAgentMemory(storage, { ...baseInput, text: 'added' });
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(true);
+
+    failLegacyRemoval = false;
+    await addAgentMemory(storage, { ...baseInput, text: 'second add' });
+    expect(storage.values.has(AGENT_MEMORIES_STORAGE_KEY)).toBe(false);
+    await expect(loadAgentMemories(storage)).resolves.toHaveLength(3);
+    expect(added.id).toBeTruthy();
   });
 
   it('rolls back per-record, index, and revision writes when the commit marker write fails', async () => {

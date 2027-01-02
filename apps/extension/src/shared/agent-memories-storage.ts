@@ -192,6 +192,7 @@ const subscribeToChanges = (
   const watchedGeneration = accountScopeGeneration();
   const memoriesKey = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
   const indexKey = scopedStoreKey(AGENT_MEMORIES_INDEX_STORAGE_KEY);
+  const revisionKey = scopedStoreKey(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY);
   const unwatchers: (() => void)[] = [];
   const onExternalChange = (): void => {
     if (accountScopeGeneration() !== watchedGeneration) {
@@ -204,6 +205,7 @@ const subscribeToChanges = (
   try {
     unwatchers.push(storageArea.watch(memoriesKey, onExternalChange));
     unwatchers.push(storageArea.watch(indexKey, onExternalChange));
+    unwatchers.push(storageArea.watch(revisionKey, onExternalChange));
     entry.watchable = true;
     entry.unwatch = () => {
       for (const unwatch of unwatchers) {
@@ -312,41 +314,39 @@ const loadSnapshotWithEntry = async (
   }
   const indexed = parseMemoryIndex(indexRaw);
   if (indexed !== undefined) {
-    const revisionKey = scopedStoreKey(AGENT_MEMORIES_INDEX_REVISION_STORAGE_KEY);
-    const revisionRaw = await storageArea.getItem(revisionKey);
+    /*
+     * A parsable index is authoritative even when its revision marker lags behind
+     * an interrupted commit. The records it lists were written before the index,
+     * so serving them recovers the committed memories instead of falling back to
+     * an empty legacy store and caching that empty snapshot.
+     */
+    const keys = indexed.ids.map(id => memoryItemStoreKey(account, id));
+    const raws = await Promise.all(keys.map(key => storageArea.getItem(key)));
     if (accountScopeGeneration() !== accountGeneration) {
       return toSnapshot([]);
     }
-    if (revisionRaw === indexed.revision) {
-      const keys = indexed.ids.map(id => memoryItemStoreKey(account, id));
-      const raws = await Promise.all(keys.map(key => storageArea.getItem(key)));
-      if (accountScopeGeneration() !== accountGeneration) {
-        return toSnapshot([]);
-      }
-      const memories: AgentMemory[] = [];
-      for (const [index, raw] of raws.entries()) {
-        const id = indexed.ids[index];
-        if (id === undefined) {
-          continue;
-        }
+    const memories: AgentMemory[] = [];
+    for (const [index, raw] of raws.entries()) {
+      const id = indexed.ids[index];
+      if (id !== undefined) {
         const memory = parseMemoryRecord(raw, id);
         if (memory !== undefined) {
           memories.push(memory);
         }
       }
-      const value =
-        fresh &&
-        entry.snapshot !== undefined &&
-        entry.snapshot.source === 'index' &&
-        entry.snapshot.raw === indexRaw
-          ? entry.snapshot.value
-          : toSnapshot(memories);
-      if (isEntryCurrent(storageArea, entry, generation)) {
-        entry.snapshot = { raw: indexRaw, source: 'index', value };
-        entry.expiresAt = Date.now() + AGENT_MEMORIES_CACHE_TTL_MS;
-      }
-      return value;
     }
+    const value =
+      fresh &&
+      entry.snapshot !== undefined &&
+      entry.snapshot.source === 'index' &&
+      entry.snapshot.raw === indexRaw
+        ? entry.snapshot.value
+        : toSnapshot(memories);
+    if (isEntryCurrent(storageArea, entry, generation)) {
+      entry.snapshot = { raw: indexRaw, source: 'index', value };
+      entry.expiresAt = Date.now() + AGENT_MEMORIES_CACHE_TTL_MS;
+    }
+    return value;
   }
 
   const key = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
@@ -378,6 +378,71 @@ export const loadAgentMemories = async (
   return snapshot.memories;
 };
 
+const hasPerRecordMemoryValues = async (
+  storageArea: AgentMemoriesStorageArea,
+  {
+    account,
+    accountGeneration,
+    indexedIds,
+  }: {
+    account: string | null;
+    accountGeneration: number;
+    indexedIds: readonly string[];
+  }
+): Promise<boolean | undefined> => {
+  if (indexedIds.length === 0) {
+    return false;
+  }
+  const raws = await Promise.all(
+    indexedIds.map(id => storageArea.getItem(memoryItemStoreKey(account, id)))
+  );
+  if (accountScopeGeneration() !== accountGeneration) {
+    return undefined;
+  }
+  return raws.some(raw => raw !== undefined && raw !== null);
+};
+
+const loadLegacyMemoryFallbackRaw = async (
+  storageArea: AgentMemoriesStorageArea,
+  accountGeneration: number,
+  id: string
+): Promise<{ raw: unknown } | undefined> => {
+  const account = accountScope();
+  const indexKey = scopedStoreKey(AGENT_MEMORIES_INDEX_STORAGE_KEY);
+  const indexRaw = await storageArea.getItem(indexKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return undefined;
+  }
+  const indexed = parseMemoryIndex(indexRaw);
+  if (indexed !== undefined) {
+    if (!indexed.ids.includes(id)) {
+      return undefined;
+    }
+    /*
+     * Only an untouched legacy-written index (no per-record keys exist yet) may fall
+     * back to the legacy collection. Once per-record storage is active, a missing or
+     * corrupt record must not resurface a stale legacy copy.
+     */
+    const hasPerRecordValues = await hasPerRecordMemoryValues(storageArea, {
+      account,
+      accountGeneration,
+      indexedIds: indexed.ids,
+    });
+    if (hasPerRecordValues === undefined || hasPerRecordValues) {
+      return undefined;
+    }
+  }
+  const legacyKey = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
+  const legacyRaw = await storageArea.getItem(legacyKey);
+  if (accountScopeGeneration() !== accountGeneration) {
+    return undefined;
+  }
+  if (legacyRaw === undefined || legacyRaw === null) {
+    return undefined;
+  }
+  return { raw: legacyRaw };
+};
+
 const lookupCachedMemoryById = (
   values: Map<string, CachedMemoryById>,
   id: string
@@ -394,9 +459,8 @@ const lookupCachedMemoryById = (
 
 const cacheMemoryById = (
   entry: MemoriesCacheEntry,
-  raw: unknown,
   id: string,
-  value: AgentMemory | undefined
+  { raw, value }: { raw: unknown; value: AgentMemory | undefined }
 ): void => {
   const values = entry.byId ?? new Map<string, CachedMemoryById>();
   values.delete(id);
@@ -426,7 +490,7 @@ export const loadAgentMemoryById = async (
     }
     if (entry.snapshot !== undefined) {
       const memory = entry.snapshot.value.byId.get(id);
-      cacheMemoryById(entry, entry.snapshot.raw, id, memory);
+      cacheMemoryById(entry, id, { raw: entry.snapshot.raw, value: memory });
       return memory;
     }
   }
@@ -448,17 +512,17 @@ export const loadAgentMemoryById = async (
     }
     const memory = parseMemoryRecord(raw, id);
     if (isEntryCurrent(storageArea, entry, generation)) {
-      cacheMemoryById(entry, raw, id, memory);
+      cacheMemoryById(entry, id, { raw, value: memory });
       entry.expiresAt = Date.now() + AGENT_MEMORIES_CACHE_TTL_MS;
     }
     return memory;
   }
 
-  const legacyKey = scopedStoreKey(AGENT_MEMORIES_STORAGE_KEY);
-  const legacyRaw = await storageArea.getItem(legacyKey);
-  if (accountScopeGeneration() !== accountGeneration) {
+  const legacyFallback = await loadLegacyMemoryFallbackRaw(storageArea, accountGeneration, id);
+  if (legacyFallback === undefined) {
     return undefined;
   }
+  const { raw: legacyRaw } = legacyFallback;
   const cachedById = fresh ? entry.byId : undefined;
   const cached = cachedById?.get(id);
   if (cachedById !== undefined && cached !== undefined && cached.raw === legacyRaw) {
@@ -467,7 +531,7 @@ export const loadAgentMemoryById = async (
   }
   const memory = normalizeAgentMemories(legacyRaw).find(item => item.id === id);
   if (isEntryCurrent(storageArea, entry, generation)) {
-    cacheMemoryById(entry, legacyRaw, id, memory);
+    cacheMemoryById(entry, id, { raw: legacyRaw, value: memory });
     entry.expiresAt = Date.now() + AGENT_MEMORIES_CACHE_TTL_MS;
   }
   return memory;
@@ -517,12 +581,21 @@ const readMemoryWriteState = async (
   if (!isScopeCurrent(scope)) {
     return undefined;
   }
+  const legacyRaw = await storageArea.getItem(scope.memoriesKey);
+  if (!isScopeCurrent(scope)) {
+    return undefined;
+  }
   const previousIndex = parseMemoryIndex(previousIndexRaw);
-  if (previousIndex !== undefined && previousRevisionRaw === previousIndex.revision) {
+  const legacyPresent = legacyRaw !== undefined && legacyRaw !== null;
+  if (previousIndex !== undefined) {
+    /*
+     * When the revision marker lags behind an interrupted commit, trust the index:
+     * its listed records were written before the index was published.
+     */
     return {
       ids: previousIndex.ids,
       legacyMemories: [],
-      legacyPresent: false,
+      legacyPresent,
       migrated: true,
       previousIndex,
       previousIndexRaw,
@@ -530,11 +603,6 @@ const readMemoryWriteState = async (
     };
   }
 
-  const legacyRaw = await storageArea.getItem(scope.memoriesKey);
-  if (!isScopeCurrent(scope)) {
-    return undefined;
-  }
-  const legacyPresent = legacyRaw !== undefined && legacyRaw !== null;
   const legacyMemories = legacyPresent ? normalizeAgentMemories(legacyRaw) : [];
   return {
     ids: legacyMemories.map(memory => memory.id),
@@ -556,9 +624,15 @@ interface MemoryWriteChange {
 
 const commitMemoryWrite = async (
   storageArea: AgentMemoriesStorageArea,
-  scope: MemoryWriteScope,
-  state: MemoryWriteState,
-  change: MemoryWriteChange
+  {
+    change,
+    scope,
+    state,
+  }: {
+    change: MemoryWriteChange;
+    scope: MemoryWriteScope;
+    state: MemoryWriteState;
+  }
 ): Promise<void> => {
   if (!isScopeCurrent(scope)) {
     return;
@@ -575,15 +649,14 @@ const commitMemoryWrite = async (
   }));
   const previousRecordRaw = new Map<string, unknown>();
   for (const { id, key } of touchedKeys) {
-    if (!previousIds.has(id)) {
-      continue;
+    if (previousIds.has(id)) {
+      // eslint-disable-next-line no-await-in-loop -- rollback snapshots touched records before writing.
+      const raw = await storageArea.getItem(key);
+      if (!isScopeCurrent(scope)) {
+        return;
+      }
+      previousRecordRaw.set(key, raw);
     }
-    // eslint-disable-next-line no-await-in-loop -- rollback snapshots touched records before writing.
-    const raw = await storageArea.getItem(key);
-    if (!isScopeCurrent(scope)) {
-      return;
-    }
-    previousRecordRaw.set(key, raw);
   }
 
   const restoreTouchedRecords = async (): Promise<void> => {
@@ -694,11 +767,15 @@ export const saveAgentMemories = async (
       ...(state.migrated ? state.ids : state.legacyMemories.map(memory => memory.id)),
       ...(state.previousIndex?.ids ?? []),
     ]);
-    await commitMemoryWrite(storageArea, scope, state, {
-      ids,
-      put: normalized,
-      removeIds: [...previousIds].filter(id => !targetIds.has(id)),
-      removeLegacy: !state.migrated && state.legacyPresent,
+    await commitMemoryWrite(storageArea, {
+      change: {
+        ids,
+        put: normalized,
+        removeIds: [...previousIds].filter(id => !targetIds.has(id)),
+        removeLegacy: state.legacyPresent,
+      },
+      scope,
+      state,
     });
   });
 };
@@ -735,11 +812,15 @@ export const addAgentMemory = async (
 
     const ids = [...state.ids, memory.id];
     const targetIds = new Set(ids);
-    await commitMemoryWrite(storageArea, scope, state, {
-      ids,
-      put: state.migrated ? [memory] : [...state.legacyMemories, memory],
-      removeIds: (state.previousIndex?.ids ?? []).filter(id => !targetIds.has(id)),
-      removeLegacy: !state.migrated && state.legacyPresent,
+    await commitMemoryWrite(storageArea, {
+      change: {
+        ids,
+        put: state.migrated ? [memory] : [...state.legacyMemories, memory],
+        removeIds: (state.previousIndex?.ids ?? []).filter(id => !targetIds.has(id)),
+        removeLegacy: state.legacyPresent,
+      },
+      scope,
+      state,
     });
   });
   return memory;
@@ -772,11 +853,15 @@ export const deleteAgentMemory = async (
         removeIds.add(previousId);
       }
     }
-    await commitMemoryWrite(storageArea, scope, state, {
-      ids,
-      put: state.migrated ? [] : remaining,
-      removeIds: [...removeIds].filter(itemId => !targetIds.has(itemId)),
-      removeLegacy: !state.migrated && state.legacyPresent,
+    await commitMemoryWrite(storageArea, {
+      change: {
+        ids,
+        put: state.migrated ? [] : remaining,
+        removeIds: [...removeIds].filter(itemId => !targetIds.has(itemId)),
+        removeLegacy: state.legacyPresent,
+      },
+      scope,
+      state,
     });
   });
 };

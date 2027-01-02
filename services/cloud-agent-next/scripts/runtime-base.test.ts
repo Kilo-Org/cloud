@@ -1,5 +1,6 @@
 import { it, expect, vi } from 'vitest';
 import type * as RuntimeReleaseModule from '../src/sandbox-control/runtime-release.js';
+import type * as RuntimeDistributionModule from '../src/shared/runtime-distribution.js';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -7,7 +8,6 @@ import path from 'node:path';
 import { localDirectoryArtifactStore } from './publish-runtime.js';
 import { baseBinaryCheckScript } from '../src/shared/runtime-toolchain.js';
 import { RUNTIME_BASE_ABI } from '../src/sandbox-control/runtime-release.js';
-import { RUNTIME_DISTRIBUTION } from '../src/shared/runtime-distribution.js';
 import {
   RUNTIME_BASE_PLATFORM,
   ensureRuntimeBase,
@@ -17,8 +17,30 @@ import {
   withRuntimeRegistry,
 } from './runtime-base.js';
 
-it('derives the runtime base platform from the shared runtime distribution', () => {
-  expect(RUNTIME_BASE_PLATFORM).toBe(RUNTIME_DISTRIBUTION.platform);
+it('changes the base identity when only the runtime base platform changes', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-base-platform-'));
+  try {
+    await fs.writeFile(
+      path.join(root, 'Dockerfile.containers.runtime-free'),
+      'FROM debian:trixie-slim\n'
+    );
+    const initial = await runtimeBaseInputId(root);
+    vi.resetModules();
+    vi.doMock('../src/shared/runtime-distribution.js', async importOriginal => {
+      const original = await importOriginal<typeof RuntimeDistributionModule>();
+      return {
+        ...original,
+        RUNTIME_DISTRIBUTION: { ...original.RUNTIME_DISTRIBUTION, platform: 'linux/arm64' },
+      };
+    });
+    const changed = await import('./runtime-base.js');
+    expect(changed.RUNTIME_BASE_PLATFORM).toBe('linux/arm64');
+    expect(await changed.runtimeBaseInputId(root)).not.toBe(initial);
+  } finally {
+    vi.doUnmock('../src/shared/runtime-distribution.js');
+    vi.resetModules();
+    await fs.rm(root, { recursive: true, force: true });
+  }
 });
 
 it('publication builds once across wrapper, CLI and Worker changes, then rebuilds for base changes', async () => {
@@ -699,7 +721,9 @@ fi
     const calls = (await fs.readFile(path.join(root, 'trace'), 'utf8')).trim().split('\n');
     expect(calls.filter(call => call.includes(' build '))).toHaveLength(2);
     for (const directory of roots)
-      expect(calls.includes(`${directory} pull --platform linux/amd64 ${first.image}`)).toBe(true);
+      expect(
+        calls.includes(`${directory} pull --platform ${RUNTIME_BASE_PLATFORM} ${first.image}`)
+      ).toBe(true);
   } finally {
     if (previousPath === undefined) delete process.env.PATH;
     else process.env.PATH = previousPath;

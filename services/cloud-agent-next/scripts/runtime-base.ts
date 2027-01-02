@@ -14,6 +14,7 @@ import { RUNTIME_DISTRIBUTION } from '../src/shared/runtime-distribution.js';
 import { sha256 } from './runtime-publication.js';
 
 export const RUNTIME_BASE_PLATFORM = RUNTIME_DISTRIBUTION.platform;
+const [runtimeBaseOs = '', runtimeBaseArchitecture = ''] = RUNTIME_BASE_PLATFORM.split('/');
 const inputLabel = 'io.kilo.runtime-base-input';
 const digestReference = z
   .string()
@@ -196,8 +197,8 @@ export function verifyRuntimeBase(base: RuntimeBase, packageRoot: string): void 
   runRuntimeTool('docker', ['pull', '--platform', base.platform, base.image], packageRoot);
   const inspect = z
     .object({
-      Os: z.literal('linux'),
-      Architecture: z.literal('amd64'),
+      Os: z.literal(runtimeBaseOs),
+      Architecture: z.literal(runtimeBaseArchitecture),
       Config: z.object({ Labels: z.record(z.string(), z.string()) }),
     })
     .parse(

@@ -304,7 +304,9 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
             const onAbort = () => {
               const reason: unknown = signal?.reason;
               restrictedSlot.failed = true;
-              restrictedSlot.timedOut = reason instanceof Error && reason.name === 'TimeoutError';
+              restrictedSlot.timedOut =
+                (reason instanceof Error || reason instanceof DOMException) &&
+                reason.name === 'TimeoutError';
               restrictedSlot.done = true;
               clearInterval(heartbeat);
               if (restrictedInflightReads.get(key) === restrictedSlot) {
@@ -323,7 +325,11 @@ function memoizedPort<Request, Response, Options extends SsoAuthorityOptions = S
               }
               return response;
             } catch (error) {
-              if (!restrictedSlot.done && error instanceof Error && error.name === 'TimeoutError') {
+              if (
+                !restrictedSlot.done &&
+                (error instanceof Error || error instanceof DOMException) &&
+                error.name === 'TimeoutError'
+              ) {
                 restrictedSlot.timedOut = true;
               }
               restrictedSlot.failed = true;

@@ -645,7 +645,10 @@ async function probeObserveDomainSso(
       }
       primaryEmail = resolved;
     } catch (error) {
-      if (error instanceof Error && error.name === 'TimeoutError') {
+      if (
+        (error instanceof Error || error instanceof DOMException) &&
+        error.name === 'TimeoutError'
+      ) {
         reportObservePatDomainSsoTimeout(connection, timeoutMs);
         return;
       }

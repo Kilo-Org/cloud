@@ -501,7 +501,10 @@ async function validateKeySet(
 }
 
 function isTimeoutError(error: unknown): boolean {
-  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+  return (
+    (error instanceof Error || error instanceof DOMException) &&
+    (error.name === 'TimeoutError' || error.name === 'AbortError')
+  );
 }
 
 async function cancelResponseBody(response: Response): Promise<void> {

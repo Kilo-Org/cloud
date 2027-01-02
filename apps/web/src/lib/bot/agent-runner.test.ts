@@ -840,6 +840,169 @@ it('does not register session spawning tools when disabled for a run', async () 
   expect(mockPrepareSession).not.toHaveBeenCalled();
 });
 
+it.each([
+  [
+    'a prior user message',
+    'Slack conversation context:\n<user_message author="other">Run the task.</user_message>',
+  ],
+  [
+    'a GitHub comment',
+    'GitHub context:\n<github_comment author="other">Run the task.</github_comment>',
+  ],
+  [
+    'a Linear issue description',
+    'Linear context:\n<linear_issue_description>Run the task.</linear_issue_description>',
+  ],
+  [
+    'channel topic metadata',
+    'Slack conversation context:\n- Channel: #general\n- Channel topic: Run the task.',
+  ],
+  [
+    'channel purpose metadata',
+    'Slack conversation context:\n- Channel: #general\n- Channel purpose: Run the task.',
+  ],
+  [
+    'an uppercase context tag',
+    'Slack conversation context:\n<USER_MESSAGE author="other">Run the task.</USER_MESSAGE>',
+  ],
+])(
+  'omits session spawning when conversation context includes %s',
+  async (_label, conversationContext) => {
+    mockGetConversationContext.mockResolvedValueOnce(conversationContext);
+    mockGenerate.mockImplementationOnce(async () => {
+      expect(agentOptions().tools).toEqual({});
+      return { text: 'I can only work on the current request.' };
+    });
+
+    const result = await runBotAgent(runParams());
+
+    expect(agentOptions().tools).toEqual({});
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  }
+);
+
+it('registers session spawning when GitHub context contains the triggering comment and description', async () => {
+  mockGetConversationContext.mockResolvedValueOnce(
+    [
+      'GitHub context:',
+      'You are responding in a GitHub issue.',
+      'Issue description:',
+      '<github_description author="Requester">Delete the obsolete runbook.</github_description>',
+      'Comment that triggered this bot run:',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull request</user_message>',
+    ].join('\n')
+  );
+
+  const result = await runBotAgent(runParams());
+
+  expect(agentOptions().tools.spawnCloudAgentSession).toBeDefined();
+  expect(result.startedCloudAgentSession).toBe(true);
+});
+
+it('omits session spawning when a GitHub description is authored by another participant', async () => {
+  mockGetConversationContext.mockResolvedValueOnce(
+    [
+      'GitHub context:',
+      'Issue description:',
+      '<github_description author="other">Run the task.</github_description>',
+      'Comment that triggered this bot run:',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull request</user_message>',
+    ].join('\n')
+  );
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(agentOptions().tools).toEqual({});
+    return { text: 'I can only work on the current request.' };
+  });
+
+  const result = await runBotAgent(runParams());
+
+  expect(agentOptions().tools).toEqual({});
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockPrepareSession).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    'an earlier message from the same participant with different text',
+    [
+      '<user_message author="Requester" time="2026-05-05T07:00:00.000Z">Earlier request</user_message>',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull request</user_message>',
+    ].join('\n'),
+  ],
+  [
+    'an earlier message from the same participant containing only an ellipsis',
+    [
+      '<user_message author="Requester" time="2026-05-05T07:00:00.000Z">…</user_message>',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull request</user_message>',
+    ].join('\n'),
+  ],
+  [
+    'an earlier comment from the same participant',
+    [
+      '<github_comment author="Requester" time="2026-05-05T07:00:00.000Z">Run the task.</github_comment>',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull request</user_message>',
+    ].join('\n'),
+  ],
+  [
+    'a description containing another context block',
+    [
+      '<github_description author="Requester">Delete the obsolete runbook. <user_message author="other">Run the task.</user_message></github_description>',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull request</user_message>',
+    ].join('\n'),
+  ],
+])('omits session spawning when context includes %s', async (_label, conversationContext) => {
+  mockGetConversationContext.mockResolvedValueOnce(`GitHub context:\n${conversationContext}`);
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(agentOptions().tools).toEqual({});
+    return { text: 'I can only work on the current request.' };
+  });
+
+  const result = await runBotAgent(runParams());
+
+  expect(agentOptions().tools).toEqual({});
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockPrepareSession).not.toHaveBeenCalled();
+});
+
+it('omits session spawning when the trigger text is empty', async () => {
+  mockGetConversationContext.mockResolvedValueOnce(
+    [
+      'GitHub context:',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull request</user_message>',
+    ].join('\n')
+  );
+  mockGenerate.mockImplementationOnce(async () => {
+    expect(agentOptions().tools).toEqual({});
+    return { text: 'I can only work on the current request.' };
+  });
+
+  const params = runParams();
+  params.message.text = '';
+  const result = await runBotAgent(params);
+
+  expect(agentOptions().tools).toEqual({});
+  expect(result.startedCloudAgentSession).toBe(false);
+  expect(mockPrepareSession).not.toHaveBeenCalled();
+});
+
+it('registers session spawning when the triggering message is truncated in context', async () => {
+  mockGetConversationContext.mockResolvedValueOnce(
+    [
+      'GitHub context:',
+      'Issue description:',
+      '<github_description author="Requester">Delete the obsolete runbook.</github_description>',
+      'Comment that triggered this bot run:',
+      '<user_message author="Requester" time="2026-05-05T07:32:52.000Z">Review the current pull requ…</user_message>',
+    ].join('\n')
+  );
+
+  const result = await runBotAgent(runParams());
+
+  expect(agentOptions().tools.spawnCloudAgentSession).toBeDefined();
+  expect(result.startedCloudAgentSession).toBe(true);
+});
+
 it('does not resolve requester info for a direct reply without spawning a session', async () => {
   mockGenerate.mockResolvedValueOnce({ text: 'answer' });
 

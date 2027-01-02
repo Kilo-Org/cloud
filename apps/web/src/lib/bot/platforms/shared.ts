@@ -47,6 +47,68 @@ export const UNTRUSTED_CONVERSATION_CONTEXT_TAGS = [
   PROMPT_CONTEXT_TAGS.userMessage,
 ] as const;
 
+const TRUSTED_TRIGGER_CONTEXT_TAGS = new Set<string>([PROMPT_CONTEXT_TAGS.githubDescription]);
+
+function hasConversationContextTag(text: string, tagsPattern: string): boolean {
+  return new RegExp(`</?(?:${tagsPattern})(?=[\\s>/])`, 'i').test(text);
+}
+
+/**
+ * Whether a platform conversation context contains third-party or
+ * provider-authored content that must not be treated as user instructions.
+ * Blocks authored by the triggering participant (including the triggering
+ * message itself) are part of the user's own request and do not block tools.
+ */
+export function hasUntrustedConversationContext(
+  conversationContext: string,
+  triggerAuthors: readonly string[] = [],
+  triggerText = ''
+): boolean {
+  if (!conversationContext) return false;
+  const tags = UNTRUSTED_CONVERSATION_CONTEXT_TAGS.join('|');
+  const trustedAuthors = new Set(
+    triggerAuthors.map(normalizeAuthor).filter((author): author is string => author.length > 0)
+  );
+  const triggerBody = normalizeText(triggerText);
+  let remaining = conversationContext;
+  if (trustedAuthors.size > 0) {
+    const blockPattern = new RegExp(`<((?:${tags}))(?=[\\s>/])([^>]*)>([\\s\\S]*?)</\\1>`, 'gi');
+    remaining = remaining.replace(
+      blockPattern,
+      (block, tag: string, attributes: string, body: string) => {
+        const normalizedTag = tag.toLowerCase();
+        const isTriggerMessage = normalizedTag === PROMPT_CONTEXT_TAGS.userMessage;
+        if (!isTriggerMessage && !TRUSTED_TRIGGER_CONTEXT_TAGS.has(normalizedTag)) return block;
+        const author = /(?:^|\s)author="([^"]*)"/i.exec(attributes)?.[1];
+        if (author === undefined || !trustedAuthors.has(normalizeAuthor(author))) return block;
+        if (hasConversationContextTag(body, tags)) return block;
+        if (isTriggerMessage && !matchesTriggerBody(body, triggerBody)) return block;
+        return '';
+      }
+    );
+  }
+  if (hasConversationContextTag(remaining, tags)) return true;
+  return /^- Channel (?:topic|purpose):/im.test(remaining);
+}
+
+function normalizeAuthor(author: string): string {
+  return author.replace(/[<>"]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function normalizeText(text: string): string {
+  return text.replace(/[<>"]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+function matchesTriggerBody(body: string, triggerBody: string): boolean {
+  if (!triggerBody) return false;
+  const normalizedBody = normalizeText(body);
+  if (!normalizedBody) return false;
+  if (normalizedBody === triggerBody) return true;
+  if (!normalizedBody.endsWith('…')) return false;
+  const prefix = normalizedBody.slice(0, -1);
+  return prefix.length > 0 && triggerBody.length > prefix.length && triggerBody.startsWith(prefix);
+}
+
 /** Escape every closing sequence for `tag` in `text`. Case-insensitive. */
 export function escapeClosingTag(tag: string, text: string): string {
   const replacement = `<\\/${tag}`;

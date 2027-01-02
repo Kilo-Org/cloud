@@ -364,11 +364,15 @@ export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup)
         lines.push(`- Review comment thread id: ${coordinates.reviewCommentId}`);
       }
 
-      lines.push(
-        '',
-        `${itemLabel} description:`,
-        `<${PROMPT_CONTEXT_TAGS.githubDescription} author="${sanitizeForDelimiters(issue.user?.login ?? 'unknown')}">${formatGitHubItemBody(issue)}</${PROMPT_CONTEXT_TAGS.githubDescription}>`
-      );
+      const descriptionBody = issue.body?.trim();
+      lines.push('', `${itemLabel} description:`);
+      if (descriptionBody) {
+        lines.push(
+          `<${PROMPT_CONTEXT_TAGS.githubDescription} author="${sanitizeForDelimiters(issue.user?.login ?? 'unknown')}">${formatGitHubItemBody(issue)}</${PROMPT_CONTEXT_TAGS.githubDescription}>`
+        );
+      } else {
+        lines.push('(No description provided.)');
+      }
 
       if (comments.length > 0) {
         lines.push('', 'Existing GitHub conversation comments (oldest first):', ...comments);

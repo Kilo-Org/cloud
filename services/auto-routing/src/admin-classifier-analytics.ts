@@ -115,6 +115,7 @@ async function queryAnalyticsEngine<RowSchema extends z.ZodType>(
     `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`,
     {
       method: 'POST',
+      redirect: 'manual',
       headers: { Authorization: `Bearer ${apiToken}` },
       body: sql,
     }

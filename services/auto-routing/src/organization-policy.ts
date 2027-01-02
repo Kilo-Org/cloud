@@ -96,7 +96,7 @@ async function fetchPolicy(
     ),
     body: JSON.stringify(request),
     signal: AbortSignal.timeout(DENIED_MODELS_ATTEMPT_TIMEOUT_MS),
-    redirect: production ? 'manual' : undefined,
+    redirect: 'manual',
   });
   if (!res.ok) throw new DeniedModelsResponseError(res.status);
   return AutoRoutingDeniedModelsResponseSchema.parse(await res.json());

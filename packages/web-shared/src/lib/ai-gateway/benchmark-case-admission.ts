@@ -195,7 +195,7 @@ export async function requestBenchmarkAdmission(
       },
       body: JSON.stringify({ phase: 'admit', assignment, usageId: assignment.usageId }),
       signal: AbortSignal.timeout(remaining),
-      ...(sts ? { redirect: 'error' } : {}),
+      redirect: 'error',
     });
   } catch {
     return unavailable;

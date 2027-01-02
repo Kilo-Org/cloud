@@ -89,6 +89,7 @@ async function queryAnalyticsEngine(
 
   const response = await fetch(url, {
     method: 'POST',
+    redirect: 'manual',
     headers: { Authorization: `Bearer ${apiToken}` },
     body: sql,
   });

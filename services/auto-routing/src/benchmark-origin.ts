@@ -54,6 +54,7 @@ function fetchBenchmark(
       },
       currentTraceContext()
     ),
+    redirect: 'manual',
   });
 }
 

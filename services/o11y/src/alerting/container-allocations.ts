@@ -55,6 +55,7 @@ export async function queryContainerAllocations(
   const base = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/containers/applications`;
   const get = async (url: URL) => {
     const response = await fetchFn(url, {
+      redirect: 'manual',
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5_000),
     });

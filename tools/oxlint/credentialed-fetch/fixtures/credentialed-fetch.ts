@@ -5,6 +5,8 @@ const apiKey = 'test-key';
 const init: RequestInit = {};
 
 const authorizationHeaders = (value: string) => ({ authorization: `Bearer ${value}` });
+const withTraceHeaders = (headers: Record<string, string>, _context?: unknown) => headers;
+const service = { fetch };
 
 export async function credentialedFetches() {
   await fetch(url, { headers: { authorization: `Bearer ${token}` } }); // reported
@@ -46,6 +48,27 @@ export async function credentialedFetches() {
 
 export async function parameterCredentialHeaders(authHeaders: Record<string, string>) {
   await fetch(url, { headers: authHeaders }); // reported
+}
+
+export async function injectedAndWrappedCredentialedFetches(
+  fetchImpl: typeof fetch,
+  fetchFn: typeof fetch,
+  fetcher: typeof fetch,
+  deps: {
+    fetchImpl: typeof fetch;
+    fetchFn: typeof fetch;
+    fetcher: typeof fetch;
+  }
+) {
+  await fetchImpl(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  await fetchFn(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  await fetcher(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  await deps.fetchImpl(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  await deps.fetchFn(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  await deps.fetcher(url, { headers: { authorization: `Bearer ${token}` } }); // reported
+  await fetch(url, { headers: withTraceHeaders({ authorization: token }) }); // reported
+  await fetchImpl(url, { headers: withTraceHeaders({ authorization: token }) }); // reported
+  await service.fetch(url, { headers: withTraceHeaders({ authorization: token }) }); // reported
 }
 
 export async function wrappedCredentialedFetches(

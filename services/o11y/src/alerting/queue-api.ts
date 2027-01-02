@@ -17,6 +17,7 @@ export async function fetchQueueApi<TSuccess extends { success: true; result: un
   successSchema: z.ZodType<TSuccess>
 ): Promise<TSuccess> {
   const response = await fetchFn(url, {
+    redirect: 'manual',
     headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(5_000),
   });

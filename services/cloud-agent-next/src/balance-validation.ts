@@ -14,6 +14,7 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { readCloudAgentNextSecret, secretReadFailure } from './secrets.js';
+import { hasRuntimeAuthorizationClaim } from './session/runtime-authorization-persistence.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   CLOUD_AGENT_INSUFFICIENT_CREDITS_MESSAGE,
@@ -107,7 +108,7 @@ export async function validateBalanceOnly(
     });
   const balancePath = isControlToken ? '/api/cloud-agent-next/balance' : '/api/profile/balance';
   let runtimeSecret: string | undefined;
-  if (claims !== null && typeof claims === 'object' && claims.runtimeAuthorization !== undefined) {
+  if (hasRuntimeAuthorizationClaim(claims)) {
     const runtimeBalanceFailure = {
       success: false,
       status: 500,

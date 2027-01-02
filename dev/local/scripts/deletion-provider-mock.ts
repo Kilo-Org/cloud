@@ -4,6 +4,8 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { USER_DELETION_KILOCODE_APP_EMAIL as APP_RELAY_EMAIL } from '../../../packages/web-shared/src/lib/user/deletion-queue/deletion-constants';
+
 const DEFAULT_PORT = 4010;
 const DEFAULT_HOST = '127.0.0.1';
 const RETRY_AFTER_SECONDS = 8;
@@ -223,6 +225,7 @@ function helpText(host: string, port: number): string {
     '  #2001 ok2   #2002 ok3   #2003 ok4',
     '  #1 no requester (ticket_unresolved)',
     '',
+    'Ticket issues use the app-relay requester/message shape with reply-to set to the listed email.',
     'Unknown numeric tickets map to ok+<number>@local.test.',
     '',
   ].join('\n');
@@ -272,7 +275,7 @@ function createDeletionProviderMockState(): {
     if (existing) return existing;
     const email = emailForIssue(number);
     ensureSubscriber(email);
-    const contact = ensureContact(email);
+    ensureContact(email);
     const createdAt = nowIso();
     const issue: Issue = {
       id,
@@ -289,8 +292,14 @@ function createDeletionProviderMockState(): {
           source: 'email',
           is_private: false,
           thread_id: `thread-${number}`,
-          author: { contact: { id: contact.id, email } },
-          email_info: { from_email: email, to_emails: ['support@kilocode.ai'] },
+          author: {
+            contact: { id: contactIdForEmail(APP_RELAY_EMAIL), email: APP_RELAY_EMAIL },
+          },
+          email_info: {
+            from_email: APP_RELAY_EMAIL,
+            to_emails: [APP_RELAY_EMAIL],
+            reply_to_email: email,
+          },
         },
       ],
     };
@@ -343,7 +352,7 @@ function createDeletionProviderMockState(): {
       latest_message_time: issue.messages.at(-1)?.timestamp ?? issue.createdAt,
       number: issue.number,
       tags: issue.tags,
-      requester: { id: contactIdForEmail(issue.email), email: issue.email },
+      requester: { id: contactIdForEmail(APP_RELAY_EMAIL), email: APP_RELAY_EMAIL },
     };
   }
 

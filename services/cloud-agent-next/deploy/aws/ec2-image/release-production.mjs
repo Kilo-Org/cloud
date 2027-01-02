@@ -4,15 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH,
   MAX_RELEASE_BYTES,
   verifyProxyReleaseDigests,
 } from '../../../../sandbox-egress/src/proxy-release.ts';
 import { release, requireRelease } from './rollout.mjs';
-
-// The release job checks out only this directory, sandbox-egress's release contract, and the
-// sandbox-egress package manifest, so it cannot import packages/worker-utils at runtime.
-const AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE = 'byoc-proxy-health';
-const AWS_STACK_PROXY_RELEASE_HEALTH_PATH = '/internal/aws-stack-proxy/health';
 
 // Never propagate provider output, arguments or customer identifiers into Actions logs.
 function aws(args, credentials = {}) {

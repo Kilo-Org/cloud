@@ -9,9 +9,20 @@ import { pathToFileURL } from 'node:url';
 import { buildBundle, parseSystemdUnits } from './build-bundle.mjs';
 import { signProxyRelease } from './sign-proxy-release.mjs';
 import {
+  AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE as RELEASE_HEALTH_AUDIENCE,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH as RELEASE_HEALTH_PATH,
+} from '../../../../sandbox-egress/src/proxy-release.ts';
+import {
+  AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE,
+  AWS_STACK_PROXY_RELEASE_HEALTH_PATH,
   AWS_STACK_PROXY_VM_ADDRESS,
   AWS_STACK_PROXY_VM_PORT,
 } from '../../../../../packages/worker-utils/src/aws-stack-proxy-constants.mjs';
+
+test('release-health constants match the shared stack-proxy contract', () => {
+  assert.equal(RELEASE_HEALTH_AUDIENCE, AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE);
+  assert.equal(RELEASE_HEALTH_PATH, AWS_STACK_PROXY_RELEASE_HEALTH_PATH);
+});
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 

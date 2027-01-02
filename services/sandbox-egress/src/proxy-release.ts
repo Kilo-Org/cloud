@@ -3,6 +3,12 @@ import { createHash, createPublicKey, verify } from 'node:crypto';
 
 export const MAX_RELEASE_BYTES = 16 * 1024 * 1024;
 
+/** The stack proxy's release-health path on the Worker. */
+export const AWS_STACK_PROXY_RELEASE_HEALTH_PATH = '/internal/aws-stack-proxy/health';
+
+/** The release workflow's OIDC audience for the stack proxy's release-health route. */
+export const AWS_STACK_PROXY_RELEASE_HEALTH_AUDIENCE = 'byoc-proxy-health';
+
 const KEY_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const SHA512_PATTERN = /^[a-f0-9]{128}$/;

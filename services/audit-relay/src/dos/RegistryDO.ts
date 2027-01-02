@@ -5,7 +5,7 @@ import { auditRegistryNs, auditStreamNs } from '../env';
 import { ARCHIVE_PREFIX } from '../relay/archive';
 import { errorName } from '../relay/error-name';
 import { assertDoCapability, mintDoCapability, type DoCapabilityEnv } from './capability-auth';
-import { getVerifierDOStub, verifierName } from './VerifierDO';
+import { getVerifierDOStub, isHoleCustody, verifierName, type HoleCustody } from './VerifierDO';
 
 /** Singleton object name for `RegistryDO`, shared by stub helpers and capability binding. */
 export const REGISTRY_DO_NAME = 'registry';
@@ -110,6 +110,29 @@ export const CUSTODY_LIST_PAGE_SIZE = 256;
 
 /** Maximum pages one custody-inventory storage listing may scan before failing closed. */
 export const CUSTODY_LIST_MAX_PAGES = 50;
+
+/** Maximum streams retained in the in-memory STS bundle inventory snapshot. */
+export const STS_BUNDLE_INVENTORY_MAX_ENTRIES = 16384;
+
+/** Maximum age of the in-memory STS bundle inventory snapshot before it is rebuilt. */
+export const STS_BUNDLE_INVENTORY_TTL_MS = 60 * 60 * 1000;
+
+const CUSTODY_STREAM_PREFIX = 'custody_stream:';
+const STS_BUNDLE_STREAM_PATTERN = /^sts:[^:]+:bundle:/;
+
+function isStsBundleStream(stream: string): boolean {
+  return STS_BUNDLE_STREAM_PATTERN.test(stream);
+}
+
+/** Optional reused state an hourly sweep may pass to avoid duplicate per-stream work. */
+export type StsBundleCustodyOptions = {
+  /** Hole custody results freshly produced by the same sweep run, keyed by stream. */
+  prefetchedHoles?: Record<string, HoleCustody>;
+  /** Complete `sts:*:bundle:*` archive inventory already listed by a from-start sweep. */
+  archiveStsStreams?: readonly string[];
+  /** Opt in to the timestamped, size-bounded inventory snapshot owned by this object. */
+  useInventoryCache?: boolean;
+};
 
 /** Minimum elapsed ack-clock time between per-stream receipt prune passes. */
 export const RECEIPT_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
@@ -347,7 +370,11 @@ function mergeAheadRange(
 }
 
 /** Result of applying one stream's ack entries inside a single synchronous transaction. */
-type StreamAckResult = { outcomes: AckOutcome[]; prune: AckPruneRequest | undefined };
+type StreamAckResult = {
+  outcomes: AckOutcome[];
+  prune: AckPruneRequest | undefined;
+  createdAckRow: boolean;
+};
 
 /** The old registry's last archived sequence seeds the read-only hole check. */
 export class RegistryDO extends DurableObject<Env> {
@@ -358,6 +385,7 @@ export class RegistryDO extends DurableObject<Env> {
     retryable(this.prototype.stsBundleCustody);
     retryable(this.prototype.noteCustodyStream);
     retryable(this.prototype.listCustodyStreams);
+    retryable(this.prototype.listCustodyStreamsPage);
     retryable(this.prototype.noteAxiomAcked);
     retryable(this.prototype.noteAxiomAckedBatch);
     retryable(this.prototype.readInfisicalAuditCursor);
@@ -406,7 +434,8 @@ export class RegistryDO extends DurableObject<Env> {
       capability
     );
     if (!isEligibleCustodyStream(stream)) return;
-    await this.ctx.storage.put(`custody_stream:${stream}`, true);
+    await this.ctx.storage.put(`${CUSTODY_STREAM_PREFIX}${stream}`, true);
+    this.#rememberStsBundleStream(stream);
   }
 
   /** Lists every stream in the durable custody inventory, bounded and fail-closed. */
@@ -418,8 +447,101 @@ export class RegistryDO extends DurableObject<Env> {
       REGISTRY_DO_NAME,
       capability
     );
-    const keys = await this.#listBoundedStorageKeys('custody_stream:');
-    return keys.map(key => key.slice('custody_stream:'.length));
+    const keys = await this.#listBoundedStorageKeys(CUSTODY_STREAM_PREFIX);
+    return keys.map(key => key.slice(CUSTODY_STREAM_PREFIX.length));
+  }
+
+  /**
+   * Lists one bounded page of the durable custody inventory. A returned cursor resumes after
+   * the last stream on this page; an undefined cursor means the final page was returned.
+   */
+  async listCustodyStreamsPage(
+    cursor: string | undefined,
+    limit: number,
+    capability?: string
+  ): Promise<{ streams: string[]; cursor: string | undefined }> {
+    await assertDoCapability(
+      this.env,
+      'RegistryDO',
+      'listCustodyStreamsPage',
+      REGISTRY_DO_NAME,
+      capability
+    );
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new TypeError('invalid custody stream page limit');
+    }
+    const listed = await this.ctx.storage.list({
+      prefix: CUSTODY_STREAM_PREFIX,
+      limit: limit + 1,
+      ...(cursor === undefined ? {} : { startAfter: cursor }),
+    });
+    const entries = [...listed.keys()];
+    const hasMore = entries.length > limit;
+    const scanned = hasMore ? entries.slice(0, limit) : entries;
+    const streams = scanned.map(key => key.slice(CUSTODY_STREAM_PREFIX.length));
+    const nextCursor = hasMore ? scanned[scanned.length - 1] : undefined;
+    return { streams, cursor: nextCursor };
+  }
+
+  private stsBundleInventoryCache: { refreshedAt: number; streams: Set<string> } | undefined;
+
+  private stsBundleInventoryVersion = 0;
+
+  /** Applies an explicit inventory mutation or invalidates a snapshot that cannot grow. */
+  #rememberStsBundleStream(stream: string): void {
+    if (!isStsBundleStream(stream)) return;
+    this.stsBundleInventoryVersion += 1;
+    const cache = this.stsBundleInventoryCache;
+    if (cache === undefined || cache.streams.has(stream)) return;
+    if (cache.streams.size >= STS_BUNDLE_INVENTORY_MAX_ENTRIES) {
+      this.stsBundleInventoryCache = undefined;
+      return;
+    }
+    cache.streams.add(stream);
+  }
+
+  /**
+   * Returns the storage-inventory streams for `stsBundleCustody`. Callers opting into the
+   * snapshot reuse it until TTL expiry; a scan that would exceed the size cap bypasses and
+   * invalidates caching rather than storing a truncated inventory.
+   */
+  async #loadStsBundleInventory(useCache: boolean): Promise<ReadonlySet<string>> {
+    if (useCache) {
+      const cached = this.stsBundleInventoryCache;
+      if (cached !== undefined) {
+        if (Date.now() - cached.refreshedAt < STS_BUNDLE_INVENTORY_TTL_MS) {
+          return cached.streams;
+        }
+        this.stsBundleInventoryCache = undefined;
+      }
+    }
+    const version = this.stsBundleInventoryVersion;
+    const [listed, custodyStreams, acked] = await Promise.all([
+      this.#listCustodyKeys('head:'),
+      this.#listCustodyKeys('custody_stream:'),
+      this.#listCustodyKeys('axiom_acked:'),
+    ]);
+    const streams = new Set<string>();
+    const collect = (keys: string[], prefix: string): void => {
+      for (const key of keys) {
+        const stream = key.slice(prefix.length);
+        if (isStsBundleStream(stream)) streams.add(stream);
+      }
+    };
+    // Durable inventories of streams that may hold only DO custody: registered on first
+    // batch/row sight, and every stream with an Axiom ack row. A stream found only here is
+    // still hole-checked and counted, never presumed clean.
+    collect(listed, 'head:');
+    collect(custodyStreams, 'custody_stream:');
+    collect(acked, 'axiom_acked:');
+    if (useCache && this.stsBundleInventoryVersion === version) {
+      if (streams.size <= STS_BUNDLE_INVENTORY_MAX_ENTRIES) {
+        this.stsBundleInventoryCache = { refreshedAt: Date.now(), streams: new Set(streams) };
+      } else {
+        this.stsBundleInventoryCache = undefined;
+      }
+    }
+    return streams;
   }
 
   /**
@@ -468,6 +590,7 @@ export class RegistryDO extends DurableObject<Env> {
     const key = `axiom_acked:${stream}`;
     const throttleKey = pruneThrottleKey(stream);
     let stored = kv.get<AxiomAckState>(key);
+    const initialStored = stored;
     let throttle = stored === undefined ? kv.get<ReceiptPruneThrottle>(throttleKey) : undefined;
     let rowDirty = false;
     let throttleDirty = false;
@@ -591,6 +714,7 @@ export class RegistryDO extends DurableObject<Env> {
       outcomes,
       prune:
         pruneDue && lastThrough !== undefined ? { through: lastThrough, now: pruneNow } : undefined,
+      createdAckRow: initialStored === undefined && stored !== undefined && rowDirty,
     };
   }
 
@@ -633,6 +757,7 @@ export class RegistryDO extends DurableObject<Env> {
     };
     if (existing !== undefined) {
       const result = run(0);
+      if (result.createdAckRow) this.#rememberStsBundleStream(stream);
       const outcome = result.outcomes[0] ?? 'ok';
       if (outcome !== 'overflow') {
         prune(result.prune);
@@ -641,6 +766,7 @@ export class RegistryDO extends DurableObject<Env> {
     }
     // A newer floor can free space. Re-read the row in the transaction after the RPC.
     const result = run(await this.#legacyFloor(stream));
+    if (result.createdAckRow) this.#rememberStsBundleStream(stream);
     const outcome = result.outcomes[0] ?? 'ok';
     if (outcome === 'overflow') throw new Error('axiom ack ahead buffer full');
     prune(result.prune);
@@ -695,7 +821,8 @@ export class RegistryDO extends DurableObject<Env> {
 
     const processGroups = (
       groups: Map<string, { index: number; entry: AxiomAckBatchEntry }[]>,
-      floorFor: (stream: string) => number
+      floorFor: (stream: string) => number,
+      createdAckRows: string[]
     ): void => {
       for (const [stream, items] of groups) {
         const ordered = [...items].sort(
@@ -706,6 +833,7 @@ export class RegistryDO extends DurableObject<Env> {
           floorFor(stream),
           ordered.map(item => item.entry)
         );
+        if (result.createdAckRow) createdAckRows.push(stream);
         for (const [position, item] of ordered.entries()) {
           outcomes[item.index] = { outcome: result.outcomes[position] ?? 'ok' };
         }
@@ -716,7 +844,9 @@ export class RegistryDO extends DurableObject<Env> {
     };
 
     if (hot.size > 0) {
-      this.ctx.storage.transactionSync(() => processGroups(hot, () => 0));
+      const createdAckRows: string[] = [];
+      this.ctx.storage.transactionSync(() => processGroups(hot, () => 0, createdAckRows));
+      for (const stream of createdAckRows) this.#rememberStsBundleStream(stream);
     }
 
     const pending = new Map<string, { index: number; entry: AxiomAckBatchEntry }[]>();
@@ -757,9 +887,11 @@ export class RegistryDO extends DurableObject<Env> {
         floors.set(stream, result.value);
       }
       if (resolved.size > 0) {
+        const createdAckRows: string[] = [];
         this.ctx.storage.transactionSync(() =>
-          processGroups(resolved, stream => floors.get(stream) ?? 0)
+          processGroups(resolved, stream => floors.get(stream) ?? 0, createdAckRows)
         );
+        for (const stream of createdAckRows) this.#rememberStsBundleStream(stream);
       }
     }
 
@@ -894,7 +1026,11 @@ export class RegistryDO extends DurableObject<Env> {
     stream: string,
     holes: { highSeq: number; legacyFloor: number },
     complete: boolean
-  ): { baselineWarming: boolean; effective: { through: number; ahead: [number, number][] } } {
+  ): {
+    baselineWarming: boolean;
+    effective: { through: number; ahead: [number, number][] };
+    createdAckRow: boolean;
+  } {
     const kv = this.ctx.storage.kv;
     const key = `axiom_acked:${stream}`;
     const floor = holes.legacyFloor;
@@ -996,9 +1132,10 @@ export class RegistryDO extends DurableObject<Env> {
       };
       dirty = true;
     }
+    const createdAckRow = dirty && current === undefined;
     if (dirty) kv.put(key, ackState);
     if (deleteThrottle) kv.delete(pruneThrottleKey(stream));
-    return { baselineWarming, effective };
+    return { baselineWarming, effective, createdAckRow };
   }
 
   /**
@@ -1010,7 +1147,10 @@ export class RegistryDO extends DurableObject<Env> {
    * inventories (custody-only actors an archive listing can miss). Any enumeration or
    * per-stream failure throws, so the caller logs no counts at all.
    */
-  async stsBundleCustody(capability?: string): Promise<{
+  async stsBundleCustody(
+    capability?: string,
+    options?: StsBundleCustodyOptions
+  ): Promise<{
     hotCopyParked: number;
     deadLetterAxiomOwed: number;
     directAxiomPending: number;
@@ -1026,64 +1166,68 @@ export class RegistryDO extends DurableObject<Env> {
       capability
     );
     const streams = new Set<string>();
-    let cursor: string | undefined;
-    for (let page = 0; page < 50; page += 1) {
-      const listed = await this.env.AUDIT_ARCHIVE.list({
-        prefix: `${ARCHIVE_PREFIX}sts:`,
-        delimiter: '/',
-        limit: 1000,
-        cursor,
-      });
-      for (const prefix of listed.delimitedPrefixes) {
-        const stream = prefix.slice(ARCHIVE_PREFIX.length, -1);
-        if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
+    if (options?.archiveStsStreams !== undefined) {
+      for (const stream of options.archiveStsStreams) {
+        if (typeof stream === 'string' && isStsBundleStream(stream)) streams.add(stream);
       }
-      cursor = listed.truncated ? listed.cursor : undefined;
-      if (cursor === undefined) break;
-      if (page === 49) throw new Error('sts bundle stream enumeration truncated');
+    } else {
+      let cursor: string | undefined;
+      for (let page = 0; page < 50; page += 1) {
+        const listed = await this.env.AUDIT_ARCHIVE.list({
+          prefix: `${ARCHIVE_PREFIX}sts:`,
+          delimiter: '/',
+          limit: 1000,
+          cursor,
+        });
+        for (const prefix of listed.delimitedPrefixes) {
+          const stream = prefix.slice(ARCHIVE_PREFIX.length, -1);
+          if (isStsBundleStream(stream)) streams.add(stream);
+        }
+        cursor = listed.truncated ? listed.cursor : undefined;
+        if (cursor === undefined) break;
+        if (page === 49) throw new Error('sts bundle stream enumeration truncated');
+      }
     }
-    const [listed, custodyStreams, acked] = await Promise.all([
-      this.#listCustodyKeys('head:'),
-      this.#listCustodyKeys('custody_stream:'),
-      this.#listCustodyKeys('axiom_acked:'),
-    ]);
-    for (const key of listed) {
-      const stream = key.slice('head:'.length);
-      if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
-    }
-    // Durable inventories of streams that may hold only DO custody: registered on first
-    // batch/row sight, and every stream with an Axiom ack row. A stream found only here is
-    // still hole-checked and counted, never presumed clean.
-    for (const key of custodyStreams) {
-      const stream = key.slice('custody_stream:'.length);
-      if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
-    }
-    for (const key of acked) {
-      const stream = key.slice('axiom_acked:'.length);
-      if (/^sts:[^:]+:bundle:/.test(stream)) streams.add(stream);
-    }
+    const inventory = await this.#loadStsBundleInventory(options?.useInventoryCache === true);
+    for (const stream of inventory) streams.add(stream);
     let hotCopyParked = 0;
     let deadLetterAxiomOwed = 0;
     let directAxiomPending = 0;
     let incompleteScans = 0;
     let sequenceHoles = 0;
     const ordered = [...streams];
+    const prefetchedHoles = options?.prefetchedHoles;
     for (let at = 0; at < ordered.length; at += 8) {
       const wave = ordered.slice(at, at + 8);
       const results = await Promise.all(
         wave.map(async stream => {
-          const verifier = getVerifierDOStub(this.env, stream);
-          const [countsCap, checkCap] = await Promise.all([
-            mintDoCapability(this.env, 'StreamDO', 'custodyCounts', stream),
-            mintDoCapability(this.env, 'VerifierDO', 'check', verifierName(stream)),
-          ]);
-          const [counts, holes] = await Promise.all([
-            auditStreamNs(this.env).getByName(stream).custodyCounts(stream, countsCap),
-            verifier.check(stream, checkCap),
-          ]);
+          const prefetched =
+            prefetchedHoles !== undefined &&
+            Object.prototype.hasOwnProperty.call(prefetchedHoles, stream)
+              ? prefetchedHoles[stream]
+              : undefined;
+          const validPrefetched = isHoleCustody(prefetched) ? prefetched : undefined;
+          const countsPromise = (async () => {
+            const countsCap = await mintDoCapability(this.env, 'StreamDO', 'custodyCounts', stream);
+            return auditStreamNs(this.env).getByName(stream).custodyCounts(stream, countsCap);
+          })();
+          const holesPromise =
+            validPrefetched !== undefined
+              ? Promise.resolve(validPrefetched)
+              : (async () => {
+                  const checkCap = await mintDoCapability(
+                    this.env,
+                    'VerifierDO',
+                    'check',
+                    verifierName(stream)
+                  );
+                  return getVerifierDOStub(this.env, stream).check(stream, checkCap);
+                })();
+          const [counts, holes] = await Promise.all([countsPromise, holesPromise]);
           return { stream, counts, holes };
         })
       );
+      const createdAckRows: string[] = [];
       this.ctx.storage.transactionSync(() => {
         for (const { stream, counts, holes } of results) {
           hotCopyParked += counts.hotCopyParked;
@@ -1101,16 +1245,18 @@ export class RegistryDO extends DurableObject<Env> {
           // to the baseline; receipts advance it contiguously from where they left it.
           // Seeding waits for a complete scan: a truncated first sweep must not persist
           // a baseline at a head the archive has not yet proven.
-          const { baselineWarming, effective } = this.#reconcileCustodyAck(
+          const { baselineWarming, effective, createdAckRow } = this.#reconcileCustodyAck(
             stream,
             holes,
             holes.complete
           );
+          if (createdAckRow) createdAckRows.push(stream);
           if (effective.through < holes.highSeq || effective.ahead.length > 0 || baselineWarming) {
             directAxiomPending += 1;
           }
         }
       });
+      for (const stream of createdAckRows) this.#rememberStsBundleStream(stream);
     }
     return {
       hotCopyParked,

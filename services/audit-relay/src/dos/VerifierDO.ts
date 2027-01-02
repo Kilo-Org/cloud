@@ -15,6 +15,7 @@ const RETIRED_SCAN_COMPLETE = 'scan_complete';
 const LEGACY_FLOOR = 'legacy_floor';
 const LAST_PAGE = 'last_hole_page';
 const SWEEP_CURSOR = 'sequence_sweep_cursor';
+const CUSTODY_ACTIVATION_CURSOR = 'custody_activation_cursor';
 export const VERIFIER_COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -26,6 +27,20 @@ export type HoleCustody = {
   highSeq: number;
   legacyFloor: number;
 };
+
+/** Whether an untrusted RPC value is a well-formed per-stream hole custody summary. */
+export function isHoleCustody(value: unknown): value is HoleCustody {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<HoleCustody>;
+  const count = (input: unknown): input is number =>
+    typeof input === 'number' && Number.isSafeInteger(input) && input >= 0;
+  return (
+    typeof candidate.complete === 'boolean' &&
+    count(candidate.unresolvedHoles) &&
+    count(candidate.highSeq) &&
+    count(candidate.legacyFloor)
+  );
+}
 
 function summarizeHoleCustody(state: HoleScanState | undefined, savedFloor = 0): HoleCustody {
   if (state === undefined) {
@@ -330,6 +345,32 @@ export class VerifierDO extends DurableObject<Env> {
     );
     if (cursor === undefined) await this.ctx.storage.delete(SWEEP_CURSOR);
     else await this.ctx.storage.put(SWEEP_CURSOR, cursor);
+  }
+
+  async readCustodyActivationCursor(capability?: string): Promise<string | undefined> {
+    await assertDoCapability(
+      this.env,
+      'VerifierDO',
+      'readCustodyActivationCursor',
+      VERIFIER_COORDINATOR_NAME,
+      capability
+    );
+    return this.ctx.storage.get<string>(CUSTODY_ACTIVATION_CURSOR);
+  }
+
+  async writeCustodyActivationCursor(
+    cursor: string | undefined,
+    capability?: string
+  ): Promise<void> {
+    await assertDoCapability(
+      this.env,
+      'VerifierDO',
+      'writeCustodyActivationCursor',
+      VERIFIER_COORDINATOR_NAME,
+      capability
+    );
+    if (cursor === undefined) await this.ctx.storage.delete(CUSTODY_ACTIVATION_CURSOR);
+    else await this.ctx.storage.put(CUSTODY_ACTIVATION_CURSOR, cursor);
   }
 
   /** Retire any alarm an older verification build scheduled before the cutover. */

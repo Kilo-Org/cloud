@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { type AgentMode } from '@/components/agents/mode-selector';
+import {
+  childTypesOf,
+  findElementByType,
+  findRowHolding,
+  type Node,
+} from '@/components/agents/element-tree.test-helpers';
 import { ChatToolbar } from './chat-toolbar';
 
 vi.mock('react-native', () => ({
@@ -17,55 +23,6 @@ vi.mock('@/components/agents/composer-paste-button', () => ({
 }));
 
 // ── helpers ────────────────────────────────────────────────────────
-type Node = { props?: Record<string, unknown> } | null | undefined | string | number | boolean;
-
-function findElementByType(node: Node, typeName: string): Record<string, unknown> | null {
-  if (node === null || typeof node !== 'object') {
-    return null;
-  }
-  const props = node.props ?? {};
-  const children = props.children;
-  const type = (node as { type?: unknown }).type;
-  if (type === typeName) {
-    return node.props ?? {};
-  }
-  for (const child of Array.isArray(children) ? children : [children]) {
-    const found = findElementByType(child as Node, typeName);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
-function childTypesOf(node: Node): unknown[] {
-  const props = (node as { props?: Record<string, unknown> } | null | undefined)?.props ?? {};
-  const children = props.children;
-  return (Array.isArray(children) ? children : [children]).map(child =>
-    child !== null && typeof child === 'object' ? (child as { type?: unknown }).type : undefined
-  );
-}
-
-/** The row that directly holds every one of `typeNames`, if there is one. */
-function findRowHolding(node: Node, typeNames: string[]): Record<string, unknown> | null {
-  if (node === null || typeof node !== 'object') {
-    return null;
-  }
-  const childTypes = childTypesOf(node);
-  if (typeNames.every(typeName => childTypes.includes(typeName))) {
-    return node.props ?? {};
-  }
-  const props = node.props ?? {};
-  const children = props.children;
-  for (const child of Array.isArray(children) ? children : [children]) {
-    const found = findRowHolding(child as Node, typeNames);
-    if (found) {
-      return found;
-    }
-  }
-  return null;
-}
-
 function defaultProps() {
   return {
     modeControl: { mode: 'code' as AgentMode, onModeChange: vi.fn() },

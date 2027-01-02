@@ -244,7 +244,7 @@ const getIndexArgument = (args: Record<string, unknown>, name: string): number |
  * original length so the model can see how much it did not receive.
  */
 export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult =>
-  toSerializableEvalResult(value, { omitUndefinedValue: true });
+  toSerializableEvalResult(value, { checkFunctionSerializability: true, omitUndefinedValue: true });
 
 const readEvaluateResponse = (response: Record<string, unknown> | undefined): EvalTabResult => {
   const parsed = cdpEvaluateResponseSchema.safeParse(response);

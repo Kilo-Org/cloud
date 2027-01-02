@@ -702,9 +702,11 @@ const EVAL_NOT_SERIALIZABLE_ERROR = 'Eval result was not JSON-serializable.';
 export const toSerializableEvalResult = (
   value: unknown,
   {
+    checkFunctionSerializability = false,
     omitUndefinedValue = false,
     skipSerializabilityCheck = false,
   }: {
+    readonly checkFunctionSerializability?: boolean;
     readonly omitUndefinedValue?: boolean;
     readonly skipSerializabilityCheck?: boolean;
   } = {}
@@ -736,12 +738,18 @@ export const toSerializableEvalResult = (
     return { error: EVAL_NOT_SERIALIZABLE_ERROR, ok: false };
   }
 
-  // Primitives except bigint never throw from JSON.stringify; objects and functions can fail serialization.
-  if (
-    !skipSerializabilityCheck &&
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same untyped eval result: primitives skip the object serializability check; callable values can carry a throwing toJSON.
-    ((typeof value === 'object' && value !== null) || typeof value === 'function')
-  ) {
+  // Primitives except bigint never throw from JSON.stringify; objects always fail
+  // Serialization when cyclic or bigint-bearing; callable values can carry a
+  // Throwing toJSON, which only the browser_evaluate path validated before the
+  // Shared helper existed.
+  const isObject =
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same untyped eval result: primitives skip the object serializability check.
+    typeof value === 'object' && value !== null;
+  const isCallable =
+    checkFunctionSerializability &&
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- callable values can carry a throwing toJSON.
+    typeof value === 'function';
+  if (!skipSerializabilityCheck && (isObject || isCallable)) {
     try {
       JSON.stringify(value);
     } catch {

@@ -606,6 +606,34 @@ describe('tab debugger helpers', () => {
     });
   });
 
+  it('does not JSON.stringify callable scripting eval results', async () => {
+    const value = Object.assign(() => {}, {
+      toJSON: () => {
+        throw new Error('not serializable');
+      },
+    });
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [{ result: value }],
+    };
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let result: Awaited<ReturnType<typeof evalInTabWithScripting>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      result = await evalInTabWithScripting({
+        code: 'return value;',
+        scriptingApi,
+        tabId: 7,
+      });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({ ok: true, value });
+    expect(stringifyCalls).toBe(0);
+  });
+
   it('skips JSON.stringify when requested for scripting eval results', async () => {
     const value = { lines: ['- button "Go" [ref=e1]'], refs: [{ ref: 'e1' }] };
     const scriptingApi: BrowserScriptingApi = {

@@ -26,12 +26,25 @@ import {
   resolveWorkflowStartUrl,
 } from './agent-workflow-tool-runtime';
 import { MAX_WORKFLOW_DESCRIPTION_LENGTH } from '@/src/shared/agent-workflows';
-import { sanitizeMemoryPageTitle } from '@/src/shared/agent-memories';
+import {
+  MAX_MEMORY_NOTE_LENGTH,
+  MAX_MEMORY_TEXT_LENGTH,
+  sanitizeMemoryPageTitle,
+} from '@/src/shared/agent-memories';
 
 // eslint-disable-next-line vitest/prefer-import-in-mock
 vi.mock('@/src/shared/agent-workflow-runner', () => ({
   runWorkflow: vi.fn().mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' }),
 }));
+
+vi.mock('@/src/shared/agent-memories', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/src/shared/agent-memories')>();
+  return {
+    ...actual,
+    MAX_MEMORY_NOTE_LENGTH: 20,
+    MAX_MEMORY_TEXT_LENGTH: 50,
+  };
+});
 
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
 
@@ -1526,6 +1539,35 @@ describe('save_memory', () => {
       'memory',
       expect.objectContaining({ note: 'my note' })
     );
+  });
+
+  it('accepts note and text at the shared limits', async () => {
+    const ctx = createBaseCtx();
+    const result = await executeWorkflowToolCall(
+      createToolCall('save_memory', {
+        note: 'n'.repeat(MAX_MEMORY_NOTE_LENGTH),
+        text: 't'.repeat(MAX_MEMORY_TEXT_LENGTH),
+      }),
+      ctx
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it('rejects note and text one character over the shared limits', async () => {
+    const ctx = createBaseCtx();
+    const longNote = await executeWorkflowToolCall(
+      createToolCall('save_memory', {
+        note: 'n'.repeat(MAX_MEMORY_NOTE_LENGTH + 1),
+        text: 'text',
+      }),
+      ctx
+    );
+    const longText = await executeWorkflowToolCall(
+      createToolCall('save_memory', { text: 't'.repeat(MAX_MEMORY_TEXT_LENGTH + 1) }),
+      ctx
+    );
+    expect(longNote.ok).toBe(false);
+    expect(longText.ok).toBe(false);
   });
 });
 

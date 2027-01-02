@@ -4,7 +4,7 @@ import type * as SessionCreationFenceModule from '../services/session-creation-f
 import type * as LegacyOrganizationSsoModule from '../services/legacy-organization-sso';
 import type * as SessionExportModule from '../services/session-export';
 import type * as WorkerUtils from '@kilocode/worker-utils';
-import type { SQL } from 'drizzle-orm';
+import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 
 vi.mock('cloudflare:workers', () => ({
@@ -112,6 +112,12 @@ function assertionHeaders() {
 
 function queryOf(condition: SQL) {
   return new PgDialect().sqlToQuery(condition);
+}
+
+function expectPreservedTitleUpdatedAt(updateSet: unknown) {
+  const values = updateSet as { title?: unknown; updated_at?: unknown };
+  expect(values.updated_at).toBeInstanceOf(SQL);
+  expect(queryOf(values.updated_at as SQL).sql).toBe('"cli_sessions_v2"."updated_at"');
 }
 
 function persistedRow(overrides: Record<string, unknown> = {}) {
@@ -2353,7 +2359,9 @@ describe('Cloud Agent session scope v2 routes', () => {
     expect(getScopedChildAccessWithEpoch).toHaveBeenCalledTimes(1);
     expect(readCommittedSessionRetirement).toHaveBeenCalledTimes(1);
     expect(resolveScopedChildSession).not.toHaveBeenCalled();
-    expect(updateSets).toContainEqual({ title: 'Renamed', updated_at: existing.updated_at });
+    expect(updateSets).toHaveLength(1);
+    expect(updateSets[0]).toMatchObject({ title: 'Renamed' });
+    expectPreservedTitleUpdatedAt(updateSets[0]);
   });
 
   it('skips session access resolution for a verified export session and enforces expected organization matching', async () => {
@@ -2748,7 +2756,9 @@ describe('Cloud Agent session scope v2 routes', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(updateSets).toContainEqual({ title: 'Renamed', updated_at: existing.updated_at });
+    expect(updateSets).toHaveLength(1);
+    expect(updateSets[0]).toMatchObject({ title: 'Renamed' });
+    expectPreservedTitleUpdatedAt(updateSets[0]);
     expect(updateConditions).toHaveLength(1);
     expect(queryOf(updateConditions[0]).sql).toBe(expectedTitleWhereSql(v2OrganizationId));
     expect(queryOf(updateConditions[0]).params).toEqual([

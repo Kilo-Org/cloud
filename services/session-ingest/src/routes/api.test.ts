@@ -433,7 +433,7 @@ function makeDbFakes() {
 
   // Drizzle update chain: db.update(table).set({}).where().returning()
   const updateResult = vi.fn<() => Promise<unknown>>(async () => undefined);
-  const updateSet = vi.fn(() => update);
+  const updateSet = vi.fn((_values: unknown) => update);
   const updateWhere = vi.fn((_condition: unknown) => update);
   const updateReturning = vi.fn(() => update);
   const update = {
@@ -8088,6 +8088,15 @@ describe('api routes', () => {
       };
     }
 
+    function expectTitleUpdateSet(set: unknown, title: string) {
+      expect(set).toEqual(expect.objectContaining({ title }));
+      const updatedAt = (set as { updated_at?: unknown }).updated_at;
+      expect(updatedAt).toBeInstanceOf(SQL);
+      expect(new PgDialect().sqlToQuery(updatedAt as SQL).sql).toBe(
+        '"cli_sessions_v2"."updated_at"'
+      );
+    }
+
     it('generated applies over NULL title and emits session.updated', async () => {
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -8113,10 +8122,7 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ title: 'Auto Title', applied: true });
-      expect(fns.updateSet).toHaveBeenCalledWith({
-        title: 'Auto Title',
-        updated_at: existingUpdatedAt,
-      });
+      expectTitleUpdateSet(fns.updateSet.mock.calls[0]?.[0], 'Auto Title');
       expect(notifyUserSessionEvent).toHaveBeenCalledWith(
         expect.anything(),
         'usr_test',
@@ -8176,10 +8182,7 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ title: 'Generated', applied: true });
-      expect(fns.updateSet).toHaveBeenCalledWith({
-        title: 'Generated',
-        updated_at: existingUpdatedAt,
-      });
+      expectTitleUpdateSet(fns.updateSet.mock.calls[0]?.[0], 'Generated');
     });
 
     it('generated refused over a rename returns applied:false with no event or update', async () => {
@@ -8258,13 +8261,10 @@ describe('api routes', () => {
       expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     });
 
-    it('non-generated last-write-wins including over a rename', async () => {
+    it('non-generated last-write-wins including over a rename with one update', async () => {
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
       const existingUpdatedAt = '2026-07-30T12:00:00.000Z';
-      fns.selectResult.mockResolvedValueOnce([
-        fullRow({ title: 'Previous Rename', updated_at: existingUpdatedAt }),
-      ]);
       fns.updateResult.mockResolvedValueOnce([
         fullRow({ title: 'CLI Rename', updated_at: existingUpdatedAt }),
       ]);
@@ -8281,10 +8281,9 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ title: 'CLI Rename', applied: true });
-      expect(fns.updateSet).toHaveBeenCalledWith({
-        title: 'CLI Rename',
-        updated_at: existingUpdatedAt,
-      });
+      expect(fns.update).toHaveBeenCalledTimes(1);
+      expect(fns.select).not.toHaveBeenCalled();
+      expectTitleUpdateSet(fns.updateSet.mock.calls[0]?.[0], 'CLI Rename');
       expect(notifyUserSessionEvent).toHaveBeenCalledWith(
         expect.anything(),
         'usr_test',
@@ -8298,6 +8297,7 @@ describe('api routes', () => {
     it('non-generated placeholder does not clobber a real title', async () => {
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.updateResult.mockResolvedValueOnce([]);
       fns.selectResult.mockResolvedValueOnce([fullRow({ title: 'Generated Title' })]);
 
       const app = makeApiApp();
@@ -8312,17 +8312,25 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ applied: false });
-      expect(fns.update).not.toHaveBeenCalled();
+      expect(fns.update).toHaveBeenCalledTimes(1);
+      expect(fns.select).toHaveBeenCalledTimes(1);
+      expect(fns.update.mock.invocationCallOrder[0]).toBeLessThan(
+        fns.select.mock.invocationCallOrder[0]!
+      );
+      const whereArg = fns.updateWhere.mock.calls[0]?.[0] as SQL | undefined;
+      const compiled = new PgDialect().sqlToQuery(whereArg!);
+      expect(compiled.sql).toMatch(/"title"\s+is\s+null/i);
+      expect(compiled.sql).toContain('~');
       expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     });
 
     it('non-generated placeholder cannot win against a concurrently committed real title', async () => {
-      // The select still sees the placeholder, but a real title commits before
-      // this UPDATE; the write predicate must refuse rather than clobber it.
+      // The guarded UPDATE misses after a real title commits; the fallback
+      // ownership read sees the accessible refused session.
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValueOnce([fullRow({ title: defaultTitle })]);
       fns.updateResult.mockResolvedValueOnce([]);
+      fns.selectResult.mockResolvedValueOnce([fullRow({ title: 'Concurrent Rename' })]);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -8336,7 +8344,11 @@ describe('api routes', () => {
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ applied: false });
-      expect(fns.updateWhere).toHaveBeenCalled();
+      expect(fns.update).toHaveBeenCalledTimes(1);
+      expect(fns.select).toHaveBeenCalledTimes(1);
+      expect(fns.update.mock.invocationCallOrder[0]).toBeLessThan(
+        fns.select.mock.invocationCallOrder[0]!
+      );
       const whereArg = fns.updateWhere.mock.calls[0]?.[0] as SQL | undefined;
       expect(whereArg).toBeInstanceOf(SQL);
       const compiled = new PgDialect().sqlToQuery(whereArg!);
@@ -8345,13 +8357,10 @@ describe('api routes', () => {
       expect(notifyUserSessionEvent).not.toHaveBeenCalled();
     });
 
-    it('preserves existing updated_at on title writes', async () => {
+    it('preserves the current database updated_at on title writes', async () => {
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
       const existingUpdatedAt = '2026-07-01T08:00:00.000Z';
-      fns.selectResult.mockResolvedValueOnce([
-        fullRow({ title: 'Before', updated_at: existingUpdatedAt }),
-      ]);
       fns.updateResult.mockResolvedValueOnce([
         fullRow({ title: 'After', updated_at: existingUpdatedAt }),
       ]);
@@ -8367,10 +8376,8 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(200);
-      expect(fns.updateSet).toHaveBeenCalledWith({
-        title: 'After',
-        updated_at: existingUpdatedAt,
-      });
+      expect(fns.select).not.toHaveBeenCalled();
+      expectTitleUpdateSet(fns.updateSet.mock.calls[0]?.[0], 'After');
       expect(notifyUserSessionEvent).toHaveBeenCalledWith(
         expect.anything(),
         'usr_test',
@@ -8405,7 +8412,7 @@ describe('api routes', () => {
     it('returns 404 for unknown session and 400 for invalid body', async () => {
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValueOnce([]);
+      fns.updateResult.mockResolvedValueOnce([]);
 
       const app = makeApiApp();
       const notFound = await app.fetch(
@@ -8417,6 +8424,8 @@ describe('api routes', () => {
         makeTestEnv()
       );
       expect(notFound.status).toBe(404);
+      expect(fns.update).toHaveBeenCalledTimes(1);
+      expect(fns.select).not.toHaveBeenCalled();
 
       const badBody = await app.fetch(
         new Request(`http://local/session/${sessionId}/title`, {
@@ -8430,10 +8439,10 @@ describe('api routes', () => {
     });
 
     it('returns 404 for a session owned by another user', async () => {
-      // Ownership is enforced by the select filter on kilo_user_id; empty result → 404.
+      // Ownership is enforced by the update predicate on kilo_user_id; no row → 404.
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValueOnce([]);
+      fns.updateResult.mockResolvedValueOnce([]);
 
       const app = makeApiApp();
       const res = await app.fetch(
@@ -8445,13 +8454,13 @@ describe('api routes', () => {
         makeTestEnv()
       );
       expect(res.status).toBe(404);
-      expect(fns.update).not.toHaveBeenCalled();
+      expect(fns.update).toHaveBeenCalledTimes(1);
+      expect(fns.select).not.toHaveBeenCalled();
     });
 
-    it('enforces active organization access on legacy title reads and writes', async () => {
+    it('enforces active organization access on legacy title writes', async () => {
       const { db, fns } = makeDbFakes();
       vi.mocked(getWorkerDb).mockReturnValue(db);
-      fns.selectResult.mockResolvedValueOnce([fullRow({ title: 'Previous Rename' })]);
       fns.updateResult.mockResolvedValueOnce([fullRow({ title: 'Legacy Rename' })]);
 
       const app = makeApiApp();
@@ -8465,9 +8474,36 @@ describe('api routes', () => {
       );
 
       expect(res.status).toBe(200);
+      expect(fns.select).not.toHaveBeenCalled();
+      const condition = fns.updateWhere.mock.calls[0]?.[0];
+      expect(condition).toBeInstanceOf(SQL);
+      const compiled = new PgDialect().sqlToQuery(condition as SQL);
+      expect(compiled.sql).toContain('organization_memberships');
+      expect(compiled.sql).toContain('"organizations"');
+      expect(compiled.sql).toMatch(/"organization_id"\s+is\s+null/i);
+    });
+
+    it('enforces active organization access on placeholder refusal fallback reads', async () => {
+      const { db, fns } = makeDbFakes();
+      vi.mocked(getWorkerDb).mockReturnValue(db);
+      fns.updateResult.mockResolvedValueOnce([]);
+      fns.selectResult.mockResolvedValueOnce([fullRow({ title: 'Generated Title' })]);
+
+      const app = makeApiApp();
+      const res = await app.fetch(
+        new Request(`http://local/session/${sessionId}/title`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ title: defaultTitle, generated: false }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ applied: false });
       for (const condition of [
-        fns.selectWhere.mock.calls[0]?.[0],
         fns.updateWhere.mock.calls[0]?.[0],
+        fns.selectWhere.mock.calls[0]?.[0],
       ]) {
         expect(condition).toBeInstanceOf(SQL);
         const compiled = new PgDialect().sqlToQuery(condition as SQL);

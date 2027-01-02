@@ -4,6 +4,7 @@ import {
   native,
   platform,
   resetUnlockMocks,
+  storage,
   unlockRoot,
   unmountUnlock,
 } from '@/components/app-unlock-screen.test-helpers';
@@ -56,6 +57,38 @@ describe('app-root-providers.app-lock', () => {
     }
     expect(await waiter).toBe(false);
     expect(isAppUnlocked()).toBe(false);
+  });
+});
+
+describe('app-root-providers.portal-host', () => {
+  beforeEach(resetUnlockMocks);
+  afterEach(unmountUnlock);
+
+  function portalHosts(): ReactTestInstance[] {
+    return unlockRoot().findAllByType('PortalHost' as ElementType);
+  }
+
+  it('does not mount the portal host while the unlock preference loads', async () => {
+    const read = Promise.withResolvers<string | null>();
+    storage.getItemAsync.mockReturnValueOnce(read.promise);
+
+    await mount();
+
+    expect(portalHosts()).toHaveLength(0);
+  });
+
+  it('does not mount the portal host while the app is locked', async () => {
+    native.authenticateAsync.mockResolvedValue({ success: false, error: 'user_cancel' });
+
+    await mount();
+
+    expect(portalHosts()).toHaveLength(0);
+  });
+
+  it('mounts the portal host once the app is unlocked', async () => {
+    await mount();
+
+    expect(portalHosts()).toHaveLength(1);
   });
 });
 

@@ -13,6 +13,7 @@ import { OfflineBanner } from '@/components/offline-banner';
 import { SheetTouchGuard } from '@/components/sheet-touch-guard';
 import { KeyboardMotionProvider } from '@/components/keyboard-motion-provider';
 import { AppUnlockProvider } from '@/lib/app-unlock-context';
+import { useAppUnlocked } from '@/lib/app-unlock-status-context';
 import { SystemFontScaleProvider } from '@/lib/font-scale/system-font-scale';
 import { AuthProvider } from '@/lib/auth/auth-context';
 import { OrganizationProvider } from '@/lib/organization-context';
@@ -97,6 +98,7 @@ export function AppRootProviders({
  */
 function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
   const modalSurface = useModalSurfacePresented();
+  const appUnlocked = useAppUnlocked();
   return (
     <SheetTouchGuard>
       <View
@@ -112,7 +114,7 @@ function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
         {children}
         <OfflineBanner />
       </View>
-      <PortalHost />
+      {appUnlocked ? <PortalHost /> : null}
     </SheetTouchGuard>
   );
 }

@@ -23,6 +23,7 @@ import { load } from 'js-yaml';
 import { afterSuite, concurrentSuite, registerTest } from './ci/worker-test-harness.mjs';
 
 import { MIGRATION_RECEIPT_JOB_NAMES } from './ci/check-uts-migrations-needed.mjs';
+import { findLatestGreenMainSha } from './ci/find-green-main-sha.mjs';
 import externalWorkloads from '../services/sts/test/repo/external-workloads.json' with { type: 'json' };
 import { jsoncToJson } from './jsonc.mjs';
 
@@ -1565,6 +1566,92 @@ test('Worker detection fetches the base shallowly and installs only for dependen
   const fallback = runStep('Find changed workers', shallow, '');
   assert.equal(fallback.status, 0, fallback.stderr);
   assert.deepEqual(JSON.parse(fallback.outputs.matrix), ['services/alpha', 'services/beta']);
+});
+
+test('require-check-name forwards ancestor ref and commit limit to listCommits', () => {
+  const sha = n => n.toString(16).padStart(40, '0');
+  const repo = 'Kilo-Org/cloud';
+  const target = sha(1);
+  const legacyRun = {
+    head_sha: target,
+    head_branch: 'main',
+    event: 'push',
+    status: 'completed',
+    conclusion: 'success',
+    created_at: '2026-01-01T00:00:00Z',
+  };
+  const checkRun = {
+    name: 'kwf/ci',
+    status: 'completed',
+    conclusion: 'success',
+    app: { id: 6230287 },
+    pull_requests: [],
+    check_suite_id: 1001,
+  };
+  const cases = [
+    {
+      label: 'explicit ancestor and maxCommits',
+      options: { ancestor: 'refs/remotes/origin/main', maxCommits: 12 },
+      expected: ['refs/remotes/origin/main', 12],
+    },
+    {
+      label: 'default ancestor and maxCommits',
+      options: {},
+      expected: ['HEAD', 40],
+    },
+    {
+      label: 'empty ancestor and explicit maxCommits',
+      options: { ancestor: '', maxCommits: 8 },
+      expected: ['HEAD', 8],
+    },
+  ];
+
+  for (const { label, options, expected } of cases) {
+    const calls = [];
+    const ghApi = path => {
+      calls.push(path);
+      if (path === `repos/${repo}/commits/${target}/check-runs?check_name=kwf%2Fci&per_page=100`) {
+        return { check_runs: [checkRun] };
+      }
+      if (path === `repos/${repo}/check-suites/1001`) return { id: 1001, head_branch: 'main' };
+      if (
+        path ===
+        `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${target}&event=push&per_page=100`
+      ) {
+        return { workflow_runs: [legacyRun] };
+      }
+      throw new Error(`unexpected GitHub API path: ${path}`);
+    };
+    const commits = [];
+    const result = findLatestGreenMainSha(
+      {
+        repo,
+        workflow: 'ci.yml',
+        checkName: 'kwf/ci',
+        requireCheckName: true,
+        ...options,
+      },
+      {
+        ghApi,
+        isAncestor: () => true,
+        listCommits: (ref, maxCommits) => {
+          commits.push([ref, maxCommits]);
+          return [target];
+        },
+      }
+    );
+    assert.equal(result, target, `${label}: must return the green commit SHA`);
+    assert.deepEqual(commits, [expected], `${label}: must forward ref and maxCommits`);
+    assert.deepEqual(
+      calls,
+      [
+        `repos/${repo}/commits/${target}/check-runs?check_name=kwf%2Fci&per_page=100`,
+        `repos/${repo}/check-suites/1001`,
+        `repos/${repo}/actions/workflows/ci.yml/runs?head_sha=${target}&event=push&per_page=100`,
+      ],
+      `${label}: must check the trusted Check Run, suite provenance, and ci.yml run`
+    );
+  }
 });
 
 test('successful main CI selects the tested deployment SHA', () => {

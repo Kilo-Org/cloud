@@ -9,6 +9,7 @@ import {
   DEPLOY_TOKEN_DELETES_PER_ALARM,
   DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
   DEPLOY_TOKEN_MINT_BUDGET_MS,
+  DEPLOY_TOKEN_SWEEP_INTERVAL_MS,
   DEPLOY_TOKEN_SWEEP_PAGE_SIZE,
 } from '../../src/constants';
 import { DeployTokenDO, type DeployTokenMintRequest } from '../../src/dos/DeployTokenDO';
@@ -855,6 +856,123 @@ it('clears an already-due pending sweep before page 1 so a newer request is kept
   expect(after.next_sweep_at).toBe(during.pending_sweep_at);
   expect(after.pending_sweep_at).toBeNull();
   expect(after.page).toBeNull();
+});
+
+it('resets a continuation page when a request pulls the next sweep earlier', async () => {
+  const start = 1_800_290_000_000;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const continuationAt = start + 3 * 3600_000;
+  await seedSweep(continuationAt);
+  await sqlInObject('UPDATE deploy_token_sweep SET page = 2');
+
+  cloudflare.setCreateStatus(502);
+  expect(await stub().mint(nearDeadlineMintRequest())).toMatchObject({ status: 'unavailable' });
+  const state = await sweepState();
+  expect(state.page).toBeNull();
+  expect(state.next_sweep_at).toBeGreaterThan(start + 30 * 60_000);
+  expect(state.next_sweep_at).toBeLessThan(continuationAt);
+});
+
+it('keeps the later of two follow-up sweeps requested while a sweep is listing', async () => {
+  const start = 1_800_291_000_000;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await seedSweep(start);
+  const release = cloudflare.holdLists();
+  const alarm = alarmNow();
+  await waitForListCalls(cloudflare, 1);
+
+  cloudflare.setCreateStatus(502);
+  expect(await stub().mint(nearDeadlineMintRequest())).toMatchObject({ status: 'unavailable' });
+  const first = (await sweepState()).pending_sweep_at;
+  expect(first).not.toBeNull();
+  vi.setSystemTime(start + 10 * 60_000);
+  expect(await stub().mint(nearDeadlineMintRequest())).toMatchObject({ status: 'unavailable' });
+  const later = (await sweepState()).pending_sweep_at;
+  expect(later).not.toBeNull();
+  if (first === null || later === null) throw new Error('expected pending sweeps');
+  expect(later).toBeGreaterThan(first);
+
+  release();
+  await alarm;
+  const after = await sweepState();
+  expect(after.page).toBeNull();
+  expect(after.pending_sweep_at).toBeNull();
+  expect(after.next_sweep_at).toBe(later);
+});
+
+it('preserves a later pending sweep when a concurrent pull-forward is deferred', async () => {
+  const start = 1_800_292_000_000;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const pending = start + 60 * 60_000;
+  await seedSweep(start, pending);
+  const release = cloudflare.holdLists();
+  const alarm = alarmNow();
+  await waitForListCalls(cloudflare, 1);
+
+  const earlier = start - 5_000;
+  await sqlInObject(`UPDATE deploy_token_sweep SET next_sweep_at = ${earlier}`);
+  cloudflare.setListStatus(503);
+  release();
+  await alarm;
+  const deferred = await sweepState();
+  expect(deferred.pending_sweep_at).toBe(pending);
+  expect(deferred.next_sweep_at).toBeGreaterThan(start);
+});
+
+it('clears an already-due pending sweep on a page 1 retry', async () => {
+  const start = 1_800_293_000_000;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(start);
+  installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await seedSweep(start, start - 60_000);
+  await sqlInObject('UPDATE deploy_token_sweep SET page = 1');
+
+  await alarmNow();
+  const after = await sweepState();
+  expect(after.next_sweep_at).toBe(start + DEPLOY_TOKEN_SWEEP_INTERVAL_MS);
+  expect(after.pending_sweep_at).toBeNull();
+  expect(after.page).toBeNull();
+});
+
+it('keeps released list gates in order for later list calls', async () => {
+  const start = 1_800_294_000_000;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(start);
+  const cloudflare = installFakes(github);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  for (let index = 0; index < DEPLOY_TOKEN_SWEEP_PAGE_SIZE; index += 1) {
+    cloudflare.tokens.set(tokenIdFor(200 + index), {
+      name: `someone-elses-token-${index}`,
+      expiresOn: '',
+    });
+  }
+  await seedSweep(start);
+  const releasePageOne = cloudflare.holdLists();
+  const releasePageTwo = cloudflare.holdLists();
+  releasePageOne();
+
+  const alarm = alarmNow();
+  await waitForListCalls(cloudflare, 2);
+  releasePageTwo();
+  await alarm;
+  expect(listCalls(cloudflare)).toHaveLength(2);
+  const after = await sweepState();
+  expect(after.page).toBeNull();
+  expect(after.pending_sweep_at).toBeNull();
+  expect(after.next_sweep_at).toBeGreaterThanOrEqual(start + DEPLOY_TOKEN_SWEEP_INTERVAL_MS);
+  expect(after.next_sweep_at).toBeLessThan(
+    start + DEPLOY_TOKEN_SWEEP_INTERVAL_MS + DEPLOY_TOKEN_DELETE_RETRY_MS
+  );
 });
 
 it('clears expired or malformed persisted holds on cold start', async () => {

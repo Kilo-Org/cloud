@@ -270,7 +270,8 @@ type FakeCloudflare = {
   holdDeletes: () => () => void;
   /**
    * Token list calls wait until their returned function is called. Each call to `holdLists`
-   * queues one gate for the next list call, so several pages can be held in order.
+   * queues one gate for the next list call, so several pages can be held in order; releasing a
+   * queued gate resolves it in place without shifting later gates.
    */
   holdLists: () => () => void;
   setListStatus: (status: number) => void;
@@ -506,8 +507,6 @@ function installFakes(github: TestProvider): FakeCloudflare {
       return () => {
         if (gate.released) return;
         gate.released = true;
-        const index = listGates.indexOf(gate);
-        if (index >= 0) listGates.splice(index, 1);
         resolve();
       };
     },

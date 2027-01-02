@@ -120,7 +120,7 @@ export const deployToken = sqliteTable(
 
 /**
  * The sweep of the account's token list (one row, id 1): when the next one starts, the page a
- * running one reads next (null when none runs), and the earliest follow-up sweep requested while
+ * running one reads next (null when none runs), and the latest follow-up sweep requested while
  * the next one was already due or running (null when none was requested).
  */
 export const deployTokenSweep = sqliteTable('deploy_token_sweep', {

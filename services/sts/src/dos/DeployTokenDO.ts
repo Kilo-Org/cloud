@@ -2312,9 +2312,10 @@ export class DeployTokenDO extends DurableObject<Env> {
   }
 
   /**
-   * Brings the next sweep forward to `at` when it is later. When a sweep is already due or
-   * running, a follow-up requested for a later time is kept in `pending_sweep_at` instead of
-   * being discarded, so a near-term orphan reconciliation sweep is not lost.
+   * Brings the next sweep forward to `at` when it is later. A pull-forward resets any continuation
+   * page so the earlier sweep starts from page 1. When a sweep is already due or running, a
+   * follow-up requested for a later time is kept in `pending_sweep_at` instead of being discarded;
+   * the latest such request wins so a later near-term deadline is not dropped.
    */
   #requestSweep(at: number): void {
     this.#db
@@ -2327,11 +2328,15 @@ export class DeployTokenDO extends DurableObject<Env> {
             WHEN ${at} < ${schema.deployTokenSweep.nextSweepAt} THEN ${at}
             ELSE ${schema.deployTokenSweep.nextSweepAt}
           END`,
+          page: sql`CASE
+            WHEN ${at} <= ${schema.deployTokenSweep.nextSweepAt} THEN NULL
+            ELSE ${schema.deployTokenSweep.page}
+          END`,
           pendingSweepAt: sql`CASE
             WHEN ${at} > ${schema.deployTokenSweep.nextSweepAt} THEN
               CASE
                 WHEN ${schema.deployTokenSweep.pendingSweepAt} IS NULL
-                  OR ${at} < ${schema.deployTokenSweep.pendingSweepAt}
+                  OR ${at} > ${schema.deployTokenSweep.pendingSweepAt}
                   THEN ${at}
                 ELSE ${schema.deployTokenSweep.pendingSweepAt}
               END
@@ -2345,24 +2350,36 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * Defers a sweep (retry, hold, budget, or continuation) without dropping a follow-up request
    * that arrived concurrently: an earlier pull-forward of `next_sweep_at` is moved into
-   * `pending_sweep_at` so retry and hold backoff still applies before it runs.
+   * `pending_sweep_at` so retry and hold backoff still applies before it runs, preserving any
+   * later pending deadline. When that pending deadline is already due by the deferred sweep, the
+   * continuation page resets so the deferred sweep starts from page 1 and covers it.
    */
   #deferSweep(startedNextSweepAt: number, nextSweepAt: number, page: number | null): void {
+    // The read and write are synchronous, so no other request can interleave between them.
+    const state = this.#db
+      .select({
+        nextSweepAt: schema.deployTokenSweep.nextSweepAt,
+        pendingSweepAt: schema.deployTokenSweep.pendingSweepAt,
+      })
+      .from(schema.deployTokenSweep)
+      .where(eq(schema.deployTokenSweep.id, 1))
+      .get();
+    if (state === undefined) return;
+    let pendingSweepAt = state.pendingSweepAt;
+    if (state.nextSweepAt < startedNextSweepAt) {
+      pendingSweepAt =
+        pendingSweepAt === null || state.nextSweepAt > pendingSweepAt
+          ? state.nextSweepAt
+          : pendingSweepAt;
+    }
+    const restartFromPageOne =
+      page !== null && page > 1 && pendingSweepAt !== null && pendingSweepAt <= nextSweepAt;
     this.#db
       .update(schema.deployTokenSweep)
       .set({
         nextSweepAt,
-        page,
-        pendingSweepAt: sql`CASE
-          WHEN ${schema.deployTokenSweep.nextSweepAt} < ${startedNextSweepAt} THEN
-            CASE
-              WHEN ${schema.deployTokenSweep.pendingSweepAt} IS NULL
-                OR ${schema.deployTokenSweep.nextSweepAt} < ${schema.deployTokenSweep.pendingSweepAt}
-                THEN ${schema.deployTokenSweep.nextSweepAt}
-              ELSE ${schema.deployTokenSweep.pendingSweepAt}
-            END
-          ELSE ${schema.deployTokenSweep.pendingSweepAt}
-        END`,
+        page: restartFromPageOne ? null : page,
+        pendingSweepAt,
       })
       .where(eq(schema.deployTokenSweep.id, 1))
       .run();
@@ -2371,26 +2388,34 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * Completes a sweep atomically: a concurrent pull-forward earlier than the sweep's start is
    * preserved, otherwise the next sweep is the earlier of the daily cadence and any pending
-   * follow-up request. `page` always resets so the follow-up starts from page 1.
+   * follow-up request. A pending request later than the daily cadence stays pending for a later
+   * sweep. `page` always resets so the follow-up starts from page 1.
    */
   #completeSweep(startedNextSweepAt: number, dailyNext: number): void {
+    // The read and write are synchronous, so no other request can interleave between them.
+    const state = this.#db
+      .select({
+        nextSweepAt: schema.deployTokenSweep.nextSweepAt,
+        pendingSweepAt: schema.deployTokenSweep.pendingSweepAt,
+      })
+      .from(schema.deployTokenSweep)
+      .where(eq(schema.deployTokenSweep.id, 1))
+      .get();
+    if (state === undefined) return;
+    let nextSweepAt: number;
+    let pendingSweepAt = state.pendingSweepAt;
+    if (state.nextSweepAt < startedNextSweepAt) {
+      nextSweepAt = state.nextSweepAt;
+      if (pendingSweepAt !== null && pendingSweepAt <= nextSweepAt) pendingSweepAt = null;
+    } else if (pendingSweepAt !== null && pendingSweepAt <= dailyNext) {
+      nextSweepAt = pendingSweepAt;
+      pendingSweepAt = null;
+    } else {
+      nextSweepAt = dailyNext;
+    }
     this.#db
       .update(schema.deployTokenSweep)
-      .set({
-        page: null,
-        nextSweepAt: sql`CASE
-          WHEN ${schema.deployTokenSweep.nextSweepAt} < ${startedNextSweepAt}
-            THEN ${schema.deployTokenSweep.nextSweepAt}
-          WHEN ${schema.deployTokenSweep.pendingSweepAt} IS NOT NULL
-            THEN min(${schema.deployTokenSweep.pendingSweepAt}, ${dailyNext})
-          ELSE ${dailyNext}
-        END`,
-        pendingSweepAt: sql`CASE
-          WHEN ${schema.deployTokenSweep.nextSweepAt} < ${startedNextSweepAt}
-            THEN ${schema.deployTokenSweep.pendingSweepAt}
-          ELSE NULL
-        END`,
-      })
+      .set({ page: null, nextSweepAt, pendingSweepAt })
       .where(eq(schema.deployTokenSweep.id, 1))
       .run();
   }
@@ -2418,7 +2443,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       this.#deferSweep(startedNextSweepAt, this.#cloudflareResumeAt(), state.page);
       return;
     }
-    if (state.page === null && state.pendingSweepAt !== null && state.pendingSweepAt <= now) {
+    if (
+      (state.page === null || state.page === 1) &&
+      state.pendingSweepAt !== null &&
+      state.pendingSweepAt <= now
+    ) {
       // This sweep starts from page 1, so an already-due follow-up was not serviced by a page it
       // did not re-read; clear it before awaiting so a newer request is not masked by it.
       this.#db

@@ -350,7 +350,6 @@
         // Pre-existing production classifiers deferred for separate review.
         "services/internal-read-proxy/src/upstream.ts",
         "services/security-auto-analysis/src/gateway-model.ts",
-        "services/cloud-agent-next/scripts/runtime-publish-store.ts",
         "apps/web/src/lib/integrations/platforms/gitlab/credential-broker-client.ts",
         "apps/web/src/lib/integrations/platforms/gitlab/project-token-handles.ts",
         "**/*.test.ts",

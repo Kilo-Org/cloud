@@ -11,6 +11,8 @@
  * preflight on the caller's identity and hands the preflighted intent back for
  * admission, where the DO rebuilds it and refuses if the session moved on.
  */
+import { TRPCError } from '@trpc/server';
+import { SESSION_READ_UNAVAILABLE_MESSAGES } from '@kilocode/app-shared/cloud-agent-error';
 import type { BalanceOnlyResult } from '../balance-validation.js';
 import { validateUtsWriteAdmission } from '../uts-write-admission.js';
 import {
@@ -22,19 +24,25 @@ import {
   type PromptBalanceParams,
   type ResolvedPayer,
 } from './prompt-balance.js';
-import type {} from '../control-plane/session/session-do.js';
+import type { ContinuationPreflight } from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { currentCallbackTraceContext } from '../trace.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { ControlPlaneAnswerReply } from '../shared/control-plane-protocol.js';
-import { preflightSessionRuntime } from './model-preflight.js';
+import type { CloudAgentSessionState } from '../persistence/types.js';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
+import { parseFetchedSessionMetadata } from './metadata.js';
+import { preflightSessionRuntime, validateSessionMetadata } from './model-preflight.js';
 import {
-  inspectRuntimeAuthorizationStatus,
+  interpretRuntimeAuthorizationStatus,
   preflightAndAdmitContinuation,
+  resolveRuntimeAuthorizationInspection,
   type QueueMessageContext,
   type QueueMessageInput,
+  type RuntimeAuthorizationInspection,
 } from './queue-message.js';
+import { withSessionDOReplay } from './session-rpc-replay.js';
 
 type BalanceCheckResult =
   | { outcome: 'ok' }
@@ -177,23 +185,57 @@ export async function answerWithAdmission(params: {
     return { outcome: 'unavailable' };
   }
 
-  const [balanceResult, metadataResult, statusResult] = await Promise.allSettled([
-    balancePreflight,
-    preflightSessionRuntime({
-      env: params.env,
-      ctx: params.ctx,
-      userId: params.userId,
-      cloudAgentSessionId: params.cloudAgentSessionId,
-      procedure: 'kilo.answer',
-    }),
-    inspectRuntimeAuthorizationStatus(params.cloudAgentSessionId, continuationCtx),
-  ]);
+  const resolution = resolveRuntimeAuthorizationInspection(continuationCtx);
+  const readsPreflight = resolution.needsStatus
+    ? readContinuationPreflight(params).then(raw => ({ kind: 'combined' as const, raw }))
+    : preflightSessionRuntime({
+        env: params.env,
+        ctx: params.ctx,
+        userId: params.userId,
+        cloudAgentSessionId: params.cloudAgentSessionId,
+        procedure: 'kilo.answer',
+      }).then(metadata => ({ kind: 'metadata' as const, metadata }));
+  const [balanceResult, readsResult] = await Promise.allSettled([balancePreflight, readsPreflight]);
   // Preserve serial precedence: balance refusal wins, then metadata errors,
   // then read-only runtime-authorization refusals.
   if (balanceResult.status === 'rejected') throw balanceResult.reason;
   if (balanceResult.value.outcome === 'balance') return balanceResult.value;
-  if (metadataResult.status === 'rejected') throw metadataResult.reason;
-  if (statusResult.status === 'rejected') throw statusResult.reason;
+  if (readsResult.status === 'rejected') throw readsResult.reason;
+
+  let metadata: CloudAgentSessionState | null | undefined;
+  let runtimeAuthorization: RuntimeAuthorizationInspection;
+  if (resolution.needsStatus) {
+    if (readsResult.value.kind !== 'combined') {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Continuation preflight failed',
+      });
+    }
+    const parsed = parseFetchedSessionMetadata(
+      params.userId,
+      params.cloudAgentSessionId,
+      readsResult.value.raw.metadata
+    );
+    metadata = validateSessionMetadata(parsed, {
+      userId: params.userId,
+      cloudAgentSessionId: params.cloudAgentSessionId,
+    });
+    runtimeAuthorization = interpretRuntimeAuthorizationStatus(
+      params.cloudAgentSessionId,
+      continuationCtx,
+      readsResult.value.raw.runtimeAuthorization,
+      resolution
+    );
+  } else {
+    if (readsResult.value.kind !== 'metadata') {
+      throw new TRPCError({
+        code: 'INTERNAL_SERVER_ERROR',
+        message: 'Continuation preflight failed',
+      });
+    }
+    metadata = readsResult.value.metadata;
+    runtimeAuthorization = resolution.inspection;
+  }
 
   const intent = dispatch.intent;
   const input: QueueMessageInput = {
@@ -219,8 +261,8 @@ export async function answerWithAdmission(params: {
         : stub.admitAnswerContinuation(payload, traceContext);
     },
     {
-      metadata: metadataResult.value,
-      runtimeAuthorization: statusResult.value,
+      metadata,
+      runtimeAuthorization,
     }
   );
   if (admitted === 'sent') return { outcome: 'sent' };
@@ -229,4 +271,26 @@ export async function answerWithAdmission(params: {
   // session: the same reply can be admitted after the session settles again.
   if (admitted === 'retry') return { outcome: 'retryable' };
   return { outcome: 'not_pending' };
+}
+
+async function readContinuationPreflight(params: {
+  env: Env;
+  userId: string;
+  cloudAgentSessionId: string;
+}): Promise<ContinuationPreflight> {
+  const budget = createDOReplayBudget();
+  return await withSessionDOReplay(
+    () =>
+      getSandboxSessionStub(params.env, params.userId, params.cloudAgentSessionId, {
+        retry: { maxRetries: 0 },
+      }).getContinuationPreflight(),
+    budget,
+    'read',
+    'getContinuationPreflight',
+    () =>
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: SESSION_READ_UNAVAILABLE_MESSAGES.getRuntimeAuthorizationStatus,
+      })
+  );
 }

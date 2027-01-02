@@ -31,12 +31,7 @@ import type {
   CleanupIntent,
   CleanupReason,
 } from '@/src/shared/account-lifecycle';
-import {
-  ACCOUNT_SCOPED_STORE_KEYS,
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
-  setAccountScope,
-} from '@/src/shared/account-scope';
+import { setAccountScope } from '@/src/shared/account-scope';
 import {
   LEGACY_ACCOUNT_FENCE_KEY,
   migrateAccountStorage,
@@ -197,24 +192,6 @@ const signOutRevocationKey = (
   environment: UtsTarget['environment'],
   grantId: string | null
 ): string => `${environment}\n${grantId ?? 'unidentified'}`;
-
-const isStoredValue = (value: unknown): boolean => value !== null && value !== undefined;
-
-const UNKEYED_ITEM_PREFIXES = [
-  AGENT_CONVERSATION_ITEM_STORE_KEY,
-  AGENT_WORKFLOW_ITEM_STORE_KEY,
-].map(key => `${key.slice('local:'.length)}::`);
-
-const hasUnkeyedAccountStores = async (): Promise<boolean> => {
-  const snapshot = await storage.snapshot('local');
-  return (
-    ACCOUNT_SCOPED_STORE_KEYS.some(key => isStoredValue(snapshot[key.slice('local:'.length)])) ||
-    Object.entries(snapshot).some(
-      ([name, value]) =>
-        UNKEYED_ITEM_PREFIXES.some(prefix => name.startsWith(prefix)) && isStoredValue(value)
-    )
-  );
-};
 
 const signedInState = (
   status: Extract<UtsSessionStatus, { kind: 'signedIn' }>
@@ -810,13 +787,10 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
               migrationComplete =
                 owner?.subject === grant.subject &&
                 (await isMigrationComplete(storage, grant.subject));
-              if (
-                !migrationComplete &&
-                (owner?.subject !== grant.subject || (await hasUnkeyedAccountStores()))
-              ) {
+              if (!migrationComplete) {
                 /*
-                 * A completed marker skips the full scan; unkeyed stores from a newly scoped
-                 * key still move to this account's keys and refresh the marker.
+                 * A completed marker skips the scan; an incomplete install migrates once and
+                 * refreshes the marker. migrateAccountStorage returns without writes when clean.
                  */
                 await migrateAccountStorage(storage, grant.subject);
               }

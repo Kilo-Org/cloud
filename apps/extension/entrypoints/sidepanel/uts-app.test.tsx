@@ -417,7 +417,7 @@ describe('UTS panel account lifecycle', () => {
     expect(revocations).toBe(1);
   });
 
-  it('skips migration when the account owner already matches the active grant', async () => {
+  it('migrates once without snapshotting when the account owner already matches', async () => {
     state.storageValues.set(
       'local:kiloAccountOwner',
       JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
@@ -430,7 +430,9 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
-    expect(state.migrate).not.toHaveBeenCalled();
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
+    expect(state.migrate).toHaveBeenCalledOnce();
+    expect(state.snapshotCalls).toBe(0);
   });
 
   it('migrates legacy unkeyed conversation items even when the account owner already matches', async () => {
@@ -469,11 +471,13 @@ describe('UTS panel account lifecycle', () => {
 
     const first = renderApp();
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
-    expect(state.snapshotCalls).toBe(1);
-    expect(state.migrate).not.toHaveBeenCalled();
+    expect(state.snapshotCalls).toBe(0);
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
+    expect(state.migrate).toHaveBeenCalledOnce();
     expect(state.storageValues.has(ACCOUNT_MIGRATION_KEY)).toBe(true);
     first.unmount();
 
+    state.migrate.mockClear();
     state.snapshotCalls = 0;
     renderApp();
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
@@ -491,8 +495,9 @@ describe('UTS panel account lifecycle', () => {
     renderApp();
 
     expect(await screen.findByText('signed in as synthetic@example.test')).toBeTruthy();
-    expect(state.snapshotCalls).toBe(1);
-    expect(state.migrate).not.toHaveBeenCalled();
+    expect(state.snapshotCalls).toBe(0);
+    // eslint-disable-next-line vitest/prefer-called-times -- conflicting rules require the explicit count form
+    expect(state.migrate).toHaveBeenCalledOnce();
     expect(state.storageValues.get(ACCOUNT_MIGRATION_KEY)).not.toBe('not-json');
   });
 

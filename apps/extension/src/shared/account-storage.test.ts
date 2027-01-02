@@ -54,6 +54,48 @@ describe('account storage on sign-out', () => {
     });
   });
 
+  it('removes account data through getKeys without snapshotting stored values', async () => {
+    const local = new Map<string, unknown>([
+      ['kiloAccountOwner', { grantId: 'grant-1', subject: 'user-1' }],
+      ['kiloAgentConversations', { conversations: [] }],
+      ['kiloAgentConversations:user-1', { conversations: ['old'] }],
+      ['kiloAgentConversations:user-2', { conversations: ['kept'] }],
+      ['kiloLocalAgentSettings', { enabled: true }],
+      ['kiloQuarantined:user-1:kiloAgentConversations', { conversations: ['quarantined'] }],
+    ]);
+    let getKeysCalls = 0;
+    let snapshotCalls = 0;
+    const storage: AccountStorageArea = {
+      getKeys: () => {
+        getKeysCalls += 1;
+        return [...local.keys()];
+      },
+      removeItems: keys => {
+        for (const key of keys) {
+          local.delete(key.slice('local:'.length));
+        }
+      },
+      setItem: (key, value) => {
+        local.set(key.slice('local:'.length), value);
+      },
+      snapshot: () => {
+        snapshotCalls += 1;
+        return Object.fromEntries(local);
+      },
+    };
+
+    await clearAccountStorage(storage, 'user-1');
+
+    expect(getKeysCalls).toBe(1);
+    expect(snapshotCalls).toBe(0);
+    expect(Object.fromEntries(local)).toStrictEqual({
+      kiloAccountOwner: { grantId: 'grant-1', subject: 'user-1' },
+      'kiloAgentConversations:user-2': { conversations: ['kept'] },
+      kiloLocalAgentSettings: { enabled: true },
+      'kiloQuarantined:user-1:kiloAgentConversations': { conversations: ['quarantined'] },
+    });
+  });
+
   it('removes account data and keeps the local-agents switch and pairing', async () => {
     const endpoints = { endpoints: [{ hubId: 'hub', key: 'key', ws: 'ws://127.0.0.1:1' }] };
     const { local, storage } = createLocalStorage({
@@ -231,6 +273,23 @@ describe('account storage on sign-out', () => {
       id: 'wf-1',
     });
     expect(local.has('kiloAgentWorkflowItem::wf-1')).toBe(false);
+  });
+
+  it('does not remove items when there is nothing to migrate', async () => {
+    const removals: string[][] = [];
+    const storage: AccountStorageArea = {
+      removeItems: keys => {
+        removals.push(keys);
+      },
+      setItem: () => {
+        throw new Error('unexpected write');
+      },
+      snapshot: () => ({}),
+    };
+
+    await migrateAccountStorage(storage, 'user-1');
+
+    expect(removals).toStrictEqual([]);
   });
 
   it('migrates unkeyed stores to the first admitted account exactly once', async () => {

@@ -1,5 +1,5 @@
 /* eslint-disable import/max-dependencies -- one cleanup routine owns every account-scoped store. */
-import { storage } from '#imports';
+import { browser, storage } from '#imports';
 import type { QueryClient } from '@tanstack/react-query';
 import { getDefaultStore } from 'jotai';
 import { clearAccountStorage } from '@/src/shared/account-storage';
@@ -12,6 +12,15 @@ import { clearAgentConversationCache } from './agents-conversation-adapter';
 import { clearPendingApproval } from './pending-approval';
 import { clearRemoteMcpSessionPool } from './remote-mcp-client';
 import { workflowRunRequestAtom } from './workflow-settings-state';
+
+interface StorageLocalGetKeys {
+  getKeys?: () => Promise<string[]>;
+}
+
+const getLocalStorageKeys = (): (() => Promise<string[]>) | undefined => {
+  const local = browser.storage.local as unknown as StorageLocalGetKeys;
+  return typeof local.getKeys === 'function' ? local.getKeys.bind(local) : undefined;
+};
 
 /*
  * Every store that belongs to the signed-in account: its storage.local keys,
@@ -27,7 +36,8 @@ export const clearAccountScopedState = async (
   try {
     // Stop in-flight approval work before sweeping storage so its writes cannot land after the sweep.
     await clearPendingApproval();
-    await clearAccountStorage(storage, subject);
+    const getKeys = getLocalStorageKeys();
+    await clearAccountStorage(getKeys === undefined ? storage : { ...storage, getKeys }, subject);
   } finally {
     clearRemoteMcpSessionPool();
     clearPerConversationAtoms();

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type * as dbClient from '../../src/db/client';
 import type * as rpcAuth from '../../src/dos/rpc-auth';
 import type { Env } from '../../src/env';
@@ -64,7 +64,7 @@ vi.mock('../../src/revocation/store', async importOriginal => {
   };
 });
 
-const { UtsFeedDO, FEED_ALARM_INTERVAL_MS, FEED_BACKFILL_DEADLINE_MS } =
+const { UtsFeedDO, FEED_ALARM_INTERVAL_MS, FEED_BACKFILL_DEADLINE_MS, FEED_LOAD_LEASE_MS } =
   await import('../../src/feed/UtsFeedDO');
 
 const KEY_STATE = 'feed-key-state';
@@ -96,6 +96,8 @@ class FakeStorage {
   readonly setAlarms: number[] = [];
   beforeGet: (() => Promise<void>) | null = null;
   beforeTransaction: (() => Promise<void>) | null = null;
+  beforeTxnPut: (() => Promise<void>) | null = null;
+  afterTransaction: (() => Promise<void>) | null = null;
   readonly #getFaults = new Map<string, Error[]>();
   readonly #transactionFaults: Error[] = [];
   readonly #getAlarmFaults: Error[] = [];
@@ -156,14 +158,23 @@ class FakeStorage {
     await Promise.resolve();
     const fault = this.#transactionFaults.shift();
     if (fault !== undefined) throw fault;
-    return await fn({
+    const puts = new Map<string, unknown>();
+    const deletes = new Set<string>();
+    const result = await fn({
       put: async (key, value) => {
-        this.data.set(key, value);
+        if (this.beforeTxnPut !== null) await this.beforeTxnPut();
+        puts.set(key, value);
+        deletes.delete(key);
       },
       delete: async key => {
-        this.data.delete(key);
+        puts.delete(key);
+        deletes.add(key);
       },
     });
+    for (const [key, value] of puts) this.data.set(key, value);
+    for (const key of deletes) this.data.delete(key);
+    if (this.afterTransaction !== null) await this.afterTransaction();
+    return result;
   }
 
   async getAlarm(): Promise<number | null> {
@@ -200,10 +211,7 @@ function makeEnv(): Env {
   } as unknown as Env;
 }
 
-async function start(
-  storage: FakeStorage,
-  id = objectId(FEED_ID)
-): Promise<InstanceType<typeof UtsFeedDO>> {
+function begin(storage: FakeStorage, id = objectId(FEED_ID)) {
   let loaded: Promise<void> = Promise.resolve();
   const background: Promise<unknown>[] = [];
   const ctx = {
@@ -218,6 +226,14 @@ async function start(
     },
   };
   const instance = new UtsFeedDO(ctx as unknown as DurableObjectState, makeEnv());
+  return { instance, loaded, background };
+}
+
+async function start(
+  storage: FakeStorage,
+  id = objectId(FEED_ID)
+): Promise<InstanceType<typeof UtsFeedDO>> {
+  const { instance, loaded, background } = begin(storage, id);
   await loaded;
   await Promise.all(background);
   return instance;
@@ -227,12 +243,15 @@ function stateAt(feed: number, now: number): Promise<SignerState> {
   return bootstrapState(feed, now, () => generateFeedKey(feed));
 }
 
+let errors: MockInstance<typeof console.error>;
+let logs: MockInstance<typeof console.log>;
+
 beforeEach(() => {
   feedBackfill.entered = 0;
   feedBackfill.gate = null;
   feedBackfill.onEntered = null;
-  vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  logs = vi.spyOn(console, 'log').mockImplementation(() => undefined);
   vi.spyOn(globalThis, 'fetch').mockResolvedValue({
     status: 200,
     text: async () => 'colo=FRA\n',
@@ -240,6 +259,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -554,6 +574,305 @@ describe('UtsFeedDO cold start resilience', () => {
     await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok' });
     await expect(instance.head()).resolves.toMatchObject({ status: 'ok' });
     await expect(instance.publish([])).resolves.toEqual({ status: 'stored', vouching: true });
+  });
+
+  it('releases the owner lease at expiry, unblocks RPCs and alarms, and finishes the load once', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+    const rpc = instance.publicKeys();
+    const alarm = instance.alarm();
+    let rpcSettled = false;
+    void rpc.then(() => {
+      rpcSettled = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(FEED_LOAD_LEASE_MS - 1);
+    expect(loadedSettled).toBe(false);
+    expect(rpcSettled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(loadedSettled).toBe(true);
+    expect(rpcSettled).toBe(true);
+    await loaded;
+    await expect(rpc).resolves.toEqual({ status: 'unavailable' });
+    await expect(alarm).resolves.toBeUndefined();
+    expect(storage.setAlarms).toEqual([now + FEED_LOAD_LEASE_MS + FEED_ALARM_INTERVAL_MS]);
+    expect(storage.transactionCalls).toBe(0);
+    expect(feedBackfill.entered).toBe(0);
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.feed.load_timed_out"')
+    );
+
+    // The lease expiry did not supersede the attempt; its long load still completes and loads.
+    stall = false;
+    gate.resolve();
+    await background[0];
+    await Promise.all(background);
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.data.has(KEY_STATE)).toBe(true);
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    expect(storage.transactionCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all(background);
+    expect(feedBackfill.entered).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('starts a replacement load when the owner lease expired before its timer fired', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    expect(storage.getCalls).toHaveLength(2);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+
+    // Move the clock past the lease without firing the lease timer, as a suspended event loop can.
+    vi.setSystemTime(now + FEED_LOAD_LEASE_MS);
+    stall = false;
+    await expect(instance.publicKeys()).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    expect(storage.getCalls).toHaveLength(4);
+    expect(storage.transactionCalls).toBe(1);
+    expect(loadedSettled).toBe(false);
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.feed.load_timed_out"')
+    );
+
+    gate.resolve();
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+    expect(storage.transactionCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await loaded;
+    await Promise.all(background);
+    expect(storage.transactionCalls).toBe(1);
+    expect(feedBackfill.entered).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rolls back a superseded bootstrap transaction so it cannot overwrite replacement keys', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let stallPut = true;
+    storage.beforeTxnPut = async () => {
+      if (!stallPut) return;
+      stallPut = false;
+      entered.resolve();
+      await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    await entered.promise;
+    expect(storage.transactionCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(FEED_LOAD_LEASE_MS);
+    await loaded;
+    const keys = await instance.publicKeys();
+    if (keys.status !== 'ok') throw new Error(`unexpected status ${keys.status}`);
+    expect(storage.transactionCalls).toBe(2);
+    const replacement = { ...SignerStateSchema.parse(storage.data.get(KEY_STATE)), forgotten: [] };
+    expect(publishedKeys(replacement)).toEqual(keys.keys);
+
+    gate.resolve();
+    await Promise.all(background);
+    expect(storage.transactionCalls).toBe(2);
+    const persisted = { ...SignerStateSchema.parse(storage.data.get(KEY_STATE)), forgotten: [] };
+    expect(persisted.current.kid).toBe(replacement.current.kid);
+    expect(publishedKeys(persisted)).toEqual(keys.keys);
+    const bootstrapped = logs.mock.calls
+      .map(call => String(call[0]))
+      .filter(line => line.includes('"event":"uts.feed.bootstrapped"'));
+    expect(bootstrapped).toHaveLength(1);
+    expect(bootstrapped[0]).toContain(replacement.current.kid);
+    const failures = errors.mock.calls
+      .map(call => String(call[0]))
+      .filter(line => line.includes('uts.feed.load_failed') || line.includes('uts.feed.refused'));
+    expect(failures).toEqual([]);
+    expect(feedBackfill.entered).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all(background);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds coalesced waiters by caller deadlines without releasing the active owner lease', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    const head = instance.head({ deadlineAt: now + 100 });
+    const list = instance.list('A'.repeat(43), undefined, now + 200);
+    const lists = instance.lists(['A'.repeat(43)], undefined, now + 300);
+    const keys = instance.publicKeys();
+
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(head).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(list).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(lists).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+
+    const lateKeys = instance.publicKeys();
+    stall = false;
+    gate.resolve();
+    await expect(keys).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    await expect(lateKeys).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    expect(storage.transactionCalls).toBe(1);
+    await loaded;
+    await Promise.all(background);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('returns unavailable for already-expired deadlines without starting a load', async () => {
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 1);
+    const instance = await start(storage);
+    const getsBefore = storage.getCalls.length;
+    const now = Date.now();
+
+    await expect(instance.head({ deadlineAt: now - 1 })).resolves.toEqual({
+      status: 'unavailable',
+    });
+    await expect(instance.list('A'.repeat(43), undefined, now)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    await expect(instance.lists(['A'.repeat(43)], undefined, now - 1)).resolves.toEqual({
+      status: 'unavailable',
+    });
+    expect(storage.getCalls).toHaveLength(getsBefore);
+    expect(storage.transactionCalls).toBe(0);
+  });
+
+  it('returns unavailable when the caller deadline passes while its load is finishing', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    const head = instance.head({ deadlineAt: now + 100 });
+
+    vi.setSystemTime(now + 200);
+    stall = false;
+    gate.resolve();
+    await loaded;
+    await expect(head).resolves.toEqual({ status: 'unavailable' });
+    await Promise.all(background);
+    expect(storage.transactionCalls).toBe(1);
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the owner lease active when the initiating caller leaves at a shorter deadline', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    storage.failNextGet(KEY_STATE, 1);
+    const { instance, loaded, background } = begin(storage);
+    await loaded;
+    await Promise.all(background);
+    expect(storage.data.has(KEY_STATE)).toBe(false);
+    const getsAfterStart = storage.getCalls.length;
+
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const head = instance.head({ deadlineAt: now + 100 });
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(head).resolves.toEqual({ status: 'unavailable' });
+    expect(storage.getCalls).toHaveLength(getsAfterStart + 2);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const keys = instance.publicKeys();
+    await Promise.resolve();
+    expect(storage.getCalls).toHaveLength(getsAfterStart + 2);
+    stall = false;
+    gate.resolve();
+    await expect(keys).resolves.toMatchObject({ status: 'ok', feed: 0 });
+    await Promise.all(background);
+    expect(storage.transactionCalls).toBe(1);
+    expect(feedBackfill.entered).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('latches a permanent load failure raised after lease expiry without a replacement', async () => {
+    vi.useFakeTimers();
+    const now = 1_700_000_000_000;
+    vi.setSystemTime(now);
+    const storage = new FakeStorage();
+    const gate = Promise.withResolvers<void>();
+    let stall = true;
+    storage.beforeGet = async () => {
+      if (stall) await gate.promise;
+    };
+    const { instance, loaded, background } = begin(storage);
+    let loadedSettled = false;
+    void loaded.then(() => {
+      loadedSettled = true;
+    });
+    const rpc = instance.publicKeys();
+
+    await vi.advanceTimersByTimeAsync(FEED_LOAD_LEASE_MS);
+    await loaded;
+    expect(loadedSettled).toBe(true);
+    await expect(rpc).resolves.toEqual({ status: 'unavailable' });
+
+    storage.data.set(KEY_STATE, { not: 'a feed state' });
+    stall = false;
+    gate.resolve();
+    await background[0];
+    await Promise.all(background);
+    await expect(instance.publicKeys()).resolves.toEqual({
+      status: 'misconfigured',
+      reason: 'load failed',
+    });
+    expect(storage.getCalls).toEqual([KEY_STATE, FORGOTTEN_KIDS_KEY]);
+    expect(storage.transactionCalls).toBe(0);
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining('"event":"uts.feed.load_failed"'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('latches misconfigured for stored state owned by another feed object and stops alarms', async () => {

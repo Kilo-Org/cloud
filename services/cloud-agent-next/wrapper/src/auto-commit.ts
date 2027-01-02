@@ -753,13 +753,27 @@ async function runAutoCommitInDirectory(
       return { success: true, skipped: true };
     }
 
-    const resolveUpstreamBranch = async (): Promise<string | undefined> => {
+    type UpstreamResolution =
+      | { kind: 'resolved'; upstream: string }
+      | { kind: 'none' }
+      | { kind: 'aborted' }
+      | { kind: 'failed' };
+
+    const resolveUpstreamBranch = async (): Promise<UpstreamResolution> => {
       const upstream = await runAutoGit(
         ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
         GIT_LOCAL_TIMEOUT_MS
       );
-      if (upstream.exitCode !== 0) return undefined;
-      return upstream.stdout.trim() || undefined;
+      if (upstream.terminationReason === 'abort' || signal?.aborted) return { kind: 'aborted' };
+      if (upstream.terminationReason !== undefined || upstream.exitCode === 124) {
+        logToFile(
+          `auto-commit: could not determine the upstream branch (exit=${upstream.exitCode}, reason=${upstream.terminationReason ?? 'none'})`
+        );
+        return { kind: 'failed' };
+      }
+      if (upstream.exitCode !== 0) return { kind: 'none' };
+      const name = upstream.stdout.trim();
+      return name ? { kind: 'resolved', upstream: name } : { kind: 'none' };
     };
 
     // Check actual git upstream (not stale config) to decide push strategy.
@@ -915,7 +929,18 @@ async function runAutoCommitInDirectory(
       pushStatus = 'failed';
       return completeLocalCommit(msg);
     }
-    const committedUpstreamName = await resolveUpstreamBranch();
+    const upstreamResolution = await resolveUpstreamBranch();
+    if (upstreamResolution.kind === 'aborted') {
+      return completeLocalCommit('Changes committed (push not attempted)');
+    }
+    if (upstreamResolution.kind === 'failed') {
+      const msg = 'Changes committed (push failed: could not determine the upstream branch)';
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+    const committedUpstreamName =
+      upstreamResolution.kind === 'resolved' ? upstreamResolution.upstream : undefined;
     trackingUpstream = committedUpstreamName !== undefined;
     logToFile(`auto-commit: hasGitUpstream=${trackingUpstream} after commit`);
     let pushTarget = currentBranch;

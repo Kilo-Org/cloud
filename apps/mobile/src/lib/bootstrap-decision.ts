@@ -52,10 +52,6 @@ export type BootstrapDecision = {
   /** The single startup error surface to render, in routing tag precedence:
    *  language > restore > user > consent. Null unless an error flag is set. */
   errorSurface: BootstrapErrorSurface;
-  hasUserBootstrapError: boolean;
-  hasConsentBootstrapError: boolean;
-  hasLanguageReloadError: boolean;
-  hasRestoreError: boolean;
   hasBootstrapError: boolean;
   hidden: boolean;
 };
@@ -219,10 +215,6 @@ export function resolveBootstrapDecision(input: BootstrapDecisionInput): Bootstr
   return {
     tag: resolveBootstrapTag(input),
     errorSurface,
-    hasUserBootstrapError,
-    hasConsentBootstrapError,
-    hasLanguageReloadError,
-    hasRestoreError,
     hasBootstrapError,
     hidden,
   };

@@ -53,3 +53,98 @@ export function assignCastRecord(key: string, value: unknown) {
 export function assignInlineLiteral(key: string, value: unknown) {
   ({} as Record<string, unknown>)[key] = value; // reported
 }
+
+export function assignAfterGuardReassignment(key: string, next: string, value: unknown) {
+  const record: Record<string, unknown> = {};
+  if (key !== '__proto__') {
+    key = next;
+    record[key] = value; // reported
+  }
+  return record;
+}
+
+export function assignAfterEarlyExitReassignment(key: string, next: string, value: unknown) {
+  const record: Record<string, unknown> = {};
+  if (key === '__proto__') return record;
+  key = next;
+  record[key] = value; // reported
+  return record;
+}
+
+export function assignThroughShadowedKey(key: string, next: string, value: unknown) {
+  const record: Record<string, unknown> = {};
+  if (key !== '__proto__') {
+    {
+      const key = next;
+      record[key] = value; // reported
+    }
+  }
+  return record;
+}
+
+export function assignWithCallExpressionKey(getKey: () => string, value: unknown) {
+  const record: Record<string, unknown> = {};
+  if (getKey() !== '__proto__') {
+    record[getKey()] = value; // reported
+  }
+  return record;
+}
+
+function isSafeKey(key: string) {
+  return key.length > 0;
+}
+
+export function assignUnderLocalPredicate(key: string, value: unknown) {
+  const record: Record<string, unknown> = {};
+  if (isSafeKey(key)) {
+    record[key] = value; // reported
+  }
+  return record;
+}
+
+export function assignDestructuringArrayTarget(key: string, values: unknown[]) {
+  const record: Record<string, unknown> = {};
+  [record[key]] = values; // reported
+  return record;
+}
+
+export function assignDestructuringObjectTarget(key: string, source: { value: unknown }) {
+  const record: Record<string, unknown> = {};
+  ({ value: record[key] } = source); // reported
+  return record;
+}
+
+export function assignForInTarget(key: string, items: Record<string, string>) {
+  const record: Record<string, unknown> = {};
+  for (record[key] in items) void record; // reported
+  return record;
+}
+
+export function assignForOfTarget(key: string, items: unknown[]) {
+  const record: Record<string, unknown> = {};
+  for (record[key] of items) void record; // reported
+  return record;
+}
+
+export function assignInLoopAfterGuardReassignment(key: string, next: string, items: unknown[]) {
+  const record: Record<string, unknown> = {};
+  if (key !== '__proto__') {
+    for (const item of items) {
+      record[key] = item; // reported
+      key = next;
+    }
+  }
+  return record;
+}
+
+export function assignForOfTargetAfterGuardReassignment(
+  key: string,
+  next: string,
+  items: unknown[]
+) {
+  const record: Record<string, unknown> = {};
+  if (key !== '__proto__') {
+    for (record[key] of items) key = next; // reported
+  }
+  return record;
+}

@@ -71,6 +71,44 @@ test('reports unguarded computed writes on plain object records', async () => {
   assert.equal(exitCode, 1);
 });
 
+test('reports unstable guards, non-identifier keys, and destructuring or loop targets', async () => {
+  const fixture = 'invalid.ts';
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const { stdout } = await runOxlint(fixture);
+  const report = JSON.parse(stdout) as OxlintOutput;
+  const reportedLines = report.diagnostics.map(
+    diagnostic => source.slice(0, diagnostic.labels[0]?.span.offset).split('\n').length
+  );
+
+  const cases = [
+    'export function assignAfterGuardReassignment',
+    'export function assignAfterEarlyExitReassignment',
+    'export function assignThroughShadowedKey',
+    'export function assignWithCallExpressionKey',
+    'export function assignUnderLocalPredicate',
+    'export function assignDestructuringArrayTarget',
+    'export function assignDestructuringObjectTarget',
+    'export function assignForInTarget',
+    'export function assignForOfTarget',
+    'export function assignInLoopAfterGuardReassignment',
+    'export function assignForOfTargetAfterGuardReassignment',
+  ];
+  for (const marker of cases) {
+    const start = lines.findIndex(line => line.startsWith(marker));
+    assert.notEqual(start, -1, `missing fixture case: ${marker}`);
+    const end = lines.findIndex((line, index) => index > start && line.startsWith('}'));
+    assert.ok(end > start, `missing end of fixture case: ${marker}`);
+    const firstReportedInCase = reportedLines.find(
+      lineNumber => lineNumber > start && lineNumber <= end
+    );
+    assert.ok(
+      firstReportedInCase !== undefined,
+      `expected a diagnostic for ${marker} between lines ${start + 1} and ${end + 1}`
+    );
+  }
+});
+
 test('accepts safe keys, guarded writes, and non-plain targets', async () => {
   const { exitCode, stdout } = await runOxlint('valid.ts');
   const report = JSON.parse(stdout) as OxlintOutput;

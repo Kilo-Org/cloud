@@ -53,6 +53,26 @@ function resolveVariable(
   return null;
 }
 
+function nodeStart(node: ESTree.Node): number | null {
+  const start = (node as { readonly start?: number }).start;
+  return typeof start === 'number' ? start : null;
+}
+
+function nodeEnd(node: ESTree.Node): number | null {
+  const end = (node as { readonly end?: number }).end;
+  return typeof end === 'number' ? end : null;
+}
+
+function isLoopNode(node: ESTree.Node): boolean {
+  return (
+    node.type === 'ForStatement' ||
+    node.type === 'ForInStatement' ||
+    node.type === 'ForOfStatement' ||
+    node.type === 'WhileStatement' ||
+    node.type === 'DoWhileStatement'
+  );
+}
+
 function staticKeyName(property: ESTree.Expression): string | null {
   const target = unwrap(property);
   if (target.type === 'Literal') {
@@ -117,29 +137,41 @@ function isProvablyPlainRecordTarget(
   return isPlainRecordInitializer(sourceCode, expression);
 }
 
-function normalizedText(sourceCode: SourceCode, node: ESTree.Node): string {
-  return sourceCode.getText(node).replace(/\s+/g, '');
+function resolveKeyBinding(sourceCode: SourceCode, expression: ESTree.Expression): Variable | null {
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier') return null;
+  return resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference);
 }
 
 function isKeyReference(
   sourceCode: SourceCode,
   expression: ESTree.Expression,
-  keyText: string
+  key: Variable
 ): boolean {
-  return normalizedText(sourceCode, unwrap(expression)) === keyText;
+  const target = unwrap(expression);
+  if (target.type !== 'Identifier') return false;
+  return resolveVariable(sourceCode, target as unknown as ESTree.IdentifierReference) === key;
 }
 
-function evaluateKeyTest(sourceCode: SourceCode, test: ESTree.Expression, keyText: string): Safety {
+function isTrustedPredicateVariable(variable: Variable): boolean {
+  return variable.defs.every(definition => {
+    if (definition.type !== 'FunctionName') return false;
+    const node = definition.node as unknown as { readonly body?: unknown };
+    return node.body === null || node.body === undefined;
+  });
+}
+
+function evaluateKeyTest(sourceCode: SourceCode, test: ESTree.Expression, key: Variable): Safety {
   const target = unwrap(test);
 
   if (target.type === 'UnaryExpression' && target.operator === '!') {
-    const inner = evaluateKeyTest(sourceCode, target.argument, keyText);
+    const inner = evaluateKeyTest(sourceCode, target.argument, key);
     return { whenTrue: inner.whenFalse, whenFalse: inner.whenTrue };
   }
 
   if (target.type === 'LogicalExpression') {
-    const left = evaluateKeyTest(sourceCode, target.left, keyText);
-    const right = evaluateKeyTest(sourceCode, target.right, keyText);
+    const left = evaluateKeyTest(sourceCode, target.left, key);
+    const right = evaluateKeyTest(sourceCode, target.right, key);
     if (target.operator === '&&') {
       return {
         whenTrue: left.whenTrue || right.whenTrue,
@@ -160,8 +192,8 @@ function evaluateKeyTest(sourceCode: SourceCode, test: ESTree.Expression, keyTex
     if (operator !== '===' && operator !== '!==' && operator !== '==' && operator !== '!=') {
       return UNKNOWN_SAFETY;
     }
-    const leftKey = isKeyReference(sourceCode, target.left, keyText);
-    const rightKey = isKeyReference(sourceCode, target.right, keyText);
+    const leftKey = isKeyReference(sourceCode, target.left, key);
+    const rightKey = isKeyReference(sourceCode, target.right, key);
     let literal: ESTree.Expression | null = null;
     if (leftKey) literal = target.right;
     else if (rightKey) literal = target.left;
@@ -176,22 +208,30 @@ function evaluateKeyTest(sourceCode: SourceCode, test: ESTree.Expression, keyTex
 
   if (target.type === 'CallExpression') {
     const callee = unwrap(target.callee);
-    const name = callee.type === 'Identifier' ? callee.name : null;
-    if (name === null) return UNKNOWN_SAFETY;
+    if (callee.type !== 'Identifier') return UNKNOWN_SAFETY;
+    const name = callee.name;
+    if (!SAFE_KEY_PREDICATES.has(name) && !PROTOTYPE_KEY_PREDICATES.has(name)) {
+      return UNKNOWN_SAFETY;
+    }
+    const calleeVariable = resolveVariable(
+      sourceCode,
+      callee as unknown as ESTree.IdentifierReference
+    );
+    if (calleeVariable !== null && !isTrustedPredicateVariable(calleeVariable)) {
+      return UNKNOWN_SAFETY;
+    }
     const argument = target.arguments[0];
     if (
       argument === undefined ||
       argument.type === 'SpreadElement' ||
-      !isKeyReference(sourceCode, argument, keyText)
+      !isKeyReference(sourceCode, argument, key)
     ) {
       return UNKNOWN_SAFETY;
     }
     if (SAFE_KEY_PREDICATES.has(name)) {
       return { whenTrue: true, whenFalse: false };
     }
-    if (PROTOTYPE_KEY_PREDICATES.has(name)) {
-      return { whenTrue: false, whenFalse: true };
-    }
+    return { whenTrue: false, whenFalse: true };
   }
 
   return UNKNOWN_SAFETY;
@@ -221,10 +261,10 @@ function alwaysExits(statement: ESTree.Node): boolean {
 function statementLeavesKeySafeAfter(
   sourceCode: SourceCode,
   statement: ESTree.Node,
-  keyText: string
+  key: Variable
 ): boolean {
   if (statement.type !== 'IfStatement') return false;
-  const safety = evaluateKeyTest(sourceCode, statement.test, keyText);
+  const safety = evaluateKeyTest(sourceCode, statement.test, key);
   if (alwaysExits(statement.consequent) && safety.whenFalse) return true;
   if (
     statement.alternate !== null &&
@@ -245,10 +285,44 @@ function isFunctionNode(node: ESTree.Node): boolean {
   );
 }
 
+function keyBindingIsStableBetween(
+  key: Variable,
+  guardNode: ESTree.Node,
+  writeNode: ESTree.Node
+): boolean {
+  const guardStart = nodeStart(guardNode);
+  const writeStart = nodeStart(writeNode);
+  if (guardStart === null || writeStart === null) return false;
+
+  // A guard outside a loop only holds for the first iteration. Extend the
+  // scan window through the end of any enclosing loop that starts after the
+  // guard, since a reassignment later in the loop can affect the next write.
+  let scanEnd = writeStart;
+  let ancestor = writeNode.parent;
+  while (ancestor !== null && ancestor !== undefined) {
+    const ancestorStart = nodeStart(ancestor);
+    if (ancestorStart === null) return false;
+    if (ancestorStart < guardStart) break;
+    if (isLoopNode(ancestor)) {
+      const loopEnd = nodeEnd(ancestor);
+      if (loopEnd === null) return false;
+      if (loopEnd > scanEnd) scanEnd = loopEnd;
+    }
+    ancestor = ancestor.parent;
+  }
+
+  return !key.references.some(reference => {
+    if (!reference.isWrite() || reference.init) return false;
+    const referenceStart = nodeStart(reference.identifier as ESTree.Node);
+    if (referenceStart === null) return true;
+    return referenceStart >= guardStart && referenceStart < scanEnd;
+  });
+}
+
 function hasSafeGuard(
   sourceCode: SourceCode,
   member: ESTree.MemberExpression,
-  keyText: string
+  key: Variable
 ): boolean {
   let current: ESTree.Node = member;
   for (;;) {
@@ -257,33 +331,63 @@ function hasSafeGuard(
     if (isFunctionNode(parent)) return false;
 
     if (parent.type === 'BlockStatement' || parent.type === 'Program') {
-      const body = parent.type === 'BlockStatement' ? parent.body : parent.body;
+      const body = parent.body;
       const index = body.indexOf(current as ESTree.Statement);
       if (index !== -1) {
         for (let position = 0; position < index; position += 1) {
           const statement = body[position];
           if (
             statement !== undefined &&
-            statementLeavesKeySafeAfter(sourceCode, statement, keyText)
+            statementLeavesKeySafeAfter(sourceCode, statement, key) &&
+            keyBindingIsStableBetween(key, statement, member)
           ) {
             return true;
           }
         }
       }
     } else if (parent.type === 'IfStatement') {
-      const safety = evaluateKeyTest(sourceCode, parent.test, keyText);
-      if (parent.consequent === current && safety.whenTrue) return true;
-      if (parent.alternate === current && safety.whenFalse) return true;
+      const safety = evaluateKeyTest(sourceCode, parent.test, key);
+      if (
+        parent.consequent === current &&
+        safety.whenTrue &&
+        keyBindingIsStableBetween(key, parent.test, member)
+      ) {
+        return true;
+      }
+      if (
+        parent.alternate === current &&
+        safety.whenFalse &&
+        keyBindingIsStableBetween(key, parent.test, member)
+      ) {
+        return true;
+      }
     } else if (parent.type === 'ConditionalExpression') {
-      const safety = evaluateKeyTest(sourceCode, parent.test, keyText);
-      if (parent.consequent === current && safety.whenTrue) return true;
-      if (parent.alternate === current && safety.whenFalse) return true;
+      const safety = evaluateKeyTest(sourceCode, parent.test, key);
+      if (
+        parent.consequent === current &&
+        safety.whenTrue &&
+        keyBindingIsStableBetween(key, parent.test, member)
+      ) {
+        return true;
+      }
+      if (
+        parent.alternate === current &&
+        safety.whenFalse &&
+        keyBindingIsStableBetween(key, parent.test, member)
+      ) {
+        return true;
+      }
     } else if (
       parent.type === 'LogicalExpression' &&
       parent.operator === '&&' &&
       parent.right === current
     ) {
-      if (evaluateKeyTest(sourceCode, parent.left, keyText).whenTrue) return true;
+      if (
+        evaluateKeyTest(sourceCode, parent.left, key).whenTrue &&
+        keyBindingIsStableBetween(key, parent.left, member)
+      ) {
+        return true;
+      }
     }
 
     current = parent;
@@ -299,8 +403,57 @@ function isUnsafeComputedWrite(sourceCode: SourceCode, member: ESTree.MemberExpr
   const staticKey = staticKeyName(property);
   if (staticKey !== null) return staticKey === '__proto__';
 
-  const keyText = normalizedText(sourceCode, unwrap(property));
-  return !hasSafeGuard(sourceCode, member, keyText);
+  const key = resolveKeyBinding(sourceCode, property);
+  if (key === null) return true;
+  return !hasSafeGuard(sourceCode, member, key);
+}
+
+function visitAssignmentTarget(
+  node: ESTree.Node,
+  checkMember: (member: ESTree.MemberExpression) => void
+): void {
+  const target =
+    node.type === 'ParenthesizedExpression' ||
+    node.type === 'ChainExpression' ||
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSTypeAssertion' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSSatisfiesExpression'
+      ? (unwrap(node as unknown as ESTree.Expression) as unknown as ESTree.Node)
+      : node;
+
+  switch (target.type) {
+    case 'MemberExpression':
+      checkMember(target);
+      return;
+    case 'ArrayPattern':
+      for (const element of target.elements) {
+        if (element !== null) {
+          visitAssignmentTarget(element as unknown as ESTree.Node, checkMember);
+        }
+      }
+      return;
+    case 'ObjectPattern':
+      for (const property of target.properties) {
+        if (property.type === 'RestElement') {
+          visitAssignmentTarget(property.argument as unknown as ESTree.Node, checkMember);
+        } else if (property.type === 'Property') {
+          visitAssignmentTarget(
+            (property as ESTree.ObjectProperty).value as unknown as ESTree.Node,
+            checkMember
+          );
+        }
+      }
+      return;
+    case 'AssignmentPattern':
+      visitAssignmentTarget(target.left as unknown as ESTree.Node, checkMember);
+      return;
+    case 'RestElement':
+      visitAssignmentTarget(target.argument as unknown as ESTree.Node, checkMember);
+      return;
+    default:
+      return;
+  }
 }
 
 /**
@@ -335,12 +488,17 @@ export const requirePrototypeSafeKeyWriteRule = defineRule({
 
     return {
       AssignmentExpression(node) {
-        const left = unwrap(node.left as ESTree.Expression);
-        if (left.type === 'MemberExpression') checkMember(left);
+        visitAssignmentTarget(node.left as unknown as ESTree.Node, checkMember);
       },
       UpdateExpression(node) {
         const argument = unwrap(node.argument);
         if (argument.type === 'MemberExpression') checkMember(argument);
+      },
+      ForInStatement(node) {
+        visitAssignmentTarget(node.left as unknown as ESTree.Node, checkMember);
+      },
+      ForOfStatement(node) {
+        visitAssignmentTarget(node.left as unknown as ESTree.Node, checkMember);
       },
     };
   },

@@ -118,3 +118,30 @@ export function definePropertyWrites(key: string, value: unknown) {
   });
   return record;
 }
+
+export function guardDestructuringTargets(key: string, values: unknown[]) {
+  const record: Record<string, unknown> = {};
+  if (key !== '__proto__') {
+    [record[key]] = values;
+    for (record[key] of values) void record;
+  }
+  return record;
+}
+
+export function guardStableKeyAfterEarlyExit(key: string, value: unknown) {
+  const record: Record<string, unknown> = {};
+  if (key === '__proto__') return record;
+  record[key] = value;
+  return record;
+}
+
+export function guardReassignedInsideLoopAfterWrite(key: string, next: string, items: unknown[]) {
+  const record: Record<string, unknown> = {};
+  for (const item of items) {
+    if (key !== '__proto__') {
+      record[key] = item;
+      key = next;
+    }
+  }
+  return record;
+}

@@ -12,6 +12,11 @@ import {
 } from '@/lib/query/infinite-retention';
 import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
+import {
+  buildInvoiceInfiniteQueryOptions,
+  INVOICES_PAGE_PERIOD,
+  useInvoiceEntriesPage,
+} from './invoice-page-query';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
 
@@ -140,18 +145,8 @@ export function useCreditPurchaseHistory(enabled: boolean) {
  * passthrough, so one screen renders either scope.
  */
 function buildPersonalInvoicesQueryOptions(trpc: ReturnType<typeof useTRPC>) {
-  return withInfiniteRetention(
-    trpc.user.invoicesPage.infiniteQueryOptions(
-      { period: 'year' },
-      {
-        getNextPageParam: (lastPage, pages) =>
-          lastPage.hasMore && hasRetentionBudget(pages.length)
-            ? (lastPage.nextCursor ?? undefined)
-            : undefined,
-        // A paused first page leaves the skeleton rows with no exit.
-        ...SETTLE_WHILE_OFFLINE,
-      }
-    )
+  return buildInvoiceInfiniteQueryOptions(pagingOptions =>
+    trpc.user.invoicesPage.infiniteQueryOptions({ period: INVOICES_PAGE_PERIOD }, pagingOptions)
   );
 }
 
@@ -159,19 +154,5 @@ function buildPersonalInvoicesQueryOptions(trpc: ReturnType<typeof useTRPC>) {
 export function usePersonalInvoicesPage() {
   const trpc = useTRPC();
   const query = useInfiniteQuery(buildPersonalInvoicesQueryOptions(trpc));
-
-  const pages = query.data?.pages;
-  const entries = useMemo<PersonalInvoice[]>(
-    () => (pages ?? []).flatMap(page => page.entries),
-    [pages]
-  );
-
-  // `hasNextPage` hides at the retention bound too, so the last page's own
-  // `hasMore` is what tells a truncated list from a finished one.
-  const isRetentionLimited = stoppedAtRetentionBound(
-    pages?.length ?? 0,
-    pages?.at(-1)?.hasMore === true
-  );
-
-  return { query, entries, hasMore: query.hasNextPage, isRetentionLimited };
+  return useInvoiceEntriesPage(query);
 }

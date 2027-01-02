@@ -3,6 +3,7 @@ import { InfiniteQueryObserver, QueryClient, QueryObserver } from '@tanstack/rea
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  getNextRetainedPageParam,
   hasInFlightFirstPageFetch,
   hasRetentionBudget,
   INFINITE_QUERY_MAX_PAGES,
@@ -54,6 +55,31 @@ describe('hasRetentionBudget', () => {
   it('defaults to the shared retention constant', () => {
     expect(hasRetentionBudget(INFINITE_QUERY_MAX_PAGES - 1)).toBe(true);
     expect(hasRetentionBudget(INFINITE_QUERY_MAX_PAGES)).toBe(false);
+  });
+});
+
+describe('getNextRetainedPageParam', () => {
+  const firstPage = { hasMore: true, nextCursor: 'cursor-1' };
+  const pages = (count: number) => Array.from({ length: count }, () => firstPage);
+
+  it('returns the next cursor while the server reports more within budget', () => {
+    expect(getNextRetainedPageParam(firstPage, [])).toBe('cursor-1');
+    expect(getNextRetainedPageParam(firstPage, pages(INFINITE_QUERY_MAX_PAGES - 1))).toBe(
+      'cursor-1'
+    );
+  });
+
+  it('stops at the last page or when the server has no cursor', () => {
+    expect(
+      getNextRetainedPageParam({ hasMore: false, nextCursor: 'cursor-1' }, [])
+    ).toBeUndefined();
+    expect(getNextRetainedPageParam({ hasMore: true, nextCursor: null }, [])).toBeUndefined();
+  });
+
+  it('stops forward paging at the retention bound instead of evicting the newest page', () => {
+    expect(getNextRetainedPageParam(firstPage, pages(INFINITE_QUERY_MAX_PAGES))).toBeUndefined();
+    expect(getNextRetainedPageParam(firstPage, pages(1), 2)).toBe('cursor-1');
+    expect(getNextRetainedPageParam(firstPage, pages(2), 2)).toBeUndefined();
   });
 });
 

@@ -328,16 +328,46 @@
       }
     },
     {
-      // Verification parsers read protocol bytes with TextDecoder before JSON.parse,
-      // so invalid UTF-8 must fail closed instead of being replaced with U+FFFD.
-      "files": ["packages/verify/src/**/*.ts"],
+      // Verification parsers and web library decoders read protocol bytes with
+      // TextDecoder or Buffer.toString() before JSON.parse, so invalid UTF-8 must
+      // fail closed instead of being replaced with U+FFFD. The apps/web/src/lib
+      // production sites below are pre-existing violations deferred for separate
+      // review; keep this exclusion list limited to those verified sites.
+      "files": ["packages/verify/src/**/*.ts", "apps/web/src/lib/**/*.ts"],
       "excludeFiles": [
         "**/*.test.ts",
         "**/__tests__/**/*.ts",
         "**/test/**/*.ts",
         "**/tests/**/*.ts",
         "**/fixtures/**/*.ts",
-        "**/*-fixture.ts"
+        "**/*-fixture.ts",
+        "apps/web/src/lib/kfactory-identity.ts",
+        "apps/web/src/lib/admin-secrets/sts-secret-crud-client.ts",
+        "apps/web/src/lib/auth/apple-jwks.ts",
+        "apps/web/src/lib/auth/bounded-json.ts",
+        "apps/web/src/lib/cloud-agent-next/aws-setup-client.ts",
+        "apps/web/src/lib/cloudflare/analytics-graphql.ts",
+        "apps/web/src/lib/integrations/platforms/github/admin-response.ts",
+        "apps/web/src/lib/integrations/platforms/github/webhook-handler.ts",
+        "apps/web/src/lib/internal-read-proxy/client.ts",
+        "apps/web/src/lib/kfactory/http.ts",
+        "apps/web/src/lib/auth/after-sign-in-attribution-proof.ts",
+        "apps/web/src/lib/auth/native-admission-google.ts",
+        "apps/web/src/lib/integrations/github/pkce-oauth-state.ts",
+        "apps/web/src/lib/integrations/google/oauth-state.ts",
+        "apps/web/src/lib/integrations/platforms/github/provided-token.ts",
+        "apps/web/src/lib/integrations/platforms/gitlab/oauth-state.ts",
+        "apps/web/src/lib/integrations/platforms/slack/credential-keyset.ts",
+        "apps/web/src/lib/kfactory/m0-smoke/local/local-blob-server.ts",
+        "apps/web/src/lib/kfactory/m0-smoke/local/local-identities.ts",
+        "apps/web/src/lib/kfactory/m0-smoke/local/local-recorder.ts",
+        "apps/web/src/lib/kilo-pass-org/billing-history.ts",
+        "apps/web/src/lib/kilo-pass/google-play-notifications.ts",
+        "apps/web/src/lib/oss-sponsorship/list-query.ts",
+        "apps/web/src/lib/provider-review/gitlab-read.ts",
+        "apps/web/src/lib/signed-token.ts",
+        "apps/web/src/lib/sts-canary.ts",
+        "apps/web/src/lib/timestamp-cursor.ts"
       ],
       "rules": {
         "strict-utf8-json/require-fatal-utf8-decoder": "error"

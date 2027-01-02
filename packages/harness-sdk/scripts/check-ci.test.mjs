@@ -618,10 +618,7 @@ test('build unblocks check:platform and check:package while test is still runnin
 
   manual.finish('check:platform');
   await tick();
-  assert.ok(
-    manual.started.includes('test:ci-runner'),
-    'a free slot launches the other root tasks'
-  );
+  assert.ok(manual.started.includes('test:ci-runner'), 'a free slot launches the other root tasks');
   assert.ok(!manual.started.includes('check:migrations'), 'migrations waits for check:package');
 
   manual.finish('check:package');

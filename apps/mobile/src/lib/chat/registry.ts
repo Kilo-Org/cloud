@@ -252,7 +252,11 @@ function flagEnabled(sessionId: string | undefined, flag: ChatFlagName): boolean
   if (sessionId === undefined) {
     return false;
   }
-  const held = snapshotOf(sessionId);
+  const id = resolveSessionId(sessionId);
+  if (!chats.has(id)) {
+    return false;
+  }
+  const held = snapshotOf(id);
   return flag === 'webSearch'
     ? chatFlagValueOf(held.webSearch, webSearchDefault(held.model))
     : chatFlagValueOf(held.kiloTools, true);

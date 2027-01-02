@@ -3629,6 +3629,31 @@ describe('a tool switch turned off during an active answer', () => {
     await settled();
   });
 
+  it('refuses tool groups while a reopened session is bound but not yet installed', async () => {
+    await releaseChat(opened);
+    continued = [];
+    storedChat(opened, place);
+    const gate = Promise.withResolvers<undefined>();
+    questionRead.gate = gate.promise;
+    const entering = enterChat(place, opened);
+    try {
+      await until(() => questionRead.started);
+      if (sessionGate === undefined) {
+        throw new Error('the reopening session had no chat tool gate');
+      }
+      expect(sessionGate.webSearchEnabled()).toBe(false);
+      expect(sessionGate.kiloToolsEnabled()).toBe(false);
+    } finally {
+      questionRead.gate = undefined;
+      gate.resolve(undefined);
+      await entering;
+    }
+    await settled();
+    expect(sessionGate.webSearchEnabled()).toBe(true);
+    expect(sessionGate.kiloToolsEnabled()).toBe(true);
+    await releaseChat(opened);
+  });
+
   it('starts each question on a fresh search budget without clearing the previous one', async () => {
     await say(opened, { text: 'first', images: [] }, { model: 'kilo/one', effort: null });
     await settled();

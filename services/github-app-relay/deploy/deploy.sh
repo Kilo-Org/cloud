@@ -597,15 +597,15 @@ EOF
 )
 
 REMOTE_COMMON_PREAMBLE=$(cat <<EOF
-STAGE_DIR="\$HOME/${REMOTE_STAGE}"
-STAGE_ARCHIVE="\$HOME/${ARCHIVE_NAME}"
+STAGE_DIR="\$1"
+STAGE_ARCHIVE="\$2"
 DEPLOY_ID="${REMOTE_STAGE}"
-ATTEMPTS=${RELAY_HEALTH_ATTEMPTS}
-SLEEP_SEC=${RELAY_HEALTH_SLEEP_SECONDS}
-CURL_CONNECT_TIMEOUT=${RELAY_CURL_CONNECT_TIMEOUT}
-OPT_DIR=${RELAY_OPT_DIR}
-SYSTEMD_DIR=${RELAY_SYSTEMD_DIR}
-CADDY_DIR=${RELAY_CADDY_DIR}
+OPT_DIR="\$3"
+SYSTEMD_DIR="\$4"
+CADDY_DIR="\$5"
+ATTEMPTS="\$6"
+SLEEP_SEC="\$7"
+CURL_CONNECT_TIMEOUT="\$8"
 LEGACY_UNIT="\${SYSTEMD_DIR}/github-relay.service"
 LEGACY_BACKUP="\${OPT_DIR}/legacy-github-relay.service.backup"
 SNAPSHOT_MARKER="\${OPT_DIR}/.deploy-snapshot-id"
@@ -644,6 +644,17 @@ EOF
 )
 
 REMOTE_APPLY_SCRIPT=$(cat <<EOF
+set -euo pipefail
+outer_home="\$HOME"
+outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
+outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
+sudo install -d -m 0755 "${RELAY_OPT_DIR}"
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  bash -s -- "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  <<'DEPLOY_LOCKED' || lock_rc=\$?
 set -euo pipefail
 $REMOTE_COMMON_PREAMBLE
 $REMOTE_PRESERVE_STAGE_TRAP
@@ -697,12 +708,55 @@ install_atomic() {
 caddy_unit="\${SYSTEMD_DIR}/caddy.service"
 caddy_backup="\${OPT_DIR}/caddy.service.previous"
 absent="\${OPT_DIR}/caddy.service.was-absent"
+write_snapshot_marker() {
+  printf '%s\n' "\$DEPLOY_ID" | sudo tee "\${SNAPSHOT_MARKER}.tmp" >/dev/null
+  sudo mv -f "\${SNAPSHOT_MARKER}.tmp" "\$SNAPSHOT_MARKER"
+}
+snapshot_marker_present=false
 snapshot_id=""
 if sudo test -f "\$SNAPSHOT_MARKER"; then
+  snapshot_marker_present=true
   snapshot_id="\$(sudo cat "\$SNAPSHOT_MARKER" 2>/dev/null || true)"
 fi
 resumed_snapshot=false
 if [[ "\$snapshot_id" == "\$DEPLOY_ID" ]]; then
+  resumed_snapshot=true
+elif [[ "\$snapshot_marker_present" == "true" ]]; then
+  # A marker from a different deploy (including an empty or truncated marker
+  # left by a crash) means live files may be half-applied. Only adopt the
+  # snapshot after confirming it contains a complete, self-consistent rollback
+  # backup set; never overwrite known-good backups with half-applied artifacts.
+  caddy_prev=false
+  caddy_absent=false
+  sudo test -f "\$caddy_backup" && caddy_prev=true
+  sudo test -f "\$absent" && caddy_absent=true
+  caddyfile_prev=false
+  sudo test -f "\${OPT_DIR}/Caddyfile.previous" && caddyfile_prev=true
+  server_prev=false
+  sudo test -f "\${OPT_DIR}/server.mjs.previous" && server_prev=true
+  relay_unit_prev=false
+  sudo test -f "\${OPT_DIR}/github-app-relay.service.previous" && relay_unit_prev=true
+  legacy_backup=false
+  sudo test -f "\$LEGACY_BACKUP" && legacy_backup=true
+  foreign_snapshot_valid=true
+  if [[ "\$caddy_prev" == "\$caddy_absent" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  if [[ "\$caddyfile_prev" != "true" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  if [[ "\$server_prev" != "\$relay_unit_prev" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  if [[ "\$server_prev" != "true" && "\$legacy_backup" != "true" ]]; then
+    foreign_snapshot_valid=false
+  fi
+  if [[ "\$foreign_snapshot_valid" != "true" ]]; then
+    echo "::error::Existing deploy snapshot '\${snapshot_id:-<empty>}' on VM is incomplete or inconsistent; refusing to overwrite live artifacts or backups." >&2
+    cleanup_stage
+    exit 1
+  fi
+  write_snapshot_marker
   resumed_snapshot=true
 fi
 # Only capture pre-deploy rollback backups once per deploy. A retry after a
@@ -722,7 +776,7 @@ if [[ "\$resumed_snapshot" != "true" ]]; then
   if sudo test -f "\$LEGACY_UNIT"; then
     backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
   fi
-  printf '%s\n' "\$DEPLOY_ID" | sudo tee "\$SNAPSHOT_MARKER" >/dev/null
+  write_snapshot_marker
 fi
 if ! sudo bash startup.sh --prepare-caddy || ! caddy validate --config Caddyfile --adapter caddyfile >/dev/null; then
   if [[ "\$resumed_snapshot" == "true" ]] && snapshot_marker_owned; then
@@ -764,10 +818,23 @@ if ! {
 fi
 
 echo "Loopback health check passed on ${RELAY_GCP_INSTANCE}."
+DEPLOY_LOCKED
+exit "\$lock_rc"
 EOF
 )
 
 REMOTE_ROLLBACK_SCRIPT=$(cat <<EOF
+set -euo pipefail
+outer_home="\$HOME"
+outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
+outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
+sudo install -d -m 0755 "${RELAY_OPT_DIR}"
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  bash -s -- "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  <<'DEPLOY_LOCKED' || lock_rc=\$?
 set -euo pipefail
 $REMOTE_COMMON_PREAMBLE
 $REMOTE_PRESERVE_STAGE_TRAP
@@ -796,10 +863,23 @@ else
 fi
 cleanup_terminal
 exit 1
+DEPLOY_LOCKED
+exit "\$lock_rc"
 EOF
 )
 
 REMOTE_FINALIZE_LEGACY_SCRIPT=$(cat <<EOF
+set -euo pipefail
+outer_home="\$HOME"
+outer_stage_dir="\$outer_home/${REMOTE_STAGE}"
+outer_stage_archive="\$outer_home/${ARCHIVE_NAME}"
+sudo install -d -m 0755 "${RELAY_OPT_DIR}"
+lock_rc=0
+sudo flock -n -E 75 "${RELAY_OPT_DIR}/.deploy.lock" \
+  bash -s -- "\$outer_stage_dir" "\$outer_stage_archive" \
+  "${RELAY_OPT_DIR}" "${RELAY_SYSTEMD_DIR}" "${RELAY_CADDY_DIR}" \
+  "${RELAY_HEALTH_ATTEMPTS}" "${RELAY_HEALTH_SLEEP_SECONDS}" "${RELAY_CURL_CONNECT_TIMEOUT}" \
+  <<'DEPLOY_LOCKED' || lock_rc=\$?
 set -euo pipefail
 $REMOTE_COMMON_PREAMBLE
 trap cleanup_stage EXIT
@@ -827,6 +907,8 @@ if snapshot_marker_owned; then
   sudo rm -f "\$SNAPSHOT_MARKER"
 fi
 cleanup_stage
+DEPLOY_LOCKED
+exit "\$lock_rc"
 EOF
 )
 

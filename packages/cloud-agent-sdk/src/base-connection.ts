@@ -84,11 +84,11 @@ export type Connection = {
   socketPhase: () => SocketPhase;
 };
 
-export const AUTH_FAILURE_CLOSE_CODES = [1008, 4001] as const;
+const AUTH_FAILURE_CLOSE_CODES = [1008, 4001] as const;
 // Bad tickets are rejected before the upgrade, so the browser reports 1006: only an explicit
 // unauthorized/401 reason counts as auth; bare mentions describe transient faults.
 const AUTH_FAILURE_REASON = /\b(?:unauthorized|401)\b/;
-export function isAuthFailureClose(event: CloseEvent): boolean {
+function isAuthFailureClose(event: CloseEvent): boolean {
   return (
     AUTH_FAILURE_CLOSE_CODES.some(code => code === event.code) ||
     AUTH_FAILURE_REASON.test(event.reason?.toLowerCase() ?? '')

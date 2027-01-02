@@ -87,11 +87,7 @@ describe('RemoteMcpSettings hydration lifecycle', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add server' }));
     const select = screen.getByLabelText<HTMLSelectElement>('Auth');
     const options = Array.from(select.options, option => [option.value, option.textContent]);
-    const bearerLabel = [
-      // Auth scheme.
-      'Bearer',
-      'token',
-    ].join(' ');
+    const bearerLabel = ['Bearer', 'token'].join(' ');
     expect(options).toStrictEqual([
       ['none', 'None'],
       ['bearer', bearerLabel],

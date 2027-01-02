@@ -188,4 +188,48 @@ describe('matching a remote MCP server OAuth state to its endpoint', () => {
 
     expect(await store.readRemoteMcpOAuth('demo', 'https://other.example')).toBeUndefined();
   });
+
+  it('preserves extra OAuth client and token fields from disk', async () => {
+    const answer = heldDiskRead(
+      JSON.stringify({
+        demo: {
+          url: 'https://demo.example/',
+          tokens: { ...TOKENS, issuer: 'https://auth.example', scope: 'openid' },
+          client: {
+            client_id: 'client',
+            issuer: 'https://auth.example',
+            redirect_uris: ['https://app.example/callback'],
+          },
+          verifier: 'code-verifier',
+        },
+      })
+    );
+    const { store } = await fresh();
+    answer();
+
+    expect(await store.readRemoteMcpOAuth('demo', 'https://demo.example/')).toEqual({
+      url: 'https://demo.example/',
+      tokens: { ...TOKENS, issuer: 'https://auth.example', scope: 'openid' },
+      client: {
+        client_id: 'client',
+        issuer: 'https://auth.example',
+        redirect_uris: ['https://app.example/callback'],
+      },
+      verifier: 'code-verifier',
+    });
+  });
+
+  it.each([
+    ['empty access token', { tokens: { access_token: '', token_type: 'Bearer' } }],
+    ['empty client secret', { client: { client_id: 'client', client_secret: '' } }],
+    ['empty verifier', { verifier: '' }],
+  ])('ignores a saved state with an %s', async (_label, fields) => {
+    const answer = heldDiskRead(
+      JSON.stringify({ demo: { url: 'https://demo.example/', ...fields } })
+    );
+    const { store } = await fresh();
+    answer();
+
+    expect(await store.readRemoteMcpOAuth('demo', 'https://demo.example/')).toBeUndefined();
+  });
 });

@@ -111,6 +111,17 @@ describe('the authorization redirect', () => {
       'access_denied: Denied'
     );
   });
+
+  it('checks state before inspecting an OAuth error and rejects duplicate or empty parameters', () => {
+    const codeOf = (query: string, state = 's') =>
+      authorizationCodeOf(`kiloapp:///remote-mcp?${query}`, state);
+    expect(() => codeOf('error=access_denied&state=wrong')).toThrow(/state/iu);
+    expect(() => codeOf('code=abc&state=s', '')).toThrow(/state/iu);
+    expect(() => codeOf('code=abc&state=s&state=s')).toThrow(/state/iu);
+    expect(() => codeOf('state=s&code=a&code=b')).toThrow(/code/iu);
+    expect(() => codeOf('state=s&code=')).toThrow(/code/iu);
+    expect(() => codeOf('state=s')).toThrow(/code/iu);
+  });
 });
 
 describe('signing in to a remote server', () => {

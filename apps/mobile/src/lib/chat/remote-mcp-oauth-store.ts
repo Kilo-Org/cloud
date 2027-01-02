@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  remoteMcpOAuthClientInformationSchema,
+  remoteMcpOAuthTokensSchema,
+} from '@kilocode/app-shared/utils';
 
 import { isCurrentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { isSignOutActive } from '@/lib/auth/sign-out-state';
@@ -15,33 +19,12 @@ import { sameRemoteMcpEndpoint } from './remote-mcp-url';
  * state, so a token issued for one endpoint is never sent to another.
  */
 
-const tokensSchema = z
-  .object({
-    access_token: z.string(),
-    token_type: z.string(),
-    id_token: z.string().optional(),
-    expires_in: z.number().optional(),
-    scope: z.string().optional(),
-    refresh_token: z.string().optional(),
-  })
-  .strip();
-
-const clientSchema = z
-  .object({
-    client_id: z.string(),
-    client_secret: z.string().optional(),
-    client_id_issued_at: z.number().optional(),
-    client_secret_expires_at: z.number().optional(),
-    token_endpoint_auth_method: z.string().optional(),
-  })
-  .strip();
-
 const oauthStateSchema = z
   .object({
     url: z.string(),
-    tokens: tokensSchema.optional(),
-    client: clientSchema.optional(),
-    verifier: z.string().optional(),
+    tokens: remoteMcpOAuthTokensSchema.optional(),
+    client: remoteMcpOAuthClientInformationSchema.optional(),
+    verifier: z.string().min(1).optional(),
   })
   .strip();
 

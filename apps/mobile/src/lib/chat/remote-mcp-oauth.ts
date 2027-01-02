@@ -1,5 +1,6 @@
 import { Effect, Result } from 'effect';
 import * as Crypto from 'expo-crypto';
+import { parseAuthorizationRedirect } from '@kilocode/app-shared/utils';
 import { remoteMcpSignIn } from '@kilocode/harness-sdk/plugins/remote-mcp';
 
 import { remoteMcpFetch } from './remote-mcp-fetch';
@@ -14,22 +15,7 @@ import { type StoredRemoteMcpServer } from './remote-mcp-store';
  */
 
 /** The authorization code a redirect carries, once it is the answer to this request. */
-export function authorizationCodeOf(redirect: string, state: string): string {
-  const params = new URL(redirect).searchParams;
-  const error = params.get('error');
-  if (error !== null) {
-    const description = params.get('error_description');
-    throw new Error(description === null ? error : `${error}: ${description}`);
-  }
-  if (params.get('state') !== state) {
-    throw new Error('The authorization redirect answered another request.');
-  }
-  const code = params.get('code');
-  if (code === null) {
-    throw new Error('The authorization redirect carried no code.');
-  }
-  return code;
-}
+export const authorizationCodeOf = parseAuthorizationRedirect;
 
 export type RemoteMcpSignInOutcome = 'signed-in' | 'turned-back' | 'failed';
 

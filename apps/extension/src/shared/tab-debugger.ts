@@ -243,10 +243,10 @@ const browserTabTakeOverRequestSchema = z.object({
   tabId: z.number(),
 });
 const browserToolAgentContextSchema = z.object({
-  authorized: z.array(
-    z.object({ class: z.enum(['act', 'navigate', 'read']), origin: z.string().min(1) })
-  ),
-  sensitive: z.array(z.string()).optional(),
+  authorized: z
+    .array(z.object({ class: z.enum(['act', 'navigate', 'read']), origin: z.string().min(1) }))
+    .readonly(),
+  sensitive: z.array(z.string()).readonly().optional(),
 });
 const tabDebuggerRequestSchema = z.union([
   z.object({
@@ -348,13 +348,13 @@ const tabDebuggerResponseSchema = z.union([
     ok: z.literal(true),
     permission: z
       .object({
-        items: z.array(z.record(z.string(), z.unknown())),
+        items: z.array(z.record(z.string(), z.unknown())).readonly(),
         stepToken: z.string().optional(),
       })
       .optional(),
     result: evalTabResultSchema,
     type: z.literal(BROWSER_TOOL_MESSAGE),
-    withheldFrames: z.array(z.string()).optional(),
+    withheldFrames: z.array(z.string()).readonly().optional(),
   }),
   z.object({
     ok: z.literal(true),
@@ -736,9 +736,12 @@ export const toSerializableEvalResult = (
     return { error: EVAL_NOT_SERIALIZABLE_ERROR, ok: false };
   }
 
-  // Primitives except bigint never throw from JSON.stringify; only objects can fail serialization.
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same untyped eval result: primitives skip the object serializability check.
-  if (!skipSerializabilityCheck && typeof value === 'object' && value !== null) {
+  // Primitives except bigint never throw from JSON.stringify; objects and functions can fail serialization.
+  if (
+    !skipSerializabilityCheck &&
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- same untyped eval result: primitives skip the object serializability check; callable values can carry a throwing toJSON.
+    ((typeof value === 'object' && value !== null) || typeof value === 'function')
+  ) {
     try {
       JSON.stringify(value);
     } catch {

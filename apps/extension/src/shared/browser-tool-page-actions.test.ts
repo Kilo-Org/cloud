@@ -1828,6 +1828,19 @@ describe('browser-tool-page-actions', () => {
       });
     });
 
+    it('rejects a function result whose toJSON throws', () => {
+      const throwingToJsonFunction = Object.assign(() => {}, {
+        toJSON: () => {
+          throw new Error('not serializable');
+        },
+      });
+
+      expect(serializeBrowserEvaluateResult(throwingToJsonFunction)).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+    });
+
     it('rejects a non-serializable result', () => {
       expect(serializeBrowserEvaluateResult(1n)).toStrictEqual({
         error: 'Eval result was not JSON-serializable.',

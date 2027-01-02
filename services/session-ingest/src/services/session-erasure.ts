@@ -153,7 +153,7 @@ export async function drainSessionErases(
 
   const attempted = new Set<string>();
   const cursors = new Map<string, { rootSessionId: string; sessionId: string }>();
-  const activeUsers = new Set<string>(await selectDueUsers());
+  const activeUsers = new Set<string>();
   let completed = false;
   let allErased = true;
 

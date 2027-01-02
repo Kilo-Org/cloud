@@ -21,8 +21,11 @@ import type {
 import type { BrowserToolPageSession } from './browser-tool-snapshot';
 import type { ScreenshotBox } from './browser-screenshot-masking';
 import {
+  axValueText,
+  collapseWhitespace,
   MAX_BROWSER_TOOL_NAME_LENGTH,
   MAX_BROWSER_TOOL_SNAPSHOT_LINES,
+  renderBrowserAriaSnapshotLine,
 } from './browser-tool-snapshot';
 
 /**
@@ -427,11 +430,6 @@ const TEXT_ROLES: ReadonlySet<string> = new Set([
   'text',
 ]);
 
-const collapseWhitespace = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
-
-const axText = (value: z.infer<typeof axValueSchema> | undefined): string =>
-  value?.value === undefined ? '' : String(value.value);
-
 const REF_PATTERN = /^e(\d+)$/u;
 
 /** Ref → backend node id: refs encode the node id, so a withheld frame's refs can be recognised. */
@@ -520,8 +518,11 @@ export const buildScopedSnapshot = (input: ScopedSnapshotInput): ScopedSnapshot 
         return;
       }
 
-      const role = collapseWhitespace(axText(node.role));
-      const name = collapseWhitespace(axText(node.name)).slice(0, MAX_BROWSER_TOOL_NAME_LENGTH);
+      const role = collapseWhitespace(axValueText(node.role));
+      const name = collapseWhitespace(axValueText(node.name)).slice(
+        0,
+        MAX_BROWSER_TOOL_NAME_LENGTH
+      );
       const backendNodeId = node.backendDOMNodeId;
       const ownerFrameId = backendNodeId === undefined ? undefined : owners.get(backendNodeId);
       const withheldOrigin =
@@ -911,19 +912,11 @@ export interface AgentReadScope {
   readonly readableOrigins: readonly string[];
 }
 
-const renderLine = (line: AgentSnapshotLine): string => {
-  const indent = '  '.repeat(line.depth);
-
-  if (line.textLeaf === true) {
-    return `${indent}- text: ${line.name}`;
-  }
-
-  const name = line.name === '' ? '' : ` "${line.name.replaceAll('"', '')}"`;
-  const ref = line.ref === undefined ? '' : ` [ref=${line.ref}]`;
-  const attributes = line.attributes === undefined ? '' : ` ${line.attributes}`;
-
-  return `${indent}- ${line.role}${name}${ref}${attributes}`;
-};
+const renderLine = (line: AgentSnapshotLine): string =>
+  renderBrowserAriaSnapshotLine({
+    ...line,
+    ...(line.attributes === undefined ? {} : { attributes: ` ${line.attributes}` }),
+  });
 
 /** The line renderer shared with the plain snapshot path; exported so the agent format stays one format. */
 export const renderAgentSnapshotLine = renderLine;

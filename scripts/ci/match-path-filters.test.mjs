@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { posix } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, posix } from 'node:path';
 import test from 'node:test';
 
 import {
@@ -1377,6 +1386,29 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
   });
   assert.equal(canTestPlusMobile.cloud_agent_next_targeted_parts, '["unit-targeted"]');
 
+  // Services proven disjoint from cloud-agent-next keep targeted test mode
+  // even beside their source edits.
+  const canTestPlusAiAttribution = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      'services/ai-attribution/src/ai-attribution.worker.ts',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusAiAttribution.cloud_agent_next_targeted_parts, '["unit-targeted"]');
+
+  // git-token-service is imported by cloud-agent-next integration tests, so it fails closed.
+  const canTestPlusGitToken = evaluateFilters({
+    changedFiles: [
+      'services/cloud-agent-next/src/uts-local-credentials.test.ts',
+      'services/git-token-service/src/index.ts',
+    ],
+    baseValid: true,
+    eventName: 'merge_group',
+  });
+  assert.equal(canTestPlusGitToken.cloud_agent_next_targeted_parts, '[]');
+
   // Dependency manifests inside disjoint workspaces still fail closed.
   const webPlusMobileManifest = evaluateFilters({
     changedFiles: ['apps/web/src/routers/user-router.ts', 'apps/mobile/package.json'],
@@ -1433,6 +1465,149 @@ test('multi-PR merge_group batch with disjoint workspace edits preserves scoped 
     eventName: 'merge_group',
   });
   assert.equal(canTestPlusWeb.cloud_agent_next_targeted_parts, '[]');
+});
+
+const buildRelatedWebRepo = (root, files = {}) => {
+  const write = (rel, body) => {
+    const target = join(root, rel);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, body);
+  };
+  write(
+    'apps/web/tsconfig.json',
+    JSON.stringify({
+      compilerOptions: {
+        paths: {
+          '@/*': ['./src/*'],
+          '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+        },
+      },
+    })
+  );
+  write(
+    'packages/web-shared/tsconfig.json',
+    JSON.stringify({
+      compilerOptions: { paths: { '@kilocode/web-shared/*': ['./src/*'] } },
+    })
+  );
+  write(
+    'apps/ai-gateway/tsconfig.json',
+    JSON.stringify({
+      compilerOptions: {
+        paths: {
+          '@/*': ['./src/*'],
+          '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+        },
+      },
+    })
+  );
+  write('apps/web/src/main.ts', 'export const main = 1;\n');
+  write('packages/web-shared/src/index.ts', 'export const shared = 1;\n');
+  write('apps/ai-gateway/src/index.ts', 'export const gateway = 1;\n');
+  for (const [rel, body] of Object.entries(files)) write(rel, body);
+  return write;
+};
+
+test('static reverse-import graph sizes related web shards from the exact reachable test count', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-'));
+  try {
+    const files = { 'apps/web/src/lib/leaf.ts': 'export const leaf = 1;\n' };
+    files['apps/web/src/lib/consumer.ts'] =
+      "import { leaf } from './leaf';\nexport const consumer = leaf;\n";
+    files['apps/web/src/lib/leaf.test.ts'] =
+      "import { leaf } from './leaf';\nconst fixture = \"import x from './missing';\";\nexport const test = leaf ?? fixture;\n";
+    files['apps/web/src/lib/consumer.test.ts'] =
+      "import { consumer } from '@/lib/consumer';\nexport const test = consumer;\n";
+    const addTests = (name, count, indirect = false) => {
+      files[`apps/web/src/lib/${name}.ts`] = `export const ${name} = 1;\n`;
+      if (indirect) {
+        files[`apps/web/src/lib/${name}-consumer.ts`] =
+          `import { ${name} } from './${name}';\nexport const ${name}Consumer = ${name};\n`;
+      }
+      for (let index = 0; index < count; index++) {
+        const importPath = indirect ? `./${name}-consumer` : `./${name}`;
+        const imported = indirect ? `${name}Consumer` : name;
+        files[`apps/web/src/lib/${name}-${index}.test.ts`] =
+          `import { ${imported} } from '${importPath}';\nexport const test = ${imported};\n`;
+      }
+    };
+    addTests('medium', 10, true);
+    addTests('large', 40);
+    addTests('huge', 100);
+    addTests('max', 180);
+    buildRelatedWebRepo(root, files);
+    const select = changedFiles =>
+      evaluateFilters({ changedFiles, baseValid: true, eventName: 'pull_request', repoDir: root });
+
+    // leaf reaches itself + consumer.test.ts (2) + 21 source guards = 23 -> 2 shards.
+    const leaf = select(['apps/web/src/lib/leaf.ts']);
+    assert.equal(leaf.web_test_mode, 'related-sharded');
+    assert.equal(leaf.web_test_shard_count, '2');
+    assert.deepEqual(JSON.parse(leaf.web_test_files), [
+      'apps/web/src/lib/leaf.ts',
+      ...WEB_SOURCE_GUARD_TESTS,
+    ]);
+
+    // 21 guards + 10, 40, 100, and 180 reachable tests cross the 30/60/120/200 thresholds.
+    assert.equal(select(['apps/web/src/lib/medium.ts']).web_test_shard_count, '4');
+    assert.equal(select(['apps/web/src/lib/large.ts']).web_test_shard_count, '8');
+    assert.equal(select(['apps/web/src/lib/huge.ts']).web_test_shard_count, '14');
+    assert.equal(select(['apps/web/src/lib/max.ts']).web_test_shard_count, '20');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('related web shard sizing falls back to the high-fanout heuristic when the graph is incomplete or uncertain', () => {
+  const root = mkdtempSync(join(tmpdir(), 'related-web-graph-fallback-'));
+  try {
+    const write = buildRelatedWebRepo(root, {
+      'apps/web/src/lib/leaf.ts': 'export const leaf = 1;\n',
+      'apps/web/src/lib/leaf.test.ts':
+        "import { leaf } from './leaf';\nexport const test = leaf;\n",
+    });
+    const select = changedFiles =>
+      evaluateFilters({ changedFiles, baseValid: true, eventName: 'pull_request', repoDir: root });
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '2');
+    // A changed file missing from the scanned checkout fails closed.
+    assert.equal(select(['apps/web/src/lib/deleted.ts']).web_test_shard_count, '20');
+    // A tsconfig path mapping that no longer matches the expected web roots fails closed.
+    write(
+      'apps/web/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./other/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '20');
+    write(
+      'apps/web/tsconfig.json',
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            '@/*': ['./src/*'],
+            '@kilocode/web-shared/*': ['../../packages/web-shared/src/*'],
+          },
+        },
+      })
+    );
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '2');
+    // An unresolved tsconfig alias fails closed even when the changed file exists.
+    write(
+      'apps/web/src/lib/broken.ts',
+      "import { missing } from '@/lib/does-not-exist';\nexport const broken = missing;\n"
+    );
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '20');
+    // Without the ai-gateway root (sparse policy checkout) the graph is unavailable.
+    rmSync(join(root, 'apps/ai-gateway'), { recursive: true, force: true });
+    assert.equal(select(['apps/web/src/lib/leaf.ts']).web_test_shard_count, '20');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('WEB_DISJOINT_PREFIXES and CAN_DISJOINT_PREFIXES have zero workspace or relativeReferences edges from their target suites', () => {

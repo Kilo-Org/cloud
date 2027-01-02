@@ -1142,6 +1142,7 @@ export function buildNativePlan(rawInput, options = {}) {
     mainReused: false,
     full: effectiveFull,
     eventName: input.event,
+    repoDir,
   });
   ensureRootManifestDependencies(repoDir, filters);
   const affected = runAffected(repoDir, policyRoot, baseSha, effectiveFull);

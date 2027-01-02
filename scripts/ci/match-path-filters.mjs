@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 
 import { isDependencyInput, isNeutral } from '../affected-workspaces.mjs';
@@ -58,6 +58,9 @@ const selectsWebTestsAlone = (file, filters) =>
 
 // Roots whose tests import through shared hubs (the root tRPC router imports
 // every router), so one changed file can pull in the whole router-test set.
+// Used only by the conservative fallback when the static reverse-import graph
+// cannot be built from the checkout (sparse policy checkout, missing roots, or
+// a tsconfig path mapping the graph cannot follow).
 const HIGH_FANOUT_RELATED_WEB_PATTERNS = [
   'apps/web/src/lib/**',
   'apps/web/src/routers/**',
@@ -102,6 +105,354 @@ const RELATED_WEB_HEAVY_TEST_RE =
 // classified consistently as test files.
 const RELATED_WEB_TEST_FILE_RE = /\.test\.[cm]?[jt]sx?$/;
 
+// Jest's default dependency extractor (jest-haste-map worker) strips comments and
+// extracts these literal specifiers. Mirroring it in one pass keeps the static
+// reverse graph aligned with `--findRelatedTests` without requiring node_modules.
+const RELATED_WEB_DEPENDENCY_RE = new RegExp(
+  [
+    '/\\*[^]*?\\*/',
+    '//[^\\n]*',
+    '\\b(?:import|export)\\s+(?!type(?:of)?\\s+)(?:[^\'"]+\\s+from\\s+)?([\'"\\x60])([^\'"\\x60]*?)\\1',
+    '(?<!\\.\\s*)\\b(?:require|import)\\s*\\(\\s*([\'"\\x60])([^\'"\\x60]*?)\\3\\s*(?:,\\s*)?\\)',
+    '(?<!\\.\\s*)\\bjest\\s*\\.\\s*(?:requireActual|requireMock|createMockFromModule)\\s*\\(\\s*([\'"\\x60])([^\'"\\x60]*?)\\5\\s*(?:,\\s*)?\\)',
+  ].join('|'),
+  'g'
+);
+const RELATED_WEB_GRAPH_ROOTS = ['apps/web/src', 'packages/web-shared/src', 'apps/ai-gateway/src'];
+const RELATED_WEB_CODE_EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts'];
+const RELATED_WEB_CODE_EXTENSION_SET = new Set(RELATED_WEB_CODE_EXTENSIONS);
+const RELATED_WEB_JS_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs']);
+const RELATED_WEB_ASSET_EXTENSION_RE =
+  /\.(?:css|scss|sass|less|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|eot|txt|md|snap|wasm|html|sse|json|jsonc|sql)$/;
+// The apps/web Jest mapper redirects a few literals away from the source tree.
+// Keep these in sync with apps/web/jest.config.ts moduleNameMapper.
+const RELATED_WEB_JEST_EXACT_MAPPINGS = new Map([
+  ['posthog-js/react', ['apps/web/src/lib/posthog-react.tsx']],
+  [
+    '@/lib/integrations/platforms/github/adapter',
+    ['apps/web/src/tests/setup/__mocks__/lib/integrations/platforms/github/adapter'],
+  ],
+  ['server-only', ['apps/web/src/tests/setup/__mocks__/server-only']],
+  ['node:test', ['apps/web/src/tests/setup/__mocks__/node-test']],
+]);
+// Jest config explicitly adds these node:test files to testMatch.
+const RELATED_WEB_NODE_TEST_FILES = new Set([
+  'apps/web/src/components/cloud-agent-next/worktree-review-persistence.test.mts',
+  'apps/web/src/components/cloud-agent-next/worktree-review-state.test.mts',
+  'apps/web/src/components/cloud-agent-next/worktree-review.test.mts',
+]);
+const RELATED_WEB_WORKSPACE_TSCONFIGS = [
+  ['apps/web', 'apps/web/tsconfig.json'],
+  ['packages/web-shared', 'packages/web-shared/tsconfig.json'],
+  ['apps/ai-gateway', 'apps/ai-gateway/tsconfig.json'],
+];
+const RELATED_WEB_REQUIRED_TSCONFIG_PATHS = new Map([
+  [
+    'apps/web',
+    new Map([
+      ['@/*', 'apps/web/src'],
+      ['@kilocode/web-shared/*', 'packages/web-shared/src'],
+    ]),
+  ],
+  ['packages/web-shared', new Map([['@kilocode/web-shared/*', 'packages/web-shared/src']])],
+  [
+    'apps/ai-gateway',
+    new Map([
+      ['@/*', 'apps/ai-gateway/src'],
+      ['@kilocode/web-shared/*', 'packages/web-shared/src'],
+    ]),
+  ],
+]);
+// Reachable related-test count (including the source-guard tests) to shard count.
+// Shards only parallelize the same `--findRelatedTests` selection; a small
+// reachable set runs on fewer runners, and anything larger or unquantified
+// keeps the 20-shard ceiling.
+const relatedWebShardsForTestCount = testCount => {
+  if (testCount <= 30) return 2;
+  if (testCount <= 60) return 4;
+  if (testCount <= 120) return 8;
+  if (testCount <= 200) return 14;
+  return MAX_RELATED_WEB_SHARDS;
+};
+
+const relatedWebWorkspaceOf = file => {
+  if (file.startsWith('apps/web/')) return 'apps/web';
+  if (file.startsWith('packages/web-shared/')) return 'packages/web-shared';
+  if (file.startsWith('apps/ai-gateway/')) return 'apps/ai-gateway';
+  return null;
+};
+
+const relatedWebIsInsideGraphRoots = file =>
+  RELATED_WEB_GRAPH_ROOTS.some(root => file === root || file.startsWith(`${root}/`));
+
+const parseJsonc = text => {
+  let output = '';
+  for (let index = 0; index < text.length;) {
+    const char = text[index];
+    if (char === '"') {
+      let end = index + 1;
+      while (end < text.length) {
+        if (text[end] === '\\') end += 2;
+        else if (text[end] === '"') {
+          end += 1;
+          break;
+        } else end += 1;
+      }
+      if (end > text.length) return null;
+      output += text.slice(index, end);
+      index = end;
+    } else if (char === '/' && text[index + 1] === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1;
+    } else if (char === '/' && text[index + 1] === '*') {
+      const end = text.indexOf('*/', index + 2);
+      if (end === -1) return null;
+      index = end + 2;
+    } else {
+      output += char;
+      index += 1;
+    }
+  }
+  try {
+    return JSON.parse(output);
+  } catch {
+    try {
+      return JSON.parse(output.replace(/,\s*([}\]])/g, '$1'));
+    } catch {
+      return null;
+    }
+  }
+};
+
+const relatedWebPathRules = (workspace, tsconfigText) => {
+  const parsed = parseJsonc(tsconfigText);
+  const paths = parsed?.compilerOptions?.paths;
+  if (typeof paths !== 'object' || paths === null || Array.isArray(paths)) return null;
+  const rules = [];
+  for (const [key, targets] of Object.entries(paths)) {
+    if (!Array.isArray(targets) || targets.length === 0) return null;
+    if (targets.some(target => typeof target !== 'string')) return null;
+    const keyStars = (key.match(/\*/g) ?? []).length;
+    if (keyStars > 1) return null;
+    if (keyStars === 1) {
+      if (!key.endsWith('/*')) return null;
+      const bases = [];
+      for (const target of targets) {
+        if ((target.match(/\*/g) ?? []).length !== 1 || !target.endsWith('/*')) return null;
+        bases.push(posix.normalize(posix.join(workspace, target.slice(0, -2))));
+      }
+      rules.push({ prefix: key.slice(0, -1), bases });
+    } else {
+      const bases = targets.map(target => {
+        if ((target.match(/\*/g) ?? []).length > 0) return null;
+        return posix.normalize(posix.join(workspace, target));
+      });
+      if (bases.some(base => base === null)) return null;
+      rules.push({ exact: key, bases });
+    }
+  }
+  const required = RELATED_WEB_REQUIRED_TSCONFIG_PATHS.get(workspace) ?? new Map();
+  for (const [key, expectedBase] of required) {
+    const targets = paths[key];
+    if (!Array.isArray(targets) || targets.length === 0) return null;
+    const matchesExpected = targets.some(
+      target =>
+        typeof target === 'string' &&
+        target.endsWith('/*') &&
+        posix.normalize(posix.join(workspace, target.slice(0, -2))) === expectedBase
+    );
+    if (!matchesExpected) return null;
+  }
+  // Longest alias prefix wins, matching TypeScript's path pattern selection.
+  rules.sort(
+    (left, right) =>
+      (right.exact?.length ?? right.prefix.length) - (left.exact?.length ?? left.prefix.length)
+  );
+  return rules;
+};
+
+const resolveRelatedWebFile = (codeFiles, base) => {
+  if (codeFiles.has(base)) return base;
+  const extension = posix.extname(base);
+  const bases = [];
+  if (RELATED_WEB_JS_EXTENSIONS.has(extension)) {
+    const stripped = base.slice(0, -extension.length);
+    bases.push(stripped);
+    for (const candidateExtension of RELATED_WEB_CODE_EXTENSIONS) {
+      const candidate = `${stripped}${candidateExtension}`;
+      if (codeFiles.has(candidate)) return candidate;
+    }
+    for (const candidateExtension of RELATED_WEB_CODE_EXTENSIONS) {
+      const candidate = `${stripped}/index${candidateExtension}`;
+      if (codeFiles.has(candidate)) return candidate;
+    }
+  } else if (RELATED_WEB_CODE_EXTENSION_SET.has(extension)) {
+    return null;
+  } else {
+    bases.push(base);
+  }
+  for (const candidateBase of bases) {
+    for (const candidateExtension of RELATED_WEB_CODE_EXTENSIONS) {
+      const candidate = `${candidateBase}${candidateExtension}`;
+      if (codeFiles.has(candidate)) return candidate;
+    }
+    for (const candidateExtension of RELATED_WEB_CODE_EXTENSIONS) {
+      const candidate = `${candidateBase}/index${candidateExtension}`;
+      if (codeFiles.has(candidate)) return candidate;
+    }
+  }
+  return null;
+};
+
+const relatedWebSpecBases = (rules, spec) => {
+  for (const rule of rules) {
+    if (rule.exact !== undefined) {
+      if (rule.exact === spec) return rule.bases;
+      continue;
+    }
+    if (spec.startsWith(rule.prefix)) {
+      const remainder = spec.slice(rule.prefix.length);
+      return rule.bases.map(base => posix.normalize(posix.join(base, remainder)));
+    }
+  }
+  return null;
+};
+
+// Resolve every dependency of every code source under the web Jest roots and
+// invert it into importer edges. Returns null on any shape the graph cannot
+// model with certainty so the caller falls back to the high-fanout heuristic.
+function relatedWebReverseGraph(repoDir) {
+  const allFiles = new Set();
+  const codeFiles = new Set();
+  const walk = directory => {
+    let entries;
+    try {
+      entries = readdirSync(posix.join(repoDir, directory), { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (entry.name === 'node_modules') continue;
+      const file = `${directory}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (!walk(file)) return false;
+      } else if (entry.isFile()) {
+        allFiles.add(file);
+        if (RELATED_WEB_CODE_EXTENSION_SET.has(posix.extname(file))) codeFiles.add(file);
+      }
+    }
+    return true;
+  };
+  for (const root of RELATED_WEB_GRAPH_ROOTS) {
+    if (!walk(root)) return null;
+  }
+  const rulesByWorkspace = new Map();
+  for (const [workspace, tsconfig] of RELATED_WEB_WORKSPACE_TSCONFIGS) {
+    let text;
+    try {
+      text = readFileSync(posix.join(repoDir, tsconfig), 'utf8');
+    } catch {
+      return null;
+    }
+    const rules = relatedWebPathRules(workspace, text);
+    if (rules === null) return null;
+    rulesByWorkspace.set(workspace, rules);
+  }
+  const dependencies = new Map();
+  for (const file of codeFiles) {
+    let source;
+    try {
+      source = readFileSync(posix.join(repoDir, file), 'utf8');
+    } catch {
+      return null;
+    }
+    const specs = new Set();
+    for (const match of source.matchAll(RELATED_WEB_DEPENDENCY_RE)) {
+      const spec = match[2] ?? match[4] ?? match[6];
+      if (spec !== undefined && spec !== '') specs.add(spec);
+    }
+    dependencies.set(file, specs);
+  }
+  const reverse = new Map();
+  for (const [file, specs] of dependencies) {
+    const workspace = relatedWebWorkspaceOf(file);
+    for (const spec of specs) {
+      let bases = null;
+      if (spec.startsWith('.')) {
+        bases = [posix.normalize(posix.join(posix.dirname(file), spec))];
+      } else if (workspace === 'apps/web' && RELATED_WEB_JEST_EXACT_MAPPINGS.has(spec)) {
+        bases = RELATED_WEB_JEST_EXACT_MAPPINGS.get(spec);
+      } else {
+        bases = relatedWebSpecBases(rulesByWorkspace.get(workspace) ?? [], spec);
+      }
+      if (bases === null || bases.length === 0) continue;
+      let resolved = null;
+      let anyInsideRoots = false;
+      for (const base of bases) {
+        if (!relatedWebIsInsideGraphRoots(base)) continue;
+        anyInsideRoots = true;
+        resolved = resolveRelatedWebFile(codeFiles, base);
+        if (resolved !== null) break;
+      }
+      if (resolved === null) {
+        if (!spec.startsWith('.') && anyInsideRoots) {
+          const asset = bases.every(
+            base =>
+              !relatedWebIsInsideGraphRoots(base) ||
+              allFiles.has(base) ||
+              RELATED_WEB_ASSET_EXTENSION_RE.test(base)
+          );
+          if (!asset) return null;
+        }
+        continue;
+      }
+      const importers = reverse.get(resolved);
+      if (importers === undefined) reverse.set(resolved, [file]);
+      else importers.push(file);
+    }
+  }
+  return { reverse, codeFiles };
+}
+
+const isRelatedWebJestTest = file => {
+  if (file.startsWith('apps/web/src/')) {
+    return WEB_JEST_TEST_RE.test(file) || RELATED_WEB_NODE_TEST_FILES.has(file);
+  }
+  return /^(?:packages\/web-shared|apps\/ai-gateway)\/src\/.+\.test\.tsx?$/.test(file);
+};
+
+const relatedWebReachableTestCount = (repoDir, webSourceFiles) => {
+  try {
+    const graph = relatedWebReverseGraph(repoDir);
+    if (graph === null) return null;
+    const { reverse, codeFiles } = graph;
+    for (const file of webSourceFiles) {
+      if (!relatedWebIsInsideGraphRoots(file)) return null;
+      // A deleted file (or one missing from the scanned checkout) has no
+      // static reverse edges; fail closed instead of undercounting its readers.
+      if (!codeFiles.has(file)) return null;
+    }
+    const visited = new Set(webSourceFiles);
+    const tests = new Set();
+    const queue = [...webSourceFiles];
+    for (const file of webSourceFiles) {
+      if (isRelatedWebJestTest(file)) tests.add(file);
+    }
+    while (queue.length > 0) {
+      const current = queue.pop();
+      for (const importer of reverse.get(current) ?? []) {
+        if (visited.has(importer)) continue;
+        visited.add(importer);
+        if (isRelatedWebJestTest(importer)) tests.add(importer);
+        queue.push(importer);
+      }
+    }
+    for (const guard of WEB_SOURCE_GUARD_TESTS) tests.add(guard);
+    return tests.size;
+  } catch {
+    return null;
+  }
+};
+
 const relatedWebCalculatedShards = summedSeconds => {
   const singleJobSeconds = RELATED_WEB_FIXED_SECONDS + (1.06 * summedSeconds) / RELATED_WEB_WORKERS;
   const baseShards =
@@ -120,7 +471,7 @@ const relatedWebCalculatedShards = summedSeconds => {
   return Math.min(MAX_RELATED_WEB_SHARDS, baseShards * 2);
 };
 
-const relatedWebShardCount = webSourceFiles => {
+const relatedWebHeuristicShardCount = webSourceFiles => {
   const testFiles = webSourceFiles.filter(file => RELATED_WEB_TEST_FILE_RE.test(file));
   const sourceFiles = webSourceFiles.filter(file => !RELATED_WEB_TEST_FILE_RE.test(file));
   const highFanout = sourceFiles.filter(file =>
@@ -150,6 +501,18 @@ const relatedWebShardCount = webSourceFiles => {
       : 0) +
     (webSourceFiles.length - highFanout) * RELATED_WEB_PER_SOURCE_SECONDS;
   return Math.max(1, Math.min(MAX_RELATED_WEB_SHARDS, relatedWebCalculatedShards(summedSeconds)));
+};
+
+const relatedWebShardCount = (webSourceFiles, repoDir) => {
+  const heuristicShards = relatedWebHeuristicShardCount(webSourceFiles);
+  if (repoDir === undefined || repoDir === null) return heuristicShards;
+  // Pure test-only batches keep the tuned heavy-integration heuristics;
+  // source selections size shards from the exact reachable related-test count.
+  const hasSourceChange = webSourceFiles.some(file => !RELATED_WEB_TEST_FILE_RE.test(file));
+  if (!hasSourceChange) return heuristicShards;
+  const reachableTestCount = relatedWebReachableTestCount(repoDir, webSourceFiles);
+  if (reachableTestCount === null) return heuristicShards;
+  return relatedWebShardsForTestCount(reachableTestCount);
 };
 
 const shardList = count => Array.from({ length: count }, (_, index) => index + 1);
@@ -186,6 +549,8 @@ export const FULL_WEB_SHARDS = Array.from({ length: 96 }, (_, index) => index + 
 // Workspaces proven disjoint from Jest `web-test` (apps/web/src, packages/web-shared/src,
 // apps/ai-gateway/src). Enforced against the live workspace + relativeReferences graph
 // by scripts/ci/match-path-filters.test.mjs so any new cross-workspace import fails CI.
+// services/ai-attribution/src/** and services/git-token-service/src/** are excluded because
+// web Jest suites mock/import them (resource-delegation.test.ts, git-token-service-wire.test.ts).
 export const WEB_DISJOINT_PREFIXES = [
   'apps/mobile/',
   'apps/extension/',
@@ -230,13 +595,15 @@ export const WEB_DISJOINT_PREFIXES = [
 ];
 
 // Workspaces proven disjoint from services/cloud-agent-next tests (excludes apps/web,
-// services/uts-feed, and all packages/*). Enforced by match-path-filters.test.mjs.
+// services/uts-feed, services/git-token-service, and all packages/*). Enforced by
+// match-path-filters.test.mjs.
 export const CAN_DISJOINT_PREFIXES = [
   'apps/mobile/',
   'apps/extension/',
   'apps/storybook/',
   'apps/ai-gateway/',
   'apps/ai-gateway-secure-proxy/',
+  'services/ai-attribution/',
   'services/audit-relay/',
   'services/auto-routing/',
   'services/auto-routing-benchmark/',
@@ -340,6 +707,7 @@ export function evaluateFilters({
   full = false,
   eventName = '',
   filters = loadFilters(),
+  repoDir,
 }) {
   const outputs = {};
   if (full) {
@@ -422,7 +790,7 @@ export function evaluateFilters({
     );
 
   if (!forceFullWeb && onlyWebSourcesChanged) {
-    const shardCount = relatedWebShardCount(webSourceFiles);
+    const shardCount = relatedWebShardCount(webSourceFiles, repoDir);
     outputs.web_test_mode = shardCount > 1 ? 'related-sharded' : 'related';
     outputs.web_test_shards = JSON.stringify(shardList(shardCount));
     outputs.web_test_shard_count = String(shardCount);
@@ -499,7 +867,14 @@ if (import.meta.main && process.argv.includes('--web-test-from-test-only')) {
     }
   }
 
-  const outputs = evaluateFilters({ changedFiles, baseValid, mainReused, full, eventName });
+  const outputs = evaluateFilters({
+    changedFiles,
+    baseValid,
+    mainReused,
+    full,
+    eventName,
+    repoDir: process.cwd(),
+  });
   for (const [key, value] of Object.entries(outputs)) {
     process.stdout.write(`${key}=${value}\n`);
   }

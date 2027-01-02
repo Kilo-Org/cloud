@@ -10,16 +10,19 @@ import { conversationStoreAtom } from '@/src/shared/agent-conversation-tabs';
 export { conversationStoreAtom };
 
 const remoteMcpStoreStateAtom = atom<RemoteMcpStore>({ servers: [] });
+const remoteMcpStoreRevisionAtom = atom(0);
 
 /*
  * Shared remote MCP servers, hydrated from storage. Settings mutates it and the
  * chat panel reads it at submit time, so newly added/connected servers are
- * usable without a reload. Every write, including a direct `store.set`, replaces
- * the state object so a late storage read can detect any intervening update.
+ * usable without a reload. Every write, including a direct `store.set`, bumps
+ * the revision so a late storage read can detect any intervening update, even
+ * when the same state object is written again.
  */
 export const remoteMcpStoreAtom = atom(
   get => get(remoteMcpStoreStateAtom),
-  (_get, set, next: RemoteMcpStore) => {
+  (get, set, next: RemoteMcpStore) => {
+    set(remoteMcpStoreRevisionAtom, get(remoteMcpStoreRevisionAtom) + 1);
     set(remoteMcpStoreStateAtom, next);
   }
 );
@@ -28,7 +31,7 @@ type JotaiStore = ReturnType<typeof getDefaultStore>;
 
 interface InFlightRemoteMcpHydration {
   readonly interests: Set<symbol>;
-  promise: Promise<RemoteMcpStore | undefined>;
+  readonly promise: Promise<RemoteMcpStore | undefined>;
 }
 
 /*
@@ -73,35 +76,33 @@ export const hydrateRemoteMcpStore = async (
   let entry = coordination.inFlight.get(scopeGeneration);
   if (entry === undefined) {
     const mutationVersion = remoteMcpStoreMutationVersion();
-    const stateSnapshot = store.get(remoteMcpStoreStateAtom);
+    const writeRevision = store.get(remoteMcpStoreRevisionAtom);
     const interests = new Set<symbol>();
-    const created: InFlightRemoteMcpHydration = {
-      interests,
-      promise: Promise.withResolvers<RemoteMcpStore | undefined>().promise,
-    };
+    const deferred = Promise.withResolvers<RemoteMcpStore | undefined>();
+    const created: InFlightRemoteMcpHydration = { interests, promise: deferred.promise };
     const isCurrent = (): boolean =>
       coordination.inFlight.get(scopeGeneration) === created &&
       interests.size > 0 &&
       accountScopeGeneration() === scopeGeneration &&
       remoteMcpStoreMutationVersion() === mutationVersion &&
-      store.get(remoteMcpStoreStateAtom) === stateSnapshot;
+      store.get(remoteMcpStoreRevisionAtom) === writeRevision;
     coordination.inFlight.set(scopeGeneration, created);
-    created.promise = (async (): Promise<RemoteMcpStore | undefined> => {
+    void (async (): Promise<void> => {
+      let loaded: RemoteMcpStore | undefined = undefined;
       try {
-        const loaded = await loadRemoteMcpStore(storageArea);
-        if (!isCurrent()) {
-          return undefined;
+        const nextStore = await loadRemoteMcpStore(storageArea);
+        if (isCurrent()) {
+          writeRemoteMcpStore(store, nextStore);
+          loaded = nextStore;
         }
-        store.set(remoteMcpStoreStateAtom, loaded);
-        return loaded;
       } catch {
         // A failed hydration leaves the shared store untouched and must not reject.
-        return undefined;
       } finally {
         if (coordination.inFlight.get(scopeGeneration) === created) {
           coordination.inFlight.delete(scopeGeneration);
         }
       }
+      deferred.resolve(loaded);
     })();
     entry = created;
   }

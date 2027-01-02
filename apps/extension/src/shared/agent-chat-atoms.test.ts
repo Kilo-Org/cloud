@@ -1,4 +1,4 @@
-import { getDefaultStore } from 'jotai';
+import { createStore, getDefaultStore } from 'jotai';
 import { describe, expect, it } from 'vitest';
 // Atoms module lives under entrypoints/ but has no #imports dependency.
 // Imported here, under src/, because that is where the vitest glob runs.
@@ -9,6 +9,7 @@ import {
   conversationStoreAtom,
   draftAtomFamily,
   evictConversationAtoms,
+  hydrateRemoteMcpStore,
   queuedMessageAtomFamily,
   runningConversationIdsAtom,
   remoteMcpStoreAtom,
@@ -19,6 +20,12 @@ import {
   activeConversationIdAtom,
   conversationModeAtom,
 } from '@/entrypoints/sidepanel/settings-dialog-state';
+import type { RemoteMcpServer, RemoteMcpStore } from '@/src/shared/remote-mcp';
+import {
+  REMOTE_MCP_STORAGE_KEY,
+  REMOTE_MCP_TOOLS_STORAGE_KEY,
+} from '@/src/shared/remote-mcp-storage';
+import type { RemoteMcpStorageArea } from '@/src/shared/remote-mcp-storage';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 
 describe('per-conversation atom eviction', () => {
@@ -132,5 +139,100 @@ describe('per-conversation atom eviction', () => {
     });
     clearPerConversationAtoms();
     expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+  });
+});
+
+const remoteMcpServer = (id: string): RemoteMcpServer => ({
+  allowInSafeMode: false,
+  auth: { type: 'none' },
+  cachedTools: [],
+  displayName: id,
+  enabled: true,
+  id,
+  slug: id,
+  status: 'connected',
+  url: 'https://remote.example/mcp',
+});
+
+const deferredRemoteMcpStorage = (
+  gate: Promise<void>,
+  storedStore: RemoteMcpStore
+): RemoteMcpStorageArea => {
+  const values = new Map<`local:${string}`, unknown>([[REMOTE_MCP_STORAGE_KEY, storedStore]]);
+  return {
+    getItem: async key => {
+      await gate;
+      return values.get(key);
+    },
+    setItem: () => {},
+  };
+};
+
+describe('remote MCP atom hydration coordination', () => {
+  it('coalesces concurrent hydrations into one load and publishes once', async () => {
+    const store = createStore();
+    const gate = Promise.withResolvers<void>();
+    const readKeys: string[] = [];
+    let publications = 0;
+    const values = new Map<`local:${string}`, unknown>([
+      [REMOTE_MCP_STORAGE_KEY, { servers: [remoteMcpServer('shared')] }],
+    ]);
+    const storageArea: RemoteMcpStorageArea = {
+      getItem: async key => {
+        readKeys.push(key);
+        await gate.promise;
+        return values.get(key);
+      },
+      setItem: () => {},
+    };
+    const unsubscribe = store.sub(remoteMcpStoreAtom, () => {
+      publications += 1;
+    });
+
+    const first = hydrateRemoteMcpStore(storageArea, store);
+    const second = hydrateRemoteMcpStore(storageArea, store);
+    gate.resolve();
+
+    const expected = { servers: [remoteMcpServer('shared')] };
+    await expect(Promise.all([first, second])).resolves.toStrictEqual([expected, expected]);
+    unsubscribe();
+    expect(readKeys.toSorted()).toStrictEqual(
+      [REMOTE_MCP_STORAGE_KEY, REMOTE_MCP_TOOLS_STORAGE_KEY].toSorted()
+    );
+    expect(publications).toBe(1);
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual(expected);
+  });
+
+  it('does not publish when every interested caller aborts before the read settles', async () => {
+    const store = createStore();
+    const gate = Promise.withResolvers<void>();
+    const abort = new AbortController();
+    const pending = hydrateRemoteMcpStore(
+      deferredRemoteMcpStorage(gate.promise, { servers: [remoteMcpServer('late')] }),
+      store,
+      abort.signal
+    );
+
+    abort.abort();
+    gate.resolve();
+
+    await expect(pending).resolves.toBeUndefined();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
+  });
+
+  it('treats rewriting the same state reference as an intervening update', async () => {
+    const store = createStore();
+    const gate = Promise.withResolvers<void>();
+    const initial = store.get(remoteMcpStoreAtom);
+    const pending = hydrateRemoteMcpStore(
+      deferredRemoteMcpStorage(gate.promise, { servers: [remoteMcpServer('late')] }),
+      store
+    );
+
+    store.set(remoteMcpStoreAtom, initial);
+    gate.resolve();
+
+    await expect(pending).resolves.toBeUndefined();
+    expect(store.get(remoteMcpStoreAtom)).toBe(initial);
   });
 });

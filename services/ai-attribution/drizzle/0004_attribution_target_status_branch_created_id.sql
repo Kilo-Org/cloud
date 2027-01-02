@@ -1,0 +1,1 @@
+CREATE INDEX IF NOT EXISTS `idx_target_status_branch_created_id` ON `attributions_metadata` (`organization_id`,`project_id`,`file_path`,`status`,`branch`,`created_at`,`id`) WHERE "attributions_metadata"."branch" IS NOT NULL;

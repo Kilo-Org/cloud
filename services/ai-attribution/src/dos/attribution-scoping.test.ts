@@ -230,6 +230,27 @@ describe('attribution target scoping', () => {
     ]);
   });
 
+  it('matches branch names containing glob metacharacters literally', async () => {
+    const { tracker, ready } = openTracker();
+    await ready;
+    track(tracker, TARGET_A, 'task-glob', 'feature/*', HASH_A);
+    track(tracker, TARGET_A, 'task-star', 'feature/one', HASH_A_FEATURE);
+    track(tracker, TARGET_A, 'task-question', 'main?', HASH_B);
+    track(tracker, TARGET_A, 'task-question-char', 'mainX', HASH_B);
+
+    const lines = tracker.getLinesAddedByHash(TARGET_A, 'feature/*');
+    expect(lines).toEqual({ [HASH_A]: [3] });
+
+    const events = tracker.getAttributionEvents(TARGET_A, 'feature/*');
+    expect(events.map(event => event.taskId)).toEqual(['task-glob']);
+
+    const page = tracker.getAttributionEventsPage(TARGET_A, { branch: 'feature/*', limit: 10 });
+    expect(page.events.map(event => event.taskId)).toEqual(['task-glob']);
+
+    const questionLines = tracker.getLinesAddedByHash(TARGET_A, 'main?');
+    expect(questionLines).toEqual({ [HASH_B]: [3] });
+  });
+
   it('lists and summarizes only the requested target, and keeps the instance totals apart', async () => {
     const { tracker } = await sharedInstance();
 
@@ -691,6 +712,7 @@ describe('attribution write batching and indexes', () => {
         'idx_created_at',
         'idx_user_org',
         'idx_target_status_created_id',
+        'idx_target_status_branch_created_id',
         'idx_target_created_id',
       ])
     );
@@ -705,16 +727,37 @@ describe('attribution write batching and indexes', () => {
              AND organization_id = ?
              AND project_id = ?
              AND file_path = ?
-             AND branch GLOB ?
            ORDER BY created_at, id`
         )
-        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, '*') as { detail: string }[]
+        .all(ORG, TARGET_A.project_id, TARGET_A.file_path) as { detail: string }[]
     )
       .map(row => row.detail)
       .join('\n');
 
     expect(plan).toContain('idx_target_status_created_id');
+    expect(plan).not.toContain('idx_target_status_branch_created_id');
     expect(plan.toUpperCase()).not.toContain('TEMP B-TREE');
+
+    const branchedPlan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id, task_id
+           FROM attributions_metadata
+           WHERE status = 'accepted'
+             AND organization_id = ?
+             AND project_id = ?
+             AND file_path = ?
+             AND branch = ?
+           ORDER BY created_at, id`
+        )
+        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, 'main') as { detail: string }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(branchedPlan).toContain('idx_target_status_branch_created_id');
+    expect(branchedPlan.toUpperCase()).not.toContain('TEMP B-TREE');
 
     const debugPlan = (
       database
@@ -764,22 +807,100 @@ describe('attribution write batching and indexes', () => {
              AND attributions_metadata.organization_id = ?
              AND attributions_metadata.project_id = ?
              AND attributions_metadata.file_path = ?
-             AND attributions_metadata.branch GLOB ?
+             AND attributions_metadata.branch = ?
            ORDER BY attributions_metadata.created_at DESC,
                     attributions_metadata.id DESC,
                     lines_added.line_number
            LIMIT ?`
         )
-        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, '*', MAX_ATTRIBUTION_EVENT_ROWS + 1) as {
+        .all(
+          ORG,
+          TARGET_A.project_id,
+          TARGET_A.file_path,
+          'main',
+          MAX_ATTRIBUTION_EVENT_ROWS + 1
+        ) as {
         detail: string;
       }[]
     )
       .map(row => row.detail)
       .join('\n');
 
-    expect(eventsPlan).toContain('idx_target_status_created_id');
+    expect(eventsPlan).toContain('idx_target_status_branch_created_id');
     expect(eventsPlan).toContain('idx_attribution_added_line_number');
     expect(eventsPlan.toUpperCase()).not.toContain('TEMP B-TREE');
+
+    const unbranchedEventsPlan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT attributions_metadata.id, attributions_metadata.task_id, lines_added.line_hash
+           FROM attributions_metadata
+           LEFT JOIN lines_added
+             ON lines_added.attributions_metadata_id = attributions_metadata.id
+           WHERE attributions_metadata.status = 'accepted'
+             AND attributions_metadata.organization_id = ?
+             AND attributions_metadata.project_id = ?
+             AND attributions_metadata.file_path = ?
+           ORDER BY attributions_metadata.created_at DESC,
+                    attributions_metadata.id DESC,
+                    lines_added.line_number
+           LIMIT ?`
+        )
+        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, MAX_ATTRIBUTION_EVENT_ROWS + 1) as {
+        detail: string;
+      }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(unbranchedEventsPlan).toContain('idx_target_status_created_id');
+    expect(unbranchedEventsPlan).not.toContain('idx_target_status_branch_created_id');
+    expect(unbranchedEventsPlan.toUpperCase()).not.toContain('TEMP B-TREE');
+
+    const linesAddedPlan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT lines_added.line_hash, lines_added.line_number
+           FROM lines_added
+           INNER JOIN attributions_metadata
+             ON lines_added.attributions_metadata_id = attributions_metadata.id
+           WHERE attributions_metadata.status = 'accepted'
+             AND attributions_metadata.organization_id = ?
+             AND attributions_metadata.project_id = ?
+             AND attributions_metadata.file_path = ?
+             AND attributions_metadata.branch = ?
+           ORDER BY lines_added.line_hash, lines_added.line_number`
+        )
+        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, 'main') as { detail: string }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(linesAddedPlan).toContain('idx_target_status_branch_created_id');
+
+    const unbranchedLinesAddedPlan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT lines_added.line_hash, lines_added.line_number
+           FROM lines_added
+           INNER JOIN attributions_metadata
+             ON lines_added.attributions_metadata_id = attributions_metadata.id
+           WHERE attributions_metadata.status = 'accepted'
+             AND attributions_metadata.organization_id = ?
+             AND attributions_metadata.project_id = ?
+             AND attributions_metadata.file_path = ?
+           ORDER BY lines_added.line_hash, lines_added.line_number`
+        )
+        .all(ORG, TARGET_A.project_id, TARGET_A.file_path) as { detail: string }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(unbranchedLinesAddedPlan).toContain('idx_target_status_created_id');
+    expect(unbranchedLinesAddedPlan).not.toContain('idx_target_status_branch_created_id');
 
     const debugLinesPlan = (
       database
@@ -989,20 +1110,62 @@ describe('attribution event pagination', () => {
              AND organization_id = ?
              AND project_id = ?
              AND file_path = ?
-             AND branch GLOB ?
-             AND (created_at, id) < (?, ?)
+             AND branch = ?
+             AND (created_at < ? OR (created_at = ? AND id < ?))
            ORDER BY created_at DESC, id DESC
            LIMIT ?`
         )
-        .all(ORG, TARGET_A.project_id, TARGET_A.file_path, '*', '2026-10-30 10:00:00', 100, 51) as {
+        .all(
+          ORG,
+          TARGET_A.project_id,
+          TARGET_A.file_path,
+          'main',
+          '2026-10-30 10:00:00',
+          '2026-10-30 10:00:00',
+          100,
+          51
+        ) as {
         detail: string;
       }[]
     )
       .map(row => row.detail)
       .join('\n');
 
-    expect(plan).toContain('idx_target_status_created_id');
+    expect(plan).toContain('idx_target_status_branch_created_id');
     expect(plan.toUpperCase()).not.toContain('TEMP B-TREE');
+
+    const unbranchedPlan = (
+      database
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id, task_id, created_at
+           FROM attributions_metadata
+           WHERE status = 'accepted'
+             AND organization_id = ?
+             AND project_id = ?
+             AND file_path = ?
+             AND (created_at < ? OR (created_at = ? AND id < ?))
+           ORDER BY created_at DESC, id DESC
+           LIMIT ?`
+        )
+        .all(
+          ORG,
+          TARGET_A.project_id,
+          TARGET_A.file_path,
+          '2026-10-30 10:00:00',
+          '2026-10-30 10:00:00',
+          100,
+          51
+        ) as {
+        detail: string;
+      }[]
+    )
+      .map(row => row.detail)
+      .join('\n');
+
+    expect(unbranchedPlan).toContain('idx_target_status_created_id');
+    expect(unbranchedPlan).not.toContain('idx_target_status_branch_created_id');
+    expect(unbranchedPlan.toUpperCase()).not.toContain('TEMP B-TREE');
   });
 });
 

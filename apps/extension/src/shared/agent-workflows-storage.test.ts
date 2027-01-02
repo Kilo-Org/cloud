@@ -2243,4 +2243,54 @@ describe('workflow metadata index and cache', () => {
 
     expect(values.size).toBe(0);
   });
+
+  it('preserves concurrent workflow additions in metadata and canonical storage', async () => {
+    const storage = createStorage();
+    const [first, second] = await Promise.all([
+      baseCreate(storage, { name: 'First' }),
+      baseCreate(storage, { name: 'Second' }),
+    ]);
+
+    const metadata = await loadAgentWorkflowMetadata(storage);
+    expect(metadata.map(item => item.id).sort()).toStrictEqual([first.id, second.id].sort());
+    const loaded = await loadAgentWorkflows(storage);
+    expect(loaded.map(workflow => workflow.id).sort()).toStrictEqual([first.id, second.id].sort());
+  });
+
+  it('preserves concurrent workflow updates to distinct records in metadata and storage', async () => {
+    const storage = createStorage();
+    const first = await baseCreate(storage, { name: 'First' });
+    const second = await baseCreate(storage, { name: 'Second' });
+
+    await Promise.all([
+      updateAgentWorkflow(storage, first.id, { name: 'First updated' }),
+      updateAgentWorkflow(storage, second.id, { name: 'Second updated' }),
+    ]);
+
+    const metadata = await loadAgentWorkflowMetadata(storage);
+    expect(metadata.find(item => item.id === first.id)?.name).toBe('First updated');
+    expect(metadata.find(item => item.id === second.id)?.name).toBe('Second updated');
+    const loaded = await loadAgentWorkflows(storage);
+    expect(loaded.find(workflow => workflow.id === first.id)?.name).toBe('First updated');
+    expect(loaded.find(workflow => workflow.id === second.id)?.name).toBe('Second updated');
+  });
+
+  it('preserves concurrent workflow deletions without resurrecting deleted records', async () => {
+    const storage = createStorage();
+    const first = await baseCreate(storage, { name: 'First' });
+    const second = await baseCreate(storage, { name: 'Second' });
+
+    const deleted = await Promise.all([
+      deleteAgentWorkflow(storage, first.id),
+      deleteAgentWorkflow(storage, second.id),
+    ]);
+
+    expect(deleted.map(workflow => workflow?.id).sort()).toStrictEqual(
+      [first.id, second.id].sort()
+    );
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([]);
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
+    expect(storage.values.has(itemKey(first.id))).toBe(false);
+    expect(storage.values.has(itemKey(second.id))).toBe(false);
+  });
 });

@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
 const getWorkerDb = vi.hoisted(() => vi.fn());
 
 vi.mock('@kilocode/db/client', () => ({ getWorkerDb }));
 
-const { isSessionRetired, readCommittedSessionRetirement, sendWithSessionRetirementFence } =
-  await import('./session-creation-fence');
+const {
+  isSessionRetired,
+  readCommittedSessionRetirement,
+  sendWithSessionRetirementFence,
+  sessionRetirementForCreation,
+} = await import('./session-creation-fence');
 
 const env = { HYPERDRIVE: { connectionString: 'postgres://test' } } as never;
 const user = 'user-1';
@@ -184,6 +190,115 @@ describe('readCommittedSessionRetirement', () => {
     expect(serialized).not.toContain('params');
     expect(serialized).not.toContain(user);
     expect(serialized).not.toContain(session);
+  });
+});
+
+const parentSession = 'ses_22222222222222222222222222';
+
+function sessionIdsFrom(condition: SQL): string[] {
+  const { params } = new PgDialect().sqlToQuery(condition);
+  return params
+    .flatMap(param => (Array.isArray(param) ? param : [param]))
+    .filter((param): param is string => typeof param === 'string' && param.startsWith('ses_'));
+}
+
+/** A creation transaction that records its fence lock and retirement query. */
+function creationTx(retired: readonly string[] = []) {
+  const events: string[] = [];
+  let queriedIds: string[] = [];
+  let limit: number | undefined;
+  let lockMode: string | undefined;
+  const chain = {
+    from: () => chain,
+    where: (condition: SQL) => {
+      queriedIds = sessionIdsFrom(condition);
+      return chain;
+    },
+    limit: (value: number) => {
+      limit = value;
+      return chain;
+    },
+    for: async (mode: string) => {
+      lockMode = mode;
+      return retired.some(id => queriedIds.includes(id)) ? [{ sessionId: retired[0] }] : [];
+    },
+  };
+  const tx = {
+    execute: vi.fn(async () => {
+      events.push('lock');
+      return { rows: [] };
+    }),
+    select: vi.fn(() => {
+      events.push('select');
+      return chain;
+    }),
+  };
+  return {
+    tx,
+    events,
+    queriedIds: () => queriedIds,
+    limit: () => limit,
+    lockMode: () => lockMode,
+  };
+}
+
+describe('sessionRetirementForCreation', () => {
+  it('checks target and parent retirement IDs in one query under the fence', async () => {
+    const harness = creationTx();
+
+    await expect(
+      sessionRetirementForCreation(harness.tx as never, {
+        kiloUserId: user,
+        sessionId: session,
+        parentSessionId: parentSession,
+      })
+    ).resolves.toEqual({ kind: 'available' });
+
+    expect(harness.events).toEqual(['lock', 'select']);
+    expect(harness.tx.execute).toHaveBeenCalledTimes(1);
+    expect(harness.tx.select).toHaveBeenCalledTimes(1);
+    expect(harness.queriedIds().sort()).toEqual([session, parentSession].sort());
+    expect(harness.limit()).toBe(1);
+    expect(harness.lockMode()).toBe('key share');
+  });
+
+  it('deduplicates a parent that matches the target session ID', async () => {
+    const harness = creationTx();
+
+    await expect(
+      sessionRetirementForCreation(harness.tx as never, {
+        kiloUserId: user,
+        sessionId: session,
+        parentSessionId: session,
+      })
+    ).resolves.toEqual({ kind: 'available' });
+
+    expect(harness.tx.select).toHaveBeenCalledTimes(1);
+    expect(harness.queriedIds()).toEqual([session]);
+  });
+
+  it('returns retired when either the target or the parent has a committed row', async () => {
+    for (const retired of [[session], [parentSession]]) {
+      const harness = creationTx(retired);
+
+      await expect(
+        sessionRetirementForCreation(harness.tx as never, {
+          kiloUserId: user,
+          sessionId: session,
+          parentSessionId: parentSession,
+        })
+      ).resolves.toEqual({ kind: 'retired' });
+      expect(harness.tx.select).toHaveBeenCalledTimes(1);
+    }
+
+    const available = creationTx();
+    await expect(
+      sessionRetirementForCreation(available.tx as never, {
+        kiloUserId: user,
+        sessionId: session,
+        parentSessionId: parentSession,
+      })
+    ).resolves.toEqual({ kind: 'available' });
   });
 });
 

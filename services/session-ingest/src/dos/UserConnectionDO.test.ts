@@ -99,6 +99,7 @@ const sessionAccessMocks = vi.hoisted(() => ({
 
 vi.mock('../services/session-access', () => ({
   resolveAccessibleKiloSession: sessionAccessMocks.resolveAccessibleKiloSession,
+  verifyVerifiedKiloSessionAccess: vi.fn(),
 }));
 
 const organizationSsoMocks = vi.hoisted(() => ({

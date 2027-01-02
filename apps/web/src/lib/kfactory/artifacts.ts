@@ -712,7 +712,7 @@ async function loadCurrentConsumptionPublicationIds(
         eq(artifactConsumptions.ownerId, input.ownerId),
         eq(artifactConsumptions.taskId, input.taskId),
         eq(artifactConsumptions.consumerUnitId, input.consumerUnitId),
-        sql`not exists (select 1 from factory.artifact_consumptions later_consumption where later_consumption.task_id = ${artifactConsumptions.taskId} and later_consumption.consumer_unit_id = ${artifactConsumptions.consumerUnitId} and later_consumption.document_id = ${artifactConsumptions.documentId} and later_consumption.version > ${artifactConsumptions.version})`
+        currentConsumptionSql()
       )
     );
   return rows.map(row => row.publicationId);
@@ -1214,6 +1214,9 @@ const consumptionSelection = {
   createdAt: artifactConsumptions.createdAt,
 };
 
+const supersededConsumptionSql = (): SQL<boolean> =>
+  sql<boolean>`exists (select 1 from factory.artifact_consumptions later_consumption where later_consumption.task_id = ${artifactConsumptions.taskId} and later_consumption.consumer_unit_id = ${artifactConsumptions.consumerUnitId} and later_consumption.document_id = ${artifactConsumptions.documentId} and later_consumption.version > ${artifactConsumptions.version})`;
+const currentConsumptionSql = (): SQL => sql`not ${supersededConsumptionSql()}`;
 function toConsumption(row: ConsumptionRow): KFactoryArtifactConsumption {
   return {
     id: row.id,
@@ -1606,10 +1609,7 @@ export async function getKFactoryArtifactConsumption(
   consumptionId: string
 ): Promise<KFactoryArtifactConsumptionSummary | null> {
   const [row] = await db
-    .select({
-      ...consumptionSelection,
-      superseded: sql<boolean>`exists (select 1 from factory.artifact_consumptions later_consumption where later_consumption.task_id = ${artifactConsumptions.taskId} and later_consumption.consumer_unit_id = ${artifactConsumptions.consumerUnitId} and later_consumption.document_id = ${artifactConsumptions.documentId} and later_consumption.version > ${artifactConsumptions.version})`,
-    })
+    .select({ ...consumptionSelection, superseded: supersededConsumptionSql() })
     .from(artifactConsumptions)
     .innerJoin(artifactPublications, consumptionPublicationJoin)
     .innerJoin(documents, consumptionDocumentJoin)
@@ -1685,7 +1685,6 @@ export async function listKFactoryArtifactConsumptions(
     if (!publication) return { status: 'not_found' };
   }
 
-  const supersededSql = sql<boolean>`exists (select 1 from factory.artifact_consumptions later_consumption where later_consumption.task_id = ${artifactConsumptions.taskId} and later_consumption.consumer_unit_id = ${artifactConsumptions.consumerUnitId} and later_consumption.document_id = ${artifactConsumptions.documentId} and later_consumption.version > ${artifactConsumptions.version})`;
   const baseWhere = and(
     eq(artifactConsumptions.ownerId, ownerId),
     eq(artifactConsumptions.taskId, taskId),
@@ -1698,7 +1697,7 @@ export async function listKFactoryArtifactConsumptions(
     input.publicationId !== undefined
       ? eq(artifactConsumptions.publicationId, input.publicationId)
       : undefined,
-    input.currentOnly ? sql`not ${supersededSql}` : undefined
+    input.currentOnly ? currentConsumptionSql() : undefined
   );
 
   let cursorFilter: SQL | undefined;
@@ -1715,7 +1714,7 @@ export async function listKFactoryArtifactConsumptions(
   }
 
   const rows = await db
-    .select({ ...consumptionSelection, superseded: supersededSql })
+    .select({ ...consumptionSelection, superseded: supersededConsumptionSql() })
     .from(artifactConsumptions)
     .innerJoin(artifactPublications, consumptionPublicationJoin)
     .innerJoin(documents, consumptionDocumentJoin)
@@ -1770,7 +1769,7 @@ export async function getKFactoryArtifactConsumersBatch(
         eq(artifactConsumptions.ownerId, ownerId),
         eq(artifactConsumptions.taskId, taskId),
         inArray(artifactConsumptions.documentId, documentIds),
-        sql`not exists (select 1 from factory.artifact_consumptions later_consumption where later_consumption.task_id = ${artifactConsumptions.taskId} and later_consumption.consumer_unit_id = ${artifactConsumptions.consumerUnitId} and later_consumption.document_id = ${artifactConsumptions.documentId} and later_consumption.version > ${artifactConsumptions.version})`
+        currentConsumptionSql()
       )
     )
     .orderBy(asc(artifactConsumptions.consumerUnitId));

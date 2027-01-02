@@ -25,6 +25,7 @@ import {
   type PrMergeMethod,
   type PrOverviewDto,
 } from '@/lib/pr-review/merge/merge-blocked-reasons';
+import { isValidHeadSha, normalizeHeadSha } from '@/lib/pr-review/merge/head-sha';
 import { useMergeBlockedReasons } from '@/lib/pr-review/merge/use-merge-blocked-reasons';
 import {
   useDisableAutoMergeMutation,
@@ -79,7 +80,7 @@ function mergeSheetHref(args: {
       number: String(args.overview.number),
       mode: args.mode,
       method: args.method,
-      expectedHeadSha: args.overview.headSha,
+      expectedHeadSha: normalizeHeadSha(args.overview.headSha),
     },
   };
   return href;
@@ -207,7 +208,7 @@ export function PrMergeSection({
           }}
           isDisabling={disableAutoMerge.isPending}
         />
-        {status === 'mergeable' && overview.headSha ? (
+        {status === 'mergeable' && isValidHeadSha(overview.headSha) ? (
           <Button
             onPress={() => {
               router.push(
@@ -249,7 +250,7 @@ export function PrMergeSection({
             );
           }}
         />
-        {overview.repo.allowAutoMerge && overview.headSha ? (
+        {overview.repo.allowAutoMerge && isValidHeadSha(overview.headSha) ? (
           <Button
             variant="outline"
             onPress={() => {
@@ -274,7 +275,7 @@ export function PrMergeSection({
     );
   }
 
-  if (!overview.headSha) {
+  if (!isValidHeadSha(overview.headSha)) {
     return null;
   }
 

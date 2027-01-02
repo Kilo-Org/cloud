@@ -3749,6 +3749,17 @@ describe('KFactory storage with real PostgreSQL', () => {
           )
       ).toHaveLength(1);
 
+      const duplicateConflict = await bindKFactoryConfigurationProfile({
+        db,
+        store: realProfileStore,
+        ownerId: personalWorkspace(owner.id),
+        actorUserId: owner.id,
+        configurationId: duplicateConfig.id,
+        idempotencyKey: 'duplicate-create-key',
+        choice: { create: { name: `Duplicate Conflict ${randomUUID()}` } },
+      });
+      expect(duplicateConflict).toEqual({ status: 'error', error: 'idempotency_conflict' });
+
       const distinctConfig = await createConfig('distinct-duplicate-config');
       const distinctName = `Distinct Duplicate ${randomUUID()}`;
       let distinctArrivals = 0;

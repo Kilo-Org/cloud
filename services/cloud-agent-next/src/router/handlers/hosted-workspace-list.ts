@@ -9,7 +9,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getPgDb } from '../../db/pg.js';
 import { protectedProcedure } from '../auth.js';
-import { hostedSessionSummarySchema } from './hosted-session-list.js';
+import { admitHostedListingTenant, hostedSessionSummarySchema } from './hosted-session-list.js';
 import { getCloudAgentWorkspace } from './hosted-workspace-access.js';
 import {
   readWorkspacePullRequestSummaries,
@@ -17,7 +17,6 @@ import {
   workspacePullRequestSummarySchema,
   type WorkspacePullRequestSummary,
 } from '../../session/workspace-pull-request.js';
-import { effectiveHostedTenant } from '../../hosted-tenant.js';
 import { sessionIngest } from '../../session-ingest-auth.js';
 import {
   filterInteractiveSessionSso,
@@ -94,21 +93,7 @@ export const listHostedWorkspaces = protectedProcedure
   .output(listHostedWorkspacesOutput)
   .query(async ({ input, ctx }) => {
     const params = { kiloUserId: ctx.userId, ...input };
-    const tenant = effectiveHostedTenant(ctx);
-    if (tenant !== undefined && tenant.organizationId !== null) {
-      if (
-        !(await hasOrganizationAccess(getPgDb(ctx.env), {
-          kiloUserId: ctx.userId,
-          organizationId: tenant.organizationId,
-        }))
-      ) {
-        throw new TRPCError({
-          code: 'FORBIDDEN',
-          message: 'Organization access denied',
-        });
-      }
-      await requireInteractiveSessionSso(ctx.env, tenant.organizationId);
-    }
+    const tenant = await admitHostedListingTenant(ctx);
     const ingest = sessionIngest(ctx.env, ctx.executionCtx);
     const page = tenant
       ? await ingest.listTenantCloudAgentWorkspaces(tenant.organizationId, params)

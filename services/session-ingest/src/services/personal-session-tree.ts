@@ -371,7 +371,7 @@ export function commitPersonalSessionErase(
       })
       .from(cli_sessions_v2)
       .where(owned);
-    await lockWorktreeManifests(
+    const lockedManifests = await lockWorktreeManifests(
       tx,
       worktrees.flatMap(row => (row.worktreeId == null ? [] : [row.worktreeId]))
     );
@@ -386,7 +386,7 @@ export function commitPersonalSessionErase(
       created_on_platform: cli_sessions_v2.created_on_platform,
     });
     for (const row of rows) await removeWorkspaceSessionTabs(tx, kiloUserId, row);
-    await removeDeletedSessionsFromManifests(tx, rows);
+    await removeDeletedSessionsFromManifests(tx, rows, lockedManifests);
     await tx.execute(sql`
       INSERT INTO ${cli_session_retirements}
         (kilo_user_id, session_id, erase_root_session_id, erase_after)

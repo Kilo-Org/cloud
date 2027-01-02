@@ -36,10 +36,12 @@ export const CLOUD_AGENT_TARGETED_PARTS = Object.freeze([
 
 // Weight in seconds per logical part for row packing. Unit, wrapper, and
 // other-* entries come from median row-runner timings across six successful
-// full-plan merge-group runs (2026-12-28); workers-1..64 entries are
-// recalibrated from measured standalone suite durations under the 64-shard
-// weighted LPT workers sequencer (2027-01-02). A part with no entry packs at
-// default.
+// full-plan merge-group runs (2026-12-28); wrapper-other-7 is recalibrated to
+// its solo shard cost (turn.test.ts dominates it), so it never packs beside
+// wrapper-other-8; `other` was remeasured at 21s after its six checks run in
+// parallel (2027-01-01); workers-1..64 entries are recalibrated from measured
+// standalone suite durations under the 64-shard weighted LPT workers sequencer
+// (2027-01-02). A part with no entry packs at default.
 export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'unit-1': 26,
   'unit-2': 23,
@@ -120,9 +122,9 @@ export const CLOUD_AGENT_PART_SECONDS = Object.freeze({
   'wrapper-other-4': 31,
   'wrapper-other-5': 31,
   'wrapper-other-6': 7,
-  'wrapper-other-7': 9,
+  'wrapper-other-7': 30,
   'wrapper-other-8': 23,
-  other: 50,
+  other: 21,
   'other-pg-1': 31,
   'other-pg-2': 40,
   'other-pg-3': 34,

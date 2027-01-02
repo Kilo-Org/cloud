@@ -8,7 +8,11 @@ import { and, eq } from 'drizzle-orm';
 import type { Env } from '../env';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { readSessionSyncExportTranscript } from './hosted-share';
-import { resolveAccessibleKiloSession } from './session-access';
+import {
+  resolveAccessibleKiloSession,
+  verifyVerifiedKiloSessionAccess,
+  type AccessibleKiloSession,
+} from './session-access';
 import { readCommittedSessionRetirement } from './session-creation-fence';
 import { checkLegacyOrganizationSso } from './legacy-organization-sso';
 
@@ -40,6 +44,7 @@ export async function getSessionExport(
     legacyInteractive,
     legacyOrganizationId,
     legacySsoOrganizationId,
+    verifiedSession,
   }: {
     upToMessageId?: string;
     personalOnly?: boolean;
@@ -48,20 +53,37 @@ export async function getSessionExport(
     legacyInteractive?: boolean;
     legacyOrganizationId?: string;
     legacySsoOrganizationId?: string;
+    verifiedSession?: AccessibleKiloSession;
   } = {}
 ): Promise<SessionExportResult> {
-  const accessibleSession = await resolveAccessibleKiloSession(
-    env,
-    {
-      kiloUserId,
-      kiloSessionId: sessionId,
-      ...(personalOnly && { personalOnly }),
-      ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
-    },
-    executionContext
-  );
+  const accessibleSession =
+    verifiedSession && !personalOnly
+      ? await verifyVerifiedKiloSessionAccess(env, {
+          kiloUserId,
+          sessionId,
+          verifiedSession,
+        })
+      : await resolveAccessibleKiloSession(
+          env,
+          {
+            kiloUserId,
+            kiloSessionId: sessionId,
+            ...(personalOnly && { personalOnly }),
+            ...(expectedOrganizationId !== undefined && { expectedOrganizationId }),
+          },
+          executionContext
+        );
   if (!accessibleSession) {
     return { status: 'session_not_found' };
+  }
+  if (expectedOrganizationId !== undefined) {
+    const organizationMatches =
+      expectedOrganizationId === null
+        ? accessibleSession.organizationId === null
+        : accessibleSession.organizationId?.toLowerCase() === expectedOrganizationId.toLowerCase();
+    if (!organizationMatches) {
+      return { status: 'session_not_found' };
+    }
   }
   const sso = await checkLegacyOrganizationSso({
     connectionString: env.HYPERDRIVE.connectionString,

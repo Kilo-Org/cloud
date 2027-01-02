@@ -49,8 +49,6 @@ export type AttributionDebugDataOptions = {
 
 /** Cloudflare Durable Objects SQLite allows at most 100 bound parameters per statement. */
 const MAX_SQLITE_PARAMS = 99;
-/** One insertion row binds three parameters, so 33 rows stay at 99 parameters. */
-const LINE_INSERT_CHUNK_SIZE = Math.floor(MAX_SQLITE_PARAMS / 3);
 /** Upper bound for a paginated read, keeping one page's metadata and line lookups small. */
 const MAX_PAGE_LIMIT = 200;
 /** Default page size for the admin debug listing. */
@@ -98,6 +96,32 @@ function groupLines<T extends { attributions_metadata_id: number }>(
 
 type DebugLineTable = typeof linesAdded | typeof linesRemoved;
 type DebugLineRow = LinesAddedSelect | LinesRemovedSelect;
+
+/**
+ * Inserts every line for one direction in one bounded statement. The line array is
+ * bound as JSON and expanded by SQLite, so the statement count does not grow with
+ * the number of lines.
+ */
+function insertLineRows(
+  db: DrizzleSqliteDODatabase,
+  table: DebugLineTable,
+  attributionId: number,
+  lines: readonly { line_number: number; line_hash: string }[]
+): void {
+  if (lines.length === 0) {
+    return;
+  }
+
+  const encoded = JSON.stringify(
+    lines.map(line => ({ line_number: line.line_number, line_hash: line.line_hash }))
+  );
+  db.insert(table)
+    .select(sql`
+      SELECT NULL, ${attributionId}, json_extract(value, '$.line_number'), json_extract(value, '$.line_hash')
+      FROM json_each(${encoded})
+    `)
+    .run();
+}
 
 /**
  * Loads the line rows for `metadataIds` in chunks that stay within the SQLite
@@ -221,6 +245,9 @@ export class AttributionTrackerDO extends DurableObject<Env> {
     this.db = drizzle(ctx.storage, { logger: false });
     void this.ctx.blockConcurrencyWhile(async () => {
       await migrate(this.db, migrations);
+      // The composite index supersedes the legacy single-column lookup index, so
+      // existing durable objects stop maintaining a second B-tree for it.
+      this.db.run(sql`DROP INDEX IF EXISTS idx_attribution_added`);
       logger.info('Database migrated');
     });
   }
@@ -276,31 +303,8 @@ export class AttributionTrackerDO extends DurableObject<Env> {
       const inserted = this.insertAttributionMetadata(params);
       const attributionId = inserted.id;
 
-      for (const chunk of chunked(params.lines_added, LINE_INSERT_CHUNK_SIZE)) {
-        this.db
-          .insert(linesAdded)
-          .values(
-            chunk.map(line => ({
-              attributions_metadata_id: attributionId,
-              line_number: line.line_number,
-              line_hash: line.line_hash,
-            }))
-          )
-          .run();
-      }
-
-      for (const chunk of chunked(params.lines_removed, LINE_INSERT_CHUNK_SIZE)) {
-        this.db
-          .insert(linesRemoved)
-          .values(
-            chunk.map(line => ({
-              attributions_metadata_id: attributionId,
-              line_number: line.line_number,
-              line_hash: line.line_hash,
-            }))
-          )
-          .run();
-      }
+      insertLineRows(this.db, linesAdded, attributionId, params.lines_added);
+      insertLineRows(this.db, linesRemoved, attributionId, params.lines_removed);
 
       return inserted;
     });

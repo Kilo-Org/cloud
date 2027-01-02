@@ -768,6 +768,31 @@ describe('materializeArtifact', () => {
     expect(tracked.streamed).toBe(5);
   });
 
+  it('follows an allowed redirect when releasing its body rejects', async () => {
+    const redirected = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com/attachments/real.bin`;
+    probeFetch.mockImplementation(async url => {
+      if (url === ALLOWED_URL) {
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            cancel: () => Promise.reject(new Error('stream closed')),
+          }),
+          { status: 302, headers: { location: '/attachments/real.bin' } }
+        );
+      }
+      if (url === redirected) {
+        return new Response('hello', { status: 200 });
+      }
+      throw new Error(`unexpected fetch ${typeof url === 'string' ? url : 'request'}`);
+    });
+    const { file, tracked } = target();
+
+    expect(
+      await materializeArtifact({ id: 'f1', mime: 'text/plain', url: ALLOWED_URL }, file)
+    ).toEqual({ ok: true, size: 5 });
+    expect(probeFetch.mock.calls.map(call => call[0])).toEqual([ALLOWED_URL, redirected]);
+    expect(tracked.streamed).toBe(5);
+  });
+
   it('resolves a relative redirect against the request path', async () => {
     // The served URL is `/attachments/f1.bin`, so `real.bin` names its sibling
     // under `/attachments/`, not the origin root.

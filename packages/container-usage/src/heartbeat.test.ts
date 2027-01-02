@@ -1023,7 +1023,7 @@ describe('installBillingHeartbeat', () => {
 
     await controller.billingHeartbeatTick();
 
-    expect(get).toHaveBeenCalledTimes(5);
+    expect(get).toHaveBeenCalledTimes(3);
   });
 
   it('settles a stopped-state tick without re-reading the billing context', async () => {
@@ -1041,7 +1041,7 @@ describe('installBillingHeartbeat', () => {
 
     await controller.billingHeartbeatTick();
 
-    expect(get).toHaveBeenCalledTimes(4);
+    expect(get).toHaveBeenCalledTimes(3);
     expect(await getBillingContext(storage)).toBeUndefined();
   });
 
@@ -2732,6 +2732,76 @@ describe('installBillingHeartbeat', () => {
       subject: { futureSubject: 'subject-extra' },
       actor: { futureActor: 'actor-extra' },
       pendingStop: { seq: 2, reason: 'exit' },
+    });
+  });
+
+  it('preserves N+1 additive fields when creating a pending heartbeat on a running tick', async () => {
+    const storage = memoryStorage();
+    const subject = { type: 'user' as const, id: 'user-1' };
+    await setBillingContext(storage, {
+      service: 'cloud-agent-next',
+      instanceId: 'instance-1',
+      startEpochMs: 123,
+      sku: 'cloud-agent-next:Sandbox',
+      subject,
+      actor: { type: 'bot', id: 'bot-1' },
+      onBehalfOf: subject,
+    });
+    const base = (await storage.get<Record<string, unknown>>(BILLING_CONTEXT_KEY))!;
+    await storage.put(BILLING_CONTEXT_KEY, {
+      ...base,
+      futureTopLevel: { version: 2 },
+      subject: { ...(base.subject as Record<string, unknown>), futureSubject: 'subject-extra' },
+      actor: { ...(base.actor as Record<string, unknown>), futureActor: 'actor-extra' },
+      onBehalfOf: {
+        ...(base.onBehalfOf as Record<string, unknown>),
+        futureOnBehalfOf: 'on-behalf-of-extra',
+      },
+    });
+    const client = usageClient('continue');
+    vi.spyOn(client, 'recordHeartbeat').mockRejectedValueOnce(new Error('delivery failed'));
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: vi.fn() as Container['schedule'],
+      },
+      { client, storage, enforceBudgetStop: vi.fn() }
+    );
+
+    await controller.billingHeartbeatTick();
+
+    expect(await getBillingContext(storage)).toMatchObject({
+      futureTopLevel: { version: 2 },
+      subject: { futureSubject: 'subject-extra' },
+      actor: { futureActor: 'actor-extra' },
+      onBehalfOf: { futureOnBehalfOf: 'on-behalf-of-extra' },
+      pendingHeartbeat: { seq: 1 },
+    });
+  });
+
+  it('rejects sequence overflow when acknowledging a pending heartbeat at the maximum seq', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const base = (await storage.get<Record<string, unknown>>(BILLING_CONTEXT_KEY))!;
+    await storage.put(BILLING_CONTEXT_KEY, {
+      ...base,
+      nextSeq: 2_147_483_647,
+      pendingHeartbeat: { seq: 2_147_483_647, usageSinceLast: 1, measuredAtMs: 1_000 },
+    });
+    const controller = installBillingHeartbeat(
+      {
+        deleteSchedules: vi.fn(),
+        getState: vi.fn(async () => ({ status: 'running' as const, lastChange: Date.now() })),
+        schedule: vi.fn() as Container['schedule'],
+      },
+      { client: usageClient('continue'), storage, enforceBudgetStop: vi.fn() }
+    );
+
+    await expect(controller.billingHeartbeatTick()).rejects.toThrow();
+    expect(await getBillingContext(storage)).toMatchObject({
+      nextSeq: 2_147_483_647,
+      pendingHeartbeat: { seq: 2_147_483_647 },
     });
   });
 

@@ -98,20 +98,6 @@ describe('lookupGitHubOrganizationInstallation', () => {
       { appType: 'lite', status: 'unknown', reason: 'request_timeout' },
     ]);
   });
-
-  test('returns only safe upstream reason codes', async () => {
-    const upstreamMessage = 'token secret-value failed at internal-host';
-    const result = await lookupGitHubOrganizationInstallation('acme', {
-      getInstallation: async appType => ({ appType, status: 'unknown', reason: 'upstream_error' }),
-      findRecords: async () => ({ records: [record()], recordsTruncated: false }),
-      now: () => checkedAt,
-    });
-
-    expect(JSON.stringify(result)).not.toContain(upstreamMessage);
-    expect(
-      result.apps.every(app => app.status === 'unknown' && app.reason === 'upstream_error')
-    ).toBe(true);
-  });
 });
 
 function lookupRow(

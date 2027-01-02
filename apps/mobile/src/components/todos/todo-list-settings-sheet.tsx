@@ -7,6 +7,7 @@ import { BackHandler, Pressable, View } from 'react-native';
 import { normalizeAgentMode } from '@/components/agents/mode-normalize';
 import { ModeSelector } from '@/components/agents/mode-selector';
 import { ModelSelector } from '@/components/agents/model-selector';
+import { detectRepositoryPlatform } from '@/components/agents/new-session-repository-state';
 import { RepoSelector } from '@/components/agents/repo-selector';
 import { buildRepoSections } from '@/components/agents/repo-sections';
 import { PickerSheet } from '@/components/picker-sheet';
@@ -307,7 +308,9 @@ function ListSettingsForm({
             </View>
             <RepoSelector
               value={
-                repoPickerOpened ? todoListRepoSelection(gitUrl, repositories) : (gitUrl ?? '')
+                repoPickerOpened || detectRepositoryPlatform(gitUrl)
+                  ? todoListRepoSelection(gitUrl, repositories)
+                  : (gitUrl ?? '')
               }
               repositories={repositories}
               recents={recents}

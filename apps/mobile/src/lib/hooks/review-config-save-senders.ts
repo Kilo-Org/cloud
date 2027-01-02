@@ -344,12 +344,6 @@ export function reviewConfigSaveSenderCount(): number {
   return reviewConfigSaveSenders.size;
 }
 
-function isReviewConfigSaveVars(
-  vars: ConfigPatch | ReviewConfigSaveVars
-): vars is ReviewConfigSaveVars {
-  return 'coalesced' in vars;
-}
-
 export function getReviewConfigSaveDispatchMeta(
   patch: ConfigPatch | undefined
 ): ReviewConfigSaveDispatchMeta | null {
@@ -483,15 +477,6 @@ function beginReviewConfigSave(sender: ReviewConfigSaveSender): void {
   sender.inFlight += 1;
   sender.settleClaimed = false;
   sender.touchedAt = Date.now();
-  notifyReviewConfigSaveState();
-}
-
-function endReviewConfigSave(sender: ReviewConfigSaveSender): void {
-  if (sender.inFlight > 0) {
-    sender.inFlight -= 1;
-  }
-  sender.touchedAt = Date.now();
-  pruneReviewConfigSaveSenders(sender.touchedAt, REVIEW_CONFIG_SAVE_SENDERS_MAX);
   notifyReviewConfigSaveState();
 }
 
@@ -813,21 +798,6 @@ function applyFailedPatchRollback(
   });
 }
 
-function releaseSettleVars(
-  sender: ReviewConfigSaveSender,
-  vars?: ConfigPatch | ReviewConfigSaveVars
-): void {
-  if (vars === undefined || !isReviewConfigSaveVars(vars)) {
-    return;
-  }
-  const meta = dispatchMetaByPatch.get(vars.patch);
-  if (meta !== undefined) {
-    releaseReviewConfigSave(meta, 'success');
-  } else {
-    endReviewConfigSave(sender);
-  }
-}
-
 function isReviewConfigSaveWorkActive(sender: ReviewConfigSaveSender): boolean {
   return hasPendingReviewConfigPatch(sender) || sender.inFlight > 0 || sender.toggleWrites > 0;
 }
@@ -837,15 +807,11 @@ function isReviewConfigSaveWorkActive(sender: ReviewConfigSaveSender): boolean {
  * when newer work is still active or another callback already claimed this
  * burst's settle, so overlapping batches refresh the config and audit log once.
  */
-export function claimReviewConfigSettle(
-  senderKey: string,
-  vars?: ConfigPatch | ReviewConfigSaveVars
-): boolean {
+export function claimReviewConfigSettle(senderKey: string): boolean {
   const sender = reviewConfigSaveSenders.get(senderKey);
   if (sender === undefined) {
     return true;
   }
-  releaseSettleVars(sender, vars);
   if (isReviewConfigSaveWorkActive(sender) || sender.settleClaimed) {
     return false;
   }
@@ -896,19 +862,11 @@ function applyReviewConfigSave(input: ApplyReviewConfigSaveInput): void {
     sender.baseData = queryClient.getQueryData<ReviewConfigData>(queryKey);
     sender.hasBase = true;
   }
-  if (sender.pendingPatch === null) {
-    sender.pendingPatch = { ...patch };
-    sender.baseline = sender.baseData;
-    sender.pendingCallOptions = [];
-  } else {
-    sender.pendingPatch = { ...sender.pendingPatch, ...patch };
-  }
-  if (input.callOptions !== undefined) {
-    sender.pendingCallOptions.push(input.callOptions);
-  }
-  sender.settleClaimed = false;
+  mergePendingReviewConfigPatch(sender, patch, {
+    baseline: sender.baseData,
+    callOptions: input.callOptions,
+  });
   sender.pendingGeneration = generation;
-  sender.touchedAt = Date.now();
   void queryClient.cancelQueries({ queryKey });
   applyOptimisticPatch(queryClient, queryKey, patch);
   scheduleReviewConfigSend(sender);

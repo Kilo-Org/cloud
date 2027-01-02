@@ -345,16 +345,14 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
     const expectedVersion = pending.kind === 'release' ? pending.version : 'baked';
     const marker = await readStructuredReadyMarker(deps.readyFile);
     if (pending.phase === 'restarting') {
-      if (!(await hasReady(deps.readyFile))) return false;
-      if (!marker) return true;
-      if (marker.proxyVersion !== expectedVersion) return false;
+      if (!marker || marker.proxyVersion !== expectedVersion) return false;
       if (
         pending.previousGeneration !== undefined &&
         marker.generation === pending.previousGeneration
       ) {
         return false;
       }
-      return true;
+      return await hasReady(deps.readyFile);
     }
     // Legacy journal without a phase: require a structured ready marker for this version.
     if (pending.phase !== undefined) return false;
@@ -377,11 +375,13 @@ export async function runProxyUpdate(deps: ProxyUpdaterDeps): Promise<ProxyUpdat
         // the SSM parameter normally without blacklisting the unactivated release.
         await removePendingActivation();
       } else if (await reconcilePendingActivation(pending)) {
+        if (pending.phase !== 'ready') await markPhaseReady(pending);
         return await finalizePendingActivation(pending);
       } else {
         return await rollbackActivation(pending);
       }
     } else if (await reconcilePendingActivation(pending)) {
+      if (pending.phase !== 'ready') await markPhaseReady(pending);
       return await finalizePendingActivation(pending);
     } else {
       return await rollbackActivation(pending);

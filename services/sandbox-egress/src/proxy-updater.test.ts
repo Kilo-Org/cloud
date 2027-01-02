@@ -10,6 +10,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
+import type * as FsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +22,31 @@ import {
   type ProxyReleaseManifest,
   type ProxyUpdaterDeps,
 } from './proxy-updater.js';
+
+const fsFault = vi.hoisted(() => ({
+  failRemovePath: undefined as string | undefined,
+  capturedRemoved: [] as Array<{ path: string; contents: string }>,
+}));
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof FsPromises>();
+  return {
+    ...actual,
+    rm: async (
+      path: Parameters<typeof actual.rm>[0],
+      options?: Parameters<typeof actual.rm>[1]
+    ) => {
+      if (fsFault.failRemovePath === String(path)) {
+        fsFault.capturedRemoved.push({
+          path: String(path),
+          contents: await actual.readFile(String(path), 'utf8'),
+        });
+        throw new Error('injected journal removal failure');
+      }
+      return actual.rm(path, options);
+    },
+  };
+});
 
 const { publicKey, privateKey } = generateKeyPairSync('ed25519', {
   publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -140,6 +166,8 @@ function modernManifestWithBase64UrlSignatures(dual = false) {
 }
 
 afterEach(async () => {
+  fsFault.failRemovePath = undefined;
+  fsFault.capturedRemoved.length = 0;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) await rm(dir, { recursive: true, force: true });
@@ -1190,7 +1218,7 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
   });
 
   it('rolls back a restarting journal when the ready marker is missing or mismatched', async () => {
-    for (const marker of [undefined, structuredMarker(v1.version, 'gen-v2')]) {
+    for (const marker of [undefined, '{"ok":true}', structuredMarker(v1.version, 'gen-v2')]) {
       const state = await setupState();
       await activateBaseline(state, v1, bytesV1, 'gen-v1');
       const crash = crashOnRestart();
@@ -1212,6 +1240,47 @@ describe('proxy activation crash recovery (deterministic seeded fault injection)
       );
       expect(existsSync(journalPath(state.stateDir))).toBe(false);
     }
+  });
+
+  it('persists phase ready before removing a reconciled journal so a later restart cannot roll it back', async () => {
+    const state = await setupState();
+    await activateBaseline(state, v1, bytesV1, 'gen-v1');
+    const crash = crashOnRestart();
+    void runProxyUpdate(state.base(v2, bytesV2, crash.restartProxy));
+    await crash.reached;
+    await writeFile(state.readyFile, structuredMarker(v2.version, 'gen-v2'));
+
+    const pendingPath = journalPath(state.stateDir);
+    const noRestart = vi.fn(async () => {
+      throw new Error('must not restart during reconciliation');
+    });
+    const recoveryDeps = {
+      ...state.base(v2, bytesV2, noRestart),
+      downloadBytes: vi.fn(async () => {
+        throw new Error('must not redownload a reconciled release');
+      }),
+    };
+
+    fsFault.failRemovePath = pendingPath;
+    await expect(runProxyUpdate(recoveryDeps)).rejects.toThrow('injected journal removal failure');
+    fsFault.failRemovePath = undefined;
+    expect(fsFault.capturedRemoved).toHaveLength(1);
+    expect(JSON.parse(fsFault.capturedRemoved[0]!.contents)).toMatchObject({ phase: 'ready' });
+
+    // The volatile ready marker may be gone on the next startup, but the durable ready journal
+    // must still reconcile instead of rolling the confirmed release back.
+    await rm(state.readyFile, { force: true });
+    await expect(runProxyUpdate(recoveryDeps)).resolves.toEqual({
+      status: 'updated',
+      version: v2.version,
+      sha256: v2.sha256,
+    });
+    expect(noRestart).not.toHaveBeenCalled();
+    expect(recoveryDeps.downloadBytes).not.toHaveBeenCalled();
+    expect(await readlink(join(state.stateDir, 'current'))).toBe(`releases/${v2.sha256}`);
+    expect(await readlink(join(state.stateDir, 'previous'))).toBe(`releases/${v1.sha256}`);
+    expect(existsSync(pendingPath)).toBe(false);
+    expect(existsSync(join(state.stateDir, 'failed-sha256'))).toBe(false);
   });
 
   it('reconciles a legacy unphased journal only with a matching structured ready marker', async () => {

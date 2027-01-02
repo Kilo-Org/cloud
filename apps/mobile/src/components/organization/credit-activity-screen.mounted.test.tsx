@@ -11,9 +11,12 @@ import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations
 import { InfiniteQueryObserver, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, Fragment, type ReactElement } from 'react';
 import { act } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderWithProviders } from '@/test/render-with-providers';
+import {
+  renderWithProviders as renderWithProvidersBase,
+  type RenderWithProvidersResult,
+} from '@/test/render-with-providers';
 
 import { i18n } from '@/i18n';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
@@ -261,6 +264,31 @@ function collectText(node: unknown): string[] {
   }
   return [];
 }
+
+const mountedUnmounts: (() => void)[] = [];
+
+async function renderWithProviders(
+  ...args: Parameters<typeof renderWithProvidersBase>
+): Promise<RenderWithProvidersResult> {
+  const result = await renderWithProvidersBase(...args);
+  let unmounted = false;
+  const baseUnmount = result.unmount;
+  const unmount = () => {
+    if (unmounted) {
+      return;
+    }
+    unmounted = true;
+    baseUnmount();
+  };
+  mountedUnmounts.push(unmount);
+  return { ...result, unmount };
+}
+
+afterEach(() => {
+  for (const unmount of mountedUnmounts.splice(0)) {
+    unmount();
+  }
+});
 
 async function renderScreen(): Promise<string[]> {
   const { renderer } = await renderWithProviders(createElement(OrganizationCreditActivityScreen));

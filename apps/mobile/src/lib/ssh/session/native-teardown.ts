@@ -11,9 +11,13 @@ const inFlightConnects = new Set<Promise<unknown>>();
 /**
  * Serializes an SSH teardown pass onto the active clear barrier so new
  * connection attempts and rehydration wait for native cleanup to settle before
- * touching the native registry. Never rejects.
+ * touching the native registry. The shared barrier always settles successfully;
+ * only a pass that asks to surface its failure rejects its own promise.
  */
-export function enqueueSshClear(task: () => Promise<void>): Promise<void> {
+export function enqueueSshClear(
+  task: () => Promise<void>,
+  options: { readonly surfaceFailure?: boolean } = {}
+): Promise<void> {
   const previous = activeClear;
   activeClearId += 1;
   const clearId = activeClearId;
@@ -22,7 +26,10 @@ export function enqueueSshClear(task: () => Promise<void>): Promise<void> {
       await (previous ?? Promise.resolve());
       try {
         await task();
-      } catch {
+      } catch (error) {
+        if (options.surfaceFailure === true) {
+          throw error;
+        }
         // Teardown is best-effort and must never surface an unhandled rejection.
       }
     } finally {
@@ -31,7 +38,13 @@ export function enqueueSshClear(task: () => Promise<void>): Promise<void> {
       }
     }
   })();
-  activeClear = run;
+  activeClear = (async () => {
+    try {
+      await run;
+    } catch {
+      // A strict caller observes the rejection through `run`.
+    }
+  })();
   return run;
 }
 

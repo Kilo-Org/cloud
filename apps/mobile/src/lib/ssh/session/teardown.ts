@@ -38,10 +38,9 @@ type TrackedSessionHandles = Readonly<{
  *
  * All JavaScript state is cleared synchronously before the first `await`, so a
  * subsequent account never observes prior sessions, credentials, or timers.
- * Native disconnection runs best-effort on the serialized clear barrier and
- * never rejects.
+ * Native disconnection runs on the serialized clear barrier.
  */
-export function clearSshSessions(): Promise<void> {
+function clearSshSessionsWithFailureMode(surfaceFailure: boolean): Promise<void> {
   const tracked: TrackedSessionHandles[] = [];
   for (const entry of live.values()) {
     const hostKeyRequestId = entry.hostKey?.requestId ?? null;
@@ -72,21 +71,35 @@ export function clearSshSessions(): Promise<void> {
   clearCreatedKeyId();
   const ownerClearToken = beginSshSessionOwnerClear();
 
-  return enqueueSshClear(async () => {
-    const verified = await disconnectTrackedAndRegistry(tracked, openingIds, forwardsTeardown);
-    if (verified) {
-      await completeSshSessionOwnerClear(ownerClearToken);
-    }
-  });
+  return enqueueSshClear(
+    async () => {
+      const verified = await disconnectTrackedAndRegistry(tracked, openingIds, forwardsTeardown);
+      if (verified) {
+        await completeSshSessionOwnerClear(ownerClearToken);
+        return;
+      }
+      if (surfaceFailure) {
+        throw new Error('SSH session teardown could not be verified');
+      }
+    },
+    { surfaceFailure }
+  );
 }
 
 /**
- * Fire-and-forget entry point for synchronous account-boundary clears such as
- * `clearSessionScopedState`. Never throws and never leaves an unhandled
- * rejection.
+ * Tears down live SSH state best effort: native disconnection never rejects.
  */
-export function clearSshSessionsBestEffort(): void {
-  void clearSshSessions();
+export function clearSshSessions(): Promise<void> {
+  return clearSshSessionsWithFailureMode(false);
+}
+
+/**
+ * Tears down live SSH state and rejects when native teardown cannot be
+ * verified, so an account boundary can refuse to publish over surviving
+ * sessions.
+ */
+export function clearSshSessionsStrict(): Promise<void> {
+  return clearSshSessionsWithFailureMode(true);
 }
 
 async function loadSshPackage(): Promise<typeof SshPackage | null> {
@@ -106,6 +119,8 @@ async function disconnectTrackedAndRegistry(
   const ssh = await loadSshPackage();
   if (ssh === null) {
     await forwardsTeardown;
+    // The native package could not be loaded, so teardown is unverified: the
+    // owner record stays until a native pass can confirm it.
     return false;
   }
 

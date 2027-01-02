@@ -450,7 +450,17 @@ export function clearRemoteMcpServers(): void {
   clearRemoteMcpSessions();
 }
 
-/** Wait for the durable remote-MCP deletes scheduled by clearRemoteMcpServers. */
+/**
+ * Wait for the durable remote-MCP deletes scheduled by clearRemoteMcpServers
+ * to settle, then reject with the first failure.
+ */
 export async function waitForRemoteMcpServersClear(): Promise<void> {
-  await Promise.all([store.whenCleared(), waitForRemoteMcpOAuthClear()]);
+  const results = await Promise.allSettled([
+    store.whenClearedStrict(),
+    waitForRemoteMcpOAuthClear(),
+  ]);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed?.status === 'rejected') {
+    throw failed.reason;
+  }
 }

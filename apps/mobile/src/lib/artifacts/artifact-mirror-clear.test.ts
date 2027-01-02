@@ -22,14 +22,14 @@ vi.mock('@/components/agents/tool-card-image-cache', () => ({
   extensionForMime: () => 'bin',
 }));
 
-import { clearArtifactMirror } from './artifact-mirror';
+import { clearArtifactMirror, clearArtifactMirrorStrict } from './artifact-mirror';
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe('clearArtifactMirror reporting', () => {
-  it('reports a delete the container refused', () => {
+  it('reports a delete the container refused without throwing', () => {
     const failure = new Error('The mirror container refused the delete.');
     mocks.deleteRoot.mockImplementationOnce(() => {
       throw failure;
@@ -38,6 +38,23 @@ describe('clearArtifactMirror reporting', () => {
     expect(() => {
       clearArtifactMirror();
     }).not.toThrow();
+
+    expect(mocks.captureTelemetry).toHaveBeenCalledExactlyOnceWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'artifact-mirror', 'error.operation': 'clear' },
+    });
+  });
+
+  it('reports and rethrows a refused delete through the strict clear', () => {
+    const failure = new Error('The mirror container refused the delete.');
+    mocks.deleteRoot.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    expect(() => {
+      clearArtifactMirrorStrict();
+    }).toThrow(failure);
 
     expect(mocks.captureTelemetry).toHaveBeenCalledExactlyOnceWith({
       error: failure,

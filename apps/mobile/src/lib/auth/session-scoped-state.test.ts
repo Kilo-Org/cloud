@@ -248,7 +248,11 @@ import {
 /** Shared deleted-URI log and root-existence state for the mocked expo-file-system. */
 const fakeFs = vi.hoisted(() => {
   const deleted: string[] = [];
-  const state = { rootExists: true, cacheDirs: new Set<string>() };
+  const state = {
+    rootExists: true,
+    cacheDirs: new Set<string>(),
+    deleteError: null as Error | null,
+  };
 
   // eslint-disable-next-line unicorn/consistent-function-scoping -- vi.hoisted runs before module scope
   function segmentOf(part: unknown): string {
@@ -269,6 +273,10 @@ const fakeFs = vi.hoisted(() => {
       deleted.push(this.uri);
       if (this.uri.startsWith('file:///cache/')) {
         state.cacheDirs.delete(this.uri);
+      } else if (state.deleteError !== null) {
+        const failure = state.deleteError;
+        state.deleteError = null;
+        throw failure;
       } else {
         state.rootExists = false;
       }
@@ -394,6 +402,7 @@ vi.mock('@/lib/hooks/review-config-save-senders', () => ({
 // pin what each clear removes.
 vi.mock('@/lib/native-launcher-surfaces', () => ({
   clearLauncherSurfaces: mocks.clearLauncherSurfaces,
+  clearLauncherSurfacesStrict: mocks.clearLauncherSurfaces,
 }));
 vi.mock('@/lib/last-opened-session', () => ({
   clearLastOpenedSession: mocks.clearLastOpenedSession,
@@ -468,6 +477,7 @@ beforeEach(async () => {
   fakeFs.deleted.length = 0;
   fakeFs.state.rootExists = true;
   fakeFs.state.cacheDirs.clear();
+  fakeFs.state.deleteError = null;
   livePreviewUris.clear();
   secureStoreMock.items.clear();
   nativeSearchMock.clearSystemSearchIndex.mockResolvedValue(undefined);
@@ -519,20 +529,17 @@ describe('clearSessionScopedState', () => {
     expect(report).not.toHaveBeenCalled();
   });
 
-  it('reports a rejected delivered-notification dismissal and keeps clearing', async () => {
+  it('rejects a delivered-notification dismissal failure, reports it, and keeps clearing', async () => {
     const failure = new Error('notification shade unavailable');
     notificationsMock.dismissAllNotificationsAsync.mockRejectedValueOnce(failure);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
 
-    await vi.waitFor(() => {
-      expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
-        error: failure,
-        level: 'warning',
-        tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
-      });
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
     });
     expect(recentPrsMock.clearRecentPrs).toHaveBeenCalledTimes(1);
   });
@@ -1154,6 +1161,56 @@ describe('clearSessionScopedState', () => {
     });
   });
 
+  it('rejects the boundary when the mirror container refuses the delete', async () => {
+    const failure = new Error('mirror container refused the delete');
+    fakeFs.state.deleteError = failure;
+
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
+
+    expect(mocks.notifyArtifactsChanged).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'artifact-mirror', 'error.operation': 'clear' },
+    });
+  });
+
+  it('rejects the boundary when the launcher surface clear throws and keeps clearing', async () => {
+    const failure = new Error('launcher surface store unavailable');
+    mocks.clearLauncherSurfaces.mockImplementationOnce(() => {
+      throw failure;
+    });
+
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
+
+    expect(mocks.clearLauncherSurfaces).toHaveBeenCalledTimes(1);
+    expect(mocks.clearLastOpenedSession).toHaveBeenCalledTimes(1);
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'session-scoped-state', 'error.operation': 'clear' },
+    });
+  });
+
+  it('rejects the boundary when the durable MCP clear wait fails', async () => {
+    const failure = new Error('remote MCP delete refused');
+    mocks.waitForMcpStateClears.mockRejectedValueOnce(failure);
+
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toBe(failure);
+
+    expect(mocks.forgetMcpState).toHaveBeenCalledTimes(1);
+    expect(nativeSearchMock.clearSystemSearchIndex).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.captureTelemetry).toHaveBeenCalledWith({
+      error: failure,
+      level: 'warning',
+      tags: { 'error.subsystem': 'session-scoped-state', 'error.operation': 'clear' },
+    });
+  });
+
   it('reports and rejects a failed durable clear wait after starting the rest', async () => {
     const failure = new Error('secure store delete refused');
     mocks.waitForTrustedHostsClear.mockRejectedValueOnce(failure);
@@ -1559,10 +1616,8 @@ describe('clearSessionScopedState', () => {
       },
     ]);
 
-    expect(() => {
-      void clearSessionScopedState();
-    }).not.toThrow();
-
+    const clearing = clearSessionScopedState();
+    await expect(clearing).rejects.toThrow('SSH session teardown could not be verified');
     await waitForSshClear();
 
     expect(live.size).toBe(0);

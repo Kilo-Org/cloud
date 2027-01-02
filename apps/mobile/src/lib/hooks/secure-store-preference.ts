@@ -804,6 +804,15 @@ export function createSecureStorePreference<T>(options: {
     /** Resolves once the delete queued by the latest clear() has settled. */
     whenCleared: async () => void (await clearDeletion),
     /**
+     * Resolves once the delete queued by the latest clear() has landed, and
+     * rejects when the stored value could not be removed.
+     */
+    whenClearedStrict: async () => {
+      if (!(await clearDeletion)) {
+        throw new Error('The stored value could not be cleared');
+      }
+    },
+    /**
      * Whether a choice is queued or on its way to disk. The language follow
      * reads this to admit a device change only when no manual pick is
      * in flight: a pick applies in memory before its write lands, so

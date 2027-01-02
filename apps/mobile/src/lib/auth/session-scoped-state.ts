@@ -14,7 +14,7 @@ import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cac
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
 import { clearSessionCatalog } from '@/lib/app-actions/session-catalog';
 import { rotateKey as rotateStartAgentOperationKey } from '@/lib/app-actions/start-agent-operation-key';
-import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
+import { clearArtifactMirrorStrict } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
 import { trackDeviceClear } from '@/lib/auth/device-clear-gate';
@@ -32,7 +32,7 @@ import { clearTrustedHosts, waitForTrustedHostsClear } from '@/lib/hooks/use-tru
 import { clearLastOpenedSession, waitForLastOpenedSessionClear } from '@/lib/last-opened-session';
 import { clearLastRoute, waitForLastRouteClear } from '@/lib/last-route';
 import { noteLauncherSurfacesCleared } from '@/lib/launcher-surfaces-publish';
-import { clearLauncherSurfaces } from '@/lib/native-launcher-surfaces';
+import { clearLauncherSurfacesStrict } from '@/lib/native-launcher-surfaces';
 import { clearSystemSearchIndex } from '@/lib/native-system-search';
 import { clearNeedsInputPresentationState } from '@/lib/needs-input-presentation';
 import { clearAllNeedsInputReplyDrafts } from '@/lib/needs-input-reply-draft';
@@ -50,8 +50,7 @@ import { clearViewedFiles } from '@/lib/pr-review/viewed-files';
 import { clearAllRouteSlots } from '@/lib/route-registry';
 import { clearAccountStagedShareNavigation } from '@/lib/share-navigation';
 import { clearAccountStagedSharePayloads } from '@/lib/share-payload';
-import { waitForSshClear } from '@/lib/ssh/session/native-teardown';
-import { clearSshSessionsBestEffort } from '@/lib/ssh/session/teardown';
+import { clearSshSessionsStrict } from '@/lib/ssh/session/teardown';
 import { clearRecentPrsCollectionCache } from '@/lib/system-search-collect';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
@@ -69,11 +68,11 @@ function selfReporting<T extends ClearStep>(clear: T): T {
 }
 
 /**
- * Dismiss every delivered OS notification. The call starts at once and never
- * rejects: a failure is reported through telemetry and retried on the next
- * signed-out launch.
+ * Dismiss every delivered OS notification. A failure is reported through
+ * telemetry and rethrown so the account boundary can refuse to publish over
+ * actionable notifications from the previous account.
  */
-async function dismissDeliveredNotificationsBestEffort(): Promise<void> {
+const dismissDeliveredNotificationsStrict = selfReporting(async (): Promise<void> => {
   try {
     await Notifications.dismissAllNotificationsAsync();
   } catch (error) {
@@ -82,8 +81,9 @@ async function dismissDeliveredNotificationsBestEffort(): Promise<void> {
       level: 'warning',
       tags: { 'error.subsystem': 'notifications', 'error.operation': 'dismiss-all' },
     });
+    throw error;
   }
-}
+});
 
 /**
  * Clear the OS search index. The failure is reported through the system-search
@@ -125,7 +125,7 @@ async function clearSystemSearchIndexOnSignedOutLaunchAsync(): Promise<void> {
 }
 
 function clearPublishedLauncherSurfaces(): void {
-  clearLauncherSurfaces();
+  clearLauncherSurfacesStrict();
   noteLauncherSurfacesCleared();
 }
 
@@ -169,7 +169,7 @@ const clearRecentPrsStrict = selfReporting(async (): Promise<void> => {
 const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
   // The OS notification shade is device-wide, so delivered notifications from
   // the previous account must be dismissed rather than left actionable.
-  dismissDeliveredNotificationsBestEffort,
+  dismissDeliveredNotificationsStrict,
   // The link allowlist and the separate image-host trust are both SecureStore
   // preferences. An account boundary must drop both, or a host trusted by the
   // previous account keeps auto-loading its images for the next one.
@@ -183,7 +183,7 @@ const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
   // last read until the platform provider says the tree changed, so the
   // provider is signalled after the wipe — an empty location, never the
   // previous account's folders.
-  clearArtifactMirror,
+  selfReporting(clearArtifactMirrorStrict),
   notifyArtifactsChanged,
   clearRecentPrsStrict,
   // The index collector holds an in-memory snapshot of the parsed recents;
@@ -226,7 +226,7 @@ const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
   // account and must never survive sign-out or be adopted by the next user.
   // Native connections can also outlive a JavaScript runtime on Android via the
   // foreground service, so a signed-out launch must disconnect any survivors.
-  durableClear(clearSshSessionsBestEffort, waitForSshClear),
+  clearSshSessionsStrict,
 ];
 
 /**
@@ -252,7 +252,7 @@ const DURABLE_SESSION_CLEARS: readonly ClearStep[] = [
  * in-memory member is cleared before the call returns, and a rejected in-memory
  * member is reported through telemetry without rejecting the boundary. The
  * promise settles once the device-wide clears and durable deletes settle and
- * rejects with the first durable/device-wide failure, so a boundary awaits it
+ * rejects with the first durable or device-wide clear that fails, so a boundary awaits it
  * before the next grant is stored: a process killed around the switch cannot
  * restore the next session over the previous account's state. The
  * signed-out-launch re-clear retries the device-wide and durable members

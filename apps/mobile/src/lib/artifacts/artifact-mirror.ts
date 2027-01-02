@@ -1,10 +1,9 @@
 import { Directory, File } from 'expo-file-system';
 import { z } from 'zod';
 
-import { captureTelemetry } from '@/lib/telemetry/error-sink';
-
 import ARTIFACT_MIRROR_CONTRACT from '../../../plugins/artifact-mirror-contract.json';
 import { artifactMirrorRoot } from './artifact-mirror-paths';
+import { mirrorVerifications, rememberVerification } from './artifact-mirror-state';
 import { clearMirrorVerifications } from './artifact-mirror-verification';
 import {
   type ArtifactMirrorManifest,
@@ -37,9 +36,6 @@ export const ARTIFACT_MIRROR_SESSIONS_DIR_NAME = ARTIFACT_MIRROR_CONTRACT.sessio
 /** Index name while it is being written, before the atomic rename. */
 const MANIFEST_PART_FILE_NAME = `${ARTIFACT_MIRROR_MANIFEST_FILE_NAME}.part`;
 
-/** Most mirror roots whose last verified snapshot is remembered. */
-export const MAX_CACHED_MIRROR_ROOTS = 8;
-
 /**
  * How long an unchanged snapshot may skip the full repair walk. Well above the
  * sync interval so intervening unchanged runs actually skip the walk.
@@ -49,33 +45,11 @@ export const ARTIFACT_MIRROR_REPAIR_INTERVAL_MS = 60 * 60 * 1000;
 /** How many unchanged runs may skip the full repair walk before repairing. */
 export const ARTIFACT_MIRROR_REPAIR_RUN_INTERVAL = 100;
 
-type MirrorVerification = {
-  bytes: string;
-  verifiedAt: number;
-  skippedRuns: number;
-  sessionFiles: ReadonlyMap<string, string>;
-};
-
-/**
- * Last snapshot that completed a full walk for each mirror root. The cache is
- * bounded by root count; time and run-count limits force a periodic repair.
- */
-const mirrorVerifications = new Map<string, MirrorVerification>();
-
-function rememberVerification(
-  rootUri: string,
-  verification: Omit<MirrorVerification, 'skippedRuns'>
-): void {
-  mirrorVerifications.delete(rootUri);
-  mirrorVerifications.set(rootUri, { ...verification, skippedRuns: 0 });
-  while (mirrorVerifications.size > MAX_CACHED_MIRROR_ROOTS) {
-    const oldest = mirrorVerifications.keys().next().value;
-    if (oldest === undefined) {
-      break;
-    }
-    mirrorVerifications.delete(oldest);
-  }
-}
+export {
+  clearArtifactMirror,
+  clearArtifactMirrorStrict,
+  MAX_CACHED_MIRROR_ROOTS,
+} from './artifact-mirror-state';
 
 /**
  * Stable signature of one session's file-id set, so a manifest-only change does
@@ -336,27 +310,6 @@ export function applyArtifactSnapshot(
     // Derived data: the next sync rebuilds it. Never throw into the caller, and
     // a partially applied snapshot is still a tree change to announce.
     return true;
-  }
-}
-
-/**
- * Delete the whole mirror. Best effort: a missing or undeletable mirror never
- * throws, because sign-out must not block on cache hygiene.
- */
-export function clearArtifactMirror(): void {
-  mirrorVerifications.clear();
-  clearMirrorVerifications();
-  try {
-    const root = artifactMirrorRoot();
-    if (root?.exists) {
-      root.delete();
-    }
-  } catch (error) {
-    captureTelemetry({
-      error,
-      level: 'warning',
-      tags: { 'error.subsystem': 'artifact-mirror', 'error.operation': 'clear' },
-    });
   }
 }
 

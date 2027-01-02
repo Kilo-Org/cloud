@@ -29,15 +29,6 @@ export async function clearSessionCatalog(): Promise<void> {
   }
 }
 
-/** Clear the catalog without failing the caller; the rejection is reported. */
-export async function clearSessionCatalogBestEffort(): Promise<void> {
-  try {
-    await clearSessionCatalog();
-  } catch {
-    // Already reported by clearSessionCatalog; best-effort callers proceed.
-  }
-}
-
 /**
  * Fire the lock's terms for the entity catalog without awaiting.
  *

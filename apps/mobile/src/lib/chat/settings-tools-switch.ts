@@ -39,5 +39,5 @@ export function clearSettingsToolsEnabled(): void {
 
 /** Wait for the durable settings-tools delete scheduled by clearSettingsToolsEnabled. */
 export async function waitForSettingsToolsClear(): Promise<void> {
-  await store.whenCleared();
+  await store.whenClearedStrict();
 }

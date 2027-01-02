@@ -42,14 +42,19 @@ export function forgetMcpState(): void {
 }
 
 /**
- * Waits for the durable deletes scheduled by `forgetMcpState` to settle.
+ * Waits for the durable deletes scheduled by `forgetMcpState` to settle, then
+ * rejects with the first failure.
  */
 export async function waitForMcpStateClears(): Promise<void> {
-  await Promise.allSettled([
+  const results = await Promise.allSettled([
     waitForRemoteMcpServersClear(),
     waitForChatBackendsClear(),
     waitForSettingsToolsClear(),
   ]);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed?.status === 'rejected') {
+    throw failed.reason;
+  }
 }
 
 /** The failure a refused wipe names, which never carries the account or a chat. */

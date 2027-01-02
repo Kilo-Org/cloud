@@ -50,10 +50,15 @@ export function publishLauncherSurfaces(payload: LauncherSurfacesPayload): void 
   }
 }
 
+/** Drop the dynamic shortcuts and surface a native refusal to the caller. */
+export function clearLauncherSurfacesStrict(): void {
+  nativeModule?.clearDynamicSurfaces();
+}
+
 /** The sign-out path: drop the dynamic shortcuts that leak the prior account. */
 export function clearLauncherSurfaces(): void {
   try {
-    nativeModule?.clearDynamicSurfaces();
+    clearLauncherSurfacesStrict();
   } catch {
     // Best effort: sign-out must complete even when the native clear fails.
   }

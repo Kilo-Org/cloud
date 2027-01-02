@@ -122,5 +122,5 @@ export function clearRemoteMcpOAuth(): void {
 
 /** Wait for the durable OAuth-state delete scheduled by clearRemoteMcpOAuth. */
 export async function waitForRemoteMcpOAuthClear(): Promise<void> {
-  await store.whenCleared();
+  await store.whenClearedStrict();
 }

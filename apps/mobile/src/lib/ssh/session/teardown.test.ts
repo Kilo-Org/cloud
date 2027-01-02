@@ -362,6 +362,30 @@ describe('SSH account-boundary teardown owner verification', () => {
     expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
   });
 
+  it('rejects the strict clear when verification fails', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.listSessionsError = true;
+    const { clearSshSessionsStrict } = await import('./teardown');
+
+    await expect(clearSshSessionsStrict()).rejects.toThrow(
+      'SSH session teardown could not be verified'
+    );
+
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
+  it('rejects the strict clear when the native package fails to load', async () => {
+    state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
+    state.sshPackageError = true;
+    const { clearSshSessionsStrict } = await import('./teardown');
+
+    await expect(clearSshSessionsStrict()).rejects.toThrow(
+      'SSH session teardown could not be verified'
+    );
+
+    expect(state.secureStore.get(SSH_SESSION_OWNER_KEY)).toBe('user-a');
+  });
+
   it('waits for tracked forward teardown before sweeping the native registry', async () => {
     state.secureStore.set(SSH_SESSION_OWNER_KEY, 'user-a');
     state.sessions = [nativeSession({ sessionId: 'user-a-native' })];

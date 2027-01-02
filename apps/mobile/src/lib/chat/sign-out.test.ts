@@ -6,6 +6,7 @@ import { type ModelRequest, type Tool, type ToolDefinition } from '@kilocode/har
 
 import {
   CHAT_BACKENDS_KEY,
+  REMOTE_MCP_OAUTH_KEY,
   REMOTE_MCP_SERVERS_KEY,
   SETTINGS_TOOLS_ENABLED_KEY,
 } from '@/lib/storage-keys';
@@ -142,6 +143,7 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
 const secureStore = vi.hoisted(() => ({
   disk: new Map<string, string>(),
   deleteGates: new Map<string, Promise<undefined>>(),
+  deleteFailures: new Set<string>(),
 }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: (key: string) => Promise.resolve(secureStore.disk.get(key) ?? null),
@@ -151,6 +153,9 @@ vi.mock('expo-secure-store', () => ({
   },
   deleteItemAsync: async (key: string) => {
     await secureStore.deleteGates.get(key);
+    if (secureStore.deleteFailures.has(key)) {
+      throw new Error('keychain refused');
+    }
     secureStore.disk.delete(key);
   },
 }));
@@ -290,6 +295,15 @@ function holdSecureStoreDelete(key: string): () => void {
   };
 }
 
+/** Seeds a stored OAuth state so the durable delete has something to remove. */
+function seedRemoteMcpOAuth(): Promise<void> {
+  secureStore.disk.set(
+    REMOTE_MCP_OAUTH_KEY,
+    JSON.stringify({ demo: { url: 'https://alpha.example/mcp' } })
+  );
+  return Promise.resolve();
+}
+
 beforeEach(() => {
   // A cache and a snapshot outlive a test file otherwise: the connection is a
   // module-level singleton, the way the app holds it.
@@ -302,6 +316,7 @@ beforeEach(() => {
   encryptedKv.clear();
   secureStore.disk.clear();
   secureStore.deleteGates.clear();
+  secureStore.deleteFailures.clear();
   clearRemoteMcpServers();
   clearSettingsToolsEnabled();
   clearChatBackends();
@@ -484,6 +499,7 @@ describe('the centralized MCP teardown', () => {
 
   it.each([
     ['remote MCP servers', REMOTE_MCP_SERVERS_KEY, seedSecuredPreferences],
+    ['remote MCP OAuth', REMOTE_MCP_OAUTH_KEY, seedRemoteMcpOAuth],
     ['settings tools switch', SETTINGS_TOOLS_ENABLED_KEY, seedSecuredPreferences],
     ['custom chat backends', CHAT_BACKENDS_KEY, seedChatBackend],
   ] as const)('waits for the durable %s delete before settling', async (_name, key, seed) => {
@@ -508,6 +524,62 @@ describe('the centralized MCP teardown', () => {
       expect(secureStore.disk.has(key)).toBe(false);
     } finally {
       release();
+    }
+  });
+
+  it.each([
+    ['remote MCP servers', REMOTE_MCP_SERVERS_KEY, seedSecuredPreferences],
+    ['remote MCP OAuth', REMOTE_MCP_OAUTH_KEY, seedRemoteMcpOAuth],
+    ['settings tools switch', SETTINGS_TOOLS_ENABLED_KEY, seedSecuredPreferences],
+    ['custom chat backends', CHAT_BACKENDS_KEY, seedChatBackend],
+  ] as const)('rejects when the durable %s delete fails', async (_name, key, seed) => {
+    await seed();
+    secureStore.deleteFailures.add(key);
+    vi.useFakeTimers();
+    try {
+      forgetMcpState();
+      const rejected = expect(waitForMcpStateClears()).rejects.toThrow(
+        'The stored value could not be cleared'
+      );
+      await vi.runAllTimersAsync();
+      await rejected;
+      expect(secureStore.disk.has(key)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      secureStore.deleteFailures.delete(key);
+    }
+  });
+
+  it('waits for sibling durable deletes before rejecting a failed clear', async () => {
+    await seedSecuredPreferences();
+    await seedChatBackend();
+    secureStore.deleteFailures.add(SETTINGS_TOOLS_ENABLED_KEY);
+    const releaseBackends = holdSecureStoreDelete(CHAT_BACKENDS_KEY);
+    vi.useFakeTimers();
+    try {
+      forgetMcpState();
+      let outcome: unknown = null;
+      let settled = false;
+      const observed = (async () => {
+        try {
+          await waitForMcpStateClears();
+        } catch (error) {
+          outcome = error;
+        } finally {
+          settled = true;
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(settled).toBe(false);
+
+      releaseBackends();
+      await observed;
+      expect(settled).toBe(true);
+      expect(outcome).toBeInstanceOf(Error);
+    } finally {
+      releaseBackends();
+      vi.useRealTimers();
+      secureStore.deleteFailures.delete(SETTINGS_TOOLS_ENABLED_KEY);
     }
   });
 });

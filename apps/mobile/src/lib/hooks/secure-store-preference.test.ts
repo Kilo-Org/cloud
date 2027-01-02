@@ -943,6 +943,28 @@ describe('createSecureStorePreference', () => {
     }
   });
 
+  it('rejects whenClearedStrict when the queued delete does not land', async () => {
+    deleteItemAsync.mockRejectedValue(new Error('keychain refused'));
+    mockEmptyStorage();
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+
+    vi.useFakeTimers();
+    try {
+      store.clear();
+      const strict = store.whenClearedStrict();
+      const rejected = expect(strict).rejects.toThrow('The stored value could not be cleared');
+      await vi.runAllTimersAsync();
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads the stored value for a getter with no subscriber', async () => {
     mockStoredValue('true');
     const store = createSecureStorePreference<boolean>({

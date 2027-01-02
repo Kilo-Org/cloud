@@ -113,6 +113,7 @@ import { clearSentryUser } from '@/lib/sentry-context';
 import { purgePostHogPersistence } from '@/lib/telemetry/posthog-storage';
 import { Platform } from 'react-native';
 import { beginAuthenticatedOwner, markRestoredAuthenticatedOwner } from '@/lib/context-scope';
+import { SYSTEM_SEARCH_TIMEOUT_SECONDS } from '../../../modules/kilo-system-search/src/system-search-contract';
 
 /** The leaving account's stored choices, which no other account may read. */
 const ACCOUNT_BOUND_METADATA_KEYS = [
@@ -179,6 +180,9 @@ async function clearAccountTelemetry(): Promise<void> {
 /** The longest an account boundary waits for the device-wide clears it started. */
 const BOUNDARY_CLEAR_TIMEOUT_MS = 5000;
 
+/** The account switch waits for the native search clear budget plus a settling margin. */
+const ACCOUNT_SWITCH_CLEAR_TIMEOUT_MS = (SYSTEM_SEARCH_TIMEOUT_SECONDS + 5) * 1000;
+
 /**
  * Clears the session-scoped state and waits for its device-wide and durable
  * deletes, so the next account is published over an empty device. The wait is
@@ -190,13 +194,16 @@ async function clearSessionScopedStateBounded(
 ): Promise<void> {
   const { failOnTimeout = false } = options;
   const { promise: timeout, resolve, reject } = Promise.withResolvers<undefined>();
-  const timer = setTimeout(() => {
-    if (failOnTimeout) {
-      reject(new Error('Session-scoped state clear timed out'));
-    } else {
-      resolve(undefined);
-    }
-  }, BOUNDARY_CLEAR_TIMEOUT_MS);
+  const timer = setTimeout(
+    () => {
+      if (failOnTimeout) {
+        reject(new Error('Session-scoped state clear timed out'));
+      } else {
+        resolve(undefined);
+      }
+    },
+    failOnTimeout ? ACCOUNT_SWITCH_CLEAR_TIMEOUT_MS : BOUNDARY_CLEAR_TIMEOUT_MS
+  );
   try {
     await Promise.race([clearSessionScopedState(), timeout]);
   } finally {

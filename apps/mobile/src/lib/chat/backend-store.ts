@@ -273,7 +273,7 @@ export function clearChatBackends(): void {
 
 /** Wait for the durable chat-backend delete scheduled by clearChatBackends. */
 export async function waitForChatBackendsClear(): Promise<void> {
-  await store.whenCleared();
+  await store.whenClearedStrict();
 }
 
 export function useChatBackends(): StoredChatBackend[] {

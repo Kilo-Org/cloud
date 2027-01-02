@@ -1120,7 +1120,7 @@ describe('AuthProvider account boundary', () => {
           (error: unknown) => error
         );
         await started.promise;
-        await vi.advanceTimersByTimeAsync(5000);
+        await vi.advanceTimersByTimeAsync(35_000);
         await expect(outcome).resolves.toEqual(
           expect.objectContaining({ message: 'Session-scoped state clear timed out' })
         );
@@ -1131,6 +1131,38 @@ describe('AuthProvider account boundary', () => {
     expect(hoisted.publishMobileGrant).not.toHaveBeenCalled();
     expect(getActiveAccountUserId()).toBe('user-1');
     expect(isSignOutActive()).toBe(false);
+  });
+
+  it('allows an account switch clear to finish within the native search budget', async () => {
+    const auth = await mountSignedIn();
+    const incoming = {
+      ...session,
+      subject: { userId: 'user-2', grantId: 'grant-2' },
+    };
+    const gate = Promise.withResolvers<undefined>();
+    hoisted.clearSessionScopedState.mockImplementationOnce(() => gate.promise);
+    let settled = false;
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let signingIn = Promise.resolve();
+      await act(async () => {
+        signingIn = auth.signInWithUtsSession(incoming, new AbortController().signal).then(() => {
+          settled = true;
+          return undefined;
+        });
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(settled).toBe(false);
+
+      await act(async () => {
+        gate.resolve(undefined);
+        await signingIn;
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(settled).toBe(true);
+    expect(hoisted.publishMobileGrant).toHaveBeenCalledTimes(1);
   });
 
   it('rejects an account switch when a durable clear fails and keeps the leaving account active', async () => {

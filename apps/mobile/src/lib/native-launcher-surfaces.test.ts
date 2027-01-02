@@ -133,4 +133,15 @@ describe('native launcher surfaces', () => {
     }).not.toThrow();
     expect(surfaces.consumePendingLaunchUrl()).toBeNull();
   });
+
+  it('surfaces a native clear failure through the strict clear', async () => {
+    native.clearDynamicSurfaces.mockImplementation(() => {
+      throw new Error('native clear failed');
+    });
+    const surfaces = await import('./native-launcher-surfaces');
+
+    expect(() => {
+      surfaces.clearLauncherSurfacesStrict();
+    }).toThrow('native clear failed');
+  });
 });

@@ -1,3 +1,4 @@
+import type * as NodeCryptoModule from 'node:crypto';
 import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearKiloSessionTokenCache } from './auth';
 import worker, {
@@ -9,7 +10,13 @@ import worker, {
   resolveExternalToken,
   resolveUtsStepUpScope,
 } from './index';
-import { ANONYMOUS_DISTINCT_ID, createMcpAnalytics, type McpAnalytics } from './analytics';
+import {
+  ANONYMOUS_DISTINCT_ID,
+  clearSessionHashCache,
+  createMcpAnalytics,
+  SESSION_HASH_MAX_CACHE_KEY_LENGTH,
+  type McpAnalytics,
+} from './analytics';
 import { ORGANIZATION_ID_HEADER } from './auth';
 import type * as AuthHttpModule from './auth/http';
 import type * as RefreshReuseModule from './oauth/refresh-reuse';
@@ -28,6 +35,19 @@ import type {
   ProtectedRequestsApi,
   SearchResult,
 } from './types';
+
+const hashState = vi.hoisted(() => ({ createHashCalls: 0 }));
+
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof NodeCryptoModule>();
+  return {
+    ...actual,
+    createHash: (...args: Parameters<typeof actual.createHash>) => {
+      hashState.createHashCalls += 1;
+      return actual.createHash(...args);
+    },
+  };
+});
 
 /** The default fetch handlers take the Worker ExecutionContext. */
 const TEST_CTX = {
@@ -2403,9 +2423,11 @@ describe('OAuthProvider transport (library auth)', () => {
           // The provider resolves the bearer as a Kilo session token via
           // apps/web first; a 401 keeps it an invalid token without a capture.
           if (String(input).includes('/api/user')) return new Response(null, { status: 401 });
-          captures.push(
-            JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<string, unknown>
-          );
+          const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+            string,
+            unknown
+          >;
+          captures.push(...(body['batch'] as Array<Record<string, unknown>>));
           if (captureFails) throw new Error('capture unavailable');
           return Response.json({});
         })
@@ -2437,9 +2459,12 @@ describe('OAuthProvider transport (library auth)', () => {
       'fetch',
       vi.fn(async (input: string | URL, init: RequestInit = {}) => {
         if (String(input).includes('/api/user')) return new Response(null, { status: 401 });
-        captures.push(
-          JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<string, unknown>
-        );
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as Record<
+          string,
+          unknown
+        >;
+        const batch = body['batch'] as Array<Record<string, unknown>>;
+        captures.push({ api_key: body['api_key'], events: batch });
         return Response.json({});
       })
     );
@@ -2463,6 +2488,9 @@ describe('OAuthProvider transport (library auth)', () => {
       'phc_request_0',
       'phc_request_1',
     ]);
+    for (const capture of captures) {
+      expect(capture['events']).toHaveLength(1);
+    }
   });
 
   it('binds an externally validated session token to the request-origin resource', async () => {
@@ -3003,9 +3031,11 @@ describe('api handler (props-based auth)', () => {
   it('rejects a grant with no Kilo token bound: 401 challenge + anonymous auth_failure', async () => {
     const captured: Array<Record<string, unknown>> = [];
     const capture = vi.fn(async (_url: string | URL, init?: RequestInit) => {
-      captured.push(
-        JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>
-      );
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
+        string,
+        unknown
+      >;
+      captured.push(...(body['batch'] as Array<Record<string, unknown>>));
       return new Response('{}', { status: 200 });
     });
     vi.stubGlobal('fetch', capture);
@@ -3103,7 +3133,11 @@ describe('analytics wiring (s2)', () => {
     captured: Array<Record<string, unknown>>,
     event: string
   ): Array<Record<string, unknown>> {
-    return captured.filter(payload => payload['event'] === event);
+    return captured
+      .flatMap(payload =>
+        Array.isArray(payload['batch']) ? (payload['batch'] as Array<Record<string, unknown>>) : []
+      )
+      .filter(entry => entry['event'] === event);
   }
 
   function propertiesOf(payload: Record<string, unknown>): Record<string, unknown> {
@@ -3170,6 +3204,127 @@ describe('analytics wiring (s2)', () => {
     const properties = propertiesOf(event!);
     expect(properties['empty']).toBe(true);
     expect(properties['hitCount']).toBe(0);
+  });
+
+  it('hashes the verified session id lazily and at most once per request', async () => {
+    clearSessionHashCache();
+    hashState.createHashCalls = 0;
+    const { promises, handler } = createHarness();
+    // Oversized ids bypass the module cache, so only the per-request memo keeps
+    // this at one hash when a request emits multiple events.
+    const uncachedSessionId = `lazy-session-id-${'x'.repeat(SESSION_HASH_MAX_CACHE_KEY_LENGTH)}`;
+    const authWithSession: ForwardedAuth = { ...AUTH, sessionId: uncachedSessionId };
+
+    await post(handler, { jsonrpc: '2.0', id: 40, method: 'tools/list' }, authWithSession);
+    await settle(promises);
+    expect(hashState.createHashCalls).toBe(0);
+
+    await post(
+      handler,
+      {
+        jsonrpc: '2.0',
+        id: 40,
+        method: 'tools/call',
+        params: { name: 'search', arguments: { query: 'organizations list' } },
+      },
+      authWithSession
+    );
+    await settle(promises);
+    expect(hashState.createHashCalls).toBe(1);
+  });
+
+  it('a multi-event request sends one ordered batch and an event-free RPC sends none', async () => {
+    const upstream = vi.fn(() =>
+      Promise.resolve(Response.json({ result: { data: { balance: 42 } } }))
+    );
+    const { captured, promises, handler } = createHarness({
+      upstreamFetchImpl: upstream as unknown as typeof fetch,
+    });
+    await post(handler, {
+      jsonrpc: '2.0',
+      id: 41,
+      method: 'tools/call',
+      params: { name: 'search', arguments: { query: 'organizations list' } },
+    });
+    await settle(promises);
+    expect(captured).toHaveLength(1);
+    const searchBatch = captured[0]!['batch'] as Array<Record<string, unknown>>;
+    expect(searchBatch.map(event => event['event'])).toEqual([
+      'kilo_mcp_search_performed',
+      'kilo_mcp_tool_called',
+    ]);
+    expect(searchBatch.every(event => typeof event['timestamp'] === 'string')).toBe(true);
+
+    await post(handler, {
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'tools/call',
+      params: { name: 'call', arguments: { path: 'nope.goes.here' } },
+    });
+    await settle(promises);
+    expect(captured).toHaveLength(2);
+    const rejectedBatch = captured[1]!['batch'] as Array<Record<string, unknown>>;
+    expect(rejectedBatch.map(event => event['event'])).toEqual([
+      'kilo_mcp_tool_called',
+      'kilo_mcp_call_rejected',
+    ]);
+
+    await post(handler, { jsonrpc: '2.0', id: 43, method: 'tools/list' });
+    await settle(promises);
+    expect(captured).toHaveLength(2);
+  });
+
+  it('keeps concurrent requests on a reused handler isolated into one batch each', async () => {
+    const upstream = vi.fn(() =>
+      Promise.resolve(Response.json({ result: { data: { balance: 42 } } }))
+    );
+    const { captured, promises, handler } = createHarness({
+      upstreamFetchImpl: upstream as unknown as typeof fetch,
+    });
+    const authA: ForwardedAuth = { ...AUTH, kiloUserId: 'user-a', sessionId: 'session-a' };
+    const authB: ForwardedAuth = { ...AUTH, kiloUserId: 'user-b', sessionId: 'session-b' };
+    await Promise.all([
+      post(
+        handler,
+        {
+          jsonrpc: '2.0',
+          id: 44,
+          method: 'tools/call',
+          params: { name: 'search', arguments: { query: 'organizations list' } },
+        },
+        authA
+      ),
+      post(
+        handler,
+        {
+          jsonrpc: '2.0',
+          id: 45,
+          method: 'tools/call',
+          params: { name: 'call', arguments: { path: 'nope.goes.here' } },
+        },
+        authB
+      ),
+    ]);
+    await settle(promises);
+
+    expect(captured).toHaveLength(2);
+    const batches = captured.map(payload => payload['batch'] as Array<Record<string, unknown>>);
+    const byUser = (userId: string) =>
+      batches.filter(batch =>
+        batch.every(event => (event['properties'] as Record<string, unknown>)['userId'] === userId)
+      );
+    const aBatches = byUser('user-a');
+    const bBatches = byUser('user-b');
+    expect(aBatches).toHaveLength(1);
+    expect(bBatches).toHaveLength(1);
+    expect(aBatches[0]!.map(event => event['event'])).toEqual([
+      'kilo_mcp_search_performed',
+      'kilo_mcp_tool_called',
+    ]);
+    expect(bBatches[0]!.map(event => event['event'])).toEqual([
+      'kilo_mcp_tool_called',
+      'kilo_mcp_call_rejected',
+    ]);
   });
 
   it('a successful call emits exactly one kilo_mcp_tool_called with the resolved path and latency', async () => {
@@ -3417,11 +3572,16 @@ describe('analytics wiring (s2)', () => {
     expect(captured.length).toBeGreaterThan(0);
     for (const payload of captured) {
       expect(payload['api_key']).toBe('phc_test');
+      const events = payload['batch'] as Array<Record<string, unknown>>;
+      expect(events.length).toBeGreaterThan(0);
       expect(JSON.stringify(payload)).not.toContain('kilo-token');
-      expect(JSON.stringify(propertiesOf(payload))).not.toContain('phc_');
-      for (const value of Object.values(propertiesOf(payload))) {
-        if (typeof value === 'string') {
-          expect(value).not.toContain('organizations list');
+      for (const event of events) {
+        const properties = propertiesOf(event);
+        expect(JSON.stringify(properties)).not.toContain('phc_');
+        for (const value of Object.values(properties)) {
+          if (typeof value === 'string') {
+            expect(value).not.toContain('organizations list');
+          }
         }
       }
     }
@@ -3816,7 +3976,9 @@ describe('send_feedback tool and feedback pointer gating', () => {
     });
 
     expect(captured).toHaveLength(1);
-    expect(captured[0]!['properties']).toMatchObject({
+    const feedbackBatch = captured[0]!['batch'] as Array<Record<string, unknown>>;
+    expect(feedbackBatch).toHaveLength(1);
+    expect(feedbackBatch[0]!['properties']).toMatchObject({
       tool: 'send_feedback',
       path: 'organizations.list',
       success: true,

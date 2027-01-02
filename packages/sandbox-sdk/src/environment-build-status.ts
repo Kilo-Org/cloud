@@ -281,3 +281,13 @@ export const environmentBuildCancelResultSchema = z
   .object({ status: z.enum(['canceling', 'canceled', 'not_active']) })
   .strict();
 export type EnvironmentBuildCancelResult = z.infer<typeof environmentBuildCancelResultSchema>;
+
+export const ENVIRONMENT_BUILD_STATUS_BATCH_MAX = 100;
+
+export function chunkEnvironmentIds(environmentIds: readonly string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let index = 0; index < environmentIds.length; index += ENVIRONMENT_BUILD_STATUS_BATCH_MAX) {
+    chunks.push(environmentIds.slice(index, index + ENVIRONMENT_BUILD_STATUS_BATCH_MAX));
+  }
+  return chunks;
+}

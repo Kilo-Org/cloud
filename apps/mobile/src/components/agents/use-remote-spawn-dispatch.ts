@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { type Href } from 'expo-router';
-import { COMMAND_TIMEOUT_MS } from '@kilocode/cloud-agent-sdk/user-web-connection';
+import { COMMAND_TIMEOUT_MS } from '@kilocode/cloud-agent-sdk';
 
 import {
   type RemoteSpawnController,

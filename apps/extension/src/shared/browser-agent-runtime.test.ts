@@ -933,9 +933,8 @@ describe('agent browser calls', () => {
     expect(String(result.value)).toContain('marker-42');
     expect(withheldFrames).toStrictEqual([]);
 
-    // The iframe's console entries are attributed to its frame via its execution
-    // context, so the withheld-origin entry is dropped while the main frame's
-    // readable entry is kept.
+    // Console entries are attributed to their frame via its execution context.
+    // The withheld-origin entry is dropped while the main frame's entry is kept.
     cdp.emit('Runtime.executionContextCreated', {
       context: { auxData: { frameId: 'f1' }, id: 11 },
     });

@@ -473,6 +473,72 @@ it('clears a stale instruction for a canonically ended wakeup and keeps cleanup 
   }
 });
 
+it('adopts a canonically pending wakeup after a retained ended wakeup', async () => {
+  const cleared: string[] = [];
+  const wakeups = createWrapperWakeups({
+    clear: spec => {
+      cleared.push(spec.sessionId);
+      return undefined;
+    },
+    report: () => undefined,
+    send: () => false,
+  });
+  try {
+    wakeups.register(
+      {
+        ...spec,
+        cloudWakeupState: { id: 'wku_old', state: 'fired' },
+      } as ControlPlaneRouteSpec,
+      'workspace'
+    );
+    wakeups.register(
+      {
+        ...spec,
+        cloudWakeupState: { id: 'wku_new', state: 'pending' },
+      } as ControlPlaneRouteSpec,
+      'workspace'
+    );
+    await wakeups.end(spec.sessionId, 'wku_old');
+    expect(cleared).toEqual([spec.sessionId]);
+    await wakeups.end(spec.sessionId, 'wku_new');
+    expect(cleared).toEqual([spec.sessionId, spec.sessionId]);
+  } finally {
+    await wakeups.stop();
+  }
+});
+
+it('clears a stale instruction for a newer canonically ended wakeup', async () => {
+  const cleared: string[] = [];
+  const wakeups = createWrapperWakeups({
+    clear: spec => {
+      cleared.push(spec.sessionId);
+      return undefined;
+    },
+    report: () => undefined,
+    send: () => false,
+  });
+  try {
+    wakeups.register(
+      {
+        ...spec,
+        cloudWakeupState: { id: 'wku_old', state: 'fired' },
+      } as ControlPlaneRouteSpec,
+      'workspace'
+    );
+    wakeups.register(
+      {
+        ...spec,
+        cloudWakeupState: { id: 'wku_new', state: 'fired' },
+      } as ControlPlaneRouteSpec,
+      'workspace'
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(cleared).toEqual([spec.sessionId, spec.sessionId]);
+  } finally {
+    await wakeups.stop();
+  }
+});
+
 it('keeps an in-flight wakeup result on the live route after a concurrent re-register', async () => {
   const cleared: string[] = [];
   let resolveReply: (() => void) | undefined;

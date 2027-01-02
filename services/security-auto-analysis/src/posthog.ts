@@ -9,7 +9,7 @@ type SecurityAnalysisCompletedAnalyticsEnv = Pick<CloudflareEnv, 'NEXT_PUBLIC_PO
 export async function trackSecurityAnalysisCompleted(params: {
   env: SecurityAnalysisCompletedAnalyticsEnv;
   findingId: string;
-  finding: SecurityFindingRecord;
+  finding: Pick<SecurityFindingRecord, 'analysis_started_at' | 'owned_by_organization_id'>;
   analysis: SecurityFindingAnalysis;
 }): Promise<void> {
   const posthogKey = params.env.NEXT_PUBLIC_POSTHOG_KEY;

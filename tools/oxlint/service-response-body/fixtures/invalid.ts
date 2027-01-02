@@ -216,3 +216,25 @@ export async function wrappedFetchWithinBudgetRead(
   const response = await fetchWithinBudget(url);
   return untilAborted(response.json(), signal); // reported
 }
+
+export async function defaultedNamedInjectedFetchParameter(
+  url: string,
+  githubFetch: typeof fetch = fetch
+): Promise<unknown> {
+  const response = await githubFetch(url);
+  await response.text(); // reported
+  return response.json(); // reported
+}
+
+export async function inlineEgressFallbackFetch(
+  url: string,
+  githubEgress: typeof fetch | null
+): Promise<unknown> {
+  const response = await (githubEgress ?? fetch)(url);
+  return response.json(); // reported
+}
+
+export async function directFetchCatchChain(url: string): Promise<unknown> {
+  const response = await fetch(url);
+  return response.json().catch(() => null); // reported
+}

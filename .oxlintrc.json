@@ -886,6 +886,7 @@
         "services/auto-routing-benchmark/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
+        "services/security-sync/src/**/*.ts",
         "services/uts/src/**/*.ts",
         "apps/web/src/lib/organizations/guardrails/catalog/**/*.ts",
         "apps/web/src/lib/active-sessions-list.ts",
@@ -907,6 +908,9 @@
         "services/auto-routing-benchmark/src/system-optimal.ts",
         "services/auto-routing-benchmark/src/probe/executor.ts",
         "services/auto-routing-benchmark/src/scoreboard/offline-sweep.ts",
+        // Deferred to separate bounded-body review.
+        "services/security-sync/src/notifications/sweep.ts",
+        "services/security-sync/src/sync.ts",
         "**/*.test.ts",
         "**/*.test.tsx",
         "**/__tests__/**/*.ts",

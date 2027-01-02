@@ -348,7 +348,12 @@ function rewriteStoredParts(
       part.sessionID !== targetSessionId &&
       matchesSessionId(part.sessionID, targetSessionId)
     ) {
-      sessionStorage.upsertPart(messageId, { ...part, sessionID: targetSessionId });
+      sessionStorage.upsertPart(
+        messageId,
+        { ...part, sessionID: targetSessionId },
+        undefined,
+        true
+      );
     }
   }
 }
@@ -358,7 +363,11 @@ function rewriteStoredSessionAliases(
   targetSessionId: string,
   matchesSessionId: SessionIdMatcher
 ): void {
-  for (const messageId of sessionStorage.getMessageIds()) {
+  const messageIds = new Set(sessionStorage.getMessageIds());
+  for (const messageId of sessionStorage.getPartMessageIds?.() ?? []) {
+    messageIds.add(messageId);
+  }
+  for (const messageId of messageIds) {
     const info = sessionStorage.getMessageInfo(messageId);
     if (
       info &&
@@ -407,7 +416,7 @@ function createChatProcessor(
           sessionStorage.upsertMessage(
             sessionID === event.info.sessionID ? event.info : { ...event.info, sessionID }
           );
-          if (sessionID !== event.info.sessionID && canonicalSessionId !== undefined) {
+          if (canonicalSessionId !== undefined && sessionID === canonicalSessionId) {
             rewriteStoredParts(sessionStorage, event.info.id, canonicalSessionId, matchesSessionId);
           }
           break;

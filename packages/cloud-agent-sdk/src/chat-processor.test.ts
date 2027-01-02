@@ -1714,6 +1714,81 @@ describe('createChatProcessor', () => {
       ).toBe(false);
     });
 
+    it('migrates completed tool parts to the canonical root when it changes', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      let canonical = 'route-1';
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+        getCanonicalSessionId: () => canonical,
+      });
+      const sourceId = 'workspace_root';
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-1', 'route-1'),
+          version: { sourceId, eventId: 1, cursor: 10 },
+        })
+      ).toBe(true);
+      expect(
+        processor.process({
+          type: 'message.part.updated',
+          part: makeCompletedToolPart('part-tool', 'msg-1', [], 'route-1'),
+          version: { sourceId, eventId: 2, cursor: 20 },
+        })
+      ).toBe(true);
+
+      canonical = 'native-1';
+      processor.reconcileCanonicalSession();
+
+      expect(storage.getPart('msg-1', 'part-tool')).toMatchObject({
+        sessionID: 'native-1',
+        state: { status: 'completed' },
+      });
+    });
+
+    it('migrates parts whose message has no row when the canonical root changes', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      let canonical = 'route-1';
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+        getCanonicalSessionId: () => canonical,
+      });
+      storage.upsertPart('msg-orphan', makeTextPart('part-1', 'msg-orphan', 'cached', 'route-1'));
+      processor.reconcileCanonicalSession();
+
+      canonical = 'native-1';
+      processor.reconcileCanonicalSession();
+
+      expect(storage.getMessageInfo('msg-orphan')).toBeUndefined();
+      expect((storage.getPart('msg-orphan', 'part-1') as Part & TextPart).sessionID).toBe(
+        'native-1'
+      );
+    });
+
+    it('migrates aliased orphan parts when the canonical message row arrives', () => {
+      const storage = createMemoryStorage();
+      const aliases = new Set(['route-1', 'native-1']);
+      const processor = createChatProcessor(storage, {
+        isSameSessionId: (a, b) => a === b || (aliases.has(a) && aliases.has(b)),
+        getCanonicalSessionId: () => 'native-1',
+      });
+      processor.reconcileCanonicalSession();
+      storage.upsertPart('msg-orphan', makeTextPart('part-1', 'msg-orphan', 'cached', 'route-1'));
+
+      expect(
+        processor.process({
+          type: 'message.updated',
+          info: makeUserMsg('msg-orphan', 'native-1'),
+        })
+      ).toBe(true);
+      expect((storage.getPart('msg-orphan', 'part-1') as Part & TextPart).sessionID).toBe(
+        'native-1'
+      );
+    });
+
     it('merges state when aliases are discovered after both ids accumulated rows', () => {
       const storage = createMemoryStorage();
       let linked = false;

@@ -368,6 +368,15 @@ function createSessionStorage(options: SessionStorageOptions = {}): SessionStora
       return pending ? mergePendingPartIds(storedIds, pending) : storedIds;
     },
 
+    getPartMessageIds() {
+      const ids = new Set<string>();
+      for (const [messageId, arr] of parts) {
+        if (arr.length > 0) ids.add(messageId);
+      }
+      for (const messageId of pendingTextDeltas.keys()) ids.add(messageId);
+      return [...ids];
+    },
+
     subscribe: subscribers.subscribe,
 
     clear() {

@@ -4313,6 +4313,43 @@ describe('CliLiveTransport page-seam + reconnect', () => {
     transport.destroy();
   });
 
+  it('backfills parentID on a touched child session.created during snapshot recovery', async () => {
+    jest.useFakeTimers();
+    try {
+      const child = kiloId(`ses_${'2'.repeat(26)}`);
+      const childFrame = { sessionId: child, parentSessionId: KILO_SESSION_ID };
+      const held = deferred<SessionSnapshotPageOutcome>();
+      const { transport, userWebConnection, serviceEvents } = createPageTransport({
+        fetchSnapshotPage: async id => (id === child ? held.promise : makeLivePage()),
+      });
+      transport.connect();
+      await Promise.resolve();
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.transcript.invalidate',
+        data: null,
+      });
+      await jest.advanceTimersByTimeAsync(5000);
+      userWebConnection.emitCli({
+        ...childFrame,
+        event: 'session.created',
+        data: { info: { id: child } },
+      });
+
+      expect(serviceEvents).toContainEqual(
+        expect.objectContaining({
+          type: 'session.created',
+          info: expect.objectContaining({ id: child, parentID: KILO_SESSION_ID }),
+        })
+      );
+      held.resolve(makeLivePage({ id: child }));
+      await jest.advanceTimersByTimeAsync(0);
+      transport.destroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it.each(['live first', 'page first', 'reconnect'] as const)(
     'keeps live child events authoritative during history recovery: %s',
     async order => {

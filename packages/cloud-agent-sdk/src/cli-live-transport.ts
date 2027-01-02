@@ -583,6 +583,26 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         .finally(request.settle);
     }
 
+    function normalizeForwardedEvent(
+      parentSessionId: string | undefined,
+      event: string,
+      data: unknown
+    ) {
+      const normalized = normalizeCliEvent(event, data);
+      if (!normalized) return null;
+      if (
+        normalized.type === 'session.created' &&
+        normalized.info.parentID === undefined &&
+        parentSessionId !== undefined
+      ) {
+        return {
+          ...normalized,
+          info: { ...normalized.info, parentID: parentSessionId },
+        };
+      }
+      return normalized;
+    }
+
     function handleEventMessage(
       sessionId: string,
       parentSessionId: string | undefined,
@@ -591,18 +611,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
     ): void {
       if (sessionId !== config.kiloSessionId && parentSessionId !== config.kiloSessionId) return;
 
-      let normalized = normalizeCliEvent(event, data);
+      const normalized = normalizeForwardedEvent(parentSessionId, event, data);
       if (!normalized) return;
-      if (
-        normalized.type === 'session.created' &&
-        normalized.info.parentID === undefined &&
-        parentSessionId !== undefined
-      ) {
-        normalized = {
-          ...normalized,
-          info: { ...normalized.info, parentID: parentSessionId },
-        };
-      }
 
       if (isChatEvent(normalized)) {
         sink.onChatEvent(normalized);
@@ -1115,7 +1125,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             const touched = touchedChildren.get(msg.sessionId);
             if (touched) {
               if (msg.parentSessionId !== config.kiloSessionId) return;
-              const event = normalizeCliEvent(msg.event, msg.data);
+              const event = normalizeForwardedEvent(msg.parentSessionId, msg.event, msg.data);
               switch (event?.type) {
                 case 'message.updated':
                   if (!touched.messages.has(event.info.id))

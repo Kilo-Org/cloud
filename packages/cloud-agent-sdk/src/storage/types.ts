@@ -49,6 +49,12 @@ type SessionStorage = {
    * mutates. Same visibility of already accepted deltas as `getParts`.
    */
   getPartIds(messageId: string): readonly string[];
+  /**
+   * Ids of every message that has stored parts, including messages without a
+   * message-info row. Optional so existing custom storage implementations
+   * remain compatible; callers fall back to `getMessageIds`.
+   */
+  getPartMessageIds?(): readonly string[];
 
   // Granular subscriptions. Channels: "messageIds", "message:{id}",
   // "parts:{messageId}" (`SessionSubscriptionKey`).

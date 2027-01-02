@@ -875,7 +875,11 @@ test('light rows reserve descending first-fit-decreasing lanes for unsorted weig
         );
         return byLane.filter(lane => lane.length > 0);
       })
-      .sort((a, b) => a.join(',').localeCompare(b.join(',')));
+      .sort((a, b) => {
+        const left = a.join(',');
+        const right = b.join(',');
+        return left < right ? -1 : left > right ? 1 : 0;
+      });
     return { bins: packed.length, lanes };
   };
 
@@ -890,6 +894,97 @@ test('light rows reserve descending first-fit-decreasing lanes for unsorted weig
   assert.deepEqual(fragmented.lanes, [
     ['ws-unsorted-1', 'ws-unsorted-2', 'ws-unsorted-4'],
     ['ws-unsorted-3', 'ws-unsorted-5'],
+  ]);
+});
+
+test('light rows keep stable first-fit lane grouping across workspace constraints', () => {
+  const plan = (rows, weights) =>
+    packMatrix(rows, {
+      enabled: true,
+      runnerMedium: MED,
+      runnerDefault: DEF,
+      minPackedRows: 2,
+      weights,
+    });
+  const laneNames = bin => {
+    const lanes = [0, 1]
+      .map(lane =>
+        bin.members
+          .filter(m => m.lane === lane)
+          .map(logicalId)
+          .sort()
+      )
+      .filter(lane => lane.length > 0);
+    return lanes.sort((a, b) => {
+      const left = a.join(',');
+      const right = b.join(',');
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+  };
+  const binGroups = packed =>
+    packed.map(laneNames).sort((a, b) => {
+      const left = JSON.stringify(a);
+      const right = JSON.stringify(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+
+  // The second same-workspace row must join the first row's lane instead of
+  // skipping the bin: the workspace's other lane is blocked by the first row.
+  const shared = plan(
+    [
+      row('event-service', 'services/event-service', null, DEF),
+      row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-1', DEF),
+      row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-2', DEF),
+    ],
+    {
+      'event-service': 15,
+      'auto-routing-benchmark#vitest-1': 9,
+      'auto-routing-benchmark#vitest-2': 6,
+    }
+  );
+  const sharedPacked = shared.matrix.filter(r => r.bin);
+  assert.equal(sharedPacked.length, 1);
+  assert.equal(sharedPacked[0].predictedSeconds, 15);
+  assert.deepEqual(binGroups(sharedPacked), [
+    [['auto-routing-benchmark#vitest-1', 'auto-routing-benchmark#vitest-2'], ['event-service']],
+  ]);
+
+  // Same-workspace rows stay serial in one lane while independent rows share
+  // the other lane; scanning lanes per bin (instead of by lane across bins or
+  // keeping the last fit) keeps the planned bin grouping.
+  const constrained = plan(
+    [
+      row('event-service', 'services/event-service', null, DEF),
+      row('cloudflare-git-token-service', 'services/git-token-service', null, DEF),
+      row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-1', DEF),
+      row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-4', DEF),
+      row('cloudflare-audit-relay', 'services/audit-relay', null, DEF),
+      row('kiloclaw', 'services/kiloclaw', null, DEF),
+      row('auto-routing-benchmark', 'services/auto-routing-benchmark', 'vitest-2', DEF),
+    ],
+    {
+      'event-service': 18,
+      'cloudflare-git-token-service': 4,
+      'auto-routing-benchmark#vitest-1': 10,
+      'auto-routing-benchmark#vitest-4': 4,
+      'cloudflare-audit-relay': 11,
+      kiloclaw: 20,
+      'auto-routing-benchmark#vitest-2': 14,
+    }
+  );
+  const constrainedPacked = constrained.matrix.filter(r => r.bin);
+  assert.equal(constrainedPacked.length, 3);
+  assert.deepEqual(
+    constrainedPacked.map(bin => bin.predictedSeconds).sort((a, b) => a - b),
+    [10, 18, 22]
+  );
+  assert.deepEqual(binGroups(constrainedPacked), [
+    [['auto-routing-benchmark#vitest-1']],
+    [
+      ['auto-routing-benchmark#vitest-2', 'cloudflare-git-token-service'],
+      ['cloudflare-audit-relay'],
+    ],
+    [['auto-routing-benchmark#vitest-4', 'event-service'], ['kiloclaw']],
   ]);
 });
 

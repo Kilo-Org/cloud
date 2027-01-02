@@ -790,7 +790,9 @@ export const createBrowserTabGroupController = ({
       return { kind: 'no_session' };
     }
     const result = await shareTab(session, input, resolved);
-    await persist();
+    if (result.kind === 'shared') {
+      await persist();
+    }
     return result;
   };
 
@@ -814,40 +816,29 @@ export const createBrowserTabGroupController = ({
     try {
       for (const tabId of input.tabIds) {
         const session = sessions.get(input.sessionHandle);
+        // A new tab another live session took while grouping stays with that session.
+        const holder = initiallyOwned.has(tabId) ? undefined : sessionForTab(tabId);
 
         if (
           batch.stopped ||
           batch.revokedTabs.has(tabId) ||
           session === undefined ||
-          session.ended
+          session.ended ||
+          // An owned tab removed while an earlier tab grouped stays removed rather than being added back.
+          (initiallyOwned.has(tabId) && !session.tabs.includes(tabId))
         ) {
           results.push({ kind: 'no_session' });
-          continue;
+        } else if (holder !== undefined && holder !== input.sessionHandle) {
+          results.push({ kind: 'held', tabId });
+        } else {
+          // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
+          const result = await shareTab(
+            session,
+            { sessionHandle: input.sessionHandle, tabId },
+            tabId
+          );
+          results.push(result);
         }
-
-        // An owned tab removed while an earlier tab grouped stays removed rather than being added back.
-        if (initiallyOwned.has(tabId) && !session.tabs.includes(tabId)) {
-          results.push({ kind: 'no_session' });
-          continue;
-        }
-
-        // A new tab another live session took while grouping stays with that session.
-        if (!initiallyOwned.has(tabId)) {
-          const holder = sessionForTab(tabId);
-
-          if (holder !== undefined && holder !== input.sessionHandle) {
-            results.push({ kind: 'held', tabId });
-            continue;
-          }
-        }
-
-        // eslint-disable-next-line no-await-in-loop -- grouping one tab per call, order matters for the first group
-        const result = await shareTab(
-          session,
-          { sessionHandle: input.sessionHandle, tabId },
-          tabId
-        );
-        results.push(result);
       }
 
       if (results.some(result => result.kind === 'shared')) {

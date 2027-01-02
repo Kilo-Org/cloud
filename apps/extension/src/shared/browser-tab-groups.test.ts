@@ -492,15 +492,21 @@ describe('browser tab groups', () => {
 
   it('refuses to share a tab another live session holds', async () => {
     const tabQuery = vi.fn(async () => [{ active: true, id: 61 }]);
-    const controller = createBrowserTabGroupController({ api: { tabQuery } });
+    const write = vi.fn(async () => undefined);
+    const controller = createBrowserTabGroupController({
+      api: { tabQuery },
+      persistence: { read: async () => undefined, write },
+    });
     await controller.openSession({ controllerId: 'c1', sessionHandle: 'a', title: 'Alpha' });
     await controller.openSession({ controllerId: 'c1', sessionHandle: 'b', title: 'Beta' });
     await controller.shareActiveTab({ sessionHandle: 'a', tabId: 61 });
+    write.mockClear();
 
     await expect(controller.shareActiveTab({ sessionHandle: 'b' })).resolves.toStrictEqual({
       kind: 'held',
       tabId: 61,
     });
+    expect(write).not.toHaveBeenCalled();
     expect(controller.tabsForSession('b')).toStrictEqual([]);
     expect(controller.sessionForTab(61)).toBe('a');
     // Sharing the tab again into the session that holds it is a no-op success.

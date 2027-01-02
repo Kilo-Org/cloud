@@ -19,7 +19,9 @@ const mocks = vi.hoisted(() => ({
   sandboxSessionBinding: vi.fn(),
   resolveOrgAuthorityOrNull: vi.fn(),
   issueRuntimeHandle: vi.fn(),
-  verifyRuntimeHandle: vi.fn(),
+  readRuntimeHandleForVerify: vi.fn(),
+  recheckRuntimeHandle: vi.fn(),
+  runtimeHandleClaims: vi.fn(),
 }));
 
 vi.mock('../../src/db/client', async importOriginal => {
@@ -46,7 +48,9 @@ vi.mock('../../src/local-credentials/runtime-handle-store', async importOriginal
   return {
     ...actual,
     issueRuntimeHandle: mocks.issueRuntimeHandle,
-    verifyRuntimeHandle: mocks.verifyRuntimeHandle,
+    readRuntimeHandleForVerify: mocks.readRuntimeHandleForVerify,
+    recheckRuntimeHandle: mocks.recheckRuntimeHandle,
+    runtimeHandleClaims: mocks.runtimeHandleClaims,
   };
 });
 
@@ -155,11 +159,23 @@ describe('handleRuntimeHandleRequest identity-store connection lifecycle', () =>
       ) => await work(fakeStore)
     );
     mocks.sandboxSessionBinding.mockResolvedValue({ accountId: ACCOUNT, orgId: ORG });
-    mocks.resolveOrgAuthorityOrNull.mockResolvedValue({ kind: 'not_member' });
+    mocks.resolveOrgAuthorityOrNull.mockResolvedValue({
+      kind: 'member',
+      organization: { id: ORG, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+      sso: { kind: 'not_checked' },
+      authorityVersion: 7,
+    });
     mocks.issueRuntimeHandle.mockResolvedValue({
       claims: { ...binding, aud: 'cloud-agent-next:runtime-credential-proxy', userId: ACCOUNT },
       reused: false,
     });
+    mocks.readRuntimeHandleForVerify.mockResolvedValue({
+      binding,
+      accountId: ACCOUNT,
+      orgId: ORG,
+    });
+    mocks.recheckRuntimeHandle.mockResolvedValue({ sub: 'test' });
+    mocks.runtimeHandleClaims.mockReturnValue({ sub: 'test' });
   });
 
   it('releases the lookup connection before the organization authority RPC', async () => {
@@ -190,6 +206,104 @@ describe('handleRuntimeHandleRequest identity-store connection lifecycle', () =>
     expect(state.releases).toBe(0);
     expect(state.connections).toBe(1);
     expect(state.transactions).toBe(1);
+  });
+
+  it('releases the lookup connection before the organization authority RPC on verify', async () => {
+    let heldDuringAuthority: boolean | undefined;
+    mocks.resolveOrgAuthorityOrNull.mockImplementation(async () => {
+      heldDuringAuthority = state.held;
+      return {
+        kind: 'member',
+        organization: { id: ORG, name: 'Org', role: 'member', ssoEnforcement: 'off' },
+        sso: { kind: 'not_checked' },
+        authorityVersion: 7,
+      };
+    });
+
+    const handlerDeps = deps();
+    const response = await handleRuntimeHandleRequest(verify({ credential }), handlerDeps);
+
+    expect(response.status).toBe(200);
+    expect(mocks.resolveOrgAuthorityOrNull).toHaveBeenCalledWith(handlerDeps.ports, ACCOUNT, ORG);
+    expect(heldDuringAuthority).toBe(false);
+    expect(state.releases).toBe(1);
+    expect(state.connections).toBe(2);
+    expect(mocks.readRuntimeHandleForVerify).toHaveBeenCalledWith({}, expect.any(Buffer), false);
+  });
+
+  it('reuses one verify connection for personal and expiryOnly handles without an authority RPC', async () => {
+    mocks.readRuntimeHandleForVerify.mockResolvedValue({
+      binding,
+      accountId: ACCOUNT,
+      orgId: null,
+    });
+    const personal = await handleRuntimeHandleRequest(verify({ credential }), deps());
+    expect(personal.status).toBe(200);
+    expect(mocks.resolveOrgAuthorityOrNull).not.toHaveBeenCalled();
+    expect(mocks.recheckRuntimeHandle).not.toHaveBeenCalled();
+    expect(state.releases).toBe(0);
+    expect(state.connections).toBe(1);
+
+    state.held = false;
+    state.connections = 0;
+    mocks.readRuntimeHandleForVerify.mockResolvedValue({
+      binding,
+      accountId: ACCOUNT,
+      orgId: ORG,
+    });
+    const expiryOnly = await handleRuntimeHandleRequest(
+      verify({ credential, expiryOnly: true }),
+      deps()
+    );
+    expect(expiryOnly.status).toBe(200);
+    expect(mocks.resolveOrgAuthorityOrNull).not.toHaveBeenCalled();
+    expect(mocks.recheckRuntimeHandle).not.toHaveBeenCalled();
+    expect(state.releases).toBe(0);
+    expect(state.connections).toBe(1);
+  });
+
+  it('returns 403 without a second verify connection for definitive authority refusals', async () => {
+    for (const authority of [
+      { kind: 'not_member' as const },
+      {
+        kind: 'member' as const,
+        organization: { id: ORG, name: 'Org', role: 'member', ssoEnforcement: 'required' },
+        sso: { kind: 'not_checked' as const },
+      },
+    ]) {
+      state.held = false;
+      state.connections = 0;
+      state.releases = 0;
+      mocks.resolveOrgAuthorityOrNull.mockResolvedValueOnce(authority);
+      const response = await handleRuntimeHandleRequest(verify({ credential }), deps());
+      expect(response.status).toBe(403);
+      expect(state.connections).toBe(1);
+      expect(state.releases).toBe(1);
+      expect(mocks.recheckRuntimeHandle).not.toHaveBeenCalled();
+    }
+  });
+
+  it('logs verify org authority failures without raw messages or identifiers', async () => {
+    const rawMessage = `upstream connection failure for ${ACCOUNT} in ${ORG}`;
+    mocks.resolveOrgAuthorityOrNull.mockRejectedValue(new Error(rawMessage));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const response = await handleRuntimeHandleRequest(verify({ credential }), deps());
+
+    expect(response.status).toBe(503);
+    expect(state.connections).toBe(1);
+    expect(state.releases).toBe(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    const line = String(errorSpy.mock.calls[0]?.[0]);
+    expect(line).not.toContain(rawMessage);
+    expect(line).not.toContain(ACCOUNT);
+    expect(line).not.toContain(ORG);
+    expect(JSON.parse(line)).toEqual({
+      event: 'uts.local_credentials.runtime_handle_failed',
+      operation: 'verify',
+      stage: 'org_authority',
+      error: 'Error',
+    });
   });
 
   it('returns 403 without starting a write transaction when the sandbox binding is missing', async () => {
@@ -307,7 +421,7 @@ describe('handleRuntimeHandleRequest identity-store connection lifecycle', () =>
   });
 
   it('logs verify-path handle failures with verify operation attribution', async () => {
-    mocks.verifyRuntimeHandle.mockRejectedValue(
+    mocks.readRuntimeHandleForVerify.mockRejectedValue(
       new IdentityStoreError('permanent', {
         sqlState: '42501',
         constraint: undefined,
@@ -321,7 +435,7 @@ describe('handleRuntimeHandleRequest identity-store connection lifecycle', () =>
 
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
-    expect(mocks.verifyRuntimeHandle).toHaveBeenCalledTimes(1);
+    expect(mocks.readRuntimeHandleForVerify).toHaveBeenCalledTimes(1);
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(errorSpy.mock.calls[0]?.[0]))).toEqual({
       event: 'uts.local_credentials.runtime_handle_failed',
@@ -336,7 +450,9 @@ describe('handleRuntimeHandleRequest identity-store connection lifecycle', () =>
 
   it('logs verify-path store connection failures with verify operation attribution', async () => {
     const rawMessage = 'upstream connection failure';
-    mocks.withIdentityStore.mockRejectedValue(new Error(rawMessage));
+    mocks.createIdentityStoreSession.mockImplementation(() => {
+      throw new Error(rawMessage);
+    });
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     const response = await handleRuntimeHandleRequest(verify({ credential }), deps());

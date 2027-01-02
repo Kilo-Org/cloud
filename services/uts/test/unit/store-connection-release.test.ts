@@ -5,16 +5,21 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   UTS_PREVIEW_TICKET_AUDIENCE,
   UTS_RUNTIME_DELEGATION_ACTOR,
+  UTS_RUNTIME_HANDLE_ALG,
+  UTS_RUNTIME_HANDLE_TYP,
   UTS_SANDBOX_WORKLOAD,
   previewTicketResource,
   type UtsOrgsListResponse,
 } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
+import { base64url } from 'jose';
 import pg from 'pg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AccountAccess, accountAccess } from '../../src/account/store';
 import { createIdentityStoreSession, type UtsDb } from '../../src/db/client';
 import { handlePreviewSessionRequest } from '../../src/local-credentials/preview-sessions';
+import { runtimeHandleClaims } from '../../src/local-credentials/runtime-handle-store';
+import { handleRuntimeHandleRequest } from '../../src/local-credentials/runtime-handles';
 import type * as CredentialWritesModule from '../../src/account/credential-writes';
 import type * as AutomationAuthorityModule from '../../src/exchange/automation-runtime-authority';
 import type * as BotAuthorityModule from '../../src/exchange/bot-runtime-authority';
@@ -1355,6 +1360,224 @@ describe('account access connection release', () => {
     expect(connectedIds).toHaveLength(1);
     expect(useCounts.get(connectedIds[0]!)).toBeGreaterThanOrEqual(2);
     expect(activeClients.size).toBe(0);
+  });
+});
+
+describe('runtime handle store connection release', () => {
+  const RUNTIME_BINDING = {
+    grantId: testUuid(41),
+    sessionId: 'agent_runtime_handle_faults',
+    sandboxSessionKey: 'agent_runtime_handle_faults:0',
+    authorizationId: testUuid(42),
+    allocationId: 'allocation-1',
+    kiloSessionId: 'ses_runtime_handle_faults',
+    nonce: 'A'.repeat(43),
+    mode: 'contained',
+    fence: {
+      plane: 'control',
+      providerInstanceId: 'provider-1',
+      wrapperInstanceId: 'wrapper-1',
+      connectionId: 'connection-1',
+      connectionOrdinal: 1,
+    },
+    iat: 1_800_000_000,
+    exp: 1_800_003_600,
+  } as const;
+
+  function runtimeCredential(orgId: string | null) {
+    const header = base64url.encode(
+      JSON.stringify({ typ: UTS_RUNTIME_HANDLE_TYP, alg: UTS_RUNTIME_HANDLE_ALG })
+    );
+    const claims = runtimeHandleClaims(RUNTIME_BINDING, ACCOUNT, orgId);
+    return `${header}.${base64url.encode(JSON.stringify(claims))}.${'b'.repeat(43)}`;
+  }
+
+  function runtimeHandleResponder(orgId: string | null): Responder {
+    return query => {
+      const text = query.text.toLowerCase();
+      if (!text.includes('from "uts"."runtime_handles"')) return undefined;
+      if (text.includes('fenced') || text.includes('subject_operations'))
+        return arrayRows(query, [RUNTIME_BINDING, false]);
+      return arrayRows(query, [RUNTIME_BINDING, ACCOUNT, orgId]);
+    };
+  }
+
+  function runtimeRequest(credential: string, expiryOnly = false) {
+    return new Request('https://uts.example/internal/runtime-handles/verify', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer test', 'content-type': 'application/json' },
+      body: JSON.stringify({ credential, ...(expiryOnly ? { expiryOnly } : {}) }),
+    });
+  }
+
+  function runtimeDeps(
+    orgs: AuthorityPorts['orgs'],
+    sso: AuthorityPorts['sso'],
+    context: { waitUntil(promise: Promise<unknown>): void }
+  ) {
+    return {
+      config: { environment: 'development' },
+      context,
+      callers: async () => ({ status: 'verified', workload: UTS_SANDBOX_WORKLOAD }),
+      connectionString: CONNECTION_STRING,
+      ports: portsWith(orgs, sso),
+    } as never;
+  }
+
+  it('releases the lookup connection across seeded 429/502/timeout/crash authority faults and recovers', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const order = seededFaultOrder(FAULT_SEED ^ 0x6, 4);
+    const credential = runtimeCredential(ORG);
+    for (const faultMode of order) {
+      const { context } = collector();
+      const orgSeen = signal();
+      const gates: Array<() => void> = [];
+      responder = runtimeHandleResponder(ORG);
+      const sso = vi.fn<AuthorityPorts['sso']>(async () => {
+        throw new Error('unexpected SSO read');
+      });
+      const orgs: AuthorityPorts['orgs'] = async () => {
+        orgSeen.resolve();
+        expect(activeClients.size, faultMode).toBe(0);
+        return delayedFault(faultMode, gates);
+      };
+      const connectedBefore = connectedIds.length;
+      const pending = handleRuntimeHandleRequest(
+        runtimeRequest(credential),
+        runtimeDeps(orgs, sso, context)
+      );
+      await orgSeen.promise;
+      await flush();
+      expect(activeClients.size, faultMode).toBe(0);
+      expect(connectedIds.length, faultMode).toBe(connectedBefore + 1);
+      expect(endedClients.has(connectedIds[connectedBefore]!), faultMode).toBe(true);
+      for (const release of gates.splice(0)) release();
+      const response = await pending;
+      expect(response.status, faultMode).toBe(503);
+      await expect(response.json()).resolves.toEqual({ error: 'temporarily_unavailable' });
+      expect(connectedIds.length, faultMode).toBe(connectedBefore + 1);
+      expect(activeClients.size, faultMode).toBe(0);
+      expect(sso, faultMode).not.toHaveBeenCalled();
+    }
+
+    const { context } = collector();
+    responder = runtimeHandleResponder(ORG);
+    const connectedBefore = connectedIds.length;
+    const response = await handleRuntimeHandleRequest(
+      runtimeRequest(credential),
+      runtimeDeps(
+        async () => ORG_LIST_OK,
+        async () => {
+          throw new Error('unexpected SSO read');
+        },
+        context
+      )
+    );
+    expect(response.status).toBe(200);
+    expect(connectedIds.length).toBe(connectedBefore + 2);
+    expect(connectedIds.slice(connectedBefore).every(id => endedClients.has(id))).toBe(true);
+    expect(activeClients.size).toBe(0);
+    errorSpy.mockRestore();
+  });
+
+  it('returns 403 without a second connection on definitive authority refusals', async () => {
+    const credential = runtimeCredential(ORG);
+    const cases: Array<{
+      label: string;
+      orgs: AuthorityPorts['orgs'];
+      sso: AuthorityPorts['sso'];
+    }> = [
+      {
+        label: 'not_member',
+        orgs: async () => ({ outcome: 'ok' as const, organizations: [] }),
+        sso: async () => ({ outcome: 'not_found' as const }),
+      },
+      {
+        label: 'required-sso',
+        orgs: async () => ({
+          outcome: 'ok' as const,
+          organizations: [
+            { id: ORG, name: 'Org', role: 'member' as const, ssoEnforcement: 'required' as const },
+          ],
+        }),
+        sso: async () => ({ outcome: 'not_found' as const }),
+      },
+    ];
+    for (const testCase of cases) {
+      const { context } = collector();
+      responder = runtimeHandleResponder(ORG);
+      const connectedBefore = connectedIds.length;
+      const response = await handleRuntimeHandleRequest(
+        runtimeRequest(credential),
+        runtimeDeps(testCase.orgs, testCase.sso, context)
+      );
+      expect(response.status, testCase.label).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'access_denied' });
+      expect(connectedIds.length, testCase.label).toBe(connectedBefore + 1);
+      expect(endedClients.has(connectedIds[connectedBefore]!), testCase.label).toBe(true);
+      expect(activeClients.size, testCase.label).toBe(0);
+    }
+  });
+
+  it('reuses one connection for personal and expiryOnly handles without an authority read', async () => {
+    const orgs = vi.fn<AuthorityPorts['orgs']>(async () => {
+      throw new Error('unexpected org read');
+    });
+    const sso = vi.fn<AuthorityPorts['sso']>(async () => {
+      throw new Error('unexpected SSO read');
+    });
+    for (const variant of [
+      { label: 'personal', orgId: null, expiryOnly: false },
+      { label: 'expiryOnly', orgId: ORG, expiryOnly: true },
+    ]) {
+      const { context } = collector();
+      responder = runtimeHandleResponder(variant.orgId);
+      const connectedBefore = connectedIds.length;
+      const response = await handleRuntimeHandleRequest(
+        runtimeRequest(runtimeCredential(variant.orgId), variant.expiryOnly),
+        runtimeDeps(orgs, sso, context)
+      );
+      expect(response.status, variant.label).toBe(200);
+      expect(connectedIds.length, variant.label).toBe(connectedBefore + 1);
+      const id = connectedIds[connectedBefore]!;
+      expect(useCounts.get(id), variant.label).toBe(1);
+      expect(endedClients.has(id), variant.label).toBe(true);
+      expect(activeClients.size, variant.label).toBe(0);
+    }
+    expect(orgs).not.toHaveBeenCalled();
+    expect(sso).not.toHaveBeenCalled();
+  });
+
+  it('releases every verify lookup connection under concurrent stalled authority calls and recovers cleanly', async () => {
+    const { context } = collector();
+    responder = runtimeHandleResponder(ORG);
+    const gate = deferred<UtsOrgsListResponse>();
+    const allStarted = deferred<void>();
+    let starts = 0;
+    const orgs: AuthorityPorts['orgs'] = async () => {
+      starts += 1;
+      if (starts === 3) allStarted.resolve();
+      return gate.promise;
+    };
+    const sso = vi.fn<AuthorityPorts['sso']>(async () => {
+      throw new Error('unexpected SSO read');
+    });
+    const credential = runtimeCredential(ORG);
+    const requests = Array.from({ length: 3 }, () =>
+      handleRuntimeHandleRequest(runtimeRequest(credential), runtimeDeps(orgs, sso, context))
+    );
+    await allStarted.promise;
+    await flush();
+    expect(activeClients.size).toBe(0);
+    expect(connectedIds).toHaveLength(3);
+    expect(connectedIds.every(id => endedClients.has(id))).toBe(true);
+    gate.resolve(ORG_LIST_OK);
+    const responses = await Promise.all(requests);
+    for (const response of responses) expect(response.status).toBe(200);
+    expect(connectedIds).toHaveLength(6);
+    expect(connectedIds.every(id => endedClients.has(id))).toBe(true);
+    expect(activeClients.size).toBe(0);
+    expect(sso).not.toHaveBeenCalled();
   });
 });
 

@@ -141,11 +141,21 @@ test('CHECK_CI_CONCURRENCY overrides defaultParallelism', () => {
   }
 });
 
-test('check:migrations depends on both dist-reading checks', () => {
+test('check:migrations depends on every other task', () => {
   const byName = new Map(CHECK_CI_TASKS.map(task => [task.name, task]));
   assert.deepEqual(byName.get('check:platform').dependsOn, ['build']);
   assert.deepEqual(byName.get('check:package').dependsOn, ['build']);
-  assert.deepEqual(byName.get('check:migrations').dependsOn, ['check:platform', 'check:package']);
+  assert.deepEqual(byName.get('check:migrations').dependsOn, [
+    'build',
+    'test',
+    'typecheck',
+    'typecheck:e2e',
+    'lint',
+    'check:boundaries',
+    'test:ci-runner',
+    'check:platform',
+    'check:package',
+  ]);
 });
 
 test('DAG runs tasks concurrently and starts work only after its dependencies', async () => {
@@ -608,12 +618,34 @@ test('build unblocks check:platform and check:package while test is still runnin
 
   manual.finish('check:platform');
   await tick();
+  assert.ok(
+    manual.started.includes('test:ci-runner'),
+    'a free slot launches the other root tasks'
+  );
   assert.ok(!manual.started.includes('check:migrations'), 'migrations waits for check:package');
 
   manual.finish('check:package');
   await tick();
-  assert.ok(manual.started.includes('check:migrations'), 'migrations starts after both checks');
+  assert.ok(!manual.started.includes('check:migrations'), 'migrations waits for every sibling');
   assert.ok(manual.children.has('test'), 'test is still running');
+
+  for (const name of ['typecheck', 'typecheck:e2e', 'check:boundaries', 'test:ci-runner']) {
+    manual.finish(name);
+    await tick();
+    assert.ok(
+      !manual.started.includes('check:migrations'),
+      `migrations waits for ${name} and test`
+    );
+    assert.ok(manual.children.has('test'), 'test is still running');
+  }
+  assert.ok(!manual.started.includes('check:migrations'), 'migrations waits for test');
+
+  manual.finish('test');
+  await tick();
+  assert.ok(
+    manual.started.includes('check:migrations'),
+    'migrations starts only after all nine siblings finish'
+  );
 
   await drain(manual);
   assert.deepEqual(await running, { ok: true });

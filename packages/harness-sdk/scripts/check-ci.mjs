@@ -13,8 +13,9 @@ import { pathToFileURL } from 'node:url';
  * `build` alone and start as soon as it lands, even while `test` is running.
  *
  * `check:migrations` regenerates the migrations in place and asks git whether
- * anything moved, so it depends on both `check:platform` and `check:package`
- * and never overlaps a failure that could be rewriting the tree while it runs.
+ * anything moved, so it depends on every other task: nothing else may read
+ * `src/plugins/store/migrations.ts` concurrently with the rewrite, and a
+ * failing sibling's SIGTERM must never land mid-rewrite.
  */
 export const CHECK_CI_TASKS = Object.freeze([
   { name: 'build', dependsOn: [] },
@@ -25,7 +26,20 @@ export const CHECK_CI_TASKS = Object.freeze([
   { name: 'check:boundaries', dependsOn: [] },
   { name: 'check:platform', dependsOn: ['build'] },
   { name: 'check:package', dependsOn: ['build'] },
-  { name: 'check:migrations', dependsOn: ['check:platform', 'check:package'] },
+  {
+    name: 'check:migrations',
+    dependsOn: [
+      'build',
+      'test',
+      'typecheck',
+      'typecheck:e2e',
+      'lint',
+      'check:boundaries',
+      'test:ci-runner',
+      'check:platform',
+      'check:package',
+    ],
+  },
   { name: 'test:ci-runner', dependsOn: [] },
 ]);
 

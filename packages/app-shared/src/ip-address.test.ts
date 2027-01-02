@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   isIpAddress,
+  isLoopbackIp,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,
@@ -34,8 +35,12 @@ describe('isPublicIp', () => {
     dotted(224, 0, 0, 1),
     dotted(240, 0, 0, 1),
     '::1',
+    `::ffff:${dotted(192, 0, 2, 1)}`,
+    '::ffff:c000:201',
     'fc00::1',
     'fe80::1',
+    '2002:7f00:1::1',
+    '3fff::1',
   ])('rejects non-public address %s', address => {
     expect(isPublicIp(address)).toBe(false);
   });
@@ -63,6 +68,10 @@ describe('isPrivateHostname', () => {
       'internal',
       'localdomain',
       'arpa',
+      'corp',
+      'home',
+      'intranet',
+      'lan',
     ]);
   });
 
@@ -74,6 +83,10 @@ describe('isPrivateHostname', () => {
     'nas.localdomain',
     'router.home.arpa',
     'service.arpa',
+    'host.corp',
+    'printer.home',
+    'portal.intranet',
+    'nas.lan',
   ])('rejects private hostname %s', hostname => {
     expect(isPrivateHostname(hostname)).toBe(true);
   });
@@ -84,6 +97,29 @@ describe('isPrivateHostname', () => {
       expect(isPrivateHostname(hostname)).toBe(false);
     }
   );
+});
+
+describe('isLoopbackIp', () => {
+  const loopbackFirst = [127, 0, 0, 1].join('.');
+  const loopbackSecond = [127, 0, 0, 2].join('.');
+  const loopbackLast = [127, 255, 255, 254].join('.');
+
+  it.each([loopbackFirst, loopbackSecond, loopbackLast, '::1'])(
+    'recognizes loopback address %s',
+    address => {
+      expect(isLoopbackIp(address)).toBe(true);
+    }
+  );
+
+  it.each([
+    dotted(192, 0, 2, 1),
+    dotted(198, 51, 100, 1),
+    '::',
+    `::ffff:${loopbackFirst}`,
+    'example.com',
+  ])('does not recognize non-loopback value %s', address => {
+    expect(isLoopbackIp(address)).toBe(false);
+  });
 });
 
 describe('isIpAddress', () => {

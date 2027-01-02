@@ -20,6 +20,9 @@ const rejectedResolutions: readonly (readonly [string, readonly string[]])[] = [
   ['private', ['10.0.0.5']],
   ['mixed public and private', [publicAddress, '10.0.0.5']],
   ['mapped loopback', ['::ffff:127.0.0.1']],
+  ['mapped IPv4', [`::ffff:${publicAddress}`]],
+  ['reserved IPv4', [addressOf([192, 31, 196, 1])]],
+  ['reserved IPv6', ['2001:100::1']],
   ['empty', []],
 ];
 

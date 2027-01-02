@@ -79,8 +79,17 @@ function parseIpv6Parts(value: string): number[] | null {
 function parseIpv6(address: string): number[] | null {
   const normalized = normalizeIpLiteral(address).toLowerCase();
   if (!normalized.includes(':')) return null;
-  if (normalized.includes('.')) return null;
-  const parts = normalized.split('::');
+  let expanded = normalized;
+  if (normalized.includes('.')) {
+    const lastColon = normalized.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const ipv4 = ipv4ToNumber(normalized.slice(lastColon + 1));
+    if (ipv4 === null) return null;
+    const high = (ipv4 >>> 16).toString(16);
+    const low = (ipv4 & 0xffff).toString(16);
+    expanded = `${normalized.slice(0, lastColon + 1)}${high}:${low}`;
+  }
+  const parts = expanded.split('::');
   if (parts.length > 2) return null;
   const left = parseIpv6Parts(parts[0] ?? '');
   if (!left) return null;
@@ -157,17 +166,32 @@ export const PRIVATE_HOSTNAME_SUFFIXES = [
   'internal',
   'localdomain',
   'arpa',
+  'corp',
+  'home',
+  'intranet',
+  'lan',
 ] as const;
 
 /**
- * True when `hostname` is a private or reserved name (`localhost`, `.local`,
- * `.internal`, `.localdomain`, `.arpa`), matching an exact label or a
- * dot-separated suffix, case-insensitively and ignoring a single trailing dot.
+ * True when `hostname` is a private or reserved name from
+ * `PRIVATE_HOSTNAME_SUFFIXES`, matching an exact label or a dot-separated
+ * suffix, case-insensitively and ignoring trailing dots.
  */
 export function isPrivateHostname(hostname: string): boolean {
-  const normalized = hostname.toLowerCase().replace(/\.$/, '');
+  const normalized = hostname.toLowerCase().replace(/\.+$/, '');
   return PRIVATE_HOSTNAME_SUFFIXES.some(
     suffix => normalized === suffix || normalized.endsWith(`.${suffix}`)
+  );
+}
+
+/** True when `address` is in loopback space: any `127/8` IPv4 address or `::1` IPv6. */
+export function isLoopbackIp(address: string): boolean {
+  const normalized = normalizeIpLiteral(address);
+  const ipv4 = ipv4ToNumber(normalized);
+  if (ipv4 !== null) return (ipv4 & 0xff000000) >>> 0 === 0x7f000000;
+  const parsed = parseIpv6(address);
+  return (
+    parsed !== null && parsed.every((group, index) => (index === 7 ? group === 1 : group === 0))
   );
 }
 

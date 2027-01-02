@@ -16,27 +16,22 @@ type ResolveHostAddresses = (
   signal: RemoteMcpAbort
 ) => Promise<readonly string[]>;
 
-const blockedExactHostnames = new Set([
+const blockedHostnameSuffixes = [
   'localhost',
   'local',
   'internal',
-  'home.arpa',
   'localdomain',
-]);
-
-const blockedHostnameSuffixes = [
-  '.localhost',
-  '.local',
-  '.internal',
-  '.home.arpa',
-  '.localdomain',
+  'arpa',
+  'corp',
+  'home',
+  'intranet',
+  'lan',
 ] as const;
 
 const isPublicHostname = (hostname: string): boolean => {
-  if (blockedExactHostnames.has(hostname)) {
-    return false;
-  }
-  if (blockedHostnameSuffixes.some(suffix => hostname.endsWith(suffix))) {
+  if (
+    blockedHostnameSuffixes.some(suffix => hostname === suffix || hostname.endsWith(`.${suffix}`))
+  ) {
     return false;
   }
   return hostname.includes('.');

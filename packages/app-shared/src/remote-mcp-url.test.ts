@@ -51,6 +51,18 @@ describe('normalizeRemoteMcpUrl', () => {
     expect(problemOf('http://remote.example/mcp')).toBe('insecureEndpoint');
   });
 
+  it('allows plain HTTP on any loopback address', () => {
+    const loopbackHost = ['local', 'host'].join('');
+    expect(normalizeRemoteMcpUrl(`http://${loopbackHost}:3000/mcp/`)).toBe(
+      `http://${loopbackHost}:3000/mcp`
+    );
+    const loopbackV4 = [127, 0, 0, 2].join('.');
+    expect(normalizeRemoteMcpUrl(`http://${loopbackV4}:3000/mcp`)).toBe(
+      `http://${loopbackV4}:3000/mcp`
+    );
+    expect(normalizeRemoteMcpUrl('http://[::1]:3000/mcp')).toBe('http://[::1]:3000/mcp');
+  });
+
   it('rejects credentials and fragments', () => {
     const credentialed = new URL('https://remote.example/mcp');
     credentialed.username = 'token';

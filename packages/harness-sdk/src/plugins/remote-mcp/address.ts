@@ -30,10 +30,16 @@ const blockedIPv4Ranges: readonly IPv4Range[] = [
   [192, 0, 0, 0, 24],
   // Documentation.
   [192, 0, 2, 0, 24],
+  // AS112-v4 anycast.
+  [192, 31, 196, 0, 24],
+  // AMT anycast.
+  [192, 52, 193, 0, 24],
   // Deprecated 6to4 relay anycast.
   [192, 88, 99, 0, 24],
   // Private.
   [192, 168, 0, 0, 16],
+  // AS112-v4 reverse lookup.
+  [192, 175, 48, 0, 24],
   // Benchmarking.
   [198, 18, 0, 0, 15],
   // Documentation.
@@ -164,26 +170,26 @@ const parseIPv6Groups = (hostname: string): readonly number[] | undefined => {
 const isGlobalUnicastIPv6 = (first: number): boolean =>
   (first & IPV6_GLOBAL_UNICAST_MASK) === IPV6_GLOBAL_UNICAST_PREFIX;
 
-const isBlockedIPv6 = (first: number, second: number, third: number): boolean => {
+const isBlockedIPv6 = (first: number, second: number): boolean => {
+  // IETF Protocol Assignments (2001::/23), 6to4 (2002::/16), and 3fff::/20.
+  if (first === 8_193) {
+    return (second & 0xfe00) === 0;
+  }
   if (first === 8_194) {
     return true;
   }
-  if (first === 8_193) {
-    const orchid = (second & 65_520) === 16 || (second & 65_520) === 32;
-    return second === 0 || (second === 2 && third === 0) || second === 3_512 || orchid;
-  }
-  return first === 16_383 && (second & 61_440) === 0;
+  return first === 16_383 && (second & 0xf000) === 0;
 };
 
 const isPublicIPv6 = (groups: readonly number[]): boolean => {
-  const [first, second, third] = groups;
-  if (first === undefined || second === undefined || third === undefined) {
+  const [first, second] = groups;
+  if (first === undefined || second === undefined) {
     return false;
   }
   if (!isGlobalUnicastIPv6(first)) {
     return false;
   }
-  return !isBlockedIPv6(first, second, third);
+  return !isBlockedIPv6(first, second);
 };
 
 /**

@@ -895,7 +895,7 @@ describe('remote MCP server connection', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each([LOOPBACK_HOST, LOOPBACK_V4])(
+  it.each([LOOPBACK_HOST, LOOPBACK_V4, dotted(127, 0, 0, 2), ipv6('', '', '1')])(
     'allows same-origin loopback dev server requests and rejects cross-port pivots for %s',
     async host => {
       mocks.connect.mockResolvedValueOnce();
@@ -941,6 +941,7 @@ describe('remote MCP server connection', () => {
   it.each([
     endpoint(ipv6('', '', LOOPBACK_V4)),
     endpoint(ipv6('', '', 'ffff', '0', LOOPBACK_V4)),
+    endpoint(ipv6('', '', 'ffff', PUBLIC_V4)),
     endpoint(ipv6('100', '', '1')),
     endpoint(ipv6('2001', '', '1')),
     endpoint(ipv6('2001', '2', '', '1')),
@@ -948,6 +949,7 @@ describe('remote MCP server connection', () => {
     endpoint(ipv6('2001', '20', '', '1')),
     endpoint(ipv6('2001', '100', '', '1')),
     endpoint(ipv6('2001', 'db8', '', '1')),
+    endpoint(ipv6('2002', '7f00', '1', '', '')),
     endpoint(ipv6('3fff', '', '1')),
     endpoint(ipv6('4000', '', '1')),
     endpoint(dotted(192, 31, 196, 1)),
@@ -969,18 +971,16 @@ describe('remote MCP server connection', () => {
     }).toThrow(/public host/u);
   });
 
-  it.each([
-    endpoint(PUBLIC_V4),
-    'https://mcp.example.com/token',
-    endpoint(PUBLIC_V6),
-    endpoint(ipv6('', '', 'ffff', PUBLIC_V4)),
-  ])('allows public HTTPS OAuth endpoint host %s', target => {
-    expect(() => {
-      assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
-        allowCrossOrigin: true,
-      });
-    }).not.toThrow();
-  });
+  it.each([endpoint(PUBLIC_V4), 'https://mcp.example.com/token', endpoint(PUBLIC_V6)])(
+    'allows public HTTPS OAuth endpoint host %s',
+    target => {
+      expect(() => {
+        assertAllowedRemoteMcpRequestUrl(new URL(target), new URL('https://mcp.example.com/'), {
+          allowCrossOrigin: true,
+        });
+      }).not.toThrow();
+    }
+  );
 
   it('classifies reserved and single-label hostnames as non-public', () => {
     for (const hostname of [
@@ -988,6 +988,7 @@ describe('remote MCP server connection', () => {
       ipv6('', '', '1'),
       ipv6('', '', '7f00', '1'),
       ipv6('', '', 'ffff', '0', '7f00', '1'),
+      ipv6('', '', 'ffff', PUBLIC_V4),
       ipv6('100', '', '1'),
       ipv6('2001', '', '1'),
       ipv6('2001', '2', '', '1'),
@@ -995,6 +996,7 @@ describe('remote MCP server connection', () => {
       ipv6('2001', '20', '', '1'),
       ipv6('2001', '100', '', '1'),
       ipv6('2001', 'db8', '', '1'),
+      ipv6('2002', '7f00', '1', '', ''),
       ipv6('3fff', '', '1'),
       ipv6('4000', '', '1'),
       dotted(192, 31, 196, 1),

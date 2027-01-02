@@ -156,6 +156,7 @@ export {
 
 export {
   isIpAddress,
+  isLoopbackIp,
   isPrivateHostname,
   isPublicIp,
   PRIVATE_HOSTNAME_SUFFIXES,

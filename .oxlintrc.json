@@ -776,7 +776,13 @@
         "services/auto-routing-benchmark/src/**/*.ts",
         "services/cloud-agent-next/src/**/*.ts",
         "services/git-token-service/src/**/*.ts",
-        "services/uts/src/**/*.ts"
+        "services/uts/src/**/*.ts",
+        "apps/web/src/lib/organizations/guardrails/catalog/**/*.ts",
+        "apps/web/src/lib/active-sessions-list.ts",
+        "apps/web/src/lib/model-eval-ingest-client.ts",
+        "apps/web/src/lib/session-sync/session-sync-client.ts",
+        "apps/web/src/lib/security-agent/services/security-worker-request.ts",
+        "apps/web/src/routers/active-sessions-router.ts"
       ],
       "excludeFiles": [
         "services/auto-routing-benchmark/src/bench-runner-container.ts",

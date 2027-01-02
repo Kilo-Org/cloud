@@ -202,6 +202,9 @@ export class StreamDO extends DurableObject<Env> {
       } else {
         const expiryWake = await this.#snapshotRetentionWake(snapshot);
         if (expiryWake !== null) await this.#armAt(expiryWake);
+        // A negative plan arms no wake, so caching it would hide work retained or parked
+        // between the constructor and a later resume. Only a positive plan is reusable.
+        else if (this.wakeSnapshot === snapshot) this.wakeSnapshot = null;
       }
     });
   }

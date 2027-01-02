@@ -707,6 +707,28 @@ describe('StreamDO legacy drain', () => {
     expect(counts.get('dead_letter_backup_conflict:')).toBe(1);
   });
 
+  it('does not reuse a negative cold-wake snapshot after parked rows arrive', async () => {
+    const stream = uniqueStream('legacy-wake-negative-snapshot');
+    const stub = getStreamDOStub(env, stream);
+    const admittedAt = Date.now() - 30_000;
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_parked:000000000001', {
+        fromSeq: 1,
+        toSeq: 1,
+        stream,
+        digest: '0'.repeat(64),
+        envelope: new Uint8Array([1, 2, 3]),
+        admittedAt,
+      });
+    });
+
+    await stub.resumeLegacyDrain(stream);
+
+    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+      admittedAt + ARCHIVE_RETENTION_MS
+    );
+  });
+
   it('surfaces a failed wake probe through the awaited path and recovers afterwards', async () => {
     const stream = uniqueStream('legacy-wake-probe-failure');
     const stub = getStreamDOStub(env, stream);

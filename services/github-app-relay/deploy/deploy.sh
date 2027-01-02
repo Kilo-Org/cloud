@@ -507,6 +507,8 @@ restore_caddy() {
   if sudo test -f "$OPT_DIR/Caddyfile.previous"; then
     sudo install -m 0644 "$OPT_DIR/Caddyfile.previous" "$CADDY_DIR/Caddyfile.rollback" || return 1
     sudo mv -f "$CADDY_DIR/Caddyfile.rollback" "$CADDY_DIR/Caddyfile" || return 1
+  elif sudo test -f "$OPT_DIR/Caddyfile.was-absent"; then
+    sudo rm -f "$CADDY_DIR/Caddyfile" || return 1
   fi
   if sudo test -f "$OPT_DIR/caddy.service.previous"; then
     sudo install -m 0644 "$OPT_DIR/caddy.service.previous" "$SYSTEMD_DIR/caddy.service" || return 1
@@ -588,6 +590,12 @@ rollback_relay() {
     fi
     sudo systemctl daemon-reload || true
     sudo systemctl enable --now github-relay || true
+  elif sudo test -f "${OPT_DIR}/server.mjs.was-absent" && sudo test -f "${OPT_DIR}/github-app-relay.service.was-absent"; then
+    ROLLBACK_KIND="absent"
+    sudo systemctl disable --now github-app-relay || true
+    sudo rm -f "${SYSTEMD_DIR}/github-app-relay.service" "${OPT_DIR}/server.mjs" || true
+    sudo systemctl daemon-reload || true
+    return 0
   else
     return 1
   fi
@@ -684,6 +692,8 @@ rollback() {
   if rollback_relay; then
     if [[ "\$ROLLBACK_KIND" == "legacy" ]]; then
       echo "Cutover rollback succeeded: legacy github-relay restored on \$(unit_loopback_health_url github-relay)." >&2
+    elif [[ "\$ROLLBACK_KIND" == "absent" ]]; then
+      echo "Rollback succeeded: removed first-deploy github-app-relay artifacts." >&2
     else
       echo "Rollback succeeded: previous github-app-relay is healthy on \$(unit_loopback_health_url github-app-relay)." >&2
     fi
@@ -708,6 +718,10 @@ caddy_backup="\${OPT_DIR}/caddy.service.previous"
 absent="\${OPT_DIR}/caddy.service.was-absent"
 caddyfile_backup="\${OPT_DIR}/Caddyfile.previous"
 caddyfile_absent="\${OPT_DIR}/Caddyfile.was-absent"
+server_backup="\${OPT_DIR}/server.mjs.previous"
+server_absent="\${OPT_DIR}/server.mjs.was-absent"
+relay_unit_backup="\${OPT_DIR}/github-app-relay.service.previous"
+relay_unit_absent="\${OPT_DIR}/github-app-relay.service.was-absent"
 write_snapshot_marker() {
   printf '%s\n' "\$DEPLOY_ID" | sudo tee "\${SNAPSHOT_MARKER}.tmp" >/dev/null
   sudo mv -f "\${SNAPSHOT_MARKER}.tmp" "\$SNAPSHOT_MARKER"
@@ -735,28 +749,81 @@ elif [[ "\$snapshot_marker_present" == "true" ]]; then
   sudo test -f "\$caddyfile_backup" && caddyfile_prev=true
   sudo test -f "\$caddyfile_absent" && caddyfile_absent_marker=true
   server_prev=false
-  sudo test -f "\${OPT_DIR}/server.mjs.previous" && server_prev=true
+  sudo test -f "\$server_backup" && server_prev=true
+  server_absent_marker=false
+  sudo test -f "\$server_absent" && server_absent_marker=true
   relay_unit_prev=false
-  sudo test -f "\${OPT_DIR}/github-app-relay.service.previous" && relay_unit_prev=true
+  sudo test -f "\$relay_unit_backup" && relay_unit_prev=true
+  relay_unit_absent_marker=false
+  sudo test -f "\$relay_unit_absent" && relay_unit_absent_marker=true
   legacy_backup=false
   sudo test -f "\$LEGACY_BACKUP" && legacy_backup=true
+  app_legacy_absent=false
+  if [[ "\$server_prev" != "true" && "\$relay_unit_prev" != "true" && "\$server_absent_marker" != "true" && "\$relay_unit_absent_marker" != "true" ]]; then
+    app_legacy_absent=true
+  fi
+  caddyfile_legacy_absent=false
+  if [[ "\$caddyfile_prev" != "true" && "\$caddyfile_absent_marker" != "true" ]]; then
+    caddyfile_legacy_absent=true
+  fi
+  app_state_valid=true
+  if [[ "\$server_prev" == "true" && "\$server_absent_marker" == "true" ]]; then
+    app_state_valid=false
+  fi
+  if [[ "\$relay_unit_prev" == "true" && "\$relay_unit_absent_marker" == "true" ]]; then
+    app_state_valid=false
+  fi
+  if [[ "\$server_prev" != "\$relay_unit_prev" || "\$server_absent_marker" != "\$relay_unit_absent_marker" ]]; then
+    app_state_valid=false
+  fi
+  new_format_markers=false
+  if [[ "\$caddyfile_absent_marker" == "true" || "\$server_absent_marker" == "true" || "\$relay_unit_absent_marker" == "true" ]]; then
+    new_format_markers=true
+  fi
   foreign_snapshot_valid=true
   if [[ "\$caddy_prev" == "\$caddy_absent" ]]; then
     foreign_snapshot_valid=false
   fi
-  if [[ "\$caddyfile_prev" == "\$caddyfile_absent_marker" ]]; then
+  if [[ "\$caddyfile_prev" == "true" && "\$caddyfile_absent_marker" == "true" ]]; then
     foreign_snapshot_valid=false
   fi
-  if [[ "\$server_prev" != "\$relay_unit_prev" ]]; then
+  if [[ "\$app_state_valid" != "true" ]]; then
     foreign_snapshot_valid=false
   fi
-  if [[ "\$server_prev" != "true" && "\$legacy_backup" != "true" ]]; then
-    foreign_snapshot_valid=false
+  # New-format snapshots record Caddyfile and app absence explicitly. Any
+  # new-only absence marker therefore requires the rest of the snapshot to be
+  # explicit too; a missing app/Caddyfile state is an incomplete capture.
+  if [[ "\$new_format_markers" == "true" ]]; then
+    if [[ "\$caddyfile_legacy_absent" == "true" || "\$app_legacy_absent" == "true" ]]; then
+      foreign_snapshot_valid=false
+    fi
+  else
+    # Legacy snapshots from the previous deploy script only marked absent
+    # Caddy units. An absent /etc/caddy/Caddyfile had no marker, and an absent
+    # relay app had neither .previous nor a marker. Accept those absence states
+    # only when self-consistent with a genuine legacy snapshot:
+    # - A legacy app absence requires either a legacy github-relay backup
+    #   (first cutover) or an absent Caddyfile (blank host); otherwise it is
+    #   an incomplete capture of an existing installation.
+    # - A legacy absent Caddyfile is accepted even with app backups present
+    #   (the previous script left no marker); rollback then removes the newly
+    #   installed Caddyfile. This is intentionally indistinguishable from a
+    #   corrupt snapshot that deleted Caddyfile.previous, because the previous
+    #   script wrote no format marker.
+    if [[ "\$app_legacy_absent" == "true" && "\$legacy_backup" != "true" && "\$caddyfile_legacy_absent" != "true" ]]; then
+      foreign_snapshot_valid=false
+    fi
   fi
   if [[ "\$foreign_snapshot_valid" != "true" ]]; then
     echo "::error::Existing deploy snapshot '\${snapshot_id:-<empty>}' on VM is incomplete or inconsistent; refusing to overwrite live artifacts or backups." >&2
     cleanup_stage
     exit 1
+  fi
+  if [[ "\$new_format_markers" != "true" && "\$caddyfile_legacy_absent" == "true" ]]; then
+    sudo touch "\$caddyfile_absent"
+  fi
+  if [[ "\$new_format_markers" != "true" && "\$app_legacy_absent" == "true" ]]; then
+    sudo touch "\$server_absent" "\$relay_unit_absent"
   fi
   write_snapshot_marker
   resumed_snapshot=true
@@ -779,8 +846,20 @@ if [[ "\$resumed_snapshot" != "true" ]]; then
     sudo rm -f "\$caddyfile_backup"
     sudo touch "\$caddyfile_absent"
   fi
-  backup_if_present "\${OPT_DIR}/server.mjs" "\${OPT_DIR}/server.mjs.previous"
-  backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\${OPT_DIR}/github-app-relay.service.previous"
+  if sudo test -f "\${OPT_DIR}/server.mjs"; then
+    backup_if_present "\${OPT_DIR}/server.mjs" "\$server_backup"
+    sudo rm -f "\$server_absent"
+  else
+    sudo rm -f "\$server_backup"
+    sudo touch "\$server_absent"
+  fi
+  if sudo test -f "\${SYSTEMD_DIR}/github-app-relay.service"; then
+    backup_if_present "\${SYSTEMD_DIR}/github-app-relay.service" "\$relay_unit_backup"
+    sudo rm -f "\$relay_unit_absent"
+  else
+    sudo rm -f "\$relay_unit_backup"
+    sudo touch "\$relay_unit_absent"
+  fi
   if sudo test -f "\$LEGACY_UNIT"; then
     backup_if_present "\$LEGACY_UNIT" "\$LEGACY_BACKUP"
   fi
@@ -870,7 +949,11 @@ if [[ "\$snapshot_id" != "\$DEPLOY_ID" ]]; then
 fi
 
 if rollback_relay; then
-  echo "External-check rollback restored healthy loopback /healthz (\$ROLLBACK_TARGET)." >&2
+  if [[ "\$ROLLBACK_KIND" == "absent" ]]; then
+    echo "External-check rollback removed first-deploy github-app-relay artifacts." >&2
+  else
+    echo "External-check rollback restored healthy loopback /healthz (\$ROLLBACK_TARGET)." >&2
+  fi
   cleanup_terminal
   exit 0
 fi

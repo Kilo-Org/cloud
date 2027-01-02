@@ -503,17 +503,37 @@ async function processQueue(
     );
   }
 
-  async function callSingle(
+  function callSingle(
     writer: BatchWriter,
-    kind: EndpointKind,
-    record: LlmUsageQueueMessage | ExaUsageRecord | EnkryptUsageWrite,
-    credential: AvailableCredential,
-    trace: TraceContext | undefined
+    chunk: WriteChunk,
+    index: number,
+    credential: AvailableCredential
   ) {
-    const config = configFor(writer, credential, kind, trace);
-    if (kind === 'llm') return recordLlmUsage(record as LlmUsageQueueMessage, config);
-    if (kind === 'exa') return recordExaUsage(record as ExaUsageRecord, config);
-    return recordEnkryptUsage(record as EnkryptUsageWrite, config);
+    const config = configFor(writer, credential, chunk.kind, chunk.traces[index]);
+    if (chunk.kind === 'llm') return recordLlmUsage(chunk.records[index], config);
+    if (chunk.kind === 'exa') return recordExaUsage(chunk.records[index], config);
+    return recordEnkryptUsage(chunk.records[index], config);
+  }
+
+  function callBatch(writer: BatchWriter, chunk: WriteChunk, credential: AvailableCredential) {
+    const config = configFor(
+      writer,
+      credential,
+      chunk.kind,
+      chunk.traces.find(trace => trace !== undefined)
+    );
+    if (chunk.kind === 'llm') return recordLlmUsageBatch(chunk.records, config);
+    if (chunk.kind === 'exa') return recordExaUsageBatch(chunk.records, config);
+    return recordEnkryptUsageBatch(chunk.records, config);
+  }
+
+  function mapSingleOutcome(
+    outcome: Awaited<ReturnType<typeof callSingle>>,
+    durationMs: number
+  ): RecordSettlement {
+    return outcome.kind === 'unavailable'
+      ? unavailableSettlement(outcome, durationMs)
+      : { kind: outcome.kind, durationMs };
   }
 
   async function fallbackToSingles(
@@ -544,18 +564,9 @@ async function processQueue(
       }
       if (stopReason !== undefined || credential === undefined) break;
       const startedAt = performance.now();
-      const outcome = await callSingle(
-        writer,
-        chunk.kind,
-        chunk.records[index],
-        credential,
-        chunk.traces[index]
-      );
+      const outcome = await callSingle(writer, chunk, index, credential);
       const durationMs = Math.round(performance.now() - startedAt);
-      const settlement: RecordSettlement =
-        outcome.kind === 'unavailable'
-          ? unavailableSettlement(outcome, durationMs)
-          : { kind: outcome.kind, durationMs };
+      const settlement = mapSingleOutcome(outcome, durationMs);
       if (isOverloadSettlement(settlement)) overloadState.overloaded = true;
       results[index] = settlement;
     }
@@ -605,77 +616,11 @@ async function processQueue(
   ) {
     const useBatch = chunk.records.length > 1 || chunk.batchSource;
     const writerStartedAt = performance.now();
-    if (chunk.kind === 'llm') {
-      if (!useBatch) {
-        const outcome = await recordLlmUsage(
-          chunk.records[0],
-          configFor(writer, credential, chunk.kind, chunk.traces[0])
-        );
-        const durationMs = Math.round(performance.now() - writerStartedAt);
-        return [
-          outcome.kind === 'unavailable'
-            ? unavailableSettlement(outcome, durationMs)
-            : { kind: outcome.kind, durationMs },
-        ];
-      }
-      const outcome = await recordLlmUsageBatch(
-        chunk.records,
-        configFor(
-          writer,
-          credential,
-          chunk.kind,
-          chunk.traces.find(trace => trace !== undefined)
-        )
-      );
-      if (isPreBatchRejection(outcome)) return fallbackToSingles(writer, chunk);
-      return mapBatchOutcome(chunk, outcome, Math.round(performance.now() - writerStartedAt));
-    }
-    if (chunk.kind === 'exa') {
-      if (!useBatch) {
-        const outcome = await recordExaUsage(
-          chunk.records[0],
-          configFor(writer, credential, chunk.kind, chunk.traces[0])
-        );
-        const durationMs = Math.round(performance.now() - writerStartedAt);
-        return [
-          outcome.kind === 'unavailable'
-            ? unavailableSettlement(outcome, durationMs)
-            : { kind: outcome.kind, durationMs },
-        ];
-      }
-      const outcome = await recordExaUsageBatch(
-        chunk.records,
-        configFor(
-          writer,
-          credential,
-          chunk.kind,
-          chunk.traces.find(trace => trace !== undefined)
-        )
-      );
-      if (isPreBatchRejection(outcome)) return fallbackToSingles(writer, chunk);
-      return mapBatchOutcome(chunk, outcome, Math.round(performance.now() - writerStartedAt));
-    }
     if (!useBatch) {
-      const outcome = await recordEnkryptUsage(
-        chunk.records[0],
-        configFor(writer, credential, chunk.kind, chunk.traces[0])
-      );
-      const durationMs = Math.round(performance.now() - writerStartedAt);
-      return [
-        outcome.kind === 'unavailable'
-          ? unavailableSettlement(outcome, durationMs)
-          : { kind: outcome.kind, durationMs },
-      ];
+      const outcome = await callSingle(writer, chunk, 0, credential);
+      return [mapSingleOutcome(outcome, Math.round(performance.now() - writerStartedAt))];
     }
-    const outcome = await recordEnkryptUsageBatch(
-      chunk.records,
-      configFor(
-        writer,
-        credential,
-        chunk.kind,
-        chunk.traces.find(trace => trace !== undefined)
-      )
-    );
+    const outcome = await callBatch(writer, chunk, credential);
     if (isPreBatchRejection(outcome)) return fallbackToSingles(writer, chunk);
     return mapBatchOutcome(chunk, outcome, Math.round(performance.now() - writerStartedAt));
   }

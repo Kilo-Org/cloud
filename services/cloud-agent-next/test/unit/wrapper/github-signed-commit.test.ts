@@ -46,6 +46,7 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
   setRemoteHead: (head: string | null, tree?: string) => void;
   setProbeFailure: (failLsRemote: boolean, failFetch?: boolean) => void;
   setLocalUpdateFailure: (fail: boolean) => void;
+  setTrackingUpdateFailure: (failure: 'nonzero' | 'terminated' | null) => void;
   setCommitText: (text: string) => void;
 } {
   const calls: string[][] = [];
@@ -54,6 +55,7 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
   let failProbeLsRemote = false;
   let failProbeFetch = false;
   let failLocalUpdate = false;
+  let trackingUpdateFailure: 'nonzero' | 'terminated' | null = null;
   let commitText = `tree ${localTree}\nparent ${parent}\nauthor Test <test@example.com> 0 +0000\ncommitter Test <test@example.com> 0 +0000\ngpgsig synthetic-test-signature\n\n${commitMessage}`;
   let lsRemoteCalls = 0;
 
@@ -78,6 +80,11 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
     if (command[0] === 'update-ref') {
       if (failLocalUpdate && command.includes(`refs/heads/${branch}`))
         return { ...ok(), exitCode: 1 };
+      if (trackingUpdateFailure !== null && command.includes(`refs/remotes/origin/${branch}`)) {
+        return trackingUpdateFailure === 'nonzero'
+          ? { ...ok(), exitCode: 1 }
+          : { ...ok(), terminationReason: 'timeout' };
+      }
       return ok();
     }
     if (command.includes('rev-list')) return ok(`${localHead}\n`);
@@ -140,6 +147,9 @@ function setupGit(input: { remoteHead?: string | null; remoteTree?: string } = {
     },
     setLocalUpdateFailure: fail => {
       failLocalUpdate = fail;
+    },
+    setTrackingUpdateFailure: failure => {
+      trackingUpdateFailure = failure;
     },
     setCommitText: text => {
       commitText = text;
@@ -773,6 +783,45 @@ describe('publishSignedCommit response handling', () => {
       )
     ).toBe(false);
   });
+
+  it.each([
+    ['a non-zero exit', 'nonzero'],
+    ['a terminated process', 'terminated'],
+  ] as const)(
+    'reports deferred synchronization without setting upstream when the remote-tracking update fails with %s',
+    async (_label, failure) => {
+      const fixture = setupGit();
+      const fetchImpl = (async (url: string | URL | Request) => {
+        if (requestUrl(url) === verificationUrl) return verifiedCommitResponse(true);
+        if (!requestUrl(url).endsWith('/graphql')) throw new Error('unexpected request');
+        fixture.setRemoteHead(remoteSignedCommit, localTree);
+        fixture.setTrackingUpdateFailure(failure);
+        return Response.json({ message: 'Bad Gateway' }, { status: 502 });
+      }) as unknown as typeof fetch;
+
+      const outcome = await publishSignedCommit({
+        workspacePath: '/workspace',
+        branch,
+        upstream: undefined,
+        env: { GH_TOKEN: 'token' },
+        log: () => {},
+        fetchImpl,
+      });
+
+      expect(outcome).toEqual({
+        kind: 'committed',
+        commitOid: remoteSignedCommit,
+        commitMessage: 'test commit\n\nbody line',
+        localSync: 'deferred',
+      });
+      expect(fixture.calls).toContainEqual([
+        'update-ref',
+        `refs/remotes/origin/${branch}`,
+        remoteSignedCommit,
+      ]);
+      expect(fixture.calls.some(args => args[0] === 'branch')).toBe(false);
+    }
+  );
 
   it('reconciles when GitHub verifies the published commit and never runs local verify-commit', async () => {
     const fixture = setupGit();

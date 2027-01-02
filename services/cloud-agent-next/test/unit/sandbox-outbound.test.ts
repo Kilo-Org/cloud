@@ -105,3 +105,27 @@ it('returns undefined for a bodyless request', async () => {
   const request = new Request('https://example.test/git-upload-pack', { method: 'GET' });
   await expect(readBoundedRequestBodyBytes(request, CAP)).resolves.toBeUndefined();
 });
+
+it('stops replay-body buffering when the caller aborts', async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const request = body([chunkOf(8, 1), 'stall']);
+    const pending = readBoundedRequestBodyBytes(request, CAP, 5_000, controller.signal);
+    controller.abort(new Error('caller aborted replay'));
+    let settled = false;
+    void pending.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const stoppedWithoutDeadline = settled;
+    if (!stoppedWithoutDeadline) {
+      await vi.advanceTimersByTimeAsync(5_001);
+      await pending;
+    }
+    await expect(pending).resolves.toBeUndefined();
+    expect(stoppedWithoutDeadline).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

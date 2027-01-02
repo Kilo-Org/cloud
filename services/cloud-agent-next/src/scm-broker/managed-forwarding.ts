@@ -209,6 +209,7 @@ async function forwardRedeemedRequest(
     new Request(request, {
       headers,
       redirect: 'manual',
+      signal: request.signal,
       ...(options?.body === undefined ? {} : { body: options.body }),
     })
   );
@@ -226,43 +227,82 @@ function isGitHubGitUploadRetryableRequest(request: Request): boolean {
   return false;
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason ?? new DOMException('The operation was aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+}
+
+async function forwardAbortAware(
+  request: Request,
+  headersToApply: Record<string, string | undefined>,
+  signal: AbortSignal
+): Promise<Response> {
+  signal.throwIfAborted();
+  const response = await forwardRedeemedRequest(request, headersToApply);
+  if (signal.aborted) {
+    void response.body?.cancel().catch(() => {});
+    signal.throwIfAborted();
+  }
+  return response;
 }
 
 async function forwardGitHubGitWithRateLimitReset(
+  signal: AbortSignal,
   createRequest: () => Request,
   headersToApply: Record<string, string | undefined>,
   maxRetryAttempts: number
 ): Promise<Response> {
-  let response = await forwardRedeemedRequest(createRequest(), headersToApply);
+  let response = await forwardAbortAware(createRequest(), headersToApply, signal);
   let attemptsUsed = 0;
   let remainingTotalWaitMs = GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS;
 
-  while (response.status === 429 && attemptsUsed < maxRetryAttempts) {
-    let diagnostic: Awaited<ReturnType<typeof inspectGitHubRateLimitResponse>>;
-    try {
-      diagnostic = await inspectGitHubRateLimitResponse(response);
-    } catch {
-      diagnostic = undefined;
+  try {
+    while (response.status === 429 && attemptsUsed < maxRetryAttempts) {
+      signal.throwIfAborted();
+      let diagnostic: Awaited<ReturnType<typeof inspectGitHubRateLimitResponse>>;
+      try {
+        diagnostic = await inspectGitHubRateLimitResponse(response);
+      } catch {
+        diagnostic = undefined;
+      }
+      signal.throwIfAborted();
+      if (!diagnostic) return response;
+
+      const delayMs = resolveGitHubRateLimitRetryDelayMs(diagnostic, Date.now());
+      if (delayMs === undefined || delayMs > remainingTotalWaitMs) return response;
+
+      void response.body?.cancel().catch(() => {});
+      await sleep(delayMs, signal);
+      signal.throwIfAborted();
+      remainingTotalWaitMs -= delayMs;
+      attemptsUsed += 1;
+      logDiagnostic(
+        'info',
+        { retryDelayMs: delayMs, retryAttempt: attemptsUsed },
+        'Managed GitHub git request rate limited; retrying after observed reset'
+      );
+      response = await forwardAbortAware(createRequest(), headersToApply, signal);
     }
-    if (!diagnostic) return response;
-
-    const delayMs = resolveGitHubRateLimitRetryDelayMs(diagnostic, Date.now());
-    if (delayMs === undefined || delayMs > remainingTotalWaitMs) return response;
-
+    if (signal.aborted) {
+      void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+    }
+    return response;
+  } catch (error) {
     void response.body?.cancel().catch(() => {});
-    await sleep(delayMs);
-    remainingTotalWaitMs -= delayMs;
-    attemptsUsed += 1;
-    logDiagnostic(
-      'info',
-      { retryDelayMs: delayMs, retryAttempt: attemptsUsed },
-      'Managed GitHub git request rate limited; retrying after observed reset'
-    );
-    response = await forwardRedeemedRequest(createRequest(), headersToApply);
+    throw error;
   }
-  return response;
 }
 
 async function forwardGitHub(
@@ -270,24 +310,35 @@ async function forwardGitHub(
   headersToApply: RedeemedScmHeaders['headers'],
   requestBody: Uint8Array | undefined
 ) {
+  request.signal.throwIfAborted();
   if (!isGitHubGitUploadRetryableRequest(request))
     return forwardRedeemedRequest(request, headersToApply, { body: requestBody });
   if (request.method !== 'POST')
     return forwardGitHubGitWithRateLimitReset(
+      request.signal,
       () => request,
       headersToApply,
       GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
     );
   const bodyBytes =
-    requestBody ?? (await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES));
+    requestBody ??
+    (await readBoundedRequestBodyBytes(
+      request,
+      GITHUB_GIT_RETRY_MAX_BODY_BYTES,
+      undefined,
+      request.signal
+    ));
+  request.signal.throwIfAborted();
   // Over the replay cap: forward once unchanged and return the real response.
   if (bodyBytes === undefined) return forwardRedeemedRequest(request, headersToApply);
   return forwardGitHubGitWithRateLimitReset(
+    request.signal,
     () =>
       new Request(request.url, {
         method: request.method,
         headers: request.headers,
         body: bodyBytes,
+        signal: request.signal,
       }),
     headersToApply,
     GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
@@ -401,6 +452,7 @@ export async function forwardResolvedScmCapability(
   const headers = new Headers(request.headers);
   headers.set('Host', new URL(request.url).host);
   request = new Request(request, { headers });
+  request.signal.throwIfAborted();
   const configuredBodyLimitBytes = options?.containerOutboundRequestBodyLimitBytes;
   const bodyLimitBytes =
     configuredBodyLimitBytes !== undefined && isManagedReceivePackPost(request)
@@ -441,7 +493,8 @@ export async function forwardResolvedScmCapability(
       (isTaskCapability && mediaType === GITHUB_LFS_CONTENT_TYPE))
   ) {
     const limit = isLegacyGraphql ? MAX_GITHUB_LEGACY_GRAPHQL_BYTES : MAX_GITHUB_TASK_JSON_BYTES;
-    requestBody = await consumeBoundedRequestBodyBytes(request, limit);
+    requestBody = await consumeBoundedRequestBodyBytes(request, limit, undefined, request.signal);
+    request.signal.throwIfAborted();
     if (requestBody === undefined) {
       logDiagnostic(
         'warn',
@@ -463,6 +516,7 @@ export async function forwardResolvedScmCapability(
     outboundContainerId,
     options?.rpcAuth
   );
+  request.signal.throwIfAborted();
   if (!redeemed) return unavailable();
   if (
     options?.requireReadOnlyGitHub &&
@@ -480,6 +534,7 @@ export async function forwardResolvedScmCapability(
             removeGitLabPrivateToken: redeemed.removePrivateToken,
           });
   } catch (error) {
+    request.signal.throwIfAborted();
     logDiagnostic(
       'warn',
       {
@@ -490,6 +545,10 @@ export async function forwardResolvedScmCapability(
       `Managed ${label} outbound forwarding failed`
     );
     return unavailable();
+  }
+  if (request.signal.aborted) {
+    void response.body?.cancel().catch(() => {});
+    request.signal.throwIfAborted();
   }
   const bodyLimitCause =
     bodyLimitBytes === undefined
@@ -519,5 +578,9 @@ export async function forwardResolvedScmCapability(
       { ...logFields, upstreamStatus: response.status },
       'Managed SCM upstream error response'
     );
+  if (request.signal.aborted) {
+    void response.body?.cancel().catch(() => {});
+    request.signal.throwIfAborted();
+  }
   return response;
 }

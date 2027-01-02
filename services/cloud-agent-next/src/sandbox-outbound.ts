@@ -57,6 +57,7 @@ async function handleControlPlaneOutbound(
   capability: ResolvedScmCapability,
   ctx: ManagedScmOutboundContext
 ): Promise<Response> {
+  request.signal.throwIfAborted();
   // The resolver routes the alias by its scope: a sandbox or an environment builder.
   if (!parseControlPlaneCredential(capability.capability)) {
     return new Response('SCM authorization unavailable', { status: 502 });
@@ -72,6 +73,7 @@ async function handleControlPlaneOutbound(
         ...(ctx.credentialTarget === undefined ? {} : { credentialTarget: ctx.credentialTarget }),
       })
     );
+    request.signal.throwIfAborted();
     if (!resolved.success) {
       return new Response('SCM authorization unavailable', { status: 502 });
     }
@@ -86,6 +88,7 @@ async function handleControlPlaneOutbound(
     }
 
     const options = await containerOutboundForwarding(env, capability.provider, ctx.executionCtx);
+    request.signal.throwIfAborted();
     return await forwardResolvedScmCapability(
       request,
       env.GIT_TOKEN_SERVICE,
@@ -94,6 +97,7 @@ async function handleControlPlaneOutbound(
       ctx.requireReadOnlyGitHub ? { ...options, requireReadOnlyGitHub: true } : options
     );
   } catch {
+    request.signal.throwIfAborted();
     return new Response('SCM authorization unavailable', { status: 502 });
   }
 }
@@ -137,13 +141,14 @@ export function handleManagedScmOutbound(
   if (isControlPlaneCredential(capability.capability)) {
     return handleControlPlaneOutbound(request, env, capability, ctx);
   }
-  return containerOutboundForwarding(env, capability.provider, ctx.executionCtx).then(options =>
-    forwardResolvedScmCapability(
+  return containerOutboundForwarding(env, capability.provider, ctx.executionCtx).then(options => {
+    request.signal.throwIfAborted();
+    return forwardResolvedScmCapability(
       request,
       env.GIT_TOKEN_SERVICE,
       capability,
       ctx.containerId,
       options
-    )
-  );
+    );
+  });
 }

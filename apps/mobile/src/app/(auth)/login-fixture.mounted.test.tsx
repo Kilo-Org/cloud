@@ -1,75 +1,81 @@
-// The sign-in fixture route: the sign-in screen restores the resumed sign-in
-// once, on mount, so it must not mount before the fixture's record is written,
-// and a signed-in app must never get a record its next sign-in would restore.
-import { createElement } from 'react';
-import { act, TestRenderer } from '@/test/renderer';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { act, type ReactTestRenderer, TestRenderer } from '@/test/renderer';
 
 import LoginFixtureRoute from './login-fixture';
 
-const mocks = vi.hoisted(() => ({
-  write: vi.fn<(state: string) => Promise<void>>(),
-  auth: { token: undefined as string | undefined, isLoading: false },
-  Loading: () => null,
-  Login: () => null,
-}));
+const params = vi.hoisted((): { state?: string | string[] } => ({}));
 
 vi.mock('expo-router', () => ({
-  Redirect: () => null,
-  useLocalSearchParams: () => ({ state: 'denied' }),
-}));
-vi.mock('@/components/bootstrap-loading-surface', () => ({
-  BootstrapLoadingSurface: mocks.Loading,
-}));
-vi.mock('@/components/login-screen', () => ({ LoginScreen: mocks.Login }));
-vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => ({ ...mocks.auth, hasSession: mocks.auth.token != null }),
-}));
-vi.mock('@/lib/login-fixture', () => ({
-  isLoginFixtureState: (value: string) => value === 'denied',
-  writeLoginFixture: mocks.write,
+  Redirect: 'Redirect',
+  useLocalSearchParams: () => params,
 }));
 
-async function mount(): Promise<TestRenderer.ReactTestRenderer> {
-  const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
-  await act(async () => {
-    ref.current = TestRenderer.create(createElement(LoginFixtureRoute));
-    await Promise.resolve();
+vi.mock('@/components/login-screen', () => ({
+  LoginScreen: 'LoginScreen',
+}));
+
+vi.mock('@/lib/auth/pending-external-auth', () => ({
+  writePendingExternalAuth: vi.fn(),
+}));
+
+let mounted: ReactTestRenderer | undefined = undefined;
+
+function mount() {
+  act(() => {
+    mounted = TestRenderer.create(<LoginFixtureRoute />);
   });
-  if (!ref.current) {
-    throw new Error('route did not render');
+  if (!mounted) {
+    throw new Error('login fixture route did not mount');
   }
-  return ref.current;
+  return mounted;
 }
 
-describe('LoginFixtureRoute', () => {
-  beforeEach(() => {
-    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-    mocks.write.mockReset();
-    mocks.auth = { token: undefined, isLoading: false };
-  });
+beforeEach(() => {
+  params.state = undefined;
+});
 
-  it('mounts the sign-in screen only after the resumed sign-in is written', async () => {
-    const write = Promise.withResolvers<undefined>();
-    mocks.write.mockReturnValue(write.promise);
-    const renderer = await mount();
-    expect(mocks.write).toHaveBeenCalledWith('denied');
-    expect(renderer.root.findAllByType(mocks.Login)).toHaveLength(0);
-    expect(renderer.root.findAllByType(mocks.Loading)).toHaveLength(1);
+afterEach(() => {
+  mounted?.unmount();
+  mounted = undefined;
+  vi.unstubAllGlobals();
+});
 
-    await act(async () => {
-      write.resolve(undefined);
-      await write.promise;
-    });
-    expect(renderer.root.findAllByType(mocks.Login)).toHaveLength(1);
-  });
+describe('login fixture route', () => {
+  it.each(['pending', 'denied', 'expired', 'error'])(
+    'mounts the sign-in screen directly for %s in development',
+    state => {
+      params.state = state;
 
-  it('writes nothing while the stored session is read, or when the app is signed in', async () => {
-    mocks.auth = { token: undefined, isLoading: true };
-    await mount();
-    mocks.auth = { token: 'signed-in', isLoading: false };
-    const renderer = await mount();
-    expect(mocks.write).not.toHaveBeenCalled();
-    expect(renderer.root.findAllByType(mocks.Login)).toHaveLength(0);
-  });
+      const renderer = mount();
+
+      expect(renderer.root.findAllByType('Redirect')).toEqual([]);
+      expect(renderer.root.findAllByType('LoginScreen')).toHaveLength(1);
+    }
+  );
+
+  it.each([undefined, 'pending', 'denied', 'expired', 'error'])(
+    'redirects release builds to login for state %s without mounting the sign-in screen',
+    state => {
+      vi.stubGlobal('__DEV__', false);
+      params.state = state;
+
+      const renderer = mount();
+
+      expect(renderer.root.findByType('Redirect').props.href).toBe('/(auth)/login');
+      expect(renderer.root.findAllByType('LoginScreen')).toEqual([]);
+    }
+  );
+
+  it.each([undefined, '', 'unrecognized', ['denied', 'error'] as string[]])(
+    'redirects missing or invalid state %s to login without mounting the sign-in screen',
+    state => {
+      params.state = state;
+
+      const renderer = mount();
+
+      expect(renderer.root.findByType('Redirect').props.href).toBe('/(auth)/login');
+      expect(renderer.root.findAllByType('LoginScreen')).toEqual([]);
+    }
+  );
 });

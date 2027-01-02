@@ -1,4 +1,9 @@
 import {
+  ERROR_FINISH_REASONS as canonicalErrorFinishReasons,
+  NON_ERROR_FINISH_REASONS as canonicalNonErrorFinishReasons,
+  isErrorFinishReason as canonicalIsErrorFinishReason,
+} from '@kilocode/app-shared/observability';
+import {
   ERROR_FINISH_REASONS,
   NON_ERROR_FINISH_REASONS,
   isErrorFinishReason,
@@ -27,6 +32,12 @@ describe('finishReason', () => {
     // wasAborted) handle those cases. This also keeps us from creating
     // spurious error rows when a new provider adds a new stop reason.
     expect(isErrorFinishReason('something_new_from_provider')).toBe(false);
+  });
+
+  it('re-exports the canonical shared classification', () => {
+    expect(ERROR_FINISH_REASONS).toBe(canonicalErrorFinishReasons);
+    expect(NON_ERROR_FINISH_REASONS).toBe(canonicalNonErrorFinishReasons);
+    expect(isErrorFinishReason).toBe(canonicalIsErrorFinishReason);
   });
 
   it('does not double-count any reason in both lists', () => {

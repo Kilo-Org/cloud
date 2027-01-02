@@ -1508,6 +1508,50 @@ describe('truncated completion retry', () => {
     expect(appended.some(event => event.type === 'error')).toBe(false);
   });
 
+  it('retries a completion cut short by a canonical gateway error finish reason', async () => {
+    let calls = 0;
+    const fetch: FetchLike = () => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"content":"Partial"},"finish_reason":null}]}\n\n',
+            'data: {"choices":[{"delta":{},"finish_reason":"refusal"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      }
+      return Promise.resolve(
+        streamResponse([
+          'data: {"choices":[{"delta":{"content":"Complete answer."},"finish_reason":"stop"}]}\n\n',
+          'data: [DONE]\n\n',
+        ])
+      );
+    };
+    const appended: AgentConversationEvent[] = [];
+
+    await runLlmTurn({
+      apiBaseUrl: 'https://app.kilo.ai',
+      appendEvents: (events: AgentConversationEvent[]) => appended.push(...events),
+      conversationEvents: [createUserMessage('Explain this error')],
+      executeToolCall: () => Promise.resolve({ ok: true as const, value: {} }),
+      fetch,
+      maxToolRounds: 4,
+      model: 'kilo-auto/efficient',
+      noResponseMessage: 'no response',
+      retryDelaysMs: FAST_RETRY_DELAYS_MS,
+      getToken: () => Promise.resolve('token'),
+      tools: [],
+      tooManyToolRoundsMessage: 'too many rounds',
+      toToolCallEvents: () => [],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(calls).toBe(2);
+    expect(appended.some(event => event.type === 'error')).toBe(false);
+  });
+
   it('does not retry a completion that stopped normally', async () => {
     let calls = 0;
     const fetch: FetchLike = () => {

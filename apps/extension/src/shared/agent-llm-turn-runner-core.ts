@@ -1,4 +1,6 @@
 /* eslint-disable max-lines, promise/avoid-new, promise/no-multiple-resolved -- Turn loop with a transparent stream-retry tier; the cancellable delay needs a raw, guard-settled promise. */
+import { isErrorFinishReason } from '@kilocode/app-shared/observability';
+
 import {
   createAssistantMessage,
   createThinkingBlock,
@@ -107,19 +109,11 @@ const isRetriableStreamError = (error: unknown): boolean => {
   return error instanceof TypeError;
 };
 
-// Mirrors the gateway's own error-class finish reasons. A completion cut short mid-thought (no tool calls to act on) is a provider fault the user cannot fix, so the turn retries it transparently.
-// 'model_context_window_exceeded' is deliberately absent: a prompt that overflowed the context cannot fit on a retry of the same messages, so the turn keeps the partial completion instead of burning identical billed attempts.
-const TRUNCATED_FINISH_REASONS = new Set([
-  'length',
-  'max_tokens',
-  'content_filter',
-  'content-filter',
-  'error',
-  'network_error',
-  'failed',
-  'engine_overloaded',
-  'incomplete',
-]);
+// Uses the gateway's canonical error-class finish reasons: a completion cut short mid-thought (no tool calls to act on) is a provider fault the user cannot fix, so the turn retries it transparently.
+// 'model_context_window_exceeded' is deliberately excluded: a prompt that overflowed the context cannot fit on a retry of the same messages, so the turn keeps the partial completion instead of burning identical billed attempts.
+const CONTEXT_WINDOW_EXCEEDED_FINISH_REASON = 'model_context_window_exceeded';
+const isRetryableTruncatedFinishReason = (finishReason: string): boolean =>
+  isErrorFinishReason(finishReason) && finishReason !== CONTEXT_WINDOW_EXCEEDED_FINISH_REASON;
 
 class TruncatedCompletionError extends Error {
   constructor(finishReason: string) {
@@ -400,7 +394,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
           if (
             completion.toolCalls.length === 0 &&
             (completion.finishReason === undefined ||
-              TRUNCATED_FINISH_REASONS.has(completion.finishReason))
+              isRetryableTruncatedFinishReason(completion.finishReason))
           ) {
             lastTruncatedCompletion = completion;
             throw new TruncatedCompletionError(completion.finishReason ?? 'missing');
@@ -552,7 +546,7 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
         if (
           !continueNudgeSent &&
           // An overflowed prompt cannot fit again with a nudge appended; re-sending it would burn a second billed request on a guaranteed overflow.
-          finishReason !== 'model_context_window_exceeded' &&
+          finishReason !== CONTEXT_WINDOW_EXCEEDED_FINISH_REASON &&
           remainingRounds > 1 &&
           !isSignalAborted(signal) &&
           (endedThinkingOnly(completionEvents, lastAssistantText) ||

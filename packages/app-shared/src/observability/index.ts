@@ -4,3 +4,4 @@ export * from './api-metrics';
 export * from './latency-ingest';
 export * from './usage-ingest-health';
 export * from './alerting-config';
+export * from './finishReason';

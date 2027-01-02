@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { ACTION_REQUIRED_KEYS, resolveActionRequiredPresentation } from './action-required-keys';
+import {
+  ACTION_REQUIRED_KEYS,
+  RECOVERY_KIND,
+  resolveActionRequiredPresentation,
+} from './action-required-keys';
 
 type ActionRequiredStateFixture = {
   reason: string;
@@ -100,6 +104,10 @@ const NEWER_SERVER_FIXTURES: ActionRequiredStateFixture[] = [
   'constructor',
   '__proto__',
   'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'GITHUB_INSTALLATION_REQUIRED',
+  ' github_installation_required ',
   '',
 ].map((reason, index) => ({
   reason,
@@ -171,6 +179,63 @@ describe('resolveActionRequiredPresentation fixture replay', () => {
       const actual = resolveActionRequiredPresentation(reason);
       expect(actual.keys.description).toBeDefined();
       expect(actual.recoveryKind).toBe(N_MINUS_ONE_READER[reason].recoveryKind);
+    }
+  });
+
+  it('falls back when a canonical reason is missing from a mobile catalog map', () => {
+    const reason = 'github_installation_required';
+    const actionableKeys = ACTION_REQUIRED_KEYS as Record<string, unknown>;
+    const recoveryKinds = RECOVERY_KIND as Record<string, unknown>;
+    const savedKeys = actionableKeys[reason];
+    const savedRecoveryKind = recoveryKinds[reason];
+
+    try {
+      Reflect.deleteProperty(actionableKeys, reason);
+      expect(resolveActionRequiredPresentation(reason)).toEqual({
+        keys: {
+          title: 'codeReviewer.actionRequired.title',
+          recoveryLabel: 'codeReviewer.actionRequired.recoveryLabel',
+        },
+        recoveryKind: 'support',
+      });
+
+      actionableKeys[reason] = savedKeys;
+      Reflect.deleteProperty(recoveryKinds, reason);
+      expect(resolveActionRequiredPresentation(reason)).toEqual({
+        keys: {
+          title: 'codeReviewer.actionRequired.title',
+          recoveryLabel: 'codeReviewer.actionRequired.recoveryLabel',
+        },
+        recoveryKind: 'support',
+      });
+    } finally {
+      actionableKeys[reason] = savedKeys;
+      recoveryKinds[reason] = savedRecoveryKind;
+    }
+  });
+
+  it('falls back when a mobile catalog map contains a reason the shared reader rejects', () => {
+    const reason = 'future_reason';
+    const sharedActionableKeys = ACTION_REQUIRED_KEYS as Record<string, unknown>;
+    const sharedRecoveryKinds = RECOVERY_KIND as Record<string, unknown>;
+
+    try {
+      sharedActionableKeys[reason] = {
+        title: 'codeReviewer.actionRequired.title',
+        description: 'codeReviewer.actionRequired.futureReason.description',
+        recoveryLabel: 'codeReviewer.actionRequired.recoveryLabel',
+      };
+      sharedRecoveryKinds[reason] = 'support';
+      expect(resolveActionRequiredPresentation(reason)).toEqual({
+        keys: {
+          title: 'codeReviewer.actionRequired.title',
+          recoveryLabel: 'codeReviewer.actionRequired.recoveryLabel',
+        },
+        recoveryKind: 'support',
+      });
+    } finally {
+      Reflect.deleteProperty(sharedActionableKeys, reason);
+      Reflect.deleteProperty(sharedRecoveryKinds, reason);
     }
   });
 });

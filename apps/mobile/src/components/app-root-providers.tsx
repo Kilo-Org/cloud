@@ -99,6 +99,10 @@ export function AppRootProviders({
 function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
   const modalSurface = useModalSurfacePresented();
   const appUnlocked = useAppUnlocked();
+  // The lock surface lives inside this view. While locked the portal host is
+  // unmounted, so a modal surface that is still held has no visible controls to
+  // dismiss it; veiling the tree would leave the unlock surface unreachable.
+  const veiled = modalSurface && appUnlocked;
   return (
     <SheetTouchGuard>
       <View
@@ -106,9 +110,9 @@ function AppCoveredContent({ children }: Readonly<{ children: ReactNode }>) {
         // styles, and a collapsed view drops its accessibility props, so the
         // hiding would silently no-op. The scene gate escapes it the same way.
         collapsable={false}
-        accessibilityElementsHidden={modalSurface}
-        importantForAccessibility={modalSurface ? 'no-hide-descendants' : 'auto'}
-        pointerEvents={modalSurface ? 'none' : 'auto'}
+        accessibilityElementsHidden={veiled}
+        importantForAccessibility={veiled ? 'no-hide-descendants' : 'auto'}
+        pointerEvents={veiled ? 'none' : 'auto'}
         className="flex-1"
       >
         {children}

@@ -900,6 +900,27 @@ describe('iosSink coordinated frame delivery', () => {
     expect(mockState.started[1]?.props).toMatchObject({ needsInput: 2, running: 0 });
   });
 
+  it('opens a deferred context frame with the reduced followed card', async () => {
+    iosSink.startOrUpdate(snapshotFor([{ status: 'busy' }], 0), CTX);
+    iosSink.publish(snapshotFor([], 1));
+    await vi.waitFor(() => {
+      expect(mockState.started[0]?.ended).toBe(true);
+    });
+    setFollowedSessionsSource({
+      ids: () => ['ses_1'],
+      counts: () => ({ running: 1, needsInput: 0, needsApproval: 0, idle: 0, scheduled: 0 }),
+    });
+
+    writeGlanceableFrame([iosSink], snapshotFor([{ status: 'busy' }, { status: 'busy' }], 2), CTX);
+    await iosSink.waitForNativeTerminal?.();
+
+    expect(mockState.started).toHaveLength(2);
+    expect(mockState.started[1]).toMatchObject({
+      ended: false,
+      props: { running: 1, needsInput: 0 },
+    });
+  });
+
   it('cancels a deferred start when a newer terminal frame arrives', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);

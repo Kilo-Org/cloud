@@ -261,3 +261,62 @@ describe('resolveUsageDimensions', () => {
     expect(insertCalls).toHaveLength(2);
   });
 });
+
+describe('usageV2DimensionValues', () => {
+  it('maps every distinct source field into the expected dimension key in row order', () => {
+    expect(
+      usageV2DimensionValues([
+        {
+          model: 'model-a',
+          requested_model: 'requested-a',
+          provider: 'provider-a',
+          inference_provider: 'inference-a',
+          project_id: 'project-a',
+          session_id: 'session-a',
+          parent_session_id: 'parent-a',
+          machine_id: 'machine-a',
+        },
+        {
+          model: 'model-b',
+          requested_model: 'requested-b',
+          provider: 'provider-b',
+          inference_provider: 'inference-b',
+          project_id: 'project-b',
+          session_id: 'session-b',
+          parent_session_id: 'parent-b',
+          machine_id: 'machine-b',
+        },
+      ])
+    ).toEqual({
+      usage_model: ['model-a', 'requested-a', 'model-b', 'requested-b'],
+      usage_provider: ['provider-a', 'inference-a', 'provider-b', 'inference-b'],
+      usage_project: ['project-a', 'project-b'],
+      usage_session: ['session-a', 'parent-a', 'session-b', 'parent-b'],
+      usage_machine: ['machine-a', 'machine-b'],
+    });
+  });
+
+  it('preserves null and undefined entries per row', () => {
+    expect(
+      usageV2DimensionValues([
+        {
+          model: null,
+          requested_model: undefined,
+          provider: null,
+          inference_provider: undefined,
+          project_id: null,
+          session_id: null,
+          parent_session_id: undefined,
+          machine_id: undefined,
+        },
+        { model: 'model-c' },
+      ])
+    ).toEqual({
+      usage_model: [null, undefined, 'model-c', undefined],
+      usage_provider: [null, undefined, undefined, undefined],
+      usage_project: [null, undefined],
+      usage_session: [null, undefined, undefined, undefined],
+      usage_machine: [undefined, undefined],
+    });
+  });
+});
